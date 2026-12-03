@@ -261,9 +261,10 @@ async fn start_owner(
 async fn admin_socket_is_0600_replaces_stale_socket_and_answers_status_and_unknown_method() {
     use std::os::unix::fs::PermissionsExt;
     let dir = test_dir();
+    let sock_path = monoagens_gateway::admin_socket_path(dir.path());
     // A leftover socket file from a dead holder.
-    drop(std::os::unix::net::UnixListener::bind(dir.path().join("gateway.sock")).unwrap());
-    assert!(dir.path().join("gateway.sock").exists());
+    drop(std::os::unix::net::UnixListener::bind(&sock_path).unwrap());
+    assert!(sock_path.exists());
 
     let (booted, owner, _sup, _log, lock) = start_owner(dir.path(), vec![], None).await;
     let server = AdminServer::start(&lock, dir.path(), owner).await.expect("serve");
@@ -283,7 +284,7 @@ async fn admin_socket_is_0600_replaces_stale_socket_and_answers_status_and_unkno
     assert_eq!(err.code, -32601);
 
     server.shutdown();
-    assert!(!dir.path().join("gateway.sock").exists());
+    assert!(!sock_path.exists());
     booted.rt.shutdown().await;
 }
 

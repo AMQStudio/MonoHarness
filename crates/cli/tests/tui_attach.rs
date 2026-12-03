@@ -140,7 +140,7 @@ fn tui_attaches_to_serve_gets_replies_and_detaching_leaves_serve_running() {
     let fake = FakeProvider::start(&["fake-model"], &speak_reply_json("pong from serve"));
     let cfg = write_fake_provider_config(home.path(), &fake.base_url(), "");
     let mut serve = Serve::start(home.path(), &cfg);
-    let sock = home.path().join("data").join("gateway.sock");
+    let sock = monoagens_gateway::admin_socket_path(&home.path().join("data"));
     assert!(sock.exists(), "serve must serve the admin socket");
 
     let mut tui = spawn_tui(home.path(), &cfg, 30, 110);
@@ -176,7 +176,7 @@ fn hosting_tui_serves_the_socket_and_a_second_tui_attaches_to_it() {
 
     let mut host = spawn_tui(home.path(), &cfg, 30, 110);
     host.wait_for_text("enter send", Duration::from_secs(20));
-    let sock = home.path().join("data").join("gateway.sock");
+    let sock = monoagens_gateway::admin_socket_path(&home.path().join("data"));
     let deadline = Instant::now() + Duration::from_secs(10);
     while !sock.exists() {
         assert!(Instant::now() < deadline, "hosting TUI must serve the admin socket");
