@@ -20,6 +20,9 @@ pub enum Dialect {
     /// `POST {base}/messages`, `x-api-key` auth.
     #[serde(rename = "messages_api")]
     MessagesApi,
+    /// `POST {base}/models/{model}:generateContent`, `x-goog-api-key` auth.
+    #[serde(rename = "generate_content_api")]
+    GenerateContentApi,
 }
 
 /// How a provider's model list is fetched (named by mechanism).
@@ -183,6 +186,7 @@ pub fn find_by_endpoint(endpoint: &str) -> Option<&'static CatalogEntry> {
         let u = u.trim().trim_end_matches('/');
         let u = u.strip_suffix("/chat/completions").unwrap_or(u);
         let u = u.strip_suffix("/messages").unwrap_or(u);
+        let u = u.strip_suffix("/models").unwrap_or(u);
         u.trim_end_matches('/').to_ascii_lowercase()
     };
     let want = norm(endpoint);
@@ -210,6 +214,7 @@ impl CatalogEntry {
         match self.dialect {
             Dialect::OpenAiChat => format!("{base}/chat/completions"),
             Dialect::MessagesApi => format!("{base}/messages"),
+            Dialect::GenerateContentApi => format!("{base}/models"),
         }
     }
 }

@@ -126,6 +126,7 @@ impl MessagesModelProvider {
             status_code,
             failed_wake: None,
             detail: redact_secrets(raw_detail, &secrets),
+            raw_text: None,
         }
     }
 

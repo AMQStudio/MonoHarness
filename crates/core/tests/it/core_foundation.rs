@@ -634,3 +634,63 @@ fn model_result_inherits_origin_actor_and_min_taint_monotonically() {
     );
     assert_eq!(action.taint, Taint::Untrusted);
 }
+
+#[test]
+fn model_failure_preserves_causing_place_audience_origin_taint_and_fallback_unknown() {
+    let mut core = Core::open(MemStore::new(), CoreConfig::default(), None).expect("open");
+    let mut doors = NoopDoors;
+
+    let mut p = make_percept("per_owner", "cli:terminal", 50, b"hello");
+    p.origin_actor = Some(OriginActor::new(ActorId::new("per_owner")));
+    p.taint = Taint::Trusted;
+    core.step(Input::Percept(Box::new(p)), Time::from_millis(50), &mut doors)
+        .unwrap();
+
+    let percept_ev = core
+        .store()
+        .read_in_order(None, 100)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.kind == EventKind::Percept)
+        .expect("percept");
+
+    core.step(
+        Input::ModelFailure {
+            request_id: percept_ev.id,
+            reason: "provider failed".to_owned(),
+        },
+        Time::from_millis(60),
+        &mut doors,
+    )
+    .unwrap();
+
+    // Absent request_id -> falls back to "unknown".
+    core.step(
+        Input::ModelFailure {
+            request_id: EventId::new(0),
+            reason: "orphan failure".to_owned(),
+        },
+        Time::from_millis(70),
+        &mut doors,
+    )
+    .unwrap();
+
+    let failures: Vec<_> = core
+        .store()
+        .read_in_order(None, 100)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == EventKind::Failure)
+        .collect();
+    assert_eq!(failures.len(), 2);
+
+    let f0 = &failures[0];
+    assert_eq!(f0.place, PlaceId::new("cli:terminal"));
+    assert_eq!(f0.audience, percept_ev.audience);
+    assert_eq!(f0.origin_actor, OriginActor::new(ActorId::new("per_owner")));
+    assert_eq!(f0.taint, Taint::Trusted);
+    assert!(f0.caused_by.contains(&percept_ev.id), "{:?}", f0.caused_by);
+
+    let f1 = &failures[1];
+    assert_eq!(f1.place, PlaceId::new("unknown"));
+}

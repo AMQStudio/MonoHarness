@@ -254,6 +254,102 @@ impl<'a> MessagesStreamFolder<'a> {
     }
 }
 
+/// Folds `:streamGenerateContent?alt=sse` chunks into a `generateContent` response envelope.
+pub(crate) struct GenerateContentStreamFolder<'a> {
+    text: String,
+    model_version: Option<String>,
+    finish_reason: Option<String>,
+    usage_metadata: Option<Value>,
+    emitted: bool,
+    on_text: &'a mut dyn FnMut(&str),
+}
+
+impl<'a> GenerateContentStreamFolder<'a> {
+    pub(crate) fn new(on_text: &'a mut dyn FnMut(&str)) -> Self {
+        Self {
+            text: String::new(),
+            model_version: None,
+            finish_reason: None,
+            usage_metadata: None,
+            emitted: false,
+            on_text,
+        }
+    }
+
+    /// Feeds one SSE `data:` payload; returns `false` on `[DONE]`.
+    pub(crate) fn feed(&mut self, data: &str) -> bool {
+        let trimmed = data.trim();
+        if trimmed == "[DONE]" {
+            return false;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+            return true;
+        };
+        if let Some(m) = v.get("modelVersion").and_then(Value::as_str)
+            && !m.is_empty()
+        {
+            self.model_version = Some(m.to_owned());
+        }
+        if let Some(u) = v.get("usageMetadata")
+            && !u.is_null()
+        {
+            self.usage_metadata = Some(u.clone());
+        }
+        if let Some(cand) = v.get("candidates").and_then(Value::as_array).and_then(|c| c.first()) {
+            if let Some(parts) = cand
+                .get("content")
+                .and_then(|c| c.get("parts"))
+                .and_then(Value::as_array)
+            {
+                for part in parts {
+                    if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                        continue;
+                    }
+                    if let Some(t) = part.get("text").and_then(Value::as_str)
+                        && !t.is_empty()
+                    {
+                        self.text.push_str(t);
+                        self.emitted = true;
+                        (self.on_text)(t);
+                    }
+                }
+            }
+            if let Some(f) = cand.get("finishReason").and_then(Value::as_str)
+                && !f.is_empty()
+            {
+                self.finish_reason = Some(f.to_owned());
+            }
+        }
+        true
+    }
+
+    /// Synthesizes the non-stream `generateContent` JSON envelope.
+    pub(crate) fn finish(self) -> Folded {
+        let mut candidate = json!({
+            "content": {
+                "role": "model",
+                "parts": [{ "text": self.text }],
+            }
+        });
+        if let Some(f) = self.finish_reason {
+            candidate["finishReason"] = json!(f);
+        }
+        let mut env = json!({
+            "candidates": [candidate],
+        });
+        if let Some(m) = self.model_version {
+            env["modelVersion"] = json!(m);
+        }
+        if let Some(u) = self.usage_metadata {
+            env["usageMetadata"] = u;
+        }
+        Folded {
+            envelope: env,
+            emitted_text: self.emitted,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,5 +410,26 @@ mod tests {
         assert_eq!(env["usage"]["cache_read_input_tokens"], 4);
         assert_eq!(env["stop_reason"], "end_turn");
         assert_eq!(seen, "Hi there");
+    }
+
+    #[test]
+    fn generate_content_folder_matches_blocking_envelope_and_skips_thoughts() {
+        let mut seen = String::new();
+        let mut sink = |t: &str| seen.push_str(t);
+        let mut f = GenerateContentStreamFolder::new(&mut sink);
+        for d in [
+            r#"{"modelVersion":"m-flash","candidates":[{"content":{"parts":[{"text":"thinking","thought":true},{"text":"He"}],"role":"model"}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"text":"llo"}],"role":"model"},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":3,"thoughtsTokenCount":2,"totalTokenCount":12}}"#,
+        ] {
+            assert!(f.feed(d));
+        }
+        let folded = f.finish();
+        assert!(folded.emitted_text);
+        let env = folded.envelope;
+        assert_eq!(env["modelVersion"], "m-flash");
+        assert_eq!(env["candidates"][0]["content"]["parts"][0]["text"], "Hello");
+        assert_eq!(env["candidates"][0]["finishReason"], "STOP");
+        assert_eq!(env["usageMetadata"]["totalTokenCount"], 12);
+        assert_eq!(seen, "Hello");
     }
 }

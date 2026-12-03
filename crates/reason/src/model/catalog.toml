@@ -30,8 +30,8 @@ seed_models = []
 [[provider]]
 id = "gemini"
 label = "Google Gemini"
-dialect = "openai_chat"
-base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+dialect = "generate_content_api"
+base_url = "https://generativelanguage.googleapis.com/v1beta"
 api_key_env = ["GEMINI_API_KEY"]
 keyless = false
 discovery = "native_models_list_query_key"

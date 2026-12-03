@@ -29,17 +29,19 @@ pub use embed::{
 };
 pub use info_gap_clf::{InfoGapClassifier, InfoGapError, InfoGapEvaluation};
 pub use model::{
-    CallOutcome, DEFAULT_OUTPUT_LIMIT_PARAM, ExtraHeaderValue, MessagePart, MessageRole, MessagesModelConfig, MessagesModelProvider,
-    ModelCallFailure, ModelCallRecord, ModelCallSuccess, ModelMessage, ModelOutput, ModelProvider,
-    ModelRequest, OpenAiModelConfig, OpenAiModelProvider, OutputFormatFailureRecord,
-    OutputLimitProfile, PRODUCT_DEFAULT_MAX_OUTPUT_TOKENS, ProviderFailureClass, ReasoningEffort,
-    ResponseSchemaMode, ScriptedModelProvider, ScriptedReply, TokenUsage, UsageFieldPaths,
-    validate_extra_header_name,
+    CallOutcome, DEFAULT_OUTPUT_LIMIT_PARAM, ExtraHeaderValue, GenerateContentModelConfig,
+    GenerateContentModelProvider, MessagePart, MessageRole, MessagesModelConfig,
+    MessagesModelProvider, ModelCallFailure, ModelCallRecord, ModelCallSuccess, ModelMessage,
+    ModelOutput, ModelProvider, ModelRequest, OpenAiModelConfig, OpenAiModelProvider,
+    OutputFormatFailureRecord, OutputLimitProfile, PRODUCT_DEFAULT_MAX_OUTPUT_TOKENS,
+    ProviderFailureClass, ReasoningEffort, ResponseSchemaMode, ScriptedModelProvider,
+    ScriptedReply, TokenUsage, UsageFieldPaths, validate_extra_header_name,
 };
 pub use parse::{
-    DecodedRubric, FailedWake, MotivationLevel, ParseOptions, ParsedModelActs, decode_rubric,
-    parse_classification_verdict, parse_thought_output, parse_thought_output_with_options,
-    strict_classification_verdict_schema, strict_thought_batch_schema,
+    DecodedRubric, FailedWake, MotivationLevel, ParseOptions, ParsedModelActs,
+    anyof_response_schema, decode_rubric, parse_classification_verdict, parse_thought_output,
+    parse_thought_output_with_options, strict_classification_verdict_schema,
+    strict_thought_batch_schema,
 };
 pub use render::{
     RenderExtras, RenderedContext, SELF_GUIDE_MAX_TOKENS, apply_selected_tools,

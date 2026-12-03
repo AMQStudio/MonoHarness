@@ -5,8 +5,8 @@
 use monoagens_core::ModelPurpose;
 use monoagens_protocol::EventId;
 use monoagens_reason::{
-    MessagesModelConfig, MessagesModelProvider, ModelProvider, ModelRequest, OpenAiModelConfig,
-    OpenAiModelProvider,
+    GenerateContentModelConfig, GenerateContentModelProvider, MessagesModelConfig,
+    MessagesModelProvider, ModelProvider, ModelRequest, OpenAiModelConfig, OpenAiModelProvider,
 };
 use serde_json::{Value, json};
 
@@ -164,4 +164,78 @@ fn a_server_that_ignores_stream_true_is_read_as_a_plain_body() {
     assert_eq!(out.raw_text, OUTPUT);
     assert!(seen.is_empty(), "no deltas without an event stream");
     assert_eq!(out.record.usage.expect("usage").total_tokens, 10);
+}
+
+fn gemini_events() -> Vec<String> {
+    let (a, b) = OUTPUT.split_at(OUTPUT.len() / 2);
+    vec![
+        json!({
+            "modelVersion": "gemini-2.5-flash",
+            "candidates": [{
+                "content": { "role": "model", "parts": [{ "text": "thinking...", "thought": true }, { "text": a }] }
+            }]
+        })
+        .to_string(),
+        json!({
+            "candidates": [{
+                "content": { "role": "model", "parts": [{ "text": b }] },
+                "finishReason": "STOP"
+            }],
+            "usageMetadata": {
+                "promptTokenCount": 7,
+                "candidatesTokenCount": 3,
+                "totalTokenCount": 10
+            }
+        })
+        .to_string(),
+    ]
+}
+
+#[test]
+fn gemini_streamed_call_equals_blocking_call() {
+    let srv = FakeServer::start(|req| {
+        if req.target.contains(":streamGenerateContent") {
+            assert!(req.target.contains("alt=sse"));
+            sse(&gemini_events())
+        } else {
+            Reply::json(
+                200,
+                &json!({
+                    "modelVersion": "gemini-2.5-flash",
+                    "candidates": [{
+                        "content": { "role": "model", "parts": [{ "text": OUTPUT }] },
+                        "finishReason": "STOP"
+                    }],
+                    "usageMetadata": {
+                        "promptTokenCount": 7,
+                        "candidatesTokenCount": 3,
+                        "totalTokenCount": 10
+                    }
+                })
+                .to_string(),
+            )
+        }
+    });
+    let provider = GenerateContentModelProvider::new(GenerateContentModelConfig::new(
+        format!("{}/v1beta", srv.url()),
+        None,
+    ))
+    .expect("provider");
+    let blocking = provider.invoke(&request()).expect("blocking");
+    let mut seen = String::new();
+    let streamed = provider
+        .invoke_streaming(&request(), &mut |t| seen.push_str(t))
+        .expect("streamed");
+
+    assert_eq!(seen, OUTPUT);
+    assert_eq!(streamed.raw_text, blocking.raw_text);
+    assert_eq!(streamed.output, blocking.output);
+    assert_eq!(streamed.record.usage, blocking.record.usage);
+    let reqs = srv.captured();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0].target, "/v1beta/models/test-model:generateContent");
+    assert_eq!(
+        reqs[1].target,
+        "/v1beta/models/test-model:streamGenerateContent?alt=sse"
+    );
 }

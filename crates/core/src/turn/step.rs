@@ -2482,26 +2482,74 @@ pub(crate) fn execute_turn<S: Store>(
         } => handle_classify_result(core, request_id, &verdict.label, now, doors),
 
         Input::ModelFailure { request_id, reason } => {
-            let mut rec = EventRecord::new_root(
-                EventKind::Failure,
-                now,
-                ActorId::new("core"),
-                PlaceId::new("unknown"),
-                Audience::new([ActorId::new("soul")]),
-                OriginActor::new(ActorId::new("soul")),
-                Taint::Provisional,
-                NumericFeatures::default(),
-                OpaquePayload::from_bytes(reason.as_bytes()),
-                Vec::new(),
-                Some(EventDetail::Failure {
-                    target_event_id: Some(request_id),
-                    component: "model".to_owned(),
-                    detail: reason,
-                }),
-            );
-            if request_id.as_u64() != 0 {
-                rec.caused_by.push(request_id);
-            }
+            let causing = if request_id.as_u64() != 0 {
+                core.store().get(request_id)?
+            } else {
+                None
+            };
+            let wake_snapshot = if request_id.as_u64() != 0 {
+                core.state().active_wake_snapshots.get(&request_id).cloned()
+            } else {
+                None
+            };
+            let payload = OpaquePayload::from_bytes(reason.as_bytes());
+            let detail = Some(EventDetail::Failure {
+                target_event_id: Some(request_id),
+                component: "model".to_owned(),
+                detail: reason,
+            });
+            let rec = match causing {
+                Some(cause) => {
+                    let place = wake_snapshot
+                        .as_ref()
+                        .map(|w| w.wake_place.clone())
+                        .unwrap_or_else(|| cause.place.clone());
+                    let audience = wake_snapshot
+                        .as_ref()
+                        .map(|w| w.visible_scope.audience.clone())
+                        .unwrap_or_else(|| cause.audience.clone());
+                    EventRecord::derived_from(
+                        &cause,
+                        EventKind::Failure,
+                        now,
+                        ActorId::new("core"),
+                        place,
+                        audience,
+                        None,
+                        NumericFeatures::default(),
+                        payload,
+                        Vec::new(),
+                        detail,
+                    )
+                }
+                None => {
+                    let place = wake_snapshot
+                        .as_ref()
+                        .map(|w| w.wake_place.clone())
+                        .unwrap_or_else(|| PlaceId::new("unknown"));
+                    let audience = wake_snapshot
+                        .as_ref()
+                        .map(|w| w.visible_scope.audience.clone())
+                        .unwrap_or_else(|| Audience::new([ActorId::new("soul")]));
+                    let mut r = EventRecord::new_root(
+                        EventKind::Failure,
+                        now,
+                        ActorId::new("core"),
+                        place,
+                        audience,
+                        OriginActor::new(core.state().soul_actor_id.clone()),
+                        Taint::Provisional,
+                        NumericFeatures::default(),
+                        payload,
+                        Vec::new(),
+                        detail,
+                    );
+                    if request_id.as_u64() != 0 {
+                        r.caused_by.push(request_id);
+                    }
+                    r
+                }
+            };
             append_and_apply(core, rec)?;
             Ok(Vec::new())
         }

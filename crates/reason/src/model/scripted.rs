@@ -187,6 +187,7 @@ impl ModelProvider for ScriptedModelProvider {
                 status_code: None,
                 failed_wake: None,
                 detail: "scripted model provider queue exhausted with no fallback".to_owned(),
+                raw_text: None,
             })?;
 
         match reply {
@@ -223,6 +224,7 @@ impl ModelProvider for ScriptedModelProvider {
                 status_code,
                 failed_wake: None,
                 detail: redact_secrets(&detail, &[]),
+                raw_text: None,
             }),
         }
     }

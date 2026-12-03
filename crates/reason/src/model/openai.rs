@@ -436,6 +436,7 @@ impl OpenAiModelProvider {
             status_code,
             failed_wake: None,
             detail: self.scrub(raw_detail),
+            raw_text: None,
         }
     }
 }

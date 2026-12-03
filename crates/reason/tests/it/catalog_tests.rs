@@ -12,7 +12,7 @@ fn catalog_lists_every_provider_with_dialect_and_base_url() {
     let expected = [
         ("openai", oa, "https://api.openai.com/v1"),
         ("anthropic", Dialect::MessagesApi, "https://api.anthropic.com/v1"),
-        ("gemini", oa, "https://generativelanguage.googleapis.com/v1beta/openai"),
+        ("gemini", Dialect::GenerateContentApi, "https://generativelanguage.googleapis.com/v1beta"),
         ("openrouter", oa, "https://openrouter.ai/api/v1"),
         ("groq", oa, "https://api.groq.com/openai/v1"),
         ("mistral", oa, "https://api.mistral.ai/v1"),
@@ -74,5 +74,9 @@ fn endpoint_derivation_and_override() {
     assert_eq!(
         catalog::find("anthropic").unwrap().chat_endpoint(None),
         "https://api.anthropic.com/v1/messages"
+    );
+    assert_eq!(
+        catalog::find("gemini").unwrap().chat_endpoint(None),
+        "https://generativelanguage.googleapis.com/v1beta/models"
     );
 }

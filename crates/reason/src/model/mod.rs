@@ -13,21 +13,23 @@ use crate::parse::{
     parse_thought_output_with_options,
 };
 
-pub mod messages;
 pub mod catalog;
 pub mod discovery;
+pub mod generate_content;
+pub mod messages;
 pub mod openai;
 pub mod scripted;
 pub(crate) mod sse;
 
+pub use catalog::{CatalogEntry, Dialect, DiscoveryMode};
+pub use discovery::{DiscoveryError, ModelInfo, ModelList};
+pub use generate_content::{GenerateContentModelConfig, GenerateContentModelProvider};
+pub use messages::{MessagesModelConfig, MessagesModelProvider};
 pub use openai::{
     DEFAULT_OUTPUT_LIMIT_PARAM, ExtraHeaderValue, OpenAiModelConfig, OpenAiModelProvider,
     OutputLimitProfile, PRODUCT_DEFAULT_MAX_OUTPUT_TOKENS, ReasoningEffort, UsageFieldPaths,
     validate_extra_header_name,
 };
-pub use messages::{MessagesModelConfig, MessagesModelProvider};
-pub use catalog::{CatalogEntry, Dialect, DiscoveryMode};
-pub use discovery::{DiscoveryError, ModelInfo, ModelList};
 pub use scripted::{ScriptedModelProvider, ScriptedReply};
 
 /// Message role inside a [`ModelRequest`].
@@ -272,6 +274,8 @@ pub struct ModelCallFailure {
     pub status_code: Option<u16>,
     pub failed_wake: Option<Box<FailedWake>>,
     pub detail: String,
+    #[serde(default)]
+    pub raw_text: Option<String>,
 }
 
 impl ModelCallFailure {
@@ -384,6 +388,7 @@ pub(crate) fn decode_model_response(
                         status_code: Some(200),
                         failed_wake: Some(Box::new(fw)),
                         detail,
+                        raw_text: Some(raw_text),
                     });
                 }
             }
@@ -400,6 +405,7 @@ pub(crate) fn decode_model_response(
                     status_code: Some(200),
                     failed_wake: Some(Box::new(fw)),
                     detail,
+                    raw_text: Some(raw_text),
                 });
             }
         },

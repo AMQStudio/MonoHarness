@@ -1319,6 +1319,7 @@ impl ModelProvider for CostGuardedJudgeProvider<'_> {
                         "CostGuard halted '--live' judge call at USD cap ${:.4}",
                         guard.max_cost_usd.unwrap_or(0.0)
                     ),
+                    raw_text: None,
                 });
             }
             if let Some(limit) = guard.max_tokens
@@ -1343,6 +1344,7 @@ impl ModelProvider for CostGuardedJudgeProvider<'_> {
                         "CostGuard halted '--live' judge call at token limit ({}/{limit})",
                         guard.tokens_used
                     ),
+                    raw_text: None,
                 });
             }
         }

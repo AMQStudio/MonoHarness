@@ -11,7 +11,8 @@ use monoagens_core::{
     EventKind, EventRecord, Input, LogSeq,
 };
 use monoagens_gateway::{
-    Clock, DoorController, GatewayHandle, LifecycleCueEvent, LifecycleCueKind, ValveDoorController,
+    Clock, DoorController, GatewayHandle, LifecycleCueEvent, LifecycleCueKind, RunLog,
+    ValveDoorController,
 };
 use monoagens_protocol::{
     Action, ActionId, ActorId, ApprovalResolveParams, ApprovalResolveResult, Audience, BodyId,
@@ -490,6 +491,123 @@ fn drain_async_chat_outputs(
     printed_any
 }
 
+enum TurnPollOutcome {
+    Replied,
+    SilentProcessed(Option<String>),
+    Failed(String),
+    TimedOut,
+}
+
+fn inspect_turn_events(slice: &[EventRecord]) -> Option<TurnPollOutcome> {
+    let mut has_action = false;
+    let mut thought_text: Option<String> = None;
+    let mut thought_processed = false;
+    for ev in slice {
+        if let Some(EventDetail::Failure {
+            component, detail, ..
+        }) = &ev.detail
+        {
+            return Some(TurnPollOutcome::Failed(format!("[error {component}] {detail}")));
+        }
+        match ev.kind {
+            EventKind::Action => has_action = true,
+            EventKind::Thought => {
+                let t = String::from_utf8_lossy(ev.payload.as_bytes())
+                    .trim()
+                    .to_owned();
+                if !t.is_empty() {
+                    thought_text = Some(t);
+                }
+            }
+            EventKind::Decision => {
+                if let Some(EventDetail::Decision {
+                    outcome: DecisionOutcome::Processed,
+                    ..
+                }) = &ev.detail
+                {
+                    thought_processed = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    if thought_processed && !has_action {
+        return Some(TurnPollOutcome::SilentProcessed(thought_text));
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn wait_for_turn_completion(
+    handle: &GatewayHandle,
+    before_events: usize,
+    max_wait_polls: usize,
+    cue_rx: &mut tokio::sync::mpsc::UnboundedReceiver<LifecycleCueEvent>,
+    rendered_bubbles: &Arc<Mutex<Vec<(String, String)>>>,
+    rendered_cursor: &mut usize,
+    emitted_outputs: &mut Vec<String>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    print_cues: bool,
+    print_bubbles_to_out: bool,
+) -> TurnPollOutcome {
+    for poll in 0..max_wait_polls {
+        while let Ok(cue) = cue_rx.try_recv() {
+            if print_cues {
+                let cue_label = match cue.kind {
+                    LifecycleCueKind::WorkingCue => "working_cue",
+                    LifecycleCueKind::ProgressNote => "progress_note",
+                };
+                let _ = writeln!(err, "[{cue_label}] {}", cue.detail);
+                let _ = err.flush();
+            }
+        }
+        let new_items = {
+            let guard = rendered_bubbles.lock().expect("rendered lock");
+            if guard.len() > *rendered_cursor {
+                let slice = guard[*rendered_cursor..].to_vec();
+                *rendered_cursor = guard.len();
+                slice
+            } else {
+                Vec::new()
+            }
+        };
+        if !new_items.is_empty() {
+            for (_pid, text) in new_items {
+                if print_bubbles_to_out {
+                    let _ = writeln!(out, "Mono> {text}");
+                    let _ = out.flush();
+                }
+                emitted_outputs.push(text);
+            }
+            return TurnPollOutcome::Replied;
+        }
+        if poll > 0 && poll % 4 == 0 {
+            let cur_events = handle.read_events().await.unwrap_or_default();
+            if let Some(slice) = cur_events.get(before_events..)
+                && let Some(outcome) = inspect_turn_events(slice)
+            {
+                return outcome;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    let cur_events = handle.read_events().await.unwrap_or_default();
+    if let Some(slice) = cur_events.get(before_events..)
+        && let Some(outcome) = inspect_turn_events(slice)
+    {
+        return outcome;
+    }
+    TurnPollOutcome::TimedOut
+}
+
+struct ChatSessionResult {
+    outputs: Vec<String>,
+    events: Vec<EventRecord>,
+    batch_errors: Vec<String>,
+}
+
 pub(crate) fn cmd_chat(
     config_path: Option<&Path>,
     json_mode: bool,
@@ -554,16 +672,16 @@ pub(crate) fn cmd_chat(
     let rendered_bubbles = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
     let rendered_clone = Arc::clone(&rendered_bubbles);
 
-    let result: Result<(Vec<String>, Vec<EventRecord>), String> = rt.block_on(async {
+    let result: Result<ChatSessionResult, String> = rt.block_on(async {
         let dynamic_actors_for_doors = Arc::clone(&dynamic_actors);
         let BootedGateway {
             runtime,
             owner_actor,
+            store_dir,
             cfg,
             clock,
             cues,
             _embed_sidecar,
-            ..
         } = boot_gateway_runtime(
             &loaded,
             BootGatewayParams {
@@ -587,6 +705,13 @@ pub(crate) fn cmd_chat(
             |p| p.display().to_string(),
         );
         let handle = runtime.handle();
+        let clock_dyn: Arc<dyn Clock> = Arc::clone(&clock) as Arc<dyn Clock>;
+        let chat_runlog = RunLog::new(
+            clock_dyn,
+            handle.diagnostics().clone(),
+            Some(store_dir.join("logs").join("chat.log")),
+        );
+        chat_runlog.attach_diagnostics(handle.diagnostics());
 
         // Spawn in-process body-cli speaking canonical Waist-2 NDJSON over duplex pipe.
         let (gw_stream, body_stream) = tokio::io::duplex(64 * 1024);
@@ -750,102 +875,54 @@ pub(crate) fn cmd_chat(
                             .as_ref()
                             .is_none_or(|(outcome, _)| *outcome == DecisionOutcome::Go);
                         if expects_reply {
-                            let mut got_reply = false;
-                            let mut failure_msg: Option<String> = None;
-                            for poll in 0..max_wait_polls {
-                                let prev_out_len = emitted_outputs.len();
-                                let _ = drain_async_chat_outputs(
-                                    &mut cue_rx,
-                                    &rendered_bubbles,
-                                    &mut rendered_cursor,
-                                    &mut emitted_outputs,
-                                    out,
-                                    err,
-                                    false,
-                                );
-                                if emitted_outputs.len() > prev_out_len {
-                                    got_reply = true;
-                                    break;
-                                }
-                                if poll > 0 && poll % 40 == 0 {
-                                    let cur_events = handle.read_events().await.unwrap_or_default();
-                                    if let Some(slice) = cur_events.get(before_events..) {
-                                        let mut has_action = false;
-                                        let mut thought_text: Option<String> = None;
-                                        let mut thought_processed = false;
-                                        for ev in slice {
-                                            if let Some(EventDetail::Failure {
-                                                component,
-                                                detail,
-                                                ..
-                                            }) = &ev.detail
-                                            {
-                                                failure_msg =
-                                                    Some(format!("[error {component}] {detail}"));
-                                                break;
-                                            }
-                                            match ev.kind {
-                                                EventKind::Action => has_action = true,
-                                                EventKind::Thought => {
-                                                    let t = String::from_utf8_lossy(
-                                                        ev.payload.as_bytes(),
-                                                    )
-                                                    .trim()
-                                                    .to_owned();
-                                                    if !t.is_empty() {
-                                                        thought_text = Some(t);
-                                                    }
-                                                }
-                                                EventKind::Decision => {
-                                                    if let Some(EventDetail::Decision {
-                                                        outcome: DecisionOutcome::Processed,
-                                                        ..
-                                                    }) = &ev.detail
-                                                    {
-                                                        thought_processed = true;
-                                                    }
-                                                }
-                                                _ => {}
-                                            }
-                                        }
-                                        if failure_msg.is_some() {
-                                            break;
-                                        }
-                                        if thought_processed && !has_action {
-                                            if let Some(t) = thought_text {
-                                                let _ = writeln!(
-                                                    err,
-                                                    "[pikiran Mono (tanpa kirim pesan)] {t}"
-                                                );
-                                            } else {
-                                                let _ = writeln!(
-                                                    err,
-                                                    "[otak] Mono selesai berpikir dan memilih tidak mengirim pesan."
-                                                );
-                                            }
-                                            let _ = err.flush();
-                                            got_reply = true;
-                                            break;
-                                        }
+                            match wait_for_turn_completion(
+                                &handle,
+                                before_events,
+                                max_wait_polls,
+                                &mut cue_rx,
+                                &rendered_bubbles,
+                                &mut rendered_cursor,
+                                &mut emitted_outputs,
+                                out,
+                                err,
+                                true,
+                                true,
+                            )
+                            .await
+                            {
+                                TurnPollOutcome::Replied => {}
+                                TurnPollOutcome::SilentProcessed(thought_text) => {
+                                    if let Some(t) = thought_text {
+                                        let _ = writeln!(
+                                            err,
+                                            "[pikiran Mono (tanpa kirim pesan)] {t}"
+                                        );
+                                    } else {
+                                        let _ = writeln!(
+                                            err,
+                                            "[otak] Mono selesai berpikir dan memilih tidak mengirim pesan."
+                                        );
                                     }
+                                    let _ = err.flush();
                                 }
-                                tokio::time::sleep(Duration::from_millis(5)).await;
-                            }
-                            if let Some(msg) = failure_msg {
-                                let _ = writeln!(err, "{msg}");
-                                let _ = err.flush();
-                            } else if !got_reply {
-                                let _ = writeln!(
-                                    err,
-                                    "[info] belum ada balasan dalam batas waktu (cek log/endpoint LLM)."
-                                );
-                                let _ = err.flush();
+                                TurnPollOutcome::Failed(msg) => {
+                                    let _ = writeln!(err, "{msg}");
+                                    let _ = err.flush();
+                                }
+                                TurnPollOutcome::TimedOut => {
+                                    let _ = writeln!(
+                                        err,
+                                        "[info] belum ada balasan dalam batas waktu (cek log/endpoint LLM)."
+                                    );
+                                    let _ = err.flush();
+                                }
                             }
                         }
                     }
                 }
             }
         } else {
+            let mut batch_errors: Vec<String> = Vec::new();
             for (idx, msg) in batch_inputs.iter().enumerate() {
                 let before_events = handle.read_events().await.unwrap_or_default().len();
                 let now = clock.now();
@@ -874,58 +951,89 @@ pub(crate) fn cmd_chat(
                     continue;
                 }
 
-                // Drain any asynchronous model/action turn briefly without blocking fast responses (d_art = 0 ms).
-                for _ in 0..max_wait_polls {
-                    while let Ok(cue) = cue_rx.try_recv() {
-                        let cue_label = match cue.kind {
-                            LifecycleCueKind::WorkingCue => "working_cue",
-                            LifecycleCueKind::ProgressNote => "progress_note",
-                        };
+                match wait_for_turn_completion(
+                    &handle,
+                    before_events,
+                    max_wait_polls,
+                    &mut cue_rx,
+                    &rendered_bubbles,
+                    &mut rendered_cursor,
+                    &mut emitted_outputs,
+                    out,
+                    err,
+                    !json_mode,
+                    false,
+                )
+                .await
+                {
+                    TurnPollOutcome::Replied | TurnPollOutcome::SilentProcessed(_) => {}
+                    TurnPollOutcome::Failed(msg) => {
                         if !json_mode {
-                            let _ = writeln!(err, "[{cue_label}] {}", cue.detail);
+                            let _ = writeln!(err, "{msg}");
+                            let _ = err.flush();
                         }
+                        batch_errors.push(msg);
                     }
-                    let new_items = {
-                        let guard = rendered_bubbles.lock().expect("rendered lock");
-                        if guard.len() > rendered_cursor {
-                            let slice = guard[rendered_cursor..].to_vec();
-                            rendered_cursor = guard.len();
-                            slice
-                        } else {
-                            Vec::new()
+                    TurnPollOutcome::TimedOut => {
+                        let msg = "[error timeout] timed out waiting for model response".to_owned();
+                        if !json_mode {
+                            let _ = writeln!(err, "{msg}");
+                            let _ = err.flush();
                         }
-                    };
-                    if !new_items.is_empty() {
-                        for (_pid, text) in new_items {
-                            emitted_outputs.push(text);
-                        }
-                        break;
+                        batch_errors.push(msg);
                     }
-                    tokio::time::sleep(Duration::from_millis(5)).await;
                 }
             }
+            let events = handle.read_events().await.unwrap_or_default();
+            runtime.shutdown().await;
+            let _ = &chat_runlog;
+            body_handle.abort();
+            return Ok(ChatSessionResult {
+                outputs: emitted_outputs,
+                events,
+                batch_errors,
+            });
         }
 
         let events = handle.read_events().await.unwrap_or_default();
         runtime.shutdown().await;
+        let _ = &chat_runlog;
         body_handle.abort();
-        Ok((emitted_outputs, events))
+        Ok(ChatSessionResult {
+            outputs: emitted_outputs,
+            events,
+            batch_errors: Vec::new(),
+        })
     });
 
-    let (outputs, events) = result?;
+    let ChatSessionResult {
+        outputs,
+        events,
+        batch_errors,
+    } = result?;
+    let exit_code: u8 = if batch_errors.is_empty() { 0 } else { 1 };
     if json_mode {
-        let payload = json!({
-            "status": "ok",
-            "responses": outputs,
-            "events_recorded": events.len(),
-        });
+        let payload = if batch_errors.is_empty() {
+            json!({
+                "status": "ok",
+                "responses": outputs,
+                "events_recorded": events.len(),
+            })
+        } else {
+            json!({
+                "status": "error",
+                "responses": outputs,
+                "errors": batch_errors,
+                "events_recorded": events.len(),
+            })
+        };
         write_json_pretty(out, &payload)?;
     } else if !is_interactive {
         for text in outputs {
             writeln!(out, "{text}").map_err(|e| e.to_string())?;
         }
     }
-    Ok(0)
+    Ok(exit_code)
 }
 
 #[cfg(test)]

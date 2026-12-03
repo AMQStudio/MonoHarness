@@ -63,6 +63,7 @@ fn serve(n: usize, reply: &'static str) -> (String, Seen) {
 
 const OPENAI_REPLY: &str = r#"{"model":"m","choices":[{"message":{"content":"{\"acts\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
 const MESSAGES_REPLY: &str = r#"{"model":"m","content":[{"type":"text","text":"{\"acts\":[]}"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#;
+const GENERATE_CONTENT_REPLY: &str = r#"{"modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"text":"{\"acts\":[]}"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}"#;
 
 fn cfg(toml: &str) -> GatewayConfig {
     parse_config_str(toml, Path::new("monoagens.toml"), Path::new(".")).expect("config")
@@ -249,4 +250,50 @@ fn unknown_legacy_endpoint_becomes_a_host_named_custom_provider() {
     let entry = monoagens_reason::model::catalog::find("gw-example-com").unwrap();
     assert_eq!(entry.chat_endpoint(None), "https://gw.example.com/v1/chat/completions");
     assert_eq!(env.secrets.api_key_for(entry, |_| None).unwrap().expose(), "k-1");
+}
+
+#[test]
+fn generate_content_dialect_catalog_and_custom_providers_use_native_wire() {
+    let (base, seen) = serve(2, GENERATE_CONTENT_REPLY);
+    let c = cfg(&format!(
+        "version = 1\n[model]\nprovider = \"gemini\"\nmodel = \"m\"\n[model.provider_options]\nbase_url = \"{base}/v1beta\"\n"
+    ));
+    let secrets = monoagens_gateway::parse_secrets_toml_str(
+        "[providers.gemini]\napi_key = \"k-gem\"\n",
+        Path::new("secrets.toml"),
+    )
+    .expect("secrets");
+    let provider = build_provider_from_config(&c, &secrets).expect("provider");
+    assert_eq!(provider.provider_name(), "generate_content_api");
+    invoke(provider.as_ref());
+
+    let custom_cfg = cfg(&format!(
+        "version = 1\n[providers.custom.my-gc]\nbase_url = \"{base}/v1beta\"\ndialect = \"generate_content_api\"\n[model]\nprovider = \"my-gc\"\nmodel = \"m\"\n"
+    ));
+    let custom_secrets = monoagens_gateway::parse_secrets_toml_str(
+        "[providers.my-gc]\napi_key = \"k-custom\"\n",
+        Path::new("secrets.toml"),
+    )
+    .expect("custom secrets");
+    let custom_provider = build_provider_from_config(&custom_cfg, &custom_secrets).expect("custom");
+    assert_eq!(custom_provider.provider_name(), "generate_content_api");
+    invoke(custom_provider.as_ref());
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(
+        seen[0].0.starts_with("POST /v1beta/models/m:generateContent"),
+        "{}",
+        seen[0].0
+    );
+    assert_eq!(header(&seen[0].1, "x-goog-api-key"), Some("k-gem"));
+    assert_eq!(header(&seen[0].1, "authorization"), None);
+    assert!(!seen[0].2.contains("\"store\""));
+
+    assert!(
+        seen[1].0.starts_with("POST /v1beta/models/m:generateContent"),
+        "{}",
+        seen[1].0
+    );
+    assert_eq!(header(&seen[1].1, "x-goog-api-key"), Some("k-custom"));
 }

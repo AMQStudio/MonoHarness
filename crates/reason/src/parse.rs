@@ -173,6 +173,44 @@ pub fn strict_classification_verdict_schema() -> Value {
     schema
 }
 
+/// Converts a strict JSON Schema Draft 2020-12 (`oneOf` + `$schema`) into a
+/// `responseJsonSchema`-compatible schema (`anyOf`, no `$schema`) without altering
+/// [`strict_thought_batch_schema`] or [`strict_classification_verdict_schema`].
+#[must_use]
+pub fn anyof_response_schema(mut schema: Value) -> Value {
+    normalize_anyof_schema(&mut schema);
+    schema
+}
+
+fn normalize_anyof_schema(val: &mut Value) {
+    match val {
+        Value::Object(map) => {
+            map.remove("$schema");
+            if let Some(one_of) = map.remove("oneOf") {
+                match map.get_mut("anyOf") {
+                    Some(Value::Array(existing)) => {
+                        if let Value::Array(items) = one_of {
+                            existing.extend(items);
+                        }
+                    }
+                    _ => {
+                        map.insert("anyOf".to_owned(), one_of);
+                    }
+                }
+            }
+            for child in map.values_mut() {
+                normalize_anyof_schema(child);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                normalize_anyof_schema(item);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn tighten_thought_batch_constraints(val: &mut Value) {
     match val {
         Value::Object(map) => {

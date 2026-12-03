@@ -15,7 +15,7 @@ use monoagens_protocol::{
     Action, ActionCanonicalInput, ActionId, ActorId, Audience, CapabilityId, OpaquePayload,
     OriginActor, Percept, PlaceId, ReceiptOutcome, Taint, TerminationReason, Time,
 };
-use monoagens_reason::{ScriptedModelProvider, ScriptedReply};
+use monoagens_reason::{ProviderFailureClass, ScriptedModelProvider, ScriptedReply};
 use monoagens_store::{SegmentedStore, StoreConfig};
 use monoagens_valve::{canonical_json_bytes, compute_h_act};
 use serde_json::{Value, json};
@@ -912,7 +912,11 @@ fn cli_two_session_prior_change_and_offline_replay_reproduces_both_sessions() {
     assert_eq!(cfg_events.len(), 2, "expected 2 config_loaded events");
     match &cfg_events[0].detail {
         Some(EventDetail::ConfigLoaded { config, .. }) => {
-            assert_eq!(config.as_ref(), &CoreConfig::default());
+            let expected_first = CoreConfig {
+                daily_budget_limit: 10_000.0,
+                ..CoreConfig::default()
+            };
+            assert_eq!(config.as_ref(), &expected_first);
         }
         other => panic!("unexpected first config detail: {other:?}"),
     }
@@ -1326,5 +1330,157 @@ fn bare_binary_non_tty_fails_cleanly_without_hanging() {
     assert!(
         stderr.contains("interactive TUI requires a TTY (without --json)"),
         "unexpected stderr: {stderr}"
+    );
+}
+
+#[test]
+fn cli_chat_batch_failure_exits_nonzero_and_reports_json_and_stderr() {
+    let tmp = TempDir::new().expect("tempdir");
+    let cfg_path = write_scripted_config(tmp.path());
+
+    // 1. JSON mode failure
+    let provider_json = Arc::new(ScriptedModelProvider::from_replies([ScriptedReply::failure(
+        ProviderFailureClass::Authentication,
+        "invalid api key",
+    )]));
+    let mut out_json = Vec::new();
+    let mut err_json = Vec::new();
+    let code_json = run_chat_with_provider(
+        Some(&cfg_path),
+        true,
+        ChatArgs {
+            messages: vec!["hi soul".to_owned()],
+            data_dir: None,
+            ..ChatArgs::default()
+        },
+        Some(provider_json),
+        &mut out_json,
+        &mut err_json,
+    )
+    .expect("chat json failure");
+    assert_eq!(code_json, 1);
+    let parsed: Value = serde_json::from_slice(&out_json).expect("json output");
+    assert_eq!(parsed["status"], "error");
+    let errors = parsed["errors"].as_array().expect("errors array");
+    assert_eq!(errors.len(), 1);
+    assert!(
+        errors[0].as_str().unwrap_or("").contains("[error model]"),
+        "{parsed}"
+    );
+
+    // 2. Text mode failure writes [error model] to stderr and exits 1
+    let provider_text = Arc::new(ScriptedModelProvider::from_replies([ScriptedReply::failure(
+        ProviderFailureClass::Server,
+        "upstream 500",
+    )]));
+    let mut out_text = Vec::new();
+    let mut err_text = Vec::new();
+    let code_text = run_chat_with_provider(
+        Some(&cfg_path),
+        false,
+        ChatArgs {
+            messages: vec!["hi again".to_owned()],
+            data_dir: None,
+            ..ChatArgs::default()
+        },
+        Some(provider_text),
+        &mut out_text,
+        &mut err_text,
+    )
+    .expect("chat text failure");
+    assert_eq!(code_text, 1);
+    let stderr = String::from_utf8_lossy(&err_text);
+    assert!(stderr.contains("[error model]"), "stderr={stderr}");
+}
+
+#[test]
+fn cli_chat_batch_think_only_completes_promptly_with_exit_zero() {
+    let tmp = TempDir::new().expect("tempdir");
+    let cfg_path = write_scripted_config(tmp.path());
+
+    let think_reply = json!({
+        "protocol_version": { "major": 1, "minor": 0 },
+        "acts": [
+            {
+                "act": "think",
+                "thought": "internal reflection only",
+                "motivation": 3,
+                "confidence_0_20": 14,
+                "used_ids": [],
+                "importance": null,
+                "basis": null,
+                "value": null,
+                "cost": null,
+                "domain": null
+            }
+        ]
+    })
+    .to_string();
+    let provider = Arc::new(ScriptedModelProvider::from_replies([ScriptedReply::text(
+        think_reply,
+    )]));
+
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let start = std::time::Instant::now();
+    let code = run_chat_with_provider(
+        Some(&cfg_path),
+        true,
+        ChatArgs {
+            messages: vec!["stay quiet".to_owned()],
+            data_dir: None,
+            ..ChatArgs::default()
+        },
+        Some(provider),
+        &mut out,
+        &mut err,
+    )
+    .expect("chat think-only");
+    let elapsed = start.elapsed();
+
+    assert_eq!(code, 0, "stderr={}", String::from_utf8_lossy(&err));
+    assert!(elapsed.as_millis() < 400, "took too long: {elapsed:?}");
+    let parsed: Value = serde_json::from_slice(&out).expect("json");
+    assert_eq!(parsed["status"], "ok");
+    assert_eq!(parsed["responses"], json!([]));
+}
+
+#[test]
+fn cli_chat_writes_redacted_diagnostics_to_chat_log() {
+    let tmp = TempDir::new().expect("tempdir");
+    let cfg_path = write_scripted_config(tmp.path());
+    let secrets_path = tmp.path().join("secrets.toml");
+    fs::write(&secrets_path, "model_api_key = \"sk-chat-secret-999\"\n").expect("write secrets");
+
+    let provider = Arc::new(ScriptedModelProvider::from_replies([ScriptedReply::failure(
+        ProviderFailureClass::Authentication,
+        "rejected token sk-chat-secret-999",
+    )]));
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = run_chat_with_provider(
+        Some(&cfg_path),
+        true,
+        ChatArgs {
+            messages: vec!["hello".to_owned()],
+            data_dir: None,
+            ..ChatArgs::default()
+        },
+        Some(provider),
+        &mut out,
+        &mut err,
+    )
+    .expect("chat run");
+    assert_eq!(code, 1);
+
+    let log_path = tmp.path().join("data").join("logs").join("chat.log");
+    assert!(log_path.exists(), "expected {} to exist", log_path.display());
+    let log_text = fs::read_to_string(&log_path).expect("read chat.log");
+    assert!(!log_text.trim().is_empty(), "chat.log must not be empty");
+    assert!(log_text.contains("[provider]"), "{log_text}");
+    assert!(log_text.contains("[REDACTED]"), "{log_text}");
+    assert!(
+        !log_text.contains("sk-chat-secret-999"),
+        "secret leaked into chat.log: {log_text}"
     );
 }

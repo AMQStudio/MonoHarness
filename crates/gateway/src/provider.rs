@@ -10,10 +10,10 @@ use monoagens_core::{ContextPlan, Input, ModelPurpose, Store};
 use monoagens_protocol::{EventId, Time};
 use monoagens_reason::model::catalog::{self, Dialect};
 use monoagens_reason::{
-    MessagesModelConfig, MessagesModelProvider,
-    CallOutcome, ModelCallFailure, ModelCallRecord, ModelCallSuccess, ModelOutput, ModelProvider, OpenAiModelConfig,
-    OpenAiModelProvider, ProviderFailureClass, ProviderSecrets, RenderExtras,
-    ScriptedModelProvider, build_model_request_from_plan,
+    CallOutcome, GenerateContentModelConfig, GenerateContentModelProvider, MessagesModelConfig,
+    MessagesModelProvider, ModelCallFailure, ModelCallRecord, ModelCallSuccess, ModelOutput,
+    ModelProvider, OpenAiModelConfig, OpenAiModelProvider, ProviderFailureClass, ProviderSecrets,
+    RenderExtras, ScriptedModelProvider, build_model_request_from_plan,
 };
 
 use crate::clock::{Clock, run_with_clock_timeout};
@@ -236,6 +236,20 @@ fn build_catalog_provider(
             a_cfg.output_limits = config.model.output_limits.clone();
             a_cfg.profile_name = Some(config.model.model.clone());
             let provider = MessagesModelProvider::new(a_cfg)
+                .map_err(|detail| ProviderInitError { detail })?;
+            Ok(Arc::new(provider))
+        }
+        Dialect::GenerateContentApi => {
+            let mut gc_cfg = GenerateContentModelConfig::new(entry.effective_base_url(base), key);
+            gc_cfg.extra_headers = entry
+                .extra_headers
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            gc_cfg.default_timeout_ms = config.runtime.model_timeout_ms.max(1);
+            gc_cfg.output_limits = config.model.output_limits.clone();
+            gc_cfg.profile_name = Some(config.model.model.clone());
+            let provider = GenerateContentModelProvider::new(gc_cfg)
                 .map_err(|detail| ProviderInitError { detail })?;
             Ok(Arc::new(provider))
         }
@@ -791,8 +805,10 @@ impl GatewayModelExecutor {
         );
 
         let (call, _in_flight_guard) = self.turns.register(request_id, purpose);
-        let (res_tx, mut res_rx) =
-            tokio::sync::oneshot::channel::<Result<ModelCallSuccess, ModelCallFailure>>();
+        let (res_tx, mut res_rx) = tokio::sync::oneshot::channel::<(
+            Option<ModelCallFailure>,
+            Result<ModelCallSuccess, ModelCallFailure>,
+        )>();
         let provider = Arc::clone(provider_ref);
         let call_for_worker = Arc::clone(&call);
         let diagnostics = self.diagnostics.clone();
@@ -804,7 +820,8 @@ impl GatewayModelExecutor {
             && self.preview.is_active())
         .then(|| self.preview.clone());
         let _detached = tokio::task::spawn_blocking(move || {
-            let outcome = match &preview {
+            let wall_start = std::time::Instant::now();
+            let attempt1 = match &preview {
                 Some(hub) => {
                     let id = call_for_worker.request_id.as_u64();
                     let mut extractor = crate::preview::DraftExtractor::new(hub.place());
@@ -822,6 +839,27 @@ impl GatewayModelExecutor {
                 }
                 None => provider.invoke(&req),
             };
+            let (first_failure, outcome) = match attempt1 {
+                Err(first_err)
+                    if matches!(purpose, ModelPurpose::Reason | ModelPurpose::Consolidate)
+                        && first_err.class == ProviderFailureClass::InvalidOutput
+                        && first_err.failed_wake.is_some()
+                        && !call_for_worker.is_claimed() =>
+                {
+                    let elapsed_ms = wall_start.elapsed().as_millis() as u64;
+                    let remaining_ms = timeout_ms.saturating_sub(elapsed_ms);
+                    if remaining_ms > 500
+                        && let Some(fw) = first_err.failed_wake.as_deref()
+                    {
+                        let repair_req = build_repair_request(&req, &first_err, fw, remaining_ms);
+                        let attempt2 = provider.invoke(&repair_req);
+                        (Some(first_err), attempt2)
+                    } else {
+                        (None, Err(first_err))
+                    }
+                }
+                other => (None, other),
+            };
             let won = call_for_worker.try_claim();
             if let Some(hub) = &preview {
                 let end = match (&outcome, won) {
@@ -835,7 +873,7 @@ impl GatewayModelExecutor {
                 });
             }
             if won {
-                let _ = res_tx.send(outcome);
+                let _ = res_tx.send((first_failure, outcome));
             } else {
                 diagnostics.log(
                     clock.now(),
@@ -894,56 +932,88 @@ impl GatewayModelExecutor {
                     reason: self.diagnostics.redact(&msg),
                 })
             }
-            Ok(Ok(success)) => {
-                let tokens = success.record.usage.map_or(0, |u| u.total_tokens);
-                let (_used, _limit) = self.budget.record_call(
-                    self.clock.now(),
-                    purpose,
-                    &route_label,
-                    &model,
-                    success.record.usage,
-                );
-                self.diagnostics.record_model_call(success.record.clone());
-                self.diagnostics.log(
-                    self.clock.now(),
-                    LogLevel::Info,
-                    "gateway.model",
-                    &format!(
-                        "model call ok provider={} model={} purpose={:?} tokens={} cached={:?} latency_ms={}",
-                        success.record.provider,
-                        success.record.model,
-                        success.record.purpose,
-                        tokens,
-                        success.record.usage.and_then(|u| u.cached_tokens),
-                        success.record.latency_ms
-                    ),
-                );
-                Some(match success.output {
-                    ModelOutput::ThoughtActs(parsed) => Input::ModelResult {
-                        request_id,
-                        acts: parsed.acts,
-                    },
-                    ModelOutput::Verdict(verdict) => Input::ClassifyResult {
-                        request_id,
-                        verdict,
-                    },
-                })
-            }
-            Ok(Err(failure)) => {
-                let mut record = *failure.record.clone();
-                record.model = self.diagnostics.redact(&record.model);
-                self.diagnostics.record_model_call(record);
-                let redacted_reason = self.diagnostics.redact(&failure.to_string());
-                self.diagnostics.log(
-                    self.clock.now(),
-                    LogLevel::Warn,
-                    "gateway.model",
-                    &redacted_reason,
-                );
-                Some(Input::ModelFailure {
-                    request_id,
-                    reason: redacted_reason,
-                })
+            Ok((first_failure, final_outcome)) => {
+                if let Some(first) = first_failure {
+                    let _ = self.budget.record_call(
+                        self.clock.now(),
+                        purpose,
+                        &route_label,
+                        &model,
+                        first.record.usage,
+                    );
+                    let mut record = *first.record.clone();
+                    record.model = self.diagnostics.redact(&record.model);
+                    self.diagnostics.record_model_call(record);
+                    let redacted_reason = self.diagnostics.redact(&first.to_string());
+                    self.diagnostics.log(
+                        self.clock.now(),
+                        LogLevel::Warn,
+                        "gateway.model",
+                        &format!("schema repair retry after invalid output: {redacted_reason}"),
+                    );
+                }
+                match final_outcome {
+                    Ok(success) => {
+                        let tokens = success.record.usage.map_or(0, |u| u.total_tokens);
+                        let (_used, _limit) = self.budget.record_call(
+                            self.clock.now(),
+                            purpose,
+                            &route_label,
+                            &model,
+                            success.record.usage,
+                        );
+                        self.diagnostics.record_model_call(success.record.clone());
+                        self.diagnostics.log(
+                            self.clock.now(),
+                            LogLevel::Info,
+                            "gateway.model",
+                            &format!(
+                                "model call ok provider={} model={} purpose={:?} tokens={} cached={:?} latency_ms={}",
+                                success.record.provider,
+                                success.record.model,
+                                success.record.purpose,
+                                tokens,
+                                success.record.usage.and_then(|u| u.cached_tokens),
+                                success.record.latency_ms
+                            ),
+                        );
+                        Some(match success.output {
+                            ModelOutput::ThoughtActs(parsed) => Input::ModelResult {
+                                request_id,
+                                acts: parsed.acts,
+                            },
+                            ModelOutput::Verdict(verdict) => Input::ClassifyResult {
+                                request_id,
+                                verdict,
+                            },
+                        })
+                    }
+                    Err(failure) => {
+                        if failure.record.usage.is_some() {
+                            let _ = self.budget.record_call(
+                                self.clock.now(),
+                                purpose,
+                                &route_label,
+                                &model,
+                                failure.record.usage,
+                            );
+                        }
+                        let mut record = *failure.record.clone();
+                        record.model = self.diagnostics.redact(&record.model);
+                        self.diagnostics.record_model_call(record);
+                        let redacted_reason = self.diagnostics.redact(&failure.to_string());
+                        self.diagnostics.log(
+                            self.clock.now(),
+                            LogLevel::Warn,
+                            "gateway.model",
+                            &redacted_reason,
+                        );
+                        Some(Input::ModelFailure {
+                            request_id,
+                            reason: redacted_reason,
+                        })
+                    }
+                }
             }
         }
     }
@@ -985,6 +1055,52 @@ impl GatewayModelExecutor {
     pub fn budget(&self) -> &DailyBudgetTracker {
         &self.budget
     }
+}
+
+fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn build_repair_request(
+    req: &monoagens_reason::ModelRequest,
+    failure: &ModelCallFailure,
+    fw: &monoagens_reason::FailedWake,
+    remaining_ms: u64,
+) -> monoagens_reason::ModelRequest {
+    let mut repair = req.clone();
+    repair.timeout_ms = remaining_ms;
+    let assistant_text = failure
+        .raw_text
+        .as_deref()
+        .map(|s| truncate_utf8(s, 4096).to_owned())
+        .unwrap_or_else(|| failure.detail.clone());
+    let act_hint = if fw.field.ends_with(".act") {
+        " Valid `act` values are \"think\", \"act\", \"expect\", or \"update_belief\" \
+         (for capabilities such as \"chat.speak\", set \"act\": \"act\" and put the capability in \"capability_id\")."
+    } else {
+        ""
+    };
+    let user_prompt = format!(
+        "Your previous JSON output failed schema validation on field '{}': {}.{} \
+         Return corrected JSON matching the schema with no commentary.",
+        fw.field, fw.reason, act_hint
+    );
+    repair.messages.push(monoagens_reason::ModelMessage::text(
+        monoagens_reason::MessageRole::Assistant,
+        assistant_text,
+    ));
+    repair.messages.push(monoagens_reason::ModelMessage::text(
+        monoagens_reason::MessageRole::User,
+        user_prompt,
+    ));
+    repair
 }
 
 /// Stable provider-visible conversation id for `key` (a place, or a TUI chat id): the value

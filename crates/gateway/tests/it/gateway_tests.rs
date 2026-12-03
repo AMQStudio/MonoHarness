@@ -2404,3 +2404,221 @@ fn waist2_attested_oob_body_approval_resolve_deny_and_restart_replay() {
     replayed_valve.replay_from_events(&persisted);
     assert!(replayed_valve.approval_manager().pending().is_empty());
 }
+
+#[test]
+fn schema_repair_retry_recovers_wrong_act_kind_once_and_stops_after_two_failures() {
+    use monoagens_gateway::{
+        CueRecorder, DailyBudgetTracker, DiagnosticSink, GatewayModelExecutor, VirtualClock,
+    };
+    use monoagens_protocol::EventId;
+    use monoagens_reason::{MessagePart, ModelRequest, ScriptedModelProvider, ScriptedReply, TokenUsage};
+    use std::sync::{Arc, Mutex};
+
+    struct CapturingScripted {
+        inner: ScriptedModelProvider,
+        seen: Arc<Mutex<Vec<ModelRequest>>>,
+    }
+    impl ModelProvider for CapturingScripted {
+        fn provider_name(&self) -> &str {
+            self.inner.provider_name()
+        }
+        fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
+            self.seen.lock().unwrap().push(request.clone());
+            self.inner.invoke(request)
+        }
+    }
+
+    let invalid_act = serde_json::json!({
+        "protocol_version": { "major": 1, "minor": 0 },
+        "acts": [{
+            "act": "chat.speak",
+            "capability_id": "chat.speak",
+            "places": ["cli:terminal"],
+            "people": ["per_owner"],
+            "payload": "hello",
+            "motivation": 4,
+            "confidence_0_20": 16,
+            "used_ids": [],
+            "expected": null,
+            "domain": null
+        }]
+    })
+    .to_string();
+    let valid_act = serde_json::json!({
+        "protocol_version": { "major": 1, "minor": 0 },
+        "acts": [{
+            "act": "act",
+            "capability_id": "chat.speak",
+            "places": ["cli:terminal"],
+            "people": ["per_owner"],
+            "payload": "hello",
+            "motivation": 4,
+            "confidence_0_20": 16,
+            "used_ids": [],
+            "expected": null,
+            "domain": null
+        }]
+    })
+    .to_string();
+
+    let usage_a = TokenUsage {
+        input_tokens: 10,
+        output_tokens: 5,
+        cached_tokens: None,
+        reasoning_tokens: None,
+        total_tokens: 15,
+    };
+    let usage_b = TokenUsage {
+        input_tokens: 20,
+        output_tokens: 6,
+        cached_tokens: None,
+        reasoning_tokens: None,
+        total_tokens: 26,
+    };
+
+    let cfg = default_test_config(ModelProviderKind::Scripted);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+
+    // Case 1: invalid act on attempt 1, valid act on attempt 2 -> recovers with 2 calls recorded.
+    let seen1 = Arc::new(Mutex::new(Vec::new()));
+    let provider1 = Arc::new(CapturingScripted {
+        inner: ScriptedModelProvider::from_replies([
+            ScriptedReply::RawText {
+                text: invalid_act.clone(),
+                usage: usage_a,
+                latency_ms: 1,
+            },
+            ScriptedReply::RawText {
+                text: valid_act,
+                usage: usage_b,
+                latency_ms: 1,
+            },
+        ]),
+        seen: Arc::clone(&seen1),
+    });
+
+    rt.block_on(async {
+        let clock = Arc::new(VirtualClock::new(Time::from_millis(10_000)));
+        let diag = DiagnosticSink::new(&ProviderSecrets::default());
+        let exec = GatewayModelExecutor::with_provider(
+            provider1,
+            &cfg,
+            DailyBudgetTracker::new(clock.now(), 100_000),
+            diag.clone(),
+            CueRecorder::new(),
+            Arc::clone(&clock) as Arc<dyn Clock>,
+        );
+        let req = ModelRequest::text(
+            EventId::new(42),
+            ModelPurpose::Reason,
+            "test-model",
+            "sys",
+            "hi",
+        );
+        let out = exec.execute_prepared_cancellable(req).await.expect("input");
+        assert!(matches!(out, Input::ModelResult { request_id, .. } if request_id == EventId::new(42)));
+        assert_eq!(seen1.lock().unwrap().len(), 2);
+        let repair_prompt = seen1.lock().unwrap()[1]
+            .messages
+            .iter()
+            .flat_map(|m| &m.parts)
+            .filter_map(|p| match p {
+                MessagePart::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(repair_prompt.contains("acts[0].act"), "{repair_prompt}");
+        assert!(repair_prompt.contains("chat.speak"), "{repair_prompt}");
+        assert_eq!(diag.model_calls().len(), 2);
+        let (used, _) = exec.budget().snapshot(clock.now());
+        assert_eq!(used, 41);
+    });
+
+    // Case 2: both attempts fail schema validation -> stops after 2 calls and emits ModelFailure.
+    let seen2 = Arc::new(Mutex::new(Vec::new()));
+    let provider2 = Arc::new(CapturingScripted {
+        inner: ScriptedModelProvider::from_replies([
+            ScriptedReply::RawText {
+                text: invalid_act.clone(),
+                usage: usage_a,
+                latency_ms: 1,
+            },
+            ScriptedReply::RawText {
+                text: invalid_act,
+                usage: usage_b,
+                latency_ms: 1,
+            },
+            ScriptedReply::text(r#"{"acts":[]}"#),
+        ]),
+        seen: Arc::clone(&seen2),
+    });
+
+    rt.block_on(async {
+        let clock = Arc::new(VirtualClock::new(Time::from_millis(10_000)));
+        let diag = DiagnosticSink::new(&ProviderSecrets::default());
+        let exec = GatewayModelExecutor::with_provider(
+            provider2,
+            &cfg,
+            DailyBudgetTracker::new(clock.now(), 100_000),
+            diag.clone(),
+            CueRecorder::new(),
+            Arc::clone(&clock) as Arc<dyn Clock>,
+        );
+        let req = ModelRequest::text(
+            EventId::new(43),
+            ModelPurpose::Reason,
+            "test-model",
+            "sys",
+            "hi",
+        );
+        let out = exec.execute_prepared_cancellable(req).await.expect("input");
+        assert!(matches!(out, Input::ModelFailure { request_id, .. } if request_id == EventId::new(43)));
+        assert_eq!(seen2.lock().unwrap().len(), 2);
+        assert_eq!(diag.model_calls().len(), 2);
+        let (used, _) = exec.budget().snapshot(clock.now());
+        assert_eq!(used, 41);
+    });
+}
+
+#[tokio::test]
+async fn config_loaded_carries_configured_daily_token_budget() {
+    let parsed_cfg = parse_config_str(
+        "version = 1\n[model]\nprovider = \"scripted\"\nmodel = \"m\"\ndaily_token_budget = 2000000\n",
+        Path::new("monoagens.toml"),
+        Path::new("."),
+    )
+    .expect("valid config");
+
+    let rt = GatewayRuntime::start_with_configured_core(
+        parsed_cfg,
+        &ProviderSecrets::default(),
+        || Ok(MemStore::new()),
+        NoopDoors,
+        GatewayOptions {
+            clock: Arc::new(VirtualClock::new(Time::from_millis(1_000))),
+            provider: Some(Arc::new(ScriptedModelProvider::new())),
+            diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
+            cues: CueRecorder::new(),
+            seams: GatewaySeams::default(),
+        },
+    )
+    .await
+    .expect("start gateway");
+
+    let events = rt.handle().read_events().await.expect("read events");
+    let loaded_ev = events
+        .iter()
+        .find(|e| e.kind == EventKind::ConfigLoaded)
+        .expect("config_loaded event recorded");
+    match &loaded_ev.detail {
+        Some(monoagens_core::EventDetail::ConfigLoaded { config, .. }) => {
+            assert!((config.daily_budget_limit - 2_000_000.0).abs() < 1e-6);
+        }
+        other => panic!("unexpected detail {other:?}"),
+    }
+    rt.shutdown().await;
+}

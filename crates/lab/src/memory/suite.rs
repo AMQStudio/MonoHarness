@@ -1623,6 +1623,7 @@ impl ModelProvider for DryRunScriptedProvider {
                     status_code: Some(200),
                     failed_wake: Some(Box::new(fw.clone())),
                     detail: fw.to_string(),
+                    raw_text: Some(raw.clone()),
                 }
             })?;
             crate::reason_seam::model::ModelOutput::Verdict(verdict)
@@ -1645,6 +1646,7 @@ impl ModelProvider for DryRunScriptedProvider {
                     status_code: Some(200),
                     failed_wake: Some(Box::new(fw.clone())),
                     detail: fw.to_string(),
+                    raw_text: Some(raw.clone()),
                 }
             })?;
             crate::reason_seam::model::ModelOutput::ThoughtActs(acts)

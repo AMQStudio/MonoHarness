@@ -486,6 +486,7 @@ impl GatewayConfig {
     pub fn load_core_config(&self) -> Result<LoadedCoreConfig, ConfigLoadError> {
         let mut loaded = load_core_config_or_default(self.soul.core_config.as_deref())?;
         loaded.config.seed = self.soul.seed;
+        loaded.config.daily_budget_limit = self.model.daily_token_budget as f64;
         if let Some(mp) = &self.soul.model_path {
             loaded.config.model_path = Some(mp.display().to_string());
         }
@@ -1275,11 +1276,14 @@ fn parse_config_document(doc: &DocumentMut) -> Result<GatewayConfig, ConfigError
             let dialect = match get_opt_str(tbl, "dialect", &format!("{key}.dialect"))?.as_deref() {
                 None | Some("openai_chat") => monoagens_reason::model::catalog::Dialect::OpenAiChat,
                 Some("messages_api") => monoagens_reason::model::catalog::Dialect::MessagesApi,
+                Some("generate_content_api") => {
+                    monoagens_reason::model::catalog::Dialect::GenerateContentApi
+                }
                 Some(other) => {
                     return Err(ConfigError::InvalidValue {
                         key: format!("{key}.dialect"),
                         value: other.to_owned(),
-                        expected: "'openai_chat' or 'messages_api'",
+                        expected: "'openai_chat', 'messages_api', or 'generate_content_api'",
                     });
                 }
             };
