@@ -88,10 +88,12 @@ jobs:
       - name: cargo-deny check
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          command: -L error check
+          command: check
+          log-level: error
+          arguments: ""
 
       - name: Gitleaks secret scan
-        uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITLEAKS_CONFIG: .gitleaks.toml
+        run: |
+          GL_URL=$(curl -sSf https://api.github.com/repos/gitleaks/gitleaks/releases/latest | grep -oE 'https://[^"]+_linux_x64\.tar\.gz' | head -n 1)
+          curl -sSfL "$GL_URL" | tar -xz -C /usr/local/bin gitleaks
+          gitleaks dir --config .gitleaks.toml --no-banner --redact .
