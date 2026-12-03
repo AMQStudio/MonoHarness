@@ -30,3 +30,6 @@ toml_edit = "0.25.19"
 portable-pty = "0.9"
 tempfile = { workspace = true }
 vt100 = "0.18"
+
+[lints]
+workspace = true

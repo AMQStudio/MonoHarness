@@ -1,0 +1,40 @@
+[package]
+name = "monoagens-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+libfuzzer-sys = "0.4"
+monoagens-gateway = { path = "../crates/gateway" }
+monoagens-protocol = { path = "../crates/protocol" }
+monoagens-valve = { path = "../crates/valve" }
+serde_json = "1"
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "waist2_envelope"
+path = "fuzz_targets/waist2_envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gateway_config_and_identity"
+path = "fuzz_targets/gateway_config_and_identity.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "valve_rbac_and_taint"
+path = "fuzz_targets/valve_rbac_and_taint.rs"
+test = false
+doc = false
+bench = false

@@ -20,3 +20,6 @@ tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "io-util", 
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+[lints]
+workspace = true

@@ -17,3 +17,6 @@ webrtc-vad = "0.4"
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+[lints]
+workspace = true

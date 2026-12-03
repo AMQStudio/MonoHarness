@@ -21,3 +21,6 @@ serde_json = { workspace = true }
 name = "monoagens-openrpc-gen"
 path = "src/bin/gen_openrpc.rs"
 required-features = ["schema"]
+
+[lints]
+workspace = true

@@ -1,0 +1,37 @@
+title = "MonoAgens Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Ignore gitignored local files, build/venv/index artifacts, lockfiles, and sealed lab data"
+paths = [
+  '''^\.env$''',
+  '''^\.codegraph/''',
+  '''^target/''',
+  '''^fuzz/target/''',
+  '''^fuzz/Cargo\.lock$''',
+  '''^training/\.venv/''',
+  '''^lab/scenarios/sealed/''',
+  '''^lab/datasets/''',
+  '''^lab/runs/''',
+  '''^Cargo\.lock$''',
+  '''^training/uv\.lock$''',
+  '''^sdk/typescript/package-lock\.json$''',
+  '''^docs/eval-logs/''',
+]
+
+[[allowlists]]
+description = "Ignore config key name soul.expected_blake3"
+regexes = [
+  '''soul\.expected_blake3''',
+]
+
+[[allowlists]]
+description = "Ignore synthetic test fixture secret placeholders inside test files"
+paths = [
+  '''/tests/''',
+]
+regexes = [
+  '''(?i)(sk-test|sk-fake|sk-mock|sk-dummy|sk-canary|sk-env-secret|sk-top-secret|tg-secret-from-secrets-toml|tavily-stdin-secret|tvly-secret|tg-bot-token-secret|test-api-key|fake-api-key|example-key|placeholder|REDACTED)''',
+]

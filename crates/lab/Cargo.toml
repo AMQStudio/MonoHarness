@@ -36,3 +36,6 @@ rusqlite = { workspace = true }
 [[bench]]
 name = "r40_scale"
 harness = false
+
+[lints]
+workspace = true

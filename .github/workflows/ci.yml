@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  rust-check-and-test:
+    name: Clippy, Tests & Conformance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Install system dependencies (cvc5, mold, clang)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang mold cvc5
+
+      - name: Configure fast linker (mold)
+        run: |
+          mkdir -p ~/.cargo
+          cat <<'EOF' >> ~/.cargo/config.toml
+          [target.x86_64-unknown-linux-gnu]
+          linker = "clang"
+          rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+          EOF
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+
+      - name: Clippy (workspace, sdk/rust, plugins/whatsapp)
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy --manifest-path sdk/rust/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --manifest-path plugins/whatsapp/Cargo.toml --all-targets -- -D warnings
+
+      - name: Test workspace, sdk/rust, and plugins/whatsapp
+        run: |
+          cargo nextest run --workspace --exclude monoagens-lab
+          cargo nextest run -p monoagens-lab --lib
+          cargo nextest run --manifest-path sdk/rust/Cargo.toml
+          cargo nextest run --manifest-path plugins/whatsapp/Cargo.toml
+
+      - name: Phase-3 Waist-2 Conformance Matrix
+        run: |
+          cargo build --bin monoagens-conformance --bin tck-core-harness \
+            --bin body-cli --bin body-mcp-bridge --bin body-sim-actuator \
+            --bin plugin-a2a-bridge --bin body-voice --bin cleanroom-body \
+            --bin plugin-ros2-bridge
+          for profile in neutral neural-mingru neural-gdn2; do
+            ./target/debug/monoagens-conformance core \
+              --target ./target/debug/tck-core-harness \
+              --target-arg --core-profile --target-arg "$profile" \
+              --level should >/dev/null
+          done
+          for bin in body-cli body-mcp-bridge body-sim-actuator plugin-a2a-bridge body-voice cleanroom-body; do
+            ./target/debug/monoagens-conformance body --target "./target/debug/$bin" --level should >/dev/null
+          done
+          ./target/debug/monoagens-conformance body \
+            --target ./target/debug/plugin-ros2-bridge \
+            --target-arg --mock-in-memory --level should >/dev/null
+
+  security:
+    name: Security (cargo-deny & gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: cargo-deny check
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: -L error check
+
+      - name: Gitleaks secret scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml

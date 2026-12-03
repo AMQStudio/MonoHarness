@@ -24,3 +24,6 @@ toml_edit = "0.25.19"
 proptest = { workspace = true }
 tempfile = { workspace = true }
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros"] }
+
+[lints]
+workspace = true

@@ -1250,6 +1250,7 @@ fn extra_headers_support_literal_env_and_conversation_id_and_guard_protocol_head
 
     let env_key = "MONOAGENS_TEST_EXTRA_HEADER_VAL";
     // SAFETY: test-local env var set before provider construction in single-threaded test.
+    #[allow(unsafe_code)]
     unsafe {
         std::env::set_var(env_key, "env-secret-value");
     }
