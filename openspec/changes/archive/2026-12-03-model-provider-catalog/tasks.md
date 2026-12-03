@@ -36,4 +36,4 @@
 
 ## 6. Finish
 - [x] 6.1 Extend `scripts/tui-smoke.sh`: `/model` opens, search narrows the list (fake provider server). Acceptance: script exits 0.
-- [ ] 6.2 `openspec validate model-provider-catalog --strict`; GitNexus `detect_changes --scope all` reviewed; `cargo test` for touched crates; clippy as in the rules above.
+- [x] 6.2 `openspec validate model-provider-catalog --strict`; CodeGraph replaced GitNexus; `cargo test` (`monoagens-reason` 56/56, `monoagens-tui` 153/153, `monoagens-gateway` 126/126) and `cargo clippy --workspace --all-targets -- -D warnings` passed (verified by `@waist-conformance`).
