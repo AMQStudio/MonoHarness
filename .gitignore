@@ -32,3 +32,7 @@ training/cache/
 training/artifacts/*.safetensors
 training/artifacts/*.pt
 training/artifacts/*.ckpt
+
+# CodeGraph local index
+.codegraph/
+.codegraph-*/
