@@ -94,6 +94,7 @@ jobs:
 
       - name: Gitleaks secret scan
         run: |
+          mkdir -p "$HOME/.local/bin"
           GL_URL=$(curl -sSf https://api.github.com/repos/gitleaks/gitleaks/releases/latest | grep -oE 'https://[^"]+_linux_x64\.tar\.gz' | head -n 1)
-          curl -sSfL "$GL_URL" | tar -xz -C /usr/local/bin gitleaks
-          gitleaks dir --config .gitleaks.toml --no-banner --redact .
+          curl -sSfL "$GL_URL" | tar -xz -C "$HOME/.local/bin" gitleaks
+          "$HOME/.local/bin/gitleaks" dir --config .gitleaks.toml --no-banner --redact .
