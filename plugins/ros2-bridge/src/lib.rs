@@ -81,6 +81,28 @@ pub trait Ros2Backend {
     fn call_service(&mut self, service: &str, payload: &[u8]) -> Result<Vec<u8>, String>;
 }
 
+/// Deterministic in-memory [`Ros2Backend`] double for offline Waist-2 conformance and unit tests.
+///
+/// Never connects to live ROS 2 DDS; used only in tests or explicit `--mock-in-memory` mode.
+#[derive(Debug, Default, Clone)]
+pub struct InMemoryRos2Backend {
+    pub published: Vec<(String, Vec<u8>)>,
+    pub service_calls: Vec<(String, Vec<u8>)>,
+}
+
+impl Ros2Backend for InMemoryRos2Backend {
+    fn publish(&mut self, topic: &str, payload: &[u8]) -> Result<(), String> {
+        self.published.push((topic.to_owned(), payload.to_vec()));
+        Ok(())
+    }
+
+    fn call_service(&mut self, service: &str, payload: &[u8]) -> Result<Vec<u8>, String> {
+        self.service_calls
+            .push((service.to_owned(), payload.to_vec()));
+        Ok(b"srv_ok".to_vec())
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Ros2TargetKind {
     Topic(String),

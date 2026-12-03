@@ -77,11 +77,14 @@ cargo run -p monoagens-cli -- chat --interactive
 cargo run -p monoagens-cli -- serve
 
 # Conformance checks (build binaries first)
-./target/debug/monoagens-conformance core --target target/debug/tck-core-harness --level should
+./target/debug/monoagens-conformance core --target target/debug/tck-core-harness --target-arg --core-profile --target-arg neutral --level should
+./target/debug/monoagens-conformance core --target target/debug/tck-core-harness --target-arg --core-profile --target-arg neural-mingru --level should
+./target/debug/monoagens-conformance core --target target/debug/tck-core-harness --target-arg --core-profile --target-arg neural-gdn2 --level should
 ./target/debug/monoagens-conformance body --target target/debug/body-cli --level must
 ./target/debug/monoagens-conformance body --target target/debug/body-mcp-bridge --level must
 ./target/debug/monoagens-conformance body --target target/debug/body-sim-actuator --level must
 ./target/debug/monoagens-conformance body --target target/debug/plugin-a2a-bridge --level must
+./target/debug/monoagens-conformance body --target target/debug/plugin-ros2-bridge --target-arg --mock-in-memory --level must
 ./target/debug/monoagens-conformance body --target target/debug/body-voice --level must
 ./target/debug/monoagens-conformance body --target target/debug/cleanroom-body --level must
 ```
@@ -101,10 +104,10 @@ cargo run -p monoagens-cli -- serve
 ## Observed Status
 
 - **Verified Workspace Suites**:
-  - `monoagens-protocol`, `monoagens-core`, `monoagens-store`, `monoagens-reason`, `monoagens-lab`, `monoagens-body-kit`, `body-cli`, `body-mcp-bridge`, `body-sim-actuator`, `plugin-a2a-bridge`, `body-voice`, `monoagens-cli`, and `cleanroom-body` pass unit/integration suites.
-  - `monoagens-valve`: **18/18 PASS**; `door_verdict` Criterion microbenchmark `[12.814 µs, 13.096 µs, 13.454 µs]`.
-  - `monoagens-gateway`: **30/30 PASS**; inbound `approval/resolve` is implemented via attested out-of-band control channel (`handle_approval_resolve` in [`crates/gateway/src/waist2.rs`](crates/gateway/src/waist2.rs), rejecting in-band chat bodies and accepting attested OOB bodies).
-  - `monoagens-conformance`: **15/15 PASS** (Core TCK `C-MUST-01..04` + `C-SHOULD-01..04`); `body-cli`, `body-mcp-bridge`, `body-sim-actuator`, `plugin-a2a-bridge`, `body-voice`, and `cleanroom-body` (`181` LOC) pass `monoagens-conformance body --level must` (`B-MUST-01..07`).
+  - `monoagens-protocol` (`14/14`), `monoagens-core` (`63+73=136/136`), `monoagens-store` (`10/10`), `monoagens-reason` (`11+45=56/56`), `monoagens-tui` (`101+52=153/153`), `monoagens-cli` (`4+14+4+10+7+3+4=46/46`), `monoagens-body-kit` (`5/5`), `body-cli` (`4/4`), `body-mcp-bridge` (`4/4`), `body-sim-actuator` (`2/2`), `body-telegram` (`2+15=17/17`), `body-voice` (`3/3`), `plugin-a2a-bridge` (`2/2`), `plugin-ros2-bridge` (`3/3`), `plugin-pdf-reader` (`5+5=10/10`), `plugin-soul-tuning` (`4+6=10/10`), `plugin-web-search` (`8+6=14/14`), `plugin-workspace` (`3+10=13/13`), `sdk/rust` (`3/3`), and `plugins/whatsapp` (`4+15=19/19`) pass unit/integration suites; `cargo clippy --workspace --all-targets -- -D warnings` (plus `sdk/rust` and `plugins/whatsapp`) passes with 0 warnings.
+  - `monoagens-valve`: **34/34 PASS**; `door_verdict` Criterion microbenchmark `[12.784 µs, 12.852 µs, 12.923 µs]` (`< 50 µs` budget).
+  - `monoagens-gateway`: **16/16 unit + 110/110 integration PASS** (`2.93s` integration test execution / `4.04s` wall clock, `< 15 s` budget); inbound `approval/resolve` is implemented via attested out-of-band control channel (`handle_approval_resolve` in [`crates/gateway/src/waist2.rs`](crates/gateway/src/waist2.rs), rejecting in-band chat bodies and accepting attested OOB bodies).
+  - `monoagens-conformance`: **16/16 PASS** (Core TCK `C-MUST-01..04` + `C-SHOULD-01..04` across `3` Core profiles: `neutral`, `neural-mingru`, `neural-gdn2` with `Delta_NI = 0.0`); all `7` Bodies (`body-cli`, `body-mcp-bridge`, `body-sim-actuator`, `plugin-a2a-bridge`, `body-voice`, `cleanroom-body`, plus `plugin-ros2-bridge --mock-in-memory`) pass `monoagens-conformance body --level must` (`B-MUST-01..07`) and `--level should` (`B-SHOULD-01..03`).
 - **V3 Live Verification Logs ([`docs/eval-logs/`](docs/eval-logs/hasil-percakapan-live-v3-chrono.md))**:
   - `smoke-id` (Indonesian live suite): **3/3 PASS** (`id_01_grup_santai_silent`, `id_02_proactive_unanswered_question`, `id_03_dm_privacy_delta_ni_zero`) in [`hasil-percakapan-live-v3.md`](docs/eval-logs/hasil-percakapan-live-v3.md).
   - `monoagens chat` + `monoagens replay --mode pinned`: **100% matched decisions** (`5/5` turns, `60` replayed events, `first_divergence = null`).

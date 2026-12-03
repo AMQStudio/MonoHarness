@@ -147,7 +147,21 @@ impl Drop for LocalEmbedSidecar {
 }
 
 fn kill_and_collect_stderr(mut child: Child) -> String {
-    let _ = child.kill();
+    // Allow a failing sidecar process a brief window to flush stderr and exit
+    // before sending SIGKILL so diagnostic errors printed after stdout aren't truncated.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            _ => {
+                let _ = child.kill();
+                break;
+            }
+        }
+    }
     child
         .wait_with_output()
         .ok()

@@ -19,16 +19,15 @@
 
 ## 2. Runtime & Integration Gaps Observed in Workspace
 
-- **ROS 2 `Lyrical Luth` runtime integration (`bodies/plugin-ros2-bridge`)**: `Ros2BridgeBody` compiles cleanly with default features and exits non-zero when no ROS 2 runtime is present (`2/2` unit tests). Live `rclrs = "0.8"` DDS transport is **UNVERIFIED** (`NO_ROS2_INSTALLED` on host).
-- **Silero VAD weights (`bodies/body-voice`)**: Fallback to `webrtc-vad = "0.4.0"` verified; live Silero ONNX runtime latency on microphone hardware is **UNVERIFIED** (`NO_SILERO_FOUND` on host).
-- **Gateway inbound `approval/resolve` write seam (`crates/gateway/src/waist2.rs:709-716`)**: Currently returns `-32601`; therefore `monoagens approvals grant|deny` in [`crates/cli/`](../crates/cli/) fails explicitly with a clear blocked message rather than mutating state (`approvals list` reads `PendingApproval` read-only).
-- **Gateway HTTP mock rate-limit test**: In `cargo test -p monoagens-gateway`, `gateway_tests::mock_http_provider_sends_store_false_tracks_usage_and_redacts_canary_on_429_and_500` failed once (`left: Failed(RateLimit), right: Success`), while `24/25` remaining Gateway tests passed.
+- **ROS 2 `Lyrical Luth` runtime integration (`plugins/ros2-bridge`)**: `Ros2BridgeBody` compiles cleanly with default features, exits non-zero when no ROS 2 runtime is present, and passes offline Waist-2 `B-MUST-01..07` + `B-SHOULD-01..03` conformance via explicit `--mock-in-memory` (`3/3` tests). Live `rclrs = "0.8"` DDS transport is **UNVERIFIED** (`NO_ROS2_INSTALLED` on host).
+- **Silero VAD weights (`plugins/voice`)**: Fallback to `webrtc-vad = "0.4.0"` verified (`3/3` tests); live Silero ONNX runtime latency on microphone hardware is **UNVERIFIED** (`NO_SILERO_FOUND` on host).
+- **Gateway inbound `approval/resolve` & HTTP mock suites**: Attested out-of-band `approval/resolve` is implemented in [`crates/gateway/src/waist2.rs`](../crates/gateway/src/waist2.rs) and [`crates/gateway/`](../crates/gateway/) passes `16/16` unit + `110/110` integration tests (`2.93s` test / `4.04s` wall elapsed).
 
 ---
 
 ## 3. Target Microbenchmarks vs Observed Measurements
 
-- **`Valve::action` (`door_verdict` criterion bench)**: [`crates/valve/benches/door_verdict.rs`](../crates/valve/benches/door_verdict.rs) measured `[12.814 µs, 13.096 µs, 13.454 µs]` (vs `< 50 µs` p99 design budget in `waist-valve-and-bodies`).
+- **`Valve::action` (`door_verdict` criterion bench)**: [`crates/valve/benches/door_verdict.rs`](../crates/valve/benches/door_verdict.rs) measured `[12.784 µs, 12.852 µs, 12.923 µs]` (vs `< 50 µs` p99 design budget in `waist-valve-and-bodies`).
 - **`Core` Neural Controller CPU `forward_step` release-mode latency** (`cargo test --release -p monoagens-core forward_step_latency_across_model_sizes -- --nocapture`, 100 timed steps per model on host CPU):
   - `150k` (`d_model=96`, `n_layers=2`, `tabm_k=8`): `453.30 µs` (`minGRU`) / `438.96 µs` (`Gated DeltaNet-2`)
   - `500k` (`d_model=160`, `n_layers=2`, `tabm_k=8`): `1527.85 µs` (`minGRU`) / `1524.87 µs` (`Gated DeltaNet-2`)

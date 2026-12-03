@@ -85,6 +85,8 @@ pub struct AdminServer {
     accept: JoinHandle<()>,
 }
 
+static ADMIN_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
 impl AdminServer {
     /// Binds `<data_dir>/gateway.sock` (replacing any stale socket; holding `_lock` proves no
     /// other gateway owns the directory), restricts it to mode `0600` and starts serving.
@@ -95,11 +97,14 @@ impl AdminServer {
     ) -> std::io::Result<Self> {
         let path = admin_socket_path(data_dir);
         // Bind under a private temporary name, chmod, then rename into place so the final
-        // path never exists with looser permissions.
+        // path never exists with looser permissions. Sequence suffix prevents concurrent
+        // in-process starts (e.g. tests sharing XDG_RUNTIME_DIR) from colliding, while staying
+        // within ADMIN_SOCKET_FILENAME's 12-byte budget for SUN_LEN safety.
+        let seq = ADMIN_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp = path
             .parent()
             .unwrap_or(data_dir)
-            .join(format!(".gw{}", std::process::id()));
+            .join(format!(".g{:x}.{:x}", std::process::id(), seq));
         let _ = std::fs::remove_file(&tmp);
         let listener = UnixListener::bind(&tmp)?;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
