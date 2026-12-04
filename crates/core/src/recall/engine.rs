@@ -209,17 +209,45 @@ pub fn run_recall_with_model<S: Store>(
     let vec_limit = config.recall_vector_top_k.max(1);
     let text_limit = config.recall_text_top_k.max(1);
 
+    let visible_ids: Option<Vec<EventId>> = if state.memory_entries.is_empty() {
+        None
+    } else {
+        let mut ids = Vec::new();
+        for (&eid, entry) in &state.memory_entries {
+            if Some(eid) == query.query_event_id || entry.erased {
+                continue;
+            }
+            if query.time_mode == RecallTimeMode::CurrentOnly && entry.superseded_by.is_some() {
+                continue;
+            }
+            if query
+                .visible_scope
+                .allows(&entry.audience, Some(entry.event_id), now_ms)
+            {
+                ids.push(eid);
+            }
+        }
+        Some(ids)
+    };
+
     let mut candidate_ids: BTreeSet<EventId> = BTreeSet::new();
     let mut store_cosines: BTreeMap<EventId, f64> = BTreeMap::new();
+    let mut store_vec_hit_count = 0usize;
 
-    // 1. Vector candidates (top-40 per partitioned tag, never mixing incompatible tags).
+    // 1. Vector candidates (top-40 per partitioned tag, traversal-filtered by `live ∩ visible`).
     for q_emb in &query.query_embeddings {
         if let Some(req_tag) = active_tag
             && &q_emb.tag != req_tag
         {
             continue;
         }
-        let vec_hits = store.candidates_by_vector(&q_emb.tag, &q_emb.values, vec_limit)?;
+        let vec_hits = store.candidates_by_vector_visible(
+            &q_emb.tag,
+            &q_emb.values,
+            vec_limit,
+            visible_ids.as_deref(),
+        )?;
+        store_vec_hit_count += vec_hits.len();
         for (eid, score) in vec_hits {
             if Some(eid) == query.query_event_id {
                 continue;
@@ -247,18 +275,71 @@ pub fn run_recall_with_model<S: Store>(
 
     // Step 3 (V1 cognitive map) pruned in Slim Core V2.
 
-    // Include in-memory indexed entries whose embeddings match the active partition or
-    // when no query vectors exist (in case store vector index wasn't separately populated).
-    for (eid, entry) in &state.memory_entries {
-        if Some(*eid) == query.query_event_id || entry.erased {
-            continue;
-        }
-        if let Some(req_tag) = active_tag {
-            if entry.embeddings.iter().any(|e| &e.tag == req_tag) {
-                candidate_ids.insert(*eid);
+    // Bounded in-memory fallback ONLY when the store returned zero vector candidates
+    // (e.g. a mock Store without a vector index or in-memory test fixtures), never
+    // bypassing `recall_vector_top_k` when store vectors are populated.
+    if let Some(vis) = visible_ids.as_deref()
+        && !vis.is_empty()
+    {
+        if !query.query_embeddings.is_empty() && store_vec_hit_count == 0 {
+            let mut scored_fallback: Vec<(EventId, f64)> = Vec::new();
+            for &eid in vis {
+                let Some(entry) = state.memory_entries.get(&eid) else {
+                    continue;
+                };
+                let mut best: Option<f64> = None;
+                for q_emb in &query.query_embeddings {
+                    if let Some(req_tag) = active_tag
+                        && &q_emb.tag != req_tag
+                    {
+                        continue;
+                    }
+                    for c_emb in &entry.embeddings {
+                        if c_emb.tag == q_emb.tag
+                            && let Some(sim) = cosine_similarity(&q_emb.values, &c_emb.values)
+                        {
+                            best = Some(best.map_or(sim, |prev| prev.max(sim)));
+                        }
+                    }
+                }
+                if let Some(sim) = best {
+                    scored_fallback.push((eid, sim));
+                }
             }
-        } else if query.query_embeddings.is_empty() && query.query_event_id.is_none() {
-            candidate_ids.insert(*eid);
+            let cmp_fb = |a: &(EventId, f64), b: &(EventId, f64)| {
+                b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0))
+            };
+            if scored_fallback.len() > vec_limit {
+                scored_fallback.select_nth_unstable_by(vec_limit - 1, cmp_fb);
+                scored_fallback.truncate(vec_limit);
+            }
+            for (eid, _) in scored_fallback {
+                candidate_ids.insert(eid);
+            }
+        } else if query.query_embeddings.is_empty()
+            && query.query_event_id.is_none()
+            && candidate_ids.is_empty()
+        {
+            let cap = vec_limit.max(query.limit.max(1));
+            let mut scored_fallback: Vec<(EventId, f64)> = vis
+                .iter()
+                .filter_map(|eid| {
+                    state
+                        .memory_entries
+                        .get(eid)
+                        .map(|e| (*eid, e.activation.base_level(now_ms, DEFAULT_PETROV_D)))
+                })
+                .collect();
+            let cmp_fb = |a: &(EventId, f64), b: &(EventId, f64)| {
+                b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0))
+            };
+            if scored_fallback.len() > cap {
+                scored_fallback.select_nth_unstable_by(cap - 1, cmp_fb);
+                scored_fallback.truncate(cap);
+            }
+            for (eid, _) in scored_fallback {
+                candidate_ids.insert(eid);
+            }
         }
     }
 
@@ -375,16 +456,20 @@ pub fn run_recall_with_model<S: Store>(
         });
     }
 
-    ranked.sort_by(|a, b| {
+    let cmp_ranked = |a: &RecalledItem, b: &RecalledItem| {
         b.is_current
             .cmp(&a.is_current)
             .then_with(|| b.total_score.total_cmp(&a.total_score))
             .then_with(|| a.event_id.cmp(&b.event_id))
-    });
-    if query.limit > 0 {
-        ranked.truncate(query.limit);
-    } else {
+    };
+    if query.limit == 0 {
         ranked.clear();
+    } else {
+        if ranked.len() > query.limit {
+            ranked.select_nth_unstable_by(query.limit - 1, cmp_ranked);
+            ranked.truncate(query.limit);
+        }
+        ranked.sort_by(cmp_ranked);
     }
 
     let used_event_ids: Vec<EventId> = ranked.iter().map(|item| item.event_id).collect();
@@ -772,5 +857,231 @@ mod tests {
         );
         res_curr.mark_cited(&[EventId::new(10)]);
         assert!(res_curr.cited_event_ids.is_empty());
+    }
+
+    #[test]
+    fn bounded_topk_selection_matches_full_sort_parity_including_ties() {
+        let store = MemStore::new();
+        let mut state = CoreState::new();
+        let tag = EmbeddingTag {
+            embed_model_ver: "gemma2".to_owned(),
+            dim_d: 256,
+            prompt_regime_id: "default".to_owned(),
+        };
+        let scope = VisibleScope::new(
+            Audience::new([ActorId::new("alice"), ActorId::new("soul")]),
+            Some(PlaceId::new("room:main")),
+        );
+
+        // Create 200 visible entries with deliberate ties in cosine/base_level and mixed is_current.
+        for idx in 1..=200_u64 {
+            // Group into buckets of 5 so ties in total_score occur frequently.
+            let bucket = (idx - 1) / 5;
+            let emb_val = 0.1 + (bucket as f32) * 0.02;
+            let mut entry = make_entry(idx, &["alice", "soul"], emb_val);
+            let mut tr = ActivationTrace::default();
+            tr.record(Time::from_millis(1_000 + bucket * 100));
+            entry.activation = tr;
+            if idx % 4 == 0 {
+                entry.superseded_by = Some(EventId::new(idx + 1_000));
+            }
+            state.upsert_memory_entry(entry);
+        }
+
+        let mut base_query = RecallQuery::new(scope);
+        base_query.time_mode = RecallTimeMode::IncludeSuperseded;
+        base_query.query_embeddings = vec![TaggedEmbedding {
+            tag,
+            values: vec![0.5; 256],
+        }];
+        let now = Time::from_millis(50_000);
+        let cfg = CoreConfig {
+            recall_vector_top_k: 250,
+            ..CoreConfig::default()
+        };
+
+        // Full reference ordering across all 200 items.
+        let mut full_q = base_query.clone();
+        full_q.limit = 250;
+        let full_res = run_recall(&store, &state, &full_q, now, &cfg).unwrap();
+        assert_eq!(full_res.items.len(), 200);
+
+        let mut reference = full_res.items.clone();
+        reference.sort_by(|a, b| {
+            b.is_current
+                .cmp(&a.is_current)
+                .then_with(|| b.total_score.total_cmp(&a.total_score))
+                .then_with(|| a.event_id.cmp(&b.event_id))
+        });
+        assert_eq!(full_res.items, reference);
+
+        for limit in [0_usize, 1, 7, 40, 200, 250] {
+            let mut q = base_query.clone();
+            q.limit = limit;
+            let got = run_recall(&store, &state, &q, now, &cfg).unwrap();
+            let expected: Vec<RecalledItem> = reference.iter().take(limit).cloned().collect();
+            assert_eq!(
+                got.items, expected,
+                "bounded top-k mismatch at limit={limit}"
+            );
+        }
+    }
+
+    #[test]
+    fn store_backed_recall_respects_vector_top_k_without_scanning_all_memory_entries() {
+        use std::cell::Cell;
+        use crate::ports::SnapshotCheckpoint;
+
+        struct CountingStore {
+            inner: MemStore,
+            visible_vec_calls: Cell<usize>,
+            last_vec_limit: Cell<usize>,
+        }
+        impl Store for CountingStore {
+            fn append(&mut self, record: EventRecord) -> Result<EventId, crate::StoreError> {
+                self.inner.append(record)
+            }
+            fn read_in_order(
+                &self,
+                after: Option<EventId>,
+                limit: usize,
+            ) -> Result<Vec<EventRecord>, crate::StoreError> {
+                self.inner.read_in_order(after, limit)
+            }
+            fn read_after_seq(
+                &self,
+                after: Option<crate::LogSeq>,
+                limit: usize,
+            ) -> Result<Vec<EventRecord>, crate::StoreError> {
+                self.inner.read_after_seq(after, limit)
+            }
+            fn get(&self, id: EventId) -> Result<Option<EventRecord>, crate::StoreError> {
+                self.inner.get(id)
+            }
+            fn snapshot(&mut self, checkpoint: SnapshotCheckpoint) -> Result<(), crate::StoreError> {
+                self.inner.snapshot(checkpoint)
+            }
+            fn latest_checkpoint(&self) -> Result<Option<SnapshotCheckpoint>, crate::StoreError> {
+                self.inner.latest_checkpoint()
+            }
+            fn candidates_by_vector(
+                &self,
+                tag: &EmbeddingTag,
+                query_vector: &[f32],
+                limit: usize,
+            ) -> Result<Vec<(EventId, f32)>, crate::StoreError> {
+                self.inner.candidates_by_vector(tag, query_vector, limit)
+            }
+            fn candidates_by_vector_visible(
+                &self,
+                tag: &EmbeddingTag,
+                query_vector: &[f32],
+                limit: usize,
+                allowed_ids: Option<&[EventId]>,
+            ) -> Result<Vec<(EventId, f32)>, crate::StoreError> {
+                self.visible_vec_calls.set(self.visible_vec_calls.get() + 1);
+                self.last_vec_limit.set(limit);
+                self.inner
+                    .candidates_by_vector_visible(tag, query_vector, limit, allowed_ids)
+            }
+            fn candidates_by_text(
+                &self,
+                query_event_id: EventId,
+                limit: usize,
+            ) -> Result<Vec<EventId>, crate::StoreError> {
+                self.inner.candidates_by_text(query_event_id, limit)
+            }
+            fn release_vector(&mut self, event_id: EventId) -> Result<(), crate::StoreError> {
+                self.inner.release_vector(event_id)
+            }
+        }
+
+        let mut store = CountingStore {
+            inner: MemStore::new(),
+            visible_vec_calls: Cell::new(0),
+            last_vec_limit: Cell::new(0),
+        };
+        let mut state = CoreState::new();
+        let tag = EmbeddingTag {
+            embed_model_ver: "gemma2".to_owned(),
+            dim_d: 256,
+            prompt_regime_id: "default".to_owned(),
+        };
+        let aud = Audience::new([ActorId::new("alice"), ActorId::new("soul")]);
+
+        for idx in 1..=1_000_u64 {
+            let mut vals = vec![0.0_f32; 256];
+            vals[0] = 0.5 + (idx as f32) * 0.0001;
+            vals[1] = 0.5;
+            let emb = TaggedEmbedding {
+                tag: tag.clone(),
+                values: vals,
+            };
+            let rec = EventRecord::new_root(
+                EventKind::Percept,
+                Time::from_millis(1_000 + idx),
+                ActorId::new("alice"),
+                PlaceId::new("room:main"),
+                aud.clone(),
+                OriginActor::new(ActorId::new("alice")),
+                Taint::Trusted,
+                Default::default(),
+                monoagens_protocol::OpaquePayload::from_bytes(format!("memory-{idx}").into_bytes()),
+                Vec::new(),
+                Some(EventDetail::PerceptMeta {
+                    addressees: Vec::new(),
+                    named: Vec::new(),
+                    reply_to: None,
+                    correlation_id: None,
+                    embeddings: vec![emb.clone()],
+                    is_dyadic_chat: true,
+                    answered: 0.0,
+                    channel: None,
+                    peer_expertise_margin: None,
+                }),
+            );
+            let eid = store.append(rec).unwrap();
+            let mut tr = ActivationTrace::default();
+            tr.record(Time::from_millis(1_000 + idx));
+            state.upsert_memory_entry(MemoryEntry {
+                event_id: eid,
+                source_ids: vec![eid],
+                is_gist: false,
+                timestamp_ms: Time::from_millis(1_000 + idx),
+                place: PlaceId::new("room:main"),
+                actor: ActorId::new("alice"),
+                origin_actor: OriginActor::new(ActorId::new("alice")),
+                basis: MemoryBasis::Observed,
+                taint: Taint::Trusted,
+                audience: aud.clone(),
+                attachments: Vec::new(),
+                activation: tr,
+                importance: ImportanceInputs::default(),
+                embeddings: vec![emb],
+                concepts: Vec::new(),
+                superseded_by: None,
+                erased: false,
+            });
+        }
+
+        let scope = VisibleScope::new(aud, Some(PlaceId::new("room:main")));
+        let mut query = RecallQuery::new(scope);
+        let mut q_vals = vec![0.0_f32; 256];
+        q_vals[0] = 1.0;
+        query.query_embeddings = vec![TaggedEmbedding { tag, values: q_vals }];
+        query.limit = 100;
+
+        let cfg = CoreConfig {
+            recall_vector_top_k: 40,
+            ..CoreConfig::default()
+        };
+        let res = run_recall(&store, &state, &query, Time::from_millis(5_000), &cfg).unwrap();
+        assert_eq!(store.visible_vec_calls.get(), 1);
+        assert_eq!(store.last_vec_limit.get(), 40);
+        assert_eq!(
+            res.items.len(),
+            40,
+            "recall must respect recall_vector_top_k=40 instead of returning all 100"
+        );
     }
 }

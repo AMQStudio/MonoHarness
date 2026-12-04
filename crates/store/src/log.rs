@@ -1,14 +1,18 @@
 //! WAL-mode `hot.db` transactional append and ordered scans.
 
+use std::collections::{BTreeSet, HashSet};
+use std::path::Path;
+
 use monoagens_core::{EventKind, EventRecord, LogSeq, StoreError};
 use monoagens_protocol::{
     ActorId, Audience, EmbeddingTag, EventId, OriginActor, PlaceId, Taint, Time,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
-use crate::schema::map_sqlite_err;
+use crate::schema::{map_sqlite_err, open_readonly_shard};
+use crate::shards::ShardInfo;
 use crate::text;
-use crate::vectors::{decode_f32_blob, encode_f32_blob};
+use crate::vectors::{VectorIndex, decode_f32_blob, encode_f32_blob, validate_vector};
 
 /// Reads an integer metadata value from `store_meta`.
 pub fn read_meta_u64(conn: &Connection, key: &str) -> Result<u64, StoreError> {
@@ -134,6 +138,15 @@ where
 
     write_meta_u64(&tx, "next_seq", next_seq)?;
     write_meta_u64(&tx, "next_event_id", next_id)?;
+
+    for emb in record.attached_embeddings() {
+        upsert_hot_vector(&tx, assigned_id, &emb.tag, &emb.values)?;
+    }
+    let backfilled_seq = read_meta_u64(&tx, "vectors_backfilled_seq")?;
+    if backfilled_seq.saturating_add(1) == assigned_seq.as_u64() {
+        write_meta_u64(&tx, "vectors_backfilled_seq", assigned_seq.as_u64())?;
+    }
+
     tx.commit().map_err(map_sqlite_err)?;
 
     Ok(record)
@@ -311,6 +324,167 @@ pub fn delete_hot_vectors_for_event(
     )
     .map_err(map_sqlite_err)?;
     Ok(())
+}
+
+/// Marks all vectors for `event_id` as faded (`faded = 1`, clearing `vector_blob`) so
+/// startup backfill does not resurrect intentionally faded vectors.
+pub fn mark_hot_vectors_faded(conn: &Connection, event_id: EventId) -> Result<(), StoreError> {
+    conn.execute(
+        "UPDATE event_vectors SET faded = 1, vector_blob = x'' WHERE event_id = ?1",
+        params![event_id.as_u64() as i64],
+    )
+    .map_err(map_sqlite_err)?;
+    Ok(())
+}
+
+/// Idempotently backfills `event_vectors` and `vec_index` on store open for any hot-log
+/// events carrying attached embeddings that are missing from `event_vectors` and have not
+/// been released by an [`EventKind::VectorReleased`] record.
+pub fn backfill_missing_hot_vectors(
+    conn: &mut Connection,
+    shards: &[ShardInfo],
+    shards_dir: &Path,
+    vec_index: &mut dyn VectorIndex,
+) -> Result<usize, StoreError> {
+    let max_seq_raw: Option<i64> = conn
+        .query_row("SELECT MAX(seq) FROM events", [], |row| row.get(0))
+        .map_err(map_sqlite_err)?;
+    let max_seq = max_seq_raw.unwrap_or(0) as u64;
+    let backfilled_seq = read_meta_u64(conn, "vectors_backfilled_seq")?;
+    if max_seq <= backfilled_seq {
+        return Ok(0);
+    }
+
+    let percept_code = i64::from(EventKind::Percept.code());
+    let released_code = i64::from(EventKind::VectorReleased.code());
+    let mut candidates: Vec<(EventId, monoagens_protocol::TaggedEmbedding)> = Vec::new();
+    let mut released_ids: BTreeSet<EventId> = BTreeSet::new();
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT kind_code, raw_bytes FROM events
+                 WHERE seq > ?1 AND kind_code IN (?2, ?3)
+                 ORDER BY seq ASC",
+            )
+            .map_err(map_sqlite_err)?;
+        let mut rows = stmt
+            .query(params![backfilled_seq as i64, percept_code, released_code])
+            .map_err(map_sqlite_err)?;
+        while let Some(row) = rows.next().map_err(map_sqlite_err)? {
+            let kind_code: i64 = row.get(0).map_err(map_sqlite_err)?;
+            let raw = row.get_ref(1).map_err(map_sqlite_err)?.as_blob().map_err(|e| {
+                StoreError::Backend(format!("invalid events.raw_bytes blob during backfill: {e}"))
+            })?;
+            if kind_code == released_code {
+                let rec = EventRecord::decode_and_upcast(raw)?;
+                released_ids.extend(rec.vector_released_event_ids());
+            } else if let Some((eid, embs)) =
+                EventRecord::extract_attached_embeddings_from_raw(raw)?
+            {
+                for emb in embs {
+                    candidates.push((eid, emb));
+                }
+            }
+        }
+    }
+
+    if candidates.is_empty() {
+        write_meta_u64(conn, "vectors_backfilled_seq", max_seq)?;
+        return Ok(0);
+    }
+
+    collect_prior_released_vector_ids(conn, backfilled_seq, shards, shards_dir, &mut released_ids)?;
+    let mut existing_keys = load_existing_vector_keys(conn)?;
+    let mut to_insert: Vec<(EventId, EmbeddingTag, Vec<f32>)> = Vec::new();
+    for (eid, emb) in candidates {
+        if released_ids.contains(&eid) || validate_vector(&emb.tag, &emb.values).is_err() {
+            continue;
+        }
+        let key = (
+            eid,
+            emb.tag.embed_model_ver.clone(),
+            emb.tag.dim_d,
+            emb.tag.prompt_regime_id.clone(),
+        );
+        if existing_keys.insert(key) {
+            to_insert.push((eid, emb.tag, emb.values));
+        }
+    }
+
+    let count = to_insert.len();
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(map_sqlite_err)?;
+    for (eid, tag, values) in &to_insert {
+        vec_index.insert(tag, *eid, values)?;
+        upsert_hot_vector(&tx, *eid, tag, values)?;
+    }
+    write_meta_u64(&tx, "vectors_backfilled_seq", max_seq)?;
+    tx.commit().map_err(map_sqlite_err)?;
+
+    Ok(count)
+}
+
+fn collect_prior_released_vector_ids(
+    hot_conn: &Connection,
+    backfilled_seq: u64,
+    shards: &[ShardInfo],
+    shards_dir: &Path,
+    released: &mut BTreeSet<EventId>,
+) -> Result<(), StoreError> {
+    let released_code = i64::from(EventKind::VectorReleased.code());
+    {
+        let mut stmt = hot_conn
+            .prepare("SELECT raw_bytes FROM events WHERE seq <= ?1 AND kind_code = ?2")
+            .map_err(map_sqlite_err)?;
+        let mut rows = stmt
+            .query(params![backfilled_seq as i64, released_code])
+            .map_err(map_sqlite_err)?;
+        while let Some(row) = rows.next().map_err(map_sqlite_err)? {
+            let raw = row.get_ref(0).map_err(map_sqlite_err)?.as_blob().map_err(|e| {
+                StoreError::Backend(format!("invalid VectorReleased raw_bytes: {e}"))
+            })?;
+            let rec = EventRecord::decode_and_upcast(raw)?;
+            released.extend(rec.vector_released_event_ids());
+        }
+    }
+    for shard in shards {
+        let shard_conn = open_readonly_shard(&shard.path(shards_dir))?;
+        let mut stmt = shard_conn
+            .prepare("SELECT raw_bytes FROM events WHERE kind_code = ?1")
+            .map_err(map_sqlite_err)?;
+        let mut rows = stmt.query(params![released_code]).map_err(map_sqlite_err)?;
+        while let Some(row) = rows.next().map_err(map_sqlite_err)? {
+            let raw = row.get_ref(0).map_err(map_sqlite_err)?.as_blob().map_err(|e| {
+                StoreError::Backend(format!("invalid VectorReleased raw_bytes: {e}"))
+            })?;
+            let rec = EventRecord::decode_and_upcast(raw)?;
+            released.extend(rec.vector_released_event_ids());
+        }
+    }
+    Ok(())
+}
+
+fn load_existing_vector_keys(
+    conn: &Connection,
+) -> Result<HashSet<(EventId, String, u32, String)>, StoreError> {
+    let mut stmt = conn
+        .prepare("SELECT event_id, embed_model_ver, dim_d, prompt_regime_id FROM event_vectors")
+        .map_err(map_sqlite_err)?;
+    let rows = stmt
+        .query_map([], |row| {
+            let eid: i64 = row.get(0)?;
+            let model: String = row.get(1)?;
+            let dim: i64 = row.get(2)?;
+            let regime: String = row.get(3)?;
+            Ok((EventId::new(eid as u64), model, dim as u32, regime))
+        })
+        .map_err(map_sqlite_err)?;
+    let mut keys = HashSet::new();
+    for item in rows {
+        keys.insert(item.map_err(map_sqlite_err)?);
+    }
+    Ok(keys)
 }
 
 /// Loads all non-faded vectors from `event_vectors` (used when reopening a persisted store).

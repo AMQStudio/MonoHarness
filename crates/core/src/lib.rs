@@ -532,6 +532,11 @@ impl<S: Store> Core<S> {
 
     /// Registers or updates a provenance-bearing [`MemoryEntry`] in Core's state projection.
     pub fn register_memory_entry(&mut self, entry: MemoryEntry) {
+        if !entry.erased {
+            for emb in &entry.embeddings {
+                let _ = self.store.index_vector(entry.event_id, emb.clone());
+            }
+        }
         self.state.upsert_memory_entry(entry);
     }
 

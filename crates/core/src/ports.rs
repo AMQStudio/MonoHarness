@@ -2,7 +2,9 @@
 
 use core::fmt;
 
-use monoagens_protocol::{Action, Audience, EmbeddingTag, EventId, Percept, PlaceId, VisibleScope};
+use monoagens_protocol::{
+    Action, Audience, EmbeddingTag, EventId, Percept, PlaceId, TaggedEmbedding, VisibleScope,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::context::{
@@ -145,6 +147,39 @@ pub trait Store {
         limit: usize,
     ) -> Result<Vec<(EventId, f32)>, StoreError>;
 
+    /// Returns candidate event ids ranked by vector similarity within `tag`, filtered to
+    /// `allowed_ids` (`live ∩ visible`) during traversal where supported.
+    ///
+    /// When `allowed_ids` is `None`, all live entries are eligible. When `Some(ids)` is supplied
+    /// (preferably sorted ascending by [`EventId`]), only event ids present in `ids` may be returned.
+    fn candidates_by_vector_visible(
+        &self,
+        tag: &EmbeddingTag,
+        query_vector: &[f32],
+        limit: usize,
+        allowed_ids: Option<&[EventId]>,
+    ) -> Result<Vec<(EventId, f32)>, StoreError> {
+        let Some(allowed) = allowed_ids else {
+            return self.candidates_by_vector(tag, query_vector, limit);
+        };
+        if allowed.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let hits = self.candidates_by_vector(tag, query_vector, limit)?;
+        if allowed.is_sorted() {
+            Ok(hits
+                .into_iter()
+                .filter(|(eid, _)| allowed.binary_search(eid).is_ok())
+                .collect())
+        } else {
+            let set: std::collections::BTreeSet<EventId> = allowed.iter().copied().collect();
+            Ok(hits
+                .into_iter()
+                .filter(|(eid, _)| set.contains(eid))
+                .collect())
+        }
+    }
+
     /// Returns candidate event ids matching the text of the event identified by `query_event_id`.
     fn candidates_by_text(
         &self,
@@ -162,6 +197,15 @@ pub trait Store {
     ) -> Result<Vec<EventId>, StoreError> {
         let _ = tag;
         self.candidates_by_text(query_event_id, limit)
+    }
+
+    /// Indexes a tagged embedding vector for `event_id` (e.g. consolidated gist centroids).
+    fn index_vector(
+        &mut self,
+        _event_id: EventId,
+        _embedding: TaggedEmbedding,
+    ) -> Result<(), StoreError> {
+        Ok(())
     }
 
     /// Releases stored vectors associated with `event_id` (e.g. Petrov fade or `hard_forget`).

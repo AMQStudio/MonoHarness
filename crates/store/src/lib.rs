@@ -74,7 +74,7 @@ impl SegmentedStore {
         fs::create_dir_all(config.snapshots_dir())
             .map_err(|e| map_io_err("create snapshots dir", e))?;
 
-        let conn = Connection::open(config.hot_db_path()).map_err(map_sqlite_err)?;
+        let mut conn = Connection::open(config.hot_db_path()).map_err(map_sqlite_err)?;
         configure_hot_connection(&conn, config.synchronous)?;
         init_hot_schema(&conn)?;
 
@@ -83,6 +83,13 @@ impl SegmentedStore {
         for (eid, tag, values) in live_vectors {
             vec_index.insert(&tag, eid, &values)?;
         }
+        let existing_shards = shards::list_shards(&conn)?;
+        let _ = log::backfill_missing_hot_vectors(
+            &mut conn,
+            &existing_shards,
+            &config.shards_dir(),
+            vec_index.as_mut(),
+        )?;
 
         Ok(Self {
             config,
@@ -167,8 +174,17 @@ impl SegmentedStore {
         fade_threshold: f64,
     ) -> Result<FadeReport, StoreError> {
         let to_release = select_faded_events(candidates, now_ms, decay_d, fade_threshold);
-        for &eid in &to_release {
-            self.release_vector(eid)?;
+        if !to_release.is_empty() {
+            {
+                let mut vecs = self.vectors.write().expect("vector index lock poisoned");
+                for &eid in &to_release {
+                    let _ = vecs.remove_event(eid)?;
+                }
+            }
+            let conn = self.hot_conn.get_mut().expect("hot_conn mutex poisoned");
+            for &eid in &to_release {
+                log::mark_hot_vectors_faded(conn, eid)?;
+            }
         }
         Ok(FadeReport {
             evaluated: candidates.len(),
@@ -302,12 +318,24 @@ impl SegmentedStore {
 
 impl Store for SegmentedStore {
     fn append(&mut self, record: EventRecord) -> Result<EventId, StoreError> {
+        let attached_embeddings = record.attached_embeddings().to_vec();
+        for emb in &attached_embeddings {
+            vectors::validate_vector(&emb.tag, &emb.values)?;
+        }
         let shards_dir = self.config.shards_dir();
-        let conn = self.hot_conn.get_mut().expect("hot_conn mutex poisoned");
-        let existing_shards = shards::list_shards(conn)?;
-        let stored = log::append_hot_record(conn, record, |id| {
-            shards::shards_contain_event_id(&existing_shards, &shards_dir, id)
-        })?;
+        let stored = {
+            let conn = self.hot_conn.get_mut().expect("hot_conn mutex poisoned");
+            let existing_shards = shards::list_shards(conn)?;
+            log::append_hot_record(conn, record, |id| {
+                shards::shards_contain_event_id(&existing_shards, &shards_dir, id)
+            })?
+        };
+        if !attached_embeddings.is_empty() {
+            let mut vecs = self.vectors.write().expect("vector index lock poisoned");
+            for emb in &attached_embeddings {
+                vecs.insert(&emb.tag, stored.id, &emb.values)?;
+            }
+        }
         Ok(stored.id)
     }
 
@@ -413,6 +441,20 @@ impl Store for SegmentedStore {
         self.candidates_by_vector_filtered(tag, query_vector, limit, &live_only)
     }
 
+    fn candidates_by_vector_visible(
+        &self,
+        tag: &EmbeddingTag,
+        query_vector: &[f32],
+        limit: usize,
+        allowed_ids: Option<&[EventId]>,
+    ) -> Result<Vec<(EventId, f32)>, StoreError> {
+        let live_visible = match allowed_ids {
+            Some(ids) => IdBitmap::from_ids(ids.iter().copied()),
+            None => IdBitmap::allow_all(),
+        };
+        self.candidates_by_vector_filtered(tag, query_vector, limit, &live_visible)
+    }
+
     fn candidates_by_text(
         &self,
         query_event_id: EventId,
@@ -460,6 +502,14 @@ impl Store for SegmentedStore {
         let mut ranked: Vec<(EventId, f64)> = best_by_id.into_iter().collect();
         ranked.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         Ok(ranked.into_iter().take(limit).map(|(id, _)| id).collect())
+    }
+
+    fn index_vector(
+        &mut self,
+        event_id: EventId,
+        embedding: TaggedEmbedding,
+    ) -> Result<(), StoreError> {
+        self.insert_vector(event_id, embedding)
     }
 
     fn release_vector(&mut self, event_id: EventId) -> Result<(), StoreError> {

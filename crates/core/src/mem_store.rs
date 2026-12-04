@@ -1,6 +1,6 @@
 //! Deterministic in-memory [`Store`] implementation for unit tests and simulations.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Unbounded};
 
 use monoagens_protocol::{EmbeddingTag, EventId, TaggedEmbedding};
@@ -37,9 +37,14 @@ impl MemStore {
         }
     }
 
-    /// Indexes a tagged embedding vector for `event_id`.
+    /// Indexes a tagged embedding vector for `event_id` (upserting by tag).
     pub fn insert_vector(&mut self, event_id: EventId, embedding: TaggedEmbedding) {
-        self.vectors.entry(event_id).or_default().push(embedding);
+        let entries = self.vectors.entry(event_id).or_default();
+        if let Some(existing) = entries.iter_mut().find(|e| e.tag == embedding.tag) {
+            *existing = embedding;
+        } else {
+            entries.push(embedding);
+        }
     }
 
     /// Configures the next `append` call to fail with `reason` (consumed once).
@@ -140,9 +145,13 @@ impl Store for MemStore {
         record.seq = assigned_seq;
         record.format_version = record.kind.current_version();
 
+        let attached_embeddings = record.attached_embeddings().to_vec();
         let encoded = record.encode_bytes();
         self.raw_logs.insert(assigned_seq, encoded);
         self.id_to_seq.insert(assigned_id, assigned_seq);
+        for emb in attached_embeddings {
+            self.insert_vector(assigned_id, emb);
+        }
         Ok(assigned_id)
     }
 
@@ -207,11 +216,43 @@ impl Store for MemStore {
         query_vector: &[f32],
         limit: usize,
     ) -> Result<Vec<(EventId, f32)>, StoreError> {
+        self.candidates_by_vector_visible(tag, query_vector, limit, None)
+    }
+
+    fn candidates_by_vector_visible(
+        &self,
+        tag: &EmbeddingTag,
+        query_vector: &[f32],
+        limit: usize,
+        allowed_ids: Option<&[EventId]>,
+    ) -> Result<Vec<(EventId, f32)>, StoreError> {
         if limit == 0 || query_vector.is_empty() {
             return Ok(Vec::new());
         }
+        if let Some(allowed) = allowed_ids
+            && allowed.is_empty()
+        {
+            return Ok(Vec::new());
+        }
+        let unsorted_set: Option<BTreeSet<EventId>> = allowed_ids
+            .filter(|ids| !ids.is_sorted())
+            .map(|ids| ids.iter().copied().collect());
+        let is_allowed = |eid: EventId| -> bool {
+            let Some(allowed) = allowed_ids else {
+                return true;
+            };
+            if let Some(ref set) = unsorted_set {
+                set.contains(&eid)
+            } else {
+                allowed.binary_search(&eid).is_ok()
+            }
+        };
+
         let mut hits: Vec<(EventId, f32)> = Vec::new();
         for (&event_id, embeddings) in &self.vectors {
+            if !is_allowed(event_id) {
+                continue;
+            }
             let mut best: Option<f32> = None;
             for emb in embeddings {
                 if &emb.tag == tag && emb.values.len() == query_vector.len() {
@@ -286,6 +327,15 @@ impl Store for MemStore {
         }
         scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         Ok(scored.into_iter().take(limit).map(|(id, _)| id).collect())
+    }
+
+    fn index_vector(
+        &mut self,
+        event_id: EventId,
+        embedding: TaggedEmbedding,
+    ) -> Result<(), StoreError> {
+        self.insert_vector(event_id, embedding);
+        Ok(())
     }
 
     fn release_vector(&mut self, event_id: EventId) -> Result<(), StoreError> {

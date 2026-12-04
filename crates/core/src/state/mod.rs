@@ -2066,8 +2066,11 @@ impl CoreState {
                         self.actor_facts.remove(actor);
                         self.actor_exchanges.remove(actor);
                         self.open_waits.retain(|_, w| &w.sender != actor);
-                        self.memory_entries
-                            .retain(|_, m| &m.actor != actor && !m.audience.contains(actor));
+                        self.memory_entries.retain(|_, m| {
+                            &m.actor != actor
+                                && m.origin_actor.actor_id() != actor
+                                && !m.audience.contains(actor)
+                        });
                         for set in self.place_participants.values_mut() {
                             set.remove(actor);
                         }
@@ -2082,6 +2085,21 @@ impl CoreState {
                         self.skill_book.remove_actor(actor);
                         self.ledger.remove_actor(actor);
                     }
+                    for entry in self.memory_entries.values_mut() {
+                        if entry.erased
+                            || entry
+                                .source_ids
+                                .iter()
+                                .any(|sid| target_event_ids.contains(sid))
+                        {
+                            entry.embeddings.clear();
+                        }
+                    }
+                    self.memory_candidates.retain(|c| {
+                        self.memory_entries
+                            .get(&c.event_id)
+                            .is_some_and(|e| !e.erased && !e.embeddings.is_empty())
+                    });
                     self.expectation_book
                         .forget(target_event_ids, target_actor_ids);
                     self.open_promises = self.expectation_book.promise_summaries();

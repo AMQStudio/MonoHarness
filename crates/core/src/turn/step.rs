@@ -1750,6 +1750,7 @@ pub(crate) fn execute_turn<S: Store>(
                                     .collect();
                             let mut trace = crate::activation::ActivationTrace::default();
                             trace.record(now);
+                            let gist_entry_embs = gist_embeddings.clone();
                             let entry = MemoryEntry {
                                 event_id: stored_thought.id,
                                 source_ids: about_ids.clone(),
@@ -1770,6 +1771,9 @@ pub(crate) fn execute_turn<S: Store>(
                                 erased: false,
                             };
                             core.state_mut().upsert_memory_entry(entry);
+                            for emb in gist_entry_embs {
+                                core.store_mut().index_vector(stored_thought.id, emb)?;
+                            }
 
                             if let Some(ep_id) = matched_ep_id {
                                 let (prev_gist, ep_state_label, ep_events) = if let Some(ep) =
