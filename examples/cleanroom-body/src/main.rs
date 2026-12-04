@@ -96,6 +96,8 @@ impl BodyHandler for CleanroomBody {
                 communicative: true,
                 identity_changing: false,
                 irreversible: false,
+                pin_static_core: false,
+                gateway_internal: false,
             },
             typical_latency_ms: 0,
             capability_schema_hash: CapabilitySchemaHash::new(sha256_hex(b"cleanroom.echo:v1")),
