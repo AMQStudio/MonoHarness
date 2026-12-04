@@ -151,6 +151,7 @@ pub struct RuntimeConfig {
     pub hook_timeout_ms: u64,
     pub action_timeout_ms: u64,
     pub model_timeout_ms: u64,
+    pub model_max_retries: u32,
     pub working_cue_ms: u64,
     pub progress_note_ms: u64,
     pub body_shutdown_grace_ms: u64,
@@ -162,6 +163,7 @@ impl Default for RuntimeConfig {
             hook_timeout_ms: 5_000,
             action_timeout_ms: 30_000,
             model_timeout_ms: 30_000,
+            model_max_retries: 2,
             working_cue_ms: DEFAULT_WORKING_CUE_MS,
             progress_note_ms: DEFAULT_PROGRESS_NOTE_MS,
             body_shutdown_grace_ms: 5_000,
@@ -801,6 +803,7 @@ pub fn default_config_document(cfg: &GatewayConfig) -> DocumentMut {
     runtime["hook_timeout_ms"] = value(cfg.runtime.hook_timeout_ms as i64);
     runtime["action_timeout_ms"] = value(cfg.runtime.action_timeout_ms as i64);
     runtime["model_timeout_ms"] = value(cfg.runtime.model_timeout_ms as i64);
+    runtime["model_max_retries"] = value(i64::from(cfg.runtime.model_max_retries));
     runtime["working_cue_ms"] = value(cfg.runtime.working_cue_ms as i64);
     runtime["progress_note_ms"] = value(cfg.runtime.progress_note_ms as i64);
     runtime["body_shutdown_grace_ms"] = value(cfg.runtime.body_shutdown_grace_ms as i64);
@@ -1214,6 +1217,10 @@ fn parse_config_document(doc: &DocumentMut) -> Result<GatewayConfig, ConfigError
         if let Some(v) = get_opt_i64(rt_tbl, "model_timeout_ms", "runtime.model_timeout_ms")? {
             cfg.runtime.model_timeout_ms =
                 check_u64_range("runtime.model_timeout_ms", v, 1, 600_000, "1..=600000")?;
+        }
+        if let Some(v) = get_opt_i64(rt_tbl, "model_max_retries", "runtime.model_max_retries")? {
+            cfg.runtime.model_max_retries =
+                check_u64_range("runtime.model_max_retries", v, 0, 10, "0..=10")? as u32;
         }
         if let Some(v) = get_opt_i64(rt_tbl, "working_cue_ms", "runtime.working_cue_ms")? {
             cfg.runtime.working_cue_ms =

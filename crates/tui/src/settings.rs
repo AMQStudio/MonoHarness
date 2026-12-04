@@ -1564,6 +1564,14 @@ pub fn build_settings_rows_with(
                     n(rt.model_timeout_ms),
                 ),
                 row(
+                    "runtime.model_max_retries",
+                    "Timeouts & Cues",
+                    &friendly_setting("runtime.model_max_retries", "Model Max Retries")
+                        .format_inline(),
+                    "Max transient HTTP retries per model call (0 disables retry)",
+                    n(u64::from(rt.model_max_retries)),
+                ),
+                row(
                     "runtime.working_cue_ms",
                     "Timeouts & Cues",
                     &friendly_setting("runtime.working_cue_ms", "Working Cue Delay")

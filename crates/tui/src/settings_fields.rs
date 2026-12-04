@@ -245,6 +245,7 @@ pub fn number_spec(id: &str) -> Option<NumberSpec> {
         "runtime.action_timeout_ms" | "runtime.model_timeout_ms" | "runtime.progress_note_ms" => {
             NumberSpec::int(1, 600_000)
         }
+        "runtime.model_max_retries" => NumberSpec::int(0, 10),
         "model.daily_token_budget" => NumberSpec::int(1, i64::MAX),
         "model.max_output_tokens" => NumberSpec::int(1, 10_000_000),
         "model.temperature" => NumberSpec::float(0.0, 2.0),

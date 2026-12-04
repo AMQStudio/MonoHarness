@@ -4,7 +4,7 @@ use core::fmt;
 use std::str::FromStr;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use monoagens_protocol::ModalitySlot;
 use reqwest::blocking::Client;
@@ -14,7 +14,9 @@ use serde_json::{Value, json};
 
 use crate::model::{
     CallOutcome, MessagePart, ModelCallFailure, ModelCallRecord, ModelCallSuccess, ModelProvider,
-    ModelRequest, ProviderFailureClass, ResponseSchemaMode, TokenUsage, decode_model_response,
+    ModelRequest, ProviderFailureClass, ResponseSchemaMode, RetryBudget, TokenUsage,
+    classify_http_status, decode_model_response, is_retryable_http_status,
+    is_retryable_transport_error, parse_retry_after_ms,
 };
 use crate::parse::{strict_classification_verdict_schema, strict_thought_batch_schema};
 use crate::secrets::{SecretString, redact_secrets};
@@ -598,7 +600,7 @@ impl OpenAiModelProvider {
             }
         }
 
-        let mut attempt: u32 = 0;
+        let mut retry = RetryBudget::new(start, timeout_ms, self.config.max_retries);
         let conv_header_val = request
             .conversation_id
             .as_deref()
@@ -606,6 +608,16 @@ impl OpenAiModelProvider {
             .filter(|s| !s.is_empty())
             .and_then(|cid| HeaderValue::from_str(cid).ok());
         let (status, raw_body) = loop {
+            let remaining = retry.remaining();
+            if remaining.is_zero() {
+                return Err(self.make_failure(
+                    request,
+                    ProviderFailureClass::Timeout,
+                    None,
+                    start.elapsed().as_millis() as u64,
+                    "model request timeout budget exhausted",
+                ));
+            }
             let mut headers = self.parsed_headers.clone();
             if let Some(val) = &conv_header_val {
                 for h_name in &self.conversation_headers {
@@ -627,7 +639,7 @@ impl OpenAiModelProvider {
             let mut req = self
                 .client
                 .post(&self.config.endpoint_url)
-                .timeout(Duration::from_millis(timeout_ms))
+                .timeout(remaining)
                 .headers(headers)
                 .json(&payload);
             if let Some(key) = &self.config.api_key {
@@ -637,11 +649,11 @@ impl OpenAiModelProvider {
             match req.send() {
                 Ok(resp) => {
                     let status = resp.status();
-                    let retry_after_secs = resp
+                    let retry_after_ms = resp
                         .headers()
                         .get(reqwest::header::RETRY_AFTER)
                         .and_then(|v| v.to_str().ok())
-                        .and_then(|s| s.trim().parse::<u64>().ok());
+                        .and_then(|s| parse_retry_after_ms(s, SystemTime::now()));
                     if let Ok(mut t) = self.telemetry.lock() {
                         for (hk, hv) in resp.headers() {
                             let hks = hk.as_str().to_ascii_lowercase();
@@ -688,28 +700,23 @@ impl OpenAiModelProvider {
                     match body_result {
                         Ok(body) => {
                             let code = status.as_u16();
-                            let transient =
-                                code == 429 || code == 408 || (500..=599).contains(&code);
                             if !status.is_success()
-                                && transient
-                                && attempt < self.config.max_retries
+                                && is_retryable_http_status(code)
+                                && retry.wait_for_retry(retry_after_ms)
                             {
-                                attempt += 1;
                                 self.retries_total.fetch_add(1, Ordering::Relaxed);
-                                let delay_ms = retry_after_secs
-                                    .map(|s| s.saturating_mul(1_000))
-                                    .unwrap_or_else(|| (1_000_u64 << (attempt - 1)).min(30_000));
-                                std::thread::sleep(Duration::from_millis(delay_ms));
                                 continue;
                             }
                             break (status, body);
                         }
                         Err((timed_out, detail)) => {
-                            if attempt < self.config.max_retries && !emitted_text {
-                                attempt += 1;
+                            let ra = if !status.is_success() {
+                                retry_after_ms
+                            } else {
+                                None
+                            };
+                            if !emitted_text && retry.wait_for_retry(ra) {
                                 self.retries_total.fetch_add(1, Ordering::Relaxed);
-                                let delay_ms = (1_000_u64 << (attempt - 1)).min(30_000);
-                                std::thread::sleep(Duration::from_millis(delay_ms));
                                 continue;
                             }
                             let latency_ms = start.elapsed().as_millis() as u64;
@@ -729,12 +736,8 @@ impl OpenAiModelProvider {
                     }
                 }
                 Err(err) => {
-                    let transient = err.is_timeout() || err.is_connect() || err.is_request();
-                    if transient && attempt < self.config.max_retries {
-                        attempt += 1;
+                    if is_retryable_transport_error(&err) && retry.wait_for_retry(None) {
                         self.retries_total.fetch_add(1, Ordering::Relaxed);
-                        let delay_ms = (1_000_u64 << (attempt - 1)).min(30_000);
-                        std::thread::sleep(Duration::from_millis(delay_ms));
                         continue;
                     }
                     let latency_ms = start.elapsed().as_millis() as u64;
@@ -757,16 +760,9 @@ impl OpenAiModelProvider {
 
         if !status.is_success() {
             let code = status.as_u16();
-            let class = match code {
-                401 | 403 => ProviderFailureClass::Authentication,
-                429 => ProviderFailureClass::RateLimit,
-                408 | 504 => ProviderFailureClass::Timeout,
-                500..=599 => ProviderFailureClass::Server,
-                _ => ProviderFailureClass::InvalidOutput,
-            };
             return Err(self.make_failure(
                 request,
-                class,
+                classify_http_status(code),
                 Some(code),
                 latency_ms,
                 &format!("HTTP {code}: {raw_body}"),

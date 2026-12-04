@@ -701,3 +701,48 @@ fn tool_rag_to_core_catalog_merges_multi_body_chat_speak_pins_static_core_and_ex
         "chat.speak places must be merged across bodies"
     );
 }
+
+#[test]
+fn embedding_gemma2_http_endpoint_url_initializes_and_embeds_without_model_path() {
+    use monoagens_gateway::parse_config_str;
+    use std::path::Path;
+
+    let (endpoint, hits, server_join) = spawn_mock_embed_sidecar_http(MockEmbedHttpMode::OkLoop(2));
+
+    // 1. embed.endpoint_url without embed.model_path parses cleanly and embeds.
+    let toml_cfg = format!(
+        "version = 1\n[embed]\nbackend = \"embeddinggemma2_http\"\nendpoint_url = \"{endpoint}\"\n"
+    );
+    let cfg = parse_config_str(&toml_cfg, Path::new("monoagens.toml"), Path::new("secrets.toml"))
+        .expect("parse embed config without model_path");
+    assert!(cfg.embed.model_path.is_none());
+    let emb1 = build_embedder_from_config(&cfg, &ProviderSecrets::default())
+        .expect("embeddinggemma2_http with endpoint_url must succeed without model_path");
+    let out1 = emb1
+        .embed(&EmbedInput::query("endpoint without model_path"))
+        .expect("embed call succeeds")
+        .expect("embedding returned");
+    assert_eq!(out1.tag.dim_d, EMBEDDING_GEMMA_2_DIM);
+
+    // 2. MONOAGENS_EMBED_ENDPOINT / secrets.embed_endpoint without embed.model_path also succeeds.
+    let cfg_env = parse_config_str(
+        "version = 1\n[embed]\nbackend = \"embeddinggemma2_http\"\n",
+        Path::new("monoagens.toml"),
+        Path::new("secrets.toml"),
+    )
+    .expect("parse embed config for env endpoint");
+    let secrets = ProviderSecrets {
+        embed_endpoint: Some(endpoint),
+        ..ProviderSecrets::default()
+    };
+    let emb2 = build_embedder_from_config(&cfg_env, &secrets)
+        .expect("embeddinggemma2_http with secrets.embed_endpoint must succeed without model_path");
+    let out2 = emb2
+        .embed(&EmbedInput::document("env endpoint without model_path"))
+        .expect("embed call succeeds")
+        .expect("embedding returned");
+    assert_eq!(out2.tag.dim_d, EMBEDDING_GEMMA_2_DIM);
+
+    server_join.join().expect("mock embed server joins");
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+}

@@ -497,10 +497,11 @@ fn embedder_probe_enforces_semantic_backend_and_not_scored_when_unconfigured() {
         .expect_err("ScriptedEmbedder must be rejected outside tests");
     assert!(err_scripted.to_string().contains("scripted"));
 
-    // 2. Unconfigured EmbeddingGemma2 (no model_path) fails construction with MissingModelPath;
+    // 2. Unconfigured EmbeddingGemma2 (stdio without model_path) fails construction with MissingModelPath;
     //    passing None to validate_semantic_embedder yields Unconfigured("embedder_unconfigured").
-    let gemma_res = EmbeddingGemma2Embedder::new(EmbeddingGemma2Config::local_http(
-        "http://127.0.0.1:9",
+    let gemma_res = EmbeddingGemma2Embedder::new(EmbeddingGemma2Config::local_stdio(
+        "python3",
+        vec![],
         None,
         100,
     ));

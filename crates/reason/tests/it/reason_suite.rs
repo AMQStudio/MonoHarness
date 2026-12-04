@@ -18,7 +18,8 @@ use monoagens_reason::{
     AttachmentAccessContext, AttachmentError, CallOutcome, CapabilityCatalogItem, ConfigSourceKind,
     EMBEDDING_GEMMA_2_CTX_TOKENS, EMBEDDING_GEMMA_2_DIM, EMBEDDING_GEMMA_2_VER,
     EMBEDDING_GEMMA_300M_VER, EmbedError, EmbedInput, Embedder, EmbeddingGemma2Config,
-    EmbeddingGemma2Embedder, EmbeddingGemma300mConfig, EmbeddingGemma300mEmbedder, HashEmbedder,
+    EmbeddingGemma2Embedder, EmbeddingGemma300mConfig, EmbeddingGemma300mEmbedder,
+    GenerateContentModelConfig, GenerateContentModelProvider, HashEmbedder,
     InMemoryAttachmentStore, InfoGapClassifier, ModelOutput, ModelProvider, ModelRequest,
     MotivationLevel, NoneEmbedder, OpenAiModelConfig, OpenAiModelProvider, ParseOptions,
     ProcedureCatalogItem, ProviderFailureClass, ProviderSecrets, ScriptedEmbedder,
@@ -655,14 +656,22 @@ fn http_failure_classification_timeout_and_zero_secret_leakage_keep_loop_alive()
 
 #[test]
 fn embedder_backends_partition_non_mixing_and_startup_model_path_checks() {
-    // 1. Local providers without configured or existing model_path fail at startup.
-    let err_missing = EmbeddingGemma2Embedder::new(EmbeddingGemma2Config::local_http(
+    // 1. HTTP sidecar initializes cleanly with endpoint_url alone (no model_path required),
+    //    while explicit non-existent model_path or stdio without model_path still fail at startup.
+    EmbeddingGemma2Embedder::new(EmbeddingGemma2Config::local_http(
         "http://127.0.0.1:9999/embed",
         None,
         1000,
     ))
-    .expect_err("missing model_path must fail at startup");
-    assert!(matches!(err_missing, EmbedError::MissingModelPath { .. }));
+    .expect("http sidecar with endpoint_url must initialize without model_path");
+
+    let err_empty_ep = EmbeddingGemma2Embedder::new(EmbeddingGemma2Config::local_http(
+        "   ",
+        None,
+        1000,
+    ))
+    .expect_err("empty endpoint_url must fail at startup");
+    assert!(matches!(err_empty_ep, EmbedError::Transport { .. }));
 
     let err_nonexistent = EmbeddingGemma2Embedder::new(EmbeddingGemma2Config::local_http(
         "http://127.0.0.1:9999/embed",
@@ -1699,4 +1708,282 @@ fn pilot_output_format_failure_fixtures_record_and_reject_in_strict_schema() {
     assert_eq!(rec.field, "label");
     assert!(rec.reason.contains("non-empty string"));
     assert!(rec.strict_schema);
+}
+
+#[derive(Clone)]
+enum FaultScriptStep {
+    RawHttp {
+        status_line: &'static str,
+        extra_headers: Vec<(&'static str, &'static str)>,
+        body: String,
+    },
+    DropConnection,
+}
+
+fn spawn_fault_injection_server(
+    steps: Vec<FaultScriptStep>,
+) -> (
+    String,
+    Arc<std::sync::atomic::AtomicUsize>,
+    thread::JoinHandle<()>,
+) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind fault server");
+    let addr = listener.local_addr().expect("local addr");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&hits);
+    let handle = thread::spawn(move || {
+        for step in steps {
+            let (mut stream, _) = listener.accept().expect("accept client");
+            let _ = read_http_request_body(&mut stream);
+            hits_clone.fetch_add(1, Ordering::SeqCst);
+            match step {
+                FaultScriptStep::RawHttp {
+                    status_line,
+                    extra_headers,
+                    body,
+                } => {
+                    let mut hdrs = String::new();
+                    for (k, v) in extra_headers {
+                        hdrs.push_str(k);
+                        hdrs.push_str(": ");
+                        hdrs.push_str(v);
+                        hdrs.push_str("\r\n");
+                    }
+                    let resp = format!(
+                        "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\n{hdrs}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.flush();
+                }
+                FaultScriptStep::DropConnection => {
+                    drop(stream);
+                }
+            }
+        }
+    });
+    (format!("http://{addr}"), hits, handle)
+}
+
+fn openai_ok_body() -> String {
+    json!({
+        "model": "neutral-retry-model",
+        "choices": [{
+            "index": 0,
+            "finish_reason": "stop",
+            "message": { "role": "assistant", "content": golden_multi_act_json() }
+        }],
+        "usage": { "prompt_tokens": 12, "completion_tokens": 8, "total_tokens": 20 }
+    })
+    .to_string()
+}
+
+fn generate_content_ok_body() -> String {
+    json!({
+        "candidates": [{
+            "content": { "role": "model", "parts": [{ "text": golden_multi_act_json() }] },
+            "finishReason": "STOP"
+        }],
+        "usageMetadata": {
+            "promptTokenCount": 12,
+            "candidatesTokenCount": 8,
+            "totalTokenCount": 20
+        },
+        "modelVersion": "neutral-retry-model"
+    })
+    .to_string()
+}
+
+#[test]
+fn both_dialects_retry_transient_429_503_and_transport_errors_and_never_retry_400() {
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
+
+    let make_req = |timeout_ms: u64| {
+        let mut req = ModelRequest::text(
+            EventId::new(901),
+            ModelPurpose::Reason,
+            "neutral-retry-model",
+            "sys",
+            "usr",
+        );
+        req.timeout_ms = timeout_ms;
+        req
+    };
+
+    // 1. HTTP 400 fails immediately on attempt 1 (exactly 1 request) for BOTH dialects.
+    {
+        let (base, hits, srv) = spawn_fault_injection_server(vec![FaultScriptStep::RawHttp {
+            status_line: "400 Bad Request",
+            extra_headers: vec![],
+            body: r#"{"error":"bad schema"}"#.to_owned(),
+        }]);
+        let mut cfg = OpenAiModelConfig::new(format!("{base}/v1/chat/completions"), None);
+        cfg.max_retries = 2;
+        let provider = OpenAiModelProvider::new(cfg).expect("oa provider");
+        let err = provider.invoke(&make_req(5_000)).expect_err("400 fails");
+        srv.join().expect("server joins");
+        assert_eq!(err.class, ProviderFailureClass::InvalidOutput);
+        assert_eq!(err.status_code, Some(400));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(provider.telemetry_snapshot().retries_total, 0);
+    }
+    {
+        let (base, hits, srv) = spawn_fault_injection_server(vec![FaultScriptStep::RawHttp {
+            status_line: "400 Bad Request",
+            extra_headers: vec![],
+            body: r#"{"error":"bad request"}"#.to_owned(),
+        }]);
+        let mut cfg = GenerateContentModelConfig::new(base, None);
+        cfg.max_retries = 2;
+        let provider = GenerateContentModelProvider::new(cfg).expect("gc provider");
+        let err = provider.invoke(&make_req(5_000)).expect_err("400 fails");
+        srv.join().expect("server joins");
+        assert_eq!(err.class, ProviderFailureClass::InvalidOutput);
+        assert_eq!(err.status_code, Some(400));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    // 2. One-shot 429 with Retry-After succeeds on retry for BOTH dialects.
+    {
+        let (base, hits, srv) = spawn_fault_injection_server(vec![
+            FaultScriptStep::RawHttp {
+                status_line: "429 Too Many Requests",
+                extra_headers: vec![("Retry-After", "0")],
+                body: r#"{"error":"rate limited"}"#.to_owned(),
+            },
+            FaultScriptStep::RawHttp {
+                status_line: "200 OK",
+                extra_headers: vec![],
+                body: openai_ok_body(),
+            },
+        ]);
+        let mut cfg = OpenAiModelConfig::new(format!("{base}/v1/chat/completions"), None);
+        cfg.max_retries = 2;
+        let provider = OpenAiModelProvider::new(cfg).expect("oa provider");
+        let ok = provider.invoke(&make_req(5_000)).expect("429 recovers");
+        srv.join().expect("server joins");
+        assert_eq!(ok.record.outcome, CallOutcome::Success);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        let snap = provider.telemetry_snapshot();
+        assert_eq!(snap.retries_total, 1);
+        assert_eq!(snap.rate_limit_hits, 1);
+    }
+    {
+        let (base, hits, srv) = spawn_fault_injection_server(vec![
+            FaultScriptStep::RawHttp {
+                status_line: "429 Too Many Requests",
+                extra_headers: vec![("Retry-After", "0")],
+                body: r#"{"error":"rate limited"}"#.to_owned(),
+            },
+            FaultScriptStep::RawHttp {
+                status_line: "200 OK",
+                extra_headers: vec![],
+                body: generate_content_ok_body(),
+            },
+        ]);
+        let mut cfg = GenerateContentModelConfig::new(base, None);
+        cfg.max_retries = 2;
+        let provider = GenerateContentModelProvider::new(cfg).expect("gc provider");
+        let ok = provider.invoke(&make_req(5_000)).expect("429 recovers");
+        srv.join().expect("server joins");
+        assert_eq!(ok.record.outcome, CallOutcome::Success);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    // 3. One-shot 503 succeeds on retry for BOTH dialects (and pre-stream transport drop recovers).
+    {
+        let (base, hits, srv) = spawn_fault_injection_server(vec![
+            FaultScriptStep::RawHttp {
+                status_line: "503 Service Unavailable",
+                extra_headers: vec![],
+                body: r#"{"error":"overloaded"}"#.to_owned(),
+            },
+            FaultScriptStep::DropConnection,
+            FaultScriptStep::RawHttp {
+                status_line: "200 OK",
+                extra_headers: vec![],
+                body: openai_ok_body(),
+            },
+        ]);
+        let mut cfg = OpenAiModelConfig::new(format!("{base}/v1/chat/completions"), None);
+        cfg.max_retries = 2;
+        let provider = OpenAiModelProvider::new(cfg).expect("oa provider");
+        let ok = provider
+            .invoke(&make_req(5_000))
+            .expect("503 + drop recovers within 2 retries");
+        srv.join().expect("server joins");
+        assert_eq!(ok.record.outcome, CallOutcome::Success);
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+        assert_eq!(provider.telemetry_snapshot().retries_total, 2);
+    }
+    {
+        let (base, hits, srv) = spawn_fault_injection_server(vec![
+            FaultScriptStep::RawHttp {
+                status_line: "503 Service Unavailable",
+                extra_headers: vec![],
+                body: r#"{"error":"overloaded"}"#.to_owned(),
+            },
+            FaultScriptStep::DropConnection,
+            FaultScriptStep::RawHttp {
+                status_line: "200 OK",
+                extra_headers: vec![],
+                body: generate_content_ok_body(),
+            },
+        ]);
+        let mut cfg = GenerateContentModelConfig::new(base, None);
+        cfg.max_retries = 2;
+        let provider = GenerateContentModelProvider::new(cfg).expect("gc provider");
+        let ok = provider
+            .invoke(&make_req(5_000))
+            .expect("503 + drop recovers within 2 retries");
+        srv.join().expect("server joins");
+        assert_eq!(ok.record.outcome, CallOutcome::Success);
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+    }
+
+    // 4. Retry budget respects max_retries AND timeout_ms (Retry-After > remaining does not sleep).
+    {
+        let (base, hits, srv) = spawn_fault_injection_server(vec![
+            FaultScriptStep::RawHttp {
+                status_line: "503 Service Unavailable",
+                extra_headers: vec![],
+                body: "err1".to_owned(),
+            },
+            FaultScriptStep::RawHttp {
+                status_line: "503 Service Unavailable",
+                extra_headers: vec![],
+                body: "err2".to_owned(),
+            },
+        ]);
+        let mut cfg = GenerateContentModelConfig::new(base, None);
+        cfg.max_retries = 1;
+        let provider = GenerateContentModelProvider::new(cfg).expect("gc provider");
+        let err = provider
+            .invoke(&make_req(5_000))
+            .expect_err("exhausts max_retries=1");
+        srv.join().expect("server joins");
+        assert_eq!(err.class, ProviderFailureClass::Server);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+    {
+        let (base, hits, srv) = spawn_fault_injection_server(vec![FaultScriptStep::RawHttp {
+            status_line: "429 Too Many Requests",
+            extra_headers: vec![("Retry-After", "60")],
+            body: "slow down".to_owned(),
+        }]);
+        let mut cfg = OpenAiModelConfig::new(format!("{base}/v1/chat/completions"), None);
+        cfg.max_retries = 3;
+        let provider = OpenAiModelProvider::new(cfg).expect("oa provider");
+        let t0 = Instant::now();
+        let err = provider
+            .invoke(&make_req(200))
+            .expect_err("Retry-After exceeding timeout_ms must not sleep 60s");
+        srv.join().expect("server joins");
+        assert_eq!(err.class, ProviderFailureClass::RateLimit);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(t0.elapsed() < Duration::from_millis(500));
+    }
 }

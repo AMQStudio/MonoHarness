@@ -156,31 +156,31 @@ deny = ["tool.*"]
 
 [plugins.telegram]
 kind = "adapter"
-command = "/path/to/Mono/target/release/body-telegram"
+command = "/path/to/MonoHarness/target/release/body-telegram"
 args = ["--token-env", "TELEGRAM_BOT_TOKEN"]
 
 [plugins.whatsapp]
 kind = "adapter"
-command = "/path/to/Mono/plugins/whatsapp/target/release/body-whatsapp"
+command = "/path/to/MonoHarness/plugins/whatsapp/target/release/body-whatsapp"
 args = ["--live"]
 
 # Built-in capability plugins (`plugins/plugin-*`), each self-managing plugins/<id>.toml
 [plugins.web-search]
 kind = "capability"
-command = "/path/to/Mono/target/release/plugin-web-search"
+command = "/path/to/MonoHarness/target/release/plugin-web-search"
 
 [plugins.workspace]
 kind = "capability"
 optional_dependencies = ["rbac"]
-command = "/path/to/Mono/target/release/plugin-workspace"
+command = "/path/to/MonoHarness/target/release/plugin-workspace"
 
 [plugins.pdf-reader]
 kind = "capability"
-command = "/path/to/Mono/target/release/plugin-pdf-reader"
+command = "/path/to/MonoHarness/target/release/plugin-pdf-reader"
 
 [plugins.soul-tuning]
 kind = "capability"
-command = "/path/to/Mono/target/release/plugin-soul-tuning"
+command = "/path/to/MonoHarness/target/release/plugin-soul-tuning"
 
 [[person]]
 actor_id = "owner"
@@ -205,7 +205,7 @@ source "$HOME/.cargo/env"
 
 - [ ] **Conformance TCK**: Bridge passes `monoagens-conformance body --target <bridge-bin> --level must` (`B-MUST-01..07`) and ideally `--level should` (`B-SHOULD-01..03`).
 - [ ] **Canonical `PlaceId`s**: DMs and groups use `wa:dm:<jid>`, `wa:group:<jid>`, `tg:dm:<chat_id>`, `tg:group:<chat_id>`.
-- [ ] **Non-empty `audience`**: Every `percept/emit` populates `[sender, self]` for DMs and active members for groups (`-32006` never bypassed).
+- [ ] **Non-empty `audience`**: Every `percept/emit` populates `[sender_account_id, "soul"]` for DMs and active members plus `"soul"` for groups (`-32006` never bypassed).
 - [ ] **`[[person]]` Owner Binding & RBAC**: Owner accounts across WhatsApp/Telegram map to `actor_id = "owner"` (`owner = true`, `roles = ["owner"]`) and `[roles]` / `[places]` are configured in `monoagens.toml`.
 - [ ] **Self-Managed Plugin Configs & Secret Isolation**: Platform tokens and API keys live only in `secrets.toml` / env vars, while plugin UX settings live in `plugins/<id>.toml` via `MONOAGENS_PLUGIN_CONFIG`.
 - [ ] **Self-Echo Suppression**: Outbound `pid`s are recorded and ignored on inbound echo webhooks.
