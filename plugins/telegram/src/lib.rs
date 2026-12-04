@@ -370,15 +370,20 @@ impl<T: TelegramTransport> TelegramBody<T> {
         }
     }
 
+    /// The agent itself is always the audience member `soul`, never this bot's platform
+    /// account (`tg:bot:<id>`): the same agent speaks on every adapter, so audiences of the
+    /// same person's chats on different adapters stay comparable under `VisibleScope`.
     fn build_audience(&mut self, chat: &TgChat, sender: &ActorId) -> Audience {
-        let bot = self.bot_actor();
+        let soul = ActorId::new("soul");
         if chat.chat_type == "private" {
-            return Audience::new([sender.clone(), bot, ActorId::new("soul")]);
+            return Audience::new([sender.clone(), soul]);
         }
         self.ensure_group_admins_seeded(chat.id);
+        let bot = self.bot_actor();
         let entry = self.group_members.entry(chat.id).or_default();
+        entry.remove(&bot);
         entry.insert(sender.clone());
-        entry.insert(bot);
+        entry.insert(soul);
         Audience::new(entry.iter().cloned())
     }
 
@@ -864,7 +869,7 @@ impl<T: TelegramTransport> TelegramBody<T> {
             (p, aud, Some(msg.message_id), ts)
         } else {
             let p = PlaceId::new(format!("tg:dm:{}", cq.from.id));
-            let aud = Audience::new([actor.clone(), self.bot_actor()]);
+            let aud = Audience::new([actor.clone(), ActorId::new("soul")]);
             (p, aud, None, self.clock_now_ms)
         };
 

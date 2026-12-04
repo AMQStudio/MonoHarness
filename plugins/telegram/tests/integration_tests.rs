@@ -649,7 +649,9 @@ fn inbound_updates_translate_text_sticker_media_callback_reaction_and_echo_filte
     let aud = percept.audience.as_ref().unwrap();
     assert!(aud.members.contains(&ActorId::new("tg:user:42")));
     assert!(aud.members.contains(&ActorId::new("tg:user:88")));
-    assert!(aud.members.contains(&ActorId::new("tg:bot:777000")));
+    // The agent is `soul` in every audience, never the bot's own platform account.
+    assert!(aud.members.contains(&ActorId::new("soul")));
+    assert!(!aud.members.contains(&ActorId::new("tg:bot:777000")));
     assert!(!percept.addressees.is_empty());
     assert_eq!(stager.staged.len(), 1);
     assert_eq!(percept.attachments.len(), 1);
@@ -1895,6 +1897,11 @@ fn inbound_sets_addressees_and_audience_for_dm_group_mention_reply_and_ambient()
             .expect("DM audience")
             .contains(&ActorId::new("soul"))
     );
+    // A DM audience is exactly {sender, soul}: no `tg:bot:*` account, so the same person's
+    // DMs on different adapters share one audience under `VisibleScope`.
+    let dm_aud = dm_percept.audience.as_ref().expect("DM audience");
+    assert_eq!(dm_aud.members.len(), 2);
+    assert!(dm_aud.members.iter().all(|m| !m.as_str().starts_with("tg:bot:")));
 
     // 2. Group @mention includes "soul" in addressees.
     let mention_upd = TgUpdate {

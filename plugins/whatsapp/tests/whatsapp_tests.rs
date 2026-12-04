@@ -1646,6 +1646,14 @@ fn inbound_sets_addressees_and_audience_for_dm_ambient_group_reply_and_mention()
             .expect("DM audience present")
             .contains(&ActorId::new("soul"))
     );
+    // The agent is `soul`, never the bot's own WhatsApp account (own_jid 6289999999).
+    assert!(
+        !p_dm
+            .audience
+            .as_ref()
+            .expect("DM audience present")
+            .contains(&ActorId::new("wa:user:6289999999@s.whatsapp.net"))
+    );
 
     match translator
         .translate_inbound_action(

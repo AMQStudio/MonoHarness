@@ -389,15 +389,23 @@ impl InboundTranslator {
         let place = jid_to_place(chat_jid);
         let actor = jid_to_actor(sender_jid);
 
+        // The agent itself is always the audience member `soul`, never this bot's own WhatsApp
+        // account: the same agent speaks on every adapter, so audiences of the same person's
+        // chats on different adapters stay comparable under `VisibleScope`.
+        let own_actor = transport.own_jid().map(|own| jid_to_actor(&own.to_non_ad()));
         let audience = if is_group {
-            self.group_audience.resolve(chat_jid, &actor, transport)
+            let resolved = self.group_audience.resolve(chat_jid, &actor, transport);
+            let mut set: BTreeSet<ActorId> = resolved
+                .members
+                .into_iter()
+                .filter(|m| Some(m) != own_actor.as_ref())
+                .collect();
+            set.insert(ActorId::new("soul"));
+            Audience::new(set)
         } else {
             let mut set = BTreeSet::new();
             set.insert(actor.clone());
             set.insert(ActorId::new("soul"));
-            if let Some(own) = transport.own_jid() {
-                set.insert(jid_to_actor(&own));
-            }
             Audience::new(set)
         };
 

@@ -46,8 +46,9 @@ monoagens link resolve --body body:whatsapp --account "628123456789@s.whatsapp.n
 ## 3. Audience & Privacy Rules (`VisibleScope`, `Δ_NI = 0`)
 
 - **Never omit `audience` or pass `[]`**: Both `percept/emit` and `action/execute` reject empty or missing audiences with `-32006 ERR_UNDECLARED_AUDIENCE`.
-- **1:1 DMs**: Always populate `audience` with `[sender_account_id, self_account_id]`. Because `VisibleScope` enforces `Δ_NI == 0`, private DM memories will never leak into group prompts.
-- **Groups**: Always populate `audience` with the **current active group members** (including the bot's own account). When a participant leaves a group, exclude them from subsequent `audience` sets so later turns remain isolated from former members.
+- **The agent is `soul`**: The agent appears in every audience as `"soul"`, never as the bot's own platform account (`tg:bot:<id>`, the bot's WhatsApp JID). The same agent speaks on every adapter, so a person linked across adapters through `[[person]]` shares one audience everywhere.
+- **1:1 DMs**: Always populate `audience` with exactly `[sender_account_id, "soul"]`. Because `VisibleScope` enforces `Δ_NI == 0`, private DM memories never leak into group prompts or to other people, yet stay available to the same linked person on any adapter.
+- **Groups**: Always populate `audience` with the **current active group members** (without the bot's own account) plus `"soul"`. When a participant leaves a group, exclude them from subsequent `audience` sets so later turns remain isolated from former members.
 - **Do not spoof role tags**: Never synthesize `owner`, `room_present`, or `physically_present` from message text; Gateway and Valve resolve canonical roles strictly from `[[person]]`, `E_link`, and attested hardware/place records.
 
 ---
