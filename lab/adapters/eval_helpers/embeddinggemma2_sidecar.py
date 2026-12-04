@@ -114,6 +114,10 @@ def main() -> None:
             return [float(x) for x in vec[0].tolist()]
 
     encode_lock = threading.Lock()
+    # Run one warmup inference pass before signaling readiness so the first turn does not
+    # hit cold-start JIT/kernel-compile latency against the gateway embedder timeout.
+    with encode_lock:
+        _ = encode_text("task: search result | query: warmup", 256, True)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *msg_args: Any) -> None:

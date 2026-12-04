@@ -176,6 +176,7 @@ fn openai_config(
 ) -> OpenAiModelConfig {
     let mut oa_cfg = OpenAiModelConfig::new(endpoint, key);
     oa_cfg.default_timeout_ms = config.runtime.model_timeout_ms.max(1);
+    oa_cfg.max_retries = config.runtime.model_max_retries;
     oa_cfg.output_limits = config.model.output_limits.clone();
     oa_cfg.output_limit_param = config.model.output_limit_param.clone();
     oa_cfg.usage_paths = config.model.usage_paths.clone();
@@ -247,6 +248,7 @@ fn build_catalog_provider(
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
             gc_cfg.default_timeout_ms = config.runtime.model_timeout_ms.max(1);
+            gc_cfg.max_retries = config.runtime.model_max_retries;
             gc_cfg.output_limits = config.model.output_limits.clone();
             gc_cfg.profile_name = Some(config.model.model.clone());
             let provider = GenerateContentModelProvider::new(gc_cfg)

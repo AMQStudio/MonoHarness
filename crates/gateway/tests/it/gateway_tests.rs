@@ -1133,7 +1133,7 @@ async fn mock_http_provider_sends_store_false_tracks_usage_and_redacts_canary_on
 
     std::fs::write(
         &cfg_path,
-        "version = 1\n[model]\nprovider = \"openai_compatible\"\nmodel = \"mock-gpt\"\ndaily_token_budget = 1000\n",
+        "version = 1\n[runtime]\nmodel_max_retries = 0\n[model]\nprovider = \"openai_compatible\"\nmodel = \"mock-gpt\"\ndaily_token_budget = 1000\n",
     )
     .unwrap();
 
@@ -2621,4 +2621,108 @@ async fn config_loaded_carries_configured_daily_token_budget() {
         other => panic!("unexpected detail {other:?}"),
     }
     rt.shutdown().await;
+}
+
+#[test]
+fn runtime_model_max_retries_defaults_to_two_and_wires_to_both_dialects() {
+    use monoagens_gateway::{build_provider_from_config, parse_config_str};
+
+    let def_cfg = GatewayConfig::default();
+    assert_eq!(def_cfg.runtime.model_max_retries, 2);
+
+    // Explicit 0 is allowed for deterministic fault tests.
+    let zero_cfg = parse_config_str(
+        "version = 1\n[runtime]\nmodel_max_retries = 0\n",
+        Path::new("monoagens.toml"),
+        Path::new("secrets.toml"),
+    )
+    .expect("model_max_retries = 0 must parse");
+    assert_eq!(zero_cfg.runtime.model_max_retries, 0);
+
+    // Out-of-range is rejected.
+    assert!(
+        parse_config_str(
+            "version = 1\n[runtime]\nmodel_max_retries = -1\n",
+            Path::new("monoagens.toml"),
+            Path::new("secrets.toml"),
+        )
+        .is_err()
+    );
+
+    // Verify gateway wires model_max_retries to both openai_chat and generate_content_api.
+    let spawn_one_503_then_200 = |ok_body: String| {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+        let handle = std::thread::spawn(move || {
+            for idx in 0..2 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut clen = 0_usize;
+                loop {
+                    let mut line = String::new();
+                    let n = reader.read_line(&mut line).expect("line");
+                    if n == 0 || line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                    if let Some(rest) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        clen = rest.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut buf = vec![0_u8; clen];
+                if clen > 0 {
+                    reader.read_exact(&mut buf).expect("body");
+                }
+                hits_clone.fetch_add(1, Ordering::SeqCst);
+                let (status, body) = if idx == 0 {
+                    ("503 Service Unavailable", r#"{"error":"transient"}"#.to_owned())
+                } else {
+                    ("200 OK", ok_body.clone())
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        (format!("http://{addr}"), hits, handle)
+    };
+
+    let oa_ok = serde_json::json!({
+        "model": "m",
+        "choices": [{ "index": 0, "finish_reason": "stop", "message": { "role": "assistant", "content": r#"{"acts":[]}"# } }]
+    })
+    .to_string();
+    let (oa_url, oa_hits, oa_srv) = spawn_one_503_then_200(oa_ok);
+    let oa_toml = format!(
+        "version = 1\n[providers.custom.local_oa]\nbase_url = \"{oa_url}/v1\"\ndialect = \"openai_chat\"\nkeyless = true\n[model]\nprovider = \"local_oa\"\nmodel = \"m\"\n"
+    );
+    let oa_cfg = parse_config_str(&oa_toml, Path::new("m.toml"), Path::new("s.toml")).unwrap();
+    assert_eq!(oa_cfg.runtime.model_max_retries, 2);
+    let oa_provider = build_provider_from_config(&oa_cfg, &ProviderSecrets::default()).unwrap();
+    let req = ModelRequest::text(monoagens_protocol::EventId::new(1), ModelPurpose::Reason, "m", "sys", "usr");
+    oa_provider.invoke(&req).expect("gateway default retries 503 on openai_chat");
+    oa_srv.join().unwrap();
+    assert_eq!(oa_hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+    let gc_ok = serde_json::json!({
+        "candidates": [{ "content": { "role": "model", "parts": [{ "text": r#"{"acts":[]}"# }] }, "finishReason": "STOP" }]
+    })
+    .to_string();
+    let (gc_url, gc_hits, gc_srv) = spawn_one_503_then_200(gc_ok);
+    let gc_toml = format!(
+        "version = 1\n[providers.custom.local_gc]\nbase_url = \"{gc_url}/v1beta\"\ndialect = \"generate_content_api\"\nkeyless = true\n[model]\nprovider = \"local_gc\"\nmodel = \"m\"\n"
+    );
+    let gc_cfg = parse_config_str(&gc_toml, Path::new("m.toml"), Path::new("s.toml")).unwrap();
+    let gc_provider = build_provider_from_config(&gc_cfg, &ProviderSecrets::default()).unwrap();
+    gc_provider.invoke(&req).expect("gateway default retries 503 on generate_content_api");
+    gc_srv.join().unwrap();
+    assert_eq!(gc_hits.load(std::sync::atomic::Ordering::SeqCst), 2);
 }

@@ -353,6 +353,213 @@ pub(crate) const fn classify_http_status(code: u16) -> ProviderFailureClass {
     }
 }
 
+/// Base delay (ms) for exponential backoff on transient HTTP failures.
+pub(crate) const RETRY_BASE_DELAY_MS: u64 = 500;
+/// Maximum backoff cap (ms) for exponential backoff on transient HTTP failures.
+pub(crate) const RETRY_MAX_DELAY_MS: u64 = 30_000;
+
+/// Returns `true` when HTTP status `code` is transient and safe to retry (`408`, `429`, `500..=599`).
+/// Non-retryable client errors (`400`, `401`, `403`, `404`, `422`) return `false`.
+#[must_use]
+pub(crate) const fn is_retryable_http_status(code: u16) -> bool {
+    matches!(code, 408 | 429 | 500..=599)
+}
+
+/// Returns `true` for pre-stream transient `reqwest` transport or timeout errors.
+#[must_use]
+pub(crate) fn is_retryable_transport_error(err: &reqwest::Error) -> bool {
+    err.is_timeout() || err.is_connect() || err.is_request()
+}
+
+fn random_u64() -> u64 {
+    use std::collections::hash_map::RandomState;
+    use std::hash::BuildHasher;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    RandomState::new().hash_one(seq)
+}
+
+/// Computes an AWS-style full-jitter delay in `0..=min(30_000, 500 * 2^(attempt-1))` ms.
+#[must_use]
+pub(crate) fn full_jitter_backoff_ms(attempt: u32) -> u64 {
+    let cap_ms = backoff_cap_ms(attempt);
+    if cap_ms == 0 {
+        return 0;
+    }
+    random_u64() % (cap_ms + 1)
+}
+
+/// Exponential backoff ceiling `min(30_000, 500 * 2^(attempt-1))` ms for 1-based retry `attempt`.
+#[must_use]
+pub(crate) const fn backoff_cap_ms(attempt: u32) -> u64 {
+    let raw_exp = attempt.saturating_sub(1);
+    let exp = if raw_exp < 16 { raw_exp } else { 16 };
+    let shift = 1_u64 << exp;
+    let raw = RETRY_BASE_DELAY_MS.saturating_mul(shift);
+    if raw < RETRY_MAX_DELAY_MS {
+        raw
+    } else {
+        RETRY_MAX_DELAY_MS
+    }
+}
+
+/// Parses an HTTP `Retry-After` header value (integer seconds or IMF-fixdate) into milliseconds.
+#[must_use]
+pub(crate) fn parse_retry_after_ms(raw: &str, now: std::time::SystemTime) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(secs) = trimmed.parse::<u64>() {
+        return Some(secs.saturating_mul(1_000));
+    }
+    let target_secs = parse_http_date_unix_secs(trimmed)?;
+    let now_secs = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map_or(0, |d| d.as_secs());
+    Some(target_secs.saturating_sub(now_secs).saturating_mul(1_000))
+}
+
+fn parse_http_date_unix_secs(raw: &str) -> Option<u64> {
+    let parts: Vec<&str> = raw.split_whitespace().collect();
+    if parts.len() != 6 {
+        return None;
+    }
+    if !parts[5].eq_ignore_ascii_case("GMT") && !parts[5].eq_ignore_ascii_case("UTC") {
+        return None;
+    }
+    let day = parts[1].parse::<u32>().ok()?;
+    let month = match parts[2].to_ascii_lowercase().as_str() {
+        "jan" => 1,
+        "feb" => 2,
+        "mar" => 3,
+        "apr" => 4,
+        "may" => 5,
+        "jun" => 6,
+        "jul" => 7,
+        "aug" => 8,
+        "sep" => 9,
+        "oct" => 10,
+        "nov" => 11,
+        "dec" => 12,
+        _ => return None,
+    };
+    let year = parts[3].parse::<i64>().ok()?;
+    if year < 1970 {
+        return None;
+    }
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+            if is_leap { 29 } else { 28 }
+        }
+        _ => return None,
+    };
+    if !(1..=max_day).contains(&day) {
+        return None;
+    }
+
+    let mut hms = parts[4].split(':');
+    let hh = hms.next()?.parse::<u64>().ok()?;
+    let mm = hms.next()?.parse::<u64>().ok()?;
+    let ss = hms.next()?.parse::<u64>().ok()?;
+    if hms.next().is_some() || hh > 23 || mm > 59 || ss > 60 {
+        return None;
+    }
+
+    let days = days_from_civil(year, month, day);
+    if days < 0 {
+        return None;
+    }
+    Some((days as u64) * 86_400 + hh * 3_600 + mm * 60 + ss)
+}
+
+const fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = y - if m <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m_adj = (m as i64) + if m > 2 { -3 } else { 9 };
+    let doy = (153 * m_adj + 2) / 5 + (d as i64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Wall-clock-bounded retry budget shared by HTTP model dialects.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RetryBudget {
+    deadline: std::time::Instant,
+    max_retries: u32,
+    retries_used: u32,
+}
+
+impl RetryBudget {
+    /// Creates a retry budget starting at `start` with total `timeout_ms` and `max_retries`.
+    #[must_use]
+    pub(crate) fn new(start: std::time::Instant, timeout_ms: u64, max_retries: u32) -> Self {
+        Self {
+            deadline: start + std::time::Duration::from_millis(timeout_ms),
+            max_retries,
+            retries_used: 0,
+        }
+    }
+
+    /// Remaining wall-clock timeout budget before `deadline`.
+    #[must_use]
+    pub(crate) fn remaining(&self) -> std::time::Duration {
+        self.deadline
+            .saturating_duration_since(std::time::Instant::now())
+    }
+
+    /// Computes the next bounded retry delay at `now`, returning `None` if retries are
+    /// exhausted or sleeping would consume the remaining wall-clock budget.
+    #[must_use]
+    pub(crate) fn next_delay_with(
+        &self,
+        retry_after_ms: Option<u64>,
+        now: std::time::Instant,
+        jitter_fn: impl FnOnce(u32) -> u64,
+    ) -> Option<std::time::Duration> {
+        if self.retries_used >= self.max_retries {
+            return None;
+        }
+        let remaining = self.deadline.saturating_duration_since(now);
+        if remaining.is_zero() {
+            return None;
+        }
+        let next_attempt = self.retries_used + 1;
+        let delay = match retry_after_ms {
+            Some(ms) => std::time::Duration::from_millis(ms),
+            None => std::time::Duration::from_millis(jitter_fn(next_attempt)),
+        };
+        if delay >= remaining {
+            return None;
+        }
+        Some(delay)
+    }
+
+    /// Sleeps for the next retry delay and increments the retry counter.
+    /// Returns `false` if no retry is allowed within `max_retries` or remaining `timeout_ms`.
+    pub(crate) fn wait_for_retry(&mut self, retry_after_ms: Option<u64>) -> bool {
+        let now = std::time::Instant::now();
+        let Some(delay) = self.next_delay_with(retry_after_ms, now, full_jitter_backoff_ms) else {
+            return false;
+        };
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
+        if self.remaining().is_zero() {
+            return false;
+        }
+        self.retries_used += 1;
+        true
+    }
+}
+
 /// Shared parser entrypoint used identically by `scripted` and HTTP providers (`9.6`).
 pub(crate) fn decode_model_response(
     provider_name: &str,
@@ -416,4 +623,87 @@ pub(crate) fn decode_model_response(
         output,
         raw_text,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    use super::*;
+
+    #[test]
+    fn retry_status_classification_matches_transient_policy() {
+        for code in [408_u16, 429, 500, 502, 503, 504, 599] {
+            assert!(is_retryable_http_status(code), "{code} should retry");
+        }
+        for code in [200_u16, 400, 401, 403, 404, 422] {
+            assert!(!is_retryable_http_status(code), "{code} must not retry");
+        }
+    }
+
+    #[test]
+    fn parse_retry_after_supports_seconds_and_http_date() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        assert_eq!(parse_retry_after_ms("0", now), Some(0));
+        assert_eq!(parse_retry_after_ms(" 3 ", now), Some(3_000));
+        assert_eq!(parse_retry_after_ms("", now), None);
+        assert_eq!(parse_retry_after_ms("not-a-date", now), None);
+        assert_eq!(parse_retry_after_ms("Wed, 31 Feb 2024 00:00:00 GMT", now), None);
+
+        // 2023-11-14 22:13:20 UTC == 1_700_000_000; +12s == 22:13:32 GMT.
+        assert_eq!(
+            parse_retry_after_ms("Tue, 14 Nov 2023 22:13:32 GMT", now),
+            Some(12_000)
+        );
+        // Past HTTP-date clamps to 0ms delay.
+        assert_eq!(
+            parse_retry_after_ms("Wed, 21 Oct 2015 07:28:00 GMT", now),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn backoff_cap_and_full_jitter_stay_within_bounds() {
+        assert_eq!(backoff_cap_ms(1), 500);
+        assert_eq!(backoff_cap_ms(2), 1_000);
+        assert_eq!(backoff_cap_ms(3), 2_000);
+        assert_eq!(backoff_cap_ms(7), 30_000);
+        assert_eq!(backoff_cap_ms(50), 30_000);
+
+        for attempt in 1..=10 {
+            let cap = backoff_cap_ms(attempt);
+            let jitter = full_jitter_backoff_ms(attempt);
+            assert!(
+                jitter <= cap,
+                "attempt {attempt}: jitter {jitter} exceeded cap {cap}"
+            );
+        }
+    }
+
+    #[test]
+    fn retry_budget_respects_max_retries_retry_after_and_deadline() {
+        let start = Instant::now();
+        let zero = RetryBudget::new(start, 5_000, 0);
+        assert_eq!(zero.next_delay_with(None, start, |_| 10), None);
+
+        let mut budget = RetryBudget::new(start, 1_000, 2);
+        // Retry-After < remaining is honored.
+        assert_eq!(
+            budget.next_delay_with(Some(400), start, |_| 10),
+            Some(Duration::from_millis(400))
+        );
+        // Retry-After >= remaining is rejected so we never sleep past deadline or retry with 0ms left.
+        assert_eq!(budget.next_delay_with(Some(1_000), start, |_| 10), None);
+        assert_eq!(budget.next_delay_with(Some(60_000), start, |_| 10), None);
+        // Once deadline has elapsed, no retry is allowed.
+        assert_eq!(
+            budget.next_delay_with(None, start + Duration::from_millis(1_000), |_| 0),
+            None
+        );
+        // Zero-delay wait consumes 1 retry slot; 2nd also works; 3rd is denied.
+        assert!(budget.wait_for_retry(Some(0)));
+        assert!(budget.wait_for_retry(Some(0)));
+        assert!(!budget.wait_for_retry(Some(0)));
+        let _ = SystemTime::now();
+    }
 }

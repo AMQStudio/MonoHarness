@@ -20,6 +20,7 @@ pub const CONFIG_KEYS: &[&str] = &[
     "runtime.hook_timeout_ms",
     "runtime.action_timeout_ms",
     "runtime.model_timeout_ms",
+    "runtime.model_max_retries",
     "runtime.working_cue_ms",
     "runtime.progress_note_ms",
     "runtime.body_shutdown_grace_ms",

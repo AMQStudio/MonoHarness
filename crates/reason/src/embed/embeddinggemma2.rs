@@ -1,13 +1,13 @@
 //! Unified `EmbeddingGemma 2` (`256d` MRL, `8K` ctx) and `EmbeddingGemma-300M` ablation embedders.
 //!
 //! Supported execution paths in this build:
-//! - Local HTTP sidecar (`SidecarHttp`, requires configured existing `model_path`)
+//! - Local or external HTTP sidecar (`SidecarHttp`, validates `model_path` when provided)
 //! - Local stdio sidecar (`SidecarStdio`, requires configured existing `model_path`)
 //! - Remote OpenAI-compatible endpoint (`RemoteOpenAi`)
 //!
 //! Note: Native `ort` (`2.0.0-rc.15`) is intentionally NOT enabled in the default build
 //! because its `download-binaries` feature fetches ONNX Runtime binaries at build time.
-//! Model weights are not vendored; local backends fail at startup when `model_path` is absent.
+//! Model weights are not vendored; stdio backends fail at startup when `model_path` is absent.
 
 use core::fmt;
 use std::io::{Read, Write};
@@ -52,7 +52,8 @@ const GEMMA300M_MODALITIES: [EmbedModality; 1] = [EmbedModality::Text];
 /// Backend transport for `EmbeddingGemma 2` and `EmbeddingGemma-300M`.
 #[derive(Clone)]
 pub enum EmbeddingGemma2Backend {
-    /// Local HTTP sidecar (e.g. local Python/LiteRT/ONNX server); requires local `model_path`.
+    /// Local or external HTTP sidecar (e.g. local Python/LiteRT/ONNX server); validates
+    /// `model_path` if supplied, or connects directly to `endpoint_url` when omitted.
     SidecarHttp {
         endpoint_url: String,
         model_path: Option<PathBuf>,
@@ -265,7 +266,8 @@ impl EmbeddingGemma300mConfig {
 #[derive(Serialize)]
 struct SidecarEmbedRequest<'a> {
     model_ver: &'a str,
-    model_path: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_path: Option<&'a str>,
     task_prefix: &'static str,
     instruction_prefix: &'static str,
     modality: &'static str,
@@ -294,7 +296,7 @@ struct OpenAiDatum {
 enum RuntimeHandle {
     SidecarHttp {
         endpoint_url: String,
-        model_path: PathBuf,
+        model_path: Option<PathBuf>,
         timeout_ms: u64,
         client: Client,
     },
@@ -514,12 +516,15 @@ fn build_runtime(
             model_path,
             timeout_ms,
         } => {
-            let verified_path = require_existing_model_path(backend_label, model_path)?;
             if endpoint_url.trim().is_empty() {
                 return Err(EmbedError::Transport {
                     detail: "sidecar endpoint_url must not be empty".to_owned(),
                 });
             }
+            let verified_path = match model_path {
+                Some(path) => Some(require_existing_model_path(backend_label, Some(path))?),
+                None => None,
+            };
             if timeout_ms == 0 {
                 return Err(EmbedError::Timeout {
                     timeout_ms: 0,
@@ -668,10 +673,12 @@ fn execute_gemma_embed(
             timeout_ms,
             client,
         } => {
-            let model_path_str = model_path.to_string_lossy();
+            let model_path_owned = model_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned());
             let req_body = SidecarEmbedRequest {
                 model_ver: embed_model_ver,
-                model_path: &model_path_str,
+                model_path: model_path_owned.as_deref(),
                 task_prefix: input.task.regime_id(),
                 instruction_prefix: input.task.instruction_prefix(),
                 modality: modality_str,
@@ -725,7 +732,7 @@ fn execute_gemma_embed(
             let model_path_str = model_path.to_string_lossy();
             let req_body = SidecarEmbedRequest {
                 model_ver: embed_model_ver,
-                model_path: &model_path_str,
+                model_path: Some(&model_path_str),
                 task_prefix: input.task.regime_id(),
                 instruction_prefix: input.task.instruction_prefix(),
                 modality: modality_str,
