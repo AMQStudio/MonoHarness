@@ -16,11 +16,59 @@ use monoagens_reason::{
     RenderExtras, ScriptedModelProvider, build_model_request_from_plan,
 };
 
+use tokio::sync::mpsc;
+
 use crate::clock::{Clock, run_with_clock_timeout};
 use crate::config::{GatewayConfig, ModelProviderKind};
 use crate::cues::{CueRecorder, spawn_wait_cue_monitor};
 use crate::logging::{DiagnosticSink, LogLevel};
 use crate::runtime::IngressQueue;
+
+/// Persisted token usage payload stored on [`monoagens_core::EventKind::ModelCall`] events.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PersistedModelUsage {
+    pub timestamp_ms: u64,
+    pub purpose: String,
+    pub provider: String,
+    pub model: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_tokens: Option<u64>,
+    pub total_tokens: u64,
+}
+
+pub(crate) type UsageSink = mpsc::UnboundedSender<PersistedModelUsage>;
+
+pub(crate) fn emit_persisted_usage(
+    sink: Option<&UsageSink>,
+    now: Time,
+    purpose: ModelPurpose,
+    provider: &str,
+    model: &str,
+    usage: Option<monoagens_reason::TokenUsage>,
+) {
+    let Some(tx) = sink else {
+        return;
+    };
+    let u = usage.unwrap_or(monoagens_reason::TokenUsage {
+        input_tokens: 0,
+        output_tokens: 0,
+        cached_tokens: None,
+        reasoning_tokens: None,
+        total_tokens: 0,
+    });
+    let _ = tx.send(PersistedModelUsage {
+        timestamp_ms: now.as_millis(),
+        purpose: purpose_name(purpose).to_owned(),
+        provider: provider.to_owned(),
+        model: model.to_owned(),
+        input_tokens: u.input_tokens,
+        output_tokens: u.output_tokens,
+        cached_tokens: u.cached_tokens,
+        total_tokens: u.total_tokens,
+    });
+}
 
 /// Errors constructing a [`ModelProvider`] from Gateway configuration and secrets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -485,6 +533,116 @@ impl LiveModel {
             r.model.clone(),
         )
     }
+
+    /// Metered provider and model name for `purpose` (used by out-of-band callers such as the
+    /// TUI titler so `Classify` calls are accounted in [`DailyBudgetTracker`] and persisted).
+    pub(crate) fn metered_route_for(
+        &self,
+        purpose: ModelPurpose,
+        budget: DailyBudgetTracker,
+        diagnostics: DiagnosticSink,
+        clock: Arc<dyn Clock>,
+        usage_tx: Option<UsageSink>,
+    ) -> (Arc<dyn ModelProvider>, String) {
+        let snap = self.snapshot();
+        let r = snap.route(purpose);
+        let inner = Arc::clone(r.provider.0.0.as_ref().expect("provider present before drop"));
+        let metered: Arc<dyn ModelProvider> = Arc::new(MeteredModelProvider {
+            inner,
+            route_label: r.label.clone(),
+            budget,
+            diagnostics,
+            clock,
+            usage_tx,
+        });
+        (metered, r.model.clone())
+    }
+}
+
+struct MeteredModelProvider {
+    inner: Arc<dyn ModelProvider>,
+    route_label: String,
+    budget: DailyBudgetTracker,
+    diagnostics: DiagnosticSink,
+    clock: Arc<dyn Clock>,
+    usage_tx: Option<UsageSink>,
+}
+
+impl MeteredModelProvider {
+    fn record_outcome(
+        &self,
+        request: &monoagens_reason::ModelRequest,
+        res: &Result<ModelCallSuccess, ModelCallFailure>,
+    ) {
+        let now = self.clock.now();
+        match res {
+            Ok(success) => {
+                let _ = self.budget.record_call(
+                    now,
+                    request.purpose,
+                    &self.route_label,
+                    &request.model,
+                    success.record.usage,
+                );
+                emit_persisted_usage(
+                    self.usage_tx.as_ref(),
+                    now,
+                    request.purpose,
+                    &self.route_label,
+                    &request.model,
+                    success.record.usage,
+                );
+                self.diagnostics.record_model_call(success.record.clone());
+            }
+            Err(failure) => {
+                if failure.record.usage.is_some() {
+                    let _ = self.budget.record_call(
+                        now,
+                        request.purpose,
+                        &self.route_label,
+                        &request.model,
+                        failure.record.usage,
+                    );
+                    emit_persisted_usage(
+                        self.usage_tx.as_ref(),
+                        now,
+                        request.purpose,
+                        &self.route_label,
+                        &request.model,
+                        failure.record.usage,
+                    );
+                }
+                let mut record = *failure.record.clone();
+                record.model = self.diagnostics.redact(&record.model);
+                self.diagnostics.record_model_call(record);
+            }
+        }
+    }
+}
+
+impl ModelProvider for MeteredModelProvider {
+    fn provider_name(&self) -> &str {
+        self.inner.provider_name()
+    }
+
+    fn invoke(
+        &self,
+        request: &monoagens_reason::ModelRequest,
+    ) -> Result<ModelCallSuccess, ModelCallFailure> {
+        let res = self.inner.invoke(request);
+        self.record_outcome(request, &res);
+        res
+    }
+
+    fn invoke_streaming(
+        &self,
+        request: &monoagens_reason::ModelRequest,
+        on_delta: &mut dyn FnMut(&str),
+    ) -> Result<ModelCallSuccess, ModelCallFailure> {
+        let res = self.inner.invoke_streaming(request, on_delta);
+        self.record_outcome(request, &res);
+        res
+    }
 }
 
 
@@ -637,6 +795,7 @@ pub struct GatewayModelExecutor {
     working_cue_ms: u64,
     progress_note_ms: u64,
     budget: DailyBudgetTracker,
+    usage_tx: Option<UsageSink>,
     diagnostics: DiagnosticSink,
     cues: CueRecorder,
     clock: Arc<dyn Clock>,
@@ -681,6 +840,7 @@ impl GatewayModelExecutor {
             working_cue_ms: config.runtime.working_cue_ms,
             progress_note_ms: config.runtime.progress_note_ms,
             budget,
+            usage_tx: None,
             diagnostics,
             cues,
             clock,
@@ -688,6 +848,13 @@ impl GatewayModelExecutor {
             preview: crate::preview::PreviewHub::default(),
             wait_places: Arc::new(Mutex::new(std::collections::HashMap::new())),
         }
+    }
+
+    /// Attaches a usage persistence channel so completed/failed calls emit [`PersistedModelUsage`].
+    #[must_use]
+    pub(crate) fn with_usage_sink(mut self, usage_tx: UsageSink) -> Self {
+        self.usage_tx = Some(usage_tx);
+        self
     }
 
     /// The owner-only draft preview hub (see [`crate::preview`]).
@@ -828,13 +995,17 @@ impl GatewayModelExecutor {
 
         let (call, _in_flight_guard) = self.turns.register(request_id, purpose);
         let (res_tx, mut res_rx) = tokio::sync::oneshot::channel::<(
-            Option<ModelCallFailure>,
+            Option<String>,
             Result<ModelCallSuccess, ModelCallFailure>,
         )>();
         let provider = Arc::clone(provider_ref);
         let call_for_worker = Arc::clone(&call);
         let diagnostics = self.diagnostics.clone();
         let clock = Arc::clone(&self.clock);
+        let budget_for_worker = self.budget.clone();
+        let usage_tx_for_worker = self.usage_tx.clone();
+        let route_label_for_worker = route_label.clone();
+        let model_for_worker = model.clone();
         // The blocking HTTP call cannot be interrupted; on cancel/timeout it is abandoned and
         // finishes on its own thread, where losing the claim means its result is dropped.
         let preview = (purpose == ModelPurpose::Reason
@@ -861,7 +1032,7 @@ impl GatewayModelExecutor {
                 }
                 None => provider.invoke(&req),
             };
-            let (first_failure, outcome) = match attempt1 {
+            let (first_failure_reason, outcome) = match attempt1 {
                 Err(first_err)
                     if matches!(purpose, ModelPurpose::Reason | ModelPurpose::Consolidate)
                         && first_err.class == ProviderFailureClass::InvalidOutput
@@ -873,9 +1044,32 @@ impl GatewayModelExecutor {
                     if remaining_ms > 500
                         && let Some(fw) = first_err.failed_wake.as_deref()
                     {
+                        // Meter attempt #1 immediately so spent tokens are preserved even if
+                        // repair attempt #2 later times out or is cancelled.
+                        let attempt1_now = clock.now();
+                        let _ = budget_for_worker.record_call(
+                            attempt1_now,
+                            purpose,
+                            &route_label_for_worker,
+                            &model_for_worker,
+                            first_err.record.usage,
+                        );
+                        emit_persisted_usage(
+                            usage_tx_for_worker.as_ref(),
+                            attempt1_now,
+                            purpose,
+                            &route_label_for_worker,
+                            &model_for_worker,
+                            first_err.record.usage,
+                        );
+                        let mut record = *first_err.record.clone();
+                        record.model = diagnostics.redact(&record.model);
+                        diagnostics.record_model_call(record);
+                        let redacted_reason = diagnostics.redact(&first_err.to_string());
+
                         let repair_req = build_repair_request(&req, &first_err, fw, remaining_ms);
                         let attempt2 = provider.invoke(&repair_req);
-                        (Some(first_err), attempt2)
+                        (Some(redacted_reason), attempt2)
                     } else {
                         (None, Err(first_err))
                     }
@@ -895,10 +1089,49 @@ impl GatewayModelExecutor {
                 });
             }
             if won {
-                let _ = res_tx.send((first_failure, outcome));
+                let _ = res_tx.send((first_failure_reason, outcome));
             } else {
+                // Account for any upstream tokens already spent before timeout/cancel.
+                let late_now = clock.now();
+                match &outcome {
+                    Ok(success) => {
+                        let _ = budget_for_worker.record_call(
+                            late_now,
+                            purpose,
+                            &route_label_for_worker,
+                            &model_for_worker,
+                            success.record.usage,
+                        );
+                        emit_persisted_usage(
+                            usage_tx_for_worker.as_ref(),
+                            late_now,
+                            purpose,
+                            &route_label_for_worker,
+                            &model_for_worker,
+                            success.record.usage,
+                        );
+                    }
+                    Err(failure) if failure.record.usage.is_some() => {
+                        let _ = budget_for_worker.record_call(
+                            late_now,
+                            purpose,
+                            &route_label_for_worker,
+                            &model_for_worker,
+                            failure.record.usage,
+                        );
+                        emit_persisted_usage(
+                            usage_tx_for_worker.as_ref(),
+                            late_now,
+                            purpose,
+                            &route_label_for_worker,
+                            &model_for_worker,
+                            failure.record.usage,
+                        );
+                    }
+                    Err(_) => {}
+                }
                 diagnostics.log(
-                    clock.now(),
+                    late_now,
                     LogLevel::Info,
                     "gateway.model",
                     &format!("late result discarded (request {})", call_for_worker.request_id),
@@ -954,19 +1187,8 @@ impl GatewayModelExecutor {
                     reason: self.diagnostics.redact(&msg),
                 })
             }
-            Ok((first_failure, final_outcome)) => {
-                if let Some(first) = first_failure {
-                    let _ = self.budget.record_call(
-                        self.clock.now(),
-                        purpose,
-                        &route_label,
-                        &model,
-                        first.record.usage,
-                    );
-                    let mut record = *first.record.clone();
-                    record.model = self.diagnostics.redact(&record.model);
-                    self.diagnostics.record_model_call(record);
-                    let redacted_reason = self.diagnostics.redact(&first.to_string());
+            Ok((first_failure_reason, final_outcome)) => {
+                if let Some(redacted_reason) = first_failure_reason {
                     self.diagnostics.log(
                         self.clock.now(),
                         LogLevel::Warn,
@@ -976,9 +1198,18 @@ impl GatewayModelExecutor {
                 }
                 match final_outcome {
                     Ok(success) => {
+                        let now = self.clock.now();
                         let tokens = success.record.usage.map_or(0, |u| u.total_tokens);
                         let (_used, _limit) = self.budget.record_call(
-                            self.clock.now(),
+                            now,
+                            purpose,
+                            &route_label,
+                            &model,
+                            success.record.usage,
+                        );
+                        emit_persisted_usage(
+                            self.usage_tx.as_ref(),
+                            now,
                             purpose,
                             &route_label,
                             &model,
@@ -986,7 +1217,7 @@ impl GatewayModelExecutor {
                         );
                         self.diagnostics.record_model_call(success.record.clone());
                         self.diagnostics.log(
-                            self.clock.now(),
+                            now,
                             LogLevel::Info,
                             "gateway.model",
                             &format!(
@@ -1011,9 +1242,18 @@ impl GatewayModelExecutor {
                         })
                     }
                     Err(failure) => {
+                        let now = self.clock.now();
                         if failure.record.usage.is_some() {
                             let _ = self.budget.record_call(
-                                self.clock.now(),
+                                now,
+                                purpose,
+                                &route_label,
+                                &model,
+                                failure.record.usage,
+                            );
+                            emit_persisted_usage(
+                                self.usage_tx.as_ref(),
+                                now,
                                 purpose,
                                 &route_label,
                                 &model,
@@ -1025,7 +1265,7 @@ impl GatewayModelExecutor {
                         self.diagnostics.record_model_call(record);
                         let redacted_reason = self.diagnostics.redact(&failure.to_string());
                         self.diagnostics.log(
-                            self.clock.now(),
+                            now,
                             LogLevel::Warn,
                             "gateway.model",
                             &redacted_reason,

@@ -11,3 +11,4 @@ mod plugins_and_commands_tests;
 mod preview_tests;
 mod prequeue_tool_rag_tests;
 mod receipt_tests;
+mod runtime_hardening_tests;

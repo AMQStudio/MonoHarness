@@ -679,7 +679,7 @@ impl GatewayClient for InProcessClient {
     }
 
     fn titler_route(&self) -> Option<(Arc<dyn ModelProvider>, String)> {
-        Some(self.handle.live_model().route_for(monoagens_core::ModelPurpose::Classify))
+        Some(self.handle.metered_classify_route())
     }
 
     fn register_actors(&self, actors: &[ActorId]) {
