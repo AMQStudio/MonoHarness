@@ -54,6 +54,7 @@ fn plugin(id: &str, deps: &[&str], args: &[&str]) -> PluginConfig {
     full.extend(args.iter().map(|s| (*s).to_owned()));
     PluginConfig {
         id: id.to_owned(),
+        display_name: None,
         enabled: true,
         kind: PluginKind::Adapter,
         transport: BodyTransportConfig::Stdio {
@@ -1085,6 +1086,7 @@ async fn secret_named_by_arguments_gates_start_without_a_status_command() {
     // `/bin/true status --json ...` exits 0 without JSON: the argument-named secret decides.
     let cfg = PluginConfig {
         id: "tg".to_owned(),
+        display_name: None,
         enabled: true,
         kind: PluginKind::Adapter,
         transport: BodyTransportConfig::Stdio {

@@ -268,6 +268,7 @@ fn ensure_speak_capabilities(items: &mut [crate::datasets::ExternalItem]) {
                 communicative: true,
                 identity_changing: false,
                 irreversible: false,
+                ..CapabilityFlags::default()
             },
             typical_latency_ms: 1,
             capability_schema_hash: CapabilitySchemaHash::new("sha256:cap-a.speak"),

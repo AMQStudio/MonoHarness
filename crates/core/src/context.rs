@@ -324,9 +324,9 @@ pub fn select_tools_for_context_with_ucb(
         if !cap.active {
             continue;
         }
-        // Gateway-internal approval UI primitive (`approval.prompt`) is dispatched by Gateway
-        // out-of-band when Valve holds an action and must never be disclosed to the model.
-        if cap.descriptor.id.as_str() == "approval.prompt" {
+        // Gateway-internal primitives (e.g. out-of-band approval prompts) are dispatched by Gateway
+        // out-of-band and must never be disclosed to the model.
+        if cap.descriptor.flags.gateway_internal {
             continue;
         }
         if !cap.audience.is_empty() && !visible_scope.allows(&cap.audience, None, now) {
@@ -334,8 +334,8 @@ pub fn select_tools_for_context_with_ucb(
             continue;
         }
         active_cap_hashes.insert(&cap.descriptor.id, &cap.descriptor.capability_schema_hash);
-        let is_pinned_reply = cap.descriptor.id.as_str() == "chat.speak";
-        if (cap.is_static_core && cap.owner_signed) || is_pinned_reply {
+        let is_pinned_static = cap.descriptor.flags.pin_static_core;
+        if (cap.is_static_core && cap.owner_signed) || is_pinned_static {
             let mut desc = cap.descriptor.clone();
             desc.places.sort();
             desc.places.dedup();
@@ -346,20 +346,22 @@ pub fn select_tools_for_context_with_ucb(
     }
 
     sort_capabilities(&mut static_candidates);
-    // Guarantee `chat.speak` survives static_core truncation even if 4 other static tools exist.
-    if static_candidates.len() > budget.max_static_core.min(4) {
-        let cap_limit = budget.max_static_core.min(4);
-        if let Some(pos) = static_candidates
-            .iter()
-            .position(|c| c.id.as_str() == "chat.speak")
-            && pos >= cap_limit
-            && cap_limit > 0
-        {
-            let speak = static_candidates.remove(pos);
-            static_candidates.insert(0, speak);
+    // Guarantee `pin_static_core` capabilities survive static_core truncation even if other static tools exist.
+    let cap_limit = budget.max_static_core.min(4);
+    if static_candidates.len() > cap_limit && cap_limit > 0 {
+        let mut pinned = Vec::new();
+        let mut rest = Vec::new();
+        for c in static_candidates {
+            if c.flags.pin_static_core {
+                pinned.push(c);
+            } else {
+                rest.push(c);
+            }
         }
+        pinned.extend(rest);
+        static_candidates = pinned;
     }
-    static_candidates.truncate(budget.max_static_core.min(4));
+    static_candidates.truncate(cap_limit);
 
     let norm_terms = normalize_tokens(query_terms);
     let mut scored_caps: Vec<(f64, &CapabilityCatalogEntry)> = dynamic_candidates
@@ -1031,6 +1033,7 @@ mod tests {
                     communicative: true,
                     identity_changing: false,
                     irreversible: false,
+                    ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 100,
                 capability_schema_hash: CapabilitySchemaHash::new(schema_hash),
@@ -1184,5 +1187,152 @@ mod tests {
         assert_eq!(selected.procedures.len(), 2);
         assert_eq!(selected.procedures[0].procedure_id, EventId::new(20));
         assert_eq!(selected.procedures[1].procedure_id, EventId::new(10));
+    }
+
+    #[test]
+    fn select_tools_pins_any_capability_with_pin_static_core_flag_and_hides_gateway_internal() {
+        let aud = Audience::new([ActorId::new("alice"), ActorId::new("soul")]);
+        let scope = VisibleScope::new(aud.clone(), Some(PlaceId::new("room:1")));
+
+        // 4 other owner-signed static capabilities + 1 custom communicative capability with
+        // `pin_static_core = true` (not literally "chat.speak") + 1 custom `gateway_internal = true`
+        // capability (not literally "approval.prompt").
+        let mut caps: Vec<CapabilityCatalogEntry> = ["a.static", "b.static", "c.static", "d.static"]
+            .into_iter()
+            .map(|id| {
+                let mut e = make_cap_entry(id, "h-static");
+                e.is_static_core = true;
+                e.owner_signed = true;
+                e.audience = aud.clone();
+                e
+            })
+            .collect();
+
+        let mut custom_pinned = make_cap_entry("z.custom.announce", "h-announce");
+        custom_pinned.descriptor.flags.pin_static_core = true;
+        custom_pinned.is_static_core = false;
+        custom_pinned.owner_signed = false;
+        custom_pinned.audience = aud.clone();
+        caps.push(custom_pinned);
+
+        let mut custom_internal = make_cap_entry("custom.internal_op", "h-internal");
+        custom_internal.descriptor.flags.gateway_internal = true;
+        custom_internal.descriptor.flags.pin_static_core = true;
+        custom_internal.is_static_core = true;
+        custom_internal.owner_signed = true;
+        custom_internal.audience = aud;
+        caps.push(custom_internal);
+
+        let budget = ToolSelectionBudget {
+            max_static_core: 4,
+            k_cap: 4,
+            k_proc: 2,
+        };
+        let selected = select_tools_for_context(
+            &["announce".to_owned(), "internal_op".to_owned()],
+            &[],
+            &caps,
+            &[],
+            &scope,
+            Time::from_millis(1_000),
+            budget,
+        );
+
+        assert!(
+            selected
+                .static_core
+                .iter()
+                .any(|c| c.id.as_str() == "z.custom.announce"),
+            "any capability with pin_static_core=true must survive static_core truncation: {:?}",
+            selected.static_core
+        );
+        assert!(
+            !selected
+                .static_core
+                .iter()
+                .chain(selected.dynamic_caps.iter())
+                .any(|c| c.id.as_str() == "custom.internal_op"),
+            "any capability with gateway_internal=true must never be disclosed to the model"
+        );
+    }
+
+    #[test]
+    fn core_state_body_capabilities_pins_static_core_from_flag_not_literal_id() {
+        use crate::state::CoreState;
+        use monoagens_protocol::{BodyId, BodyStatus};
+
+        let mut state = CoreState::default();
+        let body_state = monoagens_protocol::BodyState {
+            protocol_version: monoagens_protocol::CURRENT_PROTOCOL_VERSION,
+            body_id: BodyId::new("body-custom"),
+            status: BodyStatus::Ready,
+            capabilities: vec![
+                CapabilityDescriptor {
+                    id: CapabilityId::new("custom.announce"),
+                    description: "Custom communicative capability".to_owned(),
+                    places: vec![PlaceId::new("mx:room:1")],
+                    flags: CapabilityFlags {
+                        communicative: true,
+                        identity_changing: false,
+                        irreversible: false,
+                        pin_static_core: true,
+                        gateway_internal: false,
+                    },
+                    typical_latency_ms: 50,
+                    capability_schema_hash: CapabilitySchemaHash::new("h-custom"),
+                    sensed_effect: None,
+                },
+                CapabilityDescriptor {
+                    id: CapabilityId::new("chat.speak"),
+                    description: "Unflagged literal chat.speak".to_owned(),
+                    places: vec![PlaceId::new("mx:room:1")],
+                    flags: CapabilityFlags {
+                        communicative: true,
+                        identity_changing: false,
+                        irreversible: false,
+                        pin_static_core: false,
+                        gateway_internal: false,
+                    },
+                    typical_latency_ms: 50,
+                    capability_schema_hash: CapabilitySchemaHash::new("h-unflagged"),
+                    sensed_effect: None,
+                },
+            ],
+            timestamp_ms: Time::from_millis(500),
+        };
+        let record = crate::event::EventRecord::new_root(
+            crate::event::EventKind::BodyState,
+            Time::from_millis(500),
+            ActorId::new("body-custom"),
+            PlaceId::new("mx:room:1"),
+            Audience::default(),
+            monoagens_protocol::OriginActor::new(ActorId::new("body-custom")),
+            monoagens_protocol::Taint::Trusted,
+            crate::event::NumericFeatures::default(),
+            monoagens_protocol::OpaquePayload::default(),
+            Vec::new(),
+            Some(crate::event::EventDetail::BodyCapabilities {
+                body_id: body_state.body_id,
+                status: body_state.status,
+                capabilities: body_state.capabilities,
+            }),
+        );
+        state.apply_event(&record);
+
+        let custom_entry = state
+            .capability_catalog
+            .get(&CapabilityId::new("custom.announce"))
+            .expect("custom.announce registered");
+        assert!(custom_entry.is_static_core);
+        assert!(custom_entry.owner_signed);
+
+        let unflagged_entry = state
+            .capability_catalog
+            .get(&CapabilityId::new("chat.speak"))
+            .expect("unflagged chat.speak registered");
+        assert!(
+            !unflagged_entry.is_static_core,
+            "Core must not pin by literal 'chat.speak' string when pin_static_core=false"
+        );
     }
 }

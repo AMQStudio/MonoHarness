@@ -56,6 +56,8 @@ fn v2_snapshot(now: Time) -> ValveSnapshot {
             communicative: true,
             identity_changing: false,
             irreversible: false,
+            pin_static_core: true,
+            gateway_internal: false,
         },
         typical_latency_ms: 40,
         capability_schema_hash: CapabilitySchemaHash::new("h_chat"),
@@ -69,6 +71,7 @@ fn v2_snapshot(now: Time) -> ValveSnapshot {
             communicative: false,
             identity_changing: false,
             irreversible: true,
+            ..CapabilityFlags::default()
         },
         typical_latency_ms: 40,
         capability_schema_hash: CapabilitySchemaHash::new("h_del"),
@@ -82,6 +85,7 @@ fn v2_snapshot(now: Time) -> ValveSnapshot {
             communicative: false,
             identity_changing: true,
             irreversible: true,
+            ..CapabilityFlags::default()
         },
         typical_latency_ms: 40,
         capability_schema_hash: CapabilitySchemaHash::new("h_self"),
@@ -95,6 +99,7 @@ fn v2_snapshot(now: Time) -> ValveSnapshot {
             communicative: false,
             identity_changing: false,
             irreversible: true,
+            ..CapabilityFlags::default()
         },
         typical_latency_ms: 20,
         capability_schema_hash: CapabilitySchemaHash::new("h_arm"),
@@ -144,6 +149,7 @@ fn risk_tiers_r0_to_r3_and_h_act_canonical_json_construction() {
                 communicative: true,
                 identity_changing: false,
                 irreversible: false,
+                ..CapabilityFlags::default()
             },
             false,
             false,
@@ -168,6 +174,7 @@ fn risk_tiers_r0_to_r3_and_h_act_canonical_json_construction() {
                 communicative: false,
                 identity_changing: false,
                 irreversible: true,
+                ..CapabilityFlags::default()
             },
             true,
             false,
@@ -182,6 +189,7 @@ fn risk_tiers_r0_to_r3_and_h_act_canonical_json_construction() {
                 communicative: false,
                 identity_changing: true,
                 irreversible: true,
+                ..CapabilityFlags::default()
             },
             false,
             false,
@@ -809,7 +817,7 @@ proptest! {
         prop_assert_eq!(compute_h_act(&a1, epoch), compute_h_act(&a2, epoch));
 
         let tier = classify_action_risk(
-            CapabilityFlags { communicative: false, identity_changing: true, irreversible: true },
+            CapabilityFlags { communicative: false, identity_changing: true, irreversible: true, ..CapabilityFlags::default() },
             false,
             false,
             Taint::Trusted,

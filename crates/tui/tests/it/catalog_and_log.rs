@@ -213,6 +213,7 @@ fn log_overlay_filters_sources_follow_toggle_and_doctor_config_error() {
 
     let _ = PluginConfig {
         id: String::new(),
+        display_name: None,
         enabled: false,
         kind: PluginKind::Adapter,
         transport: monoagens_gateway::BodyTransportConfig::Stdio { command: String::new(), args: vec![] },

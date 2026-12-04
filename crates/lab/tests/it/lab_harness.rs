@@ -53,6 +53,8 @@ fn test_capability(id: &str, places: Vec<PlaceId>) -> CapabilityDescriptor {
             communicative: true,
             identity_changing: false,
             irreversible: false,
+            pin_static_core: id == "chat.speak",
+            gateway_internal: false,
         },
         typical_latency_ms: 5,
         capability_schema_hash: CapabilitySchemaHash::new(format!("sha256:cap-{id}")),

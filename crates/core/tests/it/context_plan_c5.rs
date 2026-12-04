@@ -53,6 +53,7 @@ fn cap_desc(
             communicative,
             identity_changing,
             irreversible: false,
+            ..CapabilityFlags::default()
         },
         typical_latency_ms: 50,
         capability_schema_hash: CapabilitySchemaHash::new(hash),
@@ -1568,13 +1569,22 @@ fn chat_speak_is_pinned_in_static_core_and_approval_prompt_is_excluded() {
         });
     }
     caps.push(CapabilityCatalogEntry {
-        descriptor: cap_desc(
-            "approval.prompt",
-            "render approval prompt",
-            "hash-ap",
-            true,
-            false,
-        ),
+        descriptor: CapabilityDescriptor {
+            flags: CapabilityFlags {
+                communicative: true,
+                identity_changing: false,
+                irreversible: false,
+                pin_static_core: false,
+                gateway_internal: true,
+            },
+            ..cap_desc(
+                "approval.prompt",
+                "render approval prompt",
+                "hash-ap",
+                true,
+                false,
+            )
+        },
         is_static_core: false,
         owner_signed: false,
         active: true,
@@ -1582,7 +1592,16 @@ fn chat_speak_is_pinned_in_static_core_and_approval_prompt_is_excluded() {
         embedding: None,
     });
     caps.push(CapabilityCatalogEntry {
-        descriptor: cap_desc("chat.speak", "reply to user", "hash-speak", true, false),
+        descriptor: CapabilityDescriptor {
+            flags: CapabilityFlags {
+                communicative: true,
+                identity_changing: false,
+                irreversible: false,
+                pin_static_core: true,
+                gateway_internal: false,
+            },
+            ..cap_desc("chat.speak", "reply to user", "hash-speak", true, false)
+        },
         is_static_core: true,
         owner_signed: false,
         active: true,
@@ -1684,6 +1703,8 @@ fn non_communicative_tool_receipt_preserves_detail_and_wakes_follow_up_on_conver
                     communicative: true,
                     identity_changing: false,
                     irreversible: false,
+                    pin_static_core: true,
+                    gateway_internal: false,
                 },
                 typical_latency_ms: 0,
                 capability_schema_hash: CapabilitySchemaHash::new("h-speak"),
@@ -1707,6 +1728,7 @@ fn non_communicative_tool_receipt_preserves_detail_and_wakes_follow_up_on_conver
                     communicative: false,
                     identity_changing: false,
                     irreversible: false,
+                    ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 200,
                 capability_schema_hash: CapabilitySchemaHash::new("h-web"),

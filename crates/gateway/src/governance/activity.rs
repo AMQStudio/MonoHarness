@@ -1,12 +1,15 @@
 //! Adapter activity rows, derived on demand from recorded events (no in-process state: the feed
 //! is rebuilt from the log after any restart).
 
+use std::collections::BTreeMap;
+
 use monoagens_core::{DecisionOutcome, EventDetail, EventKind, EventRecord};
 use monoagens_protocol::ReceiptOutcome;
 use serde::Serialize;
 
-use super::approvals::plugin_for_place;
+use super::approvals::{extract_event_place_owners, resolve_place_plugin};
 use super::events::TraceIndex;
+use crate::waist2::BodyRouter;
 
 /// What became of one adapter message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -59,7 +62,19 @@ pub fn is_adapter_place(place: &str) -> bool {
 /// Derives the rows for every adapter message that has a decision, oldest first.
 #[must_use]
 pub fn activity_rows(events: &[EventRecord]) -> Vec<ActivityRow> {
+    activity_rows_with_router(events, None, &BTreeMap::new())
+}
+
+/// Derives the rows for every adapter message that has a decision, oldest first, resolving
+/// `plugin` via `router` and `body_to_plugin` when available.
+#[must_use]
+pub fn activity_rows_with_router(
+    events: &[EventRecord],
+    router: Option<&BodyRouter>,
+    body_to_plugin: &BTreeMap<String, String>,
+) -> Vec<ActivityRow> {
     let idx = TraceIndex::new(events);
+    let event_place_to_body = extract_event_place_owners(events);
     let mut resolved_actions = std::collections::BTreeSet::new();
     for ev in events {
         if ev.kind == EventKind::DoorVerdict
@@ -133,7 +148,12 @@ pub fn activity_rows(events: &[EventRecord]) -> Vec<ActivityRow> {
             trace: ev.id.as_u64(),
             seq: ev.seq.as_u64(),
             timestamp_ms: ev.timestamp_ms.as_millis(),
-            plugin: plugin_for_place(ev.place.as_str()),
+            plugin: resolve_place_plugin(
+                ev.place.as_str(),
+                router,
+                body_to_plugin,
+                Some(&event_place_to_body),
+            ),
             place: ev.place.as_str().to_owned(),
             actor: ev.actor.as_str().to_owned(),
             summary: format!("message in, {} events in trace", trace.len()),

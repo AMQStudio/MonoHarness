@@ -117,6 +117,8 @@ fn all_waist1_messages_round_trip() {
                 communicative: true,
                 identity_changing: false,
                 irreversible: false,
+                pin_static_core: true,
+                gateway_internal: false,
             },
             typical_latency_ms: 120,
             capability_schema_hash: CapabilitySchemaHash::new("sha256:abcd"),
@@ -708,6 +710,7 @@ fn capability_descriptors_sort_deterministically() {
                 communicative: true,
                 identity_changing: false,
                 irreversible: false,
+                ..CapabilityFlags::default()
             },
             typical_latency_ms: 5,
             capability_schema_hash: CapabilitySchemaHash::new("h1"),
@@ -905,4 +908,29 @@ fn legacy_actor_facts_and_percept_deserialize_with_neutral_peer_defaults() {
     // Omitting None `peer_expertise_margin` on serialization preserves compact wire payloads.
     let serialized = serde_json::to_value(&parsed_percept).expect("serialize");
     assert!(serialized.get("peer_expertise_margin").is_none());
+}
+
+#[test]
+fn legacy_capability_flags_deserialize_with_additive_defaults() {
+    let legacy = json!({
+        "communicative": true,
+        "identity_changing": false,
+        "irreversible": false
+    });
+    let parsed: CapabilityFlags =
+        serde_json::from_value(legacy).expect("legacy CapabilityFlags must deserialize");
+    assert!(parsed.communicative);
+    assert!(!parsed.identity_changing);
+    assert!(!parsed.irreversible);
+    assert!(!parsed.pin_static_core);
+    assert!(!parsed.gateway_internal);
+
+    let full = CapabilityFlags {
+        communicative: true,
+        identity_changing: false,
+        irreversible: false,
+        pin_static_core: true,
+        gateway_internal: true,
+    };
+    round_trip(&full);
 }

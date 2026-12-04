@@ -41,6 +41,8 @@ fn base_snapshot() -> ValveSnapshot {
             communicative: true,
             identity_changing: false,
             irreversible: false,
+            pin_static_core: true,
+            gateway_internal: false,
         },
         typical_latency_ms: 50,
         capability_schema_hash: CapabilitySchemaHash::new("h1"),
@@ -160,6 +162,7 @@ fn first_and_last_ordering_overrides_widening_and_logs_across_all_doors() {
             communicative: false,
             identity_changing: true,
             irreversible: true,
+            ..CapabilityFlags::default()
         },
         typical_latency_ms: 10,
         capability_schema_hash: CapabilitySchemaHash::new("h_id"),

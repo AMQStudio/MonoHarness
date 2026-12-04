@@ -2551,7 +2551,10 @@ fn encode_capability_descriptors(
         for p in &cap.places {
             w.str(p.as_str());
         }
-        w.u8(u8::from(cap.flags.communicative));
+        let flags_b0 = u8::from(cap.flags.communicative)
+            | (u8::from(cap.flags.pin_static_core) << 1)
+            | (u8::from(cap.flags.gateway_internal) << 2);
+        w.u8(flags_b0);
         w.u8(u8::from(cap.flags.identity_changing));
         w.u8(u8::from(cap.flags.irreversible));
         w.u64(cap.typical_latency_ms);
@@ -2573,7 +2576,10 @@ fn decode_capability_descriptors(
         for _ in 0..plen {
             places.push(PlaceId::new(r.string()?));
         }
-        let communicative = r.u8()? != 0;
+        let flags_b0 = r.u8()?;
+        let communicative = (flags_b0 & 0x01) != 0;
+        let pin_static_core = (flags_b0 & 0x02) != 0;
+        let gateway_internal = (flags_b0 & 0x04) != 0;
         let identity_changing = r.u8()? != 0;
         let irreversible = r.u8()? != 0;
         let typical_latency_ms = r.u64()?;
@@ -2589,6 +2595,8 @@ fn decode_capability_descriptors(
                     communicative,
                     identity_changing,
                     irreversible,
+                    pin_static_core,
+                    gateway_internal,
                 },
                 typical_latency_ms,
                 capability_schema_hash,

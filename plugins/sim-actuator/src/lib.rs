@@ -128,6 +128,7 @@ impl SimActuatorBody {
                     communicative: false,
                     identity_changing: false,
                     irreversible: false,
+                    ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 200,
                 capability_schema_hash: capability_schema_hash(&json!({
@@ -153,6 +154,7 @@ impl SimActuatorBody {
                     communicative: false,
                     identity_changing: false,
                     irreversible: false,
+                    ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 20,
                 capability_schema_hash: capability_schema_hash(&json!({
@@ -175,6 +177,7 @@ impl SimActuatorBody {
                     communicative: false,
                     identity_changing: false,
                     irreversible: false,
+                    ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 10,
                 capability_schema_hash: capability_schema_hash(&json!({

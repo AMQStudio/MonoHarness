@@ -110,6 +110,8 @@ for raw in sys.stdin:
                     "communicative": True,
                     "identity_changing": False,
                     "irreversible": False,
+                    "pin_static_core": args.cap_id == "chat.speak",
+                    "gateway_internal": args.cap_id == "approval.prompt",
                 },
                 "typical_latency_ms": 5,
                 "capability_schema_hash": "mock-h1",

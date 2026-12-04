@@ -380,6 +380,12 @@ pub struct CapabilityFlags {
     pub communicative: bool,
     pub identity_changing: bool,
     pub irreversible: bool,
+    /// Pin this capability in Core's static-core tool slots so it is never crowded out by dynamic retrieval.
+    #[serde(default)]
+    pub pin_static_core: bool,
+    /// Gateway-internal primitive (e.g. out-of-band approval prompts) that Core/Valve must never disclose to the model.
+    #[serde(default)]
+    pub gateway_internal: bool,
 }
 
 /// Optional expected physical/sensor effect declared for a capability (`R-09`).

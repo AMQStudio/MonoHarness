@@ -152,6 +152,7 @@ impl<B: Ros2Backend> Ros2BridgeBody<B> {
                     communicative: false,
                     identity_changing: false,
                     irreversible: false,
+                    ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 10,
                 capability_schema_hash: capability_schema_hash(&schema),
@@ -178,6 +179,7 @@ impl<B: Ros2Backend> Ros2BridgeBody<B> {
                     communicative: false,
                     identity_changing: false,
                     irreversible: true,
+                    ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 50,
                 capability_schema_hash: capability_schema_hash(&schema),

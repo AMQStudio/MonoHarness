@@ -100,6 +100,7 @@ impl MockBodyServer {
                     communicative: false,
                     identity_changing: false,
                     irreversible: true,
+                    ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 5,
                 capability_schema_hash: CapabilitySchemaHash::new("sha256:fixture-z-tool"),
@@ -113,6 +114,7 @@ impl MockBodyServer {
                     communicative: true,
                     identity_changing: false,
                     irreversible: false,
+                    ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 1,
                 capability_schema_hash: CapabilitySchemaHash::new("sha256:fixture-a-echo"),

@@ -237,6 +237,7 @@ impl<T: McpTransport> McpBridgeBody<T> {
                 communicative: false,
                 identity_changing: false,
                 irreversible,
+                ..CapabilityFlags::default()
             },
             typical_latency_ms: 20,
             capability_schema_hash: capability_schema_hash(&hash_input),

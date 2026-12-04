@@ -1499,6 +1499,7 @@ fn registered_capability_yields_dispatched_speak_answer_and_configured_timeout()
                 communicative: true,
                 identity_changing: false,
                 irreversible: false,
+                ..CapabilityFlags::default()
             },
             typical_latency_ms: 1,
             capability_schema_hash: CapabilitySchemaHash::new("sha256:cap-a.speak"),
@@ -1637,6 +1638,7 @@ fn mock_history_prompts_carry_trigger_and_capability() {
                     communicative: true,
                     identity_changing: false,
                     irreversible: false,
+                    ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 1,
                 capability_schema_hash: CapabilitySchemaHash::new("sha256:cap-a.speak"),
@@ -1822,6 +1824,7 @@ fn render_dry_run_blocks_live_run_on_empty_trigger_or_no_capabilities() {
                 communicative: true,
                 identity_changing: false,
                 irreversible: false,
+                ..CapabilityFlags::default()
             },
             typical_latency_ms: 1,
             capability_schema_hash: CapabilitySchemaHash::new("h-dry"),
@@ -2084,6 +2087,7 @@ fn render_dry_run_renders_classify_with_event_and_condition_text() {
                 communicative: true,
                 identity_changing: false,
                 irreversible: false,
+                ..CapabilityFlags::default()
             },
             typical_latency_ms: 1,
             capability_schema_hash: CapabilitySchemaHash::new("h-clf"),

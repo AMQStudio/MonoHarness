@@ -19,10 +19,10 @@ use serde_json::{Value, json};
 
 use crate::owner::{AdminError, ERR_METHOD_NOT_FOUND, GatewayOwner};
 
-pub use activity::{ActivityRow, Outcome, activity_rows, is_adapter_place};
+pub use activity::{ActivityRow, Outcome, activity_rows, activity_rows_with_router, is_adapter_place};
 pub use approvals::{
     PendingApprovalEntry, build_valve_config, canonical_h_act_details, owner_actor_from_cfg,
-    pending_approvals, plugin_for_place,
+    pending_approvals, pending_approvals_with_router, plugin_for_place, resolve_place_plugin,
 };
 pub use events::{
     EventFilter, EventRow, ExplainDecision, ReplaySummary, TraceIndex, event_summary,
@@ -227,7 +227,13 @@ pub async fn governance_call(
         }
         "activity.list" => {
             let events = read_events(owner).await?;
-            Ok(activity_list(&events, params))
+            let b2p = owner.body_to_plugin_map();
+            Ok(activity_list_with_router(
+                &events,
+                params,
+                Some(owner.handle().router()),
+                &b2p,
+            ))
         }
         "lab.replay" | "lab.export_learning" | "lab.job" | "lab.cancel" => {
             jobs::lab_call(owner, method, params).await
@@ -297,11 +303,22 @@ pub fn events_query(
 /// `plugin`, `place` and `outcome`.
 #[must_use]
 pub fn activity_list(events: &[monoagens_core::EventRecord], params: &Value) -> Value {
+    activity_list_with_router(events, params, None, &std::collections::BTreeMap::new())
+}
+
+/// `activity.list` resolved with a live [`crate::waist2::BodyRouter`] and `body_to_plugin` map.
+#[must_use]
+pub fn activity_list_with_router(
+    events: &[monoagens_core::EventRecord],
+    params: &Value,
+    router: Option<&crate::waist2::BodyRouter>,
+    body_to_plugin: &std::collections::BTreeMap<String, String>,
+) -> Value {
     let plugin = p_str(params, "plugin");
     let place = p_str(params, "place");
     let outcome = p_str(params, "outcome");
     let limit = usize::try_from(p_u64(params, "limit").unwrap_or(500).clamp(1, 5000)).unwrap_or(500);
-    let rows: Vec<ActivityRow> = activity_rows(events)
+    let rows: Vec<ActivityRow> = activity_rows_with_router(events, router, body_to_plugin)
         .into_iter()
         .filter(|r| plugin.is_none_or(|p| r.plugin == p))
         .filter(|r| place.is_none_or(|p| r.place == p))

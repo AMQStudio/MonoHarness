@@ -352,6 +352,7 @@ impl<T: TtsPlaybackSink> VoiceBody<T> {
                 communicative: true,
                 identity_changing: false,
                 irreversible: false,
+                ..CapabilityFlags::default()
             },
             typical_latency_ms: 40,
             capability_schema_hash: capability_schema_hash(&json!({

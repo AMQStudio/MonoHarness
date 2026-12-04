@@ -418,7 +418,12 @@ async fn handle_request(
         // outcome changed, polling the log once a second while the subscriber is connected.
         let mut sent: std::collections::BTreeMap<u64, String> = std::collections::BTreeMap::new();
         if let Ok(events) = owner.handle().read_events().await {
-            for r in crate::governance::activity_rows(&events) {
+            let b2p = owner.body_to_plugin_map();
+            for r in crate::governance::activity_rows_with_router(
+                &events,
+                Some(owner.handle().router()),
+                &b2p,
+            ) {
                 sent.insert(r.trace, r.outcome.as_str().to_owned());
             }
         }
@@ -432,7 +437,12 @@ async fn handle_request(
                 () = out.closed() => break,
                 _ = tick.tick() => {
                     let Ok(events) = owner.handle().read_events().await else { break };
-                    for r in crate::governance::activity_rows(&events) {
+                    let b2p = owner.body_to_plugin_map();
+                    for r in crate::governance::activity_rows_with_router(
+                        &events,
+                        Some(owner.handle().router()),
+                        &b2p,
+                    ) {
                         if sent.get(&r.trace).is_none_or(|o| o != r.outcome.as_str()) {
                             sent.insert(r.trace, r.outcome.as_str().to_owned());
                             if out.send(notification("activity.row", &r)).is_err() {

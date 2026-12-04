@@ -16,6 +16,7 @@ use crate::{PairArgs, PluginArgs, PluginSubcommand};
 #[derive(Debug, Clone, Copy)]
 struct BuiltinPluginPreset {
     id: &'static str,
+    display_name: &'static str,
     binary: &'static str,
     kind: PluginKind,
     default_args: &'static [&'static str],
@@ -25,6 +26,7 @@ struct BuiltinPluginPreset {
 const BUILTIN_PRESETS: &[BuiltinPluginPreset] = &[
     BuiltinPluginPreset {
         id: "telegram",
+        display_name: "Telegram",
         binary: "body-telegram",
         kind: PluginKind::Adapter,
         default_args: &["--token-env", "TELEGRAM_BOT_TOKEN"],
@@ -32,6 +34,7 @@ const BUILTIN_PRESETS: &[BuiltinPluginPreset] = &[
     },
     BuiltinPluginPreset {
         id: "whatsapp",
+        display_name: "WhatsApp",
         binary: "body-whatsapp",
         kind: PluginKind::Adapter,
         default_args: &["--live"],
@@ -39,6 +42,7 @@ const BUILTIN_PRESETS: &[BuiltinPluginPreset] = &[
     },
     BuiltinPluginPreset {
         id: "cli",
+        display_name: "CLI",
         binary: "body-cli",
         kind: PluginKind::Adapter,
         default_args: &[],
@@ -46,6 +50,7 @@ const BUILTIN_PRESETS: &[BuiltinPluginPreset] = &[
     },
     BuiltinPluginPreset {
         id: "voice",
+        display_name: "Voice",
         binary: "body-voice",
         kind: PluginKind::Adapter,
         default_args: &[],
@@ -53,6 +58,7 @@ const BUILTIN_PRESETS: &[BuiltinPluginPreset] = &[
     },
     BuiltinPluginPreset {
         id: "sim-actuator",
+        display_name: "Sim Actuator",
         binary: "body-sim-actuator",
         kind: PluginKind::Adapter,
         default_args: &[],
@@ -60,6 +66,7 @@ const BUILTIN_PRESETS: &[BuiltinPluginPreset] = &[
     },
     BuiltinPluginPreset {
         id: "mcp-bridge",
+        display_name: "MCP Bridge",
         binary: "body-mcp-bridge",
         kind: PluginKind::Capability,
         default_args: &[],
@@ -67,6 +74,7 @@ const BUILTIN_PRESETS: &[BuiltinPluginPreset] = &[
     },
     BuiltinPluginPreset {
         id: "a2a-bridge",
+        display_name: "A2A Bridge",
         binary: "plugin-a2a-bridge",
         kind: PluginKind::Capability,
         default_args: &[],
@@ -74,6 +82,7 @@ const BUILTIN_PRESETS: &[BuiltinPluginPreset] = &[
     },
     BuiltinPluginPreset {
         id: "ros2-bridge",
+        display_name: "ROS2 Bridge",
         binary: "plugin-ros2-bridge",
         kind: PluginKind::Adapter,
         default_args: &[],
@@ -81,6 +90,7 @@ const BUILTIN_PRESETS: &[BuiltinPluginPreset] = &[
     },
     BuiltinPluginPreset {
         id: "web-search",
+        display_name: "Web Search",
         binary: "plugin-web-search",
         kind: PluginKind::Capability,
         default_args: &[],
@@ -88,6 +98,7 @@ const BUILTIN_PRESETS: &[BuiltinPluginPreset] = &[
     },
     BuiltinPluginPreset {
         id: "workspace",
+        display_name: "Workspace",
         binary: "plugin-workspace",
         kind: PluginKind::Capability,
         default_args: &[],
@@ -95,6 +106,7 @@ const BUILTIN_PRESETS: &[BuiltinPluginPreset] = &[
     },
     BuiltinPluginPreset {
         id: "pdf-reader",
+        display_name: "PDF Reader",
         binary: "plugin-pdf-reader",
         kind: PluginKind::Capability,
         default_args: &[],
@@ -102,6 +114,7 @@ const BUILTIN_PRESETS: &[BuiltinPluginPreset] = &[
     },
     BuiltinPluginPreset {
         id: "soul-tuning",
+        display_name: "Soul Tuning",
         binary: "plugin-soul-tuning",
         kind: PluginKind::Capability,
         default_args: &[],
@@ -236,6 +249,9 @@ fn plugin_config_to_summary(plugin: &PluginConfig) -> ConfiguredPluginSummary {
 
 fn build_plugin_table(spec: &PluginConfig) -> Table {
     let mut tbl = Table::new();
+    if let Some(name) = &spec.display_name {
+        tbl["display_name"] = value(name.as_str());
+    }
     tbl["enabled"] = value(spec.enabled);
     tbl["kind"] = value(spec.kind.as_str());
     match &spec.transport {
@@ -487,6 +503,7 @@ fn cmd_plugin_install(
 
         specs.push(PluginConfig {
             id,
+            display_name: preset.map(|p| p.display_name.to_owned()),
             enabled: true,
             kind: resolved_kind,
             transport,

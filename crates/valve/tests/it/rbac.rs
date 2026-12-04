@@ -44,6 +44,8 @@ fn base_rbac_snapshot() -> ValveSnapshot {
                 communicative: true,
                 identity_changing: false,
                 irreversible: false,
+                pin_static_core: true,
+                gateway_internal: false,
             },
         ),
         (
@@ -52,6 +54,7 @@ fn base_rbac_snapshot() -> ValveSnapshot {
                 communicative: false,
                 identity_changing: false,
                 irreversible: false,
+                ..CapabilityFlags::default()
             },
         ),
         (
@@ -60,6 +63,7 @@ fn base_rbac_snapshot() -> ValveSnapshot {
                 communicative: false,
                 identity_changing: false,
                 irreversible: false,
+                ..CapabilityFlags::default()
             },
         ),
         (
@@ -68,6 +72,7 @@ fn base_rbac_snapshot() -> ValveSnapshot {
                 communicative: false,
                 identity_changing: false,
                 irreversible: false,
+                ..CapabilityFlags::default()
             },
         ),
         (
@@ -76,6 +81,7 @@ fn base_rbac_snapshot() -> ValveSnapshot {
                 communicative: false,
                 identity_changing: true,
                 irreversible: true,
+                ..CapabilityFlags::default()
             },
         ),
     ] {

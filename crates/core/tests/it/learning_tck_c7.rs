@@ -42,6 +42,7 @@ fn make_cap(id: &str, schema_hash: &str) -> CapabilityDescriptor {
             communicative: true,
             identity_changing: false,
             irreversible: false,
+            ..CapabilityFlags::default()
         },
         typical_latency_ms: 200,
         capability_schema_hash: CapabilitySchemaHash::new(schema_hash),

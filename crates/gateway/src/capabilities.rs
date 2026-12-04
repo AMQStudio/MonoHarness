@@ -25,18 +25,16 @@ pub fn friendly_capability_label(id: &str) -> String {
     humanize_suffix(id)
 }
 
-pub(crate) fn friendly_plugin_label(id: &str) -> String {
-    match id {
-        "whatsapp" => "WhatsApp".to_owned(),
-        "telegram" => "Telegram".to_owned(),
-        "discord" => "Discord".to_owned(),
-        "slack" => "Slack".to_owned(),
-        "workspace" => "Workspace".to_owned(),
-        "web-fetch" => "Web Fetch".to_owned(),
-        "pdf-reader" => "PDF Reader".to_owned(),
-        "soul-tuning" => "Soul Tuning".to_owned(),
-        _ => humanize_words(id),
+/// Returns a human-friendly display label for a plugin, preferring plugin-declared
+/// `display_name` metadata and falling back to generic `humanize_words(id)`.
+pub(crate) fn friendly_plugin_label(id: &str, declared_display_name: Option<&str>) -> String {
+    if let Some(name) = declared_display_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return name.to_owned();
     }
+    humanize_words(id)
 }
 
 fn curated_capability_label(id: &str) -> Option<&'static str> {
@@ -196,6 +194,18 @@ mod tests {
     }
 
     #[test]
+    fn plugin_label_prefers_declared_display_name_and_humanizes_unknown_ids() {
+        assert_eq!(friendly_plugin_label("whatsapp", Some("WhatsApp")), "WhatsApp");
+        assert_eq!(
+            friendly_plugin_label("body-matrix", Some("Matrix Bridge")),
+            "Matrix Bridge"
+        );
+        assert_eq!(friendly_plugin_label("body-matrix", Some("   ")), "Body Matrix");
+        assert_eq!(friendly_plugin_label("body-matrix", None), "Body Matrix");
+        assert_eq!(friendly_plugin_label("web-fetch", None), "Web Fetch");
+    }
+
+    #[test]
     fn capability_cache_roundtrip_and_invalid_resilience() {
         let dir = tempfile::tempdir().expect("tempdir");
         assert!(CapabilityCache::load(dir.path()).plugins.is_empty());
@@ -209,6 +219,8 @@ mod tests {
                 communicative: true,
                 identity_changing: false,
                 irreversible: false,
+                pin_static_core: true,
+                gateway_internal: false,
             },
             typical_latency_ms: 10,
             capability_schema_hash: CapabilitySchemaHash::new("h1"),
