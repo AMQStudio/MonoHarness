@@ -26,7 +26,7 @@ pub struct WhatsAppPluginConfig {
     pub db_path: Option<String>,
     #[serde(default = "default_auto_typing_on_speak")]
     pub auto_typing_on_speak: bool,
-    #[serde(default)]
+    #[serde(default = "default_auto_mark_read")]
     pub auto_mark_read: bool,
     #[serde(default = "default_history_grace_secs")]
     pub history_grace_secs: u64,
@@ -41,6 +41,10 @@ const fn default_version() -> u32 {
 }
 
 const fn default_auto_typing_on_speak() -> bool {
+    true
+}
+
+const fn default_auto_mark_read() -> bool {
     true
 }
 
@@ -62,7 +66,7 @@ impl Default for WhatsAppPluginConfig {
             version: default_version(),
             db_path: None,
             auto_typing_on_speak: default_auto_typing_on_speak(),
-            auto_mark_read: false,
+            auto_mark_read: default_auto_mark_read(),
             history_grace_secs: default_history_grace_secs(),
             approve_emojis: default_approve_emojis(),
             deny_emojis: default_deny_emojis(),
@@ -141,7 +145,7 @@ impl WhatsAppPluginConfig {
             "# Send composing/paused chatstate indicators around chat.speak delivery.\n",
             "auto_typing_on_speak = true\n\n",
             "# Automatically send read receipts for translated inbound WhatsApp messages.\n",
-            "auto_mark_read = false\n\n",
+            "auto_mark_read = true\n\n",
             "# Clock-skew grace window (seconds) before boot timestamp for dropping history messages.\n",
             "history_grace_secs = 15\n\n",
             "# Emoji reactions on an approval.prompt message that resolve the action as approved.\n",

@@ -1027,7 +1027,7 @@ fn plugin_config_auto_generates_and_reloads_customized_emojis_and_state_dir() {
     assert_eq!(cfg1, WhatsAppPluginConfig::default());
     assert_eq!(cfg1.version, 1);
     assert!(cfg1.auto_typing_on_speak);
-    assert!(!cfg1.auto_mark_read);
+    assert!(cfg1.auto_mark_read);
     assert_eq!(cfg1.history_grace_secs, 15);
     assert_eq!(cfg1.approve_emojis, vec!["👍", "✅"]);
     assert_eq!(cfg1.deny_emojis, vec!["👎", "❌"]);
@@ -1044,7 +1044,7 @@ fn plugin_config_auto_generates_and_reloads_customized_emojis_and_state_dir() {
     let customized = r#"
 version = 1
 auto_typing_on_speak = false
-auto_mark_read = true
+auto_mark_read = false
 history_grace_secs = 30
 approve_emojis = ["🚀", "🆗"]
 deny_emojis = ["🛑", "🚫"]
@@ -1052,7 +1052,7 @@ deny_emojis = ["🛑", "🚫"]
     std::fs::write(&cfg_path, customized).unwrap();
     let cfg2 = WhatsAppPluginConfig::load_or_init_at(&cfg_path).unwrap();
     assert!(!cfg2.auto_typing_on_speak);
-    assert!(cfg2.auto_mark_read);
+    assert!(!cfg2.auto_mark_read);
     assert_eq!(cfg2.history_grace_secs, 30);
     assert_eq!(cfg2.approve_emojis, vec!["🚀", "🆗"]);
     assert_eq!(cfg2.deny_emojis, vec!["🛑", "🚫"]);

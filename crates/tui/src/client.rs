@@ -414,7 +414,7 @@ pub fn handle_tui_waist2_line(
                     );
                 }
             };
-            if params.capability_id.as_str() == "chat.speak" {
+            let (accepted, receipt) = if params.capability_id.as_str() == "chat.speak" {
                 let text = extract_chat_speak_text(params.payload.as_bytes());
                 let _ = tx.send(RuntimeEvent::AssistantReply {
                     chat_id: None,
@@ -422,33 +422,86 @@ pub fn handle_tui_waist2_line(
                     duration_ms: 0,
                     action_id: Some(params.action_id.as_str().to_owned()),
                 });
-            } else if params.capability_id.as_str() == CAPABILITY_APPROVAL_PROMPT
-                && let Ok(prompt) =
-                    serde_json::from_slice::<ApprovalPromptRequest>(params.payload.as_bytes())
-            {
-                let _ = tx.send(RuntimeEvent::ApprovalPrompt(PendingApprovalCard {
-                    action_id: prompt.action_id,
-                    h_act: prompt.h_act,
-                    state_epoch: prompt.state_epoch,
-                    capability_id: prompt.capability_id.as_str().to_owned(),
-                    summary: prompt.summary,
-                    selected_approve: true,
-                }));
-            }
-            let receipt = Receipt {
-                action_id: params.action_id,
-                capability_id: params.capability_id,
-                outcome: ReceiptOutcome::Done,
-                reason_code: None,
-                detail: None,
-                termination_reason: Some(TerminationReason::Normal),
-                progress: Some(1.0),
-                delivered_units: Some(1),
-                h_act: params.h_act,
-                timestamp_ms: now,
+                (
+                    true,
+                    Receipt {
+                        action_id: params.action_id,
+                        capability_id: params.capability_id,
+                        outcome: ReceiptOutcome::Done,
+                        reason_code: None,
+                        detail: None,
+                        termination_reason: Some(TerminationReason::Normal),
+                        progress: Some(1.0),
+                        delivered_units: Some(1),
+                        h_act: params.h_act,
+                        timestamp_ms: now,
+                    },
+                )
+            } else if params.capability_id.as_str() == CAPABILITY_APPROVAL_PROMPT {
+                match serde_json::from_slice::<ApprovalPromptRequest>(params.payload.as_bytes()) {
+                    Ok(prompt) => {
+                        let _ = tx.send(RuntimeEvent::ApprovalPrompt(PendingApprovalCard {
+                            action_id: prompt.action_id,
+                            h_act: prompt.h_act,
+                            state_epoch: prompt.state_epoch,
+                            capability_id: prompt.capability_id.as_str().to_owned(),
+                            summary: prompt.summary,
+                            selected_approve: true,
+                        }));
+                        (
+                            true,
+                            Receipt {
+                                action_id: params.action_id,
+                                capability_id: params.capability_id,
+                                outcome: ReceiptOutcome::Done,
+                                reason_code: None,
+                                detail: None,
+                                termination_reason: Some(TerminationReason::Normal),
+                                progress: Some(1.0),
+                                delivered_units: Some(1),
+                                h_act: params.h_act,
+                                timestamp_ms: now,
+                            },
+                        )
+                    }
+                    Err(err) => (
+                        false,
+                        Receipt {
+                            action_id: params.action_id,
+                            capability_id: params.capability_id,
+                            outcome: ReceiptOutcome::Refused,
+                            reason_code: Some("ERR_INVALID_PAYLOAD".to_owned()),
+                            detail: Some(format!("invalid approval.prompt payload: {err}")),
+                            termination_reason: Some(TerminationReason::Normal),
+                            progress: Some(0.0),
+                            delivered_units: Some(0),
+                            h_act: params.h_act,
+                            timestamp_ms: now,
+                        },
+                    ),
+                }
+            } else {
+                let cap_name = params.capability_id.as_str().to_owned();
+                (
+                    false,
+                    Receipt {
+                        action_id: params.action_id,
+                        capability_id: params.capability_id,
+                        outcome: ReceiptOutcome::Refused,
+                        reason_code: Some("ERR_UNSUPPORTED_CAPABILITY".to_owned()),
+                        detail: Some(format!(
+                            "body-tui does not support capability '{cap_name}' (only chat.speak and approval.prompt)"
+                        )),
+                        termination_reason: Some(TerminationReason::Normal),
+                        progress: Some(0.0),
+                        delivered_units: Some(0),
+                        h_act: params.h_act,
+                        timestamp_ms: now,
+                    },
+                )
             };
             serde_json::to_value(ActionExecuteResult {
-                accepted: true,
+                accepted,
                 receipt: Some(receipt),
             })
             .ok()?
@@ -1237,5 +1290,46 @@ impl GatewayClient for SocketClient {
                 t.abort();
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tui_body_tests {
+    use super::*;
+
+    #[test]
+    fn tui_body_refuses_unknown_capability_instead_of_faking_done() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let req = Waist2Request::new(
+            Some(monoagens_protocol::RpcId::Int(1)),
+            Waist2Method::ActionExecute,
+            ActionExecuteParams {
+                headers: monoagens_protocol::Waist2Headers::new("exec-1"),
+                action_id: monoagens_protocol::ActionId::new("act-web-1"),
+                capability_id: CapabilityId::new("web.search"),
+                places: vec![PlaceId::new(TUI_PLACE)],
+                audience: monoagens_protocol::Audience::new([monoagens_protocol::ActorId::new(
+                    "owner",
+                )]),
+                payload: monoagens_protocol::OpaquePayload::from_bytes(
+                    br#"{"query":"bitcoin"}"#,
+                ),
+                timeout_ms: Some(1_000),
+                h_act: None,
+            },
+        );
+        let line = serde_json::to_string(&req).expect("req json");
+        let resp_line = handle_tui_waist2_line(&line, &tx, Time::from_millis(1_000))
+            .expect("response line");
+        let resp: monoagens_protocol::Waist2Response<ActionExecuteResult> =
+            serde_json::from_str(&resp_line).expect("parse response");
+        let res = resp.result.expect("result");
+        assert!(!res.accepted);
+        let receipt = res.receipt.expect("receipt");
+        assert_eq!(receipt.outcome, ReceiptOutcome::Refused);
+        assert_eq!(
+            receipt.reason_code.as_deref(),
+            Some("ERR_UNSUPPORTED_CAPABILITY")
+        );
     }
 }

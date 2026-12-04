@@ -352,6 +352,13 @@ impl CliInteractiveDoorController {
 }
 
 impl Doors for CliInteractiveDoorController {
+    fn observe_item_audiences(
+        &mut self,
+        items: &[(monoagens_protocol::EventId, monoagens_protocol::Audience)],
+    ) {
+        self.inner.observe_item_audiences(items);
+    }
+
     fn inbound(&mut self, percept: &mut Percept) -> DoorDecision {
         self.sync_dynamic_actors();
         self.inner.inbound(percept)
@@ -499,9 +506,12 @@ enum TurnPollOutcome {
 }
 
 fn inspect_turn_events(slice: &[EventRecord]) -> Option<TurnPollOutcome> {
+    let mut percept_id: Option<monoagens_protocol::EventId> = None;
     let mut has_action = false;
+    let mut has_thought = false;
     let mut thought_text: Option<String> = None;
     let mut thought_processed = false;
+    let mut percept_processed = false;
     for ev in slice {
         if let Some(EventDetail::Failure {
             component, detail, ..
@@ -510,8 +520,12 @@ fn inspect_turn_events(slice: &[EventRecord]) -> Option<TurnPollOutcome> {
             return Some(TurnPollOutcome::Failed(format!("[error {component}] {detail}")));
         }
         match ev.kind {
+            EventKind::Percept if percept_id.is_none() => {
+                percept_id = Some(ev.id);
+            }
             EventKind::Action => has_action = true,
             EventKind::Thought => {
+                has_thought = true;
                 let t = String::from_utf8_lossy(ev.payload.as_bytes())
                     .trim()
                     .to_owned();
@@ -521,17 +535,22 @@ fn inspect_turn_events(slice: &[EventRecord]) -> Option<TurnPollOutcome> {
             }
             EventKind::Decision => {
                 if let Some(EventDetail::Decision {
+                    target_event_id,
                     outcome: DecisionOutcome::Processed,
                     ..
                 }) = &ev.detail
                 {
-                    thought_processed = true;
+                    if has_thought {
+                        thought_processed = true;
+                    } else if percept_id == Some(*target_event_id) {
+                        percept_processed = true;
+                    }
                 }
             }
             _ => {}
         }
     }
-    if thought_processed && !has_action {
+    if (thought_processed || percept_processed) && !has_action {
         return Some(TurnPollOutcome::SilentProcessed(thought_text));
     }
     None
@@ -1190,5 +1209,94 @@ mod repl_tests {
         assert_eq!(percept.embeddings[0].tag.embed_model_ver, "egemma2-256");
         assert_eq!(percept.embeddings[0].tag.prompt_regime_id, "t_d");
         assert_eq!(percept.embeddings[0].values.len(), 256);
+    }
+
+    #[test]
+    fn inspect_turn_events_ignores_boot_bodystate_processed_decision() {
+        use monoagens_core::NumericFeatures;
+        use monoagens_protocol::{EventId, OpaquePayload};
+
+        // Boot BodyState Processed event arrives before any Thought for our percept.
+        let boot_decision = EventRecord::new_root(
+            EventKind::Decision,
+            Time::from_millis(100),
+            ActorId::new("core"),
+            PlaceId::new("cli:terminal"),
+            Audience::new([ActorId::new("core")]),
+            OriginActor::new(ActorId::new("core")),
+            Taint::Trusted,
+            NumericFeatures::default(),
+            OpaquePayload::default(),
+            Vec::new(),
+            Some(EventDetail::Decision {
+                target_event_id: EventId::new(1),
+                outcome: DecisionOutcome::Processed,
+                salience: 0.0,
+                threshold: 0.0,
+                probability: 0.0,
+                draw: 0.0,
+                reason: None,
+                trace: None,
+            }),
+        );
+        let mut percept = EventRecord::new_root(
+            EventKind::Percept,
+            Time::from_millis(200),
+            ActorId::new("per_owner"),
+            PlaceId::new("cli:terminal"),
+            Audience::new([ActorId::new("per_owner"), ActorId::new("soul")]),
+            OriginActor::new(ActorId::new("per_owner")),
+            Taint::Trusted,
+            NumericFeatures::default(),
+            OpaquePayload::from_bytes(b"halo"),
+            Vec::new(),
+            None,
+        );
+        percept.id = EventId::new(2);
+
+        // Unrelated boot decision must NOT terminate waiting.
+        assert!(inspect_turn_events(&[boot_decision.clone(), percept.clone()]).is_none());
+
+        // Once a Thought + Processed decision arrives with no Action, SilentProcessed is returned.
+        let mut thought = EventRecord::new_root(
+            EventKind::Thought,
+            Time::from_millis(300),
+            ActorId::new("soul"),
+            PlaceId::new("cli:terminal"),
+            Audience::new([ActorId::new("per_owner"), ActorId::new("soul")]),
+            OriginActor::new(ActorId::new("soul")),
+            Taint::Trusted,
+            NumericFeatures::default(),
+            OpaquePayload::from_bytes(b"staying quiet"),
+            Vec::new(),
+            None,
+        );
+        thought.id = EventId::new(3);
+        let turn_done = EventRecord::new_root(
+            EventKind::Decision,
+            Time::from_millis(310),
+            ActorId::new("core"),
+            PlaceId::new("cli:terminal"),
+            Audience::new([ActorId::new("per_owner"), ActorId::new("soul")]),
+            OriginActor::new(ActorId::new("core")),
+            Taint::Trusted,
+            NumericFeatures::default(),
+            OpaquePayload::default(),
+            Vec::new(),
+            Some(EventDetail::Decision {
+                target_event_id: EventId::new(3),
+                outcome: DecisionOutcome::Processed,
+                salience: 0.0,
+                threshold: 0.0,
+                probability: 0.0,
+                draw: 0.0,
+                reason: None,
+                trace: None,
+            }),
+        );
+        assert!(matches!(
+            inspect_turn_events(&[boot_decision, percept, thought, turn_done]),
+            Some(TurnPollOutcome::SilentProcessed(Some(ref s))) if s == "staying quiet"
+        ));
     }
 }

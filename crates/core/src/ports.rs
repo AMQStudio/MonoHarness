@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use monoagens_protocol::{Action, EmbeddingTag, EventId, Percept, PlaceId, VisibleScope};
+use monoagens_protocol::{Action, Audience, EmbeddingTag, EventId, Percept, PlaceId, VisibleScope};
 use serde::{Deserialize, Serialize};
 
 use crate::context::{
@@ -196,6 +196,12 @@ pub trait Doors {
 
     /// Step 7: outbound action inspection before dispatch.
     fn action(&mut self, action: &mut Action) -> DoorDecision;
+
+    /// Feeds authoritative `(event id, audience)` facts for the items of a plan that is about to
+    /// pass the context door. Events appended earlier in the same Core step (for example a tool
+    /// receipt that triggers a follow-up wake) are otherwise unknown to a door that only learns
+    /// audiences after the step completes. Default: ignored.
+    fn observe_item_audiences(&mut self, _items: &[(EventId, Audience)]) {}
 }
 
 /// Default permissive no-op [`Doors`] implementation (Core runs autonomously with no valve).

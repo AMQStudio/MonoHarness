@@ -176,6 +176,10 @@ impl<D: Doors + Send> Doors for DoorsAdapter<D> {
     fn action(&mut self, action: &mut Action) -> DoorDecision {
         self.0.action(action)
     }
+
+    fn observe_item_audiences(&mut self, items: &[(EventId, Audience)]) {
+        self.0.observe_item_audiences(items);
+    }
 }
 
 impl<D: Doors + Send> DoorController for DoorsAdapter<D> {}
@@ -267,6 +271,10 @@ impl ValveDoorController {
 impl Doors for ValveDoorController {
     fn inbound(&mut self, percept: &mut Percept) -> DoorDecision {
         self.valve.inbound(percept)
+    }
+
+    fn observe_item_audiences(&mut self, items: &[(EventId, Audience)]) {
+        self.valve.observe_item_audiences(items);
     }
 
     fn context(&mut self, plan: &mut ContextPlan) -> DoorDecision {

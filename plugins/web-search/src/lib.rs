@@ -181,7 +181,7 @@ impl<T: WebTransport, D: DnsResolver, E: EnvSource> WebSearchBody<T, D, E> {
         let mut caps = vec![
             CapabilityDescriptor {
                 id: CapabilityId::new("web.fetch"),
-                description: "Fetch a public http/https web page through the SSRF guard and extract normalized text".to_owned(),
+                description: "Fetch a public http/https web page through the SSRF guard and extract normalized text. Payload JSON: {\"url\": string, \"max_chars\"?: int}".to_owned(),
                 places: vec![self.place.clone()],
                 flags: CapabilityFlags {
                     communicative: false,
@@ -194,7 +194,7 @@ impl<T: WebTransport, D: DnsResolver, E: EnvSource> WebSearchBody<T, D, E> {
             },
             CapabilityDescriptor {
                 id: CapabilityId::new("web.search"),
-                description: "Search the web via configured provider fallback chain (searxng -> tavily -> brave -> duckduckgo)".to_owned(),
+                description: "Search the web via configured provider fallback chain (searxng -> tavily -> brave -> duckduckgo). Payload JSON: {\"query\": string, \"max_results\"?: int}".to_owned(),
                 places: vec![self.place.clone()],
                 flags: CapabilityFlags {
                     communicative: false,

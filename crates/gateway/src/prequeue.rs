@@ -513,19 +513,58 @@ impl ToolRagIndex {
 
     /// Exports indexed entries as [`CapabilityCatalogEntry`] items for Core's `Tool RAG`
     /// (`Core::register_capability_item`), stamped with `capability_schema_hash` and `t_d` vectors.
+    ///
+    /// Multiple bodies declaring the same capability ID (e.g. `chat.speak` across `body-tui` and
+    /// `body-whatsapp`) are merged with unioned `places`. Gateway-internal `approval.prompt` is
+    /// excluded from LLM tool disclosure, and `chat.speak` is pinned as signed static core so it
+    /// is never crowded out of top-K dynamic disclosure.
     #[must_use]
     pub fn to_core_catalog(&self) -> Vec<CapabilityCatalogEntry> {
-        self.entries
-            .iter()
-            .map(|e| CapabilityCatalogEntry {
-                descriptor: e.descriptor.clone(),
-                is_static_core: e.descriptor.id.as_str() == "chat.speak",
-                owner_signed: false,
-                active: true,
-                audience: Audience::default(),
-                embedding: e.embedding.clone(),
-            })
-            .collect()
+        let mut by_id: BTreeMap<CapabilityId, CapabilityCatalogEntry> = BTreeMap::new();
+        for e in &self.entries {
+            if e.descriptor.id.as_str() == crate::waist2::CAPABILITY_APPROVAL_PROMPT {
+                continue;
+            }
+            let is_chat_speak = e.descriptor.id.as_str() == "chat.speak";
+            match by_id.get_mut(&e.descriptor.id) {
+                Some(existing) => {
+                    existing
+                        .descriptor
+                        .places
+                        .extend(e.descriptor.places.iter().cloned());
+                    existing.descriptor.places.sort();
+                    existing.descriptor.places.dedup();
+                    existing.descriptor.flags.communicative |= e.descriptor.flags.communicative;
+                    existing.descriptor.flags.identity_changing |=
+                        e.descriptor.flags.identity_changing;
+                    existing.descriptor.flags.irreversible |= e.descriptor.flags.irreversible;
+                    if existing.descriptor.description.trim().is_empty()
+                        && !e.descriptor.description.trim().is_empty()
+                    {
+                        existing.descriptor.description = e.descriptor.description.clone();
+                    }
+                    if existing.embedding.is_none() && e.embedding.is_some() {
+                        existing.embedding = e.embedding.clone();
+                    }
+                    existing.is_static_core |= is_chat_speak;
+                    existing.owner_signed |= is_chat_speak;
+                }
+                None => {
+                    by_id.insert(
+                        e.descriptor.id.clone(),
+                        CapabilityCatalogEntry {
+                            descriptor: e.descriptor.clone(),
+                            is_static_core: is_chat_speak,
+                            owner_signed: is_chat_speak,
+                            active: true,
+                            audience: Audience::default(),
+                            embedding: e.embedding.clone(),
+                        },
+                    );
+                }
+            }
+        }
+        by_id.into_values().collect()
     }
 }
 

@@ -900,11 +900,19 @@ async fn run_live_stdio(
                                 body_guard.register_place(percept.place.clone());
                             }
                             if auto_mark_read && action.is_some() {
-                                let _ = body_guard.transport_mut().mark_read(
-                                    &inbound.info.source.chat,
-                                    Some(&inbound.info.source.sender),
+                                // whatsapp-rust: `sender` (the `participant` attr) is only valid
+                                // for group messages; 1:1 read receipts must omit it.
+                                let chat = &inbound.info.source.chat;
+                                let sender =
+                                    whatsapp_rust::wacore_binary::JidExt::is_group(chat)
+                                        .then_some(&inbound.info.source.sender);
+                                if let Err(err) = body_guard.transport_mut().mark_read(
+                                    chat,
+                                    sender,
                                     std::slice::from_ref(&inbound.info.id),
-                                );
+                                ) {
+                                    eprintln!("WhatsApp read receipt failed: {err}");
+                                }
                             }
                             action
                         };

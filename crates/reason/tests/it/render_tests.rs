@@ -1468,3 +1468,118 @@ fn recalled_renders_chronologically_and_skips_place_tail_duplicates() {
         .expect("[RECALLED] block");
     assert_eq!(empty_block, "- none\n");
 }
+
+#[test]
+fn render_unwraps_whatsapp_and_telegram_text_envelopes_while_preserving_media_json() {
+    use monoagens_core::{EventKind, EventRecord, MemStore, NumericFeatures, Store};
+
+    let mut store = MemStore::new();
+    let wa_id = store
+        .append(EventRecord::new_root(
+            EventKind::Percept,
+            t(1_700_000_000_000),
+            ActorId::new("tester"),
+            PlaceId::new("wa:dm:1"),
+            Audience::new([ActorId::new("tester"), ActorId::new("soul")]),
+            OriginActor::new(ActorId::new("tester")),
+            Taint::Untrusted,
+            NumericFeatures::default(),
+            OpaquePayload::from_bytes(
+                br#"{"type":"text","message_id":"M1","text":"Halo Mono, apa kabar?"}"#,
+            ),
+            Vec::new(),
+            None,
+        ))
+        .expect("wa");
+    let wa_quote_id = store
+        .append(EventRecord::new_root(
+            EventKind::Percept,
+            t(1_700_000_001_000),
+            ActorId::new("tester"),
+            PlaceId::new("wa:dm:1"),
+            Audience::new([ActorId::new("tester"), ActorId::new("soul")]),
+            OriginActor::new(ActorId::new("tester")),
+            Taint::Untrusted,
+            NumericFeatures::default(),
+            OpaquePayload::from_bytes(
+                br#"{"type":"text","message_id":"M2","text":"Iya betul","quoted_text":"Kamu suka kopi?"}"#,
+            ),
+            Vec::new(),
+            None,
+        ))
+        .expect("wa quote");
+    let tg_id = store
+        .append(EventRecord::new_root(
+            EventKind::Percept,
+            t(1_700_000_002_000),
+            ActorId::new("tester"),
+            PlaceId::new("tg:dm:1"),
+            Audience::new([ActorId::new("tester"), ActorId::new("soul")]),
+            OriginActor::new(ActorId::new("tester")),
+            Taint::Untrusted,
+            NumericFeatures::default(),
+            OpaquePayload::from_bytes(
+                br#"{"kind":"message","message_id":42,"chat_id":1,"chat_type":"private","text":"Halo dari Telegram"}"#,
+            ),
+            Vec::new(),
+            None,
+        ))
+        .expect("tg");
+    let media_id = store
+        .append(EventRecord::new_root(
+            EventKind::Percept,
+            t(1_700_000_003_000),
+            ActorId::new("tester"),
+            PlaceId::new("wa:dm:1"),
+            Audience::new([ActorId::new("tester"), ActorId::new("soul")]),
+            OriginActor::new(ActorId::new("tester")),
+            Taint::Untrusted,
+            NumericFeatures::default(),
+            OpaquePayload::from_bytes(
+                br#"{"type":"media","kind":"image","message_id":"M3","caption":"foto"}"#,
+            ),
+            Vec::new(),
+            None,
+        ))
+        .expect("media");
+
+    let mk_seg = |eid: EventId| ContextSegment {
+        slot: ContextSlotKind::PlaceTail,
+        segment_kind: TrustSegmentKind::UntrustedQuoted,
+        event_id: Some(eid),
+        origin_actor: OriginActor::new(ActorId::new("tester")),
+        taint: Taint::Untrusted,
+        timestamp_ms: Some(t(1_700_000_000_000)),
+        basis: Some(MemoryBasis::Observed),
+        recollection: None,
+        is_gist: false,
+        superseded_by: None,
+        attachments: Vec::new(),
+        estimated_bytes: 64,
+        is_reference_only: false,
+        label: "percept".to_owned(),
+    };
+
+    let mut plan = sample_plan(false, None);
+    plan.sections.place_tail = vec![
+        mk_seg(wa_id),
+        mk_seg(wa_quote_id),
+        mk_seg(tg_id),
+        mk_seg(media_id),
+    ];
+    let mut extras = RenderExtras::default();
+    extras
+        .populate_payloads_from_store(&plan, &store)
+        .expect("populate");
+
+    assert_eq!(extras.event_payloads[&wa_id], "Halo Mono, apa kabar?");
+    assert_eq!(
+        extras.event_payloads[&wa_quote_id],
+        "[replying to: \"Kamu suka kopi?\"]\nIya betul"
+    );
+    assert_eq!(extras.event_payloads[&tg_id], "Halo dari Telegram");
+    assert!(
+        extras.event_payloads[&media_id].contains("\"type\":\"media\""),
+        "non-text media envelope must remain structured JSON"
+    );
+}

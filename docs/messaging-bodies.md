@@ -27,10 +27,12 @@ Gateway resolves every `(body_id, account_id)` pair in [`crates/gateway/src/iden
 
 1. **Static `[[person]]` (`C_person`) in `monoagens.toml`**: Highest precedence. Bind your own WhatsApp, Telegram, and CLI accounts to `actor_id = "owner"` (`owner = true`) so Absolute Line 1 (`SelfModify`) and `PendingApproval` recognize you consistently across platforms.
 2. **Active bilateral link (`E_link`)**: Managed at runtime via `monoagens link` (`list`, `resolve`, `initiate`, `verify`, `unlink`).
-3. **Deterministic fallback `κ(b, a)`**: Unmapped `(body_id, account_id)` pairs map deterministically to:
-   ```text
-   per_<hex32(BLAKE3("monoagens.actor.v1" || u32_le(|b|) || b || u32_le(|a|) || a))>
-   ```
+3. **Unmapped adapter senders (guests) vs deterministic `κ(b, a)`**:
+   - On live `percept/emit`, an unmapped sender is admitted as a **guest** under its adapter account id (e.g. `wa:user:<jid>`, `tg:user:<id>`) so the owner can inspect and promote recent guests directly from `/people` or `/link` without extra process memory (per `openspec/specs/guest-access` and `openspec/specs/people-editor`).
+   - Standalone resolution (`IdentityResolver::resolve` / `monoagens link resolve`) derives the deterministic fallback `κ(b, a)`:
+     ```text
+     per_<hex32(BLAKE3("monoagens.actor.v1" || u32_le(|b|) || b || u32_le(|a|) || a))>
+     ```
 
 Example commands to inspect or link identities at runtime:
 

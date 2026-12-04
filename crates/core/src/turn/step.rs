@@ -915,17 +915,73 @@ pub(crate) fn execute_turn<S: Store>(
                         None,
                     ),
                 };
+            // A non-communicative tool's receipt belongs to the conversation whose thought
+            // issued the action (same audience), not to the tool's capability place, so the
+            // follow-up wake and VisibleScope treat the result as part of that conversation.
+            let place = match cause_id {
+                Some(action_eid)
+                    if core
+                        .state()
+                        .capability_descriptors
+                        .get(&receipt.capability_id)
+                        .is_some_and(|d| !d.flags.communicative) =>
+                {
+                    let thought_id = core
+                        .store()
+                        .get(action_eid)?
+                        .and_then(|a| a.caused_by.first().copied());
+                    match thought_id {
+                        Some(tid) => core.store().get(tid)?.map_or(place, |t| t.place),
+                        None => place,
+                    }
+                }
+                _ => place,
+            };
+            // Body-reported receipt times are advisory: a missing (0) or future timestamp
+            // falls back to the deterministic Core input time.
+            let receipt_ts = if receipt.timestamp_ms.as_millis() == 0
+                || receipt.timestamp_ms.as_millis() > now.as_millis()
+            {
+                now
+            } else {
+                receipt.timestamp_ms
+            };
+
+            let receipt_payload_text = match (
+                receipt.reason_code.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                receipt.detail.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            ) {
+                (Some(code), Some(det)) => Some(format!("{code}: {det}")),
+                (Some(code), None) => Some(code.to_owned()),
+                (None, Some(det)) => Some(det.to_owned()),
+                (None, None) => None,
+            };
+            let receipt_payload = match receipt_payload_text.as_deref() {
+                Some(txt) => {
+                    let capped = if txt.len() > 4_096 {
+                        let mut end = 4_096;
+                        while end > 0 && !txt.is_char_boundary(end) {
+                            end -= 1;
+                        }
+                        &txt[..end]
+                    } else {
+                        txt
+                    };
+                    OpaquePayload::from_bytes(capped.as_bytes())
+                }
+                None => OpaquePayload::default(),
+            };
 
             let mut rec = EventRecord::new_root(
                 EventKind::Receipt,
-                receipt.timestamp_ms,
+                receipt_ts,
                 ActorId::new("body"),
                 place.clone(),
                 audience.clone(),
                 origin,
                 taint,
                 NumericFeatures::default(),
-                OpaquePayload::default(),
+                receipt_payload,
                 Vec::new(),
                 Some(EventDetail::Receipt {
                     action_id: receipt.action_id.clone(),
@@ -993,7 +1049,54 @@ pub(crate) fn execute_turn<S: Store>(
                     }
                 }
             }
-            handle_receipt_expectations(core, &stored, &receipt, now, doors)
+            let mut effects = handle_receipt_expectations(core, &stored, &receipt, now, doors)?;
+
+            // Wake follow-up reasoning for non-communicative tool receipts carrying output or
+            // refusal/failure diagnostics so the model can synthesize a reply or self-correct.
+            let is_non_comm_tool = core
+                .state()
+                .capability_descriptors
+                .get(&receipt.capability_id)
+                .is_some_and(|d| !d.flags.communicative);
+            let non_fault = matches!(
+                receipt.termination_reason,
+                Some(TerminationReason::PreemptedExternal | TerminationReason::CanceledByCore)
+            );
+            let has_actionable_feedback = match receipt.outcome {
+                ReceiptOutcome::Done => receipt_payload_text.is_some(),
+                ReceiptOutcome::Refused => true,
+                ReceiptOutcome::Failed => !non_fault && receipt_payload_text.is_some(),
+                ReceiptOutcome::Held | ReceiptOutcome::Unknown => false,
+            };
+            if effects.is_empty() && cause_id.is_some() && is_non_comm_tool && has_actionable_feedback
+            {
+                let mut wake_trigger = stored.clone();
+                if let Some(action_eid) = cause_id
+                    && let Ok(Some(action_ev)) = core.store().get(action_eid)
+                {
+                    let conv_place = action_ev
+                        .caused_by
+                        .first()
+                        .and_then(|tid| core.store().get(*tid).ok().flatten())
+                        .map(|thought_ev| thought_ev.place)
+                        .unwrap_or(action_ev.place);
+                    wake_trigger.place = conv_place;
+                }
+                let mut extra_ids = vec![stored.id];
+                if let Some(cid) = cause_id {
+                    extra_ids.push(cid);
+                }
+                let mut follow_up = wake_reasoning_for_event_with_extra(
+                    core,
+                    &wake_trigger,
+                    &extra_ids,
+                    now,
+                    doors,
+                )?;
+                effects.append(&mut follow_up);
+            }
+
+            Ok(effects)
         }
 
         Input::CancelAction {
@@ -2005,7 +2108,7 @@ pub(crate) fn execute_turn<S: Store>(
                     }
                     ThoughtAct::Act {
                         capability_id,
-                        places,
+                        mut places,
                         mut people,
                         payload,
                         motivation,
@@ -2014,6 +2117,14 @@ pub(crate) fn execute_turn<S: Store>(
                         expected,
                         domain,
                     } => {
+                        if let Some(snap) = wake_snapshot.as_ref() {
+                            places = redirect_communicative_places(
+                                core.state(),
+                                &capability_id,
+                                places,
+                                &snap.wake_place,
+                            );
+                        }
                         people.retain(|person| {
                             !places.iter().any(|pl| pl.as_str() == person.as_str())
                         });
@@ -2837,6 +2948,36 @@ fn flush_deferred_dependents<S: Store>(
         }
     }
     Ok(effects)
+}
+
+/// Redirects a communicative act addressed only to places that never hosted a conversation
+/// (for example an adapter's static system place such as `wa:system`) to the wake's own
+/// conversation place, so replies are never swallowed by adapter control places. Acts that
+/// already target the wake place, or any place with recorded participants, are unchanged.
+pub(crate) fn redirect_communicative_places(
+    state: &crate::state::CoreState,
+    capability_id: &CapabilityId,
+    places: Vec<PlaceId>,
+    wake_place: &PlaceId,
+) -> Vec<PlaceId> {
+    let communicative = state
+        .capability_descriptors
+        .get(capability_id)
+        .is_some_and(|d| d.flags.communicative);
+    if !communicative
+        || places.contains(wake_place)
+        || !state.place_participants.contains_key(wake_place)
+    {
+        return places;
+    }
+    let none_conversational = places
+        .iter()
+        .all(|p| !state.place_participants.contains_key(p));
+    if none_conversational {
+        vec![wake_place.clone()]
+    } else {
+        places
+    }
 }
 
 fn handle_receipt_expectations<S: Store>(

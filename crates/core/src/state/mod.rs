@@ -489,11 +489,38 @@ impl CoreState {
     }
 
     /// Registers or updates a capability catalog entry (`Tool RAG` disclosure store).
-    pub fn register_capability_item(&mut self, entry: CapabilityCatalogEntry) {
-        self.capability_descriptors
-            .insert(entry.descriptor.id.clone(), entry.descriptor.clone());
-        self.capability_catalog
-            .insert(entry.descriptor.id.clone(), entry);
+    ///
+    /// When multiple bodies advertise the same `CapabilityId`, their `places` are unioned so
+    /// connecting one body never clobbers another body's places for shared capabilities like
+    /// `chat.speak`.
+    pub fn register_capability_item(&mut self, mut entry: CapabilityCatalogEntry) {
+        if let Some(existing_desc) = self.capability_descriptors.get_mut(&entry.descriptor.id) {
+            merge_capability_descriptor(existing_desc, &entry.descriptor);
+            entry.descriptor = existing_desc.clone();
+        } else {
+            entry.descriptor.places.sort();
+            entry.descriptor.places.dedup();
+            self.capability_descriptors
+                .insert(entry.descriptor.id.clone(), entry.descriptor.clone());
+        }
+        match self.capability_catalog.get_mut(&entry.descriptor.id) {
+            Some(existing) => {
+                merge_capability_descriptor(&mut existing.descriptor, &entry.descriptor);
+                existing.is_static_core |= entry.is_static_core;
+                existing.owner_signed |= entry.owner_signed;
+                existing.active = entry.active;
+                if entry.embedding.is_some() {
+                    existing.embedding = entry.embedding;
+                }
+                if !entry.audience.is_empty() {
+                    existing.audience = entry.audience;
+                }
+            }
+            None => {
+                self.capability_catalog
+                    .insert(entry.descriptor.id.clone(), entry);
+            }
+        }
     }
 
     /// Registers or updates a procedural skill entry for progressive `Tool RAG`.
@@ -1184,11 +1211,20 @@ impl CoreState {
                                 }
                             } else if *outcome == ReceiptOutcome::Refused {
                                 self.reliability_beta += 1.0;
-                                self.push_receipt_cue(format!(
-                                    "refused:{}:{}",
-                                    capability_id.as_str(),
-                                    action_id.as_str()
-                                ));
+                                let detail_snippet = String::from_utf8_lossy(record.payload.as_bytes());
+                                let trimmed = detail_snippet.trim();
+                                let cue = if trimmed.is_empty() {
+                                    format!("refused:{}:{}", capability_id.as_str(), action_id.as_str())
+                                } else {
+                                    let capped: String = trimmed.chars().take(240).collect();
+                                    format!(
+                                        "refused:{}:{}:{}",
+                                        capability_id.as_str(),
+                                        action_id.as_str(),
+                                        capped
+                                    )
+                                };
+                                self.push_receipt_cue(cue);
                             } else if *outcome == ReceiptOutcome::Failed {
                                 let non_fault = matches!(
                                     termination_reason,
@@ -1199,17 +1235,33 @@ impl CoreState {
                                 );
                                 if !non_fault {
                                     self.reliability_beta += 1.0;
+                                    let detail_snippet =
+                                        String::from_utf8_lossy(record.payload.as_bytes());
+                                    let trimmed = detail_snippet.trim();
+                                    if !trimmed.is_empty() {
+                                        let capped: String = trimmed.chars().take(240).collect();
+                                        self.push_receipt_cue(format!(
+                                            "failed:{}:{}:{}",
+                                            capability_id.as_str(),
+                                            action_id.as_str(),
+                                            capped
+                                        ));
+                                    }
                                 }
                             }
                         }
+                        // Core/Valve guard refusals (actor `core`) never reached a body, so they
+                        // say nothing about the capability's health and must not degrade it.
+                        let gate_refusal = record.actor.as_str() == "core";
                         if !self.terminal_receipts.contains_key(action_id) {
-                            let status_changed = self.ledger.record_capability_receipt(
-                                capability_id.clone(),
-                                *outcome,
-                                *termination_reason,
-                                latency_ms,
-                                record.timestamp_ms,
-                            );
+                            let status_changed = !gate_refusal
+                                && self.ledger.record_capability_receipt(
+                                    capability_id.clone(),
+                                    *outcome,
+                                    *termination_reason,
+                                    latency_ms,
+                                    record.timestamp_ms,
+                                );
                             if status_changed {
                                 self.recalibration_pending = true;
                             }
@@ -1708,18 +1760,35 @@ impl CoreState {
                 {
                     self.body_states.insert(body_id.clone(), *status);
                     for cap in capabilities {
-                        self.capability_descriptors
-                            .insert(cap.id.clone(), cap.clone());
+                        let merged_desc = match self.capability_descriptors.get_mut(&cap.id) {
+                            Some(existing) => {
+                                merge_capability_descriptor(existing, cap);
+                                existing.clone()
+                            }
+                            None => {
+                                let mut fresh = cap.clone();
+                                fresh.places.sort();
+                                fresh.places.dedup();
+                                self.capability_descriptors
+                                    .insert(cap.id.clone(), fresh.clone());
+                                fresh
+                            }
+                        };
+                        let is_chat_speak = cap.id.as_str() == "chat.speak";
                         self.capability_catalog
                             .entry(cap.id.clone())
                             .and_modify(|e| {
-                                e.descriptor = cap.clone();
+                                e.descriptor = merged_desc.clone();
                                 e.active = true;
+                                if is_chat_speak {
+                                    e.is_static_core = true;
+                                    e.owner_signed = true;
+                                }
                             })
                             .or_insert_with(|| CapabilityCatalogEntry {
-                                descriptor: cap.clone(),
-                                is_static_core: false,
-                                owner_signed: false,
+                                descriptor: merged_desc,
+                                is_static_core: is_chat_speak,
+                                owner_signed: is_chat_speak,
                                 active: true,
                                 audience: Audience::default(),
                                 embedding: None,
@@ -2441,6 +2510,28 @@ pub(crate) fn encode_identity_payload(signed: &OwnerSigned<OpaquePayload>) -> Ve
 
 pub(crate) fn encode_body_status(status: BodyStatus) -> u8 {
     snapshot::encode_body_status(status)
+}
+
+fn merge_capability_descriptor(
+    existing: &mut CapabilityDescriptor,
+    incoming: &CapabilityDescriptor,
+) {
+    existing.places.extend(incoming.places.iter().cloned());
+    existing.places.sort();
+    existing.places.dedup();
+    existing.flags.communicative |= incoming.flags.communicative;
+    existing.flags.identity_changing |= incoming.flags.identity_changing;
+    existing.flags.irreversible |= incoming.flags.irreversible;
+    if !incoming.description.trim().is_empty() {
+        existing.description = incoming.description.clone();
+    }
+    if !incoming.capability_schema_hash.as_str().is_empty() {
+        existing.capability_schema_hash = incoming.capability_schema_hash.clone();
+    }
+    existing.typical_latency_ms = incoming.typical_latency_ms;
+    if incoming.sensed_effect.is_some() {
+        existing.sensed_effect = incoming.sensed_effect.clone();
+    }
 }
 
 #[cfg(test)]

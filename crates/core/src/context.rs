@@ -324,19 +324,41 @@ pub fn select_tools_for_context_with_ucb(
         if !cap.active {
             continue;
         }
+        // Gateway-internal approval UI primitive (`approval.prompt`) is dispatched by Gateway
+        // out-of-band when Valve holds an action and must never be disclosed to the model.
+        if cap.descriptor.id.as_str() == "approval.prompt" {
+            continue;
+        }
         if !cap.audience.is_empty() && !visible_scope.allows(&cap.audience, None, now) {
             excluded_hidden_items += 1;
             continue;
         }
         active_cap_hashes.insert(&cap.descriptor.id, &cap.descriptor.capability_schema_hash);
-        if cap.is_static_core && cap.owner_signed {
-            static_candidates.push(cap.descriptor.clone());
+        let is_pinned_reply = cap.descriptor.id.as_str() == "chat.speak";
+        if (cap.is_static_core && cap.owner_signed) || is_pinned_reply {
+            let mut desc = cap.descriptor.clone();
+            desc.places.sort();
+            desc.places.dedup();
+            static_candidates.push(desc);
         } else {
             dynamic_candidates.push(cap);
         }
     }
 
     sort_capabilities(&mut static_candidates);
+    // Guarantee `chat.speak` survives static_core truncation even if 4 other static tools exist.
+    if static_candidates.len() > budget.max_static_core.min(4) {
+        let cap_limit = budget.max_static_core.min(4);
+        if let Some(pos) = static_candidates
+            .iter()
+            .position(|c| c.id.as_str() == "chat.speak")
+            && pos >= cap_limit
+            && cap_limit > 0
+        {
+            let speak = static_candidates.remove(pos);
+            static_candidates.insert(0, speak);
+        }
+    }
     static_candidates.truncate(budget.max_static_core.min(4));
 
     let norm_terms = normalize_tokens(query_terms);

@@ -229,3 +229,132 @@ fn admitted_guest_is_default_denied_unlisted_capabilities_while_member_base_and_
         RbacDecision::Hold { .. }
     ));
 }
+
+#[test]
+fn agent_converse_permitted_returns_false_when_guest_access_is_disabled() {
+    let cfg = rbac(&[PERMISSION_AGENT_CONVERSE]);
+    let owner = ActorId::new("per_owner");
+    let guest = ActorId::new(WA);
+    let place = PlaceId::new("wa:dm:6280000000960@s.whatsapp.net");
+    assert!(!monoagens_valve::agent_converse_permitted(
+        Some(&cfg),
+        Some(&owner),
+        &guest,
+        Some(&place),
+        false,
+        false,
+    ));
+    assert!(!monoagens_valve::agent_converse_permitted(
+        None,
+        Some(&owner),
+        &guest,
+        Some(&place),
+        false,
+        false,
+    ));
+    // Registered person still permitted when guest_access = false.
+    assert!(monoagens_valve::agent_converse_permitted(
+        Some(&cfg),
+        Some(&owner),
+        &ActorId::new("per_family"),
+        Some(&place),
+        true,
+        false,
+    ));
+}
+
+#[test]
+fn context_door_strips_unauthorized_and_identity_changing_tools_for_member_and_backfills() {
+    use monoagens_core::{ContextPlan, ContextSegment, ContextSlotKind, TrustSegmentKind};
+    use monoagens_protocol::{
+        CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash, EventId,
+    };
+
+    let cap = |id: &str, comm: bool, id_chg: bool| CapabilityDescriptor {
+        id: CapabilityId::new(id),
+        description: id.to_owned(),
+        places: vec![PlaceId::new("wa:dm:1")],
+        flags: CapabilityFlags {
+            communicative: comm,
+            identity_changing: id_chg,
+            irreversible: false,
+        },
+        typical_latency_ms: 10,
+        capability_schema_hash: CapabilitySchemaHash::new(format!("h:{id}")),
+        sensed_effect: None,
+    };
+
+    let mut cfg = rbac(&[]);
+    cfg.roles
+        .insert("member".to_owned(), role("member", RoleTier::Member, &["chat.*"]));
+    cfg.actor_roles
+        .insert(ActorId::new("per_family"), vec!["member".to_owned()]);
+
+    let mut snap = snapshot();
+    snap.register_capability(cap("chat.speak", true, false));
+    snap.register_capability(cap("chat.react", true, false));
+    snap.register_capability(cap("approval.prompt", true, false));
+    snap.register_capability(cap("soul_tuning.set_mode", false, true));
+    snap.register_capability(cap("workspace.write", false, false));
+
+    let mut v = Valve::with_default_policies(
+        ValveConfig {
+            guest_access: true,
+            rbac: Some(cfg),
+            ..ValveConfig::default()
+        },
+        snap,
+    )
+    .expect("valve");
+
+    let mut plan = ContextPlan {
+        place: Some(PlaceId::new("wa:dm:1")),
+        visible_scope: Some(monoagens_protocol::VisibleScope::new(
+            Audience::new([ActorId::new("per_family"), ActorId::new("soul")]),
+            Some(PlaceId::new("wa:dm:1")),
+        )),
+        ..ContextPlan::default()
+    };
+    plan.sections.trigger = Some(ContextSegment {
+        slot: ContextSlotKind::Trigger,
+        segment_kind: TrustSegmentKind::UntrustedQuoted,
+        event_id: Some(EventId::new(10)),
+        origin_actor: OriginActor::new(ActorId::new("per_family")),
+        taint: Taint::Untrusted,
+        timestamp_ms: Some(Time::from_millis(1_000_000)),
+        basis: None,
+        recollection: None,
+        is_gist: false,
+        superseded_by: None,
+        attachments: Vec::new(),
+        estimated_bytes: 32,
+        is_reference_only: false,
+        label: "set_mode write".to_owned(),
+    });
+    plan.sections.static_core_caps = vec![cap("chat.speak", true, false)];
+    plan.sections.dynamic_caps = vec![
+        cap("approval.prompt", true, false),
+        cap("soul_tuning.set_mode", false, true),
+        cap("workspace.write", false, false),
+    ];
+
+    let _ = v.context(&mut plan);
+    let all_ids: Vec<&str> = plan
+        .sections
+        .static_core_caps
+        .iter()
+        .chain(plan.sections.dynamic_caps.iter())
+        .map(|c| c.id.as_str())
+        .collect();
+    assert!(all_ids.contains(&"chat.speak"), "chat.speak kept: {all_ids:?}");
+    assert!(
+        all_ids.contains(&"chat.react"),
+        "permitted chat.react should be backfilled: {all_ids:?}"
+    );
+    assert!(
+        !all_ids.contains(&"approval.prompt")
+            && !all_ids.contains(&"soul_tuning.set_mode")
+            && !all_ids.contains(&"workspace.write"),
+        "unauthorized / internal tools must be stripped: {all_ids:?}"
+    );
+}

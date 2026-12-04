@@ -641,3 +641,63 @@ fn tool_rag_scales_50_100_200_and_bm25_fallback_is_deterministic() {
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn tool_rag_to_core_catalog_merges_multi_body_chat_speak_pins_static_core_and_excludes_approval_prompt()
+{
+    let diag = DiagnosticSink::new(&ProviderSecrets::default());
+    let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000)));
+    let mut index = ToolRagIndex::new(Arc::new(NoneEmbedder), diag, clock);
+
+    let mk = |id: &str, place: &str, comm: bool| CapabilityDescriptor {
+        id: CapabilityId::new(id),
+        description: format!("{id} on {place}"),
+        places: vec![PlaceId::new(place)],
+        flags: CapabilityFlags {
+            communicative: comm,
+            identity_changing: false,
+            irreversible: false,
+        },
+        typical_latency_ms: 10,
+        capability_schema_hash: CapabilitySchemaHash::new(format!("h:{id}")),
+        sensed_effect: None,
+    };
+
+    index.index_capabilities(
+        &BodyId::new("body-tui"),
+        &[
+            mk("chat.speak", "cli:terminal", true),
+            mk("approval.prompt", "cli:terminal", true),
+        ],
+    );
+    index.index_capabilities(
+        &BodyId::new("body-whatsapp"),
+        &[
+            mk("chat.speak", "wa:dm:1", true),
+            mk("approval.prompt", "wa:dm:1", true),
+            mk("chat.react", "wa:dm:1", true),
+        ],
+    );
+
+    let catalog = index.to_core_catalog();
+    assert!(
+        !catalog
+            .iter()
+            .any(|e| e.descriptor.id.as_str() == "approval.prompt"),
+        "approval.prompt must be excluded from LLM core catalog"
+    );
+    let speak = catalog
+        .iter()
+        .find(|e| e.descriptor.id.as_str() == "chat.speak")
+        .expect("chat.speak present");
+    assert!(speak.is_static_core, "chat.speak must be static core");
+    assert!(
+        speak.owner_signed,
+        "chat.speak must be signed so Core pins it in static_core"
+    );
+    assert_eq!(
+        speak.descriptor.places,
+        vec![PlaceId::new("cli:terminal"), PlaceId::new("wa:dm:1")],
+        "chat.speak places must be merged across bodies"
+    );
+}

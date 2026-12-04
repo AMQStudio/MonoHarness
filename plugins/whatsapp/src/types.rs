@@ -206,7 +206,7 @@ pub fn build_whatsapp_capabilities(places: &[PlaceId]) -> Vec<CapabilityDescript
         CapabilityDescriptor {
             id: CapabilityId::new(CAP_CHAT_SPEAK),
             description:
-                "Send WhatsApp text message (or split-bubble chunks <= 4096 bytes) with optional quote-reply, @mentions, and automatic composing/paused chatstate"
+                "Send WhatsApp text message (or split-bubble chunks <= 4096 bytes) with optional quote-reply and @mentions. Payload: plain text or JSON {\"text\": string, \"reply_to_message_id\"?: string, \"mentions\"?: [string]}"
                     .to_owned(),
             places: places.to_vec(),
             flags: communicative,
@@ -235,7 +235,7 @@ pub fn build_whatsapp_capabilities(places: &[PlaceId]) -> Vec<CapabilityDescript
         CapabilityDescriptor {
             id: CapabilityId::new(CAP_CHAT_REACT),
             description:
-                "React to a WhatsApp message with an emoji (pass empty emoji \"\" to remove an existing reaction)"
+                "React to a WhatsApp message with an emoji (empty emoji removes reaction). Payload JSON: {\"message_id\": string, \"emoji\": string, \"from_me\"?: bool, \"participant\"?: string}"
                     .to_owned(),
             places: places.to_vec(),
             flags: communicative,
@@ -258,7 +258,7 @@ pub fn build_whatsapp_capabilities(places: &[PlaceId]) -> Vec<CapabilityDescript
         },
         CapabilityDescriptor {
             id: CapabilityId::new(CAP_CHAT_TYPING),
-            description: "Send WhatsApp chatstate indicator (composing, recording, paused)".to_owned(),
+            description: "Send WhatsApp chatstate indicator. Payload JSON: {\"state\": \"composing\"|\"recording\"|\"paused\"}".to_owned(),
             places: places.to_vec(),
             flags: non_comm,
             typical_latency_ms: 80,
@@ -278,7 +278,7 @@ pub fn build_whatsapp_capabilities(places: &[PlaceId]) -> Vec<CapabilityDescript
         CapabilityDescriptor {
             id: CapabilityId::new(CAP_CHAT_SEND_MEDIA),
             description:
-                "Upload and send single or multiple WhatsApp media attachments (image, video, document, audio, voice/PTT)"
+                "Upload and send WhatsApp media attachments. Payload JSON: {\"attachments\": [{\"kind\": \"image\"|\"video\"|\"document\"|\"audio\"|\"voice\", \"path\"|\"blob_ref\"|\"bytes_base64\": string, \"caption\"?: string}]}"
                     .to_owned(),
             places: places.to_vec(),
             flags: communicative,
@@ -337,7 +337,7 @@ pub fn build_whatsapp_capabilities(places: &[PlaceId]) -> Vec<CapabilityDescript
         },
         CapabilityDescriptor {
             id: CapabilityId::new(CAP_CHAT_SEND_POLL),
-            description: "Create and send a native WhatsApp PollCreationMessage".to_owned(),
+            description: "Create and send a native WhatsApp poll. Payload JSON: {\"question\": string, \"options\": [string], \"selectable_count\"?: int}".to_owned(),
             places: places.to_vec(),
             flags: communicative,
             typical_latency_ms: 150,
@@ -358,7 +358,7 @@ pub fn build_whatsapp_capabilities(places: &[PlaceId]) -> Vec<CapabilityDescript
         },
         CapabilityDescriptor {
             id: CapabilityId::new(CAP_CHAT_MARK_READ),
-            description: "Send WhatsApp blue-tick read receipts for one or more message IDs".to_owned(),
+            description: "Send WhatsApp blue-tick read receipts. Payload JSON: {\"message_ids\": [string], \"sender\"?: string}".to_owned(),
             places: places.to_vec(),
             flags: non_comm,
             typical_latency_ms: 80,
@@ -378,7 +378,7 @@ pub fn build_whatsapp_capabilities(places: &[PlaceId]) -> Vec<CapabilityDescript
         },
         CapabilityDescriptor {
             id: CapabilityId::new(CAP_CHAT_EDIT),
-            description: "Edit a previously sent WhatsApp text message via ProtocolMessage".to_owned(),
+            description: "Edit a previously sent WhatsApp text message. Payload JSON: {\"message_id\": string, \"text\": string}".to_owned(),
             places: places.to_vec(),
             flags: communicative,
             typical_latency_ms: 150,
@@ -398,7 +398,7 @@ pub fn build_whatsapp_capabilities(places: &[PlaceId]) -> Vec<CapabilityDescript
         },
         CapabilityDescriptor {
             id: CapabilityId::new(CAP_CHAT_DELETE),
-            description: "Revoke/delete a WhatsApp message for everyone via ProtocolMessage".to_owned(),
+            description: "Revoke/delete a WhatsApp message for everyone. Payload JSON: {\"message_id\": string, \"sender\"?: string}".to_owned(),
             places: places.to_vec(),
             flags: irreversible_comm,
             typical_latency_ms: 150,

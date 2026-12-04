@@ -460,9 +460,12 @@ pub fn agent_converse_permitted(
     if owner.is_some_and(|o| o == actor) {
         return true;
     }
+    if !registered && !guest_access {
+        return false;
+    }
     match rbac {
         Some(cfg) => {
-            let default_base = if registered || !guest_access {
+            let default_base = if registered {
                 Some(RoleTier::Guest)
             } else {
                 Some(RoleTier::Member)
@@ -478,6 +481,6 @@ pub fn agent_converse_permitted(
                 RbacDecision::Deny { .. }
             )
         }
-        None => registered || !guest_access,
+        None => registered,
     }
 }

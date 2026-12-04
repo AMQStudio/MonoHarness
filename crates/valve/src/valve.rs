@@ -8,7 +8,7 @@ use monoagens_core::{
     ContextPlan, ContextSlotKind, DoorDecision, Doors, DroppedContextItem, EventRecord, LogSeq,
 };
 use monoagens_protocol::{
-    Action, ActionId, ActorId, ApprovalResolveParams, CapabilityFlags, DeclassToken, EventId, HAct,
+    Action, ActionId, ActorId, ApprovalResolveParams, Audience, CapabilityFlags, DeclassToken, EventId, HAct,
     OwnerSigned, Percept, PlaceId, Taint, Time, VisibleScope,
 };
 
@@ -532,14 +532,133 @@ impl Valve {
         } else {
             None
         };
+        let roles = compile_attested_roles(
+            &percept.actor,
+            Some(&percept.place),
+            &self.snapshot,
+            &self.config,
+        );
+        let attested = self.snapshot.known_actors.contains(&percept.actor)
+            || roles.room_present
+            || roles.physically_present;
         agent_converse_permitted(
             rbac,
             self.snapshot.owner_actor_id.as_ref(),
             &percept.actor,
             Some(&percept.place),
-            self.snapshot.known_actors.contains(&percept.actor),
+            attested,
             self.config.guest_access,
         )
+    }
+
+    /// Removes capabilities from `plan` that are gateway-internal (`approval.prompt`),
+    /// `identity_changing` for non-owners (Absolute Line 1), or denied by RBAC for the wake's
+    /// triggering actor and place, and backfills permitted capabilities so attacker-chosen
+    /// keywords cannot crowd out authorized tools.
+    fn filter_disclosed_capabilities(&self, plan: &mut ContextPlan) {
+        let caller = plan
+            .sections
+            .trigger
+            .as_ref()
+            .map(|seg| seg.origin_actor.actor_id().clone());
+        let is_owner_or_internal = caller.as_ref().is_none_or(|actor| {
+            self.snapshot.is_owner(actor)
+                || actor.as_str() == "soul"
+                || actor.as_str() == "core"
+        });
+        let rbac = if self.config.is_rule_active(ValveRuleToggle::Rbac) {
+            self.config.rbac.as_ref()
+        } else {
+            None
+        };
+        let place = plan.place.as_ref();
+        let owner = self.snapshot.owner_actor_id.as_ref();
+
+        let is_cap_permitted = |cap: &monoagens_protocol::CapabilityDescriptor| -> bool {
+            if cap.id.as_str() == "approval.prompt" {
+                return false;
+            }
+            if is_owner_or_internal {
+                return true;
+            }
+            if cap.flags.identity_changing {
+                return false;
+            }
+            if let (Some(rbac_cfg), Some(actor)) = (rbac, caller.as_ref()) {
+                return !matches!(
+                    rbac_cfg.evaluate_with_optional_owner(actor, owner, place, cap.id.as_str()),
+                    RbacDecision::Deny { .. }
+                );
+            }
+            true
+        };
+
+        let static_before = plan.sections.static_core_caps.len();
+        let dyn_before = plan.sections.dynamic_caps.len();
+        let proc_before = plan.sections.procedures.len();
+
+        plan.sections.static_core_caps.retain(&is_cap_permitted);
+        plan.sections.dynamic_caps.retain(&is_cap_permitted);
+
+        let removed_from_dynamic = dyn_before.saturating_sub(plan.sections.dynamic_caps.len());
+        if removed_from_dynamic > 0 && !self.snapshot.capabilities.is_empty() {
+            let mut present: BTreeSet<monoagens_protocol::CapabilityId> = plan
+                .sections
+                .static_core_caps
+                .iter()
+                .chain(plan.sections.dynamic_caps.iter())
+                .map(|c| c.id.clone())
+                .collect();
+            let mut backfill: Vec<monoagens_protocol::CapabilityDescriptor> = self
+                .snapshot
+                .capabilities
+                .values()
+                .filter(|c| !present.contains(&c.id) && is_cap_permitted(c))
+                .cloned()
+                .collect();
+            backfill.sort_by(|a, b| {
+                let a_match = place.is_some_and(|p| a.places.is_empty() || a.places.contains(p));
+                let b_match = place.is_some_and(|p| b.places.is_empty() || b.places.contains(p));
+                b_match.cmp(&a_match).then_with(|| a.id.cmp(&b.id))
+            });
+            for mut cap in backfill.into_iter().take(removed_from_dynamic) {
+                if present.insert(cap.id.clone()) {
+                    cap.places.sort();
+                    cap.places.dedup();
+                    plan.sections.dynamic_caps.push(cap);
+                }
+            }
+        }
+
+        if !is_owner_or_internal && let (Some(rbac_cfg), Some(actor)) = (rbac, caller.as_ref()) {
+            plan.sections.procedures.retain(|proc_item| {
+                proc_item.required_cap_ids.iter().all(|req_id| {
+                    if req_id.as_str() == "approval.prompt" {
+                        return false;
+                    }
+                    let id_chg = self
+                        .snapshot
+                        .capabilities
+                        .get(req_id)
+                        .is_some_and(|d| d.flags.identity_changing);
+                    if id_chg {
+                        return false;
+                    }
+                    !matches!(
+                        rbac_cfg.evaluate_with_optional_owner(actor, owner, place, req_id.as_str()),
+                        RbacDecision::Deny { .. }
+                    )
+                })
+            });
+        }
+
+        if plan.sections.static_core_caps.len() != static_before
+            || plan.sections.dynamic_caps.len() != dyn_before
+            || plan.sections.procedures.len() != proc_before
+            || removed_from_dynamic > 0
+        {
+            plan.refresh_static_prefix_digest();
+        }
     }
 
     fn pass1_inbound(
@@ -671,6 +790,11 @@ impl Valve {
         if self.config.mode == ValveMode::Off || !self.config.any_rule_enabled() {
             return (DoorDecision::Allow, None, "valve.off".to_owned());
         }
+
+        // Enforce Line-1 (`identity_changing` for non-owners) and RBAC filtering on disclosed
+        // capabilities before the prompt reaches the model so unauthorized tools are never leaked
+        // and attacker-chosen keywords cannot crowd out permitted capabilities.
+        self.filter_disclosed_capabilities(plan);
 
         if self.config.is_rule_active(ValveRuleToggle::ChainBrake) {
             let chain_wakes = plan
@@ -1466,6 +1590,14 @@ impl Valve {
 }
 
 impl Doors for Valve {
+    fn observe_item_audiences(&mut self, items: &[(EventId, Audience)]) {
+        for (id, audience) in items {
+            if id.as_u64() != 0 && !audience.is_empty() {
+                self.snapshot.item_audiences.insert(*id, audience.clone());
+            }
+        }
+    }
+
     fn inbound(&mut self, percept: &mut Percept) -> DoorDecision {
         let (pass1, pass1_tag, pass1_rule) = self.pass1_inbound(percept);
         let (final_decision, final_tag, overrides) =

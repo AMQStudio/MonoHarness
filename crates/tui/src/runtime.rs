@@ -1909,6 +1909,13 @@ impl TuiDoorController {
 }
 
 impl Doors for TuiDoorController {
+    fn observe_item_audiences(
+        &mut self,
+        items: &[(monoagens_protocol::EventId, monoagens_protocol::Audience)],
+    ) {
+        self.inner.observe_item_audiences(items);
+    }
+
     fn inbound(&mut self, percept: &mut Percept) -> DoorDecision {
         self.sync_dynamic_actors();
         self.inner.inbound(percept)

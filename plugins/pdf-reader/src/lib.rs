@@ -142,7 +142,7 @@ impl PdfReaderBody {
         let mut caps = vec![
             CapabilityDescriptor {
                 id: CapabilityId::new("pdf.index"),
-                description: "Parse a PDF per page, build overlapping RAG chunks, and return compact document metadata".to_owned(),
+                description: "Parse a PDF per page, build overlapping RAG chunks, and return compact document metadata. Payload JSON: {\"path\"?: string, \"bytes_base64\"?: string, \"doc_id\"?: string, \"title\"?: string}".to_owned(),
                 places: vec![self.place.clone()],
                 flags: CapabilityFlags {
                     communicative: false,
@@ -167,7 +167,7 @@ impl PdfReaderBody {
             },
             CapabilityDescriptor {
                 id: CapabilityId::new("pdf.search"),
-                description: "Search indexed PDF chunks with BM25 and optional hybrid cosine RRF returning page-cited snippets".to_owned(),
+                description: "Search indexed PDF chunks with BM25 and optional hybrid cosine RRF returning page-cited snippets. Payload JSON: {\"query\": string, \"doc_id\"?: string, \"top_k\"?: int}".to_owned(),
                 places: vec![self.place.clone()],
                 flags: CapabilityFlags {
                     communicative: false,
@@ -192,7 +192,7 @@ impl PdfReaderBody {
             },
             CapabilityDescriptor {
                 id: CapabilityId::new("pdf.read_page"),
-                description: "Read a bounded page range from an indexed PDF document".to_owned(),
+                description: "Read a bounded page range from an indexed PDF document. Payload JSON: {\"doc_id\": string, \"start_page\": int, \"end_page\"?: int}".to_owned(),
                 places: vec![self.place.clone()],
                 flags: CapabilityFlags {
                     communicative: false,
@@ -217,7 +217,7 @@ impl PdfReaderBody {
             },
             CapabilityDescriptor {
                 id: CapabilityId::new("pdf.list"),
-                description: "List indexed PDF documents with page and chunk counts".to_owned(),
+                description: "List indexed PDF documents with page and chunk counts. Payload JSON: {}".to_owned(),
                 places: vec![self.place.clone()],
                 flags: CapabilityFlags {
                     communicative: false,
@@ -237,7 +237,7 @@ impl PdfReaderBody {
             },
             CapabilityDescriptor {
                 id: CapabilityId::new("pdf.delete"),
-                description: "Remove an indexed PDF document and its chunks from the RAG store".to_owned(),
+                description: "Remove an indexed PDF document and its chunks from the RAG store. Payload JSON: {\"doc_id\": string}".to_owned(),
                 places: vec![self.place.clone()],
                 flags: CapabilityFlags {
                     communicative: false,

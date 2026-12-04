@@ -144,7 +144,7 @@ impl WorkspaceBody {
         let specs = [
             (
                 "workspace.read",
-                "Read lines of a UTF-8 text file inside the actor's sandbox workspace.",
+                "Read lines of a UTF-8 text file inside the actor's sandbox workspace. Payload JSON: {\"path\": string, \"offset\"?: int, \"limit\"?: int}",
                 json!({
                     "type": "object",
                     "properties": {
@@ -164,7 +164,7 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.write",
-                "Write a UTF-8 text file atomically inside the actor's sandbox workspace.",
+                "Write a UTF-8 text file atomically inside the actor's sandbox workspace. Payload JSON: {\"path\": string, \"text\": string}",
                 json!({
                     "type": "object",
                     "properties": {
@@ -183,7 +183,7 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.edit",
-                "Replace exact text inside an existing file in the actor's sandbox workspace.",
+                "Replace exact text inside an existing file in the actor's sandbox workspace. Payload JSON: {\"path\": string, \"old\": string, \"new\": string, \"replace_all\"?: bool}",
                 json!({
                     "type": "object",
                     "properties": {
@@ -204,7 +204,7 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.grep",
-                "Search UTF-8 text files inside the actor's sandbox workspace using a regular expression.",
+                "Search UTF-8 text files inside the actor's sandbox workspace using a regular expression. Payload JSON: {\"pattern\": string, \"path\"?: string, \"glob\"?: string, \"mode\"?: \"matches\"|\"count\"|\"files\", \"limit\"?: int}",
                 json!({
                     "type": "object",
                     "properties": {
@@ -226,7 +226,7 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.glob",
-                "Recursively list paths matching a glob pattern inside the actor's sandbox workspace.",
+                "Recursively list paths matching a glob pattern inside the actor's sandbox workspace. Payload JSON: {\"pattern\": string, \"limit\"?: int}",
                 json!({
                     "type": "object",
                     "properties": {
@@ -245,7 +245,7 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.run",
-                "Execute a bounded shell command inside the actor's sandbox workspace.",
+                "Execute a bounded shell command inside the actor's sandbox workspace. Payload JSON: {\"command\": string, \"timeout\"?: int, \"cwd\"?: string}",
                 json!({
                     "type": "object",
                     "properties": {

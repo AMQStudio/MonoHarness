@@ -1072,7 +1072,7 @@ impl<T: TelegramTransport> TelegramBody<T> {
             ),
             make(
                 "chat.speak",
-                "Send Telegram text message(s) with 4096-char split-bubble delivery, automatic typing indicator, optional reply_to_message_id, parse_mode, and inline buttons",
+                "Send Telegram text message(s) with split-bubble delivery. Payload: plain text or JSON {\"text\": string, \"parse_mode\"?: string, \"reply_to_message_id\"?: int, \"buttons\"?: array}",
                 true,
                 false,
                 180,
@@ -1097,7 +1097,7 @@ impl<T: TelegramTransport> TelegramBody<T> {
             ),
             make(
                 "chat.send_buttons",
-                "Send a Telegram message with interactive inline_keyboard button rows",
+                "Send a Telegram message with interactive inline_keyboard button rows. Payload JSON: {\"text\": string, \"buttons\": [[{\"text\": string, \"callback_data\"?: string, \"url\"?: string}]]}",
                 true,
                 false,
                 180,
@@ -1117,7 +1117,7 @@ impl<T: TelegramTransport> TelegramBody<T> {
             ),
             make(
                 "chat.react",
-                "Set or clear a native Telegram emoji reaction on a message",
+                "Set or clear a native Telegram emoji reaction on a message. Payload JSON: {\"message_id\": int, \"emoji\": string, \"is_big\"?: bool}",
                 true,
                 false,
                 120,
@@ -1136,7 +1136,7 @@ impl<T: TelegramTransport> TelegramBody<T> {
             ),
             make(
                 "chat.typing",
-                "Emit a native Telegram chat action indicator (typing, upload_photo, upload_document, record_voice, upload_video, choose_sticker)",
+                "Emit a native Telegram chat action indicator. Payload JSON: {\"action\": \"typing\"|\"upload_photo\"|\"upload_document\"|\"record_voice\"|\"upload_video\"|\"choose_sticker\"}",
                 false,
                 false,
                 80,
@@ -1155,7 +1155,7 @@ impl<T: TelegramTransport> TelegramBody<T> {
             ),
             make(
                 "chat.send_media",
-                "Send one or multiple media attachments (photo, document, video, audio, voice); uses Telegram native sendMediaGroup album for 2+ groupable attachments",
+                "Send one or multiple media attachments (album for 2+). Payload JSON: {\"attachments\": [{\"kind\": \"photo\"|\"document\"|\"video\"|\"audio\"|\"voice\", \"path\"|\"url\"|\"file_id\"|\"blob_ref\": string, \"caption\"?: string}]}",
                 true,
                 false,
                 400,
@@ -1214,7 +1214,7 @@ impl<T: TelegramTransport> TelegramBody<T> {
             ),
             make(
                 "chat.send_poll",
-                "Send a native Telegram regular or quiz poll",
+                "Send a native Telegram regular or quiz poll. Payload JSON: {\"question\": string, \"options\": [string], \"kind\"?: \"regular\"|\"quiz\"}",
                 true,
                 false,
                 180,
@@ -1237,7 +1237,7 @@ impl<T: TelegramTransport> TelegramBody<T> {
             ),
             make(
                 "chat.edit",
-                "Edit an existing Telegram message text and optional inline keyboard buttons",
+                "Edit an existing Telegram message text and optional buttons. Payload JSON: {\"message_id\": int, \"text\": string}",
                 true,
                 false,
                 150,
@@ -1257,7 +1257,7 @@ impl<T: TelegramTransport> TelegramBody<T> {
             ),
             make(
                 "chat.delete",
-                "Delete a Telegram message by message_id",
+                "Delete a Telegram message by message_id. Payload JSON: {\"message_id\": int}",
                 false,
                 true,
                 150,
@@ -1522,6 +1522,21 @@ impl<T: TelegramTransport> TelegramBody<T> {
     ) -> ActionExecuteResult {
         let action = if params.payload.is_empty() {
             TgChatAction::Typing
+        } else if let Ok(val) = serde_json::from_slice::<Value>(params.payload.as_bytes())
+            && val
+                .get("state")
+                .and_then(Value::as_str)
+                .is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "paused" | "stop"))
+            && val.get("action").is_none()
+        {
+            return done_result(
+                params.action_id,
+                params.capability_id,
+                0,
+                json!({ "action": "paused_noop" }),
+                params.h_act,
+                self.clock_now_ms,
+            );
         } else if let Ok(p) = serde_json::from_slice::<TypingPayload>(params.payload.as_bytes()) {
             p.action
         } else if let Ok(s) = std::str::from_utf8(params.payload.as_bytes())

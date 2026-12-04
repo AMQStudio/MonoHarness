@@ -97,11 +97,17 @@ fn whoami(ctx: &CommandContext, actor: &ActorId, place: &PlaceId) -> String {
         registered,
         ctx.guest_access,
     );
+    let use_agent_str = if may {
+        "yes"
+    } else if !registered && !ctx.guest_access {
+        "no (guest access disabled)"
+    } else {
+        "no (agent.converse not granted)"
+    };
     format!(
-        "account: {}\nrole: {role}\nregistered: {}\nuse the agent: {}",
+        "account: {}\nrole: {role}\nregistered: {}\nuse the agent: {use_agent_str}",
         actor.as_str(),
         if registered { "yes" } else { "no (guest)" },
-        if may { "yes" } else { "no (agent.converse not granted)" },
     )
 }
 

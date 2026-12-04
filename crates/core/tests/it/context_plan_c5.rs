@@ -1544,3 +1544,326 @@ fn core_step_strips_place_id_from_act_people_preserving_actors_and_response_expe
     );
     Ok(())
 }
+
+#[test]
+fn chat_speak_is_pinned_in_static_core_and_approval_prompt_is_excluded() {
+    let audience = Audience::new([ActorId::new("soul"), ActorId::new("tester")]);
+    let scope = VisibleScope::new(audience.clone(), Some(PlaceId::new("wa:dm:1")));
+    let mut caps = Vec::new();
+    // Register 24 unrelated tools, plus gateway-internal approval.prompt, plus unsigned chat.speak.
+    for i in 0..24 {
+        caps.push(CapabilityCatalogEntry {
+            descriptor: cap_desc(
+                &format!("plugin.tool.{i}"),
+                "generic plugin action",
+                "hash-tool",
+                false,
+                false,
+            ),
+            is_static_core: false,
+            owner_signed: false,
+            active: true,
+            audience: audience.clone(),
+            embedding: None,
+        });
+    }
+    caps.push(CapabilityCatalogEntry {
+        descriptor: cap_desc(
+            "approval.prompt",
+            "render approval prompt",
+            "hash-ap",
+            true,
+            false,
+        ),
+        is_static_core: false,
+        owner_signed: false,
+        active: true,
+        audience: audience.clone(),
+        embedding: None,
+    });
+    caps.push(CapabilityCatalogEntry {
+        descriptor: cap_desc("chat.speak", "reply to user", "hash-speak", true, false),
+        is_static_core: true,
+        owner_signed: false,
+        active: true,
+        audience,
+        embedding: None,
+    });
+
+    let cfg = CoreConfig::default();
+    let budget = ToolSelectionBudget::from_config(&cfg, caps.len());
+    let selected = select_tools_for_context(
+        &["2+2?".to_owned()],
+        &[],
+        &caps,
+        &[],
+        &scope,
+        t(1_000),
+        budget,
+    );
+    assert!(
+        selected
+            .static_core
+            .iter()
+            .any(|c| c.id.as_str() == "chat.speak"),
+        "chat.speak must stay pinned in static_core even when owner_signed=false"
+    );
+    assert!(
+        !selected
+            .static_core
+            .iter()
+            .chain(selected.dynamic_caps.iter())
+            .any(|c| c.id.as_str() == "approval.prompt"),
+        "gateway-internal approval.prompt must never be disclosed to the model"
+    );
+}
+
+/// Context door that, like Valve Line-2, strips every plan item whose audience it has not
+/// observed. Audiences are learned only through `Doors::observe_item_audiences`.
+#[derive(Default)]
+struct StrictScopeDoors {
+    known: BTreeSet<EventId>,
+}
+
+impl Doors for StrictScopeDoors {
+    fn inbound(&mut self, _percept: &mut Percept) -> DoorDecision {
+        DoorDecision::Allow
+    }
+
+    fn context(&mut self, plan: &mut monoagens_core::ContextPlan) -> DoorDecision {
+        let mut ids: BTreeSet<EventId> = plan.items.iter().copied().collect();
+        for seg in plan
+            .sections
+            .recalled
+            .iter()
+            .chain(plan.sections.working_set.iter())
+            .chain(plan.sections.place_tail.iter())
+        {
+            if let Some(id) = seg.event_id {
+                ids.insert(id);
+            }
+        }
+        let removed_ids: Vec<EventId> = ids.into_iter().filter(|id| !self.known.contains(id)).collect();
+        if removed_ids.is_empty() {
+            DoorDecision::Allow
+        } else {
+            DoorDecision::Strip {
+                removed_ids,
+                rule: "test.strict_scope".to_owned(),
+            }
+        }
+    }
+
+    fn action(&mut self, _action: &mut monoagens_protocol::Action) -> DoorDecision {
+        DoorDecision::Allow
+    }
+
+    fn observe_item_audiences(&mut self, items: &[(EventId, Audience)]) {
+        self.known.extend(items.iter().map(|(id, _)| *id));
+    }
+}
+
+#[test]
+fn non_communicative_tool_receipt_preserves_detail_and_wakes_follow_up_on_conversation_place()
+-> Result<(), CoreError> {
+    let mut core = Core::open(MemStore::new(), CoreConfig::default(), None)?;
+    // Valve-like door: strips any context item whose audience it was never told about.
+    let mut doors = StrictScopeDoors::default();
+
+    // Register chat.speak (cli:terminal) and web.search (cap:web-search, non-communicative).
+    core.step(
+        Input::BodyState(BodyState {
+            protocol_version: CURRENT_PROTOCOL_VERSION,
+            body_id: BodyId::new("body-tui"),
+            status: BodyStatus::Ready,
+            capabilities: vec![CapabilityDescriptor {
+                id: CapabilityId::new("chat.speak"),
+                description: "Reply in TUI".to_owned(),
+                places: vec![PlaceId::new("cli:terminal")],
+                flags: CapabilityFlags {
+                    communicative: true,
+                    identity_changing: false,
+                    irreversible: false,
+                },
+                typical_latency_ms: 0,
+                capability_schema_hash: CapabilitySchemaHash::new("h-speak"),
+                sensed_effect: None,
+            }],
+            timestamp_ms: t(100),
+        }),
+        t(100),
+        &mut doors,
+    )?;
+    core.step(
+        Input::BodyState(BodyState {
+            protocol_version: CURRENT_PROTOCOL_VERSION,
+            body_id: BodyId::new("plugin-web-search"),
+            status: BodyStatus::Ready,
+            capabilities: vec![CapabilityDescriptor {
+                id: CapabilityId::new("web.search"),
+                description: "Search web. Payload JSON: {\"query\": string}".to_owned(),
+                places: vec![PlaceId::new("cap:web-search")],
+                flags: CapabilityFlags {
+                    communicative: false,
+                    identity_changing: false,
+                    irreversible: false,
+                },
+                typical_latency_ms: 200,
+                capability_schema_hash: CapabilitySchemaHash::new("h-web"),
+                sensed_effect: None,
+            }],
+            timestamp_ms: t(110),
+        }),
+        t(110),
+        &mut doors,
+    )?;
+
+    // User asks from cli:terminal.
+    let mut p = Percept::minimal(
+        ActorId::new("owner"),
+        PlaceId::new("cli:terminal"),
+        Audience::new([ActorId::new("owner"), ActorId::new("soul")]),
+        t(1_000),
+        OpaquePayload::from_bytes(b"search web for bitcoin"),
+    );
+    p.addressees = vec![ActorId::new("soul")];
+    let eff = core.step(Input::Percept(Box::new(p)), t(1_000), &mut doors)?;
+    let req_id = eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Model { plan, .. } => plan.trigger_event_id,
+            _ => None,
+        })
+        .expect("wake");
+
+    // Model invokes web.search on cap:web-search.
+    let dispatch_eff = core.step(
+        Input::ModelResult {
+            request_id: req_id,
+            acts: vec![ThoughtAct::Act {
+                capability_id: CapabilityId::new("web.search"),
+                places: vec![PlaceId::new("cap:web-search")],
+                people: vec![ActorId::new("owner")],
+                payload: OpaquePayload::from_bytes(b"bitcoin"),
+                motivation: 4,
+                confidence_0_20: 18,
+                used_ids: Vec::new(),
+                expected: None,
+                domain: None,
+            }],
+        },
+        t(1_100),
+        &mut doors,
+    )?;
+    let action_id = dispatch_eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Dispatch(a) => Some(a.action_id.clone()),
+            _ => None,
+        })
+        .expect("web.search dispatched");
+
+    // Plugin refuses invalid payload with clear detail.
+    let receipt_eff = core.step(
+        Input::Receipt(monoagens_protocol::Receipt {
+            action_id,
+            capability_id: CapabilityId::new("web.search"),
+            outcome: monoagens_protocol::ReceiptOutcome::Refused,
+            reason_code: Some("ERR_INVALID_PAYLOAD".to_owned()),
+            detail: Some("invalid web.search payload: missing field 'query'".to_owned()),
+            termination_reason: Some(monoagens_protocol::TerminationReason::Normal),
+            progress: Some(0.0),
+            delivered_units: Some(0),
+            h_act: None,
+            // Bodies that never set a clock report 0; Core must not store it as 1970.
+            timestamp_ms: Time::from_millis(0),
+        }),
+        t(1_200),
+        &mut doors,
+    )?;
+
+    // Receipt cue and stored receipt payload must both preserve the error detail.
+    assert!(
+        core.state()
+            .recent_receipt_cues
+            .iter()
+            .any(|c| c.contains("ERR_INVALID_PAYLOAD") && c.contains("missing field 'query'")),
+        "recent_receipt_cues dropped detail: {:?}",
+        core.state().recent_receipt_cues
+    );
+    let follow_up_plan = receipt_eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Model { plan, .. } => Some(plan),
+            _ => None,
+        })
+        .expect("non-communicative tool refusal must wake follow-up reasoning");
+    assert_eq!(follow_up_plan.place, Some(PlaceId::new("cli:terminal")));
+
+    // The stored tool receipt belongs to the conversation that issued the action (so Valve
+    // Line-2 scope keeps it visible) and carries the Core time instead of the body's 0.
+    let receipt_id = follow_up_plan
+        .trigger_event_id
+        .expect("follow-up wake is triggered by the receipt");
+    let stored_receipt = core
+        .store()
+        .get(receipt_id)?
+        .expect("receipt event stored");
+    assert_eq!(stored_receipt.place, PlaceId::new("cli:terminal"));
+    assert_eq!(stored_receipt.timestamp_ms, t(1_200));
+
+    // The follow-up reply cites the receipt and targets an adapter system place that never
+    // hosted a conversation: it must be delivered to the conversation place, not refused.
+    let reply_eff = core.step(
+        Input::ModelResult {
+            request_id: receipt_id,
+            acts: vec![ThoughtAct::Act {
+                capability_id: CapabilityId::new("chat.speak"),
+                places: vec![PlaceId::new("wa:system")],
+                people: Vec::new(),
+                payload: OpaquePayload::from_bytes(b"Maaf, pencarian gagal."),
+                motivation: 3,
+                confidence_0_20: 18,
+                used_ids: vec![receipt_id],
+                expected: None,
+                domain: None,
+            }],
+        },
+        t(1_300),
+        &mut doors,
+    )?;
+    let reply = reply_eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Dispatch(a) if a.capability_id.as_str() == "chat.speak" => Some(a),
+            _ => None,
+        })
+        .expect("follow-up reply citing the receipt must be dispatched");
+    assert_eq!(reply.places, vec![PlaceId::new("cli:terminal")]);
+    Ok(())
+}
+
+#[test]
+fn next_due_with_sleep_floor_defers_overdue_sleep_only() -> Result<(), CoreError> {
+    let cfg = CoreConfig {
+        sleep_min_episodes: 1,
+        sleep_idle_ms: 60_000,
+        ..CoreConfig::default()
+    };
+    let mut core = Core::open(MemStore::new(), cfg, None)?;
+    let mut doors = NoopDoors;
+    let mut p = Percept::minimal(
+        ActorId::new("owner"),
+        PlaceId::new("cli:terminal"),
+        Audience::new([ActorId::new("owner"), ActorId::new("soul")]),
+        t(1_000),
+        OpaquePayload::from_bytes(b"hi"),
+    );
+    p.addressees = vec![ActorId::new("soul")];
+    let _ = core.step(Input::Percept(Box::new(p)), t(1_000), &mut doors)?;
+    // Unconsolidated episode exists at t=1_000 -> raw sleep_due = 61_000.
+    assert_eq!(core.next_due(), Some(t(61_000)));
+    // With a restart floor at t=500_000, sleep_due is deferred to 500_000.
+    assert_eq!(core.next_due_with_sleep_floor(t(500_000)), Some(t(500_000)));
+    Ok(())
+}

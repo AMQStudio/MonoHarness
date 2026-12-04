@@ -316,7 +316,12 @@ impl RenderExtras {
         for eid in ids {
             if let Some(rec) = store.get(eid)? {
                 if !rec.payload.is_empty() {
-                    let text = String::from_utf8_lossy(rec.payload.as_bytes()).into_owned();
+                    let raw = String::from_utf8_lossy(rec.payload.as_bytes());
+                    let text = if matches!(rec.kind, monoagens_core::EventKind::Percept) {
+                        unwrap_chat_text_envelope(&raw).unwrap_or_else(|| raw.into_owned())
+                    } else {
+                        raw.into_owned()
+                    };
                     self.event_payloads.insert(eid, text);
                 } else if let Some(detail) = &rec.detail
                     && let Ok(text) = serde_json::to_string(detail)
@@ -327,6 +332,41 @@ impl RenderExtras {
         }
         Ok(())
     }
+}
+
+/// Unwraps plain messaging-adapter JSON text envelopes (WhatsApp `{"type":"text","text":...}`
+/// and Telegram `{"kind":"message"|"edited_message","text":...}` without media/stickers) so the
+/// model sees natural message text instead of raw adapter envelope keys.
+fn unwrap_chat_text_envelope(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    let obj = val.as_object()?;
+    let text = obj.get("text")?.as_str()?;
+
+    let is_wa_text = obj.get("type").and_then(serde_json::Value::as_str) == Some("text")
+        && obj.get("media").is_none();
+    let is_tg_text = matches!(
+        obj.get("kind").and_then(serde_json::Value::as_str),
+        Some("message" | "edited_message")
+    ) && obj.get("attachments").is_none()
+        && obj.get("sticker").is_none();
+
+    if !is_wa_text && !is_tg_text {
+        return None;
+    }
+
+    if let Some(quoted) = obj
+        .get("quoted_text")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(format!("[replying to: \"{quoted}\"]\n{text}"));
+    }
+    Some(text.to_owned())
 }
 
 /// Populates [`ContextSections`] tool fields from [`SelectedTools`] (`7.5` consumer side).

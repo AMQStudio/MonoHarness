@@ -585,8 +585,46 @@ fn run_context_door_and_emit<S: Store>(
     now: Time,
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
+    // Give the context door the logged audiences of every plan item before it judges scope;
+    // items appended earlier in this same step (e.g. the tool receipt that triggered this
+    // follow-up wake) are otherwise unknown to it and would be stripped as out of scope.
+    let mut item_ids: BTreeSet<EventId> = plan.items.iter().copied().collect();
+    for seg in plan
+        .sections
+        .recalled
+        .iter()
+        .chain(plan.sections.working_set.iter())
+        .chain(plan.sections.place_tail.iter())
+    {
+        if let Some(id) = seg.event_id {
+            item_ids.insert(id);
+        }
+    }
+    let mut item_audiences = Vec::with_capacity(item_ids.len());
+    for id in item_ids {
+        if let Some(ev) = core.store().get(id)? {
+            item_audiences.push((id, ev.audience));
+        }
+    }
+    doors.observe_item_audiences(&item_audiences);
+
     let door_decision = doors.context(plan);
     plan.refresh_static_prefix_digest();
+    // Synchronize the active wake snapshot's disclosed capabilities with any capability
+    // filtering or backfilling performed by the context door (e.g. Valve RBAC / Line-1).
+    if let Some(tid) = plan.trigger_event_id
+        && let Some(snap) = core.state_mut().active_wake_snapshots.get_mut(&tid)
+    {
+        let mut updated: BTreeSet<CapabilityId> = plan
+            .sections
+            .static_core_caps
+            .iter()
+            .chain(plan.sections.dynamic_caps.iter())
+            .map(|c| c.id.clone())
+            .collect();
+        updated.insert(CapabilityId::new("memory.recall"));
+        snap.disclosed_capabilities = updated;
+    }
     let blocked = match door_decision {
         DoorDecision::Allow => false,
         DoorDecision::Strip { removed_ids, rule } => {

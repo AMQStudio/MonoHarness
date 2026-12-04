@@ -183,7 +183,11 @@ async fn guest_commands_are_answered_without_the_model_and_halo_is_refused() {
     rt.shutdown().await;
     let executed = body_task.await.expect("body task");
     let texts = reply_texts(&executed);
-    assert_eq!(texts.len(), 2, "one reply per command: {texts:?}");
+    assert_eq!(
+        texts.len(),
+        3,
+        "one reply per command plus concise refusal notice for blocked guest DM: {texts:?}"
+    );
     let whoami = texts.iter().find(|t| t.contains("account:")).expect("whoami reply");
     assert!(whoami.contains(SENDER), "{whoami}");
     assert!(whoami.contains("role: guest"), "{whoami}");
@@ -191,6 +195,12 @@ async fn guest_commands_are_answered_without_the_model_and_halo_is_refused() {
     let help = texts.iter().find(|t| t.contains("Available commands")).expect("help reply");
     assert!(help.contains("/whoami") && help.contains("/help"), "{help}");
     assert!(!help.contains("/roles"), "guests must not see admin commands: {help}");
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("not permitted") || t.contains("Guest access")),
+        "blocked guest DM should receive a concise access notice: {texts:?}"
+    );
     assert!(executed.iter().all(|e| e.capability_id.as_str() == "chat.speak"));
 }
 
@@ -957,4 +967,265 @@ model = "mock"
     server.shutdown();
     rt.shutdown().await;
     let _ = body_task.await;
+}
+
+#[tokio::test]
+async fn whoami_reports_no_when_guest_access_is_false_and_skewed_timestamp_is_normalized() {
+    let rbac = guest_rbac(&[PERMISSION_AGENT_CONVERSE]);
+    let mut cfg = GatewayConfig::default();
+    cfg.model.provider = ModelProviderKind::Scripted;
+    cfg.model.model = "mock".to_owned();
+    cfg.runtime.action_timeout_ms = 2_000;
+    cfg.valve.guest_access = false;
+    cfg.rbac = Some(rbac.clone());
+
+    let mut snap = ValveSnapshot::new(monoagens_core::LogSeq::ZERO, Time::from_millis(1_000_000));
+    snap.owner_actor_id = Some(ActorId::new("per_owner"));
+    snap.known_actors.insert(ActorId::new("per_owner"));
+    snap.known_actors.insert(ActorId::new("soul"));
+    let vcfg = ValveConfig {
+        guest_access: false,
+        rbac: Some(rbac),
+        ..ValveConfig::default()
+    };
+    let ctrl_valve = tokio::task::spawn_blocking(move || {
+        ValveDoorController::new(Valve::with_default_policies(vcfg, snap).expect("v"))
+    })
+    .await
+    .expect("valve task");
+
+    let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
+    let secrets = ProviderSecrets::default();
+    let rt = GatewayRuntime::start(
+        cfg,
+        &secrets,
+        || Ok(MemStore::new()),
+        CoreConfig::default(),
+        ctrl_valve,
+        GatewayOptions {
+            clock: Arc::clone(&clock) as Arc<dyn monoagens_gateway::Clock>,
+            provider: Some(Arc::new(ScriptedModelProvider::new())),
+            diagnostics: DiagnosticSink::new(&secrets),
+            cues: CueRecorder::new(),
+            seams: GatewaySeams::default(),
+        },
+    )
+    .await
+    .expect("start gateway");
+    let handle = rt.handle();
+    let (body_task, ctrl) = spawn_ndjson_mock_body(
+        &handle,
+        "body-whatsapp",
+        PLACE,
+        "chat.speak",
+        MockBodyBehavior::ImmediateDone,
+    );
+    let tx = ctrl.wait_connected().await;
+
+    mpsc_tx_handle::BodyControl::send_percept(&tx, 1, percept("/whoami"));
+    // Send a skewed percept (7 seconds behind gateway clock) -> normalized to 1_000_000.
+    let mut skewed = percept("halo");
+    skewed.timestamp_ms = Time::from_millis(993_000);
+    mpsc_tx_handle::BodyControl::send_percept(&tx, 2, skewed);
+
+    wait_for(&handle, |events| {
+        events.iter().any(|e| {
+            matches!(
+                &e.detail,
+                Some(EventDetail::DoorVerdict { verdict, .. }) if verdict == "refuse: unknown_audience"
+            )
+        })
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    let events = handle.read_events().await.expect("events");
+    let halo_ev = events
+        .iter()
+        .find(|e| e.kind == EventKind::Percept)
+        .expect("percept recorded");
+    assert_eq!(
+        halo_ev.timestamp_ms,
+        Time::from_millis(1_000_000),
+        "skewed adapter percept timestamp (>2s drift) must be normalized to gateway clock"
+    );
+
+    rt.shutdown().await;
+    let executed = body_task.await.expect("body task");
+    let texts = reply_texts(&executed);
+    let whoami = texts
+        .iter()
+        .find(|t| t.contains("account:"))
+        .expect("whoami reply");
+    assert!(
+        whoami.contains("use the agent: no (guest access disabled)"),
+        "whoami must accurately reflect guest_access = false: {whoami}"
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("Guest access is currently disabled")),
+        "refused guest DM must receive a concise notice: {texts:?}"
+    );
+}
+
+#[tokio::test]
+async fn working_cue_dispatches_chat_typing_and_tool_routes_by_capability() {
+    let rbac = guest_rbac(&[PERMISSION_AGENT_CONVERSE, "chat.*", "web.search"]);
+    let mut cfg = GatewayConfig::default();
+    cfg.model.provider = ModelProviderKind::Scripted;
+    cfg.model.model = "mock".to_owned();
+    cfg.runtime.action_timeout_ms = 2_000;
+    cfg.runtime.working_cue_ms = 50;
+    cfg.runtime.progress_note_ms = 500;
+    cfg.rbac = Some(rbac.clone());
+
+    let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
+    let cues = CueRecorder::new();
+    let secrets = ProviderSecrets::default();
+    let rt = GatewayRuntime::start(
+        cfg,
+        &secrets,
+        || Ok(MemStore::new()),
+        CoreConfig::default(),
+        controller(&rbac).await,
+        GatewayOptions {
+            clock: Arc::clone(&clock) as Arc<dyn monoagens_gateway::Clock>,
+            provider: Some(Arc::new(ScriptedModelProvider::new())),
+            diagnostics: DiagnosticSink::new(&secrets),
+            cues: cues.clone(),
+            seams: GatewaySeams::default(),
+        },
+    )
+    .await
+    .expect("start gateway");
+    let handle = rt.handle();
+
+    let (wa_task, _wa_ctrl, _wa_notify) = spawn_mock_body_with_caps(
+        &handle,
+        "body-whatsapp",
+        &[PLACE],
+        vec![
+            make_cap("chat.speak", "speak", &[PLACE], true, false, false),
+            make_cap("chat.typing", "typing", &[PLACE], false, false, false),
+        ],
+    );
+    let (web_task, _web_ctrl, _web_notify) = spawn_mock_body_with_caps(
+        &handle,
+        "plugin-web-search",
+        &["cap:web-search"],
+        vec![make_cap(
+            "web.search",
+            "search web",
+            &["cap:web-search"],
+            false,
+            false,
+            false,
+        )],
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // 1. Emitting WorkingCue for PLACE must dispatch chat.typing to body-whatsapp.
+    cues.emit(monoagens_gateway::LifecycleCueEvent {
+        kind: monoagens_gateway::LifecycleCueKind::WorkingCue,
+        wait_id: "wait-1".to_owned(),
+        place: Some(PlaceId::new(PLACE)),
+        elapsed_ms: 1_000,
+        emitted_at_ms: Time::from_millis(1_001_000),
+        detail: "working on request".to_owned(),
+    });
+
+    // 2. Dispatching web.search with chat place PLACE must route to plugin-web-search
+    //    and rewrite places to ["cap:web-search"].
+    let act = monoagens_protocol::Action {
+        protocol_version: CURRENT_PROTOCOL_VERSION,
+        action_id: monoagens_protocol::ActionId::new("act-route-web"),
+        capability_id: CapabilityId::new("web.search"),
+        places: vec![PlaceId::new(PLACE)],
+        audience: Audience::new([ActorId::new("per_owner"), ActorId::new("soul")]),
+        origin_actor: monoagens_protocol::OriginActor::new(ActorId::new("per_owner")),
+        taint: monoagens_protocol::Taint::Trusted,
+        payload: OpaquePayload::from_bytes(br#"{"query":"bitcoin"}"#),
+        correlation_id: None,
+        h_act: None,
+        expected_effect: None,
+        timestamp_ms: Time::from_millis(1_000_100),
+    };
+    handle.router().dispatch_action(act).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    rt.shutdown().await;
+    let wa_executed = wa_task.await.expect("wa task");
+    let web_executed = web_task.await.expect("web task");
+
+    assert!(
+        wa_executed
+            .iter()
+            .any(|e| e.capability_id.as_str() == "chat.typing"),
+        "WorkingCue must dispatch chat.typing to adapter: {wa_executed:?}"
+    );
+    assert!(
+        !wa_executed
+            .iter()
+            .any(|e| e.capability_id.as_str() == "web.search"),
+        "web.search must not be misrouted to body-whatsapp"
+    );
+    assert_eq!(web_executed.len(), 1);
+    assert_eq!(web_executed[0].capability_id.as_str(), "web.search");
+    assert_eq!(web_executed[0].places, vec![PlaceId::new("cap:web-search")]);
+}
+
+#[tokio::test]
+async fn model_failure_delivers_user_visible_fallback_on_external_chat_place() {
+    let rbac = guest_rbac(&[PERMISSION_AGENT_CONVERSE, "chat.speak"]);
+    let mut cfg = GatewayConfig::default();
+    cfg.model.provider = ModelProviderKind::Scripted;
+    cfg.model.model = "mock".to_owned();
+    cfg.runtime.action_timeout_ms = 2_000;
+    cfg.rbac = Some(rbac.clone());
+
+    let secrets = ProviderSecrets::default();
+    let rt = GatewayRuntime::start(
+        cfg,
+        &secrets,
+        || Ok(MemStore::new()),
+        CoreConfig::default(),
+        controller(&rbac).await,
+        GatewayOptions {
+            clock: Arc::new(VirtualClock::new(Time::from_millis(1_000_000))),
+            provider: Some(Arc::new(ScriptedModelProvider::from_replies([
+                monoagens_reason::ScriptedReply::failure(
+                    monoagens_reason::ProviderFailureClass::Server,
+                    "HTTP 503 Service Unavailable",
+                ),
+            ]))),
+            diagnostics: DiagnosticSink::new(&secrets),
+            cues: CueRecorder::new(),
+            seams: GatewaySeams::default(),
+        },
+    )
+    .await
+    .expect("start gateway");
+    let handle = rt.handle();
+    let (body_task, ctrl) = spawn_ndjson_mock_body(
+        &handle,
+        "body-whatsapp",
+        PLACE,
+        "chat.speak",
+        MockBodyBehavior::ImmediateDone,
+    );
+    let tx = ctrl.wait_connected().await;
+    mpsc_tx_handle::BodyControl::send_percept(&tx, 1, percept("halo"));
+
+    wait_for(&handle, |events| {
+        events.iter().any(|e| e.kind == EventKind::Failure)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    rt.shutdown().await;
+    let executed = body_task.await.expect("body task");
+    let texts = reply_texts(&executed);
+    assert!(
+        texts.iter().any(|t| t.contains("temporary error")),
+        "external chat place must receive a user-visible fallback on Failure: {texts:?}"
+    );
 }

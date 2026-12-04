@@ -203,3 +203,60 @@ fn persistent_runtime_survives_drop_and_reload() {
         Some(&receipt)
     );
 }
+
+/// Minimal handler whose `discover` reports a version-tagged place, standing in for a plugin
+/// binary that changes its capability descriptors between releases.
+struct VersionedBody {
+    version: &'static str,
+}
+
+impl monoagens_body_sdk::BodyHandler for VersionedBody {
+    fn discover(
+        &mut self,
+        _params: monoagens_body_sdk::BodyDiscoverParams,
+    ) -> Result<monoagens_body_sdk::BodyDiscoverResult, monoagens_body_sdk::Waist2Error> {
+        Ok(monoagens_body_sdk::BodyDiscoverResult {
+            body_id: monoagens_body_sdk::BodyId::new("plugin-versioned"),
+            protocol_version: monoagens_body_sdk::CURRENT_PROTOCOL_VERSION,
+            capabilities: Vec::new(),
+            places: vec![monoagens_body_sdk::PlaceId::new(format!("cap:{}", self.version))],
+        })
+    }
+    fn execute(
+        &mut self,
+        _p: monoagens_body_sdk::ActionExecuteParams,
+    ) -> Result<monoagens_body_sdk::ActionExecuteResult, monoagens_body_sdk::Waist2Error> {
+        Err(monoagens_body_sdk::Waist2Error::invalid_receipt_transition("unused"))
+    }
+    fn cancel(
+        &mut self,
+        _p: monoagens_body_sdk::ActionCancelParams,
+    ) -> Result<monoagens_body_sdk::ActionCancelResult, monoagens_body_sdk::Waist2Error> {
+        Err(monoagens_body_sdk::Waist2Error::invalid_receipt_transition("unused"))
+    }
+    fn resolve_approval(
+        &mut self,
+        _p: monoagens_body_sdk::ApprovalResolveParams,
+    ) -> Result<monoagens_body_sdk::ApprovalResolveResult, monoagens_body_sdk::Waist2Error> {
+        Err(monoagens_body_sdk::Waist2Error::invalid_receipt_transition("unused"))
+    }
+}
+
+#[test]
+fn upgraded_plugin_discover_is_never_served_from_persisted_idempotency_cache() {
+    let tmp = TempDir::new().expect("tempdir");
+    let discover_line = r#"{"jsonrpc":"2.0","id":1,"method":"body/discover","params":{"headers":{"idempotency_key":"discover","protocol_version":{"major":1,"minor":0}}}}"#;
+    {
+        let mut rt = PersistentBodyRuntime::new(Some(tmp.path().to_path_buf()));
+        let out = rt
+            .dispatch_line(discover_line, &mut VersionedBody { version: "v1" })
+            .expect("discover response");
+        assert!(out.contains("cap:v1"), "{out}");
+    }
+    // Same state dir, same idempotency key, new binary: the fresh descriptors must win.
+    let mut rt = PersistentBodyRuntime::new(Some(tmp.path().to_path_buf()));
+    let out = rt
+        .dispatch_line(discover_line, &mut VersionedBody { version: "v2" })
+        .expect("discover response");
+    assert!(out.contains("cap:v2"), "stale discover replayed: {out}");
+}

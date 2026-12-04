@@ -630,6 +630,7 @@ pub struct GatewayOptions {
 pub struct GatewayRuntime {
     handle: GatewayHandle,
     owner_join: Option<tokio::task::JoinHandle<()>>,
+    cue_join: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl GatewayRuntime {
@@ -748,6 +749,21 @@ impl GatewayRuntime {
 
         ready_rx.await.map_err(|_| GatewayError::OwnerExited)??;
 
+        let mut cue_rx = options.cues.subscribe();
+        let cue_router = router.clone();
+        let cue_join = tokio::spawn(async move {
+            while let Some(cue) = cue_rx.recv().await {
+                if matches!(
+                    cue.kind,
+                    crate::cues::LifecycleCueKind::WorkingCue
+                        | crate::cues::LifecycleCueKind::ProgressNote
+                ) && let Some(place) = cue.place
+                {
+                    cue_router.spawn_typing_cue(place, true);
+                }
+            }
+        });
+
         let handle = GatewayHandle {
             ingress,
             control_tx,
@@ -767,6 +783,7 @@ impl GatewayRuntime {
         Ok(Self {
             handle,
             owner_join: Some(owner_join),
+            cue_join: Some(cue_join),
         })
     }
 
@@ -835,6 +852,9 @@ impl GatewayRuntime {
 
     /// Gracefully shuts down the Gateway and awaits the Core owner task exit.
     pub async fn shutdown(mut self) {
+        if let Some(cue_join) = self.cue_join.take() {
+            cue_join.abort();
+        }
         self.handle.shutdown().await;
         if let Some(join) = self.owner_join.take() {
             let _ = join.await;
@@ -951,7 +971,13 @@ async fn run_core_owner_task<S, F, D>(
 
     let _ = ready_tx.send(Ok(()));
 
+    let startup_at = ctx.clock.now();
+    let sleep_not_before = startup_at.saturating_add_ms(core.config().sleep_idle_ms);
     let mut last_fired_due: Option<Time> = None;
+    let mut guest_notice_cooldown: std::collections::HashMap<
+        (monoagens_protocol::PlaceId, monoagens_protocol::ActorId),
+        Time,
+    > = std::collections::HashMap::new();
 
     loop {
         // 1. Drain all pending ingress items in strict A > B > C order.
@@ -974,9 +1000,14 @@ async fn run_core_owner_task<S, F, D>(
             let step_res = core.step(env.input, now, &mut ctx.doors);
             ctx.stats.exit_step();
             persist_door_approval_events(&mut core, &mut ctx);
-            if core.state().last_seq > prev_seq
-                && let Ok(new_events) = core.store().read_after_seq(Some(prev_seq), usize::MAX)
-            {
+            let new_events = if core.state().last_seq > prev_seq {
+                core.store()
+                    .read_after_seq(Some(prev_seq), usize::MAX)
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            if !new_events.is_empty() {
                 ctx.doors.sync_item_audiences(&new_events);
             }
 
@@ -987,6 +1018,13 @@ async fn run_core_owner_task<S, F, D>(
                             core.register_capability_item(entry);
                         }
                     }
+                    maybe_send_user_visible_fallbacks(
+                        &ctx,
+                        &new_events,
+                        &effects,
+                        now,
+                        &mut guest_notice_cooldown,
+                    );
                     let effects_spawned = effects.len();
                     spawn_effects(&core, &ctx, effects);
                     if !is_tick {
@@ -1021,8 +1059,9 @@ async fn run_core_owner_task<S, F, D>(
             }
         }
 
-        // 3. Compute nearest due time from Core::next_due().
-        let next_due = core.next_due();
+        // 3. Compute nearest due time from Core, deferring overdue idle sleep consolidation
+        //    until the freshly started daemon has been idle for `sleep_idle_ms`.
+        let next_due = core.next_due_with_sleep_floor(sleep_not_before);
         let active_due = next_due.filter(|due| last_fired_due != Some(*due));
         if next_due != last_fired_due {
             last_fired_due = None;
@@ -1213,6 +1252,109 @@ pub const fn map_compute_tier_to_reasoning_effort(tier: ComputeTier) -> Reasonin
         ComputeTier::Fast => ReasoningEffort::Low,
         ComputeTier::Standard => ReasoningEffort::Medium,
         ComputeTier::Deep => ReasoningEffort::High,
+    }
+}
+
+const GUEST_REFUSAL_NOTICE_COOLDOWN_MS: u64 = 60_000;
+
+/// Delivers concise, rate-limited user-visible fallback notices on external messaging channels
+/// when a guest DM is refused at the inbound door, a model/turn `Failure` occurs, or a Core/Valve
+/// door refuses `chat.speak` without any reply being dispatched in that turn.
+fn maybe_send_user_visible_fallbacks<D: DoorController>(
+    ctx: &OwnerTaskContext<D>,
+    new_events: &[EventRecord],
+    effects: &[Effect],
+    now: Time,
+    guest_cooldown: &mut std::collections::HashMap<
+        (monoagens_protocol::PlaceId, monoagens_protocol::ActorId),
+        Time,
+    >,
+) {
+    use monoagens_core::{DoorKind, EventDetail, EventKind};
+    use monoagens_protocol::ReceiptOutcome;
+
+    if new_events.is_empty() {
+        return;
+    }
+
+    let dispatched_speak = effects.iter().any(|e| {
+        matches!(
+            e,
+            Effect::Dispatch(a) if a.capability_id.as_str() == "chat.speak"
+        )
+    });
+    let mut notified_places: std::collections::BTreeSet<monoagens_protocol::PlaceId> =
+        std::collections::BTreeSet::new();
+
+    for ev in new_events {
+        if !ctx.router.is_external_chat_place(&ev.place) {
+            continue;
+        }
+        let target_actor = ev
+            .audience
+            .members
+            .iter()
+            .find(|a| a.as_str() != "soul" && a.as_str() != "core")
+            .cloned()
+            .unwrap_or_else(|| ev.origin_actor.actor_id().clone());
+
+        match (&ev.kind, &ev.detail) {
+            (
+                EventKind::DoorVerdict,
+                Some(EventDetail::DoorVerdict {
+                    door: DoorKind::Inbound,
+                    verdict,
+                    ..
+                }),
+            ) if (verdict == "refuse: unknown_audience"
+                || verdict == "refuse: agent_not_permitted")
+                && !ev.place.as_str().contains(":group:") =>
+            {
+                let key = (ev.place.clone(), target_actor.clone());
+                let on_cooldown = guest_cooldown.get(&key).is_some_and(|last| {
+                    now.saturating_sub_ms(*last) < GUEST_REFUSAL_NOTICE_COOLDOWN_MS
+                });
+                if !on_cooldown && notified_places.insert(ev.place.clone()) {
+                    guest_cooldown.insert(key, now);
+                    let notice = if verdict == "refuse: unknown_audience" {
+                        "Guest access is currently disabled. Send /whoami or /link to request access from the owner."
+                    } else {
+                        "This account is not permitted to chat with the agent yet. Send /whoami or /link to request access from the owner."
+                    };
+                    ctx.router
+                        .spawn_direct_reply(ev.place.clone(), target_actor, notice.to_owned());
+                }
+            }
+            (EventKind::Failure, Some(EventDetail::Failure { .. }))
+                if !dispatched_speak && notified_places.insert(ev.place.clone()) =>
+            {
+                ctx.router.spawn_direct_reply(
+                    ev.place.clone(),
+                    target_actor,
+                    "Sorry, I ran into a temporary error and couldn't reply right now. Please try again shortly.".to_owned(),
+                );
+            }
+            (
+                EventKind::Receipt,
+                Some(EventDetail::Receipt {
+                    capability_id,
+                    outcome: ReceiptOutcome::Refused,
+                    ..
+                }),
+            ) if !dispatched_speak
+                && ev.actor.as_str() == "core"
+                && capability_id.as_str() == "chat.speak"
+                && notified_places.insert(ev.place.clone()) =>
+            {
+                ctx.router.spawn_direct_reply(
+                    ev.place.clone(),
+                    target_actor,
+                    "Sorry, I wasn't able to deliver my reply right now. Please try again."
+                        .to_owned(),
+                );
+            }
+            _ => {}
+        }
     }
 }
 

@@ -256,7 +256,13 @@ impl PersistentBodyRuntime {
         headers.validate_version(CURRENT_PROTOCOL_VERSION)?;
 
         let cache_key = format!("{}:{}", req.method, headers.idempotency_key);
-        if let Some(cached) = self.state.idempotency_cache.get(&cache_key) {
+        // `body/discover` and `body/heartbeat` are read-only and must always reflect the
+        // running binary (an upgraded plugin's descriptors), so they are never replayed.
+        let cacheable = !matches!(
+            req.method,
+            Waist2Method::BodyDiscover | Waist2Method::BodyHeartbeat
+        );
+        if cacheable && let Some(cached) = self.state.idempotency_cache.get(&cache_key) {
             return Ok(cached.clone());
         }
 
@@ -400,9 +406,11 @@ impl PersistentBodyRuntime {
             }),
         }?;
 
-        self.state
-            .idempotency_cache
-            .insert(cache_key, result.clone());
+        if cacheable {
+            self.state
+                .idempotency_cache
+                .insert(cache_key, result.clone());
+        }
         self.save();
         Ok(result)
     }

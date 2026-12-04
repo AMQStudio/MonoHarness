@@ -427,9 +427,36 @@ impl BodyRouter {
         self.set_command_context(CommandContext::from_config(config));
     }
 
+    /// Returns `true` when `place` is owned by a connected external messaging adapter
+    /// declaring `chat.speak` (excluding local CLI/TUI terminal places that render errors natively).
+    #[must_use]
+    pub(crate) fn is_external_chat_place(&self, place: &PlaceId) -> bool {
+        let p = place.as_str();
+        if p.starts_with("cli:") || p.starts_with("tui:") || p.starts_with("core:") || p == "unknown"
+        {
+            return false;
+        }
+        let st = self.inner.lock().expect("router lock");
+        st.place_to_body
+            .get(place)
+            .and_then(|bid| st.bodies.get(bid))
+            .is_some_and(|conn| {
+                conn.is_alive()
+                    && conn
+                        .capabilities()
+                        .iter()
+                        .any(|c| c.id.as_str() == "chat.speak")
+            })
+    }
+
     /// Sends `text` to `actor` at `place` through the body owning the place, bypassing the core
-    /// (no model call, no event). Used for gateway-answered slash commands.
-    fn spawn_direct_reply(&self, place: PlaceId, actor: monoagens_protocol::ActorId, text: String) {
+    /// (no model call, no event). Used for gateway-answered slash commands and failure/refusal notices.
+    pub(crate) fn spawn_direct_reply(
+        &self,
+        place: PlaceId,
+        actor: monoagens_protocol::ActorId,
+        text: String,
+    ) {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let conn = {
             let st = self.inner.lock().expect("router lock");
@@ -477,7 +504,71 @@ impl BodyRouter {
                     clock.now(),
                     LogLevel::Warn,
                     "gateway.commands",
-                    &format!("slash command reply failed: {err}"),
+                    &format!("direct reply failed: {err}"),
+                );
+            }
+        });
+    }
+
+    /// Dispatches a generic `chat.typing` cue (`working_cue` / `progress_note` -> native typing)
+    /// to the connected adapter owning `place`, if that adapter declares `chat.typing`.
+    pub(crate) fn spawn_typing_cue(&self, place: PlaceId, composing: bool) {
+        static NEXT_TYPING: AtomicU64 = AtomicU64::new(1);
+        let conn = {
+            let st = self.inner.lock().expect("router lock");
+            st.place_to_body
+                .get(&place)
+                .and_then(|bid| st.bodies.get(bid))
+                .cloned()
+        };
+        let Some(conn) = conn else { return };
+        if !conn.is_alive() {
+            return;
+        }
+        let Some(capability_id) = conn
+            .capabilities()
+            .iter()
+            .find(|c| c.id.as_str() == "chat.typing")
+            .map(|c| c.id.clone())
+        else {
+            return;
+        };
+        let n = NEXT_TYPING.fetch_add(1, Ordering::SeqCst);
+        let payload_json = if composing {
+            serde_json::json!({ "state": "composing", "action": "typing" })
+        } else {
+            serde_json::json!({ "state": "paused" })
+        };
+        let params = ActionExecuteParams {
+            headers: Waist2Headers::new(format!("typing-{n}")),
+            action_id: ActionId::new(format!("typing-{n}")),
+            capability_id,
+            places: vec![place],
+            audience: monoagens_protocol::Audience::new([monoagens_protocol::ActorId::new("soul")]),
+            payload: monoagens_protocol::OpaquePayload::from_bytes(
+                payload_json.to_string().as_bytes(),
+            ),
+            timeout_ms: Some(self.hook_timeout_ms.max(1)),
+            h_act: None,
+        };
+        let clock = Arc::clone(&self.clock);
+        let timeout_ms = self.hook_timeout_ms.max(1);
+        let diagnostics = self.diagnostics.clone();
+        tokio::spawn(async move {
+            if let Err(err) = conn
+                .call::<ActionExecuteParams, ActionExecuteResult>(
+                    Waist2Method::ActionExecute,
+                    params,
+                    timeout_ms,
+                    clock.as_ref(),
+                )
+                .await
+            {
+                diagnostics.log(
+                    clock.now(),
+                    LogLevel::Warn,
+                    "gateway.cues",
+                    &format!("typing indicator dispatch failed: {err}"),
                 );
             }
         });
@@ -1000,6 +1091,16 @@ impl BodyRouter {
             }
         };
 
+        // Normalize platform-supplied timestamps when skewed relative to the local Gateway clock
+        // (> 2s drift, e.g. WSL clock skew vs WhatsApp/Telegram server time) so Core's event log
+        // stays monotonically ordered on one clock.
+        if body_id.is_some() {
+            let gw_now = self.clock.now();
+            if percept.timestamp_ms.as_millis().abs_diff(gw_now.as_millis()) > 2_000 {
+                percept.timestamp_ms = gw_now;
+            }
+        }
+
         // Dynamic place ownership registration + anti-hijack guard for authenticated bodies.
         if let Some(bid) = body_id {
             let mut st = self.inner.lock().expect("router lock");
@@ -1453,25 +1554,115 @@ impl BodyRouter {
     }
 
     /// Dispatches `action` to its target body under `action_timeout_ms` and settles once.
+    ///
+    /// Routing prefers a connected body owning `action.places.first()` that declares
+    /// `action.capability_id`, then any other place in `action.places` whose owning body declares
+    /// `action.capability_id`, and finally a unique connected body declaring `action.capability_id`
+    /// (rewriting `params.places` to that body's declared places for the capability so tool plugins
+    /// like `web.search` work even when invoked from a chat place like `cli:terminal`).
     pub async fn dispatch_action(&self, action: Action) {
         let primary_place = action.places.first().cloned();
-        let target_conn = {
+        let mut effective_places = action.places.clone();
+        let (target_conn, refusal_reason) = {
             let st = self.inner.lock().expect("router lock");
-            primary_place
-                .as_ref()
-                .and_then(|p| st.place_to_body.get(p))
-                .and_then(|bid| st.bodies.get(bid))
-                .cloned()
+            let body_supports = |conn: &BodyConnection| {
+                conn.is_alive()
+                    && conn
+                        .capabilities()
+                        .iter()
+                        .any(|c| c.id == action.capability_id)
+            };
+            let place_match = action.places.iter().find_map(|p| {
+                st.place_to_body
+                    .get(p)
+                    .and_then(|bid| st.bodies.get(bid))
+                    .filter(|conn| body_supports(conn))
+                    .cloned()
+            });
+            if let Some(conn) = place_match {
+                (Some(conn), None)
+            } else {
+                // Fall back to a unique connected capability provider declaring this capability.
+                let providers: Vec<BodyConnection> = st
+                    .bodies
+                    .values()
+                    .filter(|conn| body_supports(conn))
+                    .cloned()
+                    .collect();
+                if providers.len() == 1 {
+                    let conn = providers.into_iter().next().expect("checked len == 1");
+                    if let Some(cap) = conn
+                        .capabilities()
+                        .iter()
+                        .find(|c| c.id == action.capability_id)
+                        && !cap.places.is_empty()
+                    {
+                        effective_places = cap.places.clone();
+                    }
+                    (Some(conn), None)
+                } else if providers.is_empty() {
+                    let place_owned = primary_place
+                        .as_ref()
+                        .is_some_and(|p| st.place_to_body.contains_key(p));
+                    if place_owned {
+                        (
+                            None,
+                            Some((
+                                "ERR_CAPABILITY_NOT_SUPPORTED",
+                                format!(
+                                    "no connected body supports capability '{}'",
+                                    action.capability_id.as_str()
+                                ),
+                            )),
+                        )
+                    } else {
+                        (
+                            None,
+                            Some((
+                                "ERR_UNKNOWN_PLACE",
+                                "no connected body owns target place".to_owned(),
+                            )),
+                        )
+                    }
+                } else {
+                    let valid_places: Vec<String> = providers
+                        .iter()
+                        .flat_map(|c| {
+                            c.capabilities()
+                                .iter()
+                                .filter(|d| d.id == action.capability_id)
+                                .flat_map(|d| d.places.iter().map(|p| p.as_str().to_owned()))
+                        })
+                        .collect();
+                    (
+                        None,
+                        Some((
+                            "ERR_CAPABILITY_NOT_SUPPORTED",
+                            format!(
+                                "target place does not support '{}'; valid places: [{}]",
+                                action.capability_id.as_str(),
+                                valid_places.join(", ")
+                            ),
+                        )),
+                    )
+                }
+            }
         };
 
         let Some(conn) = target_conn else {
+            let (code, detail) = refusal_reason.unwrap_or_else(|| {
+                (
+                    "ERR_UNKNOWN_PLACE",
+                    "no connected body owns target place".to_owned(),
+                )
+            });
             let receipt = make_terminal_receipt(
                 action.action_id.clone(),
                 action.capability_id.clone(),
                 action.h_act.clone(),
                 ReceiptOutcome::Refused,
-                Some("ERR_UNKNOWN_PLACE".to_owned()),
-                "no connected body owns target place".to_owned(),
+                Some(code.to_owned()),
+                detail,
                 TerminationReason::Normal,
                 self.clock.now(),
             );
@@ -1507,7 +1698,7 @@ impl BodyRouter {
             headers: Waist2Headers::new(format!("exec-{}", action.action_id)),
             action_id: action.action_id.clone(),
             capability_id: action.capability_id.clone(),
-            places: action.places.clone(),
+            places: effective_places,
             audience: action.audience.clone(),
             payload: action.payload.clone(),
             timeout_ms: Some(timeout_ms),

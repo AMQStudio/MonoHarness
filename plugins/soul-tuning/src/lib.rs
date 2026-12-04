@@ -164,7 +164,7 @@ impl SoulTuningBody {
             CapabilityDescriptor {
                 id: CapabilityId::new(CAP_GET_MODE),
                 description:
-                    "Return the active speech mode, rule, talkativeness offset, examples, and available modes"
+                    "Return the active speech mode, rule, talkativeness offset, examples, and available modes. Payload JSON: {}"
                         .to_owned(),
                 places: vec![self.place.clone()],
                 flags: CapabilityFlags {
@@ -179,7 +179,7 @@ impl SoulTuningBody {
             CapabilityDescriptor {
                 id: CapabilityId::new(CAP_LIST_MODES),
                 description:
-                    "List all configured speech modes with their rules, talkativeness offsets, and example counts"
+                    "List all configured speech modes with their rules, talkativeness offsets, and example counts. Payload JSON: {}"
                         .to_owned(),
                 places: vec![self.place.clone()],
                 flags: CapabilityFlags {
@@ -194,7 +194,7 @@ impl SoulTuningBody {
             CapabilityDescriptor {
                 id: CapabilityId::new(CAP_SET_MODE),
                 description:
-                    "Switch the active speech mode (owner-only identity_changing capability)"
+                    "Switch the active speech mode (owner-only identity_changing capability). Payload JSON: {\"mode\": string}"
                         .to_owned(),
                 places: vec![self.place.clone()],
                 flags: CapabilityFlags {

@@ -640,6 +640,9 @@ pub struct GatewayModelExecutor {
     clock: Arc<dyn Clock>,
     turns: TurnRegistry,
     preview: crate::preview::PreviewHub,
+    /// Conversation place of each prepared request, so model-wait cues (`working_cue` ->
+    /// adapter `chat.typing`) know where the user is waiting.
+    wait_places: Arc<Mutex<std::collections::HashMap<u64, monoagens_protocol::PlaceId>>>,
 }
 
 impl GatewayModelExecutor {
@@ -681,6 +684,7 @@ impl GatewayModelExecutor {
             clock,
             turns: TurnRegistry::default(),
             preview: crate::preview::PreviewHub::default(),
+            wait_places: Arc::new(Mutex::new(std::collections::HashMap::new())),
         }
     }
 
@@ -738,6 +742,17 @@ impl GatewayModelExecutor {
             })
             .map(|p| conversation_id_for(p.as_str()));
         req.temperature = self.temperature;
+        if let Some(place) = plan
+            .place
+            .as_ref()
+            .or_else(|| plan.visible_scope.as_ref().and_then(|s| s.target_place.as_ref()))
+            && let Ok(mut map) = self.wait_places.lock()
+        {
+            if map.len() > 1024 {
+                map.clear();
+            }
+            map.insert(request_id.as_u64(), place.clone());
+        }
         // A draft preview is only ever offered for a reasoning call triggered at the TUI's own
         // place while a TUI listens; nothing else is allowed to stream.
         if purpose == ModelPurpose::Reason
@@ -795,11 +810,16 @@ impl GatewayModelExecutor {
         let route_label = routes.route(purpose).label.clone();
         let started_at = self.clock.now();
 
+        let wait_place = self
+            .wait_places
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(&request_id.as_u64()));
         let _cue_guard = spawn_wait_cue_monitor(
             Arc::clone(&self.clock),
             self.cues.clone(),
             format!("model:{request_id}"),
-            None,
+            wait_place,
             self.working_cue_ms,
             self.progress_note_ms,
         );
