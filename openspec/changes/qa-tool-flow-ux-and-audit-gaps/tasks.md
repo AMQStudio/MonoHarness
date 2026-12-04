@@ -1,0 +1,26 @@
+# Tasks
+
+## 1. Tool-Act + Communicative Batch Gating (D.6)
+
+- [ ] 1.1 Detect mixed batches (pending non-communicative tool act + communicative act) in `crates/core/src/turn/step.rs` and withhold premature communicative acts with a recorded audit reason.
+- [ ] 1.2 Add unit/integration tests proving `[workspace.read, chat.speak]` dispatches only `workspace.read` first and delivers the grounded reply on the follow-up wake.
+
+## 2. CLI `--with-plugins` Parity (QA-010)
+
+- [ ] 2.1 Add `--with-plugins` CLI flag to `monoagens chat` (`crates/cli/src/commands/chat.rs`) to spawn configured `kind = "capability"` plugins (excluding `kind = "adapter"`).
+- [ ] 2.2 Add integration test verifying `monoagens chat --with-plugins` exposes `workspace` tools to the owner while default `monoagens chat` keeps `body-cli` only.
+
+## 3. Localized Notices, Env Secret Trimming & Line-2 `removed_ids`
+
+- [ ] 3.1 Add optional `[soul] language` config field (`"en"` | `"id"`) and localized notice templates in `crates/gateway`.
+- [ ] 3.2 Trim `\r`/`\n`/whitespace from environment-loaded secrets in the config/secret loader, with a unit test covering CRLF keys.
+- [ ] 3.3 Record opaque `removed_ids: Vec<EventId>` on Line-2 `DoorVerdict` events (backward-compatible binary codec version) and add a privacy-audit test verifying zero stripped payload leakage.
+
+## 4. WhatsApp Live `wa:system` Refusal & Guest Pseudonymization
+
+- [ ] 4.1 Refuse `chat.speak` targeting `wa:system` in `plugins/whatsapp` live mode while preserving conformance harness compatibility.
+- [ ] 4.2 Deterministically pseudonymize unmapped WhatsApp guest IDs (`guest_<hex>`) before recording `events.actor`, with unit tests verifying determinism and non-collision with `per_<hex>`.
+
+## 5. Verification
+
+- [ ] 5.1 Run `cargo test --workspace`, `(cd plugins/whatsapp && cargo test)`, `cargo clippy --workspace -- -D warnings`, and `monoagens-conformance body --level must` on `body-whatsapp`.
