@@ -1229,3 +1229,145 @@ async fn model_failure_delivers_user_visible_fallback_on_external_chat_place() {
         "external chat place must receive a user-visible fallback on Failure: {texts:?}"
     );
 }
+
+#[tokio::test]
+async fn direct_reply_and_typing_action_ids_are_unique_across_restarts() {
+    async fn run_gateway_once() -> (
+        monoagens_protocol::ActionExecuteParams,
+        monoagens_protocol::ActionExecuteParams,
+    ) {
+        let rbac = guest_rbac(&[PERMISSION_AGENT_CONVERSE, "chat.speak"]);
+        let mut cfg = GatewayConfig::default();
+        cfg.model.provider = ModelProviderKind::Scripted;
+        cfg.model.model = "mock".to_owned();
+        cfg.runtime.action_timeout_ms = 2_000;
+        cfg.rbac = Some(rbac.clone());
+
+        let secrets = ProviderSecrets::default();
+        let cues = CueRecorder::new();
+        let rt = GatewayRuntime::start(
+            cfg,
+            &secrets,
+            || Ok(MemStore::new()),
+            CoreConfig::default(),
+            controller(&rbac).await,
+            GatewayOptions {
+                clock: Arc::new(VirtualClock::new(Time::from_millis(1_000_000))),
+                provider: Some(Arc::new(ScriptedModelProvider::from_replies([]))),
+                diagnostics: DiagnosticSink::new(&secrets),
+                cues: cues.clone(),
+                seams: GatewaySeams::default(),
+            },
+        )
+        .await
+        .expect("start gateway");
+        let handle = rt.handle();
+
+        let (wa_task, wa_ctrl, _wa_notify) = spawn_mock_body_with_caps(
+            &handle,
+            "body-telegram",
+            &[PLACE],
+            vec![
+                make_cap("chat.speak", "speak", &[PLACE], true, false, false),
+                make_cap("chat.typing", "typing", &[PLACE], false, false, false),
+            ],
+        );
+        let tx = wa_ctrl.wait_connected().await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        mpsc_tx_handle::BodyControl::send_percept(&tx, 1, percept("/whoami"));
+        cues.emit(monoagens_gateway::LifecycleCueEvent {
+            kind: monoagens_gateway::LifecycleCueKind::WorkingCue,
+            wait_id: "wait-restart-1".to_owned(),
+            place: Some(PlaceId::new(PLACE)),
+            elapsed_ms: 1_000,
+            emitted_at_ms: Time::from_millis(1_001_000),
+            detail: "working on request".to_owned(),
+        });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        rt.shutdown().await;
+        let executed = wa_task.await.expect("wa task");
+        let direct = executed
+            .iter()
+            .find(|e| e.capability_id.as_str() == "chat.speak")
+            .cloned()
+            .expect("expected direct reply action/execute");
+        let typing = executed
+            .iter()
+            .find(|e| e.capability_id.as_str() == "chat.typing")
+            .cloned()
+            .expect("expected typing cue action/execute");
+        (direct, typing)
+    }
+
+    fn parse_nonced_id<'a>(id: &'a str, prefix: &str) -> (&'a str, u64) {
+        let parts: Vec<&str> = id.split('-').collect();
+        assert_eq!(
+            parts.len(),
+            3,
+            "expected '{prefix}-<16-hex-nonce>-<seq>', got '{id}'"
+        );
+        assert_eq!(parts[0], prefix, "unexpected prefix in '{id}'");
+        assert_eq!(
+            parts[1].len(),
+            16,
+            "expected 16-char hex run nonce in '{id}'"
+        );
+        assert!(
+            parts[1].chars().all(|c| c.is_ascii_hexdigit()),
+            "run nonce must be hex in '{id}'"
+        );
+        let seq: u64 = parts[2]
+            .parse()
+            .unwrap_or_else(|_| panic!("expected numeric seq in '{id}'"));
+        (parts[1], seq)
+    }
+
+    let (direct_1, typing_1) = run_gateway_once().await;
+    let (direct_2, typing_2) = run_gateway_once().await;
+
+    assert_eq!(
+        direct_1.action_id.as_str(),
+        direct_1.headers.idempotency_key
+    );
+    assert_eq!(
+        typing_1.action_id.as_str(),
+        typing_1.headers.idempotency_key
+    );
+    assert_eq!(
+        direct_2.action_id.as_str(),
+        direct_2.headers.idempotency_key
+    );
+    assert_eq!(
+        typing_2.action_id.as_str(),
+        typing_2.headers.idempotency_key
+    );
+
+    let (nonce_1_cmd, seq_1_cmd) = parse_nonced_id(direct_1.action_id.as_str(), "cmd");
+    let (nonce_1_typ, seq_1_typ) = parse_nonced_id(typing_1.action_id.as_str(), "typing");
+    let (nonce_2_cmd, seq_2_cmd) = parse_nonced_id(direct_2.action_id.as_str(), "cmd");
+    let (nonce_2_typ, seq_2_typ) = parse_nonced_id(typing_2.action_id.as_str(), "typing");
+
+    assert_eq!(nonce_1_cmd, nonce_1_typ);
+    assert_eq!(nonce_2_cmd, nonce_2_typ);
+    assert_eq!(seq_1_cmd, 1);
+    assert_eq!(seq_1_typ, 1);
+    assert_eq!(seq_2_cmd, 1);
+    assert_eq!(seq_2_typ, 1);
+
+    assert_ne!(
+        nonce_1_cmd, nonce_2_cmd,
+        "two gateway runs must generate distinct run nonces"
+    );
+    assert_ne!(direct_1.action_id, direct_2.action_id);
+    assert_ne!(
+        direct_1.headers.idempotency_key,
+        direct_2.headers.idempotency_key
+    );
+    assert_ne!(typing_1.action_id, typing_2.action_id);
+    assert_ne!(
+        typing_1.headers.idempotency_key,
+        typing_2.headers.idempotency_key
+    );
+}

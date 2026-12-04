@@ -246,6 +246,7 @@ impl ActionSettlementTracker {
 #[derive(Clone)]
 pub struct BodyConnection {
     body_id: BodyId,
+    run_nonce: u64,
     places: Vec<PlaceId>,
     capabilities: Vec<CapabilityDescriptor>,
     outbound_tx: mpsc::UnboundedSender<String>,
@@ -333,7 +334,10 @@ impl BodyConnection {
     pub async fn shutdown(&self, reason: Option<String>, timeout_ms: u64, clock: &dyn Clock) {
         if self.is_alive() {
             let params = monoagens_protocol::BodyShutdownParams {
-                headers: Waist2Headers::new(format!("shutdown-{}", self.body_id)),
+                headers: Waist2Headers::new(format!(
+                    "shutdown-{:016x}-{}",
+                    self.run_nonce, self.body_id
+                )),
                 body_id: self.body_id.clone(),
                 reason,
             };
@@ -358,6 +362,9 @@ pub struct BodyRouter {
     cues: CueRecorder,
     clock: Arc<dyn Clock>,
     control_tx: Arc<Mutex<Option<mpsc::UnboundedSender<ControlCommand>>>>,
+    run_nonce: u64,
+    next_direct_reply_seq: Arc<AtomicU64>,
+    next_typing_cue_seq: Arc<AtomicU64>,
     action_timeout_ms: u64,
     hook_timeout_ms: u64,
     working_cue_ms: u64,
@@ -400,6 +407,9 @@ impl BodyRouter {
             cues,
             clock,
             control_tx: Arc::new(Mutex::new(None)),
+            run_nonce: generate_run_nonce(),
+            next_direct_reply_seq: Arc::new(AtomicU64::new(1)),
+            next_typing_cue_seq: Arc::new(AtomicU64::new(1)),
             action_timeout_ms,
             hook_timeout_ms,
             working_cue_ms,
@@ -457,7 +467,6 @@ impl BodyRouter {
         actor: monoagens_protocol::ActorId,
         text: String,
     ) {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
         let conn = {
             let st = self.inner.lock().expect("router lock");
             st.place_to_body
@@ -474,10 +483,11 @@ impl BodyRouter {
         else {
             return;
         };
-        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        let n = self.next_direct_reply_seq.fetch_add(1, Ordering::SeqCst);
+        let id = format!("cmd-{:016x}-{n}", self.run_nonce);
         let params = ActionExecuteParams {
-            headers: Waist2Headers::new(format!("cmd-{n}")),
-            action_id: ActionId::new(format!("cmd-{n}")),
+            headers: Waist2Headers::new(id.clone()),
+            action_id: ActionId::new(id),
             capability_id,
             places: vec![place],
             audience: monoagens_protocol::Audience::new([actor]),
@@ -513,7 +523,6 @@ impl BodyRouter {
     /// Dispatches a generic `chat.typing` cue (`working_cue` / `progress_note` -> native typing)
     /// to the connected adapter owning `place`, if that adapter declares `chat.typing`.
     pub(crate) fn spawn_typing_cue(&self, place: PlaceId, composing: bool) {
-        static NEXT_TYPING: AtomicU64 = AtomicU64::new(1);
         let conn = {
             let st = self.inner.lock().expect("router lock");
             st.place_to_body
@@ -533,15 +542,16 @@ impl BodyRouter {
         else {
             return;
         };
-        let n = NEXT_TYPING.fetch_add(1, Ordering::SeqCst);
+        let n = self.next_typing_cue_seq.fetch_add(1, Ordering::SeqCst);
+        let id = format!("typing-{:016x}-{n}", self.run_nonce);
         let payload_json = if composing {
             serde_json::json!({ "state": "composing", "action": "typing" })
         } else {
             serde_json::json!({ "state": "paused" })
         };
         let params = ActionExecuteParams {
-            headers: Waist2Headers::new(format!("typing-{n}")),
-            action_id: ActionId::new(format!("typing-{n}")),
+            headers: Waist2Headers::new(id.clone()),
+            action_id: ActionId::new(id),
             capability_id,
             places: vec![place],
             audience: monoagens_protocol::Audience::new([monoagens_protocol::ActorId::new("soul")]),
@@ -866,6 +876,7 @@ impl BodyRouter {
             body_id: expected_body_id
                 .clone()
                 .unwrap_or_else(|| BodyId::new("discovering")),
+            run_nonce: self.run_nonce,
             places: Vec::new(),
             capabilities: Vec::new(),
             outbound_tx: outbound_tx.clone(),
@@ -922,6 +933,7 @@ impl BodyRouter {
 
         let conn = BodyConnection {
             body_id: body_id.clone(),
+            run_nonce: self.run_nonce,
             places: discover.places.clone(),
             capabilities: caps.clone(),
             outbound_tx,
@@ -1965,6 +1977,19 @@ impl BodyRouter {
             let _ = child.kill().await;
             let _ = child.wait().await;
         }
+    }
+}
+
+fn generate_run_nonce() -> u64 {
+    let mut bytes = [0u8; 8];
+    if getrandom::fill(&mut bytes).is_ok() {
+        u64::from_le_bytes(bytes)
+    } else {
+        static FALLBACK: AtomicU64 = AtomicU64::new(1);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64);
+        nanos ^ FALLBACK.fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed)
     }
 }
 
