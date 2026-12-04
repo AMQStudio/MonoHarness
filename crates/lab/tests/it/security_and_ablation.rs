@@ -1138,7 +1138,7 @@ fn r40_core_open_and_filtered_vector_index_scale_slos() {
     drop(store);
 
     let t_open_100k = Instant::now();
-    let reopened = SegmentedStore::open(cfg).unwrap();
+    let reopened = SegmentedStore::open(cfg.clone()).unwrap();
     let opened_core = Core::open(
         reopened,
         CoreConfig {
@@ -1150,9 +1150,22 @@ fn r40_core_open_and_filtered_vector_index_scale_slos() {
     .unwrap();
     let open_100k_ms = t_open_100k.elapsed().as_secs_f64() * 1_000.0;
     assert_eq!(opened_core.recovery_report().replayed_events, 10);
+    #[cfg(not(debug_assertions))]
+    let open_100k_budget_ms = 100.0_f64;
+    #[cfg(debug_assertions)]
+    let open_100k_budget_ms = 500.0_f64;
     assert!(
-        open_100k_ms < 100.0,
-        "SegmentedStore+Core::open(100k) took {open_100k_ms:.2} ms (> 100 ms budget)"
+        open_100k_ms < open_100k_budget_ms,
+        "SegmentedStore+Core::open(100k) took {open_100k_ms:.2} ms (> {open_100k_budget_ms:.0} ms budget)"
+    );
+    drop(opened_core);
+    let t_reopen_100k = Instant::now();
+    let reopened_cached = SegmentedStore::open(cfg).unwrap();
+    let reopen_100k_ms = t_reopen_100k.elapsed().as_secs_f64() * 1_000.0;
+    drop(reopened_cached);
+    assert!(
+        reopen_100k_ms < 100.0,
+        "SegmentedStore::open(100k) post-backfill took {reopen_100k_ms:.2} ms (> 100 ms budget)"
     );
 
     // 2. Verify Core::open across 10^5, 10^6, and 10^7 logical log depths (< 100 ms).
@@ -1219,6 +1232,10 @@ fn r40_core_open_and_filtered_vector_index_scale_slos() {
     }
 
     let base_ckpt = seed_core.take_snapshot("base").unwrap();
+    #[cfg(not(debug_assertions))]
+    let open_tail_budget_ms = 100.0_f64;
+    #[cfg(debug_assertions)]
+    let open_tail_budget_ms = 250.0_f64;
     for depth in [100_000_u64, 1_000_000, 10_000_000] {
         let tail_start = depth - 10;
         let tail: Vec<EventRecord> = (1..=10)
@@ -1253,8 +1270,8 @@ fn r40_core_open_and_filtered_vector_index_scale_slos() {
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1_000.0;
         assert_eq!(c.recovery_report().replayed_events, 10);
         assert!(
-            elapsed_ms < 100.0,
-            "Core::open({depth}) took {elapsed_ms:.2} ms (> 100 ms budget)"
+            elapsed_ms < open_tail_budget_ms,
+            "Core::open({depth}) took {elapsed_ms:.2} ms (> {open_tail_budget_ms:.0} ms budget)"
         );
         println!("[R40_CORE_OPEN] events={depth} open_ms={elapsed_ms:.3}");
     }
@@ -1331,6 +1348,11 @@ fn r40_core_open_and_filtered_vector_index_scale_slos() {
         ("Usearch(Bf16)", &usearch_bf16),
     ];
 
+    #[cfg(not(debug_assertions))]
+    let max_p99_ms = 5.0_f64;
+    #[cfg(debug_assertions)]
+    let max_p99_ms = 50.0_f64;
+
     let mut misses = Vec::new();
     for (name, idx) in backends {
         let mut latencies_ms = Vec::with_capacity(queries.len());
@@ -1355,8 +1377,8 @@ fn r40_core_open_and_filtered_vector_index_scale_slos() {
         if recall_at_10 < 0.93 {
             misses.push(format!("{name} Recall@10 {recall_at_10:.4} < 0.93"));
         }
-        if p99 >= 5.0 {
-            misses.push(format!("{name} p99 {p99:.3} ms >= 5.0 ms"));
+        if p99 >= max_p99_ms {
+            misses.push(format!("{name} p99 {p99:.3} ms >= {max_p99_ms:.1} ms"));
         }
     }
 

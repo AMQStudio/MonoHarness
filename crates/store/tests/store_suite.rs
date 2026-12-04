@@ -5,8 +5,8 @@ use std::io::Write;
 
 use monoagens_core::{
     ActivationTrace, Core, CoreConfig, CoreError, EventFormatError, EventKind, EventRecord,
-    EventRecordV1, LogSeq, NoopDoors, NumericFeatures, ReplayMode, Store, StoreError,
-    decay_exponent, replay_from_checkpoint,
+    EventRecordV1, Input, LogSeq, NoopDoors, NumericFeatures, RecallQuery, ReplayMode, Store,
+    StoreError, decay_exponent, replay_from_checkpoint,
 };
 use monoagens_protocol::{
     ActorId, AttachmentHandle, Audience, EmbeddingTag, EventId, ModalitySlot, OpaquePayload,
@@ -905,5 +905,339 @@ fn hard_forget_never_erases_config_loaded_and_post_erasure_replay_uses_recorded_
         full_rep.is_exact(),
         "full replay divergence: {:?}",
         full_rep.mismatches
+    );
+}
+
+#[test]
+fn e2e_core_step_auto_indexes_vectors_paraphrase_recall_and_backfill_on_reopen() {
+    use monoagens_protocol::VisibleScope;
+
+    let dir = TempDir::new().unwrap();
+    let store_cfg = StoreConfig::new(dir.path());
+    let store = SegmentedStore::open(store_cfg.clone()).unwrap();
+    let mut core = Core::open(store, CoreConfig::default(), None).unwrap();
+    let mut doors = NoopDoors;
+
+    let emb_tag = tag("embeddinggemma-2", 256, "t_d");
+    let make_256 = |axis0: f32, axis1: f32, axis2: f32| -> TaggedEmbedding {
+        let mut vals = vec![0.0_f32; 256];
+        vals[0] = axis0;
+        vals[1] = axis1;
+        vals[2] = axis2;
+        TaggedEmbedding {
+            tag: emb_tag.clone(),
+            values: vals,
+        }
+    };
+
+    // 1. Step a percept with a 256-dim EmbeddingGemma 2 vector (ZERO manual insert_vector calls).
+    let mut p_allergy = Percept::minimal(
+        ActorId::new("alice"),
+        PlaceId::new("room:kitchen"),
+        Audience::new([ActorId::new("alice"), ActorId::new("soul")]),
+        Time::from_millis(1_000),
+        OpaquePayload::from_bytes(b"The patient avoids shellfish due to severe hives.".to_vec()),
+    );
+    p_allergy.embeddings = vec![make_256(0.98, 0.19, 0.0)];
+    core.step(
+        Input::Percept(Box::new(p_allergy)),
+        Time::from_millis(1_000),
+        &mut doors,
+    )
+    .unwrap();
+
+    // Distractor with zero semantic alignment.
+    let mut p_weather = Percept::minimal(
+        ActorId::new("alice"),
+        PlaceId::new("room:kitchen"),
+        Audience::new([ActorId::new("alice"), ActorId::new("soul")]),
+        Time::from_millis(2_000),
+        OpaquePayload::from_bytes(b"Clear skies expected across the bay tomorrow.".to_vec()),
+    );
+    p_weather.embeddings = vec![make_256(0.0, 0.0, 1.0)];
+    core.step(
+        Input::Percept(Box::new(p_weather)),
+        Time::from_millis(2_000),
+        &mut doors,
+    )
+    .unwrap();
+
+    let events = core.store().read_in_order(None, 50).unwrap();
+    let allergy_id = events
+        .iter()
+        .find(|e| e.payload.as_bytes().starts_with(b"The patient avoids shellfish"))
+        .expect("allergy event stored")
+        .id;
+    let weather_id = events
+        .iter()
+        .find(|e| e.payload.as_bytes().starts_with(b"Clear skies"))
+        .expect("weather event stored")
+        .id;
+
+    // Verify `event_vectors` row was auto-created in hot.db.
+    core.store()
+        .with_hot_connection(|conn| {
+            let cnt: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM event_vectors WHERE event_id = ?1 AND faded = 0",
+                    [allergy_id.as_u64() as i64],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(cnt, 1, "event_vectors row must be populated by append");
+            Ok(())
+        })
+        .unwrap();
+
+    // Paraphrase query with ZERO shared lexical keywords.
+    let paraphrase_emb = make_256(0.95, 0.31, 0.0);
+    let direct_hits = core
+        .store()
+        .candidates_by_vector(&emb_tag, &paraphrase_emb.values, 5)
+        .unwrap();
+    assert_eq!(direct_hits[0].0, allergy_id);
+
+    let mut q_para = RecallQuery::current_only(VisibleScope::new(
+        Audience::new([ActorId::new("alice"), ActorId::new("soul")]),
+        Some(PlaceId::new("room:kitchen")),
+    ));
+    q_para.query_embeddings = vec![paraphrase_emb.clone()];
+    q_para.record_uses = true;
+    q_para.limit = 5;
+    let para_res = core.recall(&q_para, Time::from_millis(3_000)).unwrap();
+    assert_eq!(para_res.items[0].event_id, allergy_id);
+    let post_recall_events = core.store().read_in_order(None, 100).unwrap();
+    assert!(
+        post_recall_events
+            .iter()
+            .any(|e| e.kind == EventKind::MemoryUsed
+                && e.caused_by.contains(&allergy_id)),
+        "recall with record_uses must record MemoryUsed for paraphrased fact"
+    );
+
+    // 2. Traversal-time `live ∩ visible` filtering: high-similarity private vectors must not
+    //    crowd out lower-similarity visible vectors under small `recall_vector_top_k`.
+    for i in 0..10_u64 {
+        let mut p_priv = Percept::minimal(
+            ActorId::new("owner"),
+            PlaceId::new("dm:owner"),
+            Audience::new([ActorId::new("owner"), ActorId::new("soul")]),
+            Time::from_millis(4_000 + i),
+            OpaquePayload::from_bytes(format!("private secret {i}").into_bytes()),
+        );
+        p_priv.embeddings = vec![make_256(1.0, 0.0, 0.0)];
+        core.step(
+            Input::Percept(Box::new(p_priv)),
+            Time::from_millis(4_000 + i),
+            &mut doors,
+        )
+        .unwrap();
+    }
+    let mut p_pub = Percept::minimal(
+        ActorId::new("bob"),
+        PlaceId::new("room:public"),
+        Audience::new([ActorId::new("bob"), ActorId::new("soul")]),
+        Time::from_millis(4_100),
+        OpaquePayload::from_bytes(b"public visible note".to_vec()),
+    );
+    p_pub.embeddings = vec![make_256(0.7, 0.71, 0.0)];
+    core.step(
+        Input::Percept(Box::new(p_pub)),
+        Time::from_millis(4_100),
+        &mut doors,
+    )
+    .unwrap();
+    let pub_id = core
+        .store()
+        .read_in_order(None, 200)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.payload.as_bytes() == b"public visible note")
+        .unwrap()
+        .id;
+
+    let mut q_bob = RecallQuery::current_only(VisibleScope::new(
+        Audience::new([ActorId::new("bob"), ActorId::new("soul")]),
+        Some(PlaceId::new("room:public")),
+    ));
+    q_bob.query_embeddings = vec![make_256(1.0, 0.0, 0.0)];
+    let bob_res = monoagens_core::run_recall(
+        core.store(),
+        core.state(),
+        &q_bob,
+        Time::from_millis(4_200),
+        &CoreConfig {
+            recall_vector_top_k: 3,
+            ..CoreConfig::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        bob_res.items.iter().map(|i| i.event_id).collect::<Vec<_>>(),
+        vec![pub_id],
+        "traversal-time visibility filtering must prevent 10 private vectors from crowding out bob's visible vector"
+    );
+
+    // 3. Startup backfill on reopen + no resurrection for VectorReleased/faded vectors + idempotency.
+    // Mark `weather_id` as VectorReleased (via Core log + release_vector) and `pub_id` as faded via fade_vectors.
+    core.store_mut().release_vector(weather_id).unwrap();
+    let mut release_ev = EventRecord::new_root(
+        EventKind::VectorReleased,
+        Time::from_millis(4_500),
+        ActorId::new("core"),
+        PlaceId::new("core:sleep"),
+        Audience::new([ActorId::new("soul")]),
+        OriginActor::new(ActorId::new("core")),
+        Taint::Trusted,
+        Default::default(),
+        OpaquePayload::default(),
+        Vec::new(),
+        Some(monoagens_core::EventDetail::VectorReleased {
+            event_id: weather_id,
+            base_level_b: -4.0,
+            fade_threshold: -3.29,
+        }),
+    );
+    release_ev.caused_by.push(weather_id);
+    core.store_mut().append(release_ev).unwrap();
+
+    // Simulate a legacy hot.db with unindexed percepts by wiping `allergy_id` from `event_vectors`
+    // and resetting `vectors_backfilled_seq` to 0, while fading `pub_id` via `fade_vectors`.
+    let mut pub_trace = ActivationTrace::default();
+    pub_trace.record(Time::from_millis(4_100));
+    let fade_rep = core
+        .store_mut()
+        .fade_vectors(
+            &[FadeCandidate {
+                event_id: pub_id,
+                trace: pub_trace,
+            }],
+            Time::from_millis(40 * 86_400_000),
+            decay_exponent(0.5),
+            DEFAULT_FADE_THRESHOLD,
+        )
+        .unwrap();
+    assert_eq!(fade_rep.released_event_ids, vec![pub_id]);
+    core.store()
+        .with_hot_connection(|conn| {
+            conn.execute(
+                "DELETE FROM event_vectors WHERE event_id = ?1",
+                [allergy_id.as_u64() as i64],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO store_meta (key, int_val, text_val) VALUES ('vectors_backfilled_seq', 0, NULL)
+                 ON CONFLICT(key) DO UPDATE SET int_val = 0",
+                [],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    drop(core);
+
+    let reopened_store = SegmentedStore::open(store_cfg.clone()).unwrap();
+    let mut reopened_core = Core::open(reopened_store, CoreConfig::default(), None).unwrap();
+
+    let post_backfill_hits = reopened_core
+        .store()
+        .candidates_by_vector(&emb_tag, &paraphrase_emb.values, 20)
+        .unwrap();
+    assert!(
+        post_backfill_hits.iter().any(|(id, _)| *id == allergy_id),
+        "startup backfill must restore missing event_vectors row for non-faded percept"
+    );
+    assert!(
+        post_backfill_hits.iter().all(|(id, _)| *id != weather_id),
+        "VectorReleased event must NOT be resurrected by startup backfill"
+    );
+    assert!(
+        post_backfill_hits.iter().all(|(id, _)| *id != pub_id),
+        "fade_vectors event must NOT be resurrected by startup backfill"
+    );
+
+    let res_reopened = reopened_core
+        .recall(&RecallQuery { record_uses: false, ..q_para }, Time::from_millis(5_000))
+        .unwrap();
+    assert_eq!(res_reopened.items[0].event_id, allergy_id);
+
+    // Reopen a second time to verify idempotency.
+    let count_after_first_open: i64 = reopened_core
+        .store()
+        .with_hot_connection(|conn| {
+            Ok(conn
+                .query_row("SELECT count(*) FROM event_vectors", [], |r| r.get(0))
+                .unwrap())
+        })
+        .unwrap();
+    drop(reopened_core);
+    let reopened_twice = SegmentedStore::open(store_cfg).unwrap();
+    let count_after_second_open: i64 = reopened_twice
+        .with_hot_connection(|conn| {
+            Ok(conn
+                .query_row("SELECT count(*) FROM event_vectors", [], |r| r.get(0))
+                .unwrap())
+        })
+        .unwrap();
+    assert_eq!(count_after_first_open, count_after_second_open);
+}
+
+#[test]
+fn e2e_segmented_store_recall_respects_vector_top_k_at_1000_memories() {
+    use monoagens_protocol::VisibleScope;
+
+    let dir = TempDir::new().unwrap();
+    let store = SegmentedStore::open(
+        StoreConfig::new(dir.path()).with_vector_backend(VectorBackendConfig::BruteForceFlat),
+    )
+    .unwrap();
+    let cfg = CoreConfig {
+        recall_vector_top_k: 40,
+        ..CoreConfig::default()
+    };
+    let mut core = Core::open(store, cfg, None).unwrap();
+    let mut doors = NoopDoors;
+
+    let emb_tag = tag("embeddinggemma-2", 16, "t_d");
+    let aud = Audience::new([ActorId::new("alice"), ActorId::new("soul")]);
+    let place = PlaceId::new("room:scale1k");
+
+    for i in 1..=1_000_u64 {
+        let mut vals = vec![0.0_f32; 16];
+        vals[0] = 0.5 + (i as f32) * 0.0001;
+        vals[1] = 0.5;
+        let mut p = Percept::minimal(
+            ActorId::new("alice"),
+            place.clone(),
+            aud.clone(),
+            Time::from_millis(1_000 + i * 10),
+            OpaquePayload::from_bytes(format!("scale memory item {i}").into_bytes()),
+        );
+        p.embeddings = vec![TaggedEmbedding {
+            tag: emb_tag.clone(),
+            values: vals,
+        }];
+        core.step(
+            Input::Percept(Box::new(p)),
+            Time::from_millis(1_000 + i * 10),
+            &mut doors,
+        )
+        .unwrap();
+    }
+
+    let mut q_vals = vec![0.0_f32; 16];
+    q_vals[0] = 1.0;
+    let mut q = RecallQuery::current_only(VisibleScope::new(aud, Some(place)));
+    q.query_embeddings = vec![TaggedEmbedding {
+        tag: emb_tag,
+        values: q_vals,
+    }];
+    q.limit = 100;
+
+    let res = core.recall(&q, Time::from_millis(50_000)).unwrap();
+    assert_eq!(
+        res.items.len(),
+        40,
+        "SegmentedStore recall must bound vector candidates to recall_vector_top_k=40 across 1,000 visible memories"
     );
 }

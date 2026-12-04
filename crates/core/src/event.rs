@@ -1042,6 +1042,131 @@ impl EventRecord {
         Some(trace)
     }
 
+    /// Returns any memory embeddings attached directly to this event record.
+    #[must_use]
+    pub fn attached_embeddings(&self) -> &[TaggedEmbedding] {
+        match &self.detail {
+            Some(EventDetail::PerceptMeta { embeddings, .. }) => embeddings.as_slice(),
+            _ => &[],
+        }
+    }
+
+    /// Returns event IDs whose vectors were released by a [`EventKind::VectorReleased`] record.
+    #[must_use]
+    pub fn vector_released_event_ids(&self) -> Vec<EventId> {
+        if self.kind != EventKind::VectorReleased {
+            return Vec::new();
+        }
+        let mut ids = self.caused_by.clone();
+        match &self.detail {
+            Some(EventDetail::Verdict {
+                target_event_id, ..
+            }) if !ids.contains(target_event_id) => ids.push(*target_event_id),
+            Some(EventDetail::VectorReleased { event_id, .. }) if !ids.contains(event_id) => {
+                ids.push(*event_id);
+            }
+            _ => {}
+        }
+        ids
+    }
+
+    /// Extracts `(EventId, Vec<TaggedEmbedding>)` from raw encoded `EventRecord` bytes
+    /// without heap-allocating intermediate fields when no embeddings are present.
+    pub fn extract_attached_embeddings_from_raw(
+        bytes: &[u8],
+    ) -> Result<Option<(EventId, Vec<TaggedEmbedding>)>, EventFormatError> {
+        let mut r = BinReader::new(bytes);
+        let magic = r.fixed::<4>()?;
+        if &magic != MAGIC {
+            return Err(EventFormatError::MalformedRecord(
+                "invalid event record magic header".to_owned(),
+            ));
+        }
+        let kind_code = r.u16()?;
+        let Some(kind) = EventKind::from_code(kind_code) else {
+            return Err(EventFormatError::MalformedRecord(format!(
+                "unknown event kind code {kind_code}"
+            )));
+        };
+        let version = r.u16()?;
+        let supported = kind.current_version();
+        let min_supported = kind.min_supported_version();
+        if version < min_supported {
+            return Err(EventFormatError::UnsupportedLegacyVersion {
+                format: EventFormat::new(kind, version),
+                min_supported,
+            });
+        }
+        if version > supported {
+            return Err(EventFormatError::UnsupportedFutureVersion {
+                format: EventFormat::new(kind, version),
+                supported_version: supported,
+            });
+        }
+        if version == 1 || kind != EventKind::Percept {
+            return Ok(None);
+        }
+
+        let id = EventId::new(r.u64()?);
+        r.skip(16)?; // seq (u64) + timestamp_ms (u64)
+        r.skip_bytes()?; // actor
+        r.skip_bytes()?; // place
+        let aud_len = r.u32()? as usize;
+        for _ in 0..aud_len {
+            r.skip_bytes()?;
+        }
+        r.skip_bytes()?; // origin_actor
+        r.skip(1)?; // taint
+        let cause_len = r.u32()? as usize;
+        r.skip(cause_len.saturating_mul(8))?;
+        skip_numeric_features(&mut r)?;
+        r.skip_bytes()?; // payload
+        let att_len = r.u32()? as usize;
+        for _ in 0..att_len {
+            r.skip_bytes()?; // handle_id
+            r.skip(1 + 8 + 8)?; // modality_slot + byte_len + expires_at_ms
+            r.skip_bytes()?; // embed_model_ver
+        }
+        let detail_tag = r.u8()?;
+        if !matches!(detail_tag, 12 | 13 | 42) {
+            return Ok(None);
+        }
+        let addr_len = r.u32()? as usize;
+        for _ in 0..addr_len {
+            r.skip_bytes()?;
+        }
+        let named_len = r.u32()? as usize;
+        for _ in 0..named_len {
+            r.skip_bytes()?;
+        }
+        r.skip_opt(8)?; // reply_to
+        r.skip_opt_bytes()?; // correlation_id
+        let emb_len = r.u32()? as usize;
+        if emb_len == 0 {
+            return Ok(None);
+        }
+        let mut embeddings = Vec::with_capacity(emb_len.min(64));
+        for _ in 0..emb_len {
+            let embed_model_ver = r.string()?;
+            let dim_d = r.u32()?;
+            let prompt_regime_id = r.string()?;
+            let val_len = r.u32()? as usize;
+            let mut values = Vec::with_capacity(val_len.min(4096));
+            for _ in 0..val_len {
+                values.push(r.f32()?);
+            }
+            embeddings.push(TaggedEmbedding {
+                tag: EmbeddingTag {
+                    embed_model_ver,
+                    dim_d,
+                    prompt_regime_id,
+                },
+                values,
+            });
+        }
+        Ok(Some((id, embeddings)))
+    }
+
     /// Validates `format_version` and upcasts an older supported [`EventRecordV1`] in memory.
     #[must_use]
     pub fn from_v1(v1: EventRecordV1) -> Self {
@@ -1400,6 +1525,33 @@ fn encode_numeric_features(w: &mut BinWriter, nf: &NumericFeatures) {
     for &s in &nf.slots {
         w.f64(s);
     }
+}
+
+fn skip_numeric_features(r: &mut BinReader<'_>) -> Result<(), EventFormatError> {
+    match r.u8()? {
+        0 => {}
+        1 => r.skip(10 * 4)?,
+        tag => {
+            return Err(EventFormatError::MalformedRecord(format!(
+                "invalid f_modal tag {tag}"
+            )));
+        }
+    }
+    let orient_len = r.u32()? as usize;
+    for _ in 0..orient_len {
+        r.skip_bytes()?;
+        r.skip(4)?;
+    }
+    r.skip_opt(4)?; // deg_soul
+    r.skip_opt(4)?; // dialogue_act_gap
+    r.skip_opt(8)?; // delta_obs
+    r.skip_opt(8)?; // length
+    r.skip_opt(1)?; // negative_flag
+    r.skip_opt(1)?; // repair
+    r.skip_opt(1)?; // continued_attention
+    let slot_len = r.u32()? as usize;
+    r.skip(slot_len.saturating_mul(8))?;
+    Ok(())
 }
 
 fn decode_numeric_features(r: &mut BinReader<'_>) -> Result<NumericFeatures, EventFormatError> {
@@ -3884,6 +4036,42 @@ impl<'a> BinReader<'a> {
 
     pub(crate) const fn remaining(&self) -> usize {
         self.buf.len().saturating_sub(self.pos)
+    }
+
+    pub(crate) fn skip(&mut self, n: usize) -> Result<(), EventFormatError> {
+        let Some(end) = self.pos.checked_add(n) else {
+            return Err(EventFormatError::MalformedRecord("length overflow".to_owned()));
+        };
+        if end > self.buf.len() {
+            return Err(EventFormatError::MalformedRecord("unexpected EOF".to_owned()));
+        }
+        self.pos = end;
+        Ok(())
+    }
+
+    pub(crate) fn skip_bytes(&mut self) -> Result<(), EventFormatError> {
+        let len = self.u32()? as usize;
+        self.skip(len)
+    }
+
+    pub(crate) fn skip_opt(&mut self, n: usize) -> Result<(), EventFormatError> {
+        match self.u8()? {
+            0 => Ok(()),
+            1 => self.skip(n),
+            tag => Err(EventFormatError::MalformedRecord(format!(
+                "invalid opt tag {tag}"
+            ))),
+        }
+    }
+
+    pub(crate) fn skip_opt_bytes(&mut self) -> Result<(), EventFormatError> {
+        match self.u8()? {
+            0 => Ok(()),
+            1 => self.skip_bytes(),
+            tag => Err(EventFormatError::MalformedRecord(format!(
+                "invalid opt bytes tag {tag}"
+            ))),
+        }
     }
 
     pub(crate) fn fixed<const N: usize>(&mut self) -> Result<[u8; N], EventFormatError> {
