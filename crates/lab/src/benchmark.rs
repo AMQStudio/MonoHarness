@@ -377,6 +377,8 @@ pub fn run_tool_rag_scaling_eval(config: &CoreConfig) -> Vec<ToolRagScalePoint> 
                             communicative: is_static,
                             identity_changing: false,
                             irreversible: false,
+                            pin_static_core: is_static,
+                            gateway_internal: false,
                         },
                         typical_latency_ms: 10,
                         capability_schema_hash: CapabilitySchemaHash::new(format!("sha256:c{i}")),

@@ -47,6 +47,7 @@ fn cap_desc(id: &str, desc: &str, hash: &str, comm: bool) -> CapabilityDescripto
             communicative: comm,
             identity_changing: false,
             irreversible: false,
+            ..CapabilityFlags::default()
         },
         typical_latency_ms: 40,
         capability_schema_hash: CapabilitySchemaHash::new(hash),
@@ -1156,6 +1157,7 @@ fn render_contract_reason_classify_and_consolidate_all_carry_trigger_and_capabil
                     communicative: true,
                     identity_changing: false,
                     irreversible: false,
+                    ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 100,
                 capability_schema_hash: CapabilitySchemaHash::new("h-contract"),

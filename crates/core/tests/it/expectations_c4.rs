@@ -867,6 +867,7 @@ fn response_prediction_answered_expired_content_miss_and_slow_place_duration() {
                     communicative: true,
                     identity_changing: false,
                     irreversible: false,
+                    ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 5_000,
                 capability_schema_hash: CapabilitySchemaHash::new("h1"),
@@ -1662,6 +1663,7 @@ fn classify_plans_carry_trigger_and_condition_across_silence_reask_goal_and_cond
                     communicative: true,
                     identity_changing: false,
                     irreversible: false,
+                    ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 100,
                 capability_schema_hash: CapabilitySchemaHash::new("h-clf"),

@@ -187,6 +187,7 @@ impl<T: WebTransport, D: DnsResolver, E: EnvSource> WebSearchBody<T, D, E> {
                     communicative: false,
                     identity_changing: false,
                     irreversible: false,
+                    ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 500,
                 capability_schema_hash: capability_schema_hash(&fetch_schema),
@@ -200,6 +201,7 @@ impl<T: WebTransport, D: DnsResolver, E: EnvSource> WebSearchBody<T, D, E> {
                     communicative: false,
                     identity_changing: false,
                     irreversible: false,
+                    ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 500,
                 capability_schema_hash: capability_schema_hash(&search_schema),

@@ -201,15 +201,41 @@ impl GatewayOwner {
             })
             .map_err(|e| AdminError::server(e.to_string()))?;
             let mac_key = crate::secrets::resolve_approval_mac_key(&secrets);
-            cache.entries = crate::governance::pending_approvals(
+            let b2p = self.body_to_plugin_map();
+            cache.entries = crate::governance::pending_approvals_with_router(
                 &events,
                 &self.owner_actor,
                 &crate::governance::build_valve_config(&cfg),
                 mac_key,
+                Some(self.handle.router()),
+                &b2p,
             );
             cache.last_id = events.last().map(|e| e.id);
+        } else if !cache.entries.is_empty() {
+            let b2p = self.body_to_plugin_map();
+            let router = self.handle.router();
+            for entry in &mut cache.entries {
+                if let Some(place) = entry.places.first() {
+                    entry.origin = crate::governance::resolve_place_plugin(
+                        place,
+                        Some(router),
+                        &b2p,
+                        None,
+                    );
+                }
+            }
         }
         Ok(cache.entries.clone())
+    }
+
+    /// Maps live supervised `body_id`s to their configured `plugin_id`.
+    #[must_use]
+    pub fn body_to_plugin_map(&self) -> BTreeMap<String, String> {
+        self.supervisor
+            .list()
+            .into_iter()
+            .filter_map(|info| info.body_id.map(|bid| (bid, info.id)))
+            .collect()
     }
 
     /// Number of full event-log replays done for `approvals.list` (test hook).
@@ -677,6 +703,8 @@ impl GatewayOwner {
             "communicative": true,
             "identity_changing": false,
             "irreversible": false,
+            "pin_static_core": false,
+            "gateway_internal": false,
         });
         groups.push(json!({
             "id": "core",
@@ -706,6 +734,7 @@ impl GatewayOwner {
             "owner_only": false,
         }));
 
+        let body_display_names = self.handle.router().body_display_names();
         let mut covered_bodies: BTreeSet<String> = BTreeSet::new();
         let mut seen_plugins: BTreeSet<String> = BTreeSet::new();
 
@@ -738,6 +767,11 @@ impl GatewayOwner {
                 (false, None, caps)
             };
 
+            let declared_display = body_id_opt
+                .as_deref()
+                .and_then(|bid| body_display_names.get(&BodyId::new(bid)))
+                .map(String::as_str)
+                .or(plugin.display_name.as_deref());
             let group_caps = collect_group_capabilities(
                 &plugin.id,
                 &raw_caps,
@@ -746,7 +780,7 @@ impl GatewayOwner {
             );
             groups.push(json!({
                 "id": plugin.id,
-                "label": friendly_plugin_label(&plugin.id),
+                "label": friendly_plugin_label(&plugin.id, declared_display),
                 "kind": plugin.kind.as_str(),
                 "running": running,
                 "body_id": body_id_opt,
@@ -765,11 +799,12 @@ impl GatewayOwner {
             if !seen_plugins.insert(plugin_id.to_owned()) {
                 continue;
             }
+            let declared_display = body_display_names.get(body_id).map(String::as_str);
             let group_caps =
                 collect_group_capabilities(plugin_id, caps, &mut seen_cap_ids, &mut flat_caps);
             groups.push(json!({
                 "id": plugin_id,
-                "label": friendly_plugin_label(plugin_id),
+                "label": friendly_plugin_label(plugin_id, declared_display),
                 "kind": "adapter",
                 "running": true,
                 "body_id": body_id.as_str(),
@@ -1358,11 +1393,15 @@ fn collect_group_capabilities(
         }
         let display_name = friendly_capability_label(id);
         let risk_tier = capability_risk_tier(cap.flags);
-        let owner_only = cap.flags.identity_changing || id == CAPABILITY_APPROVAL_PROMPT;
+        let owner_only = cap.flags.identity_changing
+            || cap.flags.gateway_internal
+            || id == CAPABILITY_APPROVAL_PROMPT;
         let flags = json!({
             "communicative": cap.flags.communicative,
             "identity_changing": cap.flags.identity_changing,
             "irreversible": cap.flags.irreversible,
+            "pin_static_core": cap.flags.pin_static_core,
+            "gateway_internal": cap.flags.gateway_internal,
         });
         group_caps.push(json!({
             "id": id,

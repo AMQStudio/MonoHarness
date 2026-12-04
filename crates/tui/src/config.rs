@@ -1249,6 +1249,7 @@ pub fn install_builtin_plugin(
         .unwrap_or_else(|| preset.binary.to_owned());
     let spec = PluginConfig {
         id: preset.id.to_owned(),
+        display_name: None,
         enabled: true,
         kind: preset.kind,
         transport: BodyTransportConfig::Stdio {

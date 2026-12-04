@@ -515,17 +515,20 @@ impl ToolRagIndex {
     /// (`Core::register_capability_item`), stamped with `capability_schema_hash` and `t_d` vectors.
     ///
     /// Multiple bodies declaring the same capability ID (e.g. `chat.speak` across `body-tui` and
-    /// `body-whatsapp`) are merged with unioned `places`. Gateway-internal `approval.prompt` is
-    /// excluded from LLM tool disclosure, and `chat.speak` is pinned as signed static core so it
-    /// is never crowded out of top-K dynamic disclosure.
+    /// `body-whatsapp`) are merged with unioned `places`. Gateway-internal capabilities
+    /// (`flags.gateway_internal`) are excluded from LLM tool disclosure, and capabilities with
+    /// `flags.pin_static_core` are pinned as signed static core so they are never crowded out of
+    /// top-K dynamic disclosure.
     #[must_use]
     pub fn to_core_catalog(&self) -> Vec<CapabilityCatalogEntry> {
         let mut by_id: BTreeMap<CapabilityId, CapabilityCatalogEntry> = BTreeMap::new();
         for e in &self.entries {
-            if e.descriptor.id.as_str() == crate::waist2::CAPABILITY_APPROVAL_PROMPT {
+            if e.descriptor.flags.gateway_internal
+                || e.descriptor.id.as_str() == crate::waist2::CAPABILITY_APPROVAL_PROMPT
+            {
                 continue;
             }
-            let is_chat_speak = e.descriptor.id.as_str() == "chat.speak";
+            let pin_static = e.descriptor.flags.pin_static_core;
             match by_id.get_mut(&e.descriptor.id) {
                 Some(existing) => {
                     existing
@@ -538,6 +541,10 @@ impl ToolRagIndex {
                     existing.descriptor.flags.identity_changing |=
                         e.descriptor.flags.identity_changing;
                     existing.descriptor.flags.irreversible |= e.descriptor.flags.irreversible;
+                    existing.descriptor.flags.pin_static_core |=
+                        e.descriptor.flags.pin_static_core;
+                    existing.descriptor.flags.gateway_internal |=
+                        e.descriptor.flags.gateway_internal;
                     if existing.descriptor.description.trim().is_empty()
                         && !e.descriptor.description.trim().is_empty()
                     {
@@ -546,16 +553,16 @@ impl ToolRagIndex {
                     if existing.embedding.is_none() && e.embedding.is_some() {
                         existing.embedding = e.embedding.clone();
                     }
-                    existing.is_static_core |= is_chat_speak;
-                    existing.owner_signed |= is_chat_speak;
+                    existing.is_static_core |= pin_static;
+                    existing.owner_signed |= pin_static;
                 }
                 None => {
                     by_id.insert(
                         e.descriptor.id.clone(),
                         CapabilityCatalogEntry {
                             descriptor: e.descriptor.clone(),
-                            is_static_core: is_chat_speak,
-                            owner_signed: is_chat_speak,
+                            is_static_core: pin_static,
+                            owner_signed: pin_static,
                             active: true,
                             audience: Audience::default(),
                             embedding: e.embedding.clone(),

@@ -1992,6 +1992,8 @@ mod tests {
                 communicative: true,
                 identity_changing: false,
                 irreversible: false,
+                pin_static_core: true,
+                gateway_internal: false,
             },
             typical_latency_ms: 50,
             description: "Speak in chat".to_owned(),

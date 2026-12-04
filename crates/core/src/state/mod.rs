@@ -1774,21 +1774,21 @@ impl CoreState {
                                 fresh
                             }
                         };
-                        let is_chat_speak = cap.id.as_str() == "chat.speak";
+                        let pin_static = merged_desc.flags.pin_static_core;
                         self.capability_catalog
                             .entry(cap.id.clone())
                             .and_modify(|e| {
                                 e.descriptor = merged_desc.clone();
                                 e.active = true;
-                                if is_chat_speak {
+                                if pin_static {
                                     e.is_static_core = true;
                                     e.owner_signed = true;
                                 }
                             })
                             .or_insert_with(|| CapabilityCatalogEntry {
                                 descriptor: merged_desc,
-                                is_static_core: is_chat_speak,
-                                owner_signed: is_chat_speak,
+                                is_static_core: pin_static,
+                                owner_signed: pin_static,
                                 active: true,
                                 audience: Audience::default(),
                                 embedding: None,
@@ -2522,6 +2522,8 @@ fn merge_capability_descriptor(
     existing.flags.communicative |= incoming.flags.communicative;
     existing.flags.identity_changing |= incoming.flags.identity_changing;
     existing.flags.irreversible |= incoming.flags.irreversible;
+    existing.flags.pin_static_core |= incoming.flags.pin_static_core;
+    existing.flags.gateway_internal |= incoming.flags.gateway_internal;
     if !incoming.description.trim().is_empty() {
         existing.description = incoming.description.clone();
     }

@@ -375,6 +375,7 @@ pub struct BodyRouter {
 struct RouterState {
     bodies: BTreeMap<BodyId, BodyConnection>,
     place_to_body: BTreeMap<PlaceId, BodyId>,
+    body_display_names: BTreeMap<BodyId, String>,
     attested_oob_bodies: BTreeSet<BodyId>,
     /// Bodies asked to shut down on purpose: their disconnect is logged as a stop, not a crash.
     stopping: BTreeSet<BodyId>,
@@ -679,6 +680,17 @@ impl BodyRouter {
             .cloned()
     }
 
+    /// Returns declared `display_name` metadata (`_meta.display_name` from `body/discover`)
+    /// keyed by [`BodyId`].
+    #[must_use]
+    pub fn body_display_names(&self) -> BTreeMap<BodyId, String> {
+        self.inner
+            .lock()
+            .expect("router lock")
+            .body_display_names
+            .clone()
+    }
+
     /// Returns all currently registered [`CapabilityDescriptor`]s across live bodies,
     /// deduplicated by [`CapabilityId`].
     #[must_use]
@@ -693,6 +705,8 @@ impl BodyRouter {
                         existing.flags.communicative |= cap.flags.communicative;
                         existing.flags.identity_changing |= cap.flags.identity_changing;
                         existing.flags.irreversible |= cap.flags.irreversible;
+                        existing.flags.pin_static_core |= cap.flags.pin_static_core;
+                        existing.flags.gateway_internal |= cap.flags.gateway_internal;
                         if existing.description.trim().is_empty()
                             && !cap.description.trim().is_empty()
                         {
@@ -931,6 +945,14 @@ impl BodyRouter {
             }
         }
 
+        let declared_display_name = discover_val
+            .get("_meta")
+            .and_then(|m| m.get("display_name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
         let conn = BodyConnection {
             body_id: body_id.clone(),
             run_nonce: self.run_nonce,
@@ -946,6 +968,11 @@ impl BodyRouter {
             let mut st = self.inner.lock().expect("router lock");
             for place in &discover.places {
                 st.place_to_body.insert(place.clone(), body_id.clone());
+            }
+            if let Some(name) = declared_display_name {
+                st.body_display_names.insert(body_id.clone(), name);
+            } else {
+                st.body_display_names.remove(&body_id);
             }
             st.bodies.insert(body_id.clone(), conn);
         }

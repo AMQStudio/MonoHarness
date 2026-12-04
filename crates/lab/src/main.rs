@@ -606,6 +606,7 @@ fn run_test_body_stdio(args: &[String]) -> Result<ExitCode, String> {
                     communicative: true,
                     identity_changing: false,
                     irreversible: false,
+                    ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 5,
                 capability_schema_hash: CapabilitySchemaHash::new("sha256:cap-a.speak"),
@@ -619,6 +620,7 @@ fn run_test_body_stdio(args: &[String]) -> Result<ExitCode, String> {
                     communicative: false,
                     identity_changing: false,
                     irreversible: true,
+                    ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 5,
                 capability_schema_hash: CapabilitySchemaHash::new("sha256:cap-z.push"),

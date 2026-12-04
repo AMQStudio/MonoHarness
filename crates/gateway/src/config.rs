@@ -112,6 +112,7 @@ impl PluginKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginConfig {
     pub id: String,
+    pub display_name: Option<String>,
     pub enabled: bool,
     pub kind: PluginKind,
     pub transport: BodyTransportConfig,
@@ -123,6 +124,7 @@ impl From<BodyPluginConfig> for PluginConfig {
     fn from(body: BodyPluginConfig) -> Self {
         Self {
             id: body.id,
+            display_name: None,
             enabled: true,
             kind: PluginKind::Adapter,
             transport: body.transport,
@@ -136,6 +138,7 @@ impl From<&BodyPluginConfig> for PluginConfig {
     fn from(body: &BodyPluginConfig) -> Self {
         Self {
             id: body.id.clone(),
+            display_name: None,
             enabled: true,
             kind: PluginKind::Adapter,
             transport: body.transport.clone(),
@@ -1576,6 +1579,9 @@ fn parse_config_document(doc: &DocumentMut) -> Result<GatewayConfig, ConfigError
                 expected: "table [plugins.<id>]",
             })?;
             let enabled = get_opt_bool(tbl, "enabled", &format!("{prefix}.enabled"))?.unwrap_or(true);
+            let display_name = get_opt_str(tbl, "display_name", &format!("{prefix}.display_name"))?
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
             let kind = match get_opt_str(tbl, "kind", &format!("{prefix}.kind"))? {
                 Some(raw_kind) => PluginKind::parse(&raw_kind).ok_or_else(|| ConfigError::InvalidValue {
                     key: format!("{prefix}.kind"),
@@ -1593,6 +1599,7 @@ fn parse_config_document(doc: &DocumentMut) -> Result<GatewayConfig, ConfigError
             )?;
             cfg.plugins.push(PluginConfig {
                 id: trimmed_id.to_owned(),
+                display_name,
                 enabled,
                 kind,
                 transport,

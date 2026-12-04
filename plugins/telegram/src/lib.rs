@@ -1043,6 +1043,8 @@ impl<T: TelegramTransport> TelegramBody<T> {
                 communicative,
                 identity_changing: false,
                 irreversible,
+                pin_static_core: id == "chat.speak",
+                gateway_internal: id == "approval.prompt",
             },
             typical_latency_ms: latency_ms,
             capability_schema_hash: capability_schema_hash(&schema),

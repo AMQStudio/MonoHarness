@@ -2,9 +2,12 @@
 //! admin method `approvals.list` (the TUI `/approvals` panel). Pending holds are rebuilt by
 //! replaying the event log into an [`ApprovalManager`], exactly as the CLI always did.
 
-use monoagens_core::EventRecord;
+use std::collections::BTreeMap;
+
+use monoagens_core::{EventDetail, EventRecord};
 use monoagens_protocol::{
-    Action, ActionCanonicalInput, ActorId, Audience, HAct, OpaquePayload, OriginActor, Taint,
+    Action, ActionCanonicalInput, ActorId, Audience, HAct, OpaquePayload, OriginActor, PlaceId,
+    Taint,
 };
 use monoagens_valve::{
     ApprovalManager, ValveConfig, ValveMode, canonical_json_bytes, compute_h_act,
@@ -12,6 +15,7 @@ use monoagens_valve::{
 use serde::{Deserialize, Serialize};
 
 use crate::config::GatewayConfig;
+use crate::waist2::BodyRouter;
 
 /// One pending approval as listed by the CLI and by `approvals.list`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,15 +78,61 @@ fn taint_label(taint: Taint) -> &'static str {
     }
 }
 
-/// Plugin id (or `tui`) a place belongs to, from the place id prefix.
+/// Plugin id (or `tui`) a place belongs to, from the place id prefix when no live router
+/// or event-log place ownership is available.
 #[must_use]
 pub fn plugin_for_place(place: &str) -> String {
     match place.split(':').next().unwrap_or(place) {
         "cli" | "tui" | "lab" => "tui".to_owned(),
-        "wa" => "whatsapp".to_owned(),
-        "tg" => "telegram".to_owned(),
         other => other.to_owned(),
     }
+}
+
+/// Extracts `place -> body_id` ownership recorded in [`EventDetail::BodyCapabilities`] events.
+pub(crate) fn extract_event_place_owners(events: &[EventRecord]) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for ev in events {
+        if let Some(EventDetail::BodyCapabilities {
+            body_id,
+            capabilities,
+            ..
+        }) = &ev.detail
+        {
+            for cap in capabilities {
+                for place in &cap.places {
+                    map.insert(place.as_str().to_owned(), body_id.as_str().to_owned());
+                }
+            }
+        }
+    }
+    map
+}
+
+/// Resolves the plugin/body identifier owning `place` via `BodyRouter` place ownership first,
+/// then historical `BodyCapabilities` event ownership, then `plugin_for_place` fallback.
+#[must_use]
+pub fn resolve_place_plugin(
+    place: &str,
+    router: Option<&BodyRouter>,
+    body_to_plugin: &BTreeMap<String, String>,
+    event_place_to_body: Option<&BTreeMap<String, String>>,
+) -> String {
+    if matches!(place.split(':').next().unwrap_or(place), "cli" | "tui" | "lab") {
+        return "tui".to_owned();
+    }
+    if let Some(body_id) = router.and_then(|r| r.body_of_place(&PlaceId::new(place))) {
+        return body_to_plugin
+            .get(body_id.as_str())
+            .cloned()
+            .unwrap_or_else(|| body_id.as_str().to_owned());
+    }
+    if let Some(body_id) = event_place_to_body.and_then(|m| m.get(place)) {
+        return body_to_plugin
+            .get(body_id)
+            .cloned()
+            .unwrap_or_else(|| body_id.clone());
+    }
+    plugin_for_place(place)
 }
 
 /// Valve configuration the CLI and the admin methods derive from the gateway config.
@@ -118,8 +168,30 @@ pub fn pending_approvals(
     valve_cfg: &ValveConfig,
     mac_key: [u8; 32],
 ) -> Vec<PendingApprovalEntry> {
+    pending_approvals_with_router(
+        events,
+        owner_actor,
+        valve_cfg,
+        mac_key,
+        None,
+        &BTreeMap::new(),
+    )
+}
+
+/// Replays `events` and lists every pending approval, resolving `origin` via `router` and
+/// `body_to_plugin` when available.
+#[must_use]
+pub fn pending_approvals_with_router(
+    events: &[EventRecord],
+    owner_actor: &ActorId,
+    valve_cfg: &ValveConfig,
+    mac_key: [u8; 32],
+    router: Option<&BodyRouter>,
+    body_to_plugin: &BTreeMap<String, String>,
+) -> Vec<PendingApprovalEntry> {
     let mut manager = ApprovalManager::with_attestation_key(mac_key);
     let replayed_epoch = manager.replay_from_events(events, Some(owner_actor), valve_cfg);
+    let event_place_to_body = extract_event_place_owners(events);
 
     let mut entries = Vec::new();
     for (aid, pending) in manager.pending() {
@@ -154,9 +226,10 @@ pub fn pending_approvals(
             .iter()
             .map(|p| p.as_str().to_owned())
             .collect();
-        let origin = places
-            .first()
-            .map_or_else(|| "tui".to_owned(), |p| plugin_for_place(p));
+        let origin = places.first().map_or_else(
+            || "tui".to_owned(),
+            |p| resolve_place_plugin(p, router, body_to_plugin, Some(&event_place_to_body)),
+        );
         entries.push(PendingApprovalEntry {
             action_id: aid.as_str().to_owned(),
             capability_id: pending.capability_id.as_str().to_owned(),

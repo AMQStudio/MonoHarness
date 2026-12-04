@@ -319,6 +319,8 @@ fn make_cap(
             communicative,
             identity_changing,
             irreversible,
+            pin_static_core: id == "chat.speak",
+            gateway_internal: id == "approval.prompt",
         },
         typical_latency_ms: 10,
         capability_schema_hash: CapabilitySchemaHash::new(format!("hash:{id}")),
@@ -690,6 +692,7 @@ async fn capabilities_list_returns_core_connected_and_stopped_cached_plugins() {
     cfg.plugins = vec![
         PluginConfig {
             id: "whatsapp".to_owned(),
+            display_name: Some("WhatsApp".to_owned()),
             enabled: true,
             kind: PluginKind::Adapter,
             transport: BodyTransportConfig::Stdio {
@@ -701,6 +704,7 @@ async fn capabilities_list_returns_core_connected_and_stopped_cached_plugins() {
         },
         PluginConfig {
             id: "telegram".to_owned(),
+            display_name: Some("Telegram".to_owned()),
             enabled: false,
             kind: PluginKind::Adapter,
             transport: BodyTransportConfig::Stdio {
@@ -774,6 +778,7 @@ async fn capabilities_list_returns_core_connected_and_stopped_cached_plugins() {
     assert_eq!(groups[0]["capabilities"][0]["owner_only"], false);
 
     let wa = groups.iter().find(|g| g["id"] == "whatsapp").expect("whatsapp group");
+    assert_eq!(wa["label"], "WhatsApp");
     assert_eq!(wa["running"], true);
     assert_eq!(wa["body_id"], "whatsapp");
     let wa_caps = wa["capabilities"].as_array().unwrap();
@@ -786,6 +791,7 @@ async fn capabilities_list_returns_core_connected_and_stopped_cached_plugins() {
     assert_eq!(approval["risk_tier"], "R0");
 
     let tg = groups.iter().find(|g| g["id"] == "telegram").expect("telegram group");
+    assert_eq!(tg["label"], "Telegram");
     assert_eq!(tg["running"], false);
     assert!(tg["body_id"].is_null());
     let tg_caps = tg["capabilities"].as_array().unwrap();
@@ -795,6 +801,7 @@ async fn capabilities_list_returns_core_connected_and_stopped_cached_plugins() {
         .iter()
         .find(|g| g["id"] == "body-extra")
         .expect("extra body group");
+    assert_eq!(extra["label"], "Body Extra");
     assert_eq!(extra["running"], true);
     let extra_caps = extra["capabilities"].as_array().unwrap();
     let custom = extra_caps

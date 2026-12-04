@@ -333,17 +333,26 @@ pub async fn serve_tui_body<R, W>(
 
 fn tui_body_capabilities() -> Vec<CapabilityDescriptor> {
     let place = || vec![PlaceId::new(TUI_PLACE)];
-    let flags = CapabilityFlags {
+    let chat_flags = CapabilityFlags {
         communicative: true,
         identity_changing: false,
         irreversible: false,
+        pin_static_core: true,
+        gateway_internal: false,
+    };
+    let approval_flags = CapabilityFlags {
+        communicative: true,
+        identity_changing: false,
+        irreversible: false,
+        pin_static_core: false,
+        gateway_internal: true,
     };
     let mut caps = vec![
         CapabilityDescriptor {
             id: CapabilityId::new("chat.speak"),
             description: "Render chat reply in interactive TUI".to_owned(),
             places: place(),
-            flags,
+            flags: chat_flags,
             typical_latency_ms: 0,
             capability_schema_hash: monoagens_protocol::CapabilitySchemaHash::new("tui-chat-speak"),
             sensed_effect: None,
@@ -352,7 +361,7 @@ fn tui_body_capabilities() -> Vec<CapabilityDescriptor> {
             id: CapabilityId::new(CAPABILITY_APPROVAL_PROMPT),
             description: "Render interactive Valve approval card in TUI".to_owned(),
             places: place(),
-            flags,
+            flags: approval_flags,
             typical_latency_ms: 0,
             capability_schema_hash: monoagens_protocol::CapabilitySchemaHash::new(
                 "tui-approval-prompt",

@@ -60,6 +60,7 @@ fn minimal_scenario(id: &str, core_config: Option<CoreConfig>) -> Scenario {
                     communicative: true,
                     identity_changing: false,
                     irreversible: false,
+                    ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 5,
                 capability_schema_hash: CapabilitySchemaHash::new("sha256:cap-a"),

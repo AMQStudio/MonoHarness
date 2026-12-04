@@ -232,7 +232,7 @@ async fn approvals_list_shows_adapter_hold_and_equals_the_cli_function() {
     let list = got["approvals"].as_array().unwrap();
     assert_eq!(list.len(), 1, "{got}");
     assert_eq!(list[0]["action_id"], json!("act-wa-1"));
-    assert_eq!(list[0]["origin"], json!("whatsapp"));
+    assert_eq!(list[0]["origin"], json!("wa"));
     assert_eq!(list[0]["requester"], json!("per_alice"));
     assert_eq!(list[0]["places"], json!(["wa:dm:alice"]));
 
@@ -245,7 +245,7 @@ async fn approvals_list_shows_adapter_hold_and_equals_the_cli_function() {
         resolve_approval_mac_key(&Default::default()),
     );
     assert_eq!(serde_json::to_value(&direct).unwrap(), got["approvals"]);
-    assert_eq!(plugin_for_place("tg:group:1"), "telegram");
+    assert_eq!(plugin_for_place("tg:group:1"), "tg");
     assert_eq!(plugin_for_place("cli:terminal"), "tui");
     env.rt.shutdown().await;
 }
@@ -408,8 +408,8 @@ fn activity_rows_link_message_turn_and_outcome_per_trace() {
     let events = store.read_in_order(None, usize::MAX).unwrap();
     let rows = activity_rows(&events);
     assert_eq!(rows.len(), 2, "{rows:?}");
-    assert_eq!((rows[0].plugin.as_str(), rows[0].outcome.as_str()), ("whatsapp", "replied"));
-    assert_eq!((rows[1].plugin.as_str(), rows[1].outcome.as_str()), ("telegram", "silent"));
+    assert_eq!((rows[0].plugin.as_str(), rows[0].outcome.as_str()), ("wa", "replied"));
+    assert_eq!((rows[1].plugin.as_str(), rows[1].outcome.as_str()), ("tg", "silent"));
     // Rows never carry message text.
     assert!(!serde_json::to_string(&rows).unwrap().contains("hello"));
 }
@@ -427,7 +427,7 @@ async fn activity_list_filters_and_survives_a_restart() {
         let mut c = AdminClient::connect(env.dir.path()).await.unwrap();
         let all = call(&mut c, "activity.list", json!({})).await.unwrap();
         assert_eq!(all["total"], json!(3), "{all}");
-        let only_wa = call(&mut c, "activity.list", json!({ "plugin": "whatsapp" })).await.unwrap();
+        let only_wa = call(&mut c, "activity.list", json!({ "plugin": "wa" })).await.unwrap();
         assert_eq!(only_wa["rows"].as_array().unwrap().len(), 2);
         let held = call(&mut c, "activity.list", json!({ "outcome": "held" })).await.unwrap();
         assert_eq!(held["rows"].as_array().unwrap().len(), 1);
@@ -664,5 +664,53 @@ async fn activity_subscribe_pushes_new_rows_only() {
     assert!(quiet.is_err(), "existing rows must not be re-pushed: {quiet:?}");
     // A new adapter message through the owner's own handle shows up as a row.
     let _ = &env.owner;
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unknown_custom_adapter_body_matrix_resolves_through_body_router() {
+    let ts = now_ms();
+    let env = boot(
+        move |s| {
+            append_held(s, "act-mx-1", "mx:room:alpha", ts);
+            percept_and_outcome(s, "mx:room:alpha", ts + 100, "replied");
+        },
+        false,
+    )
+    .await;
+
+    // Before `body-matrix` connects, fallback uses the place prefix without any hardcoded table.
+    let mut c = AdminClient::connect(env.dir.path()).await.unwrap();
+    let before_approvals = call(&mut c, "approvals.list", Value::Null).await.unwrap();
+    assert_eq!(before_approvals["approvals"][0]["origin"], json!("mx"));
+
+    // Connect unknown custom adapter `body-matrix` owning `mx:room:alpha` via BodyRouter.
+    let (_executed, ctrl) = super::gateway_tests::spawn_ndjson_mock_body(
+        &env.handle,
+        "body-matrix",
+        "mx:room:alpha",
+        "chat.speak",
+        super::gateway_tests::MockBodyBehavior::ImmediateDone,
+    );
+    let _body_tx = ctrl.wait_connected().await;
+
+    let approvals = call(&mut c, "approvals.list", Value::Null).await.unwrap();
+    let list = approvals["approvals"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{approvals}");
+    assert_eq!(list[0]["action_id"], json!("act-mx-1"));
+    assert_eq!(
+        list[0]["origin"],
+        json!("body-matrix"),
+        "place mx:room:alpha must resolve to body-matrix through BodyRouter"
+    );
+
+    let activity = call(&mut c, "activity.list", json!({ "plugin": "body-matrix" }))
+        .await
+        .unwrap();
+    let rows = activity["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{activity}");
+    assert_eq!(rows[0]["plugin"], json!("body-matrix"));
+    assert_eq!(rows[0]["place"], json!("mx:room:alpha"));
+
     env.rt.shutdown().await;
 }

@@ -171,6 +171,7 @@ impl SoulTuningBody {
                     communicative: false,
                     identity_changing: false,
                     irreversible: false,
+                    ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 1,
                 capability_schema_hash: capability_schema_hash(&get_schema),
@@ -186,6 +187,7 @@ impl SoulTuningBody {
                     communicative: false,
                     identity_changing: false,
                     irreversible: false,
+                    ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 1,
                 capability_schema_hash: capability_schema_hash(&list_schema),
@@ -201,6 +203,7 @@ impl SoulTuningBody {
                     communicative: false,
                     identity_changing: true,
                     irreversible: false,
+                    ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 2,
                 capability_schema_hash: capability_schema_hash(&set_schema),

@@ -220,6 +220,7 @@ fn dummy_plugin(
 ) -> PluginConfig {
     PluginConfig {
         id: id.to_owned(),
+        display_name: None,
         enabled,
         kind: PluginKind::Capability,
         transport: BodyTransportConfig::Stdio {
@@ -294,6 +295,7 @@ sleep 2"#;
     let plugins = vec![
         PluginConfig {
             id: "broken-missing-dep".to_owned(),
+            display_name: None,
             enabled: true,
             kind: PluginKind::Capability,
             transport: BodyTransportConfig::Stdio {
@@ -305,6 +307,7 @@ sleep 2"#;
         },
         PluginConfig {
             id: "echo-plugin".to_owned(),
+            display_name: None,
             enabled: true,
             kind: PluginKind::Adapter,
             transport: BodyTransportConfig::Stdio {
@@ -600,6 +603,7 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"body_id":"tg-env-body","protocol_vers
 sleep 2"#;
     let plugins = vec![PluginConfig {
         id: "telegram".to_owned(),
+        display_name: None,
         enabled: true,
         kind: PluginKind::Adapter,
         transport: BodyTransportConfig::Stdio {
@@ -670,6 +674,8 @@ where
                 communicative: true,
                 identity_changing: false,
                 irreversible: false,
+                pin_static_core: cid == "chat.speak",
+                gateway_internal: cid == "approval.prompt",
             },
             typical_latency_ms: 10,
             capability_schema_hash: CapabilitySchemaHash::new("h1"),
@@ -1084,5 +1090,62 @@ account_id = "tg:user:123"
         runtime.shutdown().await;
         let _ = ep_prompt.task.await;
         let _ = ep_plain.task.await;
+    });
+}
+
+#[test]
+fn body_discover_meta_display_name_and_config_display_name_are_captured() {
+    let toml_src = r#"
+version = 1
+
+[plugins.matrix]
+display_name = "Matrix Bridge"
+enabled = true
+kind = "adapter"
+transport = "stdio"
+command = "body-matrix"
+"#;
+    let tmp = TempDir::new().expect("tempdir");
+    let parsed = parse_config_str(
+        toml_src,
+        &tmp.path().join("monoagens.toml"),
+        &tmp.path().join("secrets.toml"),
+    )
+    .expect("parse plugin display_name");
+    let matrix = parsed
+        .plugins
+        .iter()
+        .find(|p| p.id == "matrix")
+        .expect("matrix plugin");
+    assert_eq!(matrix.display_name.as_deref(), Some("Matrix Bridge"));
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let (runtime, _clock, _diag) = start_test_gateway().await;
+        let handle = runtime.handle();
+        let (gw_stream, body_stream) = tokio::io::duplex(64 * 1024);
+        let (gw_r, gw_w) = tokio::io::split(gw_stream);
+        let (body_r, body_w) = tokio::io::split(body_stream);
+        let meta = serde_json::json!({ "display_name": "Matrix Bridge" });
+        let ep = spawn_adapter_with_meta(
+            "body-matrix",
+            vec![PlaceId::new("mx:room:1")],
+            vec!["chat.speak"],
+            Some(meta),
+            body_r,
+            body_w,
+        );
+        let bid = handle
+            .connect_ndjson_body(gw_r, gw_w, Some(BodyId::new("body-matrix")))
+            .await
+            .expect("connect body-matrix");
+        let names = handle.router().body_display_names();
+        assert_eq!(names.get(&bid).map(String::as_str), Some("Matrix Bridge"));
+
+        runtime.shutdown().await;
+        let _ = ep.task.await;
     });
 }

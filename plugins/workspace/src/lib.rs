@@ -158,6 +158,7 @@ impl WorkspaceBody {
                     communicative: false,
                     identity_changing: false,
                     irreversible: false,
+                    ..CapabilityFlags::default()
                 },
                 5u64,
                 false,
@@ -177,6 +178,7 @@ impl WorkspaceBody {
                     communicative: false,
                     identity_changing: false,
                     irreversible: false,
+                    ..CapabilityFlags::default()
                 },
                 10u64,
                 false,
@@ -198,6 +200,7 @@ impl WorkspaceBody {
                     communicative: false,
                     identity_changing: false,
                     irreversible: false,
+                    ..CapabilityFlags::default()
                 },
                 10u64,
                 false,
@@ -220,6 +223,7 @@ impl WorkspaceBody {
                     communicative: false,
                     identity_changing: false,
                     irreversible: false,
+                    ..CapabilityFlags::default()
                 },
                 25u64,
                 false,
@@ -239,6 +243,7 @@ impl WorkspaceBody {
                     communicative: false,
                     identity_changing: false,
                     irreversible: false,
+                    ..CapabilityFlags::default()
                 },
                 15u64,
                 false,
@@ -259,6 +264,7 @@ impl WorkspaceBody {
                     communicative: false,
                     identity_changing: false,
                     irreversible: true,
+                    ..CapabilityFlags::default()
                 },
                 1_000u64,
                 true,

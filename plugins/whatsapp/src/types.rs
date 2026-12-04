@@ -154,16 +154,33 @@ pub fn build_whatsapp_capabilities(places: &[PlaceId]) -> Vec<CapabilityDescript
         communicative: true,
         identity_changing: false,
         irreversible: false,
+        ..CapabilityFlags::default()
+    };
+    let communicative_pinned = CapabilityFlags {
+        communicative: true,
+        identity_changing: false,
+        irreversible: false,
+        pin_static_core: true,
+        gateway_internal: false,
+    };
+    let gateway_internal_comm = CapabilityFlags {
+        communicative: true,
+        identity_changing: false,
+        irreversible: false,
+        pin_static_core: false,
+        gateway_internal: true,
     };
     let irreversible_comm = CapabilityFlags {
         communicative: true,
         identity_changing: false,
         irreversible: true,
+        ..CapabilityFlags::default()
     };
     let non_comm = CapabilityFlags {
         communicative: false,
         identity_changing: false,
         irreversible: false,
+        ..CapabilityFlags::default()
     };
 
     let mut caps = vec![
@@ -173,7 +190,7 @@ pub fn build_whatsapp_capabilities(places: &[PlaceId]) -> Vec<CapabilityDescript
                 "Render a generic pending-approval prompt in WhatsApp with emoji reaction instructions"
                     .to_owned(),
             places: places.to_vec(),
-            flags: communicative,
+            flags: gateway_internal_comm,
             typical_latency_ms: 150,
             capability_schema_hash: capability_schema_hash(&json!({
                 "capability": CAP_APPROVAL_PROMPT,
@@ -209,7 +226,7 @@ pub fn build_whatsapp_capabilities(places: &[PlaceId]) -> Vec<CapabilityDescript
                 "Send WhatsApp text message (or split-bubble chunks <= 4096 bytes) with optional quote-reply and @mentions. Payload: plain text or JSON {\"text\": string, \"reply_to_message_id\"?: string, \"mentions\"?: [string]}"
                     .to_owned(),
             places: places.to_vec(),
-            flags: communicative,
+            flags: communicative_pinned,
             typical_latency_ms: 150,
             capability_schema_hash: capability_schema_hash(&json!({
                 "capability": CAP_CHAT_SPEAK,

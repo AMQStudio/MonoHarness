@@ -64,6 +64,7 @@ fn cap_desc(
             communicative,
             identity_changing,
             irreversible: false,
+            ..CapabilityFlags::default()
         },
         typical_latency_ms: 10,
         capability_schema_hash: CapabilitySchemaHash::new(format!("sha256:{id}")),

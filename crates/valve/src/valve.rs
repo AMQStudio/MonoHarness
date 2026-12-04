@@ -575,7 +575,7 @@ impl Valve {
         let owner = self.snapshot.owner_actor_id.as_ref();
 
         let is_cap_permitted = |cap: &monoagens_protocol::CapabilityDescriptor| -> bool {
-            if cap.id.as_str() == "approval.prompt" {
+            if cap.flags.gateway_internal || cap.id.as_str() == "approval.prompt" {
                 return false;
             }
             if is_owner_or_internal {
@@ -633,7 +633,13 @@ impl Valve {
         if !is_owner_or_internal && let (Some(rbac_cfg), Some(actor)) = (rbac, caller.as_ref()) {
             plan.sections.procedures.retain(|proc_item| {
                 proc_item.required_cap_ids.iter().all(|req_id| {
-                    if req_id.as_str() == "approval.prompt" {
+                    if req_id.as_str() == "approval.prompt"
+                        || self
+                            .snapshot
+                            .capabilities
+                            .get(req_id)
+                            .is_some_and(|d| d.flags.gateway_internal)
+                    {
                         return false;
                     }
                     let id_chg = self
@@ -1766,6 +1772,8 @@ fn infer_capability_flags(cap_id: &str) -> CapabilityFlags {
             || lower.contains("transfer")
             || lower.contains("pay")
             || lower.contains("write"),
+        pin_static_core: cap_id == "chat.speak",
+        gateway_internal: cap_id == "approval.prompt",
     }
 }
 

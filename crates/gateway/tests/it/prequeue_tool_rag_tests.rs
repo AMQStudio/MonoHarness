@@ -526,6 +526,7 @@ fn generate_capability_catalog(n_caps: usize) -> Vec<CapabilityDescriptor> {
                 communicative: false,
                 identity_changing: false,
                 irreversible: false,
+                ..CapabilityFlags::default()
             },
             typical_latency_ms: 25,
             capability_schema_hash: CapabilitySchemaHash::new(schema_hash),
@@ -657,6 +658,8 @@ fn tool_rag_to_core_catalog_merges_multi_body_chat_speak_pins_static_core_and_ex
             communicative: comm,
             identity_changing: false,
             irreversible: false,
+            pin_static_core: id == "chat.speak",
+            gateway_internal: id == "approval.prompt",
         },
         typical_latency_ms: 10,
         capability_schema_hash: CapabilitySchemaHash::new(format!("h:{id}")),

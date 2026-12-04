@@ -6,10 +6,20 @@
         "communicative": {
           "type": "boolean"
         },
+        "gateway_internal": {
+          "default": false,
+          "description": "Gateway-internal primitive (e.g. out-of-band approval prompts) that Core/Valve must never disclose to the model.",
+          "type": "boolean"
+        },
         "identity_changing": {
           "type": "boolean"
         },
         "irreversible": {
+          "type": "boolean"
+        },
+        "pin_static_core": {
+          "default": false,
+          "description": "Pin this capability in Core's static-core tool slots so it is never crowded out by dynamic retrieval.",
           "type": "boolean"
         }
       },

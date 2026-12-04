@@ -499,6 +499,7 @@ pub const COVERAGE_EXCLUSIONS: &[(&str, &str)] = &[
 
 /// Keys edited by a dedicated editor instead of a flat row: key pattern -> editor.
 pub const EDITOR_COVERAGE: &[(&str, &str)] = &[
+    ("plugins.<id>.display_name", "plugin detail"),
     ("plugins.<id>.enabled", "plugin detail"),
     ("plugins.<id>.kind", "plugin detail"),
     ("plugins.<id>.transport", "plugin detail"),
