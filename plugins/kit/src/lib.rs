@@ -12,8 +12,8 @@ pub use cues::{
     HonestCueThresholds, HonestCueTracker,
 };
 pub use runtime::{
-    PersistentBodyRuntime, capability_schema_hash, load_state_dir_from_env, make_refused_receipt,
-    make_terminal_receipt,
+    IDEMPOTENCY_CACHE_MAX_ENTRIES, IDEMPOTENCY_CACHE_TTL_MS, PersistentBodyRuntime,
+    capability_schema_hash, load_state_dir_from_env, make_refused_receipt, make_terminal_receipt,
 };
 pub use split_bubble::{
     BargeInToken, BubbleSender, EchoRecord, EchoRegistry, SplitBubbleOutcome, SplitError,

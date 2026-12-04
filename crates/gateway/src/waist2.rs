@@ -867,8 +867,11 @@ impl BodyRouter {
                     "body stream closed",
                 )));
             }
-            if let Some(bid) = body_slot_r.lock().expect("body_slot lock").clone() {
-                router_r.handle_body_disconnect(&bid, "body stream closed unexpectedly");
+            let disconnected_bid = body_slot_r.lock().expect("body_slot lock").clone();
+            if let Some(bid) = disconnected_bid {
+                router_r
+                    .handle_body_disconnect_async(&bid, "body stream closed unexpectedly")
+                    .await;
             }
         });
 
@@ -967,14 +970,12 @@ impl BodyRouter {
             capabilities: caps,
             timestamp_ms: self.clock.now(),
         };
-        if let Err(err) = self.ingress.try_submit(Input::BodyState(body_state)) {
-            self.diagnostics.log(
-                self.clock.now(),
-                LogLevel::Warn,
-                "gateway.body",
-                &format!("back-pressure submitting BodyState for '{body_id}': {err}"),
-            );
-        }
+        self.submit_reliable(
+            Input::BodyState(body_state),
+            "gateway.body",
+            &format!("failed to submit BodyState Ready for '{body_id}'"),
+        )
+        .await;
 
         Ok(body_id)
     }
@@ -1055,7 +1056,7 @@ impl BodyRouter {
                 self.handle_percept_emit(rpc_id.clone(), params, body_id)
                     .await
             }
-            "action/receipt" => self.handle_action_receipt(rpc_id.clone(), params),
+            "action/receipt" => self.handle_action_receipt(rpc_id.clone(), params).await,
             "body/heartbeat" => self.handle_body_heartbeat(rpc_id.clone(), params),
             "blob/put" => self.handle_blob_put(rpc_id.clone(), params),
             "blob/get" => self.handle_blob_get(rpc_id.clone(), params),
@@ -1223,7 +1224,15 @@ impl BodyRouter {
 
         // Seam 4.5: pre-queue embedder if wired; outages/timeouts degrade cleanly to vector-less percepts.
         if let Some(service) = &self.seams.pre_queue_service {
-            let _ = service.enrich_percept_async(&mut percept).await;
+            let report = service.enrich_percept_async(&mut percept).await;
+            if let Some(reason) = report.degraded_reason {
+                self.diagnostics.log(
+                    self.clock.now(),
+                    LogLevel::Warn,
+                    "gateway.embedder",
+                    &format!("pre-queue embedder degraded (continuing vector-less): {reason}"),
+                );
+            }
         } else if let Some(embed_seam) = &self.seams.pre_queue_index
             && let Err(err) = embed_seam
                 .lock()
@@ -1281,7 +1290,7 @@ impl BodyRouter {
         .ok()
     }
 
-    fn handle_action_receipt(&self, rpc_id: Option<RpcId>, params: Value) -> Option<String> {
+    async fn handle_action_receipt(&self, rpc_id: Option<RpcId>, params: Value) -> Option<String> {
         let parsed: ActionReceiptParams = match serde_json::from_value(params) {
             Ok(p) => p,
             Err(err) => {
@@ -1312,17 +1321,13 @@ impl BodyRouter {
             .try_settle(&parsed.receipt.action_id, parsed.receipt.clone())
         {
             SettlementOutcome::SettledFirst(receipt) => {
-                if let Err(err) = self.ingress.try_submit(Input::Receipt(receipt)) {
-                    self.diagnostics.log(
-                        self.clock.now(),
-                        LogLevel::Error,
-                        "gateway.receipt",
-                        &format!("failed to enqueue receipt: {err}"),
-                    );
-                    false
-                } else {
-                    true
-                }
+                let action_id = receipt.action_id.clone();
+                self.submit_reliable(
+                    Input::Receipt(receipt),
+                    "gateway.receipt",
+                    &format!("failed to enqueue receipt for action '{action_id}'"),
+                )
+                .await
             }
             SettlementOutcome::AlreadySettledOrUnknown => {
                 self.diagnostics.log(
@@ -1497,9 +1502,58 @@ impl BodyRouter {
         }
     }
 
+    /// Async variant of [`Self::handle_body_disconnect`] using bounded retry on backpressure.
+    pub async fn handle_body_disconnect_async(&self, body_id: &BodyId, reason: &str) {
+        if let Some((unknown_receipts, stopped)) = self.prepare_body_disconnect(body_id, reason) {
+            for receipt in unknown_receipts {
+                let action_id = receipt.action_id.clone();
+                self.submit_reliable(
+                    Input::Receipt(receipt),
+                    "gateway.receipt",
+                    &format!("failed to submit crash unknown receipt for action '{action_id}'"),
+                )
+                .await;
+            }
+            self.submit_reliable(
+                Input::BodyState(stopped),
+                "gateway.body",
+                &format!("failed to submit BodyState::Stopped for '{body_id}'"),
+            )
+            .await;
+        }
+    }
+
     /// Removes a crashed/disconnected body from routing, logs the failure for the owner,
     /// settles all its pending actions ONCE as `unknown`, and notifies Core (`BodyStatus::Stopped`).
     pub fn handle_body_disconnect(&self, body_id: &BodyId, reason: &str) {
+        if let Some((unknown_receipts, stopped)) = self.prepare_body_disconnect(body_id, reason) {
+            for receipt in unknown_receipts {
+                let action_id = receipt.action_id.clone();
+                if let Err(err) = self.ingress.try_submit(Input::Receipt(receipt)) {
+                    self.diagnostics.log(
+                        self.clock.now(),
+                        LogLevel::Error,
+                        "gateway.receipt",
+                        &format!("failed to submit crash unknown receipt for action '{action_id}': {err}"),
+                    );
+                }
+            }
+            if let Err(err) = self.ingress.try_submit(Input::BodyState(stopped)) {
+                self.diagnostics.log(
+                    self.clock.now(),
+                    LogLevel::Error,
+                    "gateway.body",
+                    &format!("failed to submit BodyState::Stopped for '{body_id}': {err}"),
+                );
+            }
+        }
+    }
+
+    fn prepare_body_disconnect(
+        &self,
+        body_id: &BodyId,
+        reason: &str,
+    ) -> Option<(Vec<Receipt>, BodyState)> {
         let (removed, intentional) = {
             let mut st = self.inner.lock().expect("router lock");
             let conn = st.bodies.remove(body_id);
@@ -1507,53 +1561,44 @@ impl BodyRouter {
             (conn.is_some(), st.stopping.remove(body_id))
         };
 
-        if removed {
-            self.commands
-                .lock()
-                .expect("commands lock")
-                .unregister_plugin_commands(body_id);
-            if let Some(service) = &self.seams.pre_queue_service {
-                service.remove_body_capabilities(body_id);
-            }
-            if let Some(index) = &self.seams.pre_queue_index {
-                index
-                    .lock()
-                    .expect("pre_queue_index lock")
-                    .remove_body_capabilities(body_id);
-            }
-
-            let now = self.clock.now();
-            if !intentional {
-                // An intentional stop is reported once by the supervisor (info), not here.
-                self.diagnostics.log(
-                    now,
-                    LogLevel::Error,
-                    "gateway.body",
-                    &format!("body '{body_id}' disconnected/crashed: {reason}"),
-                );
-            }
-
-            let unknown_receipts = self.settlement.settle_crashed_body(body_id, now, reason);
-            for receipt in unknown_receipts {
-                if let Err(err) = self.ingress.try_submit(Input::Receipt(receipt)) {
-                    self.diagnostics.log(
-                        self.clock.now(),
-                        LogLevel::Error,
-                        "gateway.receipt",
-                        &format!("failed to submit crash unknown receipt: {err}"),
-                    );
-                }
-            }
-
-            let stopped = BodyState {
-                protocol_version: CURRENT_PROTOCOL_VERSION,
-                body_id: body_id.clone(),
-                status: BodyStatus::Stopped,
-                capabilities: Vec::new(),
-                timestamp_ms: now,
-            };
-            let _ = self.ingress.try_submit(Input::BodyState(stopped));
+        if !removed {
+            return None;
         }
+
+        self.commands
+            .lock()
+            .expect("commands lock")
+            .unregister_plugin_commands(body_id);
+        if let Some(service) = &self.seams.pre_queue_service {
+            service.remove_body_capabilities(body_id);
+        }
+        if let Some(index) = &self.seams.pre_queue_index {
+            index
+                .lock()
+                .expect("pre_queue_index lock")
+                .remove_body_capabilities(body_id);
+        }
+
+        let now = self.clock.now();
+        if !intentional {
+            // An intentional stop is reported once by the supervisor (info), not here.
+            self.diagnostics.log(
+                now,
+                LogLevel::Error,
+                "gateway.body",
+                &format!("body '{body_id}' disconnected/crashed: {reason}"),
+            );
+        }
+
+        let unknown_receipts = self.settlement.settle_crashed_body(body_id, now, reason);
+        let stopped = BodyState {
+            protocol_version: CURRENT_PROTOCOL_VERSION,
+            body_id: body_id.clone(),
+            status: BodyStatus::Stopped,
+            capabilities: Vec::new(),
+            timestamp_ms: now,
+        };
+        Some((unknown_receipts, stopped))
     }
 
     /// Spawns a bounded async task to dispatch `action` to the body owning its primary place,
@@ -1678,7 +1723,13 @@ impl BodyRouter {
                 TerminationReason::Normal,
                 self.clock.now(),
             );
-            let _ = self.ingress.try_submit(Input::Receipt(receipt));
+            let action_id = receipt.action_id.clone();
+            self.submit_reliable(
+                Input::Receipt(receipt),
+                "gateway.receipt",
+                &format!("failed to submit refusal receipt for action '{action_id}'"),
+            )
+            .await;
             return;
         };
 
@@ -1731,7 +1782,7 @@ impl BodyRouter {
         {
             Ok(exec_res) => {
                 if let Some(receipt) = exec_res.receipt {
-                    self.settle_and_submit(&action.action_id, receipt);
+                    self.settle_and_submit(&action.action_id, receipt).await;
                     return;
                 }
                 if !exec_res.accepted {
@@ -1745,7 +1796,7 @@ impl BodyRouter {
                         TerminationReason::Normal,
                         self.clock.now(),
                     );
-                    self.settle_and_submit(&action.action_id, receipt);
+                    self.settle_and_submit(&action.action_id, receipt).await;
                     return;
                 }
 
@@ -1770,7 +1821,12 @@ impl BodyRouter {
                                     "gateway.action",
                                     &format!("action '{}' timed out after {}ms on body '{}'", action.action_id, timeout_ms, body_id),
                                 );
-                                let _ = self.ingress.try_submit(Input::Receipt(r));
+                                self.submit_reliable(
+                                    Input::Receipt(r),
+                                    "gateway.receipt",
+                                    &format!("failed to submit timeout receipt for action '{}'", action.action_id),
+                                )
+                                .await;
                             }
                             return;
                         }
@@ -1791,11 +1847,17 @@ impl BodyRouter {
                             action.action_id, timeout_ms, body_id
                         ),
                     );
-                    let _ = self.ingress.try_submit(Input::Receipt(r));
+                    self.submit_reliable(
+                        Input::Receipt(r),
+                        "gateway.receipt",
+                        &format!("failed to submit execute-timeout receipt for action '{}'", action.action_id),
+                    )
+                    .await;
                 }
             }
             Err(BodyRpcError::Disconnected) | Err(BodyRpcError::Transport(_)) => {
-                self.handle_body_disconnect(&body_id, "body disconnected during action/execute");
+                self.handle_body_disconnect_async(&body_id, "body disconnected during action/execute")
+                    .await;
             }
             Err(BodyRpcError::Protocol(werr)) => {
                 let outcome = if werr.code == -32001 {
@@ -1813,7 +1875,7 @@ impl BodyRouter {
                     TerminationReason::Normal,
                     self.clock.now(),
                 );
-                self.settle_and_submit(&action.action_id, receipt);
+                self.settle_and_submit(&action.action_id, receipt).await;
             }
             Err(BodyRpcError::Serialization(detail)) => {
                 let receipt = make_terminal_receipt(
@@ -1826,14 +1888,40 @@ impl BodyRouter {
                     TerminationReason::Normal,
                     self.clock.now(),
                 );
-                self.settle_and_submit(&action.action_id, receipt);
+                self.settle_and_submit(&action.action_id, receipt).await;
             }
         }
     }
 
-    fn settle_and_submit(&self, action_id: &ActionId, receipt: Receipt) {
+    async fn settle_and_submit(&self, action_id: &ActionId, receipt: Receipt) {
         if let SettlementOutcome::SettledFirst(r) = self.settlement.try_settle(action_id, receipt) {
-            let _ = self.ingress.try_submit(Input::Receipt(r));
+            self.submit_reliable(
+                Input::Receipt(r),
+                "gateway.receipt",
+                &format!("failed to submit settled receipt for action '{action_id}'"),
+            )
+            .await;
+        }
+    }
+
+    async fn submit_reliable(&self, input: Input, component: &str, context: &str) -> bool {
+        const INGRESS_SUBMIT_MAX_RETRIES: usize = 10;
+        const INGRESS_SUBMIT_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(5);
+        match self
+            .ingress
+            .submit_with_retry(input, INGRESS_SUBMIT_MAX_RETRIES, INGRESS_SUBMIT_RETRY_DELAY)
+            .await
+        {
+            Ok(_) => true,
+            Err(err) => {
+                self.diagnostics.log(
+                    self.clock.now(),
+                    LogLevel::Error,
+                    component,
+                    &format!("{context}: {err}"),
+                );
+                false
+            }
         }
     }
 

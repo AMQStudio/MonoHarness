@@ -2,18 +2,20 @@
 //! and clean lifecycle management.
 
 use core::fmt;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use monoagens_core::neural::{ComputeTier, NeuralModel};
 use monoagens_core::{
-    Core, CoreConfig, CoreError, DoorDecision, Effect, EventRecord, Input, QueueClass,
-    QueueOverflow, Store, StoreError, ThreeClassQueue,
+    ContextPlan, ContextSlotKind, Core, CoreConfig, CoreError, DoorDecision, Effect, EventKind,
+    EventRecord, Input, ModelPurpose, NumericFeatures, QueueClass, QueueOverflow, Store,
+    StoreError, ThreeClassQueue, enforce_context_budget, segment_from_event,
 };
 use monoagens_protocol::{
-    ApprovalResolveParams, ApprovalResolveResult, BodyId, Time, Waist2Error,
+    ActorId, ApprovalResolveParams, ApprovalResolveResult, Audience, BodyId, EventId,
+    OpaquePayload, OriginActor, PlaceId, Taint, Time, Waist2Error,
 };
-use monoagens_reason::{InfoGapClassifier, ModelProvider, ReasoningEffort, SecretString};
+use monoagens_reason::{InfoGapClassifier, ModelProvider, ReasoningEffort, SecretString, TokenUsage};
 use monoagens_store::{ConfigLoadError, SegmentedStore, StoreConfig};
 use tokio::sync::{Notify, mpsc, oneshot};
 
@@ -31,7 +33,8 @@ use crate::plugins::{
 };
 use crate::prequeue::{PreQueueService, build_embedder_from_config_async};
 use crate::provider::{
-    DailyBudgetTracker, GatewayModelExecutor, LiveModel, TurnRegistry, build_model_routes_async,
+    DailyBudgetTracker, GatewayModelExecutor, LiveModel, PersistedModelUsage, TurnRegistry,
+    build_model_routes_async, purpose_from_name,
 };
 use crate::seams::{DoorController, GatewaySeams};
 use crate::waist2::{BodyRouter, BodyRpcError};
@@ -114,6 +117,8 @@ pub struct IngressEnvelope {
 pub struct IngressQueue {
     queue: Arc<Mutex<ThreeClassQueue<IngressEnvelope>>>,
     notify: Arc<Notify>,
+    drained: Arc<Notify>,
+    closed: Arc<AtomicBool>,
 }
 
 impl Default for IngressQueue {
@@ -129,13 +134,58 @@ impl IngressQueue {
         Self {
             queue: Arc::new(Mutex::new(ThreeClassQueue::new())),
             notify: Arc::new(Notify::new()),
+            drained: Arc::new(Notify::new()),
+            closed: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Marks the ingress queue closed (owner task exited) and wakes any waiting submitters.
+    pub fn mark_closed(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.drained.notify_waiters();
     }
 
     /// Enqueues `input` into its priority class (`A > B > C`), returning [`GatewayError::QueueOverflow`]
     /// immediately if that class is full (never silently dropping).
     pub fn try_submit(&self, input: Input) -> Result<QueueClass, GatewayError> {
         self.try_submit_with_ack(input, None)
+    }
+
+    /// Submits `input` with a bounded retry loop on transient queue backpressure, failing
+    /// immediately if the owner runtime has shut down (`GatewayError::OwnerExited`).
+    pub async fn submit_with_retry(
+        &self,
+        input: Input,
+        max_retries: usize,
+        retry_delay: std::time::Duration,
+    ) -> Result<QueueClass, GatewayError> {
+        let class = input.queue_class();
+        let mut opt_input = Some(input);
+        for attempt in 0..=max_retries {
+            if self.closed.load(Ordering::Acquire) {
+                return Err(GatewayError::OwnerExited);
+            }
+            {
+                let mut q = self.queue.lock().expect("ingress queue lock");
+                if q.class_len(class) < class.capacity() {
+                    let item = opt_input.take().expect("input present before push");
+                    q.push(class, IngressEnvelope { input: item, ack: None })?;
+                    drop(q);
+                    self.notify.notify_one();
+                    return Ok(class);
+                }
+            }
+            if attempt == max_retries {
+                let cap = class.capacity();
+                return Err(GatewayError::QueueOverflow(QueueOverflow {
+                    class,
+                    capacity: cap,
+                    current_len: cap,
+                }));
+            }
+            let _ = tokio::time::timeout(retry_delay, self.drained.notified()).await;
+        }
+        unreachable!("loop returns on attempt == max_retries")
     }
 
     /// Enqueues `input` with an optional completion ack sender.
@@ -154,7 +204,11 @@ impl IngressQueue {
 
     /// Pops the highest-priority item (`A > B > C`).
     pub fn try_pop(&self) -> Option<(QueueClass, IngressEnvelope)> {
-        self.queue.lock().expect("ingress queue lock").pop()
+        let popped = self.queue.lock().expect("ingress queue lock").pop();
+        if popped.is_some() {
+            self.drained.notify_waiters();
+        }
+        popped
     }
 
     /// Returns total queued items across all 3 classes.
@@ -257,6 +311,7 @@ pub struct GatewayHandle {
     diagnostics: DiagnosticSink,
     cues: CueRecorder,
     budget: DailyBudgetTracker,
+    usage_tx: mpsc::UnboundedSender<PersistedModelUsage>,
     clock: Arc<dyn Clock>,
     seams: GatewaySeams,
     ownership_stats: OwnershipStats,
@@ -570,6 +625,20 @@ impl GatewayHandle {
         &self.live_model
     }
 
+    /// Returns a metered `(provider, model)` route for [`ModelPurpose::Classify`] (used by
+    /// out-of-band callers such as the TUI chat titler) so usage is recorded in
+    /// [`DailyBudgetTracker`] and persisted to the event log.
+    #[must_use]
+    pub fn metered_classify_route(&self) -> (Arc<dyn ModelProvider>, String) {
+        self.live_model.metered_route_for(
+            ModelPurpose::Classify,
+            self.budget.clone(),
+            self.diagnostics.clone(),
+            Arc::clone(&self.clock),
+            Some(self.usage_tx.clone()),
+        )
+    }
+
     /// Rebuilds the main and per-purpose providers from `config` + `secrets` and swaps them in
     /// live: the next model request uses them, in-flight calls finish on the old provider.
     /// On error the previous routes stay in place.
@@ -696,6 +765,7 @@ impl GatewayRuntime {
             .await
             .map_err(|e| GatewayError::ProviderInit(e.to_string()))?;
 
+        let (usage_tx, usage_rx) = mpsc::unbounded_channel();
         let budget = DailyBudgetTracker::new(options.clock.now(), config.model.daily_token_budget);
         let model_exec = GatewayModelExecutor::with_routes(
             routes,
@@ -704,7 +774,8 @@ impl GatewayRuntime {
             options.diagnostics.clone(),
             options.cues.clone(),
             Arc::clone(&options.clock),
-        );
+        )
+        .with_usage_sink(usage_tx.clone());
 
         let turns = model_exec.turns().clone();
         let live_model = model_exec.live_model().clone();
@@ -734,6 +805,7 @@ impl GatewayRuntime {
             doors,
             ingress: ingress.clone(),
             control_rx,
+            usage_rx,
             router: router.clone(),
             model_exec,
             budget: budget.clone(),
@@ -771,6 +843,7 @@ impl GatewayRuntime {
             diagnostics: options.diagnostics,
             cues: options.cues,
             budget,
+            usage_tx,
             clock: options.clock,
             seams: seams_for_handle,
             ownership_stats,
@@ -866,6 +939,7 @@ struct OwnerTaskContext<D: DoorController> {
     doors: D,
     ingress: IngressQueue,
     control_rx: mpsc::UnboundedReceiver<ControlCommand>,
+    usage_rx: mpsc::UnboundedReceiver<PersistedModelUsage>,
     router: BodyRouter,
     model_exec: GatewayModelExecutor,
     budget: DailyBudgetTracker,
@@ -873,6 +947,43 @@ struct OwnerTaskContext<D: DoorController> {
     clock: Arc<dyn Clock>,
     stats: OwnershipStats,
     pre_queue_service: Option<Arc<PreQueueService>>,
+}
+
+struct IngressCloseGuard(IngressQueue);
+
+impl Drop for IngressCloseGuard {
+    fn drop(&mut self) {
+        self.0.mark_closed();
+    }
+}
+
+type WakeKey = (PlaceId, Vec<ActorId>);
+
+fn wake_key_for_plan(plan: &ContextPlan) -> Option<WakeKey> {
+    let place = plan
+        .place
+        .clone()
+        .or_else(|| plan.visible_scope.as_ref().and_then(|s| s.target_place.clone()))?;
+    let mut members: Vec<ActorId> = plan
+        .visible_scope
+        .as_ref()
+        .map(|s| s.audience.members.iter().cloned().collect())
+        .unwrap_or_default();
+    members.sort();
+    members.dedup();
+    Some((place, members))
+}
+
+#[derive(Default)]
+struct WakeSlot {
+    active_request_id: Option<EventId>,
+    pending_plan: Option<ContextPlan>,
+}
+
+#[derive(Default)]
+struct WakeCoordinator {
+    slots: std::collections::HashMap<WakeKey, WakeSlot>,
+    request_to_key: std::collections::HashMap<EventId, WakeKey>,
 }
 
 fn load_neural_model_at_edge(
@@ -916,6 +1027,8 @@ async fn run_core_owner_task<S, F, D>(
     F: FnOnce() -> Result<S, StoreError>,
     D: DoorController,
 {
+    let _ingress_close_guard = IngressCloseGuard(ctx.ingress.clone());
+
     let store = match open_store() {
         Ok(s) => s,
         Err(err) => {
@@ -932,16 +1045,23 @@ async fn run_core_owner_task<S, F, D>(
         }
     };
 
-    let (used, limit) = ctx.budget.snapshot(ctx.clock.now());
+    let startup_now = ctx.clock.now();
+    let startup_events = core
+        .store()
+        .read_in_order(None, usize::MAX)
+        .unwrap_or_default();
+    seed_budget_from_events(&ctx.budget, &startup_events, startup_now);
+
+    let (used, limit) = ctx.budget.snapshot(startup_now);
     core.set_daily_budget(used as f64, limit as f64);
     if let Some(ig) = core.neural_model().and_then(|m| m.info_gap.as_ref()) {
         core.set_dialogue_act_head(Some(ig.to_frozen_head()));
     }
 
-    if let Ok(events) = core.store().read_in_order(None, usize::MAX) {
-        ctx.doors.replay_from_store_events(&events);
-    }
+    ctx.doors.replay_from_store_events(&startup_events);
     ctx.doors.sync_state_epoch(core.state().epoch);
+
+    let mut wake_coord = WakeCoordinator::default();
 
     if core.state().startup_recovery_pending {
         let now = ctx.clock.now();
@@ -957,7 +1077,9 @@ async fn run_core_owner_task<S, F, D>(
         ctx.stats.exit_step();
         persist_door_approval_events(&mut core, &mut ctx);
         match recovery_res {
-            Ok(effects) => spawn_effects(&core, &ctx, effects),
+            Ok(effects) => {
+                dispatch_step_effects(&mut core, &mut ctx, &mut wake_coord, effects, None, now);
+            }
             Err(err) => {
                 ctx.diagnostics.log(
                     now,
@@ -996,6 +1118,13 @@ async fn run_core_owner_task<S, F, D>(
             let prev_seq = core.state().last_seq;
             let is_tick = matches!(env.input, Input::Tick);
             let is_body_state = matches!(env.input, Input::BodyState(_));
+            let finished_wake = match &env.input {
+                Input::ModelResult { request_id, .. } => Some((*request_id, false)),
+                Input::ModelFailure { request_id, reason } => {
+                    Some((*request_id, reason == crate::provider::CANCELLED_BY_OWNER))
+                }
+                _ => None,
+            };
             ctx.stats.enter_step();
             let step_res = core.step(env.input, now, &mut ctx.doors);
             ctx.stats.exit_step();
@@ -1026,7 +1155,14 @@ async fn run_core_owner_task<S, F, D>(
                         &mut guest_notice_cooldown,
                     );
                     let effects_spawned = effects.len();
-                    spawn_effects(&core, &ctx, effects);
+                    dispatch_step_effects(
+                        &mut core,
+                        &mut ctx,
+                        &mut wake_coord,
+                        effects,
+                        finished_wake,
+                        now,
+                    );
                     if !is_tick {
                         last_fired_due = None;
                     }
@@ -1045,6 +1181,16 @@ async fn run_core_owner_task<S, F, D>(
                         "gateway.core",
                         &format!("Core::step failed: {msg}"),
                     );
+                    if let Some(finished) = finished_wake {
+                        dispatch_step_effects(
+                            &mut core,
+                            &mut ctx,
+                            &mut wake_coord,
+                            Vec::new(),
+                            Some(finished),
+                            now,
+                        );
+                    }
                     if let Some(ack) = env.ack {
                         let _ = ack.send(Err(GatewayError::Core(msg)));
                     }
@@ -1052,9 +1198,10 @@ async fn run_core_owner_task<S, F, D>(
             }
         }
 
-        // 2. Drain non-blocking control commands before sleeping.
+        // 2. Drain pending model usage events and non-blocking control commands before sleeping.
+        drain_pending_usage(&mut core, &mut ctx);
         while let Ok(cmd) = ctx.control_rx.try_recv() {
-            if handle_control_command(cmd, &mut core, &mut ctx) {
+            if handle_control_command(cmd, &mut core, &mut ctx, &mut wake_coord) {
                 return;
             }
         }
@@ -1067,7 +1214,7 @@ async fn run_core_owner_task<S, F, D>(
             last_fired_due = None;
         }
 
-        // 4. Wait for next ingress, control command, or Core::next_due() timer.
+        // 4. Wait for next ingress, usage event, control command, or Core::next_due() timer.
         let due_fut = async {
             match active_due {
                 Some(deadline) => ctx.clock.sleep_until(deadline).await,
@@ -1080,14 +1227,19 @@ async fn run_core_owner_task<S, F, D>(
             cmd = ctx.control_rx.recv() => {
                 match cmd {
                     Some(c) => {
-                        if handle_control_command(c, &mut core, &mut ctx) {
+                        if handle_control_command(c, &mut core, &mut ctx, &mut wake_coord) {
                             return;
                         }
                     }
                     None => {
+                        drain_pending_usage(&mut core, &mut ctx);
                         return;
                     }
                 }
+            }
+            Some(usage) = ctx.usage_rx.recv() => {
+                persist_model_usage(&mut core, &ctx, usage);
+                drain_pending_usage(&mut core, &mut ctx);
             }
             _ = ctx.ingress.notified() => {}
             _ = due_fut => {
@@ -1128,6 +1280,7 @@ fn handle_control_command<S: Store, D: DoorController>(
     cmd: ControlCommand,
     core: &mut Core<S>,
     ctx: &mut OwnerTaskContext<D>,
+    wake_coord: &mut WakeCoordinator,
 ) -> bool {
     match cmd {
         ControlCommand::ReadEvents { reply } => {
@@ -1223,7 +1376,7 @@ fn handle_control_command<S: Store, D: DoorController>(
                             ctx.stats.exit_step();
                             persist_door_approval_events(core, ctx);
                             if let Ok(effects) = step_res {
-                                spawn_effects(core, ctx, effects);
+                                dispatch_step_effects(core, ctx, wake_coord, effects, None, now);
                             }
                         }
                         Ok(ok_res)
@@ -1239,6 +1392,7 @@ fn handle_control_command<S: Store, D: DoorController>(
             false
         }
         ControlCommand::Shutdown { reply } => {
+            drain_pending_usage(core, ctx);
             let _ = reply.send(());
             true
         }
@@ -1358,41 +1512,355 @@ fn maybe_send_user_visible_fallbacks<D: DoorController>(
     }
 }
 
-fn spawn_effects<S: Store, D: DoorController>(
-    core: &Core<S>,
-    ctx: &OwnerTaskContext<D>,
-    effects: Vec<Effect>,
+fn seed_budget_from_events(
+    budget: &DailyBudgetTracker,
+    events: &[EventRecord],
+    now: Time,
 ) {
+    let today = now.as_millis() / 86_400_000;
+    for ev in events {
+        if ev.kind != EventKind::ModelCall {
+            continue;
+        }
+        let Ok(rec) = serde_json::from_slice::<PersistedModelUsage>(ev.payload.as_bytes()) else {
+            continue;
+        };
+        if rec.timestamp_ms / 86_400_000 != today {
+            continue;
+        }
+        let purpose = purpose_from_name(&rec.purpose).unwrap_or(ModelPurpose::Reason);
+        let usage = TokenUsage {
+            input_tokens: rec.input_tokens,
+            output_tokens: rec.output_tokens,
+            cached_tokens: rec.cached_tokens,
+            reasoning_tokens: None,
+            total_tokens: rec.total_tokens,
+        };
+        let _ = budget.record_call(
+            Time::from_millis(rec.timestamp_ms),
+            purpose,
+            &rec.provider,
+            &rec.model,
+            Some(usage),
+        );
+    }
+}
+
+fn persist_model_usage<S: Store, D: DoorController>(
+    core: &mut Core<S>,
+    ctx: &OwnerTaskContext<D>,
+    usage: PersistedModelUsage,
+) {
+    let Ok(bytes) = serde_json::to_vec(&usage) else {
+        return;
+    };
+    let rec = EventRecord::new_root(
+        EventKind::ModelCall,
+        Time::from_millis(usage.timestamp_ms),
+        ActorId::new("gateway"),
+        PlaceId::new("gateway:model"),
+        Audience::new([core.state().soul_actor_id.clone()]),
+        OriginActor::new(core.state().soul_actor_id.clone()),
+        Taint::Trusted,
+        NumericFeatures::default(),
+        OpaquePayload::from_bytes(bytes),
+        Vec::new(),
+        None,
+    );
+    if let Err(err) = core.store_mut().append(rec) {
+        ctx.diagnostics.log(
+            ctx.clock.now(),
+            LogLevel::Error,
+            "gateway.budget",
+            &format!("failed to persist model usage event: {err}"),
+        );
+    }
+}
+
+fn drain_pending_usage<S: Store, D: DoorController>(
+    core: &mut Core<S>,
+    ctx: &mut OwnerTaskContext<D>,
+) {
+    while let Ok(usage) = ctx.usage_rx.try_recv() {
+        persist_model_usage(core, ctx, usage);
+    }
+}
+
+fn dispatch_step_effects<S: Store, D: DoorController>(
+    core: &mut Core<S>,
+    ctx: &mut OwnerTaskContext<D>,
+    wake_coord: &mut WakeCoordinator,
+    effects: Vec<Effect>,
+    finished_wake: Option<(EventId, bool)>,
+    now: Time,
+) {
+    let finished_key = finished_wake.and_then(|(req_id, cancelled)| {
+        let key = wake_coord.request_to_key.remove(&req_id);
+        if cancelled
+            && let Some(ref k) = key
+            && let Some(slot) = wake_coord.slots.get_mut(k)
+        {
+            slot.pending_plan = None;
+        }
+        key.map(|k| (req_id, k))
+    });
+
     for effect in effects {
         match effect {
             Effect::Model { purpose, plan } => {
-                let mut req = ctx.model_exec.prepare_request(purpose, &plan, core.store());
-                if let Some(tier) = plan.compute_tier {
-                    req.reasoning_effort = Some(map_compute_tier_to_reasoning_effort(tier));
+                if purpose != ModelPurpose::Reason {
+                    spawn_model_effect(core, ctx, purpose, plan);
+                    continue;
                 }
-                let exec = ctx.model_exec.clone();
-                let ingress = ctx.ingress.clone();
-                let diagnostics = ctx.diagnostics.clone();
-                let clock = Arc::clone(&ctx.clock);
-                tokio::spawn(async move {
-                    // `None`: the owner cancelled; the cancel path already submitted the failure.
-                    if let Some(input) = exec.execute_prepared_cancellable(req).await
-                        && let Err(err) = ingress.try_submit(input)
-                    {
-                        diagnostics.log(
-                            clock.now(),
-                            LogLevel::Error,
-                            "gateway.model",
-                            &format!("failed to enqueue model result into ingress: {err}"),
-                        );
+                let Some(key) = wake_key_for_plan(&plan) else {
+                    spawn_model_effect(core, ctx, purpose, plan);
+                    continue;
+                };
+                let slot = wake_coord.slots.entry(key.clone()).or_default();
+                let is_chain_continuation = finished_key
+                    .as_ref()
+                    .is_some_and(|(fin_id, fin_key)| {
+                        fin_key == &key && slot.active_request_id == Some(*fin_id)
+                    });
+                if is_chain_continuation {
+                    slot.active_request_id = plan.trigger_event_id;
+                    if let Some(rid) = plan.trigger_event_id {
+                        wake_coord.request_to_key.insert(rid, key);
                     }
-                });
+                    spawn_model_effect(core, ctx, purpose, plan);
+                } else if slot.active_request_id.is_some() {
+                    // Another wake is already in-flight for this (place, audience):
+                    // buffer the latest plan as pending coalesced wake without spawning concurrently.
+                    slot.pending_plan = Some(plan);
+                } else {
+                    slot.active_request_id = plan.trigger_event_id;
+                    if let Some(rid) = plan.trigger_event_id {
+                        wake_coord.request_to_key.insert(rid, key);
+                    }
+                    spawn_model_effect(core, ctx, purpose, plan);
+                }
             }
             Effect::Dispatch(action) => {
                 ctx.router.spawn_dispatch_action(action);
             }
         }
     }
+
+    if let Some((fin_id, key)) = finished_key {
+        let mut spawn_coalesced: Option<ContextPlan> = None;
+        let mut remove_slot = false;
+        if let Some(slot) = wake_coord.slots.get_mut(&key)
+            && slot.active_request_id == Some(fin_id)
+        {
+            slot.active_request_id = None;
+            if let Some(mut coalesced) = slot.pending_plan.take() {
+                if refresh_coalesced_plan(core, ctx, &mut coalesced, now) {
+                    slot.active_request_id = coalesced.trigger_event_id;
+                    if let Some(rid) = coalesced.trigger_event_id {
+                        wake_coord.request_to_key.insert(rid, key.clone());
+                    }
+                    spawn_coalesced = Some(coalesced);
+                } else if slot.pending_plan.is_none() {
+                    remove_slot = true;
+                }
+            } else {
+                remove_slot = true;
+            }
+        }
+        if remove_slot {
+            wake_coord.slots.remove(&key);
+        }
+        if let Some(plan) = spawn_coalesced {
+            spawn_model_effect(core, ctx, ModelPurpose::Reason, plan);
+        }
+    }
+}
+
+fn refresh_coalesced_plan<S: Store, D: DoorController>(
+    core: &mut Core<S>,
+    ctx: &mut OwnerTaskContext<D>,
+    plan: &mut ContextPlan,
+    now: Time,
+) -> bool {
+    const PLACE_TAIL_LIMIT: usize = 16;
+
+    let Some(place) = plan
+        .place
+        .as_ref()
+        .or_else(|| plan.visible_scope.as_ref().and_then(|s| s.target_place.as_ref()))
+        .cloned()
+    else {
+        return true;
+    };
+    let Some(scope) = plan.visible_scope.clone() else {
+        return true;
+    };
+    let Some(trigger_id) = plan.trigger_event_id else {
+        return true;
+    };
+
+    let all_records = core
+        .store()
+        .read_after_seq(None, usize::MAX)
+        .unwrap_or_default();
+    let soul_id = core.state().soul_actor_id.clone();
+    let recalled_set: std::collections::BTreeSet<EventId> =
+        plan.sections.recalled.iter().filter_map(|s| s.event_id).collect();
+    let trigger_thread = core
+        .state()
+        .episode_book
+        .thread_for_event(trigger_id)
+        .or_else(|| {
+            core.store()
+                .get(trigger_id)
+                .ok()
+                .flatten()
+                .and_then(|t| {
+                    t.caused_by
+                        .iter()
+                        .find_map(|cid| core.state().episode_book.thread_for_event(*cid))
+                })
+        });
+
+    let candidates: Vec<&EventRecord> = all_records
+        .iter()
+        .filter(|rec| {
+            rec.id != trigger_id
+                && rec.place == place
+                && !recalled_set.contains(&rec.id)
+                && matches!(rec.kind, EventKind::Percept | EventKind::Action)
+                && !rec.payload.is_empty()
+                && !core
+                    .state()
+                    .memory_entries
+                    .get(&rec.id)
+                    .is_some_and(|m| m.erased)
+                && scope.allows(&rec.audience, Some(rec.id), now)
+        })
+        .collect();
+
+    let selected: Vec<&EventRecord> = if let Some(tid) = trigger_thread {
+        if candidates.len() <= PLACE_TAIL_LIMIT {
+            candidates
+        } else {
+            let mut same_thread: Vec<&EventRecord> = Vec::new();
+            let mut off_thread: Vec<&EventRecord> = Vec::new();
+            for rec in candidates {
+                if core.state().episode_book.thread_for_event(rec.id) == Some(tid) {
+                    same_thread.push(rec);
+                } else {
+                    off_thread.push(rec);
+                }
+            }
+            let same_start = same_thread.len().saturating_sub(PLACE_TAIL_LIMIT);
+            let mut out: Vec<&EventRecord> = same_thread[same_start..].to_vec();
+            let remaining = PLACE_TAIL_LIMIT.saturating_sub(out.len());
+            if remaining > 0 {
+                let off_start = off_thread.len().saturating_sub(remaining);
+                out.extend_from_slice(&off_thread[off_start..]);
+            }
+            out.sort_by_key(|r| (r.timestamp_ms, r.seq, r.id));
+            out
+        }
+    } else {
+        let start = candidates.len().saturating_sub(PLACE_TAIL_LIMIT);
+        candidates[start..].to_vec()
+    };
+
+    plan.sections.place_tail = selected
+        .into_iter()
+        .map(|rec| {
+            let basis = core.state().memory_entries.get(&rec.id).map(|m| m.basis);
+            let is_same_thread = trigger_thread.is_some()
+                && core.state().episode_book.thread_for_event(rec.id) == trigger_thread;
+            segment_from_event(
+                ContextSlotKind::PlaceTail,
+                rec,
+                &soul_id,
+                basis,
+                false,
+                if is_same_thread {
+                    "place_tail_thread"
+                } else {
+                    "place_tail"
+                },
+            )
+        })
+        .collect();
+    plan.sections.now_ms = now;
+    plan.dropped_items = enforce_context_budget(&mut plan.sections);
+
+    let mut item_ids: std::collections::BTreeSet<EventId> = plan.items.iter().copied().collect();
+    for seg in plan
+        .sections
+        .recalled
+        .iter()
+        .chain(plan.sections.working_set.iter())
+        .chain(plan.sections.place_tail.iter())
+    {
+        if let Some(eid) = seg.event_id {
+            item_ids.insert(eid);
+        }
+    }
+    let item_audiences: Vec<(EventId, Audience)> = item_ids
+        .iter()
+        .filter_map(|&id| {
+            all_records
+                .iter()
+                .find(|r| r.id == id)
+                .map(|r| (id, r.audience.clone()))
+        })
+        .collect();
+    ctx.doors.observe_item_audiences(&item_audiences);
+    let door_decision = ctx.doors.context(plan);
+    plan.refresh_static_prefix_digest();
+    match door_decision {
+        DoorDecision::Allow => true,
+        DoorDecision::Strip { removed_ids, .. } => {
+            plan.items.retain(|id| !removed_ids.contains(id));
+            plan.sections
+                .recalled
+                .retain(|s| s.event_id.is_none_or(|id| !removed_ids.contains(&id)));
+            plan.sections
+                .working_set
+                .retain(|s| s.event_id.is_none_or(|id| !removed_ids.contains(&id)));
+            plan.sections
+                .place_tail
+                .retain(|s| s.event_id.is_none_or(|id| !removed_ids.contains(&id)));
+            plan.refresh_static_prefix_digest();
+            true
+        }
+        DoorDecision::Hold { .. } | DoorDecision::Refuse { .. } => false,
+    }
+}
+
+fn spawn_model_effect<S: Store, D: DoorController>(
+    core: &Core<S>,
+    ctx: &OwnerTaskContext<D>,
+    purpose: ModelPurpose,
+    plan: ContextPlan,
+) {
+    let mut req = ctx.model_exec.prepare_request(purpose, &plan, core.store());
+    if let Some(tier) = plan.compute_tier {
+        req.reasoning_effort = Some(map_compute_tier_to_reasoning_effort(tier));
+    }
+    let exec = ctx.model_exec.clone();
+    let ingress = ctx.ingress.clone();
+    let diagnostics = ctx.diagnostics.clone();
+    let clock = Arc::clone(&ctx.clock);
+    tokio::spawn(async move {
+        // `None`: the owner cancelled; the cancel path already submitted the failure.
+        if let Some(input) = exec.execute_prepared_cancellable(req).await
+            && let Err(err) = ingress.try_submit(input)
+        {
+            diagnostics.log(
+                clock.now(),
+                LogLevel::Error,
+                "gateway.model",
+                &format!("failed to enqueue model result into ingress: {err}"),
+            );
+        }
+    });
 }
 
 #[cfg(test)]

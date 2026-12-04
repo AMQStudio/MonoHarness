@@ -957,5 +957,6 @@ async fn graceful_stop(
     inner
         .handle
         .router()
-        .handle_body_disconnect(body_id, "stopped by owner");
+        .handle_body_disconnect_async(body_id, "stopped by owner")
+        .await;
 }

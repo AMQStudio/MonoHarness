@@ -9,6 +9,7 @@ use std::env;
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use monoagens_body_sdk::{
     ActionCancelParams, ActionExecuteParams, ActionExecuteResult, ActionId, ActionReceiptParams,
@@ -20,10 +21,75 @@ use monoagens_body_sdk::{
     TerminationReason, Time, Waist2Error, Waist2Headers, Waist2Method, Waist2Request,
     Waist2Response, sha256_hex, verify_blob_get, verify_blob_put,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 const STATE_FILENAME: &str = "waist2_body_state.json";
+
+/// Maximum entries retained in the persisted Waist-2 idempotency cache.
+pub const IDEMPOTENCY_CACHE_MAX_ENTRIES: usize = 1024;
+/// Time-to-live (7 days in ms) for entries in the persisted Waist-2 idempotency cache.
+pub const IDEMPOTENCY_CACHE_TTL_MS: u64 = 7 * 86_400_000;
+
+fn current_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct CachedIdempotencyEntry {
+    inserted_at_ms: u64,
+    value: Value,
+    access_seq: u64,
+}
+
+impl Serialize for CachedIdempotencyEntry {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        (self.inserted_at_ms, &self.value).serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for CachedIdempotencyEntry {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = Value::deserialize(deserializer)?;
+        // New tuple format: [inserted_at_ms, Value].
+        if let Value::Array(mut items) = raw {
+            if items.len() == 2
+                && let Some(ts) = items[0].as_u64()
+            {
+                let value = items.pop().expect("len == 2");
+                return Ok(Self {
+                    inserted_at_ms: ts,
+                    value,
+                    access_seq: 0,
+                });
+            }
+            return Ok(Self {
+                inserted_at_ms: current_unix_ms(),
+                value: Value::Array(items),
+                access_seq: 0,
+            });
+        }
+        // Also accept explicit object form if encountered, while keeping legacy bare Value intact.
+        if let Value::Object(ref map) = raw
+            && map.len() == 2
+            && let Some(ts) = map.get("inserted_at_ms").and_then(Value::as_u64)
+            && let Some(val) = map.get("value").or_else(|| map.get("response"))
+        {
+            return Ok(Self {
+                inserted_at_ms: ts,
+                value: val.clone(),
+                access_seq: 0,
+            });
+        }
+        Ok(Self {
+            inserted_at_ms: current_unix_ms(),
+            value: raw,
+            access_seq: 0,
+        })
+    }
+}
 
 /// Reads `MONOAGENS_BODY_STATE_DIR` if set and non-empty.
 #[must_use]
@@ -112,7 +178,7 @@ pub fn make_refused_receipt(
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct PersistedState {
-    idempotency_cache: BTreeMap<String, Value>,
+    idempotency_cache: BTreeMap<String, CachedIdempotencyEntry>,
     journal: BTreeMap<String, StateQueryStatus>,
     blobs: BTreeMap<String, Vec<u8>>,
 }
@@ -122,6 +188,9 @@ pub struct PersistentBodyRuntime {
     state_file: Option<PathBuf>,
     state: PersistedState,
     status: BodyStatus,
+    cache_max_entries: usize,
+    cache_ttl_ms: u64,
+    next_access_seq: u64,
 }
 
 impl PersistentBodyRuntime {
@@ -129,14 +198,71 @@ impl PersistentBodyRuntime {
     #[must_use]
     pub fn new(state_dir: Option<PathBuf>) -> Self {
         let state_file = state_dir.map(|dir| dir.join(STATE_FILENAME));
-        let state = state_file
+        let mut state = state_file
             .as_deref()
             .and_then(load_state)
             .unwrap_or_default();
+        let mut seq = 1u64;
+        for entry in state.idempotency_cache.values_mut() {
+            entry.access_seq = seq;
+            seq = seq.saturating_add(1);
+        }
         Self {
             state_file,
             state,
             status: BodyStatus::Ready,
+            cache_max_entries: IDEMPOTENCY_CACHE_MAX_ENTRIES,
+            cache_ttl_ms: IDEMPOTENCY_CACHE_TTL_MS,
+            next_access_seq: seq,
+        }
+    }
+
+    /// Overrides the idempotency cache bounds (`max_entries`, `ttl_ms`).
+    #[must_use]
+    pub fn with_cache_limits(mut self, max_entries: usize, ttl_ms: u64) -> Self {
+        self.cache_max_entries = max_entries;
+        self.cache_ttl_ms = ttl_ms;
+        self
+    }
+
+    /// Returns the number of entries currently in the idempotency cache.
+    #[must_use]
+    pub fn idempotency_cache_len(&self) -> usize {
+        self.state.idempotency_cache.len()
+    }
+
+    /// Returns `true` if `cache_key` (`"<method>:<idempotency_key>"`) is currently cached.
+    #[must_use]
+    pub fn idempotency_cache_contains(&self, cache_key: &str) -> bool {
+        self.state.idempotency_cache.contains_key(cache_key)
+    }
+
+    fn alloc_access_seq(&mut self) -> u64 {
+        let seq = self.next_access_seq;
+        self.next_access_seq = self.next_access_seq.saturating_add(1);
+        seq
+    }
+
+    fn evict_idempotency_cache(&mut self, now_ms: u64) {
+        let ttl_ms = self.cache_ttl_ms;
+        self.state
+            .idempotency_cache
+            .retain(|_, entry| now_ms.saturating_sub(entry.inserted_at_ms) <= ttl_ms);
+        if self.cache_max_entries == 0 {
+            self.state.idempotency_cache.clear();
+            return;
+        }
+        while self.state.idempotency_cache.len() > self.cache_max_entries {
+            let oldest_key = self
+                .state
+                .idempotency_cache
+                .iter()
+                .min_by_key(|(_, entry)| (entry.inserted_at_ms, entry.access_seq))
+                .map(|(k, _)| k.clone());
+            let Some(k) = oldest_key else {
+                break;
+            };
+            self.state.idempotency_cache.remove(&k);
         }
     }
 
@@ -196,6 +322,17 @@ impl PersistentBodyRuntime {
 
     /// Dispatches one NDJSON JSON-RPC 2.0 request line, returning `None` for responses/empty lines.
     pub fn dispatch_line(&mut self, line: &str, handler: &mut dyn BodyHandler) -> Option<String> {
+        self.dispatch_line_at(line, handler, current_unix_ms())
+    }
+
+    /// Dispatches one NDJSON JSON-RPC 2.0 request line using an explicit `now_ms` timestamp
+    /// for idempotency cache insertion and TTL/LRU eviction.
+    pub fn dispatch_line_at(
+        &mut self,
+        line: &str,
+        handler: &mut dyn BodyHandler,
+        now_ms: u64,
+    ) -> Option<String> {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             return None;
@@ -219,7 +356,7 @@ impl PersistentBodyRuntime {
             }
         };
         let id = req.id.clone();
-        let resp = match self.dispatch_inner(req, handler) {
+        let resp = match self.dispatch_inner(req, handler, now_ms) {
             Ok(val) => Waist2Response::ok(id, val),
             Err(err) => Waist2Response::err(id, err),
         };
@@ -247,6 +384,7 @@ impl PersistentBodyRuntime {
         &mut self,
         req: Waist2Request<Value>,
         handler: &mut dyn BodyHandler,
+        now_ms: u64,
     ) -> Result<Value, Waist2Error> {
         let headers: Waist2Headers =
             serde_json::from_value(req.params.get("headers").cloned().unwrap_or(Value::Null))
@@ -262,8 +400,25 @@ impl PersistentBodyRuntime {
             req.method,
             Waist2Method::BodyDiscover | Waist2Method::BodyHeartbeat
         );
-        if cacheable && let Some(cached) = self.state.idempotency_cache.get(&cache_key) {
-            return Ok(cached.clone());
+        if cacheable {
+            let is_expired = self
+                .state
+                .idempotency_cache
+                .get(&cache_key)
+                .is_some_and(|entry| now_ms.saturating_sub(entry.inserted_at_ms) > self.cache_ttl_ms);
+            if is_expired {
+                self.state.idempotency_cache.remove(&cache_key);
+            } else if self.state.idempotency_cache.contains_key(&cache_key) {
+                let seq = self.alloc_access_seq();
+                let entry = self
+                    .state
+                    .idempotency_cache
+                    .get_mut(&cache_key)
+                    .expect("checked contains_key");
+                entry.inserted_at_ms = now_ms;
+                entry.access_seq = seq;
+                return Ok(entry.value.clone());
+            }
         }
 
         let result = match req.method {
@@ -406,10 +561,19 @@ impl PersistentBodyRuntime {
             }),
         }?;
 
-        if cacheable {
-            self.state
-                .idempotency_cache
-                .insert(cache_key, result.clone());
+        if cacheable && self.cache_max_entries > 0 {
+            let seq = self.alloc_access_seq();
+            self.state.idempotency_cache.insert(
+                cache_key,
+                CachedIdempotencyEntry {
+                    inserted_at_ms: now_ms,
+                    value: result.clone(),
+                    access_seq: seq,
+                },
+            );
+            self.evict_idempotency_cache(now_ms);
+        } else if cacheable {
+            self.evict_idempotency_cache(now_ms);
         }
         self.save();
         Ok(result)
@@ -419,21 +583,67 @@ impl PersistentBodyRuntime {
         let Some(path) = &self.state_file else {
             return;
         };
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+            && let Err(err) = fs::create_dir_all(parent)
+        {
+            eprintln!(
+                "[ERROR][body-kit] failed to create state dir '{}': {err}",
+                parent.display()
+            );
+            return;
         }
         let tmp = path.with_extension("tmp");
-        if let Ok(raw) = serde_json::to_vec(&self.state)
-            && fs::write(&tmp, raw).is_ok()
-        {
-            let _ = fs::rename(&tmp, path);
+        let raw = match serde_json::to_vec(&self.state) {
+            Ok(raw) => raw,
+            Err(err) => {
+                eprintln!(
+                    "[ERROR][body-kit] failed to serialize state for '{}': {err}",
+                    path.display()
+                );
+                return;
+            }
+        };
+        if let Err(err) = fs::write(&tmp, raw) {
+            eprintln!(
+                "[ERROR][body-kit] failed to write temp state '{}': {err}",
+                tmp.display()
+            );
+            return;
+        }
+        if let Err(err) = fs::rename(&tmp, path) {
+            eprintln!(
+                "[ERROR][body-kit] failed to rename temp state '{}' -> '{}': {err}",
+                tmp.display(),
+                path.display()
+            );
         }
     }
 }
 
 fn load_state(path: &Path) -> Option<PersistedState> {
-    let raw = fs::read(path).ok()?;
-    serde_json::from_slice(&raw).ok()
+    let raw = match fs::read(path) {
+        Ok(raw) => raw,
+        Err(err) => {
+            if err.kind() != io::ErrorKind::NotFound {
+                eprintln!(
+                    "[WARN][body-kit] failed to read state file '{}': {err}",
+                    path.display()
+                );
+            }
+            return None;
+        }
+    };
+    match serde_json::from_slice(&raw) {
+        Ok(state) => Some(state),
+        Err(err) => {
+            eprintln!(
+                "[WARN][body-kit] failed to parse state file '{}': {err}",
+                path.display()
+            );
+            None
+        }
+    }
 }
 
 fn call<P: serde::de::DeserializeOwned, R: Serialize>(
