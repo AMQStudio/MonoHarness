@@ -582,6 +582,7 @@ fn budget_exhaustion_blocks_monitors_exempts_single_shot_promises_and_chain_brak
     let mut snap = base_snapshot();
     let cfg = ValveConfig {
         daily_token_budget: 1_000,
+        chain_brake_enabled: true,
         max_chain_wakes: 3,
         ..ValveConfig::default()
     };

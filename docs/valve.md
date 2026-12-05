@@ -81,7 +81,7 @@ Setting `ValveConfig::mode` (`Enforcing`, `Partial`, `Off`) or individual `Valve
 | `attested_roles_enabled` | `attested_roles` | `true` | Place/physical presence role derivation |
 | `line2_enabled` | `line2_scope` | `true` | Absolute Line 2 `VisibleScope` enforcement |
 | `budget_guard_enabled` | `budget_guard` | `true` | `daily_token_budget` enforcement |
-| `chain_brake_enabled` | `chain_brake` | `true` | `max_chain_wakes` causal chain brake |
+| `chain_brake_enabled` | `chain_brake` | `false` | `max_chain_wakes` causal chain brake (opt-in) |
 | `memory_write_guard_enabled` | `memory_write_guard` | `true` | Tainted/unsigned procedure memory-write block |
 | `pending_approval_enabled` | `pending_approval` | `true` | `R_2` `PendingApproval`, TTL, and queue/hourly caps |
 | `taint_blocking_enabled` | `taint_blocking` | `true` | 3-door provenance taint quarantine |

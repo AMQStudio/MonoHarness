@@ -29,7 +29,7 @@ In the TUI, `/retry` SHALL trigger `RetryBoot` when `config_error` is active, an
 - **THEN** the TUI resubmits that last turn; if no prior turn exists, it shows a non-error toast indicating there is no turn to retry (and suggests `/reload` to reload config).
 
 ### Requirement: Unified Valve Rule Toggles Across Gateway, CLI, and Live Reload
-`GatewayConfig` SHALL parse all 8 optional boolean `[valve]` rule toggles (`cedar_abac`, `line2_scope`, `taint_blocking`, `pending_approval`, `budget_guard`, `chain_brake`, `quiet_hours`, `proactive_cap`) with deterministic defaults (`quiet_hours = false`, all others `true`), apply them identically across `monoagens serve`, `monoagens chat`, and TUI-hosted startup, and hot-reload them in `config.apply` and `config.reload`.
+`GatewayConfig` SHALL parse all 8 optional boolean `[valve]` rule toggles (`cedar_abac`, `line2_scope`, `taint_blocking`, `pending_approval`, `budget_guard`, `chain_brake`, `quiet_hours`, `proactive_cap`) with deterministic defaults (`quiet_hours = false`, `chain_brake = false`, all others `true`), apply them identically across `monoagens serve`, `monoagens chat`, and TUI-hosted startup, and hot-reload them in `config.apply` and `config.reload`.
 
 #### Scenario: Toggling a Valve rule via `config.apply` takes effect on the next turn
 - **WHEN** an attached or hosting TUI sets `[valve].taint_blocking = false` or `[valve].quiet_hours = true` via `config.apply`

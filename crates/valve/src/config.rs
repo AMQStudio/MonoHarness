@@ -142,7 +142,7 @@ impl Default for ValveConfig {
             attested_roles_enabled: true,
             line2_enabled: true,
             budget_guard_enabled: true,
-            chain_brake_enabled: true,
+            chain_brake_enabled: false,
             memory_write_guard_enabled: true,
             pending_approval_enabled: true,
             taint_blocking_enabled: true,

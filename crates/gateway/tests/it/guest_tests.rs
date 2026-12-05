@@ -1661,7 +1661,7 @@ async fn owner_wake_gets_enriched_runtime_card_while_guest_wake_stays_isolated_a
         "{owner_prompt}"
     );
     assert!(
-        owner_prompt.contains("valve: mode=enforcing guest_access=true toggles=[budget_guard=on, cedar_abac=on, chain_brake=on, line2_scope=on, pending_approval=on, proactive_cap=on, quiet_hours=on, taint_blocking=on]"),
+        owner_prompt.contains("valve: mode=enforcing guest_access=true toggles=[budget_guard=on, cedar_abac=on, chain_brake=off, line2_scope=on, pending_approval=on, proactive_cap=on, quiet_hours=on, taint_blocking=on]"),
         "{owner_prompt}"
     );
     assert!(

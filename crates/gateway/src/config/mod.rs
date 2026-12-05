@@ -367,7 +367,7 @@ impl Default for ValveRuleToggles {
             taint_blocking: true,
             pending_approval: true,
             budget_guard: true,
-            chain_brake: true,
+            chain_brake: false,
             quiet_hours: false,
             proactive_cap: true,
         }

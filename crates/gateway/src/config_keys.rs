@@ -319,7 +319,7 @@ mod tests {
         assert!(default_cfg.valve.taint_blocking);
         assert!(default_cfg.valve.pending_approval);
         assert!(default_cfg.valve.budget_guard);
-        assert!(default_cfg.valve.chain_brake);
+        assert!(!default_cfg.valve.chain_brake);
         assert!(!default_cfg.valve.quiet_hours);
         assert!(default_cfg.valve.proactive_cap);
 
@@ -334,7 +334,7 @@ mod tests {
                 "taint_blocking = false\n",
                 "pending_approval = false\n",
                 "budget_guard = false\n",
-                "chain_brake = false\n",
+                "chain_brake = true\n",
                 "quiet_hours = true\n",
                 "proactive_cap = false\n",
                 "[[person]]\n",
@@ -352,7 +352,7 @@ mod tests {
         assert!(!vc.taint_blocking_enabled);
         assert!(!vc.pending_approval_enabled);
         assert!(!vc.budget_guard_enabled);
-        assert!(!vc.chain_brake_enabled);
+        assert!(vc.chain_brake_enabled);
         assert!(vc.quiet_hours_enabled);
         assert!(!vc.proactive_cap_enabled);
 
