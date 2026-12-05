@@ -12,6 +12,7 @@ monoagens-protocol = { workspace = true }
 monoagens-reason = { workspace = true }
 monoagens-store = { workspace = true }
 monoagens-valve = { path = "../valve" }
+qrcode = { version = "0.14", default-features = false }
 rustix = { version = "1", default-features = false, features = ["process", "std"] }
 ratatui = { version = "0.30", default-features = false, features = ["all-widgets", "crossterm_0_29", "layout-cache", "macros", "underline-color"] }
 schemars = "1.2"

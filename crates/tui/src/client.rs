@@ -94,6 +94,8 @@ pub enum RuntimeEvent {
     Conv(crate::conv::ConvEvent),
     /// Result of a settings write, plugin action or pairing line (`crate::settings_runtime`).
     Settings(crate::settings_runtime::SettingsEvent),
+    /// Active & recent surface-agnostic interactions from Gateway (`interactions.list`).
+    Interactions(Vec<monoagens_gateway::InteractionSession>),
 }
 
 /// Page of the owner's event log.
@@ -223,6 +225,24 @@ pub trait GatewayClient: Send + Sync {
         Box::pin(async move {
             let _ = text;
             None
+        })
+    }
+    /// Lists active and recent surface-agnostic interactions (`interactions.list`).
+    fn interactions_list(&self) -> Fut<'_, ClientResult<Vec<monoagens_gateway::InteractionSession>>> {
+        Box::pin(async move { Ok(Vec::new()) })
+    }
+    /// Submits a user response to an open interaction (`interactions.submit`).
+    fn interactions_submit(&self, params: Value) -> Fut<'_, ClientResult<Value>> {
+        Box::pin(async move {
+            let _ = params;
+            Err(ClientError::server("interactions.submit: not supported by this client"))
+        })
+    }
+    /// Cancels an active interaction (`interactions.cancel`).
+    fn interactions_cancel(&self, id: String) -> Fut<'_, ClientResult<Value>> {
+        Box::pin(async move {
+            let _ = id;
+            Err(ClientError::server("interactions.cancel: not supported by this client"))
         })
     }
 }
@@ -820,6 +840,18 @@ impl GatewayClient for InProcessClient {
         Box::pin(async move { self.owner.approvals_resolve(params).await.map(|_| ()) })
     }
 
+    fn interactions_list(&self) -> Fut<'_, ClientResult<Vec<monoagens_gateway::InteractionSession>>> {
+        Box::pin(async move { Ok(self.owner.interactions().list()) })
+    }
+
+    fn interactions_submit(&self, params: Value) -> Fut<'_, ClientResult<Value>> {
+        Box::pin(async move { self.owner.interactions_submit(&params).await })
+    }
+
+    fn interactions_cancel(&self, id: String) -> Fut<'_, ClientResult<Value>> {
+        Box::pin(async move { self.owner.interactions_cancel(&id) })
+    }
+
     fn commands(&self) -> Fut<'_, ClientResult<Vec<CommandSpec>>> {
         Box::pin(async move { decode_commands(&self.owner.commands_list()) })
     }
@@ -1289,6 +1321,26 @@ impl GatewayClient for SocketClient {
                 .map_err(|e| ClientError::server(format!("failed to encode approval: {e}")))?;
             self.call("approvals.resolve", p).await.map(|_| ())
         })
+    }
+
+    fn interactions_list(&self) -> Fut<'_, ClientResult<Vec<monoagens_gateway::InteractionSession>>> {
+        Box::pin(async move {
+            let v = self.call("interactions.list", json!({})).await?;
+            let list: Vec<monoagens_gateway::InteractionSession> = v
+                .get("interactions")
+                .cloned()
+                .and_then(|arr| serde_json::from_value(arr).ok())
+                .unwrap_or_default();
+            Ok(list)
+        })
+    }
+
+    fn interactions_submit(&self, params: Value) -> Fut<'_, ClientResult<Value>> {
+        Box::pin(async move { self.call("interactions.submit", params).await })
+    }
+
+    fn interactions_cancel(&self, id: String) -> Fut<'_, ClientResult<Value>> {
+        Box::pin(async move { self.call("interactions.cancel", json!({ "id": id })).await })
     }
 
     fn commands(&self) -> Fut<'_, ClientResult<Vec<CommandSpec>>> {

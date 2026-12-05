@@ -23,7 +23,10 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use toml_edit::{ArrayOfTables, Item, TableLike, value};
 
-use crate::capabilities::{CapabilityCache, friendly_capability_label, friendly_plugin_label};
+use crate::capabilities::{
+    CapabilityCache, friendly_capability_label, friendly_capability_label_with_declared,
+    friendly_plugin_label,
+};
 use crate::commands::CommandOutcome;
 use crate::config::{ConfigError, GatewayConfig, load_config_file, update_config_with_backup};
 use crate::runlog::RunLog;
@@ -138,6 +141,7 @@ pub struct GatewayOwner {
     jobs: Arc<crate::governance::Jobs>,
     approvals: Arc<tokio::sync::Mutex<ApprovalsCache>>,
     approvals_full_replays: Arc<std::sync::atomic::AtomicUsize>,
+    interactions: crate::interactions::InteractionManager,
     concierge_ready: tokio::sync::watch::Receiver<bool>,
     concierge_guard: Option<Arc<ConciergeShutdownGuard>>,
 }
@@ -171,6 +175,7 @@ impl GatewayOwner {
             jobs: Arc::new(crate::governance::Jobs::default()),
             approvals: Arc::new(tokio::sync::Mutex::new(ApprovalsCache::default())),
             approvals_full_replays: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            interactions: crate::interactions::InteractionManager::new(),
             concierge_ready: ready_rx,
             concierge_guard: Some(Arc::new(ConciergeShutdownGuard { shutdown_tx })),
         };
@@ -196,9 +201,135 @@ impl GatewayOwner {
             jobs: Arc::clone(&self.jobs),
             approvals: Arc::clone(&self.approvals),
             approvals_full_replays: Arc::clone(&self.approvals_full_replays),
+            interactions: self.interactions.clone(),
             concierge_ready: self.concierge_ready.clone(),
             concierge_guard: None,
         }
+    }
+
+    /// Returns the owner's [`crate::interactions::InteractionManager`].
+    #[must_use]
+    pub fn interactions(&self) -> &crate::interactions::InteractionManager {
+        &self.interactions
+    }
+
+    /// Returns a [`PluginEnvContext`] for running plugin status/setup subprocesses.
+    #[must_use]
+    pub fn plugin_env_context(&self) -> crate::plugins::PluginEnvContext {
+        let cfg_dir = self
+            .config_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .to_path_buf();
+        let rbac_enabled = self
+            .config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .rbac
+            .is_some();
+        let plugin_env =
+            crate::secrets::load_plugin_env_secrets(&self.secrets_path).unwrap_or_default();
+        crate::plugins::PluginEnvContext {
+            config_dir: Some(cfg_dir),
+            data_dir: Some(self.data_dir.clone()),
+            plugin_env,
+            rbac_enabled,
+        }
+    }
+
+    /// Lists active and recent surface-agnostic interactions (never containing secrets).
+    #[must_use]
+    pub fn interactions_list(&self) -> Value {
+        json!({ "interactions": self.interactions.list() })
+    }
+
+    /// Submits a user response to an open interaction (`SecretInput`, `Form`, or `LiveStatus`).
+    ///
+    /// For `SecretInput`, writes directly to `secrets.toml` (`0600`) and stores zero secret bytes.
+    pub async fn interactions_submit(&self, params: &Value) -> Result<Value, AdminError> {
+        let id = params
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| AdminError::invalid_params("missing string param 'id'"))?;
+        let Some(session) = self.interactions.get(id) else {
+            return Err(AdminError::invalid_params(format!(
+                "unknown interaction '{id}'"
+            )));
+        };
+        if !session.state.is_open() {
+            return Err(AdminError::invalid_params(format!(
+                "interaction '{id}' is already closed"
+            )));
+        }
+        let now_ms = self.handle.clock().now().as_millis();
+        match &session.kind {
+            crate::interactions::InteractionKind::SecretInput { section, key, .. } => {
+                let raw_val = params
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| AdminError::invalid_params("missing non-empty secret 'value'"))?;
+                if section == "provider" {
+                    self.secrets_set(key, raw_val).await?;
+                } else {
+                    self.secrets_set_named(section, key, Some(raw_val))?;
+                }
+                let updated = self
+                    .interactions
+                    .complete(id, format!("Saved secret '{key}' (redacted)"), None, now_ms)
+                    .ok_or_else(|| AdminError::server("failed to finalize interaction"))?;
+                if let Some(pid) = session.auto_start_plugin.as_deref() {
+                    let _ = self.plugins_start(pid).await;
+                }
+                Ok(json!({ "ok": true, "interaction": updated }))
+            }
+            crate::interactions::InteractionKind::Form { .. } => {
+                let values = params
+                    .get("values")
+                    .cloned()
+                    .or_else(|| params.get("value").cloned())
+                    .unwrap_or(Value::Null);
+                let updated = self
+                    .interactions
+                    .complete(id, "Form submitted", Some(values), now_ms)
+                    .ok_or_else(|| AdminError::server("failed to finalize interaction"))?;
+                Ok(json!({ "ok": true, "interaction": updated }))
+            }
+            crate::interactions::InteractionKind::LiveStatus { .. } => {
+                let confirmed = params
+                    .get("confirmed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let updated = if confirmed {
+                    self.interactions
+                        .complete(id, "Confirmed by owner", Some(json!({ "confirmed": true })), now_ms)
+                } else {
+                    self.interactions.cancel(id, now_ms)
+                }
+                .ok_or_else(|| AdminError::server("failed to finalize interaction"))?;
+                Ok(json!({ "ok": true, "interaction": updated }))
+            }
+            crate::interactions::InteractionKind::QrOrCode { .. }
+            | crate::interactions::InteractionKind::OAuthLink { .. } => Err(
+                AdminError::invalid_params(
+                    "streaming QR/OAuth interactions complete automatically or via interactions.cancel",
+                ),
+            ),
+        }
+    }
+
+    /// Cancels an active interaction and terminates any attached plugin setup subprocess.
+    pub fn interactions_cancel(&self, id: &str) -> Result<Value, AdminError> {
+        let now_ms = self.handle.clock().now().as_millis();
+        let Some(updated) = self.interactions.cancel(id, now_ms) else {
+            return Err(AdminError::invalid_params(format!(
+                "unknown interaction '{id}'"
+            )));
+        };
+        Ok(json!({ "ok": true, "interaction": updated }))
     }
 
     /// Waits until the built-in in-process `builtin-concierge` Waist-2 body has finished
@@ -797,6 +928,7 @@ impl GatewayOwner {
         }));
 
         let body_display_names = self.handle.router().body_display_names();
+        let body_cap_labels = self.handle.router().body_capability_labels();
         let mut covered_bodies: BTreeSet<String> = BTreeSet::new();
         let mut seen_plugins: BTreeSet<String> = BTreeSet::new();
 
@@ -834,9 +966,13 @@ impl GatewayOwner {
                 .and_then(|bid| body_display_names.get(&BodyId::new(bid)))
                 .map(String::as_str)
                 .or(plugin.display_name.as_deref());
+            let declared_caps = body_id_opt
+                .as_deref()
+                .and_then(|bid| body_cap_labels.get(&BodyId::new(bid)));
             let group_caps = collect_group_capabilities(
                 &plugin.id,
                 &raw_caps,
+                declared_caps,
                 &mut seen_cap_ids,
                 &mut flat_caps,
             );
@@ -862,8 +998,14 @@ impl GatewayOwner {
                 continue;
             }
             let declared_display = body_display_names.get(body_id).map(String::as_str);
-            let group_caps =
-                collect_group_capabilities(plugin_id, caps, &mut seen_cap_ids, &mut flat_caps);
+            let declared_caps = body_cap_labels.get(body_id);
+            let group_caps = collect_group_capabilities(
+                plugin_id,
+                caps,
+                declared_caps,
+                &mut seen_cap_ids,
+                &mut flat_caps,
+            );
             groups.push(json!({
                 "id": plugin_id,
                 "label": friendly_plugin_label(plugin_id, declared_display),
@@ -1452,6 +1594,7 @@ fn json_to_value(v: &Value, key: &str) -> Result<toml_edit::Value, ConfigError> 
 fn collect_group_capabilities(
     plugin_id: &str,
     descriptors: &[CapabilityDescriptor],
+    declared_labels: Option<&BTreeMap<String, String>>,
     seen_cap_ids: &mut BTreeSet<String>,
     flat_caps: &mut Vec<Value>,
 ) -> Vec<Value> {
@@ -1462,7 +1605,8 @@ fn collect_group_capabilities(
         if !group_seen.insert(id.to_owned()) {
             continue;
         }
-        let display_name = friendly_capability_label(id);
+        let declared = declared_labels.and_then(|m| m.get(id)).map(String::as_str);
+        let display_name = friendly_capability_label_with_declared(id, declared);
         let risk_tier = capability_risk_tier(cap.flags);
         let owner_only = cap.flags.identity_changing
             || cap.flags.gateway_internal

@@ -372,6 +372,8 @@ pub fn is_concierge_readonly_capability(capability_id: &str) -> bool {
 pub const CONCIERGE_MUTATING_CAPABILITIES: &[&str] = &[
     "system.config_set",
     "system.plugin_manage",
+    "system.plugin_config",
+    "system.interaction_request",
     "system.rbac_manage",
     "system.people_manage",
 ];
@@ -654,7 +656,10 @@ pub fn requires_mandatory_owner_approval(capability_id: &str, payload: &[u8]) ->
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             match action {
-                Some("status" | "list" | "stop" | "restart" | "disable") => None,
+                Some(
+                    "status" | "list" | "discover" | "stop" | "restart" | "disable" | "setup"
+                    | "pair",
+                ) => None,
                 Some("enable") => Some(match plugin_id {
                     Some(id) => sanitize_approval_summary(&format!(
                         "Enable plugin '{id}' on startup (persists plugin and exposes its tools/surfaces)"
@@ -664,11 +669,56 @@ pub fn requires_mandatory_owner_approval(capability_id: &str, payload: &[u8]) ->
                             .to_owned()
                     }
                 }),
+                Some("register" | "install") => Some(match plugin_id {
+                    Some(id) => sanitize_approval_summary(&format!(
+                        "Register plugin '{id}' in monoagens.toml (adds new capability/adapter binary)"
+                    )),
+                    None => "Register new plugin in monoagens.toml".to_owned(),
+                }),
+                Some("unregister" | "remove") => Some(match plugin_id {
+                    Some(id) => sanitize_approval_summary(&format!(
+                        "Remove plugin '{id}' from monoagens.toml"
+                    )),
+                    None => "Remove plugin from monoagens.toml".to_owned(),
+                }),
                 _ => Some(
                     "Approve system.plugin_manage (unrecognized or missing action)".to_owned(),
                 ),
             }
         }
+        "system.plugin_config" => {
+            let Ok(serde_json::Value::Object(obj)) =
+                serde_json::from_slice::<serde_json::Value>(payload)
+            else {
+                return Some(
+                    "Approve system.plugin_config (unparseable payload)".to_owned(),
+                );
+            };
+            let action = obj
+                .get("action")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim);
+            let plugin_id = obj
+                .get("id")
+                .or_else(|| obj.get("plugin_id"))
+                .or_else(|| obj.get("plugin"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match action {
+                Some("inspect") => None,
+                Some("set") => Some(match plugin_id {
+                    Some(id) => sanitize_approval_summary(&format!(
+                        "Modify plugin '{id}' configuration (plugins/{id}.toml)"
+                    )),
+                    None => "Modify plugin configuration (plugins/<id>.toml)".to_owned(),
+                }),
+                _ => Some(
+                    "Approve system.plugin_config (unrecognized or missing action)".to_owned(),
+                ),
+            }
+        }
+        "system.interaction_request" => None,
         "system.config_set" => {
             let Ok(entries) = flatten_config_patch_keys(payload) else {
                 return Some("Modify configuration (unparseable payload)".to_owned());

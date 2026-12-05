@@ -404,6 +404,16 @@ impl<T: WebTransport, D: DnsResolver, E: EnvSource> BodyHandler for WebSearchBod
         })
     }
 
+    fn discover_meta(&self) -> Option<serde_json::Value> {
+        Some(serde_json::json!({
+            "display_name": "Web Search",
+            "capability_labels": {
+                "web.search": "Web Search",
+                "web.fetch": "Read Web Pages"
+            }
+        }))
+    }
+
     fn execute(&mut self, params: ActionExecuteParams) -> Result<ActionExecuteResult, Waist2Error> {
         if params.audience.is_empty() {
             return Err(Waist2Error::undeclared_audience());

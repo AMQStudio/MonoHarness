@@ -333,7 +333,7 @@ tmux send-keys -t "$SESSION" Escape
 wait_for "Press Esc again to interrupt" 5
 tmux send-keys -t "$SESSION" Escape
 wait_for "Interrupted." 10
-wait_for "esc to clear" 10
+wait_for "esc clear" 10
 echo "ok: Esc Esc interrupted the slow turn"
 echo 0 > "$HOME_DIR/delay"
 tmux send-keys -t "$SESSION" F5

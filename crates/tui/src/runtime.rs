@@ -516,6 +516,7 @@ async fn run_tui_event_loop(
     let mut last_draw = Instant::now();
     let mut active_turn_chat_id: Option<String> = None;
     let mut needs_redraw = true;
+    let mut interaction_poll_tick: u32 = 0;
 
     loop {
         if needs_redraw || effects.is_running() || state.is_busy() {
@@ -631,6 +632,17 @@ async fn run_tui_event_loop(
                     state.gov.lab_mode = state.lab_mode;
                     for r in state.gov.due_requests() {
                         crate::views::spawn(&client, &tx, r);
+                    }
+                    interaction_poll_tick = interaction_poll_tick.wrapping_add(1);
+                    let poll_mod = if state.active_interaction.is_some() { 4 } else { 10 };
+                    if interaction_poll_tick.is_multiple_of(poll_mod) {
+                        let c_ix = Arc::clone(c);
+                        let tx_ix = tx.clone();
+                        tokio::spawn(async move {
+                            if let Ok(list) = c_ix.interactions_list().await {
+                                let _ = tx_ix.send(RuntimeEvent::Interactions(list));
+                            }
+                        });
                     }
                 }
                 if let Some(toast) = &mut state.toast {
@@ -951,6 +963,28 @@ async fn handle_app_action(
                 tokio::spawn(crate::settings_runtime::run_settings_action_without_client(action, tx.clone()));
             }
         },
+        AppAction::SubmitInteraction { id: _, payload } => {
+            if let Some(c) = client.as_ref() {
+                match c.interactions_submit(payload).await {
+                    Ok(_) => {
+                        state.set_toast("Saved securely", false);
+                        if let Ok(list) = c.interactions_list().await {
+                            state.sync_interactions(&list);
+                        }
+                    }
+                    Err(e) => state.set_toast(format!("Submit failed: {e}"), true),
+                }
+            }
+        }
+        AppAction::CancelInteraction { id } => {
+            if let Some(c) = client.as_ref() {
+                let _ = c.interactions_cancel(id).await;
+                state.set_toast("Cancelled", false);
+                if let Ok(list) = c.interactions_list().await {
+                    state.sync_interactions(&list);
+                }
+            }
+        }
         AppAction::ResolveApproval {
             action_id,
             h_act,
@@ -1324,6 +1358,7 @@ pub(crate) fn handle_runtime_event(
             }
         }
         RuntimeEvent::Settings(ev) => state.on_settings_event(ev),
+        RuntimeEvent::Interactions(list) => state.sync_interactions(&list),
         RuntimeEvent::OwnerGone => {
             if client.take().is_some() {
                 state.finish_busy();

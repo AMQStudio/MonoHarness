@@ -515,6 +515,10 @@ fn render_main_pane(
     hit: &mut HitRegions,
 ) -> Rect {
     let compact_rows = area.height < COMPACT_ROWS;
+    let interaction_height = state
+        .active_interaction
+        .as_ref()
+        .map_or(0, |c| c.desired_height(area.height));
     let approval_height = if state.pending_approval.is_some() { 4 } else { 0 };
     let busy_height = if state.is_busy() { 1 } else { 0 };
     let attachment_height = if state.composer.pending_attachments.is_empty() {
@@ -531,7 +535,8 @@ fn render_main_pane(
         .clamp(1, max_composer_lines) as u16;
     // top rule + lines + bottom rule (+ footer hint unless the terminal is short)
     let composer_height = composer_lines + if compact_rows { 2 } else { 3 };
-    let fixed_rows = approval_height + busy_height + 1 + attachment_height + composer_height;
+    let fixed_rows =
+        interaction_height + approval_height + busy_height + 1 + attachment_height + composer_height;
     let autocomplete_height = if state.slash_menu_open() {
         (state.autocomplete_visible_rows() as u16).min(area.height.saturating_sub(fixed_rows + 1))
     } else {
@@ -542,6 +547,7 @@ fn render_main_pane(
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Min(1),
+            Constraint::Length(interaction_height),
             Constraint::Length(approval_height),
             Constraint::Length(busy_height),
             Constraint::Length(1), // status line
@@ -562,16 +568,23 @@ fn render_main_pane(
             feed_rect.height - bh,
         );
     }
-    let approval_rect = chunks[1];
-    let busy_rect = chunks[2];
-    let status_rect = chunks[3];
-    let attachment_rect = chunks[4];
-    let ac_rect = chunks[5];
-    let composer_rect = chunks[6];
+    let interaction_rect = chunks[1];
+    let approval_rect = chunks[2];
+    let busy_rect = chunks[3];
+    let status_rect = chunks[4];
+    let attachment_rect = chunks[5];
+    let ac_rect = chunks[6];
+    let composer_rect = chunks[7];
 
     hit.chat_area = feed_rect;
     hit.hitmap.record(feed_rect, HitTarget::ChatFeed);
     render_chat_feed(feed_rect, buf, state, palette, hit);
+
+    if let Some(card) = &state.active_interaction
+        && interaction_rect.height >= 2
+    {
+        card.render(interaction_rect, buf, palette);
+    }
 
     if let Some(card) = &state.pending_approval
         && approval_rect.height >= 3

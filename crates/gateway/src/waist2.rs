@@ -398,6 +398,7 @@ struct RouterState {
     bodies: BTreeMap<BodyId, BodyConnection>,
     place_to_body: BTreeMap<PlaceId, BodyId>,
     body_display_names: BTreeMap<BodyId, String>,
+    body_capability_labels: BTreeMap<BodyId, BTreeMap<String, String>>,
     attested_oob_bodies: BTreeSet<BodyId>,
     /// Bodies asked to shut down on purpose: their disconnect is logged as a stop, not a crash.
     stopping: BTreeSet<BodyId>,
@@ -789,6 +790,16 @@ impl BodyRouter {
             .clone()
     }
 
+    /// Returns plugin-declared capability labels (`_meta.capability_labels` from `body/discover`)
+    /// keyed by [`BodyId`].
+    #[must_use]
+    pub fn body_capability_labels(&self) -> BTreeMap<BodyId, BTreeMap<String, String>> {
+        self.inner
+            .lock_unpoisoned("router lock")
+            .body_capability_labels
+            .clone()
+    }
+
     /// Returns all currently registered [`CapabilityDescriptor`]s across live bodies,
     /// deduplicated by [`CapabilityId`].
     #[must_use]
@@ -1052,6 +1063,23 @@ impl BodyRouter {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
+        let declared_cap_labels: BTreeMap<String, String> = discover_val
+            .get("_meta")
+            .and_then(|m| m.get("capability_labels"))
+            .and_then(Value::as_object)
+            .map(|obj| {
+                obj.iter()
+                    .filter_map(|(k, v)| {
+                        let label = v.as_str()?.trim();
+                        if k.trim().is_empty() || label.is_empty() {
+                            None
+                        } else {
+                            Some((k.trim().to_owned(), label.to_owned()))
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
 
         let conn = BodyConnection {
             body_id: body_id.clone(),
@@ -1073,6 +1101,12 @@ impl BodyRouter {
                 st.body_display_names.insert(body_id.clone(), name);
             } else {
                 st.body_display_names.remove(&body_id);
+            }
+            if declared_cap_labels.is_empty() {
+                st.body_capability_labels.remove(&body_id);
+            } else {
+                st.body_capability_labels
+                    .insert(body_id.clone(), declared_cap_labels);
             }
             st.bodies.insert(body_id.clone(), conn);
         }

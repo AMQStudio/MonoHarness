@@ -14,6 +14,7 @@ pub mod core;
 pub mod draft_preview;
 pub mod doctor;
 pub mod effects;
+pub mod interaction_ui;
 pub mod keybindings;
 pub mod list_editor;
 pub mod log;
@@ -63,6 +64,7 @@ pub use config::{
 };
 pub use catalog_ui::{CatalogAction, CatalogEvent, CatalogUi};
 pub use effects::TuiEffects;
+pub use interaction_ui::{ActiveInteractionCard, InteractionKeyOutcome};
 pub use client::{ClientKind, GatewayClient, InProcessClient, RuntimeEvent, SocketClient};
 pub use log::LogView;
 pub use render::{render_app, render_scrollbar, render_to_buffer, scroll_window};

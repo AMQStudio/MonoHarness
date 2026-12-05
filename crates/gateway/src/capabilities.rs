@@ -13,16 +13,26 @@ pub const CAPABILITY_CACHE_FILENAME: &str = "capability_cache.json";
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Returns a human-friendly display label for a capability identifier.
-///
-/// Built-in capabilities use a curated label table; unknown capabilities fall back to a
-/// deterministic Title-Case rendering of their trailing dot-separated segment.
+/// Returns a human-friendly display label for a capability identifier, preferring a
+/// plugin-declared label (`_meta.capability_labels.<id>` from `body/discover`), then
+/// Gateway/Core/Valve built-in labels (`agent.*`, `approval.*`, `system.*`), and finally
+/// a deterministic Title-Case rendering of the trailing dot-separated segment.
 #[must_use]
-pub fn friendly_capability_label(id: &str) -> String {
-    if let Some(label) = curated_capability_label(id) {
+pub fn friendly_capability_label_with_declared(id: &str, declared_label: Option<&str>) -> String {
+    if let Some(label) = declared_label.map(str::trim).filter(|s| !s.is_empty()) {
+        return label.to_owned();
+    }
+    if let Some(label) = builtin_capability_label(id) {
         return label.to_owned();
     }
     humanize_suffix(id)
+}
+
+/// Returns a human-friendly display label for a capability identifier without plugin-declared
+/// metadata (uses built-in Gateway/Core/Valve labels or generic Title-Case fallback).
+#[must_use]
+pub fn friendly_capability_label(id: &str) -> String {
+    friendly_capability_label_with_declared(id, None)
 }
 
 /// Returns a human-friendly display label for a plugin, preferring plugin-declared
@@ -37,36 +47,17 @@ pub(crate) fn friendly_plugin_label(id: &str, declared_display_name: Option<&str
     humanize_words(id)
 }
 
-fn curated_capability_label(id: &str) -> Option<&'static str> {
+/// Labels strictly for Gateway/Core/Valve built-in capabilities (zero plugin-specific entries).
+fn builtin_capability_label(id: &str) -> Option<&'static str> {
     Some(match id {
         "agent.converse" => "Allow Conversation",
-        "chat.speak" => "Send Messages",
-        "chat.react" => "React to Messages",
-        "chat.delete" => "Delete Messages",
-        "chat.edit" => "Edit Messages",
-        "chat.mark_read" => "Mark as Read",
-        "chat.send_media" => "Send Media",
-        "chat.send_poll" => "Send Polls",
-        "chat.send_sticker" => "Send Stickers",
-        "chat.typing" => "Typing Indicator",
         "approval.prompt" => "Approval Prompts",
-        "web.search" => "Web Search",
-        "web.fetch" => "Read Web Pages",
-        "workspace.read" => "Read Files",
-        "workspace.write" => "Write Files",
-        "workspace.edit" => "Edit Files",
-        "workspace.glob" => "Find Files",
-        "workspace.grep" => "Search Files",
-        "workspace.run" => "Run Commands",
-        "pdf.index" => "Index PDFs",
-        "pdf.list" => "List PDFs",
-        "pdf.read_page" => "Read PDF Pages",
-        "pdf.search" => "Search PDFs",
-        "pdf.delete" => "Delete PDFs",
         "system.config_inspect" => "Inspect Settings",
         "system.status_diagnose" => "Diagnose Status",
         "system.config_set" => "Change Settings",
         "system.plugin_manage" => "Manage Plugins",
+        "system.plugin_config" => "Configure Plugin Settings",
+        "system.interaction_request" => "Interactive User Prompt",
         "system.rbac_manage" => "Manage Roles & Permissions",
         "system.people_manage" => "Manage People & Links",
         _ => return None,
@@ -188,8 +179,19 @@ mod tests {
     #[test]
     fn curated_and_fallback_capability_labels() {
         assert_eq!(friendly_capability_label("agent.converse"), "Allow Conversation");
-        assert_eq!(friendly_capability_label("chat.speak"), "Send Messages");
         assert_eq!(friendly_capability_label("approval.prompt"), "Approval Prompts");
+        // Plugin-declared labels always take precedence over fallback; undeclared plugin caps
+        // fall back generically with zero plugin hardcoding in Gateway.
+        assert_eq!(
+            friendly_capability_label_with_declared("chat.speak", Some("Send Messages")),
+            "Send Messages"
+        );
+        assert_eq!(friendly_capability_label("chat.speak"), "Speak");
+        assert_eq!(
+            friendly_capability_label_with_declared("robot.move_arm", Some("Move Robot Arm")),
+            "Move Robot Arm"
+        );
+        assert_eq!(friendly_capability_label("robot.move_arm"), "Move Arm");
         assert_eq!(friendly_capability_label("system.config_inspect"), "Inspect Settings");
         assert_eq!(friendly_capability_label("system.status_diagnose"), "Diagnose Status");
         assert_eq!(friendly_capability_label("system.config_set"), "Change Settings");

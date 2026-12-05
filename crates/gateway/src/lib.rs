@@ -18,6 +18,7 @@ pub mod config_schema;
 pub mod cues;
 pub mod governance;
 pub mod identity;
+pub mod interactions;
 pub mod lock;
 pub mod logging;
 pub mod notices;
@@ -43,13 +44,16 @@ pub use attachments::{
     GatewayAttachmentBridge, HardForgetAttachmentReport, STAGING_TTL_MS,
     ScopedAttachmentBlobReader, open_attachment_seam, sha256_hex,
 };
-pub use capabilities::{CAPABILITY_CACHE_FILENAME, CapabilityCache, friendly_capability_label};
+pub use capabilities::{
+    CAPABILITY_CACHE_FILENAME, CapabilityCache, friendly_capability_label,
+    friendly_capability_label_with_declared,
+};
 pub use clock::{Clock, ClockTimeout, SystemClock, VirtualClock, run_with_clock_timeout};
 pub use commands::{CommandOutcome, CommandRegistry, CommandSpec};
 pub use concierge::{
-    CAP_CONFIG_INSPECT, CAP_CONFIG_SET, CAP_PEOPLE_MANAGE, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE,
-    CAP_STATUS_DIAGNOSE, CONCIERGE_BODY_ID, CONCIERGE_PLACE_ID, ConciergeBody,
-    concierge_capabilities, execute_concierge_action,
+    CAP_CONFIG_INSPECT, CAP_CONFIG_SET, CAP_INTERACTION_REQUEST, CAP_PEOPLE_MANAGE,
+    CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE, CAP_STATUS_DIAGNOSE, CONCIERGE_BODY_ID,
+    CONCIERGE_PLACE_ID, ConciergeBody, concierge_capabilities, execute_concierge_action,
 };
 pub use config::{
     BodyPluginConfig, BodyTransportConfig, CONFIG_FILENAME, CURRENT_CONFIG_VERSION, ConfigError,
@@ -104,7 +108,14 @@ pub use plugins::{
     PluginBootPlan, PluginEnvContext, PluginStartupReport, SkippedPlugin, build_plugin_env,
     resolve_plugin_boot_order,
 };
-pub use readiness::{Readiness, check_readiness, describe_needs, env_names_from_args};
+pub use interactions::{
+    InteractionField, InteractionKind, InteractionManager, InteractionSession, InteractionState,
+    SetupStreamEvent, parse_setup_stream_line, spawn_setup_subprocess,
+};
+pub use readiness::{
+    PluginSetupStep, Readiness, check_readiness, describe_needs, env_names_from_args,
+    probe_plugin_setup,
+};
 pub use preview::{DraftExtractor, PreviewEnd, PreviewEvent, PreviewHub, PreviewSubscription, draft_text_of};
 pub use prequeue::{
     EmbedInitError, PreQueueEnrichReport, PreQueueService, ToolRagHit, ToolRagIndex,

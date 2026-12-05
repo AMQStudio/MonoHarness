@@ -782,6 +782,23 @@ impl<T: WhatsAppTransport> BodyHandler for WhatsAppBody<T> {
         })
     }
 
+    fn discover_meta(&self) -> Option<serde_json::Value> {
+        Some(serde_json::json!({
+            "display_name": "WhatsApp",
+            "capability_labels": {
+                "chat.speak": "Send Messages",
+                "chat.react": "React to Messages",
+                "chat.delete": "Delete Messages",
+                "chat.edit": "Edit Messages",
+                "chat.mark_read": "Mark as Read",
+                "chat.send_media": "Send Media",
+                "chat.send_poll": "Send Polls",
+                "chat.send_sticker": "Send Stickers",
+                "chat.typing": "Typing Indicator"
+            }
+        }))
+    }
+
     fn execute(&mut self, params: ActionExecuteParams) -> Result<ActionExecuteResult, Waist2Error> {
         if params.audience.is_empty() {
             return Err(Waist2Error::undeclared_audience());

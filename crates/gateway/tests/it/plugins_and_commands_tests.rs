@@ -1144,7 +1144,12 @@ command = "body-matrix"
         let (gw_stream, body_stream) = tokio::io::duplex(64 * 1024);
         let (gw_r, gw_w) = tokio::io::split(gw_stream);
         let (body_r, body_w) = tokio::io::split(body_stream);
-        let meta = serde_json::json!({ "display_name": "Matrix Bridge" });
+        let meta = serde_json::json!({
+            "display_name": "Matrix Bridge",
+            "capability_labels": {
+                "chat.speak": "Send Matrix Messages"
+            }
+        });
         let ep = spawn_adapter_with_meta(
             "body-matrix",
             vec![PlaceId::new("mx:room:1")],
@@ -1159,6 +1164,14 @@ command = "body-matrix"
             .expect("connect body-matrix");
         let names = handle.router().body_display_names();
         assert_eq!(names.get(&bid).map(String::as_str), Some("Matrix Bridge"));
+        let cap_labels = handle.router().body_capability_labels();
+        assert_eq!(
+            cap_labels
+                .get(&bid)
+                .and_then(|m| m.get("chat.speak"))
+                .map(String::as_str),
+            Some("Send Matrix Messages")
+        );
 
         runtime.shutdown().await;
         let _ = ep.task.await;

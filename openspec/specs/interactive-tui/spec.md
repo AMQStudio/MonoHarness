@@ -65,3 +65,10 @@ When the Gateway is offline without a config error (`gateway_offline && config_e
 #### Scenario: Offline Gateway displays honest status and locks runtime settings tabs without error toasts
 - **WHEN** the TUI runs with `gateway_offline = true` and `config_error = None` (e.g., after skipping Setup Wizard on a fresh install)
 - **THEN** the welcome screen and status band show offline/no-model status instead of `ready` or a green dot, `Appearance` and `Providers` remain editable, Gateway-runtime tabs display an offline lock banner and block edits calmly without red error toasts, and `/model`, `/provider`, or `/setup` open the Setup Wizard cleanly.
+
+### Requirement: Inline Interactive Cards for All 5 Generic Interaction Primitives
+When Gateway reports an active `InteractionSession`, the TUI SHALL render an inline interactive card above the composer supporting all 5 generic primitives (`SecretInput` masked input with `Ctrl+R` reveal, `QrOrCode` compact Unicode QR and pairing code, `OAuthLink` URL and code, `Form` field/option submission, and `LiveStatus` progress/confirm) and submit or cancel directly via Gateway's `interactions.*` RPC without echoing secrets into the chat timeline.
+
+#### Scenario: TUI renders SecretInput and QrOrCode inline cards and submits without leaking secrets
+- **WHEN** an active `SecretInput` or `QrOrCode` interaction arrives from Gateway in the TUI
+- **THEN** the TUI renders a masked inline input box (or Unicode QR + pairing code box) above the composer, allows `Enter` submission or `Esc` cancellation via `interactions.submit`/`interactions.cancel`, and never prints secret characters into the chat history.

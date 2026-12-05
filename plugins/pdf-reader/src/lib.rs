@@ -427,6 +427,19 @@ impl BodyHandler for PdfReaderBody {
         })
     }
 
+    fn discover_meta(&self) -> Option<serde_json::Value> {
+        Some(serde_json::json!({
+            "display_name": "PDF Reader",
+            "capability_labels": {
+                "pdf.index": "Index PDFs",
+                "pdf.list": "List PDFs",
+                "pdf.read_page": "Read PDF Pages",
+                "pdf.search": "Search PDFs",
+                "pdf.delete": "Delete PDFs"
+            }
+        }))
+    }
+
     fn execute(&mut self, params: ActionExecuteParams) -> Result<ActionExecuteResult, Waist2Error> {
         if params.audience.is_empty() {
             return Err(Waist2Error::undeclared_audience());

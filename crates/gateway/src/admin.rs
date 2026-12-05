@@ -640,6 +640,9 @@ async fn dispatch(owner: &GatewayOwner, method: &str, params: &Value) -> Result<
         }
         "usage.get" => Ok(owner.usage_get()),
         "capabilities.list" => Ok(owner.capabilities_list()),
+        "interactions.list" => Ok(owner.interactions_list()),
+        "interactions.submit" => owner.interactions_submit(params).await,
+        "interactions.cancel" => owner.interactions_cancel(param_str(params, "id")?),
         other if crate::governance::GOVERNANCE_METHODS.contains(&other) => {
             crate::governance::governance_call(owner, other, params).await
         }

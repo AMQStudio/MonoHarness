@@ -163,6 +163,7 @@ impl TuiAppState {
             || self.gov.is_open()
             || self.wizard.is_some()
             || self.settings.open
+            || self.active_interaction.is_some()
     }
 
     /// Key hook, called first by `handle_key_event`. `Some(actions)` consumes the key.

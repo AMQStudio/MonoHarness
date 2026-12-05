@@ -6,7 +6,8 @@ use std::path::PathBuf;
 
 use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use monoagens_gateway::{
-    GatewayConfig, PluginKind, ResolvedPaths, load_config_file, parse_config_str,
+    GatewayConfig, InteractionKind, InteractionSession, InteractionState, PluginKind,
+    ResolvedPaths, load_config_file, parse_config_str,
 };
 use monoagens_protocol::ActorId;
 use monoagens_tui::core::hitmap::HitTarget;
@@ -392,4 +393,100 @@ fn terminal_theme_default_honest_empty_sidebar_chats_picker_and_offline_mode() {
         assert!(acts.is_empty(), "{cmd} offline should not emit RPC actions");
         assert!(state.wizard.is_some(), "{cmd} offline should open Setup Wizard");
     }
+}
+
+#[test]
+fn inline_interaction_cards_secret_masking_paste_qr_rendering_and_cancel() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let (mut state, _) = make_state(&dir);
+
+    // 1. SecretInput inline card: masks pasted secret, never leaks into timeline, Ctrl+R reveals,
+    //    Enter emits AppAction::SubmitInteraction with the secret value.
+    let secret_session = InteractionSession {
+        id: "ix_secret_1".to_owned(),
+        title: "Telegram Bot Token".to_owned(),
+        prompt: "Paste your bot token below — saved directly to secrets.toml".to_owned(),
+        plugin_id: Some("telegram".to_owned()),
+        kind: InteractionKind::SecretInput {
+            section: "env".to_owned(),
+            key: "TELEGRAM_BOT_TOKEN".to_owned(),
+            help_url: Some("https://t.me/BotFather".to_owned()),
+        },
+        state: InteractionState::Pending,
+        created_at_ms: 1_700_000_000_000,
+        updated_at_ms: 1_700_000_000_000,
+        result: None,
+        auto_start_plugin: Some("telegram".to_owned()),
+    };
+    state.sync_interactions(&[secret_session]);
+    assert!(state.active_interaction.is_some());
+
+    let raw_secret = "123456:ABC-SECRET-TOKEN";
+    let paste_acts = state.handle_paste(raw_secret);
+    assert!(paste_acts.is_empty());
+    // Must not land in chat composer or timeline.
+    assert!(state.composer.text.is_empty());
+    let masked_view = render_text(&state, 100, 30);
+    assert!(masked_view.contains("Telegram Bot Token"), "{masked_view}");
+    assert!(masked_view.contains("••••"), "expected masked bullets: {masked_view}");
+    assert!(
+        !masked_view.contains(raw_secret),
+        "raw secret MUST NOT appear when masked: {masked_view}"
+    );
+
+    // Ctrl+R toggles reveal.
+    state.handle_key_event(key_press(KeyCode::Char('r'), KeyModifiers::CONTROL));
+    let revealed_view = render_text(&state, 100, 30);
+    assert!(
+        revealed_view.contains(raw_secret),
+        "Ctrl+R should reveal secret locally: {revealed_view}"
+    );
+
+    // Enter emits AppAction::SubmitInteraction with value payload and clears card.
+    let submit_acts = state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(
+        submit_acts.iter().any(|a| matches!(
+            a,
+            AppAction::SubmitInteraction { id, payload }
+                if id == "ix_secret_1" && payload["value"] == raw_secret
+        )),
+        "expected SubmitInteraction action, got {submit_acts:?}"
+    );
+    assert!(state.active_interaction.is_none());
+
+    // 2. QrOrCode inline card: renders compact Unicode QR + pairing code inline, Esc cancels.
+    let qr_session = InteractionSession {
+        id: "ix_qr_1".to_owned(),
+        title: "Link Device".to_owned(),
+        prompt: "Scan QR code with your companion app".to_owned(),
+        plugin_id: Some("demo-device".to_owned()),
+        kind: InteractionKind::QrOrCode {
+            qr_data: Some("device://pair/demo-qr-payload-123".to_owned()),
+            code: Some("ABCD-1234".to_owned()),
+            expires_in_secs: Some(45),
+        },
+        state: InteractionState::Active,
+        created_at_ms: 1_700_000_000_000,
+        updated_at_ms: 1_700_000_000_100,
+        result: None,
+        auto_start_plugin: None,
+    };
+    state.sync_interactions(&[qr_session]);
+    let qr_view = render_text(&state, 100, 36);
+    assert!(qr_view.contains("Link Device"), "{qr_view}");
+    assert!(qr_view.contains("ABCD-1234"), "{qr_view}");
+    assert!(
+        qr_view.contains('▀') || qr_view.contains('▄') || qr_view.contains('█'),
+        "expected Unicode half-block QR glyph in inline card: {qr_view}"
+    );
+
+    let cancel_acts = state.handle_key_event(key_press(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(
+        cancel_acts.iter().any(|a| matches!(
+            a,
+            AppAction::CancelInteraction { id } if id == "ix_qr_1"
+        )),
+        "expected CancelInteraction action, got {cancel_acts:?}"
+    );
+    assert!(state.active_interaction.is_none());
 }

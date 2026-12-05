@@ -43,6 +43,7 @@ enum CliCommand {
         custom_code: Option<String>,
         timeout_secs: u64,
         fresh: bool,
+        json_mode: bool,
     },
     Serve {
         db_path: PathBuf,
@@ -67,6 +68,7 @@ fn parse_cli_args(args: &[String], config: &WhatsAppPluginConfig) -> Result<CliC
     let mut custom_code: Option<String> = None;
     let mut timeout_secs = DEFAULT_PAIR_TIMEOUT_SECS;
     let mut fresh = false;
+    let mut json_mode = false;
     let mut body_id = DEFAULT_BODY_ID.to_owned();
     let mut force_live = false;
     let mut force_offline = false;
@@ -110,7 +112,9 @@ fn parse_cli_args(args: &[String], config: &WhatsAppPluginConfig) -> Result<CliC
                     .ok_or_else(|| "--body-id requires an identifier".to_owned())?;
                 body_id = val.clone();
             }
-            "--json" if is_status => {}
+            "--json" if is_status || is_pair => {
+                json_mode = true;
+            }
             "--live" => force_live = true,
             "--offline" => force_offline = true,
             "--help" | "-h" => {
@@ -137,6 +141,7 @@ fn parse_cli_args(args: &[String], config: &WhatsAppPluginConfig) -> Result<CliC
             custom_code,
             timeout_secs,
             fresh,
+            json_mode,
         })
     } else {
         Ok(CliCommand::Serve {
@@ -340,8 +345,28 @@ fn ensure_parent_dir(path: &Path) -> Result<(), String> {
 /// Readiness of the WhatsApp session at `db_path` as the JSON the gateway reads
 /// (`{"ready", "needs", "detail"}`). Opens the local store only: never touches the network.
 async fn readiness_report(db_path: &Path) -> Value {
+    let setup_steps = serde_json::json!([
+        {
+            "id": "pair",
+            "title": "Link WhatsApp Device",
+            "description": "Scan QR code or enter 8-digit pairing code in WhatsApp -> Linked Devices",
+            "kind": "subprocess_stream",
+            "command_args": ["pair", "--json"],
+            "params_schema": {
+                "type": "object",
+                "properties": {
+                    "phone": { "type": "string", "description": "Optional phone number (country code + digits) for 8-digit pairing code instead of QR" }
+                }
+            }
+        }
+    ]);
     let unpaired = |detail: &str| {
-        serde_json::json!({ "ready": false, "needs": ["pairing"], "detail": detail })
+        serde_json::json!({
+            "ready": false,
+            "needs": ["pairing"],
+            "detail": detail,
+            "setup_steps": setup_steps,
+        })
     };
     if !db_path.exists() {
         return unpaired("no WhatsApp session yet: pair a device");
@@ -362,12 +387,18 @@ async fn readiness_report(db_path: &Path) -> Value {
     }
 }
 
+fn emit_pair_json(val: Value) {
+    println!("{val}");
+    let _ = io::stdout().flush();
+}
+
 async fn run_pair_command(
     db_path: PathBuf,
     phone: Option<String>,
     custom_code: Option<String>,
     timeout_secs: u64,
     fresh: bool,
+    json_mode: bool,
 ) -> Result<PairOutcome, String> {
     ensure_parent_dir(&db_path)?;
     if fresh {
@@ -399,11 +430,26 @@ async fn run_pair_command(
     let mut builder = Bot::builder()
         .with_backend(store)
         .skip_history_sync()
-        .on_pair_code(|code, timeout| async move {
-            render_pair_code_to_stderr(&code, timeout);
+        .on_pair_code(move |code, timeout| async move {
+            if json_mode {
+                emit_pair_json(serde_json::json!({
+                    "event": "qr_or_code",
+                    "code": code,
+                    "expires_in_secs": timeout.as_secs(),
+                }));
+            } else {
+                render_pair_code_to_stderr(&code, timeout);
+            }
         })
-        .on_pair_code_error(|err, _client| async move {
-            pair_eprintln(&format!("❌ WhatsApp pair code error: {}", err.error));
+        .on_pair_code_error(move |err, _client| async move {
+            if json_mode {
+                emit_pair_json(serde_json::json!({
+                    "event": "live_status",
+                    "message": format!("Pair code error: {}", err.error),
+                }));
+            } else {
+                pair_eprintln(&format!("❌ WhatsApp pair code error: {}", err.error));
+            }
         })
         .on_event(move |event, _client| {
             let signal_tx = signal_tx_ev.clone();
@@ -412,9 +458,17 @@ async fn run_pair_command(
                 match &*event {
                     Event::PairSuccess(_) => {
                         pair_succeeded.store(true, Ordering::Release);
-                        pair_eprintln(
-                            "✅ Device linked! Completing WhatsApp handshake & saving session...",
-                        );
+                        if json_mode {
+                            emit_pair_json(serde_json::json!({
+                                "event": "live_status",
+                                "message": "Device linked! Completing handshake & saving session…",
+                                "progress_pct": 85,
+                            }));
+                        } else {
+                            pair_eprintln(
+                                "✅ Device linked! Completing WhatsApp handshake & saving session...",
+                            );
+                        }
                     }
                     Event::Connected(_) => {
                         pair_succeeded.store(true, Ordering::Release);
@@ -492,9 +546,17 @@ async fn run_pair_command(
             let banner = banner_qr.clone();
             let rendered_once = Arc::clone(&qr_rendered_cb);
             async move {
-                let is_refresh = rendered_once.swap(true, Ordering::AcqRel);
-                let clear = is_refresh && io::stderr().is_tty();
-                render_qr_to_stderr_with_options(&code, timeout, Some(&banner), clear);
+                if json_mode {
+                    emit_pair_json(serde_json::json!({
+                        "event": "qr_or_code",
+                        "qr_data": code,
+                        "expires_in_secs": timeout.as_secs(),
+                    }));
+                } else {
+                    let is_refresh = rendered_once.swap(true, Ordering::AcqRel);
+                    let clear = is_refresh && io::stderr().is_tty();
+                    render_qr_to_stderr_with_options(&code, timeout, Some(&banner), clear);
+                }
             }
         });
     }
@@ -512,8 +574,20 @@ async fn run_pair_command(
         .await
         .map_err(|e| format!("failed to build WhatsApp bot: {e}"))?;
 
-    let mut raw_guard = RawModeGuard::enter();
-    pair_eprintln(&banner);
+    let mut raw_guard = if json_mode {
+        RawModeGuard { active: false }
+    } else {
+        RawModeGuard::enter()
+    };
+    if json_mode {
+        emit_pair_json(serde_json::json!({
+            "event": "live_status",
+            "message": "Connecting to WhatsApp to request pairing code…",
+            "progress_pct": 15,
+        }));
+    } else {
+        pair_eprintln(&banner);
+    }
 
     let watcher_stop = Arc::new(AtomicBool::new(false));
     let watcher_handle = if raw_guard.is_active() {
@@ -609,17 +683,45 @@ async fn run_pair_command(
 
     match &outcome {
         PairOutcome::Connected => {
-            eprintln!("✅ Session saved to {}", db_path.display());
+            if json_mode {
+                emit_pair_json(serde_json::json!({
+                    "event": "completed",
+                    "summary": "WhatsApp device linked and session saved",
+                }));
+            } else {
+                eprintln!("✅ Session saved to {}", db_path.display());
+            }
         }
         PairOutcome::Cancelled => {
-            eprintln!("Pairing cancelled by user.");
+            if json_mode {
+                emit_pair_json(serde_json::json!({
+                    "event": "failed",
+                    "error": "Pairing cancelled",
+                }));
+            } else {
+                eprintln!("Pairing cancelled by user.");
+            }
         }
         PairOutcome::TimedOut => {
-            eprintln!(
-                "⏱️ Pairing timed out after {timeout_secs}s without connecting. Retry (`monoagens pair whatsapp --fresh`) or try phone-number pairing (`monoagens pair whatsapp --phone <country_code+number>`)."
-            );
+            if json_mode {
+                emit_pair_json(serde_json::json!({
+                    "event": "failed",
+                    "error": format!("Pairing timed out after {timeout_secs}s"),
+                }));
+            } else {
+                eprintln!(
+                    "⏱️ Pairing timed out after {timeout_secs}s without connecting. Retry (`monoagens pair whatsapp --fresh`) or try phone-number pairing (`monoagens pair whatsapp --phone <country_code+number>`)."
+                );
+            }
         }
-        PairOutcome::Failed(_) => {}
+        PairOutcome::Failed(err) => {
+            if json_mode {
+                emit_pair_json(serde_json::json!({
+                    "event": "failed",
+                    "error": err,
+                }));
+            }
+        }
     }
 
     Ok(outcome)
@@ -1036,6 +1138,7 @@ fn main() {
             custom_code,
             timeout_secs,
             fresh,
+            json_mode,
         } => {
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
@@ -1047,6 +1150,7 @@ fn main() {
                 custom_code,
                 timeout_secs,
                 fresh,
+                json_mode,
             )) {
                 Ok(PairOutcome::Connected) => {}
                 Ok(PairOutcome::Cancelled) => std::process::exit(EXIT_CODE_CANCELLED),
@@ -1116,6 +1220,7 @@ mod tests {
                 custom_code: None,
                 timeout_secs: 60,
                 fresh: true,
+                json_mode: false,
             }
         );
 
@@ -1128,6 +1233,24 @@ mod tests {
                 custom_code: None,
                 timeout_secs: DEFAULT_PAIR_TIMEOUT_SECS,
                 fresh: false,
+                json_mode: false,
+            }
+        );
+
+        let json_cmd = parse_cli_args(
+            &["pair".to_owned(), "--json".to_owned()],
+            &cfg,
+        )
+        .expect("pair --json args");
+        assert_eq!(
+            json_cmd,
+            CliCommand::Pair {
+                db_path: cfg.resolve_db_path(),
+                phone: None,
+                custom_code: None,
+                timeout_secs: DEFAULT_PAIR_TIMEOUT_SECS,
+                fresh: false,
+                json_mode: true,
             }
         );
 
@@ -1254,5 +1377,26 @@ mod tests {
         let mut release = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
         release.kind = KeyEventKind::Release;
         assert!(!is_cancel_key(&release));
+    }
+
+    #[tokio::test]
+    async fn readiness_report_advertises_generic_setup_steps() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("missing.db");
+        let report = readiness_report(&db_path).await;
+        assert_eq!(report["ready"].as_bool(), Some(false));
+        let steps = report["setup_steps"]
+            .as_array()
+            .expect("setup_steps array");
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0]["id"].as_str(), Some("pair"));
+        assert_eq!(steps[0]["kind"].as_str(), Some("subprocess_stream"));
+        let args: Vec<&str> = steps[0]["command_args"]
+            .as_array()
+            .expect("command_args")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(args, vec!["pair", "--json"]);
     }
 }

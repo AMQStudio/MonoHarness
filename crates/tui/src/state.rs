@@ -480,6 +480,10 @@ pub enum AppAction {
     Conv(crate::conv::ConvAction),
     /// A settings write or plugin action (see `crate::settings_runtime`).
     Settings(crate::settings_runtime::SettingsAction),
+    /// Submit an inline `InteractionPrompt` card directly to Gateway (`interactions.submit`).
+    SubmitInteraction { id: String, payload: serde_json::Value },
+    /// Cancel an inline `InteractionPrompt` card (`interactions.cancel`).
+    CancelInteraction { id: String },
 }
 
 /// Result of feeding one terminal event to [`TuiAppState::handle_terminal_event`].
@@ -500,6 +504,8 @@ pub struct TuiAppState {
     pub timelines: HashMap<String, Vec<ChatTimelineItem>>,
     pub plugins: Vec<PluginUiEntry>,
     pub pending_approval: Option<PendingApprovalCard>,
+    /// Active inline surface-agnostic interactive card from Gateway (`interactions.list`).
+    pub active_interaction: Option<crate::interaction_ui::ActiveInteractionCard>,
     pub selection: Option<ChatSelection>,
     pub lab_mode: bool,
     pub lab_session: LabSimulationState,
@@ -620,6 +626,7 @@ impl TuiAppState {
             timelines,
             plugins,
             pending_approval: None,
+            active_interaction: None,
             selection: None,
             lab_mode: false,
             lab_session: LabSimulationState::new(owner_actor),
@@ -667,6 +674,36 @@ impl TuiAppState {
         };
         app.filter_autocomplete();
         app
+    }
+
+    /// Updates the inline [`ActiveInteractionCard`] from Gateway's `interactions.list` snapshot.
+    pub fn sync_interactions(&mut self, sessions: &[monoagens_gateway::InteractionSession]) {
+        if let Some(open) = sessions.iter().find(|s| s.state.is_open()) {
+            match &mut self.active_interaction {
+                Some(card) => card.sync_session(open.clone()),
+                None => {
+                    self.active_interaction =
+                        Some(crate::interaction_ui::ActiveInteractionCard::new(open.clone()));
+                }
+            }
+            return;
+        }
+        if let Some(prev) = self.active_interaction.take()
+            && let Some(closed) = sessions.iter().find(|s| s.id == prev.session.id)
+        {
+            match &closed.state {
+                monoagens_gateway::InteractionState::Completed { summary } => {
+                    self.set_toast(summary.clone(), false);
+                }
+                monoagens_gateway::InteractionState::Failed { error } => {
+                    self.set_toast(format!("Setup failed: {error}"), true);
+                }
+                monoagens_gateway::InteractionState::Cancelled => {
+                    self.set_toast("Interaction cancelled", false);
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Returns whether Gateway-runtime settings tabs should be locked read-only because no
@@ -1476,6 +1513,12 @@ impl TuiAppState {
             None => {}
         }
 
+        if let Some(card) = &mut self.active_interaction
+            && card.paste_text(raw)
+        {
+            return Vec::new();
+        }
+
         let items = classify_paste_input(raw);
         let mut handled_paths_or_media = false;
         for item in items {
@@ -1655,6 +1698,35 @@ impl TuiAppState {
         // Settings overlay intercepts input while open
         if self.settings.open {
             return self.settings_key(key);
+        }
+
+        // Inline generic InteractionPrompt card (SecretInput, QrOrCode, OAuthLink, Form, LiveStatus)
+        if let Some(card) = &mut self.active_interaction {
+            let needs_text_focus = matches!(
+                card.session.kind,
+                monoagens_gateway::InteractionKind::SecretInput { .. }
+                    | monoagens_gateway::InteractionKind::Form { .. }
+            );
+            if needs_text_focus || self.composer.text.is_empty() {
+                match card.handle_key(key) {
+                    crate::interaction_ui::InteractionKeyOutcome::Consumed => return actions,
+                    crate::interaction_ui::InteractionKeyOutcome::Submit { id, payload } => {
+                        self.active_interaction = None;
+                        actions.push(AppAction::SubmitInteraction { id, payload });
+                        return actions;
+                    }
+                    crate::interaction_ui::InteractionKeyOutcome::Cancel { id } => {
+                        self.active_interaction = None;
+                        actions.push(AppAction::CancelInteraction { id });
+                        return actions;
+                    }
+                    crate::interaction_ui::InteractionKeyOutcome::Ignored => {
+                        if needs_text_focus {
+                            return actions;
+                        }
+                    }
+                }
+            }
         }
 
         // Pending Approval inline card shortcuts when composer is empty

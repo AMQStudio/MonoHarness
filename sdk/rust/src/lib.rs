@@ -241,6 +241,8 @@ pub trait BodyHandler {
     fn on_percept(&mut self, _p: PerceptEmitParams) -> Result<PerceptEmitResult, Waist2Error> { Ok(PerceptEmitResult { accepted: true }) }
     fn on_question(&mut self, _p: QuestionAnswerParams) -> Result<QuestionAnswerResult, Waist2Error> { Ok(QuestionAnswerResult { accepted: true }) }
     fn on_shutdown(&mut self, _p: BodyShutdownParams) -> Result<BodyShutdownResult, Waist2Error> { Ok(BodyShutdownResult { accepted: true }) }
+    /// Optional `_meta` object attached to `body/discover` responses (e.g. `display_name`, `capability_labels`).
+    fn discover_meta(&self) -> Option<Value> { None }
 }
 
 /// Body-side runtime providing NDJSON framing, `idempotency_key` dedup, crash journal, and blob store.
@@ -295,7 +297,15 @@ impl BodyRuntime {
         let cache_key = format!("{}:{}", req.method, headers.idempotency_key);
         if let Some(cached) = self.idempotency_cache.get(&cache_key) { return Ok(cached.clone()); }
         let result = match req.method {
-            Waist2Method::BodyDiscover => call::<BodyDiscoverParams, _>(&req.params, |p| handler.discover(p)),
+            Waist2Method::BodyDiscover => {
+                let mut val = call::<BodyDiscoverParams, _>(&req.params, |p| handler.discover(p))?;
+                if let Some(meta) = handler.discover_meta()
+                    && let Some(obj) = val.as_object_mut()
+                {
+                    obj.insert("_meta".to_owned(), meta);
+                }
+                Ok(val)
+            }
             Waist2Method::BodyHeartbeat => call::<BodyHeartbeatParams, _>(&req.params, |p| Ok(BodyHeartbeatResult { acknowledged_at_ms: p.timestamp_ms })),
             Waist2Method::BodyShutdown => call::<BodyShutdownParams, _>(&req.params, |p| handler.on_shutdown(p)),
             Waist2Method::PerceptEmit => call::<PerceptEmitParams, _>(&req.params, |p| {

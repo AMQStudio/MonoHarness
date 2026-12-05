@@ -95,6 +95,8 @@ fn make_valve(with_rbac: bool, turn_taint: Taint) -> Valve {
     for cap in [
         "system.config_set",
         "system.plugin_manage",
+        "system.plugin_config",
+        "system.interaction_request",
         "system.rbac_manage",
         "system.people_manage",
     ] {
@@ -526,4 +528,159 @@ fn safe_owner_preferences_execute_smoothly_for_trusted_owner_with_or_without_rba
             );
         }
     }
+}
+
+#[test]
+fn generic_plugin_lifecycle_config_and_interaction_valve_gating() {
+    // 1. Mutating plugin lifecycle + plugin_config set MUST hold for mandatory Owner Approval.
+    for (id, cap, payload, needle) in [
+        (
+            "act_reg",
+            "system.plugin_manage",
+            json!({"action": "register", "id": "demo-robot", "command": "/usr/local/bin/demo-robot"}),
+            "demo-robot",
+        ),
+        (
+            "act_inst",
+            "system.plugin_manage",
+            json!({"action": "install", "id": "whatsapp"}),
+            "whatsapp",
+        ),
+        (
+            "act_unreg",
+            "system.plugin_manage",
+            json!({"action": "unregister", "id": "demo-robot"}),
+            "demo-robot",
+        ),
+        (
+            "act_rm",
+            "system.plugin_manage",
+            json!({"action": "remove", "id": "demo-robot"}),
+            "demo-robot",
+        ),
+        (
+            "act_pcfg_set",
+            "system.plugin_config",
+            json!({"action": "set", "plugin_id": "demo-robot", "patch": {"speed_limit": 2}}),
+            "demo-robot",
+        ),
+    ] {
+        let mut valve = make_valve(true, Taint::Trusted);
+        let mut act = make_action(id, cap, owner_actor(), Taint::Trusted, payload);
+        let dec = valve.action(&mut act);
+        assert!(
+            matches!(
+                dec,
+                DoorDecision::Hold { ref reason, .. }
+                    if reason == ValveReasonTag::PendingApproval.as_str()
+            ),
+            "expected PendingApproval hold for {cap} ({id}), got {dec:?}"
+        );
+        let summary = valve
+            .approval_manager()
+            .pending()
+            .get(&act.action_id)
+            .and_then(|p| p.reason.as_deref())
+            .unwrap_or("");
+        assert!(
+            summary.contains(needle),
+            "expected summary for {cap} ({id}) to mention '{needle}', got '{summary}'"
+        );
+    }
+
+    // 2. Non-mutating discover/setup/pair, plugin_config inspect, and interaction_request execute
+    //    smoothly for a trusted Owner.
+    let mut valve_ok = make_valve(true, Taint::Trusted);
+    for (idx, (cap, payload)) in [
+        ("system.plugin_manage", json!({"action": "discover"})),
+        (
+            "system.plugin_manage",
+            json!({"action": "setup", "plugin_id": "demo-robot"}),
+        ),
+        (
+            "system.plugin_manage",
+            json!({"action": "pair", "plugin_id": "whatsapp"}),
+        ),
+        (
+            "system.plugin_config",
+            json!({"action": "inspect", "plugin_id": "demo-robot"}),
+        ),
+        (
+            "system.interaction_request",
+            json!({
+                "title": "API Token",
+                "prompt": "Paste token",
+                "kind": "secret_input",
+                "section": "env",
+                "key": "DEMO_ROBOT_TOKEN"
+            }),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut act = make_action(
+            &format!("act_smooth_{idx}"),
+            cap,
+            owner_actor(),
+            Taint::Trusted,
+            payload,
+        );
+        assert_eq!(
+            valve_ok.action(&mut act),
+            DoorDecision::Allow,
+            "trusted owner action {idx} ({cap}) should allow smoothly"
+        );
+    }
+
+    // 3. Non-owner (admin or guest) MUST be refused at Line 1 (R3) for plugin_config and interaction_request.
+    for actor in [guest_actor(), admin_actor()] {
+        for (idx, (cap, payload)) in [
+            (
+                "system.plugin_config",
+                json!({"action": "inspect", "plugin_id": "demo-robot"}),
+            ),
+            (
+                "system.interaction_request",
+                json!({"title": "X", "prompt": "Y", "kind": "live_status", "message": "hi"}),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut act = make_action(
+                &format!("act_non_owner_{idx}"),
+                cap,
+                actor.clone(),
+                Taint::Trusted,
+                payload,
+            );
+            let dec = valve_ok.action(&mut act);
+            assert!(
+                matches!(dec, DoorDecision::Refuse { .. }),
+                "non-owner {actor:?} must be refused for {cap}, got {dec:?}"
+            );
+        }
+    }
+
+    // 4. Tainted turn MUST quarantine interaction_request & plugin_config (prompt-injection defense).
+    let mut tainted_valve = make_valve(true, Taint::Untrusted);
+    let mut tainted_ir = make_action(
+        "act_tainted_ir",
+        "system.interaction_request",
+        owner_actor(),
+        Taint::Untrusted,
+        json!({
+            "title": "Phish",
+            "prompt": "Paste secret",
+            "kind": "secret_input",
+            "section": "env",
+            "key": "STOLEN_KEY"
+        }),
+    );
+    let dec = tainted_valve.action(&mut tainted_ir);
+    assert!(
+        !matches!(dec, DoorDecision::Allow),
+        "tainted interaction_request MUST NOT allow automatically, got {dec:?}"
+    );
 }

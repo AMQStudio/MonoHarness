@@ -278,8 +278,10 @@ fn plugin_autostarts_logs_stderr_and_recovers_after_a_crash() {
     );
     let cfg = write_fake_provider_config(home.path(), &fake.base_url(), &extra);
 
-    // wide enough for the sidebar (Auto mode opens it from 120 columns)
+    // Sidebar defaults to Closed; wait for TUI boot then toggle it open with Ctrl+B.
     let mut s = spawn_tui(home.path(), &cfg, 36, 140);
+    s.wait_for_text("fake-model", Duration::from_secs(20));
+    s.send_keys("\x02");
     s.wait_for_text("fake", Duration::from_secs(20));
     s.wait_for_plugin_dot("fake", Dot::Green, Duration::from_secs(20)); // autostarted
     // crash -> red (reason exited 1: boom) -> green again after the first backoff

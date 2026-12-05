@@ -53,6 +53,10 @@ pub const CAP_CONFIG_SET: &str = "system.config_set";
 
 /// Readiness-aware plugin lifecycle management capability (`identity_changing = true`).
 pub const CAP_PLUGIN_MANAGE: &str = "system.plugin_manage";
+/// Generic per-plugin `plugins/<id>.toml` inspector & editor (owner-only; `set` holds approval).
+pub const CAP_PLUGIN_CONFIG: &str = "system.plugin_config";
+/// Surface-agnostic interactive prompt (`secret_input`, `form`, `oauth_link`, `live_status`, `qr_or_code`).
+pub const CAP_INTERACTION_REQUEST: &str = "system.interaction_request";
 
 /// RBAC roles, fallback role, actor role assignment, place rules, and permission bases (`identity_changing = true`).
 pub const CAP_RBAC_MANAGE: &str = "system.rbac_manage";
@@ -128,7 +132,19 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
         ),
         make_descriptor(
             CAP_PLUGIN_MANAGE,
-            "Manage configured plugins while enforcing adapter readiness checks (refuses starting/enabling unready plugins with setup guidance). JSON payload: {\"action\": \"list|status|enable|disable|start|stop|restart\", \"plugin_id\"?: \"<id>\"}.",
+            "Discover, register/install, unregister/remove, run self-described setup steps, enable, disable, start, stop, restart, or inspect any plugin (built-in preset or custom binary). JSON payload: {\"action\": \"discover|list|status|register|install|unregister|remove|setup|enable|disable|start|stop|restart\", \"plugin_id\"?: \"<id>\", \"step_id\"?: \"<step>\", \"kind\"?: \"adapter|capability\", \"command\"?: \"<bin>\", \"args\"?: [...], \"params\"?: {...}}.",
+            true,
+            150,
+        ),
+        make_descriptor(
+            CAP_PLUGIN_CONFIG,
+            "Inspect or update any plugin's plugins/<id>.toml configuration file (redacts secrets; never writes secret keys). JSON payload: {\"action\": \"inspect|set\", \"plugin_id\": \"<id>\", \"patch\"?: {\"key\": value}}.",
+            true,
+            150,
+        ),
+        make_descriptor(
+            CAP_INTERACTION_REQUEST,
+            "Display a generic interactive card to the owner on the active surface without touching /settings (supports secret_input written directly to secrets.toml without entering LLM context, form, oauth_link, qr_or_code, live_status). JSON payload: {\"title\": \"...\", \"prompt\": \"...\", \"kind\": \"secret_input|form|oauth_link|qr_or_code|live_status\", ...}.",
             true,
             150,
         ),
@@ -334,6 +350,8 @@ pub async fn execute_concierge_action(
         CAP_STATUS_DIAGNOSE => handle_status_diagnose(owner).await,
         CAP_CONFIG_SET => handle_config_set(owner, payload).await,
         CAP_PLUGIN_MANAGE => handle_plugin_manage(owner, payload).await,
+        CAP_PLUGIN_CONFIG => handle_plugin_config(owner, payload).await,
+        CAP_INTERACTION_REQUEST => handle_interaction_request(owner, payload),
         CAP_RBAC_MANAGE => handle_rbac_manage(owner, payload).await,
         CAP_PEOPLE_MANAGE => handle_people_manage(owner, payload).await,
         other => refuse(
@@ -1210,6 +1228,384 @@ async fn handle_plugin_manage(
     let configured = cfg.effective_plugins();
 
     match action {
+        "discover" => {
+            let env_ctx = owner.plugin_env_context();
+            let mut rows = Vec::new();
+            let mut seen = std::collections::BTreeSet::new();
+            for p in &configured {
+                seen.insert(p.id.clone());
+                let r = crate::readiness::probe_plugin_setup(p, &env_ctx).await;
+                let steps = r.effective_setup_steps(&p.id);
+                let mut status_row =
+                    build_plugin_status_row(owner, &p.id, p.kind.as_str(), p.enabled).await;
+                if let Some(obj) = status_row.as_object_mut() {
+                    obj.insert("installed".to_owned(), json!(true));
+                    obj.insert("setup_steps".to_owned(), json!(steps));
+                    if let Some(schema) = r.config_schema {
+                        obj.insert("config_schema".to_owned(), schema);
+                    }
+                }
+                rows.push(status_row);
+            }
+            for preset in crate::plugin_presets::all_plugin_presets() {
+                if seen.contains(&preset.id) {
+                    continue;
+                }
+                let binary_found = crate::plugin_presets::discover_builtin_binary(&preset)
+                    .map(|p| p.display().to_string());
+                rows.push(json!({
+                    "id": preset.id,
+                    "display_name": preset.display_name,
+                    "description": preset.description,
+                    "kind": preset.kind.as_str(),
+                    "tier": preset.tier,
+                    "installed": false,
+                    "enabled": false,
+                    "binary_found": binary_found,
+                    "secret_hints": preset.secret_hints,
+                    "needs_pairing": preset.needs_pairing,
+                }));
+            }
+            done(json!({ "ok": true, "action": "discover", "plugins": rows }))
+        }
+        "register" | "install" => {
+            let Some(pid) = plugin_id else {
+                return refuse(
+                    "MISSING_PLUGIN_ID",
+                    json!({
+                        "code": "MISSING_PLUGIN_ID",
+                        "action": action,
+                        "message": "plugin_id is required to register/install a plugin",
+                    }),
+                );
+            };
+            if !is_valid_plugin_slug(pid) {
+                return refuse(
+                    "INVALID_PLUGIN_ID",
+                    json!({
+                        "code": "INVALID_PLUGIN_ID",
+                        "plugin_id": pid,
+                        "message": "plugin_id may only contain ASCII letters, digits, '-' or '_'",
+                    }),
+                );
+            }
+            let plugin_entry = if let Some(preset) = crate::plugin_presets::find_plugin_preset(pid) {
+                let cmd = crate::plugin_presets::resolve_builtin_command(&preset);
+                let custom_args: Option<Vec<String>> = args
+                    .get("args")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    });
+                let final_args = custom_args.unwrap_or(preset.default_args);
+                let ready_by_default = !preset.needs_pairing && preset.secret_hints.is_empty();
+                let enabled = args
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(ready_by_default);
+                json!({
+                    "kind": preset.kind.as_str(),
+                    "enabled": enabled,
+                    "transport": "stdio",
+                    "command": cmd,
+                    "args": final_args,
+                })
+            } else {
+                let kind_str = args
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("capability")
+                    .to_owned();
+                let enabled = args
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if let Some(socket_path) = args.get("socket_path").and_then(Value::as_str) {
+                    json!({
+                        "kind": kind_str,
+                        "enabled": enabled,
+                        "transport": "unix_socket",
+                        "socket_path": socket_path,
+                    })
+                } else if let Some(command) = args.get("command").and_then(Value::as_str) {
+                    let cmd_args: Vec<String> = args
+                        .get("args")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    json!({
+                        "kind": kind_str,
+                        "enabled": enabled,
+                        "transport": "stdio",
+                        "command": command,
+                        "args": cmd_args,
+                    })
+                } else {
+                    return refuse(
+                        "MISSING_TRANSPORT",
+                        json!({
+                            "code": "MISSING_TRANSPORT",
+                            "plugin_id": pid,
+                            "message": format!("plugin '{pid}' is not a built-in preset; provide 'command' (and optional 'args') or 'socket_path'"),
+                        }),
+                    );
+                }
+            };
+            let patch = json!({
+                "plugins": {
+                    pid: plugin_entry
+                }
+            });
+            match owner.config_apply(&patch).await {
+                Ok(report) => {
+                    let updated_cfg = owner.config_snapshot();
+                    let env_ctx = owner.plugin_env_context();
+                    let (ready, setup_steps) = if let Some(pcfg) = updated_cfg
+                        .effective_plugins()
+                        .into_iter()
+                        .find(|p| p.id == pid)
+                    {
+                        let r = crate::readiness::probe_plugin_setup(&pcfg, &env_ctx).await;
+                        let steps = r.effective_setup_steps(pid);
+                        (r.ready, steps)
+                    } else {
+                        (true, Vec::new())
+                    };
+                    done(json!({
+                        "ok": true,
+                        "action": action,
+                        "plugin_id": pid,
+                        "ready": ready,
+                        "setup_steps": setup_steps,
+                        "reloaded": report,
+                    }))
+                }
+                Err(err) => refuse(
+                    "PLUGIN_REGISTER_FAILED",
+                    json!({
+                        "code": "PLUGIN_REGISTER_FAILED",
+                        "plugin_id": pid,
+                        "message": err.message,
+                    }),
+                ),
+            }
+        }
+        "unregister" | "remove" => {
+            let Some(pid) = plugin_id else {
+                return refuse(
+                    "MISSING_PLUGIN_ID",
+                    json!({
+                        "code": "MISSING_PLUGIN_ID",
+                        "action": action,
+                        "message": "plugin_id is required to unregister/remove a plugin",
+                    }),
+                );
+            };
+            let _ = owner.plugins_stop(pid).await;
+            let patch = json!({ "plugins": { pid: Value::Null } });
+            match owner.config_apply(&patch).await {
+                Ok(report) => done(json!({
+                    "ok": true,
+                    "action": action,
+                    "plugin_id": pid,
+                    "reloaded": report,
+                })),
+                Err(err) => refuse(
+                    "PLUGIN_REMOVE_FAILED",
+                    json!({
+                        "code": "PLUGIN_REMOVE_FAILED",
+                        "plugin_id": pid,
+                        "message": err.message,
+                    }),
+                ),
+            }
+        }
+        "setup" | "pair" => {
+            let Some(pid) = plugin_id else {
+                return refuse(
+                    "MISSING_PLUGIN_ID",
+                    json!({
+                        "code": "MISSING_PLUGIN_ID",
+                        "action": action,
+                        "message": "plugin_id is required for setup",
+                    }),
+                );
+            };
+            let Some(p) = configured.iter().find(|p| p.id == pid) else {
+                return refuse(
+                    "UNKNOWN_PLUGIN",
+                    json!({
+                        "code": "UNKNOWN_PLUGIN",
+                        "plugin_id": pid,
+                        "message": format!("plugin '{pid}' is not registered yet; call system.plugin_manage action='register' first"),
+                    }),
+                );
+            };
+            let env_ctx = owner.plugin_env_context();
+            let readiness = crate::readiness::probe_plugin_setup(p, &env_ctx).await;
+            let steps = readiness.effective_setup_steps(pid);
+            let requested_step = args
+                .get("step_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let step = if let Some(sid) = requested_step {
+                steps.iter().find(|s| s.id == sid).cloned()
+            } else {
+                steps.first().cloned()
+            };
+            let Some(step) = step else {
+                return done(json!({
+                    "ok": true,
+                    "action": action,
+                    "plugin_id": pid,
+                    "ready": readiness.ready,
+                    "message": if readiness.ready {
+                        format!("plugin '{pid}' is already ready and requires no setup steps")
+                    } else {
+                        format!("plugin '{pid}' reported no declarative setup steps: {}", readiness.detail)
+                    },
+                }));
+            };
+            let now_ms = owner.handle().clock().now().as_millis();
+            let auto_start = args
+                .get("auto_start")
+                .and_then(Value::as_bool)
+                .unwrap_or(p.enabled)
+                .then(|| pid.to_owned());
+
+            match step.kind.as_str() {
+                "secret_input" => {
+                    let key = step
+                        .secret_env
+                        .clone()
+                        .unwrap_or_else(|| format!("{}_TOKEN", pid.to_ascii_uppercase()));
+                    let session = owner.interactions().create(
+                        step.title,
+                        if step.description.is_empty() {
+                            format!("Enter secret '{key}' for plugin '{pid}'")
+                        } else {
+                            step.description
+                        },
+                        Some(pid.to_owned()),
+                        crate::interactions::InteractionKind::SecretInput {
+                            section: "env".to_owned(),
+                            key,
+                            help_url: None,
+                        },
+                        auto_start,
+                        now_ms,
+                    );
+                    done(json!({
+                        "ok": true,
+                        "action": action,
+                        "plugin_id": pid,
+                        "step_id": step.id,
+                        "interaction_id": session.id,
+                        "interaction": session,
+                        "status": "awaiting_user_interaction",
+                    }))
+                }
+                "subprocess_stream" => {
+                    let crate::config::BodyTransportConfig::Stdio { command, .. } = &p.transport
+                    else {
+                        return refuse(
+                            "UNSUPPORTED_SETUP_TRANSPORT",
+                            json!({
+                                "code": "UNSUPPORTED_SETUP_TRANSPORT",
+                                "plugin_id": pid,
+                                "message": "subprocess_stream setup requires a stdio plugin binary",
+                            }),
+                        );
+                    };
+                    let mut cmd_args = step.command_args.clone();
+                    if let Some(Value::Object(param_map)) = args.get("params") {
+                        for (k, v) in param_map {
+                            if !is_valid_plugin_slug(k) {
+                                continue;
+                            }
+                            if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                                cmd_args.push(format!("--{k}"));
+                                cmd_args.push(s.to_owned());
+                            }
+                        }
+                    }
+                    let session = owner.interactions().create(
+                        step.title,
+                        if step.description.is_empty() {
+                            format!("Running interactive setup for '{pid}'")
+                        } else {
+                            step.description
+                        },
+                        Some(pid.to_owned()),
+                        crate::interactions::InteractionKind::LiveStatus {
+                            message: format!("Starting setup for '{pid}'…"),
+                            progress_pct: None,
+                            can_confirm: false,
+                        },
+                        auto_start.clone(),
+                        now_ms,
+                    );
+                    let envs = crate::plugins::build_plugin_env(pid, &env_ctx);
+                    let mgr = owner.interactions().clone();
+                    let ix_id = session.id.clone();
+                    let supervisor = owner.supervisor().clone();
+                    let start_pid = auto_start;
+                    crate::interactions::spawn_setup_subprocess(
+                        mgr,
+                        ix_id,
+                        command.clone(),
+                        cmd_args,
+                        envs,
+                        move || async move {
+                            if let Some(pid_to_start) = start_pid {
+                                let _ = supervisor.start(&pid_to_start).await;
+                            }
+                        },
+                    );
+                    done(json!({
+                        "ok": true,
+                        "action": action,
+                        "plugin_id": pid,
+                        "step_id": step.id,
+                        "interaction_id": session.id,
+                        "interaction": session,
+                        "status": "streaming",
+                    }))
+                }
+                other => {
+                    let session = owner.interactions().create(
+                        step.title,
+                        step.description,
+                        Some(pid.to_owned()),
+                        crate::interactions::InteractionKind::LiveStatus {
+                            message: format!("Setup step '{other}' requested for '{pid}'"),
+                            progress_pct: None,
+                            can_confirm: true,
+                        },
+                        auto_start,
+                        now_ms,
+                    );
+                    done(json!({
+                        "ok": true,
+                        "action": action,
+                        "plugin_id": pid,
+                        "step_id": step.id,
+                        "interaction_id": session.id,
+                        "interaction": session,
+                        "status": "awaiting_user_interaction",
+                    }))
+                }
+            }
+        }
         "list" => {
             let mut rows = Vec::new();
             for p in &configured {
@@ -1386,11 +1782,464 @@ async fn handle_plugin_manage(
             json!({
                 "code": "INVALID_ACTION",
                 "action": other,
-                "allowed": ["list", "status", "enable", "disable", "start", "stop", "restart"],
+                "allowed": [
+                    "discover", "list", "status", "register", "install",
+                    "unregister", "remove", "setup", "enable", "disable",
+                    "start", "stop", "restart"
+                ],
                 "message": format!("unknown plugin_manage action '{other}'"),
             }),
         ),
     }
+}
+
+fn is_valid_plugin_slug(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+}
+
+fn is_secret_like_plugin_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower.contains("secret")
+        || lower.contains("token")
+        || lower.contains("password")
+        || lower.contains("api_key")
+        || lower.contains("private_key")
+        || lower.ends_with("_key")
+}
+
+// ---------------------------------------------------------------------------
+// Generic per-plugin TOML config (`system.plugin_config`)
+// ---------------------------------------------------------------------------
+
+async fn handle_plugin_config(
+    owner: &GatewayOwner,
+    payload: &[u8],
+) -> (ReceiptOutcome, Option<String>, Value) {
+    let args = match parse_optional_json_object(payload) {
+        Ok(m) => m,
+        Err(msg) => {
+            return refuse(
+                "INVALID_PARAMS",
+                json!({ "code": "INVALID_PARAMS", "message": msg }),
+            );
+        }
+    };
+    let action = args
+        .get("action")
+        .or_else(|| args.get("op"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("inspect");
+    let Some(pid) = args
+        .get("plugin_id")
+        .or_else(|| args.get("id"))
+        .or_else(|| args.get("plugin"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return refuse(
+            "MISSING_PLUGIN_ID",
+            json!({ "code": "MISSING_PLUGIN_ID", "message": "plugin_id is required" }),
+        );
+    };
+    if !is_valid_plugin_slug(pid) {
+        return refuse(
+            "INVALID_PLUGIN_ID",
+            json!({ "code": "INVALID_PLUGIN_ID", "plugin_id": pid, "message": "invalid plugin_id" }),
+        );
+    }
+
+    let env_ctx = owner.plugin_env_context();
+    let cfg_dir = env_ctx
+        .config_dir
+        .clone()
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let cfg_file = cfg_dir.join("plugins").join(format!("{pid}.toml"));
+
+    match action {
+        "inspect" => {
+            let mut values = serde_json::Map::new();
+            let exists = cfg_file.exists();
+            if exists
+                && let Ok(raw) = std::fs::read_to_string(&cfg_file)
+                && let Ok(doc) = raw.parse::<toml_edit::DocumentMut>()
+            {
+                for (k, item) in doc.iter() {
+                    if is_secret_like_plugin_key(k) {
+                        values.insert(k.to_owned(), json!("[REDACTED]"));
+                    } else {
+                        values.insert(k.to_owned(), toml_item_to_json(item));
+                    }
+                }
+            }
+            let config_schema = if let Some(pcfg) = owner
+                .config_snapshot()
+                .effective_plugins()
+                .into_iter()
+                .find(|p| p.id == pid)
+            {
+                crate::readiness::probe_plugin_setup(&pcfg, &env_ctx)
+                    .await
+                    .config_schema
+            } else {
+                None
+            };
+            done(json!({
+                "ok": true,
+                "action": "inspect",
+                "plugin_id": pid,
+                "exists": exists,
+                "path": cfg_file.display().to_string(),
+                "config": Value::Object(values),
+                "config_schema": config_schema,
+            }))
+        }
+        "set" => {
+            let patch_obj = match args.get("patch").and_then(Value::as_object) {
+                Some(m) if !m.is_empty() => m.clone(),
+                _ => {
+                    let mut m = serde_json::Map::new();
+                    if let (Some(k), Some(v)) = (
+                        args.get("key").and_then(Value::as_str),
+                        args.get("value"),
+                    ) {
+                        m.insert(k.to_owned(), v.clone());
+                    }
+                    m
+                }
+            };
+            if patch_obj.is_empty() {
+                return refuse(
+                    "EMPTY_PATCH",
+                    json!({
+                        "code": "EMPTY_PATCH",
+                        "plugin_id": pid,
+                        "message": "provide non-empty 'patch' object or 'key'/'value'",
+                    }),
+                );
+            }
+            for k in patch_obj.keys() {
+                if is_secret_like_plugin_key(k) {
+                    return refuse(
+                        "SECRET_KEY_FORBIDDEN",
+                        json!({
+                            "code": "SECRET_KEY_FORBIDDEN",
+                            "plugin_id": pid,
+                            "key": k,
+                            "message": format!("refusing to write secret-like key '{k}' to plaintext plugins/{pid}.toml; use system.interaction_request with kind='secret_input' instead"),
+                        }),
+                    );
+                }
+            }
+            if let Some(parent) = cfg_file.parent()
+                && let Err(e) = std::fs::create_dir_all(parent)
+            {
+                return failed("IO_ERROR", format!("failed to create plugins dir: {e}"));
+            }
+            let existing = std::fs::read_to_string(&cfg_file).unwrap_or_default();
+            let mut doc = existing
+                .parse::<toml_edit::DocumentMut>()
+                .unwrap_or_else(|_| toml_edit::DocumentMut::new());
+            let mut applied_keys = Vec::new();
+            for (k, v) in &patch_obj {
+                match json_to_toml_item(v) {
+                    Some(item) => {
+                        doc[k.as_str()] = item;
+                        applied_keys.push(k.clone());
+                    }
+                    None => {
+                        doc.remove(k.as_str());
+                        applied_keys.push(k.clone());
+                    }
+                }
+            }
+            if cfg_file.exists() {
+                let bak = cfg_file.with_extension("toml.bak");
+                let _ = std::fs::copy(&cfg_file, bak);
+            }
+            if let Err(e) = std::fs::write(&cfg_file, doc.to_string()) {
+                return failed("IO_ERROR", format!("failed to write plugin config: {e}"));
+            }
+            let restarted = if args
+                .get("restart")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                owner.plugins_restart(pid).await.is_ok()
+            } else {
+                false
+            };
+            done(json!({
+                "ok": true,
+                "action": "set",
+                "plugin_id": pid,
+                "applied_keys": applied_keys,
+                "restarted": restarted,
+            }))
+        }
+        other => refuse(
+            "INVALID_ACTION",
+            json!({
+                "code": "INVALID_ACTION",
+                "action": other,
+                "allowed": ["inspect", "set"],
+                "message": format!("unknown plugin_config action '{other}'"),
+            }),
+        ),
+    }
+}
+
+fn toml_item_to_json(item: &toml_edit::Item) -> Value {
+    match item {
+        toml_edit::Item::Value(v) => toml_value_to_json(v),
+        toml_edit::Item::Table(t) => {
+            let mut map = serde_json::Map::new();
+            for (k, v) in t.iter() {
+                if is_secret_like_plugin_key(k) {
+                    map.insert(k.to_owned(), json!("[REDACTED]"));
+                } else {
+                    map.insert(k.to_owned(), toml_item_to_json(v));
+                }
+            }
+            Value::Object(map)
+        }
+        toml_edit::Item::ArrayOfTables(arr) => Value::Array(
+            arr.iter()
+                .map(|t| toml_item_to_json(&toml_edit::Item::Table(t.clone())))
+                .collect(),
+        ),
+        toml_edit::Item::None => Value::Null,
+    }
+}
+
+fn toml_value_to_json(v: &toml_edit::Value) -> Value {
+    match v {
+        toml_edit::Value::String(s) => Value::String(s.value().clone()),
+        toml_edit::Value::Integer(i) => json!(*i.value()),
+        toml_edit::Value::Float(f) => json!(*f.value()),
+        toml_edit::Value::Boolean(b) => Value::Bool(*b.value()),
+        toml_edit::Value::Datetime(d) => Value::String(d.value().to_string()),
+        toml_edit::Value::Array(arr) => Value::Array(arr.iter().map(toml_value_to_json).collect()),
+        toml_edit::Value::InlineTable(t) => {
+            let mut map = serde_json::Map::new();
+            for (k, val) in t.iter() {
+                if is_secret_like_plugin_key(k) {
+                    map.insert(k.to_owned(), json!("[REDACTED]"));
+                } else {
+                    map.insert(k.to_owned(), toml_value_to_json(val));
+                }
+            }
+            Value::Object(map)
+        }
+    }
+}
+
+fn json_to_toml_item(v: &Value) -> Option<toml_edit::Item> {
+    match v {
+        Value::Null => None,
+        Value::Bool(b) => Some(toml_edit::value(*b)),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Some(toml_edit::value(i))
+            } else {
+                n.as_f64().map(toml_edit::value)
+            }
+        }
+        Value::String(s) => Some(toml_edit::value(s.as_str())),
+        Value::Array(arr) => {
+            let mut out = toml_edit::Array::new();
+            for elem in arr {
+                match elem {
+                    Value::Bool(b) => out.push(*b),
+                    Value::Number(n) => {
+                        if let Some(i) = n.as_i64() {
+                            out.push(i);
+                        } else if let Some(f) = n.as_f64() {
+                            out.push(f);
+                        }
+                    }
+                    Value::String(s) => out.push(s.as_str()),
+                    _ => {}
+                }
+            }
+            Some(toml_edit::value(out))
+        }
+        Value::Object(map) => {
+            let mut tbl = toml_edit::Table::new();
+            for (k, val) in map {
+                if let Some(item) = json_to_toml_item(val) {
+                    tbl.insert(k, item);
+                }
+            }
+            Some(toml_edit::Item::Table(tbl))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Universal interactive card request (`system.interaction_request`)
+// ---------------------------------------------------------------------------
+
+fn handle_interaction_request(
+    owner: &GatewayOwner,
+    payload: &[u8],
+) -> (ReceiptOutcome, Option<String>, Value) {
+    let args = match parse_optional_json_object(payload) {
+        Ok(m) => m,
+        Err(msg) => {
+            return refuse(
+                "INVALID_PARAMS",
+                json!({ "code": "INVALID_PARAMS", "message": msg }),
+            );
+        }
+    };
+    let kind_str = args
+        .get("kind")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let title = args
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Interactive Input")
+        .to_owned();
+    let prompt = args
+        .get("prompt")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_owned();
+    let plugin_id = args
+        .get("plugin_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let auto_start_plugin = args
+        .get("auto_start_plugin")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let kind = match kind_str {
+        "secret_input" => {
+            let section = args
+                .get("section")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| matches!(*s, "env" | "top" | "provider"))
+                .unwrap_or("env")
+                .to_owned();
+            let Some(key) = args
+                .get("key")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return refuse(
+                    "MISSING_SECRET_KEY",
+                    json!({ "code": "MISSING_SECRET_KEY", "message": "secret_input requires 'key'" }),
+                );
+            };
+            crate::interactions::InteractionKind::SecretInput {
+                section,
+                key: key.to_owned(),
+                help_url: args
+                    .get("help_url")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            }
+        }
+        "qr_or_code" => crate::interactions::InteractionKind::QrOrCode {
+            qr_data: args
+                .get("qr_data")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            code: args.get("code").and_then(Value::as_str).map(str::to_owned),
+            expires_in_secs: args.get("expires_in_secs").and_then(Value::as_u64),
+        },
+        "oauth_link" => {
+            let Some(url) = args
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+            else {
+                return refuse(
+                    "INVALID_URL",
+                    json!({ "code": "INVALID_URL", "message": "oauth_link requires an http(s) 'url'" }),
+                );
+            };
+            crate::interactions::InteractionKind::OAuthLink {
+                url: url.to_owned(),
+                code: args.get("code").and_then(Value::as_str).map(str::to_owned),
+            }
+        }
+        "form" => {
+            let fields: Vec<crate::interactions::InteractionField> = args
+                .get("fields")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            if fields.is_empty() {
+                return refuse(
+                    "EMPTY_FORM",
+                    json!({ "code": "EMPTY_FORM", "message": "form requires non-empty 'fields'" }),
+                );
+            }
+            crate::interactions::InteractionKind::Form { fields }
+        }
+        "live_status" => crate::interactions::InteractionKind::LiveStatus {
+            message: args
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or(&prompt)
+                .to_owned(),
+            progress_pct: args
+                .get("progress_pct")
+                .and_then(Value::as_u64)
+                .and_then(|n| u8::try_from(n.min(100)).ok()),
+            can_confirm: args
+                .get("can_confirm")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        },
+        other => {
+            return refuse(
+                "INVALID_INTERACTION_KIND",
+                json!({
+                    "code": "INVALID_INTERACTION_KIND",
+                    "kind": other,
+                    "allowed": ["secret_input", "qr_or_code", "oauth_link", "form", "live_status"],
+                    "message": format!("unsupported interaction kind '{other}'"),
+                }),
+            );
+        }
+    };
+
+    let now_ms = owner.handle().clock().now().as_millis();
+    let session = owner.interactions().create(
+        title,
+        prompt,
+        plugin_id,
+        kind,
+        auto_start_plugin,
+        now_ms,
+    );
+    done(json!({
+        "ok": true,
+        "interaction_id": session.id,
+        "interaction": session,
+        "status": "awaiting_user_interaction",
+    }))
 }
 
 fn plugin_lifecycle_error(

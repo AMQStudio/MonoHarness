@@ -165,8 +165,12 @@ mod tests {
 
     #[test]
     fn capability_plugin_and_setting_labels() {
+        let builtin = friendly_capability("agent.converse");
+        assert_eq!(builtin.short_label(), "Allow Conversation");
+        assert_eq!(builtin.id, "agent.converse");
+
         let cap = friendly_capability("chat.speak");
-        assert_eq!(cap.short_label(), "Send Messages");
+        assert_eq!(cap.short_label(), "Speak");
         assert_eq!(cap.id, "chat.speak");
 
         let plugin = friendly_plugin("whatsapp");

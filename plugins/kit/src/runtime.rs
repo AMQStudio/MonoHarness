@@ -423,7 +423,13 @@ impl PersistentBodyRuntime {
 
         let result = match req.method {
             Waist2Method::BodyDiscover => {
-                call::<BodyDiscoverParams, _>(&req.params, |p| handler.discover(p))
+                let mut val = call::<BodyDiscoverParams, _>(&req.params, |p| handler.discover(p))?;
+                if let Some(meta) = handler.discover_meta()
+                    && let Some(obj) = val.as_object_mut()
+                {
+                    obj.insert("_meta".to_owned(), meta);
+                }
+                Ok(val)
             }
             Waist2Method::BodyHeartbeat => call::<BodyHeartbeatParams, _>(&req.params, |p| {
                 Ok(BodyHeartbeatResult {

@@ -8,13 +8,14 @@ use std::time::Duration;
 
 use monoagens_core::{CoreConfig, EventDetail, EventKind, EventRecord, Input, MemStore};
 use monoagens_gateway::{
-    BodyTransportConfig, CAP_CONFIG_INSPECT, CAP_CONFIG_SET, CAP_PEOPLE_MANAGE,
-    CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE, CAP_STATUS_DIAGNOSE, CONCIERGE_BODY_ID, CONCIERGE_PLACE_ID,
-    Clock, CueRecorder, DiagnosticSink, GatewayConfig, GatewayOptions, GatewayOwner,
-    GatewayRuntime, GatewaySeams, IdentityResolver, ModelProviderKind, OwnerMode,
-    OwnerParams, PersonAccountConfig, PersonMappingConfig, PluginConfig, PluginEnvContext,
-    PluginKind, PluginSupervisor, RestartPolicy, RunLog, ValveDoorController, VirtualClock,
-    build_valve_config, build_valve_snapshot, friendly_capability_label, write_default_config,
+    BodyTransportConfig, CAP_CONFIG_INSPECT, CAP_CONFIG_SET, CAP_INTERACTION_REQUEST,
+    CAP_PEOPLE_MANAGE, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE, CAP_STATUS_DIAGNOSE,
+    CONCIERGE_BODY_ID, CONCIERGE_PLACE_ID, Clock, CueRecorder, DiagnosticSink, GatewayConfig,
+    GatewayOptions, GatewayOwner, GatewayRuntime, GatewaySeams, IdentityResolver,
+    InteractionState, ModelProviderKind, OwnerMode, OwnerParams, PersonAccountConfig,
+    PersonMappingConfig, PluginConfig, PluginEnvContext, PluginKind, PluginSupervisor,
+    RestartPolicy, RunLog, ValveDoorController, VirtualClock, build_valve_config,
+    build_valve_snapshot, friendly_capability_label, write_default_config,
 };
 use monoagens_protocol::{
     ActionId, ActorId, ApprovalResolveParams, Audience, BodyId, OpaquePayload, Percept, PlaceId,
@@ -574,7 +575,7 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
 
     let by_body = router.capabilities_by_body();
     let caps = by_body.get(&bid).expect("concierge capabilities discovered");
-    assert_eq!(caps.len(), 6, "expected 6 concierge capabilities");
+    assert_eq!(caps.len(), 8, "expected 8 concierge capabilities");
 
     let by_id: BTreeMap<&str, _> = caps.iter().map(|c| (c.id.as_str(), c)).collect();
     for ro in [CAP_CONFIG_INSPECT, CAP_STATUS_DIAGNOSE] {
@@ -586,6 +587,8 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
     for mut_cap in [
         CAP_CONFIG_SET,
         CAP_PLUGIN_MANAGE,
+        CAP_PLUGIN_CONFIG,
+        CAP_INTERACTION_REQUEST,
         CAP_RBAC_MANAGE,
         CAP_PEOPLE_MANAGE,
     ] {
@@ -599,6 +602,14 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
     assert_eq!(friendly_capability_label(CAP_STATUS_DIAGNOSE), "Diagnose Status");
     assert_eq!(friendly_capability_label(CAP_CONFIG_SET), "Change Settings");
     assert_eq!(friendly_capability_label(CAP_PLUGIN_MANAGE), "Manage Plugins");
+    assert_eq!(
+        friendly_capability_label(CAP_PLUGIN_CONFIG),
+        "Configure Plugin Settings"
+    );
+    assert_eq!(
+        friendly_capability_label(CAP_INTERACTION_REQUEST),
+        "Interactive User Prompt"
+    );
     assert_eq!(
         friendly_capability_label(CAP_RBAC_MANAGE),
         "Manage Roles & Permissions"
@@ -617,10 +628,12 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
         .expect("builtin-concierge group present in capabilities.list");
     assert_eq!(group["label"], "System Concierge");
     let group_caps = group["capabilities"].as_array().expect("group caps");
-    assert_eq!(group_caps.len(), 6);
+    assert_eq!(group_caps.len(), 8);
     for mut_cap in [
         CAP_CONFIG_SET,
         CAP_PLUGIN_MANAGE,
+        CAP_PLUGIN_CONFIG,
+        CAP_INTERACTION_REQUEST,
         CAP_RBAC_MANAGE,
         CAP_PEOPLE_MANAGE,
     ] {
@@ -1473,6 +1486,309 @@ async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settleme
             .find(|p| p.id == "telegram")
             .expect("telegram")
             .enabled
+    );
+
+    h.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn generic_non_chat_plugin_zero_settings_lifecycle_config_setup_stream_and_secret_card() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let cfg = GatewayConfig {
+        rbac: Some(build_rbac_with_guest_and_admin(&[])),
+        ..Default::default()
+    };
+
+    let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
+
+    // Create a synthetic, completely unknown non-chat plugin (`demo-robot`) with zero
+    // hardcoded knowledge inside Gateway.
+    let robot_bin = h._dir.path().join("demo-robot");
+    let script = r#"#!/bin/sh
+if [ "$1" = "status" ] && [ "$2" = "--json" ]; then
+  cat <<'EOF'
+{"ready":false,"detail":"needs calibration","needs":["calibrate"],"setup_steps":[{"id":"calibrate","title":"Calibrate Demo Robot","description":"Scan or wait for robot controller calibration","kind":"subprocess_stream","command_args":["calibrate","--json"]}],"config_schema":{"type":"object","properties":{"max_speed_mps":{"type":"number"}}}}
+EOF
+  exit 0
+fi
+if [ "$1" = "calibrate" ] && [ "$2" = "--json" ]; then
+  echo '{"event":"live_status","message":"Connecting to robot controller...","progress_pct":25}'
+  echo '{"event":"qr_or_code","qr_data":"robot://pair/demo-42","code":"RBT-4242","expires_in_secs":60}'
+  echo '{"event":"completed","summary":"Demo Robot calibrated and paired"}'
+  exit 0
+fi
+exit 0
+"#;
+    std::fs::write(&robot_bin, script).expect("write demo-robot script");
+    std::fs::set_permissions(&robot_bin, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod demo-robot");
+
+    // 1. Discover catalog without any settings UI.
+    let (outcome, _, disc) = h
+        .run_owner_concierge_turn(
+            CAP_PLUGIN_MANAGE,
+            &json!({ "action": "discover" }),
+            "discover plugins",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{disc}");
+    assert!(
+        disc["plugins"].as_array().is_some_and(|a| !a.is_empty()),
+        "expected non-empty plugins list: {disc}"
+    );
+
+    // 2. Register arbitrary custom non-chat plugin (`demo-robot`) -> Holds for Owner Approval.
+    let before = h
+        .owner
+        .handle()
+        .read_events()
+        .await
+        .expect("events")
+        .iter()
+        .filter(|e| e.kind == EventKind::Receipt)
+        .count();
+    h.provider.when_prompt_emit_act(
+        "register demo robot",
+        CAP_PLUGIN_MANAGE,
+        CONCIERGE_PLACE_ID,
+        &[OWNER_ID],
+        &json!({
+            "action": "register",
+            "id": "demo-robot",
+            "kind": "capability",
+            "command": robot_bin.to_string_lossy(),
+            "enabled": false
+        }),
+    );
+    h.submit_percept(OWNER_ID, OWNER_PLACE, Taint::Trusted, "register demo robot")
+        .await;
+    let _ = h.wait_for_receipt_count(before + 1).await;
+    let _ = h.approve_latest_pending().await;
+    let events = h.wait_for_receipt_count(before + 2).await;
+    let reg_ev = events
+        .iter()
+        .rfind(|e| e.kind == EventKind::Receipt)
+        .expect("register receipt");
+    let (_, reg_json) = parse_receipt_payload(reg_ev.payload.as_bytes());
+    let Some(EventDetail::Receipt { outcome, .. }) = &reg_ev.detail else {
+        panic!("expected receipt");
+    };
+    assert_eq!(*outcome, ReceiptOutcome::Done, "{reg_json}");
+    assert_eq!(reg_json["plugin_id"], "demo-robot");
+    assert_eq!(reg_json["setup_steps"][0]["id"], "calibrate");
+    assert!(
+        h.owner
+            .config_snapshot()
+            .effective_plugins()
+            .iter()
+            .any(|p| p.id == "demo-robot"),
+        "demo-robot must be registered in live config"
+    );
+
+    // 3. Configure per-plugin TOML via `system.plugin_config` (set holds -> approve -> inspect).
+    let before = events
+        .iter()
+        .filter(|e| e.kind == EventKind::Receipt)
+        .count();
+    h.provider.when_prompt_emit_act(
+        "configure demo robot speed",
+        CAP_PLUGIN_CONFIG,
+        CONCIERGE_PLACE_ID,
+        &[OWNER_ID],
+        &json!({
+            "action": "set",
+            "plugin_id": "demo-robot",
+            "patch": { "max_speed_mps": 1.5, "zone": "lab-north" }
+        }),
+    );
+    h.submit_percept(
+        OWNER_ID,
+        OWNER_PLACE,
+        Taint::Trusted,
+        "configure demo robot speed",
+    )
+    .await;
+    let _ = h.wait_for_receipt_count(before + 1).await;
+    let _ = h.approve_latest_pending().await;
+    let events = h.wait_for_receipt_count(before + 2).await;
+    let set_ev = events
+        .iter()
+        .rfind(|e| e.kind == EventKind::Receipt)
+        .expect("plugin_config set receipt");
+    let (_, set_json) = parse_receipt_payload(set_ev.payload.as_bytes());
+    assert_eq!(set_json["plugin_id"], "demo-robot", "{set_json}");
+
+    // Inspect reads back written config & schema, while secret-like keys are rejected on set.
+    let (outcome, _, insp) = h
+        .run_owner_concierge_turn(
+            CAP_PLUGIN_CONFIG,
+            &json!({ "action": "inspect", "plugin_id": "demo-robot" }),
+            "inspect demo robot config",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{insp}");
+    assert_eq!(insp["config"]["zone"], "lab-north", "{insp}");
+    assert!(insp["config_schema"].is_object(), "{insp}");
+
+    // Refusal when attempting to write secret-like key into plaintext plugin config.
+    let before = h
+        .owner
+        .handle()
+        .read_events()
+        .await
+        .expect("events")
+        .iter()
+        .filter(|e| e.kind == EventKind::Receipt)
+        .count();
+    h.provider.when_prompt_emit_act(
+        "write secret to demo robot toml",
+        CAP_PLUGIN_CONFIG,
+        CONCIERGE_PLACE_ID,
+        &[OWNER_ID],
+        &json!({
+            "action": "set",
+            "plugin_id": "demo-robot",
+            "patch": { "api_token": "should-be-refused" }
+        }),
+    );
+    h.submit_percept(
+        OWNER_ID,
+        OWNER_PLACE,
+        Taint::Trusted,
+        "write secret to demo robot toml",
+    )
+    .await;
+    let _ = h.wait_for_receipt_count(before + 1).await;
+    let _ = h.approve_latest_pending().await;
+    let events = h.wait_for_receipt_count(before + 2).await;
+    let sec_ev = events
+        .iter()
+        .rfind(|e| e.kind == EventKind::Receipt)
+        .expect("secret refusal receipt");
+    let Some(EventDetail::Receipt { outcome, .. }) = &sec_ev.detail else {
+        panic!("expected receipt");
+    };
+    assert_eq!(*outcome, ReceiptOutcome::Refused);
+
+    // 4. Generic setup streaming (`system.plugin_manage(setup)`) launches `demo-robot calibrate --json`
+    //    and streams NDJSON events into `InteractionManager` until `Completed`.
+    let (outcome, _, setup_json) = h
+        .run_owner_concierge_turn(
+            CAP_PLUGIN_MANAGE,
+            &json!({ "action": "setup", "plugin_id": "demo-robot", "step_id": "calibrate" }),
+            "run demo robot setup",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{setup_json}");
+    let setup_iid = setup_json["interaction_id"]
+        .as_str()
+        .expect("interaction_id")
+        .to_owned();
+
+    // Poll briefly until the spawned script finishes streaming its 3 NDJSON events.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut completed_summary = None;
+    while tokio::time::Instant::now() < deadline {
+        if let Some(sess) = h
+            .owner
+            .interactions()
+            .list()
+            .into_iter()
+            .find(|s| s.id == setup_iid)
+            && let InteractionState::Completed { summary } = sess.state
+        {
+            completed_summary = Some(summary);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        completed_summary.as_deref(),
+        Some("Demo Robot calibrated and paired")
+    );
+
+    // 5. `system.interaction_request(secret_input)` + `interactions_submit` writes directly to
+    //    `secrets.toml` (`0600`) with ZERO secret bytes in `interactions_list()`.
+    let (outcome, _, ir_json) = h
+        .run_owner_concierge_turn(
+            CAP_INTERACTION_REQUEST,
+            &json!({
+                "title": "Demo Robot Token",
+                "prompt": "Enter your Demo Robot API token",
+                "plugin_id": "demo-robot",
+                "kind": "secret_input",
+                "section": "env",
+                "key": "DEMO_ROBOT_API_KEY"
+            }),
+            "ask owner for robot secret",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{ir_json}");
+    let secret_iid = ir_json["interaction_id"]
+        .as_str()
+        .expect("secret interaction_id")
+        .to_owned();
+    let secret_val = "rbt-live-super-secret-999";
+    let submitted = h
+        .owner
+        .interactions_submit(&json!({ "id": secret_iid, "value": secret_val }))
+        .await
+        .expect("interactions_submit secret");
+    assert_eq!(
+        submitted["interaction"]["state"]["status"], "completed",
+        "{submitted}"
+    );
+    assert!(
+        submitted["interaction"].get("result").is_none(),
+        "SecretInput session must NEVER retain submitted result: {submitted}"
+    );
+    let list_json = serde_json::to_string(&h.owner.interactions_list()).expect("serialize list");
+    assert!(
+        !list_json.contains(secret_val),
+        "secret value leaked into interactions_list!"
+    );
+    let secrets_disk = std::fs::read_to_string(&h.secrets_path).expect("read secrets.toml");
+    assert!(
+        secrets_disk.contains("DEMO_ROBOT_API_KEY") && secrets_disk.contains(secret_val),
+        "expected secret written to secrets.toml: {secrets_disk}"
+    );
+
+    // 6. Unregister removes `[plugins.demo-robot]` after Owner Approval.
+    let before = h
+        .owner
+        .handle()
+        .read_events()
+        .await
+        .expect("events")
+        .iter()
+        .filter(|e| e.kind == EventKind::Receipt)
+        .count();
+    h.provider.when_prompt_emit_act(
+        "unregister demo robot",
+        CAP_PLUGIN_MANAGE,
+        CONCIERGE_PLACE_ID,
+        &[OWNER_ID],
+        &json!({ "action": "unregister", "plugin_id": "demo-robot" }),
+    );
+    h.submit_percept(
+        OWNER_ID,
+        OWNER_PLACE,
+        Taint::Trusted,
+        "unregister demo robot",
+    )
+    .await;
+    let _ = h.wait_for_receipt_count(before + 1).await;
+    let _ = h.approve_latest_pending().await;
+    let _ = h.wait_for_receipt_count(before + 2).await;
+    assert!(
+        !h.owner
+            .config_snapshot()
+            .effective_plugins()
+            .iter()
+            .any(|p| p.id == "demo-robot"),
+        "demo-robot should be removed from live config after unregister"
     );
 
     h.shutdown().await;

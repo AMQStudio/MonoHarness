@@ -19,6 +19,26 @@ use crate::plugins::{PluginEnvContext, build_plugin_env};
 /// How long a readiness check may run before the argument-based fallback is used.
 pub const READINESS_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// A declarative setup step advertised by any self-describing plugin (`status --json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginSetupStep {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    /// Step kind: `"secret_input"`, `"subprocess_stream"`, `"form"`, `"oauth_link"`, `"confirm"`.
+    pub kind: String,
+    /// Secret environment variable key (for `kind == "secret_input"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_env: Option<String>,
+    /// Subcommand arguments passed to the plugin binary (for `kind == "subprocess_stream"`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub command_args: Vec<String>,
+    /// Optional parameter schema collected before running the step (e.g. phone number, host IP).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params_schema: Option<serde_json::Value>,
+}
+
 /// Result of a readiness check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Readiness {
@@ -27,17 +47,66 @@ pub struct Readiness {
     pub needs: Vec<String>,
     #[serde(default)]
     pub detail: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup_steps: Vec<PluginSetupStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_schema: Option<serde_json::Value>,
 }
 
 impl Readiness {
     fn ok() -> Self {
-        Self { ready: true, needs: Vec::new(), detail: String::new() }
+        Self {
+            ready: true,
+            needs: Vec::new(),
+            detail: String::new(),
+            setup_steps: Vec::new(),
+            config_schema: None,
+        }
     }
 
-    /// Human text of what is missing: `needs pairing`, `needs TELEGRAM_BOT_TOKEN`.
+    /// Human text of what is missing: `needs pairing`, `needs NAME`.
     #[must_use]
     pub fn reason(&self) -> String {
         describe_needs(&self.needs)
+    }
+
+    /// Returns plugin-declared `setup_steps`, or generically derives them from legacy `needs`
+    /// (`secret:<ENV>` / `env:<ENV>` / `pairing`) with zero plugin-name hardcoding.
+    #[must_use]
+    pub fn effective_setup_steps(&self, plugin_id: &str) -> Vec<PluginSetupStep> {
+        if !self.setup_steps.is_empty() {
+            return self.setup_steps.clone();
+        }
+        let mut out = Vec::new();
+        for need in &self.needs {
+            if let Some(env_key) = need
+                .strip_prefix("secret:")
+                .or_else(|| need.strip_prefix("env:"))
+            {
+                out.push(PluginSetupStep {
+                    id: format!("secret_{}", env_key.to_ascii_lowercase()),
+                    title: format!("Configure {env_key} for {plugin_id}"),
+                    description: format!(
+                        "Enter secret '{env_key}' (stored masked in secrets.toml 0600)"
+                    ),
+                    kind: "secret_input".to_owned(),
+                    secret_env: Some(env_key.to_owned()),
+                    command_args: Vec::new(),
+                    params_schema: None,
+                });
+            } else if need == "pairing" {
+                out.push(PluginSetupStep {
+                    id: "pair".to_owned(),
+                    title: format!("Link device for {plugin_id}"),
+                    description: format!("Complete interactive device linking for '{plugin_id}'"),
+                    kind: "subprocess_stream".to_owned(),
+                    secret_env: None,
+                    command_args: vec!["pair".to_owned(), "--json".to_owned()],
+                    params_schema: None,
+                });
+            }
+        }
+        out
     }
 }
 
@@ -89,7 +158,25 @@ fn fallback(config: &PluginConfig, env_ctx: &PluginEnvContext) -> Readiness {
             needs.push(format!("secret:{name}"));
         }
     }
-    Readiness { ready: needs.is_empty(), detail: String::new(), needs }
+    Readiness {
+        ready: needs.is_empty(),
+        detail: String::new(),
+        needs,
+        setup_steps: Vec::new(),
+        config_schema: None,
+    }
+}
+
+/// Probes any stdio plugin (adapter or capability) for its self-described `status --json`
+/// readiness, `setup_steps`, and optional `config_schema`, falling back cleanly when unsupported.
+pub async fn probe_plugin_setup(config: &PluginConfig, env_ctx: &PluginEnvContext) -> Readiness {
+    let BodyTransportConfig::Stdio { command, args } = &config.transport else {
+        return Readiness::ok();
+    };
+    match run_status(config, command, args, env_ctx).await {
+        Some(r) => r,
+        None => fallback(config, env_ctx),
+    }
 }
 
 /// Runs the plugin's readiness check. Only stdio adapters are checked; anything else is
