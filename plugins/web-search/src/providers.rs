@@ -12,9 +12,10 @@ use url::Url;
 
 use crate::config::{
     ENV_BRAVE_API_KEY, ENV_SEARXNG_URL, ENV_TAVILY_API_KEY, EnvSource, MAX_SEARCH_RESULTS,
-    WebSearchConfig,
+    SearxngMode, WebSearchConfig,
 };
 use crate::html::{collapse_whitespace, decode_html_entities};
+use crate::sidecar::{NoopSidecarManager, SearxngSidecarManager};
 use crate::transport::{HttpRequest, WebTransport};
 
 /// One normalized search hit returned by `web.search`.
@@ -61,6 +62,26 @@ pub fn search_web(
     env: &dyn EnvSource,
     transport: &dyn WebTransport,
 ) -> Result<SearchOutput, SearchChainError> {
+    search_web_with_sidecar(
+        query,
+        max_results_override,
+        config,
+        env,
+        transport,
+        &NoopSidecarManager,
+    )
+}
+
+/// Executes `web.search` across the configured provider chain using `sidecar` when
+/// `[searxng].mode = "sidecar"` is enabled.
+pub fn search_web_with_sidecar(
+    query: &str,
+    max_results_override: Option<usize>,
+    config: &WebSearchConfig,
+    env: &dyn EnvSource,
+    transport: &dyn WebTransport,
+    sidecar: &dyn SearxngSidecarManager,
+) -> Result<SearchOutput, SearchChainError> {
     let clean_query = query.trim();
     let limit = max_results_override
         .unwrap_or(config.default_max_results)
@@ -72,7 +93,7 @@ pub fn search_web(
         if name.is_empty() {
             continue;
         }
-        match call_provider(&name, clean_query, limit, config, env, transport) {
+        match call_provider(&name, clean_query, limit, config, env, transport, sidecar) {
             Ok(mut items) => {
                 items.truncate(limit);
                 if !items.is_empty() {
@@ -110,9 +131,10 @@ fn call_provider(
     config: &WebSearchConfig,
     env: &dyn EnvSource,
     transport: &dyn WebTransport,
+    sidecar: &dyn SearxngSidecarManager,
 ) -> Result<Vec<SearchResultItem>, ProviderStepError> {
     match name {
-        "searxng" => search_searxng(query, limit, config, env, transport),
+        "searxng" => search_searxng(query, limit, config, env, transport, sidecar),
         "tavily" => search_tavily(query, limit, env, transport),
         "brave" => search_brave(query, limit, env, transport),
         "duckduckgo" | "ddgs" => search_duckduckgo(query, limit, transport),
@@ -126,13 +148,23 @@ fn search_searxng(
     config: &WebSearchConfig,
     env: &dyn EnvSource,
     transport: &dyn WebTransport,
+    sidecar: &dyn SearxngSidecarManager,
 ) -> Result<Vec<SearchResultItem>, ProviderStepError> {
-    let base = if !config.searxng_url.trim().is_empty() {
-        config.searxng_url.trim().to_owned()
-    } else if let Some(from_env) = env.get_nonempty(ENV_SEARXNG_URL) {
-        from_env
-    } else {
-        return Err(ProviderStepError::Skipped("missing_url".to_owned()));
+    let base = match config.searxng.mode {
+        SearxngMode::Sidecar => sidecar
+            .ensure_started(&config.searxng, transport)
+            .map_err(|err| ProviderStepError::Failed(err.code().to_owned()))?,
+        SearxngMode::External | SearxngMode::Off => {
+            if !config.searxng.url.trim().is_empty() {
+                config.searxng.url.trim().to_owned()
+            } else if !config.searxng_url.trim().is_empty() {
+                config.searxng_url.trim().to_owned()
+            } else if let Some(from_env) = env.get_nonempty(ENV_SEARXNG_URL) {
+                from_env
+            } else {
+                return Err(ProviderStepError::Skipped("missing_url".to_owned()));
+            }
+        }
     };
 
     let mut url = Url::parse(&format!("{}/search", base.trim_end_matches('/')))
@@ -141,7 +173,13 @@ fn search_searxng(
         .append_pair("q", query)
         .append_pair("format", "json");
 
-    let resp = send_checked(HttpRequest::get(url.as_str()), transport)?;
+    let mut req = HttpRequest::get(url.as_str());
+    req.headers = BTreeMap::from([
+        ("Accept".to_owned(), "application/json".to_owned()),
+        ("X-Forwarded-For".to_owned(), "127.0.0.1".to_owned()),
+        ("X-Real-IP".to_owned(), "127.0.0.1".to_owned()),
+    ]);
+    let resp = send_checked(req, transport)?;
     let val: Value = serde_json::from_slice(&resp.body)
         .map_err(|_| ProviderStepError::Failed("invalid_json".to_owned()))?;
 
@@ -272,7 +310,10 @@ fn send_checked(
 
 fn push_if_valid(out: &mut Vec<SearchResultItem>, title: &str, url: &str, snippet: &str) {
     let clean_url = url.trim();
-    if clean_url.is_empty() {
+    let valid_http = Url::parse(clean_url)
+        .ok()
+        .is_some_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host());
+    if !valid_http {
         return;
     }
     out.push(SearchResultItem {

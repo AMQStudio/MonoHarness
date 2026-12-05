@@ -5,26 +5,29 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{IpAddr, Ipv4Addr};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use monoagens_body_kit::PersistentBodyRuntime;
 use monoagens_body_sdk::{
     ActionExecuteParams, ActionExecuteResult, ActionId, ActorId, ApprovalResolveParams,
     ApprovalResolveResult, Audience, BodyDiscoverParams, BodyDiscoverResult, BodyId,
-    CURRENT_PROTOCOL_VERSION, CapabilityId, HAct, OpaquePayload, PlaceId, ReceiptOutcome,
-    StateQueryParams, StateQueryResult, StateQueryStatus, Waist2ErrorCode, Waist2Headers,
-    Waist2Method, Waist2Request, Waist2Response, sort_capabilities,
+    BodyShutdownParams, BodyShutdownResult, CURRENT_PROTOCOL_VERSION, CapabilityId, HAct,
+    OpaquePayload, PlaceId, ReceiptOutcome, StateQueryParams, StateQueryResult, StateQueryStatus,
+    Waist2ErrorCode, Waist2Headers, Waist2Method, Waist2Request, Waist2Response, sort_capabilities,
 };
 use serde_json::json;
 use tempfile::TempDir;
 
 use plugin_web_search::config::{
     ENV_BRAVE_API_KEY, ENV_PLUGIN_CONFIG, ENV_PLUGIN_STATE_DIR, ENV_TAVILY_API_KEY, MemoryEnv,
-    WebSearchConfig,
+    SearxngExtensionConfig, SearxngMode, WebSearchConfig,
 };
 use plugin_web_search::fetch::FetchOutput;
-use plugin_web_search::providers::SearchOutput;
+use plugin_web_search::providers::{SearchChainError, SearchOutput};
+use plugin_web_search::sidecar::{SearxngSidecarManager, SidecarError};
 use plugin_web_search::ssrf::MockDnsResolver;
-use plugin_web_search::transport::{HttpResponse, MockWebTransport};
+use plugin_web_search::transport::{HttpResponse, MockWebTransport, WebTransport};
 use plugin_web_search::{DEFAULT_BODY_ID, DEFAULT_PLACE, WebSearchBody};
 
 fn make_test_body(
@@ -515,4 +518,208 @@ fn binary_auto_initializes_plugin_config_and_prefers_plugin_state_dir() {
     let reloaded = WebSearchConfig::load_or_init_from_path(&config_path).unwrap();
     assert_eq!(reloaded.timeout_secs, 42);
     assert_eq!(fs::read_to_string(&config_path).unwrap(), updated_cfg);
+}
+
+struct MockSidecarManager {
+    start_calls: Arc<AtomicUsize>,
+    stop_calls: Arc<AtomicUsize>,
+    outcome: Result<String, SidecarError>,
+}
+
+impl MockSidecarManager {
+    fn ok(url: impl Into<String>) -> (Self, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let starts = Arc::new(AtomicUsize::new(0));
+        let stops = Arc::new(AtomicUsize::new(0));
+        (
+            Self {
+                start_calls: Arc::clone(&starts),
+                stop_calls: Arc::clone(&stops),
+                outcome: Ok(url.into()),
+            },
+            starts,
+            stops,
+        )
+    }
+
+    fn err(err: SidecarError) -> (Self, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let starts = Arc::new(AtomicUsize::new(0));
+        let stops = Arc::new(AtomicUsize::new(0));
+        (
+            Self {
+                start_calls: Arc::clone(&starts),
+                stop_calls: Arc::clone(&stops),
+                outcome: Err(err),
+            },
+            starts,
+            stops,
+        )
+    }
+}
+
+impl SearxngSidecarManager for MockSidecarManager {
+    fn ensure_started(
+        &self,
+        _cfg: &SearxngExtensionConfig,
+        _transport: &dyn WebTransport,
+    ) -> Result<String, SidecarError> {
+        self.start_calls.fetch_add(1, Ordering::SeqCst);
+        self.outcome.clone()
+    }
+
+    fn stop(&self) {
+        self.stop_calls.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn searxng_sidecar_off_by_default_never_starts_sidecar() {
+    let transport = MockWebTransport::new();
+    transport.push_route(
+        "https://html.duckduckgo.com/html/",
+        Ok(HttpResponse {
+            status: 200,
+            headers: BTreeMap::new(),
+            body: br#"<html><body><a class="result__a" href="https://example.org">Example</a></body></html>"#
+                .to_vec(),
+        }),
+    );
+    let (mock_sidecar, starts, _stops) = MockSidecarManager::ok("http://127.0.0.1:18888");
+    let mut body = make_test_body(
+        WebSearchConfig::default(),
+        transport,
+        MockDnsResolver::new(),
+        MemoryEnv::new(),
+    )
+    .with_sidecar(Box::new(mock_sidecar));
+    let mut runtime = PersistentBodyRuntime::new(None);
+
+    let resp: Waist2Response<ActionExecuteResult> = dispatch_rpc(
+        &mut runtime,
+        &mut body,
+        1,
+        Waist2Method::ActionExecute,
+        exec_params("off-1", "act-off-1", "web.search", br#"{"query":"test"}"#),
+    );
+    let out: SearchOutput =
+        serde_json::from_str(resp.result.unwrap().receipt.unwrap().detail.as_deref().unwrap())
+            .unwrap();
+    assert_eq!(out.provider, "duckduckgo");
+    assert_eq!(starts.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn searxng_sidecar_mode_lazily_starts_queries_blocks_ssrf_fetch_and_stops_on_shutdown() {
+    let transport = MockWebTransport::new();
+    transport.push_route(
+        "http://127.0.0.1:18888/search",
+        Ok(HttpResponse {
+            status: 200,
+            headers: BTreeMap::new(),
+            body: br#"{"results":[{"title":"Sidecar Hit","url":"https://docs.rs/monoagens","content":"Found via managed sidecar"}]}"#.to_vec(),
+        }),
+    );
+    let (mock_sidecar, starts, stops) = MockSidecarManager::ok("http://127.0.0.1:18888");
+    let mut cfg = WebSearchConfig::default();
+    cfg.searxng.mode = SearxngMode::Sidecar;
+    cfg.searxng.port = 18_888;
+
+    let mut body = make_test_body(cfg, transport, MockDnsResolver::new(), MemoryEnv::new())
+        .with_sidecar(Box::new(mock_sidecar));
+    let mut runtime = PersistentBodyRuntime::new(None);
+
+    // 1. Lazy start happens on web.search, not at body construction.
+    assert_eq!(starts.load(Ordering::SeqCst), 0);
+    let resp: Waist2Response<ActionExecuteResult> = dispatch_rpc(
+        &mut runtime,
+        &mut body,
+        1,
+        Waist2Method::ActionExecute,
+        exec_params("sc-1", "act-sc-1", "web.search", br#"{"query":"monoagens"}"#),
+    );
+    let rcpt = resp.result.unwrap().receipt.unwrap();
+    assert_eq!(rcpt.outcome, ReceiptOutcome::Done);
+    let out: SearchOutput = serde_json::from_str(rcpt.detail.as_deref().unwrap()).unwrap();
+    assert_eq!(out.provider, "searxng");
+    assert_eq!(out.results[0].title, "Sidecar Hit");
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+
+    // Verify loopback forwarding headers were attached for SearXNG.
+    let reqs = body.transport().recorded_requests();
+    assert_eq!(
+        reqs[0].headers.get("X-Forwarded-For").map(String::as_str),
+        Some("127.0.0.1")
+    );
+
+    // 2. web.fetch MUST STILL block http://127.0.0.1:18888/ under fail-closed SSRF guard.
+    let fetch_resp: Waist2Response<ActionExecuteResult> = dispatch_rpc(
+        &mut runtime,
+        &mut body,
+        2,
+        Waist2Method::ActionExecute,
+        exec_params(
+            "sc-ssrf",
+            "act-sc-ssrf",
+            "web.fetch",
+            br#"{"url":"http://127.0.0.1:18888/search?q=test"}"#,
+        ),
+    );
+    let fetch_res = fetch_resp.result.unwrap();
+    assert!(!fetch_res.accepted);
+    assert_eq!(
+        fetch_res.receipt.unwrap().reason_code.as_deref(),
+        Some("ERR_SSRF_BLOCKED")
+    );
+
+    // 3. body/shutdown stops the managed sidecar cleanly.
+    let shutdown_resp: Waist2Response<BodyShutdownResult> = dispatch_rpc(
+        &mut runtime,
+        &mut body,
+        3,
+        Waist2Method::BodyShutdown,
+        BodyShutdownParams {
+            headers: Waist2Headers::new("sc-shutdown"),
+            body_id: BodyId::new(DEFAULT_BODY_ID),
+            reason: Some("test shutdown".to_owned()),
+        },
+    );
+    assert!(shutdown_resp.result.unwrap().accepted);
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn searxng_sidecar_runtime_unavailable_records_diagnostic_and_falls_through() {
+    let transport = MockWebTransport::new();
+    transport.push_route(
+        "https://html.duckduckgo.com/html/",
+        Ok(HttpResponse {
+            status: 503,
+            headers: BTreeMap::new(),
+            body: b"unavailable".to_vec(),
+        }),
+    );
+    let (mock_sidecar, starts, _stops) = MockSidecarManager::err(
+        SidecarError::RuntimeUnavailable("podman/docker missing".to_owned()),
+    );
+    let mut cfg = WebSearchConfig::default();
+    cfg.searxng.mode = SearxngMode::Sidecar;
+
+    let mut body = make_test_body(cfg, transport, MockDnsResolver::new(), MemoryEnv::new())
+        .with_sidecar(Box::new(mock_sidecar));
+    let mut runtime = PersistentBodyRuntime::new(None);
+
+    let resp: Waist2Response<ActionExecuteResult> = dispatch_rpc(
+        &mut runtime,
+        &mut body,
+        1,
+        Waist2Method::ActionExecute,
+        exec_params("sc-err", "act-sc-err", "web.search", br#"{"query":"fallback"}"#),
+    );
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    let rcpt = resp.result.unwrap().receipt.unwrap();
+    assert_eq!(rcpt.outcome, ReceiptOutcome::Failed);
+    let chain_err: SearchChainError =
+        serde_json::from_str(rcpt.detail.as_deref().unwrap()).unwrap();
+    assert_eq!(chain_err.tried[0].provider, "searxng");
+    assert_eq!(chain_err.tried[0].reason, "sidecar_runtime_unavailable");
+    assert!(chain_err.tried.iter().any(|t| t.provider == "duckduckgo"));
 }

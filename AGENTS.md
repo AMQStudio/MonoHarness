@@ -35,9 +35,9 @@ refactors.
 - Never read `lab/scenarios/sealed/`.
 - Live Lab runs call a paid model. Run them only when asked.
 
-## CodeGraph
+## Gortex
 
-This repository is indexed locally with **CodeGraph** (`.codegraph/`).
+This repository is tracked locally by **Gortex** (`gortex` daemon + MCP).
 
-- Use **`codegraph_explore`** (MCP) first when surveying an area, tracing call flows, or inspecting symbols and blast radius before editing. It returns verbatim on-disk source, callers, and related tests in a single call.
-- CLI helpers when needed: `codegraph impact <symbol>`, `codegraph callers <symbol>`, `codegraph affected`, `codegraph sync`, `codegraph status`.
+- Use **Gortex MCP tools** (`explore`, `read`, `search`, `relations`, `trace`, `change`, `edit`, `refactor`) first when surveying code, tracing call flows, inspecting symbols, checking blast radius, or editing tracked source files.
+- CLI helpers when needed: `gortex status`, `gortex doctor`, `gortex savings`.

@@ -51,6 +51,116 @@ pub const DEFAULT_MAX_RESULTS: usize = 5;
 /// Maximum allowed result count for `web.search`.
 pub const MAX_SEARCH_RESULTS: usize = 10;
 
+/// Default container image for the managed SearXNG sidecar extension.
+pub const DEFAULT_SEARXNG_IMAGE: &str = "docker.io/searxng/searxng:latest";
+
+/// Default localhost port bound by the managed SearXNG sidecar extension.
+pub const DEFAULT_SEARXNG_PORT: u16 = 18_888;
+
+/// Default readiness timeout (seconds) when lazily starting the SearXNG sidecar.
+pub const DEFAULT_SEARXNG_STARTUP_TIMEOUT_SECS: u64 = 25;
+
+/// Default `curl_cffi` TLS impersonation profile inside the managed SearXNG sidecar.
+///
+/// Using `"chrome110"` avoids oversized post-quantum TLS ClientHello packets that stall on
+/// low-MTU / WSL2 / VPN paths. Set to `""` to keep SearXNG's built-in default.
+pub const DEFAULT_SEARXNG_TLS_IMPERSONATE: &str = "chrome110";
+
+/// Operating mode for the `[searxng]` extension in `web-search.toml`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearxngMode {
+    /// Do not start a sidecar. Legacy `searxng_url` / `SEARXNG_URL` still works if set.
+    #[default]
+    Off,
+    /// Query an externally hosted SearXNG URL (`[searxng].url`, `searxng_url`, or `SEARXNG_URL`).
+    External,
+    /// Lazily launch and manage a local SearXNG container via Podman or Docker.
+    Sidecar,
+}
+
+impl SearxngMode {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::External => "external",
+            Self::Sidecar => "sidecar",
+        }
+    }
+}
+
+/// Container runtime preference for `[searxng].mode = "sidecar"`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ContainerRuntime {
+    /// Prefer `podman`, falling back to `docker`.
+    #[default]
+    Auto,
+    /// Require `podman`.
+    Podman,
+    /// Require `docker`.
+    Docker,
+}
+
+impl ContainerRuntime {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Podman => "podman",
+            Self::Docker => "docker",
+        }
+    }
+}
+
+fn default_searxng_image() -> String {
+    DEFAULT_SEARXNG_IMAGE.to_owned()
+}
+
+const fn default_searxng_port() -> u16 {
+    DEFAULT_SEARXNG_PORT
+}
+
+const fn default_searxng_startup_timeout_secs() -> u64 {
+    DEFAULT_SEARXNG_STARTUP_TIMEOUT_SECS
+}
+
+fn default_searxng_tls_impersonate() -> String {
+    DEFAULT_SEARXNG_TLS_IMPERSONATE.to_owned()
+}
+
+/// Opt-in `[searxng]` extension configuration in `web-search.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearxngExtensionConfig {
+    pub mode: SearxngMode,
+    pub url: String,
+    pub runtime: ContainerRuntime,
+    #[serde(default = "default_searxng_image")]
+    pub image: String,
+    #[serde(default = "default_searxng_port")]
+    pub port: u16,
+    #[serde(default = "default_searxng_startup_timeout_secs")]
+    pub startup_timeout_secs: u64,
+    #[serde(default = "default_searxng_tls_impersonate")]
+    pub tls_impersonate: String,
+}
+
+impl Default for SearxngExtensionConfig {
+    fn default() -> Self {
+        Self {
+            mode: SearxngMode::Off,
+            url: String::new(),
+            runtime: ContainerRuntime::Auto,
+            image: default_searxng_image(),
+            port: DEFAULT_SEARXNG_PORT,
+            startup_timeout_secs: DEFAULT_SEARXNG_STARTUP_TIMEOUT_SECS,
+            tls_impersonate: default_searxng_tls_impersonate(),
+        }
+    }
+}
+
 /// Default provider fallback chain.
 pub fn default_providers() -> Vec<String> {
     vec![
@@ -106,6 +216,8 @@ pub struct WebSearchConfig {
     pub default_max_chars: usize,
     #[serde(default = "default_max_results_val")]
     pub default_max_results: usize,
+    #[serde(default)]
+    pub searxng: SearxngExtensionConfig,
 }
 
 impl Default for WebSearchConfig {
@@ -119,6 +231,7 @@ impl Default for WebSearchConfig {
             max_redirects: DEFAULT_MAX_REDIRECTS,
             default_max_chars: DEFAULT_MAX_CHARS,
             default_max_results: DEFAULT_MAX_RESULTS,
+            searxng: SearxngExtensionConfig::default(),
         }
     }
 }
@@ -194,6 +307,13 @@ impl WebSearchConfig {
         cfg.timeout_secs = cfg.timeout_secs.max(1);
         cfg.default_max_chars = cfg.default_max_chars.max(MIN_MAX_CHARS);
         cfg.default_max_results = cfg.default_max_results.clamp(1, MAX_SEARCH_RESULTS);
+        if cfg.searxng.image.trim().is_empty() {
+            cfg.searxng.image = default_searxng_image();
+        }
+        if cfg.searxng.port == 0 {
+            cfg.searxng.port = DEFAULT_SEARXNG_PORT;
+        }
+        cfg.searxng.startup_timeout_secs = cfg.searxng.startup_timeout_secs.clamp(1, 120);
         Ok(cfg)
     }
 
@@ -205,13 +325,16 @@ impl WebSearchConfig {
         let providers_toml = format_string_array(&self.providers);
         let ports_toml = format_u16_array(&self.allow_ports);
         let searxng_toml = format_toml_string(&self.searxng_url);
+        let ext_url_toml = format_toml_string(&self.searxng.url);
+        let ext_image_toml = format_toml_string(&self.searxng.image);
+        let ext_impersonate_toml = format_toml_string(&self.searxng.tls_impersonate);
         format!(
             "# MonoAgens Web Search plugin configuration (self-managed)\n\
              # API keys (TAVILY_API_KEY, BRAVE_API_KEY) are read strictly from process env vars.\n\
              version = {}\n\n\
              # Ordered search provider fallback chain\n\
              providers = {}\n\n\
-             # Optional self-hosted SearXNG base URL (e.g. \"http://127.0.0.1:8888\")\n\
+             # Optional self-hosted SearXNG base URL (legacy shortcut; also see [searxng] below)\n\
              searxng_url = {}\n\n\
              # Outbound HTTP request timeout (seconds)\n\
              timeout_secs = {}\n\n\
@@ -222,7 +345,23 @@ impl WebSearchConfig {
              # Default maximum extracted text characters returned by web.fetch (minimum 200)\n\
              default_max_chars = {}\n\n\
              # Default maximum search results returned by web.search (1..=10)\n\
-             default_max_results = {}\n",
+             default_max_results = {}\n\n\
+             # Opt-in SearXNG sidecar / external extension settings\n\
+             [searxng]\n\
+             # \"off\" | \"external\" | \"sidecar\" (managed local Podman/Docker container)\n\
+             mode = {}\n\
+             # External SearXNG base URL when mode = \"external\"\n\
+             url = {}\n\
+             # Container runtime when mode = \"sidecar\": \"auto\" (podman -> docker) | \"podman\" | \"docker\"\n\
+             runtime = {}\n\
+             # Container image used when mode = \"sidecar\"\n\
+             image = {}\n\
+             # Loopback port bound on 127.0.0.1 when mode = \"sidecar\"\n\
+             port = {}\n\
+             # Readiness wait timeout (seconds) on lazy sidecar startup\n\
+             startup_timeout_secs = {}\n\
+             # Optional curl_cffi TLS impersonation profile (\"chrome110\" avoids PQ-TLS MTU stalls; \"\" = image default)\n\
+             tls_impersonate = {}\n",
             self.version,
             providers_toml,
             searxng_toml,
@@ -231,6 +370,13 @@ impl WebSearchConfig {
             self.max_redirects,
             self.default_max_chars,
             self.default_max_results,
+            format_toml_string(self.searxng.mode.as_str()),
+            ext_url_toml,
+            format_toml_string(self.searxng.runtime.as_str()),
+            ext_image_toml,
+            self.searxng.port,
+            self.searxng.startup_timeout_secs,
+            ext_impersonate_toml,
         )
     }
 }
@@ -326,12 +472,39 @@ mod tests {
             max_redirects: 5,
             default_max_chars: 8_000,
             default_max_results: 7,
+            searxng: SearxngExtensionConfig {
+                mode: SearxngMode::Sidecar,
+                url: String::new(),
+                runtime: ContainerRuntime::Podman,
+                image: "docker.io/searxng/searxng:latest".to_owned(),
+                port: 18_889,
+                startup_timeout_secs: 30,
+                tls_impersonate: "chrome110".to_owned(),
+            },
         };
         let rendered = cfg.to_toml_string();
         assert!(!rendered.contains("TAVILY_API_KEY ="));
         assert!(!rendered.contains("BRAVE_API_KEY ="));
+        assert!(rendered.contains("[searxng]"));
+        assert!(rendered.contains("mode = \"sidecar\""));
         let parsed = WebSearchConfig::from_toml_str(&rendered).unwrap();
         assert_eq!(parsed, cfg);
+    }
+
+    #[test]
+    fn toml_parses_legacy_config_without_searxng_and_clamps_bounds() {
+        let legacy = "version = 1\nsearxng_url = \"http://127.0.0.1:8888\"\n";
+        let parsed = WebSearchConfig::from_toml_str(legacy).unwrap();
+        assert_eq!(parsed.searxng_url, "http://127.0.0.1:8888");
+        assert_eq!(parsed.searxng.mode, SearxngMode::Off);
+        assert_eq!(parsed.searxng.port, DEFAULT_SEARXNG_PORT);
+
+        let bounded = "version = 1\n[searxng]\nmode = \"sidecar\"\nport = 0\nstartup_timeout_secs = 999\nimage = \"   \"\n";
+        let parsed2 = WebSearchConfig::from_toml_str(bounded).unwrap();
+        assert_eq!(parsed2.searxng.mode, SearxngMode::Sidecar);
+        assert_eq!(parsed2.searxng.port, DEFAULT_SEARXNG_PORT);
+        assert_eq!(parsed2.searxng.startup_timeout_secs, 120);
+        assert_eq!(parsed2.searxng.image, DEFAULT_SEARXNG_IMAGE);
     }
 
     #[test]

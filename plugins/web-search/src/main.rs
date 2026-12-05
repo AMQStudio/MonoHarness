@@ -16,8 +16,9 @@ fn main() {
         }
     };
 
-    let mut runtime = PersistentBodyRuntime::new(resolve_state_dir_from_env());
-    let mut body = match WebSearchBody::with_live(config) {
+    let state_dir = resolve_state_dir_from_env();
+    let mut runtime = PersistentBodyRuntime::new(state_dir.clone());
+    let mut body = match WebSearchBody::with_live_in_state_dir(config, state_dir) {
         Ok(body) => body,
         Err(err) => {
             eprintln!("plugin-web-search init error: {err}");

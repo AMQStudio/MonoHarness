@@ -9,10 +9,12 @@ pub mod config;
 pub mod fetch;
 pub mod html;
 pub mod providers;
+pub mod sidecar;
 pub mod ssrf;
 pub mod transport;
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -31,12 +33,17 @@ use serde::Deserialize;
 use serde_json::json;
 
 pub use config::{
-    EnvSource, MemoryEnv, ProcessEnv, WebSearchConfig, resolve_state_dir_from_env,
+    ContainerRuntime, EnvSource, MemoryEnv, ProcessEnv, SearxngExtensionConfig, SearxngMode,
+    WebSearchConfig, resolve_state_dir_from_env,
 };
 pub use fetch::{FetchError, FetchErrorKind, FetchOutput, fetch_page};
 pub use html::{ExtractedPage, extract_html_text};
 pub use providers::{
     ProviderAttempt, SearchChainError, SearchOutput, SearchResultItem, search_web,
+    search_web_with_sidecar,
+};
+pub use sidecar::{
+    ContainerSidecarManager, NoopSidecarManager, SearxngSidecarManager, SidecarError,
 };
 pub use ssrf::{DnsResolver, MockDnsResolver, SsrfError, SystemDnsResolver, validate_and_resolve};
 pub use transport::{
@@ -75,6 +82,7 @@ pub struct WebSearchBody<
     transport: T,
     resolver: D,
     env: E,
+    sidecar: Box<dyn SearxngSidecarManager>,
     held_actions: HashSet<ActionId>,
     thresholds: HonestCueThresholds,
     clock_now_ms: u64,
@@ -83,8 +91,16 @@ pub struct WebSearchBody<
 
 impl WebSearchBody<LiveWebTransport, SystemDnsResolver, ProcessEnv> {
     /// Constructs a live `plugin-web-search` body powered by `LiveWebTransport`,
-    /// `SystemDnsResolver`, and `ProcessEnv`.
+    /// `SystemDnsResolver`, `ProcessEnv`, and a managed [`ContainerSidecarManager`].
     pub fn with_live(config: WebSearchConfig) -> Result<Self, String> {
+        Self::with_live_in_state_dir(config, resolve_state_dir_from_env())
+    }
+
+    /// Constructs a live `plugin-web-search` body using `state_dir` for managed sidecar files.
+    pub fn with_live_in_state_dir(
+        config: WebSearchConfig,
+        state_dir: Option<PathBuf>,
+    ) -> Result<Self, String> {
         let transport = LiveWebTransport::new(config.timeout_secs)?;
         Ok(Self::new(
             BodyId::new(DEFAULT_BODY_ID),
@@ -93,7 +109,8 @@ impl WebSearchBody<LiveWebTransport, SystemDnsResolver, ProcessEnv> {
             transport,
             SystemDnsResolver,
             ProcessEnv,
-        ))
+        )
+        .with_sidecar(Box::new(ContainerSidecarManager::new(state_dir))))
     }
 }
 
@@ -115,11 +132,19 @@ impl<T: WebTransport, D: DnsResolver, E: EnvSource> WebSearchBody<T, D, E> {
             transport,
             resolver,
             env,
+            sidecar: Box::new(NoopSidecarManager),
             held_actions: HashSet::new(),
             thresholds: HonestCueThresholds::default(),
             clock_now_ms: 0,
             shutdown_flag: None,
         }
+    }
+
+    /// Attaches a custom [`SearxngSidecarManager`] (used for managed Podman/Docker or offline tests).
+    #[must_use]
+    pub fn with_sidecar(mut self, sidecar: Box<dyn SearxngSidecarManager>) -> Self {
+        self.sidecar = sidecar;
+        self
     }
 
     /// Attaches a shutdown flag flipped when `body/shutdown` arrives.
@@ -254,12 +279,13 @@ impl<T: WebTransport, D: DnsResolver, E: EnvSource> WebSearchBody<T, D, E> {
             );
         }
 
-        match search_web(
+        match search_web_with_sidecar(
             &payload.query,
             payload.max_results,
             &self.config,
             &self.env,
             &self.transport,
+            self.sidecar.as_ref(),
         ) {
             Ok(output) => {
                 let count = output.results.len() as u64;
@@ -508,6 +534,7 @@ impl<T: WebTransport, D: DnsResolver, E: EnvSource> BodyHandler for WebSearchBod
         &mut self,
         _params: BodyShutdownParams,
     ) -> Result<BodyShutdownResult, Waist2Error> {
+        self.sidecar.stop();
         if let Some(ref flag) = self.shutdown_flag {
             flag.store(true, Ordering::SeqCst);
         }
