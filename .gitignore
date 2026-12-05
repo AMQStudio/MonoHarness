@@ -36,3 +36,6 @@ training/artifacts/*.ckpt
 # CodeGraph local index
 .codegraph/
 .codegraph-*/
+
+# Windows WSL alternate data stream metadata
+*:Zone.Identifier
