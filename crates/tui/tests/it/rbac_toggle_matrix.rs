@@ -170,7 +170,8 @@ fn rbac_matrix_renders_detected_groups_status_dots_friendly_labels_and_locked_ro
         }
     }
 
-    // Switch to Identity Admin group and verify owner-only capability renders locked & cannot be toggled.
+    // Switch to Identity Admin group and verify sensitive capabilities default to OFF on guest
+    // (never locked with a padlock) and can be toggled freely by the user.
     view.selected_domain_id = "identity-admin".to_owned();
     view.focus = RbacPaneFocus::Matrix;
     let mut harness = TuiTestHarness::new(100, 24);
@@ -181,9 +182,16 @@ fn rbac_matrix_renders_detected_groups_status_dots_friendly_labels_and_locked_ro
         view.render(area, buf, &rbac, &palette, &mut hitmap);
     });
     let full = harness.buffer_text();
-    assert!(full.contains("[🔒] Change Identity Mode (identity.change_mode)"), "expected lock badge:\n{full}");
+    assert!(
+        full.contains("[ ] Change Identity Mode (identity.change_mode)"),
+        "expected normal unlocked toggle on guest:\n{full}"
+    );
+    assert!(
+        !full.contains("[🔒]"),
+        "must not force padlock lock mode in RBAC matrix:\n{full}"
+    );
 
-    let locked_entry = CapabilityEntry {
+    let sensitive_entry = CapabilityEntry {
         id: "identity.change_mode".to_owned(),
         display_name: "Change Identity Mode".to_owned(),
         description: String::new(),
@@ -196,17 +204,19 @@ fn rbac_matrix_renders_detected_groups_status_dots_friendly_labels_and_locked_ro
         },
     };
     let role = rbac.roles.get("guest").expect("guest role");
-    assert_eq!(capability_state(role, &locked_entry), ToggleState::LockedOwner);
+    assert_eq!(capability_state(role, &sensitive_entry), ToggleState::Off);
 
-    // Move cursor to identity.change_mode row and press Space -> refusal toast, no ApplyPatch.
+    // Move cursor to identity.change_mode row and press Space -> emits ApplyPatch freely.
     view.matrix_idx = 2; // 0 = All in Identity Admin, 1 = view_mode, 2 = change_mode
     let outcome = view.handle_key(key_press(KeyCode::Char(' '), KeyModifiers::NONE), &rbac);
     match outcome {
         WidgetOutcome::Action(acts) => {
-            assert!(acts.iter().all(|a| !matches!(a, RbacAction::ApplyPatch { .. })), "owner-only toggled unexpectedly: {acts:?}");
-            assert!(acts.iter().any(|a| matches!(a, RbacAction::Toast { error: true, .. })));
+            assert!(
+                acts.iter().any(|a| matches!(a, RbacAction::ApplyPatch { .. })),
+                "expected ApplyPatch when toggling sensitive capability: {acts:?}"
+            );
         }
-        other => panic!("expected error toast Action for owner-only toggle, got {other:?}"),
+        other => panic!("expected ApplyPatch Action for capability toggle, got {other:?}"),
     }
 }
 

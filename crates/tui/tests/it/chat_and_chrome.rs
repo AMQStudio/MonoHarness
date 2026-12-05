@@ -569,7 +569,7 @@ fn effort_slash_command_default_rbac_roles_rbac_subtab_clicks_and_clean_settings
     let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
     let (mut state, _) = make_state(&dir);
 
-    // 1. `/effort` sets explicit reasoning effort and cycles cleanly.
+    // 1. `/effort` with arg sets reasoning effort directly; bare `/effort` opens interactive selector.
     state.gateway_offline = true;
     let _ = state.execute_slash_command("/effort high");
     assert_eq!(
@@ -579,6 +579,24 @@ fn effort_slash_command_default_rbac_roles_rbac_subtab_clicks_and_clean_settings
     let _ = state.execute_slash_command("/effort auto");
     assert_eq!(state.gateway_cfg.model.reasoning_effort, None);
     let _ = state.execute_slash_command("/effort");
+    assert!(
+        state.ux.palette.is_some(),
+        "bare /effort should open interactive Reasoning effort selector"
+    );
+    assert_eq!(
+        state.ux.palette.as_ref().map(|p| p.title.as_str()),
+        Some("Reasoning effort")
+    );
+    // Move down from `auto` to `low` and press Enter to select it.
+    let _ = state.handle_key_event(crossterm::event::KeyEvent::new(
+        KeyCode::Down,
+        KeyModifiers::NONE,
+    ));
+    let _ = state.handle_key_event(crossterm::event::KeyEvent::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    ));
+    assert!(state.ux.palette.is_none());
     assert_eq!(
         state.gateway_cfg.model.reasoning_effort,
         Some(monoagens_reason::ReasoningEffort::Low)

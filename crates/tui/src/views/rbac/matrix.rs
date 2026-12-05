@@ -32,9 +32,6 @@ pub struct InspectorVerdict {
 /// Computes the toggle state of `cap` for `role`.
 #[must_use]
 pub fn capability_state(role: &RoleDefinition, cap: &CapabilityEntry) -> ToggleState {
-    if cap.owner_only {
-        return ToggleState::LockedOwner;
-    }
     if role.deny.iter().any(|p| matches_pattern(p, &cap.id)) {
         ToggleState::Off
     } else if role.allow.iter().any(|p| matches_pattern(p, &cap.id)) {
@@ -47,25 +44,17 @@ pub fn capability_state(role: &RoleDefinition, cap: &CapabilityEntry) -> ToggleS
 /// Computes the aggregate master toggle state of `group` for `role`.
 #[must_use]
 pub fn group_state(role: &RoleDefinition, group: &CapabilityGroup) -> ToggleState {
-    let tog: Vec<&CapabilityEntry> = group
-        .capabilities
-        .iter()
-        .filter(|c| !c.owner_only)
-        .collect();
-    if tog.is_empty() {
-        return if group.capabilities.iter().any(|c| c.owner_only) {
-            ToggleState::LockedOwner
-        } else {
-            ToggleState::Off
-        };
+    if group.capabilities.is_empty() {
+        return ToggleState::Off;
     }
-    let on = tog
+    let on = group
+        .capabilities
         .iter()
         .filter(|c| capability_state(role, c) == ToggleState::On)
         .count();
     if on == 0 {
         ToggleState::Off
-    } else if on == tog.len() {
+    } else if on == group.capabilities.len() {
         ToggleState::On
     } else {
         ToggleState::Partial
@@ -106,9 +95,6 @@ fn toggle_cap_in(
     cap: &CapabilityEntry,
     groups: &[CapabilityGroup],
 ) -> (Vec<String>, Vec<String>, Value) {
-    if cap.owner_only {
-        return (role.allow.clone(), role.deny.clone(), json!({}));
-    }
     let (allow, deny) = match capability_state(role, cap) {
         ToggleState::Off => {
             let mut set: BTreeSet<String> = role.allow.iter().cloned().collect();
@@ -176,12 +162,7 @@ fn toggle_group_in(
     all: &[CapabilityGroup],
 ) -> (Vec<String>, Vec<String>, Value) {
     let state = group_state(role, group);
-    let tog: Vec<&CapabilityEntry> = group
-        .capabilities
-        .iter()
-        .filter(|c| !c.owner_only)
-        .collect();
-    if state == ToggleState::LockedOwner || tog.is_empty() {
+    if group.capabilities.is_empty() {
         return (role.allow.clone(), role.deny.clone(), json!({}));
     }
     let (allow, deny) = if state == ToggleState::On {
@@ -204,24 +185,22 @@ fn toggle_group_in(
         }
         (set.into_iter().collect(), role.deny.clone())
     } else {
-        let ids: BTreeSet<&str> = tog.iter().map(|c| c.id.as_str()).collect();
+        let ids: BTreeSet<&str> = group.capabilities.iter().map(|c| c.id.as_str()).collect();
         let d = role
             .deny
             .iter()
             .filter(|p| !ids.contains(p.as_str()))
             .cloned()
             .collect();
-        let has_owner = group.capabilities.iter().any(|c| c.owner_only);
         let mut set: BTreeSet<String> = role.allow.iter().cloned().collect();
         if let Some(pfx) = single_group_prefix(&group.capabilities)
-            && !has_owner
-            && tog.len() > 1
+            && group.capabilities.len() > 1
         {
             let wc = format!("{pfx}.*");
             set.retain(|p| !matches_pattern(&wc, p) || p == &wc);
             set.insert(wc);
         } else {
-            set.extend(tog.into_iter().map(|c| c.id.clone()));
+            set.extend(group.capabilities.iter().map(|c| c.id.clone()));
         }
         (set.into_iter().collect(), d)
     };
@@ -242,8 +221,7 @@ fn materialize_wildcard(
             continue;
         }
         for c in &grp.capabilities {
-            if !c.owner_only
-                && ex_cap != Some(c.id.as_str())
+            if ex_cap != Some(c.id.as_str())
                 && matches_pattern(pat, &c.id)
                 && !deny.iter().any(|d| matches_pattern(d, &c.id))
             {
@@ -388,9 +366,6 @@ pub fn evaluate_inspector(
     cfg.fallback_role = None;
     cfg.actor_roles.clear();
     cfg.actor_roles.insert(actor.clone(), vec![role_name.into()]);
-    if cap.owner_only {
-        cfg.permission_bases.entry(cap.id.clone()).or_insert(None);
-    }
     match cfg.evaluate(&actor, &owner, None, &cap.id) {
         RbacDecision::Allow => {
             let pat = rbac.roles.get(role_name).and_then(|r| r.allow.iter().find(|p| matches_pattern(p, &cap.id)));

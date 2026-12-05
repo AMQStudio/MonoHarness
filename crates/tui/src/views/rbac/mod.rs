@@ -804,9 +804,6 @@ impl RbacViewState {
                 let Some(grp) = self.current_group() else {
                     return WidgetOutcome::Consumed;
                 };
-                if group_state(role, grp) == ToggleState::LockedOwner {
-                    return toast("Group has only owner-only capabilities", true);
-                }
                 let (_, _, patch) =
                     toggle_group_patch_with_catalog(&self.selected_role, role, grp, &self.catalog);
                 apply(
@@ -814,10 +811,6 @@ impl RbacViewState {
                     format!("Updated '{}' for '{}'", grp.label, self.selected_role),
                 )
             }
-            RoleMatrixRow::Capability(c) if c.owner_only => toast(
-                format!("'{}' is owner-only on '{}'", c.id, self.selected_role),
-                true,
-            ),
             RoleMatrixRow::Capability(c) => {
                 let Some(grp) = self.current_group() else {
                     return WidgetOutcome::Consumed;

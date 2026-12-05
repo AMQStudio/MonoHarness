@@ -1886,13 +1886,16 @@ fn build_repair_request(
         .map(|s| truncate_utf8(s, 4096).to_owned())
         .unwrap_or_else(|| failure.detail.clone());
     let act_hint = if fw.field.ends_with(".act") {
-        " Valid `act` values are \"think\", \"act\", \"expect\", or \"update_belief\" \
+        " Valid `act` values are \"think\", \"act\", \"expect\", \"resolve\", \"revise\", or \"consolidate\" \
          (for capabilities such as \"chat.speak\", set \"act\": \"act\" and put the capability in \"capability_id\")."
     } else if fw.field == "output" {
-        " Return a strict JSON ThoughtBatch object (use \"act\": \"act\" with \"capability_id\": \"chat.speak\" \
+        " Return a strict JSON ThoughtBatch object {\"acts\":[...]} (use \"act\": \"act\" with \"capability_id\": \"chat.speak\" \
          and \"places\": [trigger place] to reply visibly to the user, or \"act\": \"think\" to stay silent)."
     } else {
-        ""
+        " Top-level JSON MUST have ONLY the key \"acts\" (array). \
+         Inside \"acts\", \"act\":\"act\" allows ONLY keys [act, capability_id, places, people, payload, motivation, confidence_0_20, used_ids, expected, domain] \
+         and \"act\":\"think\" allows ONLY keys [act, thought, motivation, confidence_0_20, used_ids, importance, basis, value, cost, domain]. \
+         Remove all extra/unknown keys."
     };
     let user_prompt = format!(
         "Your previous JSON output failed schema validation on field '{}': {}.{} \

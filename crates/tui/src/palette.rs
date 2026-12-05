@@ -25,6 +25,8 @@ pub enum PaletteTarget {
     Setting { tab: SettingsTab, id: String },
     /// Switches to the chat.
     Chat(String),
+    /// Sets `[model].reasoning_effort` (`"auto" | "low" | "medium" | "high" | "max"`).
+    Effort(String),
 }
 
 /// One palette entry.
@@ -70,6 +72,7 @@ pub fn fuzzy_score(query: &str, text: &str) -> Option<i32> {
 /// Palette state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Palette {
+    pub title: String,
     pub query: String,
     pub input: TextInput,
     pub items: Vec<PaletteItem>,
@@ -91,6 +94,7 @@ impl Palette {
     #[must_use]
     pub fn new(items: Vec<PaletteItem>) -> Self {
         Self {
+            title: "Command palette".to_owned(),
             query: String::new(),
             input: TextInput::new(false),
             items,
@@ -98,6 +102,13 @@ impl Palette {
             off: 0,
             view_rows: 10,
         }
+    }
+
+    /// Sets the modal border title.
+    #[must_use]
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = title.into();
+        self
     }
 
     fn sync_input_from_query(&mut self) {
@@ -189,7 +200,7 @@ pub fn render_palette(area: Rect, buf: &mut Buffer, p: &Palette, theme: &ThemePa
     render_dimmed_backdrop(buf, area, theme);
     hit.hitmap.record(area, HitTarget::Backdrop(OverlayId::Palette));
     let bx = centered(80.min(area.width), 20.min(area.height), area);
-    let inner = boxed(bx, buf, "Command palette", theme);
+    let inner = boxed(bx, buf, &p.title, theme);
     hit.hitmap.record(bx, HitTarget::OverlayBody(OverlayId::Palette));
     if inner.height < 4 {
         return;

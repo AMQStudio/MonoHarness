@@ -192,7 +192,7 @@ impl TuiAppState {
             }
         })
         .collect();
-        let mut palette = Palette::new(items);
+        let mut palette = Palette::new(items).with_title("Chats");
         palette.view_rows =
             (20u16.min(self.last_viewport.height)).saturating_sub(4).max(1) as usize;
         self.ux.palette = Some(palette);
@@ -202,6 +202,97 @@ impl TuiAppState {
             dim_backdrop: true,
             sub_input_active: true,
         });
+    }
+
+    /// Opens an interactive selector for `[model].reasoning_effort` (`/effort`).
+    pub fn open_effort_palette(&mut self) {
+        let current = self
+            .gateway_cfg
+            .model
+            .reasoning_effort
+            .map_or("auto", monoagens_reason::ReasoningEffort::as_str);
+        let choices = [
+            ("auto", "Follow Core / provider default"),
+            ("low", "Fastest, minimal reasoning tokens"),
+            ("medium", "Balanced speed and reasoning depth"),
+            ("high", "Deep reasoning for complex tasks"),
+            ("max", "Maximum reasoning budget"),
+        ];
+        let mut sel = 0usize;
+        let items: Vec<PaletteItem> = choices
+            .iter()
+            .enumerate()
+            .map(|(i, (val, desc))| {
+                let is_cur = *val == current;
+                if is_cur {
+                    sel = i;
+                }
+                PaletteItem {
+                    kind: if is_cur { "*" } else { " " },
+                    label: (*val).to_owned(),
+                    detail: if is_cur {
+                        format!("active · {desc}")
+                    } else {
+                        (*desc).to_owned()
+                    },
+                    target: PaletteTarget::Effort((*val).to_owned()),
+                }
+            })
+            .collect();
+        let mut palette = Palette::new(items).with_title("Reasoning effort");
+        palette.sel = sel;
+        palette.view_rows =
+            (20u16.min(self.last_viewport.height)).saturating_sub(4).max(1) as usize;
+        self.ux.palette = Some(palette);
+        self.overlays.raise_or_push(OverlayEntry {
+            id: OverlayId::Palette,
+            blocks_chat: true,
+            dim_backdrop: true,
+            sub_input_active: true,
+        });
+    }
+
+    /// Parses and applies `[model].reasoning_effort` (`auto|low|medium|high|max`).
+    pub(crate) fn apply_reasoning_effort_str(&mut self, raw: &str) -> Vec<AppAction> {
+        use monoagens_reason::ReasoningEffort;
+        let arg = raw.trim().to_ascii_lowercase();
+        let next_val: Option<ReasoningEffort> = if arg == "auto" || arg == "default" || arg == "off"
+        {
+            None
+        } else {
+            match arg.parse::<ReasoningEffort>() {
+                Ok(v) => Some(v),
+                Err(_) => {
+                    self.set_toast("Usage: /effort [auto|low|medium|high|max]", true);
+                    return Vec::new();
+                }
+            }
+        };
+        let label = next_val.map_or("auto", ReasoningEffort::as_str);
+        self.gateway_cfg.model.reasoning_effort = next_val;
+        let patch = serde_json::json!({
+            "model": { "reasoning_effort": label }
+        });
+        let msg = format!("Reasoning effort set to {label}");
+        if self.gateway_offline {
+            if !self.paths.config_path.exists() {
+                let _ = monoagens_gateway::write_default_config(
+                    &self.paths.config_path,
+                    &self.gateway_cfg,
+                );
+            }
+            match monoagens_gateway::apply_config_patch_to_file(
+                &self.paths.config_path,
+                &self.paths.secrets_path,
+                &patch,
+            ) {
+                Ok(()) => self.set_toast(msg, false),
+                Err(e) => self.set_toast(format!("Failed to save effort: {e}"), true),
+            }
+            Vec::new()
+        } else {
+            self.submit_patch(patch, msg)
+        }
     }
 
     fn run_palette_target(&mut self, target: PaletteTarget) -> Vec<AppAction> {
@@ -222,6 +313,7 @@ impl TuiAppState {
                 }
                 Vec::new()
             }
+            PaletteTarget::Effort(level) => self.apply_reasoning_effort_str(&level),
         }
     }
 

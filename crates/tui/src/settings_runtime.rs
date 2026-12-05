@@ -228,7 +228,11 @@ pub async fn run_settings_action(
                 .unwrap_or_default()
                 .iter()
                 .filter_map(|e| e.get("actor").and_then(Value::as_str).map(str::to_owned))
-                .filter(|a| a != "soul")
+                .filter(|a| {
+                    !matches!(a.as_str(), "soul" | "core" | "gateway" | "valve")
+                        && !a.starts_with("body-")
+                        && !a.starts_with("builtin-")
+                })
                 .collect();
             actors.sort();
             actors.dedup();

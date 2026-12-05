@@ -2234,54 +2234,12 @@ impl TuiAppState {
                 Vec::new()
             }
             "/effort" => {
-                use monoagens_reason::ReasoningEffort;
-                let arg = rest.trim().to_ascii_lowercase();
-                let next_val: Option<ReasoningEffort> = if arg.is_empty() {
-                    match self.gateway_cfg.model.reasoning_effort {
-                        None => Some(ReasoningEffort::Low),
-                        Some(ReasoningEffort::Low) => Some(ReasoningEffort::Medium),
-                        Some(ReasoningEffort::Medium) => Some(ReasoningEffort::High),
-                        Some(ReasoningEffort::High) => Some(ReasoningEffort::Max),
-                        Some(ReasoningEffort::Max) => None,
-                    }
-                } else if arg == "auto" || arg == "default" || arg == "off" {
-                    None
-                } else {
-                    match arg.parse::<ReasoningEffort>() {
-                        Ok(v) => Some(v),
-                        Err(_) => {
-                            self.set_toast(
-                                "Usage: /effort [auto|low|medium|high|max]",
-                                true,
-                            );
-                            return Vec::new();
-                        }
-                    }
-                };
-                let label = next_val.map_or("auto", ReasoningEffort::as_str);
-                self.gateway_cfg.model.reasoning_effort = next_val;
-                let patch = serde_json::json!({
-                    "model": { "reasoning_effort": label }
-                });
-                let msg = format!("Reasoning effort set to {label}");
-                if self.gateway_offline {
-                    if !self.paths.config_path.exists() {
-                        let _ = monoagens_gateway::write_default_config(
-                            &self.paths.config_path,
-                            &self.gateway_cfg,
-                        );
-                    }
-                    match monoagens_gateway::apply_config_patch_to_file(
-                        &self.paths.config_path,
-                        &self.paths.secrets_path,
-                        &patch,
-                    ) {
-                        Ok(()) => self.set_toast(msg, false),
-                        Err(e) => self.set_toast(format!("Failed to save effort: {e}"), true),
-                    }
+                let arg = rest.trim();
+                if arg.is_empty() {
+                    self.open_effort_palette();
                     Vec::new()
                 } else {
-                    self.submit_patch(patch, msg)
+                    self.apply_reasoning_effort_str(arg)
                 }
             }
             "/setup" => {

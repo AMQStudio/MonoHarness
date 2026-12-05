@@ -219,7 +219,7 @@ impl TuiAppState {
     }
 
     fn current_rbac_config(&self) -> RbacConfig {
-        match &self.gateway_cfg.rbac {
+        let mut cfg = match &self.gateway_cfg.rbac {
             Some(cfg) if !cfg.roles.is_empty() => cfg.clone(),
             Some(cfg) => {
                 let mut seeded = default_seeded_rbac_config();
@@ -232,7 +232,14 @@ impl TuiAppState {
                 seeded
             }
             None => default_seeded_rbac_config(),
+        };
+        if cfg.actor_roles.is_empty() && cfg.roles.contains_key("owner") {
+            cfg.actor_roles.insert(
+                monoagens_protocol::ActorId::new("per_owner"),
+                vec!["owner".to_owned()],
+            );
         }
+        cfg
     }
 
     /// Synchronizes `self.settings.rbac` from `gateway_cfg.rbac`, `capabilities_json`,
@@ -2279,10 +2286,15 @@ fn default_seeded_rbac_config() -> RbacConfig {
             settings: std::collections::BTreeMap::new(),
         },
     );
+    let mut actor_roles = std::collections::BTreeMap::new();
+    actor_roles.insert(
+        monoagens_protocol::ActorId::new("per_owner"),
+        vec!["owner".to_owned()],
+    );
     RbacConfig {
         fallback_role: Some("guest".to_owned()),
         roles,
-        actor_roles: std::collections::BTreeMap::new(),
+        actor_roles,
         places: std::collections::BTreeMap::new(),
         permission_bases: std::collections::BTreeMap::new(),
     }
@@ -2294,6 +2306,11 @@ fn merge_seeded_rbac_roles_into_patch(patch: &mut serde_json::Value) {
     let Some(root) = patch.as_object_mut() else {
         return;
     };
+    root.entry("person".to_owned()).or_insert_with(|| {
+        serde_json::json!([
+            { "actor_id": "per_owner", "roles": ["owner"] }
+        ])
+    });
     let roles_entry = root
         .entry("roles".to_owned())
         .or_insert_with(|| serde_json::json!({}));

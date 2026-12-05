@@ -340,9 +340,12 @@ pub struct OpenAiModelProvider {
     header_secrets: Vec<SecretString>,
     retries_total: AtomicU64,
     rate_limit_hits: AtomicU64,
-    /// Latched compatibility level (`0` = full OpenAI payload, `1` = strip strict extensions &
-    /// rename `max_completion_tokens` -> `max_tokens`, `2` = also strip `max_tokens` and
-    /// `temperature`) when `compat_fallback_on_400` succeeds after an HTTP 400/422.
+    /// Latched compatibility level when `compat_fallback_on_400` succeeds after HTTP 400/422:
+    /// - `0`: full OpenAI payload
+    /// - `1`: strip `store`, `reasoning_effort`, `stream_options` and rename
+    ///   `max_completion_tokens` -> `max_tokens` (keeps strict `response_format`)
+    /// - `2`: downgrade `response_format` to `json_object` and inject `[OUTPUT_SCHEMA]` prompt
+    /// - `3`: also strip `response_format`, `max_tokens`, and `temperature` (keeps `[OUTPUT_SCHEMA]`)
     compat_level: AtomicU8,
     telemetry: Mutex<OpenAiTelemetrySnapshot>,
 }
@@ -619,7 +622,7 @@ impl OpenAiModelProvider {
             0
         };
         if active_compat_level > 0 {
-            apply_compat_level(&mut payload, active_compat_level);
+            apply_compat_level(&mut payload, request.response_schema, active_compat_level);
         }
 
         let mut retry = RetryBudget::new(start, timeout_ms, self.config.max_retries);
@@ -731,9 +734,13 @@ impl OpenAiModelProvider {
                             }
                             if self.config.compat_fallback_on_400 && matches!(code, 400 | 422) {
                                 let mut stepped = false;
-                                while active_compat_level < 2 {
+                                while active_compat_level < MAX_COMPAT_LEVEL {
                                     active_compat_level += 1;
-                                    if apply_compat_level(&mut payload, active_compat_level) {
+                                    if apply_compat_level(
+                                        &mut payload,
+                                        request.response_schema,
+                                        active_compat_level,
+                                    ) {
                                         stepped = true;
                                         break;
                                     }
@@ -929,7 +936,7 @@ impl OpenAiModelProvider {
             ));
         }
 
-        let content_text = content_text.ok_or_else(|| {
+        let mut content_text = content_text.ok_or_else(|| {
             self.make_failure(
                 request,
                 ProviderFailureClass::InvalidOutput,
@@ -938,6 +945,9 @@ impl OpenAiModelProvider {
                 "OpenAI choice message missing text content",
             )
         })?;
+        if active_compat_level >= 2 {
+            content_text = strip_markdown_json_fence(&content_text);
+        }
 
         decode_model_response(
             self.provider_name(),
@@ -970,36 +980,126 @@ fn extract_message_text(content: Option<&Value>) -> Option<String> {
     }
 }
 
+const MAX_COMPAT_LEVEL: u8 = 3;
+
+const THOUGHT_BATCH_PROMPT_SCHEMA: &str = "\n\n[OUTPUT_SCHEMA]\n\
+Return ONLY a single raw JSON object (no markdown fences, no commentary) with ONLY the top-level key \"acts\" (array). \
+Do NOT add any other top-level keys (never put \"motivation\", \"thought\", or \"reasoning\" at the top level).\n\
+Every item in \"acts\" must be one of these exact objects with NO extra or unknown keys:\n\
+1) Reply or invoke a capability:\n\
+{\"act\":\"act\",\"capability_id\":\"chat.speak\",\"places\":[\"<trigger_place_id>\"],\"people\":[],\"payload\":\"<reply text>\",\"motivation\":4,\"confidence_0_20\":16,\"used_ids\":[]}\n\
+Allowed keys ONLY for \"act\":\"act\": act, capability_id, places (non-empty string array), people (actor id array, never place ids), payload (string), motivation (int 1..5), confidence_0_20 (int 0..20), used_ids (int array), optional: expected, domain.\n\
+2) Internal thought / stay silent:\n\
+{\"act\":\"think\",\"thought\":\"<text>\",\"motivation\":2,\"confidence_0_20\":14,\"used_ids\":[]}\n\
+Allowed keys ONLY for \"act\":\"think\": act, thought, motivation (int 1..5), confidence_0_20 (int 0..20), used_ids (int array), optional: importance, basis, value, cost, domain.\n\
+3) Other valid act kinds (strict keys only, no extra fields): \"expect\", \"resolve\", \"revise\", \"consolidate\".\n\
+[/OUTPUT_SCHEMA]";
+
+const CLASSIFY_PROMPT_SCHEMA: &str = "\n\n[OUTPUT_SCHEMA]\n\
+Return ONLY a single raw JSON object (no markdown fences, no commentary) with required key \"label\" (non-empty string) \
+and optional keys \"score\" (number or null) and \"rationale\" (string or null). Do NOT add any other keys.\n\
+Example: {\"label\":\"Short Topic Title\"}\n\
+[/OUTPUT_SCHEMA]";
+
+fn inject_prompt_schema_if_needed(payload: &mut Value, mode: ResponseSchemaMode) -> bool {
+    let hint = match mode {
+        ResponseSchemaMode::None => return false,
+        ResponseSchemaMode::ThoughtBatchStrict => THOUGHT_BATCH_PROMPT_SCHEMA,
+        ResponseSchemaMode::ClassificationVerdictStrict => CLASSIFY_PROMPT_SCHEMA,
+    };
+    let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let already_present = messages.iter().any(|m| {
+        m.get("content")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.contains("[OUTPUT_SCHEMA]"))
+    });
+    if already_present {
+        return false;
+    }
+    if let Some(sys_msg) = messages
+        .iter_mut()
+        .find(|m| m.get("role").and_then(Value::as_str) == Some("system"))
+        && let Some(content) = sys_msg.get("content").and_then(Value::as_str)
+    {
+        let combined = format!("{content}{hint}");
+        sys_msg["content"] = Value::String(combined);
+        return true;
+    }
+    messages.insert(
+        0,
+        json!({
+            "role": "system",
+            "content": hint.trim_start(),
+        }),
+    );
+    true
+}
+
+fn strip_markdown_json_fence(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let Some(rest) = trimmed.strip_prefix("```") else {
+        return raw.to_owned();
+    };
+    let after_lang = rest
+        .find('\n')
+        .map_or(rest, |idx| &rest[idx + 1..]);
+    let Some(inner) = after_lang.trim_end().strip_suffix("```") else {
+        return raw.to_owned();
+    };
+    let inner = inner.trim();
+    if inner.starts_with('{') || inner.starts_with('[') {
+        inner.to_owned()
+    } else {
+        raw.to_owned()
+    }
+}
+
 /// Applies progressive OpenAI-compatible payload simplification for third-party relays
 /// that reject newer/strict OpenAI fields with HTTP 400/422.
 ///
-/// - Level 1: removes `store`, `response_format`, `reasoning_effort`, `stream_options`,
-///   and renames `max_completion_tokens` -> `max_tokens`.
-/// - Level 2: also removes `max_tokens` and `temperature`.
+/// - Level 1: removes `store`, `reasoning_effort`, `stream_options`, and renames
+///   `max_completion_tokens` -> `max_tokens` while keeping strict `response_format`.
+/// - Level 2: downgrades `response_format` (`json_schema` -> `json_object`) and injects
+///   `[OUTPUT_SCHEMA]` instructions into the system prompt so the model still knows the exact schema.
+/// - Level 3: removes `response_format`, `max_tokens`, and `temperature` while keeping `[OUTPUT_SCHEMA]`.
 ///
-/// Returns `true` if any field was modified.
-fn apply_compat_level(payload: &mut Value, level: u8) -> bool {
-    let Some(obj) = payload.as_object_mut() else {
-        return false;
-    };
+/// Returns `true` if any field or message was modified.
+fn apply_compat_level(payload: &mut Value, mode: ResponseSchemaMode, level: u8) -> bool {
     let mut changed = false;
-    if level >= 1 {
-        for key in ["store", "response_format", "reasoning_effort", "stream_options"] {
-            if obj.remove(key).is_some() {
+    if let Some(obj) = payload.as_object_mut() {
+        if level >= 1 {
+            for key in ["store", "reasoning_effort", "stream_options"] {
+                if obj.remove(key).is_some() {
+                    changed = true;
+                }
+            }
+            if let Some(limit) = obj.remove("max_completion_tokens") {
+                obj.entry("max_tokens".to_owned()).or_insert(limit);
                 changed = true;
             }
         }
-        if let Some(limit) = obj.remove("max_completion_tokens") {
-            obj.entry("max_tokens".to_owned()).or_insert(limit);
+        if level == 2
+            && obj
+                .get("response_format")
+                .and_then(|rf| rf.get("type"))
+                .and_then(Value::as_str)
+                == Some("json_schema")
+        {
+            obj.insert("response_format".to_owned(), json!({ "type": "json_object" }));
             changed = true;
         }
-    }
-    if level >= 2 {
-        for key in ["max_tokens", "temperature"] {
-            if obj.remove(key).is_some() {
-                changed = true;
+        if level >= 3 {
+            for key in ["response_format", "max_tokens", "temperature"] {
+                if obj.remove(key).is_some() {
+                    changed = true;
+                }
             }
         }
+    }
+    if level >= 2 && inject_prompt_schema_if_needed(payload, mode) {
+        changed = true;
     }
     changed
 }
@@ -1119,7 +1219,7 @@ mod tests {
         let req_count_srv = Arc::clone(&req_count);
 
         let srv = std::thread::spawn(move || {
-            for _ in 0..3 {
+            for _ in 0..4 {
                 let Ok((mut stream, _)) = listener.accept() else {
                     break;
                 };
@@ -1158,8 +1258,13 @@ mod tests {
                     .map(|end| String::from_utf8_lossy(&raw[end..]).into_owned())
                     .unwrap_or_default();
                 let parsed: Value = serde_json::from_str(&body_str).unwrap_or(Value::Null);
+                let is_strict_schema = parsed
+                    .get("response_format")
+                    .and_then(|rf| rf.get("type"))
+                    .and_then(Value::as_str)
+                    == Some("json_schema");
                 let has_strict = parsed.get("store").is_some()
-                    || parsed.get("response_format").is_some()
+                    || is_strict_schema
                     || parsed.get("reasoning_effort").is_some()
                     || parsed.get("max_completion_tokens").is_some();
                 if has_strict {
@@ -1171,7 +1276,11 @@ mod tests {
                     let _ = stream.write_all(resp.as_bytes());
                 } else {
                     assert!(parsed.get("max_tokens").is_some(), "expected max_tokens fallback: {parsed}");
-                    let ok = r#"{"model":"test-model","choices":[{"message":{"content":"{\"acts\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#;
+                    assert_eq!(parsed["response_format"]["type"], "json_object");
+                    let sys = parsed["messages"][0]["content"].as_str().unwrap_or("");
+                    assert!(sys.contains("[OUTPUT_SCHEMA]"), "expected prompt schema injection: {sys}");
+                    // Also verify fenced JSON unwrapping at compat level >= 2.
+                    let ok = r#"{"model":"test-model","choices":[{"message":{"content":"```json\n{\"acts\":[]}\n```"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#;
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ok}",
                         ok.len()
@@ -1194,14 +1303,15 @@ mod tests {
             "hello",
         );
         req1.response_schema = ResponseSchemaMode::ThoughtBatchStrict;
+        // Stage 0 (400) -> Stage 1 keeps json_schema (400) -> Stage 2 downgrades to json_object + injects prompt schema (200).
         let ok1 = provider.invoke(&req1).expect("compat fallback succeeds");
         assert!(ok1.raw_text.contains("acts"));
-        assert_eq!(req_count.load(Ordering::SeqCst), 2);
+        assert_eq!(req_count.load(Ordering::SeqCst), 3);
 
-        // Second call uses latched compat level immediately (1 HTTP request, zero 400s!).
+        // Second call uses latched compat level 2 immediately (1 HTTP request, zero 400s!).
         let ok2 = provider.invoke(&req1).expect("latched compat succeeds on first try");
         assert!(ok2.raw_text.contains("acts"));
-        assert_eq!(req_count.load(Ordering::SeqCst), 3);
+        assert_eq!(req_count.load(Ordering::SeqCst), 4);
 
         let _ = srv.join();
     }
@@ -1219,7 +1329,7 @@ mod tests {
         let req_count_srv = Arc::clone(&req_count);
 
         let srv = std::thread::spawn(move || {
-            for _ in 0..4 {
+            for _ in 0..5 {
                 let Ok((mut stream, _)) = listener.accept() else {
                     break;
                 };
@@ -1271,6 +1381,8 @@ mod tests {
                     );
                     let _ = stream.write_all(resp.as_bytes());
                 } else {
+                    let sys = parsed["messages"][0]["content"].as_str().unwrap_or("");
+                    assert!(sys.contains("[OUTPUT_SCHEMA]"), "stage 3 must preserve [OUTPUT_SCHEMA]");
                     let ok = r#"{"model":"test-model","choices":[{"message":{"content":"{\"acts\":[]}"},"finish_reason":"stop"}]}"#;
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ok}",
@@ -1293,14 +1405,15 @@ mod tests {
             "hello",
         );
         req.temperature = Some(0.2);
-        let ok1 = provider.invoke(&req).expect("stage 2 fallback succeeds");
+        // Stage 0 -> 1 -> 2 -> 3 (4 requests on first call), then latched at Stage 3.
+        let ok1 = provider.invoke(&req).expect("stage 3 fallback succeeds");
         assert!(ok1.raw_text.contains("acts"));
-        assert_eq!(req_count.load(Ordering::SeqCst), 3);
-
-        // Next call skips stages 0 and 1 immediately (1 HTTP request total).
-        let ok2 = provider.invoke(&req).expect("latched stage 2 succeeds");
-        assert!(ok2.raw_text.contains("acts"));
         assert_eq!(req_count.load(Ordering::SeqCst), 4);
+
+        // Next call skips directly to stage 3 immediately (1 HTTP request total).
+        let ok2 = provider.invoke(&req).expect("latched stage 3 succeeds");
+        assert!(ok2.raw_text.contains("acts"));
+        assert_eq!(req_count.load(Ordering::SeqCst), 5);
 
         let _ = srv.join();
     }

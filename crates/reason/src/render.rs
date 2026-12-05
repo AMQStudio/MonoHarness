@@ -1321,6 +1321,14 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
         }
         rt_parts.push(format!("caller_owner={}", rt.caller_is_owner));
         lines.push(format!("runtime: {}", rt_parts.join(" ")));
+        if let Some(name) = &rt.soul_name {
+            let clean = sanitize_single_line(name);
+            if !clean.is_empty() {
+                lines.push(format!(
+                    "identity: Your name is {clean}. Always identify yourself as {clean}, never by the backend model provider name."
+                ));
+            }
+        }
 
         if rt.caller_is_owner {
             let mut model_parts: Vec<String> = Vec::new();
