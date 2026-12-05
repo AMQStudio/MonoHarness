@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex};
 
 use monoagens_core::neural::{ComputeTier, NeuralModel};
 use monoagens_core::{
-    ContextPlan, ContextSlotKind, Core, CoreConfig, CoreError, DoorDecision, Effect, EventKind,
-    EventRecord, Input, ModelPurpose, NumericFeatures, QueueClass, QueueOverflow, Store,
-    StoreError, ThreeClassQueue, enforce_context_budget, segment_from_event,
+    ContextPlan, ContextSegment, ContextSlotKind, Core, CoreConfig, CoreError, DoorDecision,
+    Effect, EventKind, EventRecord, Input, ModelPurpose, NumericFeatures, QueueClass,
+    QueueOverflow, Store, StoreError, ThreeClassQueue, enforce_context_budget, segment_from_event,
 };
 use monoagens_protocol::{
     ActorId, ApprovalResolveParams, ApprovalResolveResult, Audience, BodyId, EventId,
@@ -813,6 +813,8 @@ impl GatewayRuntime {
             clock: Arc::clone(&options.clock),
             stats: ownership_stats.clone(),
             pre_queue_service: pre_queue_for_owner,
+            burst_debounce_ms: config.runtime.burst_debounce_ms,
+            burst_max_wait_ms: config.runtime.burst_max_wait_ms,
         };
 
         let owner_join = tokio::spawn(async move {
@@ -947,6 +949,8 @@ struct OwnerTaskContext<D: DoorController> {
     clock: Arc<dyn Clock>,
     stats: OwnershipStats,
     pre_queue_service: Option<Arc<PreQueueService>>,
+    burst_debounce_ms: u64,
+    burst_max_wait_ms: u64,
 }
 
 struct IngressCloseGuard(IngressQueue);
@@ -978,12 +982,128 @@ fn wake_key_for_plan(plan: &ContextPlan) -> Option<WakeKey> {
 struct WakeSlot {
     active_request_id: Option<EventId>,
     pending_plan: Option<ContextPlan>,
+    /// Chronologically ordered trigger segments buffered for the pending wake (Level 1 in-flight
+    /// batching or Level 2 pre-wake debounce).
+    pending_triggers: Vec<ContextSegment>,
+    /// Arrival timestamp of the first bubble in an idle pre-wake debounce batch.
+    debounce_first_at: Option<Time>,
+    /// Sliding deadline (`min(now + burst_debounce_ms, first_at + burst_max_wait_ms)`) for an
+    /// idle pre-wake debounce batch.
+    debounce_deadline: Option<Time>,
+}
+
+impl WakeSlot {
+    fn buffer_plan(&mut self, plan: ContextPlan) {
+        for seg in plan
+            .sections
+            .coalesced_triggers
+            .iter()
+            .chain(plan.sections.trigger.iter())
+        {
+            let already_buffered = seg.event_id.is_some_and(|eid| {
+                self.pending_triggers
+                    .iter()
+                    .any(|existing| existing.event_id == Some(eid))
+            });
+            if !already_buffered {
+                self.pending_triggers.push(seg.clone());
+            }
+        }
+        self.pending_plan = Some(plan);
+    }
+
+    fn take_batched_plan(&mut self) -> Option<ContextPlan> {
+        self.debounce_first_at = None;
+        self.debounce_deadline = None;
+        let mut plan = self.pending_plan.take()?;
+        let mut triggers = std::mem::take(&mut self.pending_triggers);
+        if let Some(last) = triggers.pop() {
+            if let Some(eid) = last.event_id {
+                plan.trigger_event_id = Some(eid);
+            }
+            plan.sections.coalesced_triggers = triggers;
+            plan.sections.trigger = Some(last);
+        }
+        Some(plan)
+    }
+
+    fn clear_pending(&mut self) {
+        self.pending_plan = None;
+        self.pending_triggers.clear();
+        self.debounce_first_at = None;
+        self.debounce_deadline = None;
+    }
 }
 
 #[derive(Default)]
 struct WakeCoordinator {
     slots: std::collections::HashMap<WakeKey, WakeSlot>,
     request_to_key: std::collections::HashMap<EventId, WakeKey>,
+}
+
+impl WakeCoordinator {
+    fn earliest_debounce_deadline(&self) -> Option<Time> {
+        self.slots
+            .values()
+            .filter(|slot| slot.active_request_id.is_none())
+            .filter_map(|slot| slot.debounce_deadline)
+            .min()
+    }
+
+    fn flush_expired_debounces<S: Store, D: DoorController>(
+        &mut self,
+        core: &mut Core<S>,
+        ctx: &mut OwnerTaskContext<D>,
+        now: Time,
+    ) {
+        let ready_keys: Vec<WakeKey> = self
+            .slots
+            .iter()
+            .filter(|(_, slot)| {
+                slot.active_request_id.is_none()
+                    && slot.debounce_deadline.is_some_and(|deadline| deadline <= now)
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+
+        for key in ready_keys {
+            let mut spawn_batched: Option<ContextPlan> = None;
+            let mut remove_slot = false;
+            if let Some(slot) = self.slots.get_mut(&key)
+                && slot.active_request_id.is_none()
+            {
+                if let Some(mut batched) = slot.take_batched_plan() {
+                    if refresh_coalesced_plan(core, ctx, &mut batched, now) {
+                        slot.active_request_id = batched.trigger_event_id;
+                        if let Some(rid) = batched.trigger_event_id {
+                            self.request_to_key.insert(rid, key.clone());
+                        }
+                        spawn_batched = Some(batched);
+                    } else if slot.pending_plan.is_none() {
+                        remove_slot = true;
+                    }
+                } else {
+                    remove_slot = true;
+                }
+            }
+            if remove_slot {
+                self.slots.remove(&key);
+            }
+            if let Some(plan) = spawn_batched {
+                spawn_model_effect(core, ctx, ModelPurpose::Reason, plan);
+            }
+        }
+    }
+}
+
+fn is_percept_trigger<S: Store>(core: &Core<S>, plan: &ContextPlan) -> bool {
+    plan.trigger_event_id.is_some_and(|id| {
+        core.store()
+            .get(id)
+            .ok()
+            .flatten()
+            .is_some_and(|rec| rec.kind == EventKind::Percept)
+    })
 }
 
 fn load_neural_model_at_edge(
@@ -1198,13 +1318,16 @@ async fn run_core_owner_task<S, F, D>(
             }
         }
 
-        // 2. Drain pending model usage events and non-blocking control commands before sleeping.
+        // 2. Drain pending model usage events, non-blocking control commands, and expired burst
+        //    debounce batches before sleeping.
         drain_pending_usage(&mut core, &mut ctx);
         while let Ok(cmd) = ctx.control_rx.try_recv() {
             if handle_control_command(cmd, &mut core, &mut ctx, &mut wake_coord) {
                 return;
             }
         }
+        let flush_now = ctx.clock.now();
+        wake_coord.flush_expired_debounces(&mut core, &mut ctx, flush_now);
 
         // 3. Compute nearest due time from Core, deferring overdue idle sleep consolidation
         //    until the freshly started daemon has been idle for `sleep_idle_ms`.
@@ -1213,10 +1336,17 @@ async fn run_core_owner_task<S, F, D>(
         if next_due != last_fired_due {
             last_fired_due = None;
         }
+        let debounce_due = wake_coord.earliest_debounce_deadline();
 
-        // 4. Wait for next ingress, usage event, control command, or Core::next_due() timer.
+        // 4. Wait for next ingress, usage event, control command, debounce batch, or Core timer.
         let due_fut = async {
             match active_due {
+                Some(deadline) => ctx.clock.sleep_until(deadline).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        let debounce_fut = async {
+            match debounce_due {
                 Some(deadline) => ctx.clock.sleep_until(deadline).await,
                 None => std::future::pending::<()>().await,
             }
@@ -1242,6 +1372,10 @@ async fn run_core_owner_task<S, F, D>(
                 drain_pending_usage(&mut core, &mut ctx);
             }
             _ = ctx.ingress.notified() => {}
+            _ = debounce_fut => {
+                let flush_now = ctx.clock.now();
+        wake_coord.flush_expired_debounces(&mut core, &mut ctx, flush_now);
+            }
             _ = due_fut => {
                 if let Some(due_time) = active_due {
                     last_fired_due = Some(due_time);
@@ -1600,7 +1734,7 @@ fn dispatch_step_effects<S: Store, D: DoorController>(
             && let Some(ref k) = key
             && let Some(slot) = wake_coord.slots.get_mut(k)
         {
-            slot.pending_plan = None;
+            slot.clear_pending();
         }
         key.map(|k| (req_id, k))
     });
@@ -1616,6 +1750,9 @@ fn dispatch_step_effects<S: Store, D: DoorController>(
                     spawn_model_effect(core, ctx, purpose, plan);
                     continue;
                 };
+                let should_debounce = ctx.burst_debounce_ms > 0
+                    && ctx.router.is_external_chat_place(&key.0)
+                    && is_percept_trigger(core, &plan);
                 let slot = wake_coord.slots.entry(key.clone()).or_default();
                 let is_chain_continuation = finished_key
                     .as_ref()
@@ -1623,21 +1760,43 @@ fn dispatch_step_effects<S: Store, D: DoorController>(
                         fin_key == &key && slot.active_request_id == Some(*fin_id)
                     });
                 if is_chain_continuation {
+                    slot.debounce_first_at = None;
+                    slot.debounce_deadline = None;
                     slot.active_request_id = plan.trigger_event_id;
                     if let Some(rid) = plan.trigger_event_id {
                         wake_coord.request_to_key.insert(rid, key);
                     }
                     spawn_model_effect(core, ctx, purpose, plan);
                 } else if slot.active_request_id.is_some() {
-                    // Another wake is already in-flight for this (place, audience):
-                    // buffer the latest plan as pending coalesced wake without spawning concurrently.
-                    slot.pending_plan = Some(plan);
+                    // Level 1: another wake is already in-flight for this (place, audience).
+                    // Buffer every incoming bubble chronologically for one follow-up wake.
+                    slot.buffer_plan(plan);
+                    slot.debounce_first_at = None;
+                    slot.debounce_deadline = None;
+                } else if should_debounce {
+                    // Level 2: sliding pre-wake debounce on external chat adapters for multi-bubble typing.
+                    slot.buffer_plan(plan);
+                    let first_at = *slot.debounce_first_at.get_or_insert(now);
+                    let max_wait = ctx.burst_max_wait_ms.max(ctx.burst_debounce_ms);
+                    let sliding = now.saturating_add_ms(ctx.burst_debounce_ms);
+                    let cap = first_at.saturating_add_ms(max_wait);
+                    slot.debounce_deadline = Some(sliding.min(cap));
                 } else {
-                    slot.active_request_id = plan.trigger_event_id;
-                    if let Some(rid) = plan.trigger_event_id {
-                        wake_coord.request_to_key.insert(rid, key);
+                    let plan_to_spawn = if slot.pending_plan.is_some() {
+                        slot.buffer_plan(plan);
+                        slot.take_batched_plan().and_then(|mut merged| {
+                            refresh_coalesced_plan(core, ctx, &mut merged, now).then_some(merged)
+                        })
+                    } else {
+                        Some(plan)
+                    };
+                    if let Some(plan) = plan_to_spawn {
+                        slot.active_request_id = plan.trigger_event_id;
+                        if let Some(rid) = plan.trigger_event_id {
+                            wake_coord.request_to_key.insert(rid, key);
+                        }
+                        spawn_model_effect(core, ctx, purpose, plan);
                     }
-                    spawn_model_effect(core, ctx, purpose, plan);
                 }
             }
             Effect::Dispatch(action) => {
@@ -1653,7 +1812,7 @@ fn dispatch_step_effects<S: Store, D: DoorController>(
             && slot.active_request_id == Some(fin_id)
         {
             slot.active_request_id = None;
-            if let Some(mut coalesced) = slot.pending_plan.take() {
+            if let Some(mut coalesced) = slot.take_batched_plan() {
                 if refresh_coalesced_plan(core, ctx, &mut coalesced, now) {
                     slot.active_request_id = coalesced.trigger_event_id;
                     if let Some(rid) = coalesced.trigger_event_id {
@@ -1704,6 +1863,21 @@ fn refresh_coalesced_plan<S: Store, D: DoorController>(
         .read_after_seq(None, usize::MAX)
         .unwrap_or_default();
     let soul_id = core.state().soul_actor_id.clone();
+
+    let mut trigger_ids: std::collections::BTreeSet<EventId> = plan
+        .sections
+        .coalesced_triggers
+        .iter()
+        .chain(plan.sections.trigger.iter())
+        .filter_map(|s| s.event_id)
+        .collect();
+    trigger_ids.insert(trigger_id);
+
+    // Never bury or duplicate batched trigger bubbles inside `[RECALLED]` or `plan.items`.
+    plan.sections
+        .recalled
+        .retain(|s| s.event_id.is_none_or(|id| !trigger_ids.contains(&id)));
+
     let recalled_set: std::collections::BTreeSet<EventId> =
         plan.sections.recalled.iter().filter_map(|s| s.event_id).collect();
     let trigger_thread = core
@@ -1725,7 +1899,7 @@ fn refresh_coalesced_plan<S: Store, D: DoorController>(
     let candidates: Vec<&EventRecord> = all_records
         .iter()
         .filter(|rec| {
-            rec.id != trigger_id
+            !trigger_ids.contains(&rec.id)
                 && rec.place == place
                 && !recalled_set.contains(&rec.id)
                 && matches!(rec.kind, EventKind::Percept | EventKind::Action)
@@ -1797,6 +1971,8 @@ fn refresh_coalesced_plan<S: Store, D: DoorController>(
         .iter()
         .chain(plan.sections.working_set.iter())
         .chain(plan.sections.place_tail.iter())
+        .chain(plan.sections.coalesced_triggers.iter())
+        .chain(plan.sections.trigger.iter())
     {
         if let Some(eid) = seg.event_id {
             item_ids.insert(eid);
@@ -1826,6 +2002,9 @@ fn refresh_coalesced_plan<S: Store, D: DoorController>(
                 .retain(|s| s.event_id.is_none_or(|id| !removed_ids.contains(&id)));
             plan.sections
                 .place_tail
+                .retain(|s| s.event_id.is_none_or(|id| !removed_ids.contains(&id)));
+            plan.sections
+                .coalesced_triggers
                 .retain(|s| s.event_id.is_none_or(|id| !removed_ids.contains(&id)));
             plan.refresh_static_prefix_digest();
             true

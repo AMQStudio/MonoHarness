@@ -158,6 +158,8 @@ pub struct RuntimeConfig {
     pub working_cue_ms: u64,
     pub progress_note_ms: u64,
     pub body_shutdown_grace_ms: u64,
+    pub burst_debounce_ms: u64,
+    pub burst_max_wait_ms: u64,
 }
 
 impl Default for RuntimeConfig {
@@ -170,6 +172,8 @@ impl Default for RuntimeConfig {
             working_cue_ms: DEFAULT_WORKING_CUE_MS,
             progress_note_ms: DEFAULT_PROGRESS_NOTE_MS,
             body_shutdown_grace_ms: 5_000,
+            burst_debounce_ms: 2_500,
+            burst_max_wait_ms: 8_000,
         }
     }
 }
@@ -810,6 +814,8 @@ pub fn default_config_document(cfg: &GatewayConfig) -> DocumentMut {
     runtime["working_cue_ms"] = value(cfg.runtime.working_cue_ms as i64);
     runtime["progress_note_ms"] = value(cfg.runtime.progress_note_ms as i64);
     runtime["body_shutdown_grace_ms"] = value(cfg.runtime.body_shutdown_grace_ms as i64);
+    runtime["burst_debounce_ms"] = value(cfg.runtime.burst_debounce_ms as i64);
+    runtime["burst_max_wait_ms"] = value(cfg.runtime.burst_max_wait_ms as i64);
     doc["runtime"] = Item::Table(runtime);
 
     let mut model = Table::new();
@@ -1241,6 +1247,24 @@ fn parse_config_document(doc: &DocumentMut) -> Result<GatewayConfig, ConfigError
             cfg.runtime.body_shutdown_grace_ms =
                 check_u64_range("runtime.body_shutdown_grace_ms", v, 1, 60_000, "1..=60000")?;
         }
+        if let Some(v) = get_opt_i64(rt_tbl, "burst_debounce_ms", "runtime.burst_debounce_ms")? {
+            cfg.runtime.burst_debounce_ms =
+                check_u64_range("runtime.burst_debounce_ms", v, 0, 10_000, "0..=10000")?;
+        }
+        if let Some(v) = get_opt_i64(rt_tbl, "burst_max_wait_ms", "runtime.burst_max_wait_ms")? {
+            cfg.runtime.burst_max_wait_ms =
+                check_u64_range("runtime.burst_max_wait_ms", v, 0, 30_000, "0..=30000")?;
+        }
+    }
+
+    if cfg.runtime.burst_debounce_ms > 0
+        && cfg.runtime.burst_max_wait_ms < cfg.runtime.burst_debounce_ms
+    {
+        return Err(ConfigError::OutOfRange {
+            key: "runtime.burst_max_wait_ms",
+            value: cfg.runtime.burst_max_wait_ms.to_string(),
+            range: ">= runtime.burst_debounce_ms",
+        });
     }
 
     if cfg.runtime.progress_note_ms < cfg.runtime.working_cue_ms {

@@ -1068,7 +1068,46 @@ impl GatewayModelExecutor {
                         let redacted_reason = diagnostics.redact(&first_err.to_string());
 
                         let repair_req = build_repair_request(&req, &first_err, fw, remaining_ms);
-                        let attempt2 = provider.invoke(&repair_req);
+                        let attempt2 = reject_plain_text_fallback(provider.invoke(&repair_req), purpose);
+                        (Some(redacted_reason), attempt2)
+                    } else {
+                        (None, Err(first_err))
+                    }
+                }
+                Ok(first_ok)
+                    if matches!(purpose, ModelPurpose::Reason | ModelPurpose::Consolidate)
+                        && matches!(&first_ok.output, ModelOutput::ThoughtActs(p) if p.fallback_plain_text)
+                        && !call_for_worker.is_claimed() =>
+                {
+                    let first_err = plain_text_fallback_failure(first_ok);
+                    let elapsed_ms = wall_start.elapsed().as_millis() as u64;
+                    let remaining_ms = timeout_ms.saturating_sub(elapsed_ms);
+                    if remaining_ms > 500
+                        && let Some(fw) = first_err.failed_wake.as_deref()
+                    {
+                        let attempt1_now = clock.now();
+                        let _ = budget_for_worker.record_call(
+                            attempt1_now,
+                            purpose,
+                            &route_label_for_worker,
+                            &model_for_worker,
+                            first_err.record.usage,
+                        );
+                        emit_persisted_usage(
+                            usage_tx_for_worker.as_ref(),
+                            attempt1_now,
+                            purpose,
+                            &route_label_for_worker,
+                            &model_for_worker,
+                            first_err.record.usage,
+                        );
+                        let mut record = *first_err.record.clone();
+                        record.model = diagnostics.redact(&record.model);
+                        diagnostics.record_model_call(record);
+                        let redacted_reason = diagnostics.redact(&first_err.to_string());
+
+                        let repair_req = build_repair_request(&req, &first_err, fw, remaining_ms);
+                        let attempt2 = reject_plain_text_fallback(provider.invoke(&repair_req), purpose);
                         (Some(redacted_reason), attempt2)
                     } else {
                         (None, Err(first_err))
@@ -1330,6 +1369,38 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
+fn plain_text_fallback_failure(ok: monoagens_reason::ModelCallSuccess) -> ModelCallFailure {
+    let fw = monoagens_reason::FailedWake::new(
+        "output",
+        "expected strict ThoughtBatch JSON object matching the schema, got plain text",
+    );
+    let mut record = ok.record;
+    record.outcome = CallOutcome::Failed(ProviderFailureClass::InvalidOutput);
+    ModelCallFailure {
+        class: ProviderFailureClass::InvalidOutput,
+        status_code: None,
+        detail: fw.to_string(),
+        failed_wake: Some(Box::new(fw)),
+        record: Box::new(record),
+        raw_text: Some(ok.raw_text),
+    }
+}
+
+fn reject_plain_text_fallback(
+    res: Result<monoagens_reason::ModelCallSuccess, ModelCallFailure>,
+    purpose: ModelPurpose,
+) -> Result<monoagens_reason::ModelCallSuccess, ModelCallFailure> {
+    match res {
+        Ok(ok)
+            if matches!(purpose, ModelPurpose::Reason | ModelPurpose::Consolidate)
+                && matches!(&ok.output, ModelOutput::ThoughtActs(p) if p.fallback_plain_text) =>
+        {
+            Err(plain_text_fallback_failure(ok))
+        }
+        other => other,
+    }
+}
+
 fn build_repair_request(
     req: &monoagens_reason::ModelRequest,
     failure: &ModelCallFailure,
@@ -1346,6 +1417,9 @@ fn build_repair_request(
     let act_hint = if fw.field.ends_with(".act") {
         " Valid `act` values are \"think\", \"act\", \"expect\", or \"update_belief\" \
          (for capabilities such as \"chat.speak\", set \"act\": \"act\" and put the capability in \"capability_id\")."
+    } else if fw.field == "output" {
+        " Return a strict JSON ThoughtBatch object (use \"act\": \"act\" with \"capability_id\": \"chat.speak\" \
+         and \"places\": [trigger place] to reply visibly to the user, or \"act\": \"think\" to stay silent)."
     } else {
         ""
     };

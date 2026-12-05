@@ -95,6 +95,7 @@ async fn start(rbac: &RbacConfig) -> (GatewayRuntime, GatewayHandle) {
     cfg.model.provider = ModelProviderKind::Scripted;
     cfg.model.model = "mock".to_owned();
     cfg.runtime.action_timeout_ms = 2_000;
+    cfg.runtime.burst_debounce_ms = 0;
     cfg.rbac = Some(rbac.clone());
     let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
     let secrets = ProviderSecrets::default();
@@ -241,6 +242,7 @@ async fn guest_with_agent_converse_wakes_the_agent_and_gets_a_reply() {
     cfg.model.provider = ModelProviderKind::Scripted;
     cfg.model.model = "mock".to_owned();
     cfg.runtime.action_timeout_ms = 2_000;
+    cfg.runtime.burst_debounce_ms = 0;
     cfg.rbac = Some(rbac.clone());
     let reply = serde_json::json!({
         "protocol_version": { "major": 1, "minor": 0 },
@@ -461,6 +463,7 @@ async fn guest_dm_with_28_capabilities_and_no_embed_model_wakes_and_delivers_rep
     cfg.model.model = "mock".to_owned();
     cfg.embed.backend = EmbedBackendKind::None;
     cfg.runtime.action_timeout_ms = 2_000;
+    cfg.runtime.burst_debounce_ms = 0;
     cfg.rbac = Some(rbac.clone());
 
     let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
@@ -1187,6 +1190,7 @@ async fn model_failure_delivers_user_visible_fallback_on_external_chat_place() {
     cfg.model.provider = ModelProviderKind::Scripted;
     cfg.model.model = "mock".to_owned();
     cfg.runtime.action_timeout_ms = 2_000;
+    cfg.runtime.burst_debounce_ms = 0;
     cfg.rbac = Some(rbac.clone());
 
     let secrets = ProviderSecrets::default();

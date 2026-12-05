@@ -1596,6 +1596,22 @@ pub fn build_settings_rows_with(
                     n(rt.body_shutdown_grace_ms),
                 ),
                 row(
+                    "runtime.burst_debounce_ms",
+                    "Timeouts & Cues",
+                    &friendly_setting("runtime.burst_debounce_ms", "Burst Debounce")
+                        .format_inline(),
+                    "Sliding pre-wake debounce for stacked external chat bubbles (ms, 0 disables)",
+                    n(rt.burst_debounce_ms),
+                ),
+                row(
+                    "runtime.burst_max_wait_ms",
+                    "Timeouts & Cues",
+                    &friendly_setting("runtime.burst_max_wait_ms", "Burst Max Wait")
+                        .format_inline(),
+                    "Maximum total wait cap when batching rapid external chat bubbles (ms)",
+                    n(rt.burst_max_wait_ms),
+                ),
+                row(
                     "identity.link_challenge_ttl_s",
                     "Identity Linking",
                     &friendly_setting("identity.link_challenge_ttl_s", "Link Challenge TTL")

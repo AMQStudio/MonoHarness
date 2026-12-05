@@ -109,6 +109,7 @@ pub fn render_valve_self_guide_framing(
         .iter()
         .chain(plan.sections.recalled.iter())
         .chain(plan.sections.place_tail.iter())
+        .chain(plan.sections.coalesced_triggers.iter())
         .chain(plan.sections.trigger.iter())
     {
         if classify_segment_provenance(seg, owner_actor).is_authoritative_for_policy() {

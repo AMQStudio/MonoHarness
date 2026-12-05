@@ -23,6 +23,7 @@
 - [x] 3.3 Implement per-place in-flight wake serialization / burst coalescing so rapid messages on the same `place` do not launch parallel wakes or stale replies (`QA-004`).
 - [x] 3.4 Seed `DailyBudgetTracker` from persisted current-day usage events in `hot.db` on startup (`crates/gateway/src/runtime.rs:699`) and meter schema-repair failed attempt #1 (`crates/gateway/src/provider.rs:874-875`) and title classification calls (`QA-006`).
 - [x] 3.5 Add regression tests for burst serialization, cache eviction, receipt submission logging, and cross-restart daily token budget persistence.
+- [x] 3.6 Upgrade `WakeCoordinator` to Level 1 + Level 2 multi-bubble batching: add `coalesced_triggers` to `ContextSections` / renderer / Valve checks so buffered bubbles render chronologically inside `[TRIGGER]` without deduping into `[RECALLED]`, add configurable sliding pre-wake debounce (`runtime.burst_debounce_ms = 2500`, `runtime.burst_max_wait_ms = 8000`, active on external chat places only), and add Level 1 + Level 2 regression tests.
 
 ## 4. P2 — Architecture Boundary Cleanup & CI Stability (QA-003, QA-007)
 
@@ -39,4 +40,4 @@
 ## 6. Verification
 
 - [x] 6.1 Run `cargo test --workspace`, `(cd plugins/whatsapp && cargo test)`, `cargo clippy --workspace -- -D warnings`, `cargo deny check`, and `monoagens-conformance body --level must` on `body-telegram` and `body-whatsapp`.
-- [ ] 6.2 Live verification in `~/Projects/monoagens-qa`: confirm `SELECT count(*) FROM event_vectors` > 0 after live percepts, paraphrase recall works without keyword overlap, one-shot `429`/`503` fault injection succeeds on retry, and 3-message Telegram burst produces serialized/coalesced replies without stale context.
+- [x] 6.2 Live verification in `~/Projects/monoagens-qa`: confirm `SELECT count(*) FROM event_vectors` > 0 after live percepts, paraphrase recall works without keyword overlap, one-shot `429`/`503` fault injection succeeds on retry, and 3-message Telegram burst produces serialized/coalesced replies without stale context.

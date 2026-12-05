@@ -693,6 +693,10 @@ pub struct ContextSections {
     pub knowledge_cutoff: Option<String>,
     pub anchor_check_due: bool,
     pub trigger: Option<ContextSegment>,
+    /// Additional coalesced trigger segments when multiple rapid messages are batched into one
+    /// wake, ordered chronologically before `trigger`. Empty for single-message wakes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coalesced_triggers: Vec<ContextSegment>,
     /// What a non-reasoning call (`classify`, `consolidate`) is asked to judge or produce, with
     /// the material it needs. `None` for ordinary reasoning wakes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -924,7 +928,11 @@ pub fn enforce_context_budget(sections: &mut ContextSections) -> Vec<DroppedCont
         let rec: usize = s.recalled.iter().map(|x| x.estimated_bytes).sum();
         let tail: usize = s.place_tail.iter().map(|x| x.estimated_bytes).sum();
         let comm: usize = s.commitments.iter().map(|x| x.estimated_bytes).sum();
-        let trig: usize = s.trigger.as_ref().map_or(0, |t| t.estimated_bytes);
+        let trig: usize = s.trigger.as_ref().map_or(0, |t| t.estimated_bytes)
+            + s.coalesced_triggers
+                .iter()
+                .map(|x| x.estimated_bytes)
+                .sum::<usize>();
         let cards: usize = s.source_cards.len() * 64 + 128;
         ws + rec + tail + comm + trig + cards
     };

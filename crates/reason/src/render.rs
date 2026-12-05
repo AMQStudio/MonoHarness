@@ -299,6 +299,7 @@ impl RenderExtras {
             .iter()
             .chain(plan.sections.recalled.iter())
             .chain(plan.sections.place_tail.iter())
+            .chain(plan.sections.coalesced_triggers.iter())
             .chain(plan.sections.trigger.iter())
             .chain(
                 plan.sections
@@ -1149,13 +1150,16 @@ fn render_temporal(sections: &ContextSections) -> String {
 fn render_trigger(sections: &ContextSections, extras: &RenderExtras) -> String {
     let mut out = String::new();
     out.push_str("[TRIGGER]\n");
-    match &sections.trigger {
-        Some(seg) => {
+    if sections.coalesced_triggers.is_empty() && sections.trigger.is_none() {
+        out.push_str("trigger: none\n");
+    } else {
+        for seg in sections
+            .coalesced_triggers
+            .iter()
+            .chain(sections.trigger.iter())
+        {
             out.push_str(&render_segment(seg, extras, None));
             out.push('\n');
-        }
-        None => {
-            out.push_str("trigger: none\n");
         }
     }
     out.push_str("[/TRIGGER]");

@@ -70,6 +70,7 @@ async fn run_turn(subscribe: bool, trigger_place: &str) -> Run {
     cfg.runtime.action_timeout_ms = 500;
     cfg.runtime.hook_timeout_ms = 500;
     cfg.runtime.model_timeout_ms = 20_000;
+    cfg.runtime.burst_debounce_ms = 0;
 
     let provider = Arc::new(
         ScriptedModelProvider::from_replies([ScriptedReply::text(scripted_output(
@@ -258,6 +259,7 @@ async fn stack(provider: Arc<ScriptedModelProvider>) -> Stack {
     cfg.model.provider = ModelProviderKind::Scripted;
     cfg.model.model = "mock".to_owned();
     cfg.runtime.model_timeout_ms = 20_000;
+    cfg.runtime.burst_debounce_ms = 0;
     let rt = GatewayRuntime::start(
         cfg.clone(),
         &secrets,

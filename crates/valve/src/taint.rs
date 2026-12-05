@@ -23,7 +23,12 @@ pub fn combine_taint(a: Taint, b: Taint) -> Taint {
 /// `snapshot_taint` and all segments in [`ContextPlan`].
 #[must_use]
 pub fn evaluate_context_turn_taint(snapshot_taint: Taint, plan: &ContextPlan) -> Taint {
-    let trigger = plan.sections.trigger.iter().map(|s| s.taint);
+    let trigger = plan
+        .sections
+        .coalesced_triggers
+        .iter()
+        .chain(plan.sections.trigger.iter())
+        .map(|s| s.taint);
     let working = plan.sections.working_set.iter().map(|s| s.taint);
     let recalled = plan.sections.recalled.iter().map(|s| s.taint);
     let tail = plan.sections.place_tail.iter().map(|s| s.taint);

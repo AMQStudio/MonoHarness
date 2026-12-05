@@ -246,6 +246,8 @@ pub fn number_spec(id: &str) -> Option<NumberSpec> {
             NumberSpec::int(1, 600_000)
         }
         "runtime.model_max_retries" => NumberSpec::int(0, 10),
+        "runtime.burst_debounce_ms" => NumberSpec::int(0, 10_000),
+        "runtime.burst_max_wait_ms" => NumberSpec::int(0, 30_000),
         "model.daily_token_budget" => NumberSpec::int(1, i64::MAX),
         "model.max_output_tokens" => NumberSpec::int(1, 10_000_000),
         "model.temperature" => NumberSpec::float(0.0, 2.0),

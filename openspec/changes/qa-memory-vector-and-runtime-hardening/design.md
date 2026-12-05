@@ -30,13 +30,19 @@
 - Wire this helper into **both** `crates/reason/src/model/openai.rs` and `crates/reason/src/model/generate_content.rs`.
 - Set `GatewayConfig` runtime default `model_max_retries: 2` (configurable in `[runtime]`, 0 allowed for deterministic fault tests) and pass it from `crates/gateway/src/provider.rs` to both providers.
 
-## 3. Per-Place Burst Coalescing (QA-004)
+## 3. Per-Place Burst Serialization & Multi-Bubble Batching (QA-004)
 
-- Track active in-flight wake per `PlaceId` in `GatewayRuntime` / `Core`.
-- When a new percept arrives for a `place` that already has an in-flight wake (or within a configurable debounce window, e.g. `burst_coalesce_ms = 600` default for messaging adapters, `0` for CLI/tests):
-  - Record the percept immediately (preserving Invariant #14: *record first, then act*).
-  - Defer starting a second concurrent wake for the same `place` until the in-flight wake settles (or debounce window expires), then issue one coalesced wake covering all queued percepts in `[PLACE_TAIL]`.
-  - Never coalesce across different `place`s or different `audience`s.
+- Track per-`(PlaceId, sorted Audience)` wake state in `GatewayRuntime`'s `WakeCoordinator`.
+- Add additive `coalesced_triggers: Vec<ContextSegment>` (`#[serde(default)]`) to `ContextSections` (`crates/core/src/context.rs`) and render `[..coalesced_triggers, trigger]` chronologically inside `[TRIGGER]` (`crates/reason/src/render.rs`), with Valve taint/self-guide/door checks inspecting all trigger segments.
+- **Level 1 (In-flight batching):**
+  - Every percept is stepped/recorded immediately (preserving Invariant #14: *record first, then act*).
+  - While an active reasoning wake is in-flight for `(place, audience)`, buffer every subsequent trigger segment in chronological order (`pending_triggers`) instead of overwriting earlier pending triggers.
+  - When the active wake settles, populate `coalesced.sections.coalesced_triggers` + `trigger`, exclude all batched trigger IDs from `[RECALLED]` and `[PLACE_TAIL]` inside `refresh_coalesced_plan`, observe all trigger audiences on doors, and spawn one coalesced follow-up wake.
+- **Level 2 (Pre-wake sliding debounce for external chat adapters):**
+  - Add `[runtime]` knobs `burst_debounce_ms` (default `2500`, range `0..=10_000`) and `burst_max_wait_ms` (default `8000`, range `0..=30_000`), registered in `config_keys.rs` and TUI settings.
+  - When idle on an external chat place (`BodyRouter::is_external_chat_place`) and `burst_debounce_ms > 0` for a `Percept` trigger, hold the wake until `min(now + burst_debounce_ms, first_at + burst_max_wait_ms)`; each additional bubble slides the deadline forward up to the cap and appends to `pending_triggers`. When the deadline fires, flush one single batched wake containing all bubbles in `[TRIGGER]`.
+  - Non-external places (CLI/TUI/unit tests), non-percept triggers (receipts/ticks), and `burst_debounce_ms = 0` bypass debounce with `0 ms` added latency.
+  - Never batch across different `place`s or different `audience`s.
 
 ## 4. Reliable Receipt Delivery & Bounded Idempotency Cache (QA-005)
 

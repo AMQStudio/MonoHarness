@@ -24,6 +24,8 @@ pub const CONFIG_KEYS: &[&str] = &[
     "runtime.working_cue_ms",
     "runtime.progress_note_ms",
     "runtime.body_shutdown_grace_ms",
+    "runtime.burst_debounce_ms",
+    "runtime.burst_max_wait_ms",
     "model.provider",
     "providers.enabled",
     "providers.custom.<name>.base_url",

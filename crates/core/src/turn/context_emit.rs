@@ -396,6 +396,7 @@ fn assemble_full_context_plan<S: Store>(
         knowledge_cutoff: core.state().knowledge_cutoff.clone(),
         anchor_check_due,
         trigger: trigger_seg,
+        coalesced_triggers: Vec::new(),
         task: None,
         budget_bytes: core.config().max_context_bytes,
         total_estimated_bytes: 0,

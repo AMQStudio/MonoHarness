@@ -229,6 +229,7 @@ fn sample_plan(with_guide: bool, with_valve: Option<ValveSelfSnapshot>) -> Conte
             is_reference_only: false,
             label: "when is standup?".to_owned(),
         }),
+        coalesced_triggers: Vec::new(),
         task: None,
         budget_bytes: 16_384,
         total_estimated_bytes: 1_024,

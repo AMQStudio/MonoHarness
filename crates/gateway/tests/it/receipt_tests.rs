@@ -52,6 +52,7 @@ async fn a_refused_action_does_not_make_the_next_receipt_a_duplicate() {
     cfg.model.provider = ModelProviderKind::Scripted;
     cfg.model.model = "mock".to_owned();
     cfg.runtime.action_timeout_ms = 2_000;
+    cfg.runtime.burst_debounce_ms = 0;
     let secrets = ProviderSecrets::default();
     let diagnostics = DiagnosticSink::new(&secrets);
     let rt = GatewayRuntime::start(

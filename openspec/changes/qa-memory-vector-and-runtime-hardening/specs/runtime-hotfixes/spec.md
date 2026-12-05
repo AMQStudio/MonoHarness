@@ -13,12 +13,20 @@ Both the OpenAI-compatible provider (`openai_chat`) and the Gemini native provid
 - **WHEN** the upstream model endpoint returns `HTTP 400`
 - **THEN** the provider issues exactly 1 HTTP request and returns an `InvalidOutput` / client error immediately
 
-### Requirement: Per-Place Burst Serialization Prevents Parallel Wakes
-When a new percept arrives for a `place` that already has an active in-flight wake, the runtime SHALL record the percept immediately (record-first) and serialize or coalesce follow-up wakes for that `place` rather than launching parallel model calls for the same conversation.
+### Requirement: Per-Place Burst Serialization and Multi-Bubble Batching Prevent Parallel Wakes
+The runtime SHALL record every percept immediately (record-first) and batch rapid same-`(place, audience)` messages chronologically inside `[TRIGGER]` (`coalesced_triggers` + `trigger`) without launching parallel wakes or burying buffered bubbles in `[RECALLED]`. External chat adapter places SHALL apply a configurable sliding pre-wake debounce (`runtime.burst_debounce_ms`, default `2500` ms, capped by `runtime.burst_max_wait_ms`, default `8000` ms), while local CLI/TUI places and `0` fire immediately.
 
-#### Scenario: Rapid 3-message burst does not spawn 3 concurrent wakes
-- **WHEN** 3 messages arrive for the same DM `place` within 2 seconds while the first wake is still waiting on the model
-- **THEN** all 3 percepts are recorded in order, no parallel wake runs concurrently for that `place`, and at most one follow-up wake runs after the first finishes with all pending messages visible in context
+#### Scenario: Rapid 3-bubble chat burst batches into one wake with all 3 bubbles in `[TRIGGER]`
+- **WHEN** 3 messages arrive for the same external DM `place` within the sliding `burst_debounce_ms` window while idle
+- **THEN** all 3 percepts are recorded immediately in order, a single model call runs once the silence window or `burst_max_wait_ms` cap elapses, and `[TRIGGER]` contains all 3 messages chronologically so all 3 are addressed without stale context
+
+#### Scenario: Messages arriving during an in-flight wake batch into one follow-up wake
+- **WHEN** 2 additional messages arrive for the same `(place, audience)` while an earlier wake is still waiting on the model
+- **THEN** both percepts are recorded immediately, no parallel wake runs concurrently, and once the first wake settles a single follow-up wake runs with both buffered messages rendered chronologically inside `[TRIGGER]`
+
+#### Scenario: Local CLI places and different places or audiences never debounce or coalesce together
+- **WHEN** a percept arrives on a local `cli:` place or concurrent percepts arrive on distinct places or audiences
+- **THEN** local places fire with `0 ms` debounce delay and distinct places or audiences run independently without cross-batching
 
 ### Requirement: Receipt Delivery Never Fails Silently and Plugin Idempotency Cache Is Bounded
 Gateway Waist-2 receipt and body-state submission SHALL NOT discard queue submission errors with `let _ =`. The plugin kit persisted idempotency cache (`waist2_body_state.json`) SHALL enforce bounded size and TTL eviction and log persistence failures.

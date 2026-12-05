@@ -297,6 +297,265 @@ async fn burst_on_same_place_records_all_percepts_and_serializes_coalesced_follo
     assert!(followup_text.contains("burst-msg-2"), "{followup_text}");
     assert!(followup_text.contains("burst-msg-3"), "{followup_text}");
 
+    // Level 1 multi-bubble batching: BOTH buffered bubbles must appear chronologically inside
+    // `[TRIGGER]...[/TRIGGER]`, and neither may be buried inside `[RECALLED]...[/RECALLED]`.
+    let trig_start = followup_text
+        .find("[TRIGGER]")
+        .expect("followup prompt contains [TRIGGER]");
+    let trig_end = followup_text[trig_start..]
+        .find("[/TRIGGER]")
+        .map(|off| trig_start + off)
+        .expect("followup prompt contains [/TRIGGER]");
+    let trigger_block = &followup_text[trig_start..trig_end];
+    let pos_2 = trigger_block
+        .find("burst-msg-2")
+        .expect("burst-msg-2 must be inside [TRIGGER]");
+    let pos_3 = trigger_block
+        .find("burst-msg-3")
+        .expect("burst-msg-3 must be inside [TRIGGER]");
+    assert!(
+        pos_2 < pos_3,
+        "batched triggers must stay chronological inside [TRIGGER]: {trigger_block}"
+    );
+    if let (Some(rec_start), Some(rec_end)) = (
+        followup_text.find("[RECALLED]"),
+        followup_text.find("[/RECALLED]"),
+    ) {
+        let recalled_block = &followup_text[rec_start..rec_end];
+        assert!(
+            !recalled_block.contains("burst-msg-2") && !recalled_block.contains("burst-msg-3"),
+            "batched trigger bubbles must not be duplicated into [RECALLED]: {recalled_block}"
+        );
+    }
+
+    rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_chat_sliding_debounce_batches_three_bubbles_into_one_wake_and_cli_fires_immediately()
+{
+    use monoagens_protocol::{
+        BodyDiscoverResult, BodyId, CapabilityDescriptor, CapabilityFlags, CapabilitySchemaHash,
+        PerceptEmitParams, RpcId, Waist2Headers, Waist2Method, Waist2Request, Waist2Response,
+    };
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let mut cfg = GatewayConfig::default();
+    cfg.model.provider = ModelProviderKind::Scripted;
+    cfg.model.model = "gated-mock".to_owned();
+    cfg.runtime.model_timeout_ms = 10_000;
+    cfg.runtime.burst_debounce_ms = 2_500;
+    cfg.runtime.burst_max_wait_ms = 8_000;
+
+    let provider = Arc::new(GatedProvider::new(
+        0,
+        vec![
+            think_reply_json("cli-immediate"),
+            think_reply_json("batched-3-bubbles"),
+        ],
+    ));
+    let clock = Arc::new(VirtualClock::new(Time::from_millis(2_000_000)));
+
+    let rt = GatewayRuntime::start(
+        cfg,
+        &ProviderSecrets::default(),
+        || Ok(MemStore::new()),
+        CoreConfig::default(),
+        NoopDoors,
+        GatewayOptions {
+            clock: Arc::clone(&clock) as Arc<dyn Clock>,
+            provider: Some(provider.clone()),
+            diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
+            cues: CueRecorder::new(),
+            seams: GatewaySeams::default(),
+        },
+    )
+    .await
+    .expect("start gateway");
+    let handle = rt.handle();
+
+    // 1. Local `cli:terminal` place MUST fire immediately with 0 ms debounce delay.
+    let cli_p = make_chat_percept(
+        "cli:terminal",
+        "per_owner",
+        &["per_owner", "soul"],
+        2_000_000,
+        "cli-instant-ping",
+    );
+    handle
+        .submit_and_wait(Input::Percept(Box::new(cli_p)))
+        .await
+        .expect("submit cli percept");
+    for _ in 0..100 {
+        if provider.calls_started.load(Ordering::SeqCst) >= 1
+            && provider.in_flight.load(Ordering::SeqCst) == 0
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        provider.calls_started.load(Ordering::SeqCst),
+        1,
+        "local cli:terminal must bypass pre-wake debounce"
+    );
+
+    // 2. Connect an external chat adapter body declaring `chat.speak` (`pin_static_core = true`).
+    let (gw_stream, body_stream) = tokio::io::duplex(65_536);
+    let (gw_read, gw_write) = tokio::io::split(gw_stream);
+    let (body_read, mut body_write) = tokio::io::split(body_stream);
+    let (emit_tx, mut emit_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+
+    let body_task = tokio::spawn(async move {
+        let mut lines = BufReader::new(body_read).lines();
+        loop {
+            tokio::select! {
+                line = lines.next_line() => {
+                    let Ok(Some(line)) = line else { break };
+                    if let Ok(req) = serde_json::from_str::<Waist2Request<serde_json::Value>>(&line)
+                        && req.method == Waist2Method::BodyDiscover
+                    {
+                        let res = BodyDiscoverResult {
+                            body_id: BodyId::new("body-extchat"),
+                            protocol_version: CURRENT_PROTOCOL_VERSION,
+                            places: vec![PlaceId::new("ext:system")],
+                            capabilities: vec![CapabilityDescriptor {
+                                id: CapabilityId::new("chat.speak"),
+                                description: "speak".to_owned(),
+                                places: vec![PlaceId::new("ext:system")],
+                                flags: CapabilityFlags {
+                                    communicative: true,
+                                    identity_changing: false,
+                                    irreversible: false,
+                                    pin_static_core: true,
+                                    gateway_internal: false,
+                                },
+                                typical_latency_ms: 50,
+                                capability_schema_hash: CapabilitySchemaHash::new("h-ext"),
+                                sensed_effect: None,
+                            }],
+                        };
+                        let resp = Waist2Response::ok(
+                            Some(req.id.unwrap_or(RpcId::Int(1))),
+                            serde_json::to_value(res).unwrap(),
+                        );
+                        let mut bytes = serde_json::to_string(&resp).unwrap();
+                        bytes.push('\n');
+                        let _ = body_write.write_all(bytes.as_bytes()).await;
+                        let _ = body_write.flush().await;
+                    }
+                }
+                Some(mut outbound) = emit_rx.recv() => {
+                    outbound.push('\n');
+                    let _ = body_write.write_all(outbound.as_bytes()).await;
+                    let _ = body_write.flush().await;
+                }
+            }
+        }
+    });
+
+    handle
+        .connect_ndjson_body(gw_read, gw_write, Some(BodyId::new("body-extchat")))
+        .await
+        .expect("connect extchat body");
+
+    let send_bubble = |rpc_id: i64, ts: u64, text: &str, key: &str| {
+        let p = make_chat_percept("ext:dm:1", "per_owner", &["per_owner", "soul"], ts, text);
+        let req = Waist2Request::new(
+            Some(RpcId::Int(rpc_id)),
+            Waist2Method::PerceptEmit,
+            PerceptEmitParams::from_percept(Waist2Headers::new(key), p),
+        );
+        emit_tx
+            .send(serde_json::to_string(&req).unwrap())
+            .expect("send bubble");
+    };
+
+    // Emit 3 rapid bubbles spaced 1500 ms apart (within 2500 ms sliding window, below 8000 ms cap):
+    //   t=0      -> deadline 2500
+    //   t=1500   -> slides to 4000
+    //   t=3000   -> slides to 5500
+    send_bubble(10, 2_000_000, "bubble-alpha-701", "idem-b1");
+    for _ in 0..100 {
+        let evs = handle.read_events().await.unwrap();
+        if evs.iter().any(|e| e.payload.as_bytes() == b"bubble-alpha-701") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    clock.advance_by(1_500);
+    send_bubble(11, 2_001_500, "bubble-beta-702", "idem-b2");
+    for _ in 0..100 {
+        let evs = handle.read_events().await.unwrap();
+        if evs.iter().any(|e| e.payload.as_bytes() == b"bubble-beta-702") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    clock.advance_by(1_500);
+    send_bubble(12, 2_003_000, "bubble-gamma-703", "idem-b3");
+    for _ in 0..100 {
+        let evs = handle.read_events().await.unwrap();
+        if evs.iter().any(|e| e.payload.as_bytes() == b"bubble-gamma-703") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Advance to t=5000 (still 500 ms before sliding deadline 5500): all 3 percepts are recorded,
+    // yet NO external model call has fired yet (total calls still 1 from the CLI ping).
+    clock.advance_by(2_000);
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert_eq!(
+        provider.calls_started.load(Ordering::SeqCst),
+        1,
+        "sliding debounce must hold external chat wake until 2500 ms silence elapses"
+    );
+
+    // Advance past t=5500 -> exactly ONE batched model call fires containing all 3 bubbles in [TRIGGER].
+    clock.advance_by(600);
+    for _ in 0..100 {
+        if provider.captured.lock().unwrap().len() >= 2
+            && provider.in_flight.load(Ordering::SeqCst) == 0
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(40)).await;
+
+    let captured = provider.captured.lock().unwrap().clone();
+    assert_eq!(
+        captured.len(),
+        2,
+        "expected 1 CLI call + 1 batched 3-bubble call, got {}",
+        captured.len()
+    );
+    let batched_text: String = captured[1]
+        .messages
+        .iter()
+        .flat_map(|m| &m.parts)
+        .filter_map(|p| match p {
+            MessagePart::Text(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let trig_start = batched_text.find("[TRIGGER]").expect("[TRIGGER]");
+    let trig_end = batched_text[trig_start..]
+        .find("[/TRIGGER]")
+        .map(|off| trig_start + off)
+        .expect("[/TRIGGER]");
+    let trigger_block = &batched_text[trig_start..trig_end];
+    let p1 = trigger_block.find("bubble-alpha-701").expect("bubble 1 in [TRIGGER]");
+    let p2 = trigger_block.find("bubble-beta-702").expect("bubble 2 in [TRIGGER]");
+    let p3 = trigger_block.find("bubble-gamma-703").expect("bubble 3 in [TRIGGER]");
+    assert!(
+        p1 < p2 && p2 < p3,
+        "all 3 bubbles must appear chronologically in [TRIGGER]: {trigger_block}"
+    );
+
+    body_task.abort();
     rt.shutdown().await;
 }
 

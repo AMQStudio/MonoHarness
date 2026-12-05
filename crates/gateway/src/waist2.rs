@@ -456,7 +456,7 @@ impl BodyRouter {
                     && conn
                         .capabilities()
                         .iter()
-                        .any(|c| c.id.as_str() == "chat.speak")
+                        .any(|c| c.flags.pin_static_core || c.id.as_str() == "chat.speak")
             })
     }
 

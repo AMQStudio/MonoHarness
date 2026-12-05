@@ -50,6 +50,7 @@ fn default_test_config(provider: ModelProviderKind) -> GatewayConfig {
     cfg.runtime.action_timeout_ms = 500;
     cfg.runtime.hook_timeout_ms = 200;
     cfg.runtime.model_timeout_ms = 5_000;
+    cfg.runtime.burst_debounce_ms = 0;
     cfg
 }
 
@@ -2583,6 +2584,163 @@ fn schema_repair_retry_recovers_wrong_act_kind_once_and_stops_after_two_failures
         assert_eq!(diag.model_calls().len(), 2);
         let (used, _) = exec.budget().snapshot(clock.now());
         assert_eq!(used, 41);
+    });
+}
+
+#[test]
+fn schema_repair_retry_recovers_plain_text_once_and_fails_loudly_after_two_plain_text_outputs() {
+    use monoagens_gateway::{
+        CueRecorder, DailyBudgetTracker, DiagnosticSink, GatewayModelExecutor, VirtualClock,
+    };
+    use monoagens_protocol::EventId;
+    use monoagens_reason::{MessagePart, ModelRequest, TokenUsage};
+
+    let mut cfg = default_test_config(ModelProviderKind::Scripted);
+    cfg.runtime.model_timeout_ms = 10_000;
+
+    let valid_speak = r#"{"protocol_version":{"major":1,"minor":0},"acts":[{"act":"act","capability_id":"chat.speak","places":["tg:dm:1"],"people":[],"payload":"801, 802, 803","motivation":4,"confidence_0_20":18,"used_ids":[],"expected":null,"domain":null}]}"#.to_owned();
+    let usage_a = TokenUsage {
+        input_tokens: 10,
+        output_tokens: 6,
+        cached_tokens: None,
+        reasoning_tokens: None,
+        total_tokens: 16,
+    };
+    let usage_b = TokenUsage {
+        input_tokens: 14,
+        output_tokens: 9,
+        cached_tokens: None,
+        reasoning_tokens: None,
+        total_tokens: 23,
+    };
+
+    struct CapturingScripted {
+        inner: ScriptedModelProvider,
+        seen: Arc<Mutex<Vec<ModelRequest>>>,
+    }
+    impl ModelProvider for CapturingScripted {
+        fn provider_name(&self) -> &str {
+            "capturing-scripted"
+        }
+        fn invoke(
+            &self,
+            request: &ModelRequest,
+        ) -> Result<ModelCallSuccess, ModelCallFailure> {
+            self.seen.lock().unwrap().push(request.clone());
+            self.inner.invoke(request)
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    // Case 1: attempt 1 returns plain text -> 1x schema-repair retry returns valid JSON -> succeeds.
+    let seen1 = Arc::new(Mutex::new(Vec::new()));
+    let provider1 = Arc::new(CapturingScripted {
+        inner: ScriptedModelProvider::from_replies([
+            ScriptedReply::RawText {
+                text: "Kode pertama 801, kedua 802, ketiga 803.".to_owned(),
+                usage: usage_a,
+                latency_ms: 1,
+            },
+            ScriptedReply::RawText {
+                text: valid_speak,
+                usage: usage_b,
+                latency_ms: 1,
+            },
+        ]),
+        seen: Arc::clone(&seen1),
+    });
+
+    rt.block_on(async {
+        let clock = Arc::new(VirtualClock::new(Time::from_millis(10_000)));
+        let diag = DiagnosticSink::new(&ProviderSecrets::default());
+        let exec = GatewayModelExecutor::with_provider(
+            provider1,
+            &cfg,
+            DailyBudgetTracker::new(clock.now(), 100_000),
+            diag.clone(),
+            CueRecorder::new(),
+            Arc::clone(&clock) as Arc<dyn Clock>,
+        );
+        let req = ModelRequest::text(
+            EventId::new(142),
+            ModelPurpose::Reason,
+            "test-model",
+            "sys",
+            "hi",
+        );
+        let out = exec.execute_prepared_cancellable(req).await.expect("input");
+        assert!(
+            matches!(out, Input::ModelResult { request_id, ref acts } if request_id == EventId::new(142) && acts.len() == 1),
+            "expected repaired chat.speak act, got {out:?}"
+        );
+        let seen = seen1.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        let repair_prompt = seen[1]
+            .messages
+            .last()
+            .unwrap()
+            .parts
+            .iter()
+            .filter_map(|p| match p {
+                MessagePart::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(repair_prompt.contains("plain text"), "{repair_prompt}");
+        assert!(repair_prompt.contains("chat.speak"), "{repair_prompt}");
+        let (used, _) = exec.budget().snapshot(clock.now());
+        assert_eq!(used, 39);
+    });
+
+    // Case 2: both attempts return plain text -> fails loudly with ModelFailure (never silently Think).
+    let seen2 = Arc::new(Mutex::new(Vec::new()));
+    let provider2 = Arc::new(CapturingScripted {
+        inner: ScriptedModelProvider::from_replies([
+            ScriptedReply::RawText {
+                text: "just plain text 1".to_owned(),
+                usage: usage_a,
+                latency_ms: 1,
+            },
+            ScriptedReply::RawText {
+                text: "still plain text 2".to_owned(),
+                usage: usage_b,
+                latency_ms: 1,
+            },
+        ]),
+        seen: Arc::clone(&seen2),
+    });
+
+    rt.block_on(async {
+        let clock = Arc::new(VirtualClock::new(Time::from_millis(10_000)));
+        let diag = DiagnosticSink::new(&ProviderSecrets::default());
+        let exec = GatewayModelExecutor::with_provider(
+            provider2,
+            &cfg,
+            DailyBudgetTracker::new(clock.now(), 100_000),
+            diag.clone(),
+            CueRecorder::new(),
+            Arc::clone(&clock) as Arc<dyn Clock>,
+        );
+        let req = ModelRequest::text(
+            EventId::new(143),
+            ModelPurpose::Reason,
+            "test-model",
+            "sys",
+            "hi",
+        );
+        let out = exec.execute_prepared_cancellable(req).await.expect("input");
+        assert!(
+            matches!(out, Input::ModelFailure { request_id, ref reason } if request_id == EventId::new(143) && reason.contains("plain text")),
+            "expected loud ModelFailure on persistent plain text, got {out:?}"
+        );
+        assert_eq!(seen2.lock().unwrap().len(), 2);
+        let (used, _) = exec.budget().snapshot(clock.now());
+        assert_eq!(used, 39);
     });
 }
 
