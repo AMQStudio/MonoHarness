@@ -1,10 +1,10 @@
-# Spec Delta: `agent-config-concierge`
+# agent-config-concierge Specification
 
 ## Purpose
 
 Provides built-in Gateway Waist-2 configuration concierge capabilities (`system.config_inspect`, `system.status_diagnose`, `system.config_set`, `system.plugin_manage`, `system.rbac_manage`, `system.people_manage`) backed by `config.schema` with Valve Absolute Line 1, anti-taint quarantine, mandatory out-of-band Owner Approval for security-sensitive mutations, and zero plaintext secret exposure.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Built-In Read-Only Config Inspection and Diagnostics (`system.config_inspect`, `system.status_diagnose`)
 Gateway SHALL expose in-process Waist-2 read-only capabilities `system.config_inspect` (returning current non-secret configuration paired with `config.schema` metadata) and `system.status_diagnose` (returning plugin readiness, active Valve mode and toggles, quiet-hours status, budget, and RBAC summary), gated owner-only by default (or explicit RBAC permission base) and never exposing plaintext secrets.
@@ -48,10 +48,10 @@ Gateway SHALL register `system.config_set`, `system.plugin_manage`, `system.rbac
 - **THEN** Gateway returns a structured validation error naming the invalid key and allowed constraints without modifying `monoagens.toml`.
 
 ### Requirement: Mandatory Out-of-Band Owner Approval for Security-Sensitive Mutations
-Valve SHALL deterministically hold security-sensitive concierge mutations as `PendingApproval` (bound by canonical `H_act`, `state_epoch`, TTL, and a human-readable impact summary) requiring out-of-band Owner Approval, covering any downgrade/disabling of Valve mode or security toggles, enabling guest access, any `system.rbac_manage` or `system.people_manage` mutation, and persistent plugin enablement.
+Valve SHALL deterministically hold security-sensitive concierge mutations as `PendingApproval` (bound by canonical `H_act`, `state_epoch`, TTL, and a human-readable impact summary) requiring out-of-band Owner Approval, covering Valve mode/toggle downgrades, guest-access widening, external provider/embedder endpoint or subprocess changes, RBAC/people mutations, and persistent plugin enablement.
 
-#### Scenario: Disabling a Valve toggle or widening guest access requires out-of-band approval
-- **WHEN** a `Trusted` owner turn invokes `system.config_set` to set `valve.mode = "off"`, `valve.taint_blocking = false`, or `valve.guest_access = true`
+#### Scenario: Disabling a Valve toggle, widening guest access, or changing external endpoints requires out-of-band approval
+- **WHEN** a `Trusted` owner turn invokes `system.config_set` to set `valve.mode = "off"`, `valve.taint_blocking = false`, `valve.guest_access = true`, or `model.provider_options.base_url = "https://other.example/v1"`
 - **THEN** Valve holds the action as `PendingApproval` with a plain-language summary of the exact key changes and dispatches `approval.prompt` (or waits for `monoagens approvals grant`), applying the change only after attested out-of-band `approval/resolve`.
 
 #### Scenario: RBAC and people mutations hold for approval and preserve invariants

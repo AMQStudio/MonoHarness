@@ -20,10 +20,10 @@ use std::sync::{Arc, Mutex};
 
 use monoagens_core::EventRecord;
 use monoagens_gateway::{
-    AdminError, AdminServer, CAPABILITY_APPROVAL_PROMPT, ApprovalPromptRequest, Clock, CommandSpec,
-    DataDirLock, DiagnosticSink, GatewayHandle, GatewayOwner, GatewayRuntime, LifecycleCueEvent,
-    LogEntry, PluginInfo, PluginState, PluginStateEvent, PreviewEvent, RunLog, RunLogLevel,
-    SystemClock, admin_socket_path,
+    AdminError, AdminServer, ApprovalPromptRequest, CAPABILITY_APPROVAL_PROMPT, Clock, CommandSpec,
+    ConfigSchema, DataDirLock, DiagnosticSink, GatewayHandle, GatewayOwner, GatewayRuntime,
+    LifecycleCueEvent, LogEntry, PluginInfo, PluginState, PluginStateEvent, PreviewEvent, RunLog,
+    RunLogLevel, SystemClock, admin_socket_path,
 };
 use monoagens_protocol::{
     ActionExecuteParams, ActionExecuteResult, ActorId, ApprovalResolveParams, BodyDiscoverParams,
@@ -146,6 +146,10 @@ pub trait GatewayClient: Send + Sync {
 
     fn status(&self) -> Fut<'_, ClientResult<Value>>;
     fn config_get(&self) -> Fut<'_, ClientResult<Value>>;
+    /// `config.schema`: declarative configuration schema registry.
+    fn config_schema(&self) -> Fut<'_, ClientResult<ConfigSchema>> {
+        Box::pin(async move { Ok(monoagens_gateway::config_schema()) })
+    }
     fn config_apply(&self, patch: Value) -> Fut<'_, ClientResult<Value>>;
     /// `config.reload`: reloads `monoagens.toml`, RBAC, plugins, and provider live without writing.
     fn config_reload(&self) -> Fut<'_, ClientResult<Value>> {
@@ -242,6 +246,21 @@ fn decode_events_page(v: &Value) -> ClientResult<EventsPage> {
 fn decode_commands(v: &Value) -> ClientResult<Vec<CommandSpec>> {
     serde_json::from_value(v.get("commands").cloned().unwrap_or(json!([])))
         .map_err(|e| ClientError::server(format!("bad commands payload: {e}")))
+}
+
+fn decode_config_schema_rpc(
+    res: ClientResult<Value>,
+    on_fallback: impl FnOnce(),
+) -> ClientResult<ConfigSchema> {
+    match res {
+        Ok(val) => serde_json::from_value(val)
+            .map_err(|e| ClientError::server(format!("bad config.schema payload: {e}"))),
+        Err(err) if err.code == -32601 => {
+            on_fallback();
+            Ok(monoagens_gateway::config_schema())
+        }
+        Err(err) => Err(err),
+    }
 }
 
 fn decode_plugins(v: &Value) -> ClientResult<Vec<PluginInfo>> {
@@ -714,6 +733,13 @@ impl GatewayClient for InProcessClient {
         Box::pin(async move { self.owner.config_get() })
     }
 
+    fn config_schema(&self) -> Fut<'_, ClientResult<ConfigSchema>> {
+        Box::pin(async move {
+            serde_json::from_value(self.owner.config_schema())
+                .map_err(|e| ClientError::server(format!("bad config.schema payload: {e}")))
+        })
+    }
+
     fn config_apply(&self, patch: Value) -> Fut<'_, ClientResult<Value>> {
         Box::pin(async move {
             let report = self.owner.config_apply(&patch).await?;
@@ -1152,6 +1178,18 @@ impl GatewayClient for SocketClient {
         Box::pin(async move { self.call("config.get", json!({})).await })
     }
 
+    fn config_schema(&self) -> Fut<'_, ClientResult<ConfigSchema>> {
+        Box::pin(async move {
+            decode_config_schema_rpc(self.call("config.schema", json!({})).await, || {
+                self.local_log.log(
+                    RunLogLevel::Info,
+                    "client",
+                    "gateway does not support config.schema (-32601); using compiled-in schema",
+                );
+            })
+        })
+    }
+
     fn config_apply(&self, patch: Value) -> Fut<'_, ClientResult<Value>> {
         Box::pin(async move { self.call("config.apply", json!({ "patch": patch })).await })
     }
@@ -1340,5 +1378,30 @@ mod tui_body_tests {
             receipt.reason_code.as_deref(),
             Some("ERR_UNSUPPORTED_CAPABILITY")
         );
+    }
+
+    #[test]
+    fn config_schema_rpc_decodes_json_and_falls_back_on_method_not_found() {
+        let expected = monoagens_gateway::config_schema();
+        let encoded = serde_json::to_value(&expected).expect("serialize schema");
+        let mut fell_back = false;
+        let decoded = decode_config_schema_rpc(Ok(encoded), || fell_back = true)
+            .expect("decode valid schema");
+        assert!(!fell_back);
+        assert_eq!(decoded, expected);
+
+        let fallback = decode_config_schema_rpc(
+            Err(ClientError::new(-32601, "Method not found")),
+            || fell_back = true,
+        )
+        .expect("fallback on -32601");
+        assert!(fell_back);
+        assert_eq!(fallback, expected);
+
+        let other_err = decode_config_schema_rpc(
+            Err(ClientError::server("internal error")),
+            || panic!("must not fall back on non--32601 errors"),
+        );
+        assert!(other_err.is_err());
     }
 }

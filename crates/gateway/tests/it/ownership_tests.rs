@@ -1184,3 +1184,121 @@ async fn start_and_enable_are_refused_with_the_reason_while_the_adapter_needs_se
     assert_eq!(std::fs::read_to_string(dir.path().join("monoagens.toml")).unwrap(), before);
     booted.rt.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn config_schema_rpc_roundtrips_and_matches_reload_restart_required_parity() {
+    use monoagens_gateway::{ApplyMode, ConfigSchema, SettingKind, config_schema};
+
+    let dir = test_dir();
+    let booted = boot_with(NoopDoors, None).await;
+    let log = runlog_for(&booted.handle);
+    let sup = supervisor(
+        &booted.handle,
+        dir.path(),
+        Arc::new(SystemClock::new()),
+        &log,
+        vec![],
+    );
+    let config_path = dir.path().join("monoagens.toml");
+    let secrets_path = dir.path().join("secrets.toml");
+    std::fs::write(&config_path, CONFIG_TEXT).expect("write config");
+    let initial_cfg =
+        monoagens_gateway::load_config_file(&config_path, &secrets_path).expect("load config");
+    let owner = Arc::new(GatewayOwner::new(OwnerParams {
+        handle: booted.handle.clone(),
+        supervisor: sup,
+        runlog: log,
+        mode: OwnerMode::Serve,
+        config: initial_cfg,
+        config_path,
+        secrets_path,
+        data_dir: dir.path().to_path_buf(),
+        owner_actor: ActorId::new("per_owner"),
+    }));
+    let lock = acquire_data_dir_lock(dir.path()).expect("lock");
+    let server = AdminServer::start(&lock, dir.path(), Arc::clone(&owner))
+        .await
+        .expect("serve admin socket");
+
+    // 1. In-process `GatewayOwner::config_schema()` matches compiled-in `config_schema()`.
+    let in_proc: ConfigSchema =
+        serde_json::from_value(owner.config_schema()).expect("deserialize in-process schema");
+    assert_eq!(in_proc, config_schema());
+
+    // 2. Admin socket `config.schema` RPC round-trips identically with zero secret defaults.
+    let mut client = AdminClient::connect(dir.path()).await.expect("connect");
+    let rpc_val = client
+        .call("config.schema", Value::Null)
+        .await
+        .expect("config.schema RPC");
+    let over_socket: ConfigSchema =
+        serde_json::from_value(rpc_val).expect("deserialize socket schema");
+    assert_eq!(over_socket, in_proc);
+    assert!(
+        over_socket
+            .settings
+            .iter()
+            .filter(|s| matches!(s.kind, SettingKind::Secret { .. }))
+            .all(|s| s.default_value.is_none()),
+        "secret descriptors must never carry default values over RPC"
+    );
+    assert!(
+        over_socket
+            .plugin_presets
+            .iter()
+            .any(|p| p.id == "telegram")
+    );
+    assert!(
+        !over_socket
+            .plugin_presets
+            .iter()
+            .any(|p| p.id == "soul-tuning")
+    );
+
+    // 3. Exact parity between `ApplyMode` in `config.schema` and `ReloadReport::restart_required`.
+    let live_desc = over_socket
+        .settings
+        .iter()
+        .find(|s| s.key == "valve.quiet_hours")
+        .expect("valve.quiet_hours descriptor");
+    assert_eq!(live_desc.apply_mode, ApplyMode::Live);
+
+    let live_res = client
+        .call(
+            "config.apply",
+            json!({ "patch": { "valve": { "quiet_hours": true }, "soul": { "language": "id" } } }),
+        )
+        .await
+        .expect("apply live keys");
+    assert!(
+        live_res["reloaded"].get("restart_required").is_none(),
+        "Live keys must not appear in restart_required: {live_res}"
+    );
+
+    let restart_desc = over_socket
+        .settings
+        .iter()
+        .find(|s| s.key == "runtime.action_timeout_ms")
+        .expect("runtime.action_timeout_ms descriptor");
+    assert_eq!(restart_desc.apply_mode, ApplyMode::RestartRequired);
+
+    let restart_res = client
+        .call(
+            "config.apply",
+            json!({
+                "patch": {
+                    "runtime": { "action_timeout_ms": 42_000 },
+                    "embed": { "backend": "hash" }
+                }
+            }),
+        )
+        .await
+        .expect("apply restart-required keys");
+    assert_eq!(
+        restart_res["reloaded"]["restart_required"],
+        json!(["runtime.action_timeout_ms", "embed.backend"])
+    );
+
+    server.shutdown();
+    booted.rt.shutdown().await;
+}

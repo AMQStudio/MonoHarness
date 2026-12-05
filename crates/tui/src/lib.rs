@@ -57,9 +57,9 @@ pub use clipboard::{
     read_clipboard_image_or_text,
 };
 pub use config::{
-    BuiltinPluginPreset, DynamicTomlDoc, DynamicTomlEntry, DynamicTomlValue, LocalChatEntry,
-    IconMode, LocalChatStore, MessageLayout, MotionMode, ShimmerMode, SidebarMode, StoredChatMessagePreview,
-    TuiPreferences,
+    DynamicTomlDoc, DynamicTomlEntry, DynamicTomlValue, IconMode, LocalChatEntry, LocalChatStore,
+    MessageLayout, MotionMode, PluginPreset, PluginTier, ShimmerMode, SidebarMode,
+    StoredChatMessagePreview, TuiPreferences, tui_settings_schema,
 };
 pub use catalog_ui::{CatalogAction, CatalogEvent, CatalogUi};
 pub use effects::TuiEffects;

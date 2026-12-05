@@ -15,7 +15,8 @@ use monoagens_protocol::{
 use crate::approvals::{
     ActionRiskMetadata, ApprovalGrant, ApprovalManager, ApprovalResolveError,
     ApprovalResolveOutcome, HoldRequestContext, RiskTier, classify_action_risk, compute_h_act,
-    sign_approval_resolution,
+    is_concierge_mutating_capability, is_concierge_readonly_capability,
+    requires_mandatory_owner_approval, sign_approval_resolution,
 };
 use crate::config::{ValveConfig, ValveMode, ValveRuleToggle};
 use crate::hooks::{
@@ -584,6 +585,24 @@ impl Valve {
             if cap.flags.identity_changing {
                 return false;
             }
+            if is_concierge_readonly_capability(cap.id.as_str()) {
+                return match (rbac, caller.as_ref()) {
+                    (Some(rbac_cfg), Some(actor))
+                        if rbac_cfg.permission_bases.contains_key(cap.id.as_str()) =>
+                    {
+                        !matches!(
+                            rbac_cfg.evaluate_with_optional_owner(
+                                actor,
+                                owner,
+                                place,
+                                cap.id.as_str()
+                            ),
+                            RbacDecision::Deny { .. }
+                        )
+                    }
+                    _ => false,
+                };
+            }
             if let (Some(rbac_cfg), Some(actor)) = (rbac, caller.as_ref()) {
                 return !matches!(
                     rbac_cfg.evaluate_with_optional_owner(actor, owner, place, cap.id.as_str()),
@@ -1063,6 +1082,28 @@ impl Valve {
         } else {
             None
         };
+        let rbac_decision = if !roles.is_owner
+            && is_concierge_readonly_capability(action.capability_id.as_str())
+        {
+            match self.config.rbac.as_ref() {
+                Some(rbac_cfg)
+                    if self.config.is_rule_active(ValveRuleToggle::Rbac)
+                        && rbac_cfg
+                            .permission_bases
+                            .contains_key(action.capability_id.as_str()) =>
+                {
+                    rbac_decision
+                }
+                _ => Some(RbacDecision::Deny {
+                    reason: format!(
+                        "permission '{}' is restricted to owner",
+                        action.capability_id.as_str()
+                    ),
+                }),
+            }
+        } else {
+            rbac_decision
+        };
 
         let taint_check = if self.config.is_rule_active(ValveRuleToggle::TaintBlocking) {
             Some(check_action_under_taint(
@@ -1123,8 +1164,15 @@ impl Valve {
         }
 
         let rbac_explicitly_allowed = matches!(rbac_decision, Some(RbacDecision::Allow));
+        let mandatory_summary = requires_mandatory_owner_approval(
+            action.capability_id.as_str(),
+            action.payload.as_bytes(),
+        );
 
-        if !rbac_explicitly_allowed && matches!(taint_check, Some(TaintActionCheck::RequireApproval))
+        // RBAC-first allow MUST NOT bypass 3-door taint quarantine for `identity_changing`
+        // capabilities (prompt injection from untrusted content cannot silently reconfigure the soul).
+        let bypass_taint_via_rbac = rbac_explicitly_allowed && !flags.identity_changing;
+        if !bypass_taint_via_rbac && matches!(taint_check, Some(TaintActionCheck::RequireApproval))
         {
             if self.config.is_rule_active(ValveRuleToggle::PendingApproval) {
                 let (dec, tag) = self.approvals.try_hold(
@@ -1136,6 +1184,7 @@ impl Valve {
                         is_embodied,
                         reason_tag: ValveReasonTag::TaintBlocked,
                         is_trusted_owner_chain,
+                        summary: mandatory_summary,
                     },
                     &self.config,
                 );
@@ -1153,9 +1202,15 @@ impl Valve {
         }
 
         let requires_rbac_hold = matches!(rbac_decision, Some(RbacDecision::Hold { .. }));
-        let requires_tier_hold = !rbac_explicitly_allowed && tier >= RiskTier::R2;
+        let requires_mandatory_hold = mandatory_summary.is_some();
+        let is_safe_concierge_owner_mutation =
+            is_concierge_mutating_capability(action.capability_id.as_str())
+                && is_trusted_owner_chain
+                && !requires_mandatory_hold;
+        let requires_tier_hold =
+            !rbac_explicitly_allowed && !is_safe_concierge_owner_mutation && tier >= RiskTier::R2;
         if self.config.is_rule_active(ValveRuleToggle::PendingApproval)
-            && (requires_tier_hold || requires_rbac_hold)
+            && (requires_tier_hold || requires_rbac_hold || requires_mandatory_hold)
         {
             if has_valid_grant {
                 self.approvals.consume_grant(&computed_h_act);
@@ -1169,20 +1224,26 @@ impl Valve {
                         is_embodied,
                         reason_tag: ValveReasonTag::PendingApproval,
                         is_trusted_owner_chain,
+                        summary: mandatory_summary,
                     },
                     &self.config,
                 );
                 let rule = decision_rule_name(&dec, "valve.approval.pending");
                 return (dec, Some(tag), rule);
             }
-        } else if requires_rbac_hold {
+        } else if requires_rbac_hold || requires_mandatory_hold {
+            let rule = if requires_mandatory_hold {
+                "valve.action.mandatory_approval_disabled"
+            } else {
+                "valve.action.rbac_hold_disabled"
+            };
             return (
                 DoorDecision::Refuse {
-                    rule: "valve.action.rbac_hold_disabled".to_owned(),
+                    rule: rule.to_owned(),
                     reason: ValveReasonTag::PendingApproval.as_str().to_owned(),
                 },
                 Some(ValveReasonTag::PendingApproval),
-                "valve.action.rbac_hold_disabled".to_owned(),
+                rule.to_owned(),
             );
         } else if has_valid_grant {
             self.approvals.consume_grant(&computed_h_act);
@@ -1435,7 +1496,9 @@ impl Valve {
         }
         let lower = action.capability_id.as_str().to_ascii_lowercase();
         ActionRiskMetadata {
-            is_read_only: lower.starts_with("memory.recall") || lower.ends_with(".read"),
+            is_read_only: lower.starts_with("memory.recall")
+                || lower.ends_with(".read")
+                || is_concierge_readonly_capability(&lower),
             is_financial_or_credential: lower.contains("pay")
                 || lower.contains("transfer")
                 || lower.contains("secret")
@@ -1768,7 +1831,8 @@ fn infer_capability_flags(cap_id: &str) -> CapabilityFlags {
     let lower = cap_id.to_ascii_lowercase();
     let identity_changing = lower.contains("self_modify")
         || lower.contains("self.modify")
-        || lower.contains("identity");
+        || lower.contains("identity")
+        || is_concierge_mutating_capability(cap_id);
     CapabilityFlags {
         communicative: lower.contains("speak") || lower.contains("chat") || lower.contains("send"),
         identity_changing,

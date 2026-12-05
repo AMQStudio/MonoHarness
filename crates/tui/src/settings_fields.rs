@@ -1,19 +1,18 @@
-//! Typed field editors of `/settings`: select options, number ranges, path rules, the
-//! `config.apply` patches each edit produces, and the coverage tables (every configuration key
-//! has a settings row, an editor, or a documented exclusion).
+//! Schema-driven typed field editors for `/settings`: enum options, numeric ranges, path rules,
+//! optionality, and `config.apply` / `tui.toml` patch generation backed directly by
+//! [`monoagens_gateway::ConfigSchema`] and [`crate::config::tui_settings_schema`].
 
 use std::path::Path;
 
-use monoagens_gateway::{EmbedBackendKind, GatewayConfig};
+use monoagens_gateway::{
+    ConfigSchema, ExcludedSetting, GatewayConfig, SettingDescriptor, SettingKind, config_schema,
+};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use crate::config::{
-    IconMode, MessageLayout, MotionMode, ShimmerMode, SidebarMode, TuiPreferences,
-};
+use crate::config::{TuiPreferences, tui_settings_schema};
 use crate::list_editor::NumberSpec;
 use crate::selector::SelectOption;
-use crate::theme::ThemePreset;
 
 /// Everything select options may depend on.
 pub struct SelectCtx<'a> {
@@ -21,6 +20,8 @@ pub struct SelectCtx<'a> {
     pub cfg: &'a GatewayConfig,
     /// `(id, label)` of the catalog providers.
     pub providers: &'a [(String, String)],
+    /// Optional raw TOML snapshot for dynamically registered schema keys.
+    pub config_raw: Option<&'a toml::Value>,
 }
 
 /// The result of one field edit.
@@ -39,49 +40,54 @@ pub enum Edit {
     },
 }
 
-/// One valve toggle: id suffix, label, what it switches.
-pub const VALVE_TOGGLES: [(&str, &str); 8] = [
-    (
-        "cedar_abac",
-        "Evaluates the Cedar policy rules (attribute-based access) on every action; off skips them.",
-    ),
-    (
-        "line2_scope",
-        "Keeps replies inside the audience of the message that caused them (Line 2 visibility boundary).",
-    ),
-    (
-        "taint_blocking",
-        "Quarantines content from untrusted sources at all three doors so it cannot trigger actions.",
-    ),
-    (
-        "pending_approval",
-        "Holds high-risk actions until the owner approves them instead of running them at once.",
-    ),
-    (
-        "budget_guard",
-        "Stops model calls once the daily token budget (Model tab) is used up.",
-    ),
-    (
-        "chain_brake",
-        "Stops a chain of self-triggered wakes after the limit set by max_chain_wakes.",
-    ),
-    (
-        "quiet_hours",
-        "Holds non-urgent outbound notifications during quiet hours (for example 23:00-07:00).",
-    ),
-    (
-        "proactive_cap",
-        "Caps unsolicited proactive notifications per day.",
-    ),
-];
+fn matches_key_template(template: &str, key: &str) -> bool {
+    let mut t_parts = template.split('.');
+    let mut k_parts = key.split('.');
+    loop {
+        match (t_parts.next(), k_parts.next()) {
+            (Some(t), Some(k)) => {
+                if t.starts_with('<') && t.ends_with('>') {
+                    if k.is_empty() {
+                        return false;
+                    }
+                } else if t != k {
+                    return false;
+                }
+            }
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
 
-/// Description of a valve toggle (C2).
+/// Finds a [`SettingDescriptor`] by key across `schema` (Gateway) and `tui_settings_schema()` (TUI).
 #[must_use]
-pub fn valve_toggle_description(key: &str) -> &'static str {
-    VALVE_TOGGLES
+pub fn find_descriptor(schema: &ConfigSchema, key: &str) -> Option<SettingDescriptor> {
+    if let Some(exact) = schema.settings.iter().find(|d| d.key == key) {
+        return Some(exact.clone());
+    }
+    let tui_schema = tui_settings_schema();
+    if let Some(exact) = tui_schema.into_iter().find(|d| d.key == key) {
+        return Some(exact);
+    }
+    schema
+        .settings
         .iter()
-        .find(|(k, _)| *k == key)
-        .map_or("", |(_, d)| *d)
+        .find(|d| d.key.contains('<') && matches_key_template(&d.key, key))
+        .cloned()
+}
+
+/// Description of a valve toggle sourced directly from `config.schema`.
+#[must_use]
+pub fn valve_toggle_description(key: &str) -> String {
+    let canonical = if key.starts_with("valve.") {
+        key.to_owned()
+    } else {
+        format!("valve.{key}")
+    };
+    monoagens_gateway::find_setting(&canonical)
+        .map(|d| d.description)
+        .unwrap_or_default()
 }
 
 /// Human-friendly `Friendly Label (tech.id)` for a valve toggle key.
@@ -97,208 +103,149 @@ fn serde_str<T: Serialize>(v: &T) -> String {
         .unwrap_or_default()
 }
 
-fn cycle<T: Copy + PartialEq + Serialize>(
-    start: T,
-    next: impl Fn(T) -> T,
-    label: impl Fn(T) -> &'static str,
-) -> Vec<SelectOption> {
-    let mut out = Vec::new();
-    let mut cur = start;
-    loop {
-        out.push(SelectOption {
-            value: serde_str(&cur),
-            label: label(cur).to_owned(),
-            description: String::new(),
-        });
-        cur = next(cur);
-        if cur == start || out.len() > 16 {
-            break;
-        }
+/// Reads a dotted key from a [`toml::Value`] tree (`a.b.c`).
+#[must_use]
+pub fn toml_value_at_key<'a>(root: &'a toml::Value, key: &str) -> Option<&'a toml::Value> {
+    let mut cur = root;
+    for seg in key.split('.') {
+        cur = cur.get(seg)?;
     }
-    out
+    Some(cur)
 }
 
-/// Options and the current value of an enum row, `None` when `id` is not an enum.
+fn current_enum_value(id: &str, desc: &SettingDescriptor, ctx: &SelectCtx<'_>) -> String {
+    let p = ctx.prefs;
+    match id {
+        "tui.theme" => serde_str(&p.theme),
+        "tui.message_layout" => serde_str(&p.message_layout),
+        "tui.sidebar" => serde_str(&p.sidebar),
+        "tui.motion" => serde_str(&p.motion),
+        "tui.shimmer" => serde_str(&p.shimmer),
+        "tui.icons" => serde_str(&p.icons),
+        "tui.conv.notifications" => serde_str(&p.conv.notifications),
+        "embed.backend" => ctx.cfg.embed.backend.as_str().to_owned(),
+        "soul.language" => ctx.cfg.soul.language.clone(),
+        "valve.mode" => ctx.cfg.valve.mode.clone(),
+        "model.output_limit_param" => ctx.cfg.model.output_limit_param.clone(),
+        _ => ctx
+            .config_raw
+            .and_then(|root| toml_value_at_key(root, id))
+            .and_then(toml::Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| {
+                desc.default_value
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default(),
+    }
+}
+
+/// Options and current value of an enum row driven by `schema`, or `None` when `id` is not an enum.
+#[must_use]
+pub fn select_spec_from_schema(
+    schema: &ConfigSchema,
+    id: &str,
+    ctx: &SelectCtx<'_>,
+) -> Option<(Vec<SelectOption>, String)> {
+    if let Some(purpose) = id
+        .strip_prefix("model.purposes.")
+        .and_then(|r| r.strip_suffix(".provider"))
+    {
+        let mut opts = vec![SelectOption::plain("", "Use the main provider")];
+        opts.extend(ctx.providers.iter().map(|(pid, label)| SelectOption {
+            value: pid.clone(),
+            label: label.clone(),
+            description: pid.clone(),
+        }));
+        let cur = ctx
+            .cfg
+            .model
+            .purposes
+            .get(purpose)
+            .and_then(|pm| pm.catalog_provider.clone())
+            .unwrap_or_default();
+        return Some((opts, cur));
+    }
+
+    let desc = find_descriptor(schema, id)?;
+    let SettingKind::Enum { options } = &desc.kind else {
+        return None;
+    };
+    let opts = options
+        .iter()
+        .map(|o| SelectOption {
+            value: o.value.clone(),
+            label: o.label.clone(),
+            description: o.description.clone(),
+        })
+        .collect();
+    let cur = current_enum_value(id, &desc, ctx);
+    Some((opts, cur))
+}
+
+/// Compatibility wrapper using the compiled-in [`config_schema`].
 #[must_use]
 pub fn select_spec(id: &str, ctx: &SelectCtx<'_>) -> Option<(Vec<SelectOption>, String)> {
-    let p = ctx.prefs;
-    Some(match id {
-        "tui.theme" => (
-            cycle(ThemePreset::Titanium, ThemePreset::next, ThemePreset::label),
-            serde_str(&p.theme),
-        ),
-        "tui.message_layout" => (
-            cycle(
-                MessageLayout::Chat,
-                MessageLayout::next,
-                MessageLayout::label,
-            ),
-            serde_str(&p.message_layout),
-        ),
-        "tui.sidebar" => (
-            cycle(SidebarMode::Auto, SidebarMode::next, SidebarMode::label),
-            serde_str(&p.sidebar),
-        ),
-        "tui.motion" => (
-            cycle(MotionMode::Full, MotionMode::next, MotionMode::label),
-            serde_str(&p.motion),
-        ),
-        "tui.shimmer" => (
-            cycle(ShimmerMode::Classic, ShimmerMode::next, ShimmerMode::label),
-            serde_str(&p.shimmer),
-        ),
-        "tui.icons" => (
-            cycle(IconMode::Symbols, IconMode::next, IconMode::label),
-            serde_str(&p.icons),
-        ),
-        "tui.conv.notifications" => (
-            cycle(
-                crate::notify::NotifyMode::Off,
-                crate::notify::NotifyMode::next,
-                crate::notify::NotifyMode::label,
-            ),
-            serde_str(&p.conv.notifications),
-        ),
-        "embed.backend" => (
-            [
-                (EmbedBackendKind::None, "No pre-queue embedding"),
-                (
-                    EmbedBackendKind::Hash,
-                    "Deterministic hash embedder (no model needed)",
-                ),
-                (
-                    EmbedBackendKind::EmbeddingGemma2Http,
-                    "EmbeddingGemma 2 sidecar over HTTP",
-                ),
-                (
-                    EmbedBackendKind::EmbeddingGemma2Stdio,
-                    "EmbeddingGemma 2 sidecar over stdio",
-                ),
-                (
-                    EmbedBackendKind::EmbeddingGemma2Remote,
-                    "Remote OpenAI-style embeddings of EmbeddingGemma 2",
-                ),
-                (
-                    EmbedBackendKind::OpenAiCompatible,
-                    "OpenAI-compatible embeddings endpoint",
-                ),
-            ]
-            .iter()
-            .map(|(k, d)| SelectOption::plain(k.as_str(), d))
-            .collect(),
-            ctx.cfg.embed.backend.as_str().to_owned(),
-        ),
-        "soul.language" => (
-            vec![
-                SelectOption::plain("en", "English gateway notices (default)"),
-                SelectOption::plain("id", "Bahasa Indonesia gateway notices"),
-            ],
-            ctx.cfg.soul.language.clone(),
-        ),
-        "valve.mode" => (
-            vec![
-                SelectOption::plain(
-                    "enforcing",
-                    "Every rule applies; denied actions are blocked",
-                ),
-                SelectOption::plain("partial", "Rules apply but some holds are relaxed"),
-                SelectOption::plain("off", "No enforcement (testing only)"),
-            ],
-            ctx.cfg.valve.mode.clone(),
-        ),
-        "model.output_limit_param" => (
-            vec![
-                SelectOption::plain("max_tokens", "Classic chat-completions parameter"),
-                SelectOption::plain(
-                    "max_completion_tokens",
-                    "Newer parameter required by reasoning models",
-                ),
-            ],
-            ctx.cfg.model.output_limit_param.clone(),
-        ),
-        _ => {
-            if let Some(purpose) = id
-                .strip_prefix("model.purposes.")
-                .and_then(|r| r.strip_suffix(".provider"))
-            {
-                let mut opts = vec![SelectOption::plain("", "Use the main provider")];
-                opts.extend(ctx.providers.iter().map(|(pid, label)| SelectOption {
-                    value: pid.clone(),
-                    label: label.clone(),
-                    description: pid.clone(),
-                }));
-                let cur = ctx
-                    .cfg
-                    .model
-                    .purposes
-                    .get(purpose)
-                    .and_then(|pm| pm.catalog_provider.clone())
-                    .unwrap_or_default();
-                return Some((opts, cur));
+    select_spec_from_schema(&config_schema(), id, ctx)
+}
+
+/// Allowed numeric range of `id` driven directly by `schema`.
+#[must_use]
+pub fn number_spec_from_schema(schema: &ConfigSchema, id: &str) -> Option<NumberSpec> {
+    let desc = find_descriptor(schema, id)?;
+    match desc.kind {
+        SettingKind::Number { min, max, is_float } => {
+            if is_float {
+                Some(NumberSpec::float(min, max))
+            } else {
+                let lo = min.clamp(i64::MIN as f64, i64::MAX as f64) as i64;
+                let hi = if max >= i64::MAX as f64 {
+                    i64::MAX
+                } else {
+                    max.clamp(i64::MIN as f64, i64::MAX as f64) as i64
+                };
+                Some(NumberSpec::int(lo, hi))
             }
-            return None;
         }
-    })
-}
-
-/// Allowed range of a number row, `None` when `id` is not a number.
-#[must_use]
-pub fn number_spec(id: &str) -> Option<NumberSpec> {
-    Some(match id {
-        "soul.seed" => NumberSpec::int(0, i64::MAX),
-        "runtime.hook_timeout_ms" | "runtime.working_cue_ms" | "runtime.body_shutdown_grace_ms" => {
-            NumberSpec::int(1, 60_000)
-        }
-        "runtime.action_timeout_ms" | "runtime.model_timeout_ms" | "runtime.progress_note_ms" => {
-            NumberSpec::int(1, 600_000)
-        }
-        "runtime.model_max_retries" => NumberSpec::int(0, 10),
-        "runtime.burst_debounce_ms" => NumberSpec::int(0, 10_000),
-        "runtime.burst_max_wait_ms" => NumberSpec::int(0, 30_000),
-        "model.daily_token_budget" => NumberSpec::int(1, i64::MAX),
-        "model.max_output_tokens" => NumberSpec::int(1, 10_000_000),
-        "model.temperature" => NumberSpec::float(0.0, 2.0),
-        "model.output_limits.reason"
-        | "model.output_limits.classify"
-        | "model.output_limits.consolidate" => NumberSpec::int(1, 1_000_000),
-        "valve.max_chain_wakes" => NumberSpec::int(1, 1_000),
-        "embed.dim_d" => NumberSpec::int(1, 8_192),
-        "embed.timeout_ms" => NumberSpec::int(1, 600_000),
-        "identity.link_challenge_ttl_s" => NumberSpec::int(1, 86_400),
-        "identity.link_max_attempts" => NumberSpec::int(1, 20),
-        "tui.autocomplete_limit" => NumberSpec::int(1, 10),
-        _ => return None,
-    })
-}
-
-/// Path rows: `Some(true)` when the path must exist, `Some(false)` when only its parent must.
-#[must_use]
-pub fn path_rule(id: &str) -> Option<bool> {
-    match id {
-        "soul.core_config" | "soul.model_path" | "embed.model_path" => Some(true),
-        "data_dir" => Some(false),
         _ => None,
     }
 }
 
-/// Optional text/path rows: an empty value removes the key.
+/// Compatibility wrapper using the compiled-in [`config_schema`].
+#[must_use]
+pub fn number_spec(id: &str) -> Option<NumberSpec> {
+    number_spec_from_schema(&config_schema(), id)
+}
+
+/// Path validation rule driven directly by `schema`: `Some(true)` when the path must exist,
+/// `Some(false)` when only its parent directory must exist.
+#[must_use]
+pub fn path_rule_from_schema(schema: &ConfigSchema, id: &str) -> Option<bool> {
+    let desc = find_descriptor(schema, id)?;
+    match desc.kind {
+        SettingKind::Path { must_exist } => Some(must_exist),
+        _ => None,
+    }
+}
+
+/// Compatibility wrapper using the compiled-in [`config_schema`].
+#[must_use]
+pub fn path_rule(id: &str) -> Option<bool> {
+    path_rule_from_schema(&config_schema(), id)
+}
+
+/// Whether clearing `id` to an empty string removes the key (`Value::Null`), driven by `schema`.
+#[must_use]
+pub fn is_optional_from_schema(schema: &ConfigSchema, id: &str) -> bool {
+    find_descriptor(schema, id).is_some_and(|d| d.optional)
+}
+
+/// Compatibility wrapper using the compiled-in [`config_schema`].
 #[must_use]
 pub fn is_optional(id: &str) -> bool {
-    matches!(
-        id,
-        "data_dir"
-            | "soul.core_config"
-            | "soul.model_path"
-            | "soul.expected_blake3"
-            | "embed.model_path"
-            | "embed.endpoint_url"
-            | "embed.program"
-            | "embed.remote_model"
-            | "model.provider_options.base_url"
-            | "model.usage_paths.cost"
-            | "model.max_output_tokens"
-            | "model.temperature"
-    ) || (id.starts_with("model.purposes.") && id.ends_with(".provider"))
+    is_optional_from_schema(&config_schema(), id)
 }
 
 /// Builds `{"a":{"b":value}}` from `["a","b"]`.
@@ -338,13 +285,18 @@ fn num_json(spec: NumberSpec, v: f64) -> Value {
     }
 }
 
-/// The `config.apply` patch for editing config row `id` (a gateway key, not a `tui.*` key).
-pub fn config_patch(id: &str, edit: &Edit) -> Result<Value, String> {
+/// Builds a `config.apply` merge patch for `id` validated against `schema`.
+pub fn config_patch_with_schema(
+    schema: &ConfigSchema,
+    id: &str,
+    edit: &Edit,
+) -> Result<Value, String> {
     let path: Vec<&str> = id.split('.').collect();
+    let optional = is_optional_from_schema(schema, id);
     let value = match edit {
         Edit::Toggle(b) => json!(b),
         Edit::Select(v) => {
-            if v.is_empty() && is_optional(id) {
+            if v.is_empty() && optional {
                 Value::Null
             } else {
                 json!(v)
@@ -354,12 +306,12 @@ pub fn config_patch(id: &str, edit: &Edit) -> Result<Value, String> {
             let t = t.trim();
             if let Edit::Path(_) = edit
                 && !t.is_empty()
-                && let Some(must) = path_rule(id)
+                && let Some(must) = path_rule_from_schema(schema, id)
             {
                 check_path(t, must)?;
             }
             if t.is_empty() {
-                if is_optional(id) {
+                if optional {
                     Value::Null
                 } else {
                     return Err("value must not be empty".to_owned());
@@ -369,11 +321,11 @@ pub fn config_patch(id: &str, edit: &Edit) -> Result<Value, String> {
             }
         }
         Edit::Number(raw) => {
-            if raw.trim().is_empty() && is_optional(id) {
+            if raw.trim().is_empty() && optional {
                 Value::Null
             } else {
-                let spec =
-                    number_spec(id).ok_or_else(|| format!("'{id}' is not a number field"))?;
+                let spec = number_spec_from_schema(schema, id)
+                    .ok_or_else(|| format!("'{id}' is not a number field"))?;
                 num_json(spec, spec.validate(raw)?)
             }
         }
@@ -381,6 +333,11 @@ pub fn config_patch(id: &str, edit: &Edit) -> Result<Value, String> {
         Edit::Map { old, new } => return map_patch(id, old, new),
     };
     Ok(nested(&path, value))
+}
+
+/// The `config.apply` patch for editing config row `id` using the compiled-in [`config_schema`].
+pub fn config_patch(id: &str, edit: &Edit) -> Result<Value, String> {
+    config_patch_with_schema(&config_schema(), id, edit)
 }
 
 fn map_patch(
@@ -471,113 +428,17 @@ pub fn tui_keys() -> Vec<String> {
     out
 }
 
-/// Configuration keys that deliberately have no settings row, each with the reason.
-pub const COVERAGE_EXCLUSIONS: &[(&str, &str)] = &[
-    (
-        "version",
-        "schema version; changing it would make the file unreadable",
-    ),
-    (
-        "bodies",
-        "legacy [[bodies]] alias of [plugins.<id>]; plugins are edited on the Plugins tab",
-    ),
-    (
-        "identity.heuristic_merge_enabled",
-        "invariant-locked to false (identity merges are never heuristic)",
-    ),
-    (
-        "identity.owner_escalation_guard",
-        "invariant-locked to true (Absolute Line 1)",
-    ),
-    (
-        "identity.retroactive_merge",
-        "unwired: recall does not yet filter by historical link timestamps",
-    ),
-    (
-        "person.id",
-        "alias of person.actor_id; the RBAC editor writes actor_id",
-    ),
-    (
-        "person.is_owner",
-        "alias of person.owner; the owner flag is not editable here (invariant: owner identity)",
-    ),
-    (
-        "attachment_master_key",
-        "generated key; rotating it orphans stored attachments (set MONOAGENS_ATTACHMENT_MASTER_KEY)",
-    ),
-    (
-        "attestation_key",
-        "generated key; rotating it invalidates pending approvals (set MONOAGENS_APPROVAL_ATTESTATION_KEY)",
-    ),
-];
-
-/// Keys edited by a dedicated editor instead of a flat row: key pattern -> editor.
-pub const EDITOR_COVERAGE: &[(&str, &str)] = &[
-    ("plugins.<id>.display_name", "plugin detail"),
-    ("plugins.<id>.enabled", "plugin detail"),
-    ("plugins.<id>.kind", "plugin detail"),
-    ("plugins.<id>.transport", "plugin detail"),
-    ("plugins.<id>.command", "plugin detail"),
-    ("plugins.<id>.args", "plugin detail"),
-    ("plugins.<id>.socket_path", "plugin detail"),
-    ("plugins.<id>.dependencies", "plugin detail"),
-    ("plugins.<id>.optional_dependencies", "plugin detail"),
-    ("person.owner", "people editor (/people)"),
-    ("person.name", "people editor (/people)"),
-    ("person.accounts", "people editor (/people)"),
-    ("person.body_id", "people editor (/people)"),
-    ("person.account_id", "people editor (/people)"),
-    ("person.actor_id", "rbac actors"),
-    ("person.roles", "rbac actors"),
-    ("roles.fallback", "rbac fallback"),
-    ("roles.<name>.base", "rbac role page"),
-    ("roles.<name>.allow", "rbac role page"),
-    ("roles.<name>.deny", "rbac role page"),
-    ("roles.<name>.approval", "rbac role page"),
-    ("roles.<name>.label", "rbac role page"),
-    ("roles.<name>.context", "rbac role page"),
-    ("roles.<name>.settings.<key>", "rbac role page"),
-    ("places.<place>.allow", "rbac places"),
-    ("places.<place>.deny", "rbac places"),
-    ("permission_bases.<capability>", "rbac permission bases"),
-    (
-        "model.extra_headers.<name>",
-        "model tab map row model.extra_headers",
-    ),
-    (
-        "model.prices.<id>.input_per_mtok",
-        "model tab map row model.prices",
-    ),
-    (
-        "model.prices.<id>.output_per_mtok",
-        "model tab map row model.prices",
-    ),
-    ("env.<NAME>", "providers tab [env] secret rows"),
-    (
-        "providers.enabled",
-        "provider page: enable a local provider",
-    ),
-    (
-        "providers.custom.<name>.base_url",
-        "provider page: Add custom provider",
-    ),
-    (
-        "providers.custom.<name>.dialect",
-        "provider page: Add custom provider",
-    ),
-    (
-        "providers.custom.<name>.keyless",
-        "provider page: Add custom provider",
-    ),
-    (
-        "providers.<id>.api_key",
-        "providers tab provider page and /provider",
-    ),
-];
+/// Documented configuration exclusions sourced directly from `schema`.
+#[must_use]
+pub fn schema_exclusions(schema: &ConfigSchema) -> &[ExcludedSetting] {
+    &schema.exclusions
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::ThemePreset;
+    use monoagens_gateway::{ApplyMode, EnumOption, SettingTier};
 
     #[test]
     fn config_patch_shapes() {
@@ -669,5 +530,77 @@ mod tests {
         let q = apply_pref(&p, "tui.autocomplete_limit", &Edit::Number("4".into())).unwrap();
         assert_eq!(q.autocomplete_limit, 4);
         assert!(apply_pref(&p, "tui.autocomplete_limit", &Edit::Number("40".into())).is_err());
+    }
+
+    #[test]
+    fn custom_schema_descriptor_drives_editors_without_tui_boilerplate() {
+        let mut schema = config_schema();
+        schema.settings.push(SettingDescriptor {
+            key: "soul.custom_ratio".to_owned(),
+            label: "Custom Ratio".to_owned(),
+            description: "Dynamically registered numeric knob.".to_owned(),
+            section: "soul".to_owned(),
+            subsection: "Soul Identity".to_owned(),
+            kind: SettingKind::Number {
+                min: 0.0,
+                max: 1.0,
+                is_float: true,
+            },
+            tier: SettingTier::Primary,
+            apply_mode: ApplyMode::Live,
+            default_value: Some(json!(0.5)),
+            optional: false,
+            managed_by_view: None,
+            security_sensitive: false,
+        });
+        schema.settings.push(SettingDescriptor {
+            key: "soul.custom_mode".to_owned(),
+            label: "Custom Mode".to_owned(),
+            description: "Dynamically registered enum knob.".to_owned(),
+            section: "soul".to_owned(),
+            subsection: "Soul Identity".to_owned(),
+            kind: SettingKind::Enum {
+                options: vec![
+                    EnumOption {
+                        value: "fast".to_owned(),
+                        label: "Fast".to_owned(),
+                        description: "Fast mode".to_owned(),
+                    },
+                    EnumOption {
+                        value: "careful".to_owned(),
+                        label: "Careful".to_owned(),
+                        description: "Careful mode".to_owned(),
+                    },
+                ],
+            },
+            tier: SettingTier::Primary,
+            apply_mode: ApplyMode::RestartRequired,
+            default_value: Some(json!("fast")),
+            optional: false,
+            managed_by_view: None,
+            security_sensitive: false,
+        });
+
+        let patch =
+            config_patch_with_schema(&schema, "soul.custom_ratio", &Edit::Number("0.42".into()))
+                .expect("valid custom float");
+        assert_eq!(patch, json!({"soul": {"custom_ratio": 0.42}}));
+        assert!(
+            config_patch_with_schema(&schema, "soul.custom_ratio", &Edit::Number("2.5".into()))
+                .is_err()
+        );
+
+        let prefs = TuiPreferences::default();
+        let cfg = GatewayConfig::default();
+        let ctx = SelectCtx {
+            prefs: &prefs,
+            cfg: &cfg,
+            providers: &[],
+            config_raw: None,
+        };
+        let (opts, cur) = select_spec_from_schema(&schema, "soul.custom_mode", &ctx)
+            .expect("custom enum options");
+        assert_eq!(opts.len(), 2);
+        assert_eq!(cur, "fast");
     }
 }

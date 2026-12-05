@@ -68,6 +68,7 @@ impl TuiAppState {
             return self.settings.editing.is_some()
                 || self.settings.selector.is_some()
                 || self.settings.items.is_some()
+                || self.settings.search_focused
                 || !self.settings.search_query.is_empty();
         }
         !self.composer.text.is_empty()
@@ -116,15 +117,29 @@ impl TuiAppState {
             providers: &providers,
             bindings: &bindings,
             model_name: &self.model_name,
+            schema: &self.config_schema,
+            show_advanced: true,
+            config_raw: self.config_snapshot_toml.as_ref(),
         };
         for (tab, row) in all_settings_rows(&ctx) {
             if matches!(row.value, crate::settings::SettingValueKind::ReadOnly(_)) {
                 continue;
             }
+            let tier_tag = if row.tier == monoagens_gateway::SettingTier::Advanced {
+                "[Advanced] "
+            } else {
+                ""
+            };
+            let mode_tag = row.apply_mode.map_or("", monoagens_gateway::ApplyMode::badge);
+            let detail = if mode_tag.is_empty() {
+                format!("{tier_tag}{}", row.description)
+            } else {
+                format!("{tier_tag}{mode_tag} {}", row.description)
+            };
             items.push(PaletteItem {
                 kind: "set ",
                 label: format!("{} > {}", tab.label(), row.label),
-                detail: row.description.clone(),
+                detail,
                 target: PaletteTarget::Setting { tab, id: row.id.clone() },
             });
         }

@@ -360,6 +360,7 @@ fn attached_mode_settings_syncs_rbac_from_config_get_and_capabilities_list() {
     state.plugins = vec![PluginUiEntry {
         id: "whatsapp".into(),
         kind: monoagens_gateway::PluginKind::Adapter,
+        tier: monoagens_gateway::PluginTier::Production,
         enabled: true,
         installed: true,
         state: PluginUiState::Running,

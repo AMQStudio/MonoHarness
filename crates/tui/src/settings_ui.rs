@@ -9,7 +9,9 @@ use ratatui::text::{Line, Span};
 use serde_json::Value;
 use unicode_width::UnicodeWidthStr;
 
-use monoagens_gateway::{ConfigError, load_config_file, parse_config_str};
+use monoagens_gateway::{
+    ApplyMode, ConfigError, SettingKind, SettingTier, load_config_file, parse_config_str,
+};
 use monoagens_valve::rbac::RbacConfig;
 
 use crate::config::{DynamicTomlValue, parse_dynamic_input};
@@ -25,7 +27,8 @@ use crate::settings::{
     SettingsTab, build_settings_rows_with,
 };
 use crate::settings_fields::{
-    Edit, SelectCtx, apply_pref, config_patch, number_spec, path_rule, select_spec,
+    Edit, SelectCtx, apply_pref, config_patch_with_schema, find_descriptor,
+    number_spec_from_schema, path_rule_from_schema, select_spec_from_schema,
 };
 use crate::settings_runtime::{SecretText, SettingsAction, SettingsEvent};
 use crate::state::{AppAction, HitRegions, TuiAppState};
@@ -107,7 +110,7 @@ impl TuiAppState {
             .collect()
     }
 
-    /// Rows of the main list (current tab, current search).
+    /// Rows of the main list (current tab, current search, respecting `show_advanced`).
     #[must_use]
     pub fn current_settings_rows(&self) -> Vec<SettingRow> {
         let providers = self.provider_summaries();
@@ -124,8 +127,36 @@ impl TuiAppState {
                 providers: &providers,
                 bindings: &bindings,
                 model_name: &self.model_name,
+                schema: &self.config_schema,
+                show_advanced: self.settings.show_advanced,
+                config_raw: self.config_snapshot_toml.as_ref(),
             },
         )
+    }
+
+    /// Toggles the 2-tier `"Show Advanced"` flag and clamps selection to the updated list.
+    pub fn toggle_show_advanced(&mut self) {
+        self.settings.show_advanced = !self.settings.show_advanced;
+        let n = self.visible_settings_rows().len();
+        self.settings.selected_index = self.settings.selected_index.min(n.saturating_sub(1));
+        let view = self.settings.list_rows.get().max(1);
+        self.settings.scroll_offset = scroll_offset_for_row(
+            self.settings.selected_index,
+            self.settings.scroll_offset,
+            view,
+            n,
+        );
+    }
+
+    fn secret_section_for_id(&self, id: &str) -> Option<(String, String)> {
+        if let Some(desc) = find_descriptor(&self.config_schema, id)
+            && let SettingKind::Secret { section, .. } = desc.kind
+        {
+            return Some((section, desc.key));
+        }
+        id.strip_prefix("secrets.")
+            .filter(|name| !name.starts_with("env.") && *name != "add_env")
+            .map(|name| ("top".to_owned(), name.to_owned()))
     }
 
     /// Rows currently shown.
@@ -199,6 +230,7 @@ impl TuiAppState {
         self.sync_rbac_view();
         let mut acts = Vec::new();
         if !self.gateway_link.is_empty() {
+            acts.push(AppAction::Settings(SettingsAction::LoadConfigSchema));
             acts.push(AppAction::Settings(SettingsAction::LoadConfigSnapshot));
         }
         if matches!(tab, SettingsTab::Providers | SettingsTab::Model)
@@ -237,10 +269,15 @@ impl TuiAppState {
         acts
     }
 
-    /// Opens `/settings` on the row `id` of `tab` (palette jump, config errors).
+    /// Opens `/settings` on the row `id` of `tab` (palette jump, config errors), automatically
+    /// revealing `Advanced` rows if `id` belongs to the `Advanced` tier.
     pub fn open_settings_row(&mut self, tab: SettingsTab, id: &str) -> Vec<AppAction> {
         let acts = self.open_settings_at(tab);
-        let rows = self.current_settings_rows();
+        let mut rows = self.current_settings_rows();
+        if !rows.iter().any(|r| r.id == id) && !self.settings.show_advanced {
+            self.settings.show_advanced = true;
+            rows = self.current_settings_rows();
+        }
         if let Some(pos) = rows.iter().position(|r| r.id == id) {
             self.settings.selected_index = pos;
             self.settings.scroll_offset = pos.saturating_sub(2);
@@ -291,6 +328,7 @@ impl TuiAppState {
         }
         self.settings.sync_input_from_search();
         if self.settings.search_input.paste_text(raw) {
+            self.settings.search_focused = true;
             self.settings.sync_search_from_input();
             self.reset_list_position();
             true
@@ -382,25 +420,32 @@ impl TuiAppState {
             }
         }
         let rows = self.visible_settings_rows();
+        let searching = self.settings.search_focused || !self.settings.search_query.is_empty();
         match key.code {
             KeyCode::Char('v' | 'V') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 return vec![AppAction::PasteFromClipboard];
             }
             KeyCode::Esc => {
-                if !self.settings.search_query.is_empty() {
+                if searching {
                     self.settings.clear_search();
                     self.reset_list_position();
                 } else {
                     self.settings.close();
                 }
             }
-            KeyCode::Left => {
+            KeyCode::Char('/') if !searching => {
+                self.settings.search_focused = true;
+            }
+            KeyCode::Char('a' | 'A') if !searching => {
+                self.toggle_show_advanced();
+            }
+            KeyCode::Left if !searching => {
                 return self.switch_settings_tab(self.settings.tab.prev());
             }
-            KeyCode::Right => {
+            KeyCode::Right if !searching => {
                 return self.switch_settings_tab(self.settings.tab.next());
             }
-            KeyCode::Tab => {
+            KeyCode::Tab if !searching => {
                 let sec_len = self.settings.tab.sections().len();
                 if sec_len > 0 {
                     self.settings.section_index = (self.settings.section_index + 1) % sec_len;
@@ -415,13 +460,9 @@ impl TuiAppState {
             KeyCode::PageDown => {
                 self.move_settings_selection(self.settings.list_rows.get().max(2) as isize - 1)
             }
-            KeyCode::Home if self.settings.search_query.is_empty() => {
-                self.move_settings_selection(isize::MIN / 2)
-            }
-            KeyCode::End if self.settings.search_query.is_empty() => {
-                self.move_settings_selection(isize::MAX / 2)
-            }
-            KeyCode::Char(' ') if self.settings.search_query.is_empty() => {
+            KeyCode::Home if !searching => self.move_settings_selection(isize::MIN / 2),
+            KeyCode::End if !searching => self.move_settings_selection(isize::MAX / 2),
+            KeyCode::Char(' ') if !searching => {
                 if self.settings.tab == SettingsTab::Plugins
                     && let Some(row) = rows.get(self.settings.selected_index)
                     && let Some(pid) = row.id.strip_prefix("plugin.")
@@ -430,22 +471,14 @@ impl TuiAppState {
                 }
                 return self.activate_settings_row(self.settings.selected_index);
             }
-            KeyCode::Char('i')
-                if self.settings.tab == SettingsTab::Plugins
-                    && self.settings.search_query.is_empty() =>
-            {
+            KeyCode::Char('i') if !searching => {
                 if let Some(row) = rows.get(self.settings.selected_index)
                     && let Some(pid) = row.id.strip_prefix("plugin.")
                 {
                     self.begin_install(pid);
                 }
             }
-            KeyCode::Char('d')
-                if matches!(
-                    self.settings.tab,
-                    SettingsTab::Plugins | SettingsTab::Providers
-                ) && self.settings.search_query.is_empty() =>
-            {
+            KeyCode::Char('d') if !searching => {
                 if let Some(row) = rows.get(self.settings.selected_index) {
                     if let Some(pid) = row.id.strip_prefix("plugin.") {
                         self.begin_remove(pid);
@@ -460,7 +493,7 @@ impl TuiAppState {
                 }
             }
             KeyCode::Enter => return self.activate_settings_row(self.settings.selected_index),
-            _ => {
+            _ if searching => {
                 self.settings.sync_input_from_search();
                 let before = self.settings.search_input.value.clone();
                 if self.settings.search_input.handle_key(key) == WidgetOutcome::Consumed {
@@ -470,6 +503,7 @@ impl TuiAppState {
                     }
                 }
             }
+            _ => {}
         }
         Vec::new()
     }
@@ -555,11 +589,13 @@ impl TuiAppState {
         if !is_key_press(key) {
             return Vec::new();
         }
+        let secret_prompt = self.settings.editing.as_ref().is_some_and(|edit| {
+            matches!(&edit.target, InlineEditTarget::NewEnvSecretValue { .. })
+                || matches!(&edit.target, InlineEditTarget::SettingField { id } if self.secret_section_for_id(id).is_some())
+        });
         let Some(edit) = &mut self.settings.editing else {
             return Vec::new();
         };
-        let secret_prompt = matches!(&edit.target, InlineEditTarget::NewEnvSecretValue { .. })
-            || matches!(&edit.target, InlineEditTarget::SettingField { id } if id.starts_with("secrets."));
         match key.code {
             KeyCode::Esc => self.settings.editing = None,
             KeyCode::Char('v' | 'V') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -669,15 +705,15 @@ impl TuiAppState {
         if id.starts_with("pd:") {
             return self.plugin_field_committed(id, raw);
         }
-        if let Some(name) = id.strip_prefix("secrets.") {
+        if let Some((section, name)) = self.secret_section_for_id(id) {
             if raw.is_empty() {
                 self.set_toast("secret value must not be empty", true);
                 return Vec::new();
             }
             let value = (!raw.is_empty()).then(|| raw.to_owned());
             return self.secret_action(
-                "top",
-                name,
+                &section,
+                &name,
                 value,
                 format!("Saved {name} to secrets.toml (0600)"),
             );
@@ -708,6 +744,9 @@ impl TuiAppState {
         if let Some(pid) = id.strip_prefix("provider.") {
             let provider = Some(pid.to_owned());
             return self.catalog.open_login(provider, self.model_name.clone());
+        }
+        if id.starts_with("rbac.") {
+            return self.switch_settings_tab(SettingsTab::Rbac);
         }
         match id.as_str() {
             "model.provider" | "model.model" => {
@@ -759,8 +798,9 @@ impl TuiAppState {
                     prefs: &self.prefs,
                     cfg: &self.gateway_cfg,
                     providers: &providers,
+                    config_raw: self.config_snapshot_toml.as_ref(),
                 };
-                if let Some((opts, cur)) = select_spec(&id, &ctx) {
+                if let Some((opts, cur)) = select_spec_from_schema(&self.config_schema, &id, &ctx) {
                     self.settings.selector = Some(crate::selector::Selector::new(
                         &id,
                         &row.label,
@@ -772,7 +812,11 @@ impl TuiAppState {
                 Vec::new()
             }
             SettingValueKind::Text(_) | SettingValueKind::Number(_) | SettingValueKind::Path(_) => {
-                let hint = match (&row.value, number_spec(&id), path_rule(&id)) {
+                let hint = match (
+                    &row.value,
+                    number_spec_from_schema(&self.config_schema, &id),
+                    path_rule_from_schema(&self.config_schema, &id),
+                ) {
                     (SettingValueKind::Number(_), Some(spec), _) => {
                         format!(" (allowed {})", spec.describe())
                     }
@@ -839,7 +883,7 @@ impl TuiAppState {
                 }
             };
         }
-        match config_patch(id, &edit) {
+        match config_patch_with_schema(&self.config_schema, id, &edit) {
             Ok(patch) => self.submit_patch(patch, format!("Saved {id}")),
             Err(e) => {
                 self.set_toast(e, true);
@@ -905,6 +949,9 @@ impl TuiAppState {
 
     /// Re-reads `monoagens.toml` / `secrets.toml` into the state after a write.
     pub fn reload_config_from_disk(&mut self) {
+        self.config_snapshot_toml = std::fs::read_to_string(&self.paths.config_path)
+            .ok()
+            .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok());
         if let Ok(cfg) = load_config_file(&self.paths.config_path, &self.paths.secrets_path) {
             self.model_name = cfg.model.model.clone();
             self.valve_mode = cfg.valve.mode.clone();
@@ -921,6 +968,7 @@ impl TuiAppState {
     /// Applies a live `config.get()` snapshot returned by the connected gateway.
     pub fn apply_live_config_snapshot(&mut self, val: &Value) {
         if let Some(raw) = val.get("toml").and_then(Value::as_str) {
+            self.config_snapshot_toml = toml::from_str::<toml::Value>(raw).ok();
             if let Ok(cfg) =
                 parse_config_str(raw, &self.paths.config_path, &self.paths.secrets_path)
             {
@@ -996,6 +1044,10 @@ impl TuiAppState {
                 }
             },
             SettingsEvent::ConfigLoaded(val) => self.apply_live_config_snapshot(&val),
+            SettingsEvent::ConfigSchemaLoaded(schema) => {
+                self.config_schema = *schema;
+                self.refresh_plugins_from_config();
+            }
             SettingsEvent::Pairing(p) => {
                 if let Some(st) = &mut self.settings.pairing {
                     st.apply(p);
@@ -1319,6 +1371,10 @@ impl TuiAppState {
                         self.settings.editing = None;
                         Vec::new()
                     }
+                    Some(HitTarget::Button(id)) if id == "settings.toggle_advanced" => {
+                        self.toggle_show_advanced();
+                        Vec::new()
+                    }
                     _ if self.settings.plugin_detail.is_some() => {
                         match effective_map.hit_test(mouse.column, mouse.row).cloned() {
                             Some(HitTarget::ListRow(idx)) => {
@@ -1543,7 +1599,8 @@ impl TuiAppState {
         } else {
             FooterMode::Hints(&[
                 ("←/→", "tab"),
-                ("↑/↓", "row"),
+                ("/", "search"),
+                ("a", "advanced"),
                 ("Enter", "edit"),
                 ("Esc", "close"),
             ])
@@ -1645,10 +1702,31 @@ impl TuiAppState {
             return;
         }
         let opt_area = if main.height >= 4 {
+            let toggle_text = if main.width >= 48 {
+                if self.settings.show_advanced {
+                    "[Show Advanced: ON (a)]"
+                } else {
+                    "[Show Advanced: OFF (a)]"
+                }
+            } else if self.settings.show_advanced {
+                "[Adv: ON]"
+            } else {
+                "[Adv: OFF]"
+            };
+            let toggle_w = UnicodeWidthStr::width(toggle_text).min(usize::from(main.width));
+            let toggle_x = main.x + main.width.saturating_sub(toggle_w as u16);
+            let toggle_rect = Rect::new(toggle_x, main.y, toggle_w as u16, 1);
+            hitmap.record(
+                toggle_rect,
+                HitTarget::Button("settings.toggle_advanced".to_owned()),
+            );
+
+            let search_budget = usize::from(main.width).saturating_sub(toggle_w + 1);
             let prefix = format!(" {search_glyph} Search: ");
             let prefix_w = UnicodeWidthStr::width(prefix.as_str());
-            let input_w = usize::from(main.width).saturating_sub(prefix_w + 1).max(1);
-            let search_line = if self.settings.search_query.is_empty() {
+            let input_w = search_budget.saturating_sub(prefix_w + 1).max(1);
+            let searching = self.settings.search_focused || !self.settings.search_query.is_empty();
+            let search_line = if !searching {
                 Line::from(vec![
                     Span::styled(
                         prefix,
@@ -1658,7 +1736,7 @@ impl TuiAppState {
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
-                        trunc("type to filter settings…", input_w),
+                        trunc("press / to search settings…", input_w),
                         Style::default().fg(palette.dim).bg(palette.modal_bg),
                     ),
                 ])
@@ -1685,7 +1763,16 @@ impl TuiAppState {
                     ),
                 ])
             };
-            buf.set_line(main.x, main.y, &search_line, main.width);
+            buf.set_line(main.x, main.y, &search_line, search_budget as u16);
+            let toggle_style = if self.settings.show_advanced {
+                Style::default()
+                    .fg(palette.accent)
+                    .bg(palette.selection_bg)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(palette.muted).bg(palette.modal_bg)
+            };
+            buf.set_string(toggle_x, main.y, toggle_text, toggle_style);
             let sep = "─".repeat(usize::from(main.width));
             buf.set_string(
                 main.x,
@@ -1771,7 +1858,26 @@ impl TuiAppState {
             let right_w = val_cols
                 .clamp(6, (row_cols / 3).max(6))
                 .min(row_cols.saturating_sub(10));
-            let left_w = row_cols.saturating_sub(right_w + 1);
+            let adv_badge = if row.tier == SettingTier::Advanced
+                && !row.label.contains("[Experimental]")
+            {
+                "[Advanced]"
+            } else {
+                ""
+            };
+            let mode_badge = row.apply_mode.map_or("", ApplyMode::badge);
+            let badge_cols = if !adv_badge.is_empty() && !mode_badge.is_empty() {
+                adv_badge.len() + 1 + mode_badge.len() + 1
+            } else if !adv_badge.is_empty() {
+                adv_badge.len() + 1
+            } else if !mode_badge.is_empty() {
+                mode_badge.len() + 1
+            } else {
+                0
+            };
+            let show_badges = badge_cols > 0 && row_cols > right_w + badge_cols + 18;
+            let reserved_badges = if show_badges { badge_cols } else { 0 };
+            let left_w = row_cols.saturating_sub(right_w + reserved_badges + 1);
             let marker = if is_sel { "› " } else { "  " };
             let label_max = left_w.saturating_sub(2);
             let label_fit = trunc(&row.label, label_max);
@@ -1800,6 +1906,24 @@ impl TuiAppState {
             }
             if label_pad > 0 {
                 spans.push(Span::styled(" ".repeat(label_pad), Style::default().bg(bg)));
+            }
+            if show_badges {
+                if !adv_badge.is_empty() {
+                    spans.push(Span::styled(" ", Style::default().bg(bg)));
+                    spans.push(Span::styled(
+                        adv_badge,
+                        Style::default().fg(palette.dim).bg(bg),
+                    ));
+                }
+                if !mode_badge.is_empty() {
+                    let mode_fg = match row.apply_mode {
+                        Some(ApplyMode::Live) => palette.status_green,
+                        Some(ApplyMode::RestartRequired) => palette.status_yellow,
+                        None => palette.dim,
+                    };
+                    spans.push(Span::styled(" ", Style::default().bg(bg)));
+                    spans.push(Span::styled(mode_badge, Style::default().fg(mode_fg).bg(bg)));
+                }
             }
             spans.push(Span::styled(" ", Style::default().bg(bg)));
             spans.push(Span::styled(trunc(&val_str, right_w), val_style));
@@ -1837,14 +1961,42 @@ impl TuiAppState {
                 sep,
                 Style::default().fg(palette.separator).bg(palette.modal_bg),
             );
-            buf.set_string(
+            let max_w = usize::from(opt_area.width.saturating_sub(2));
+            let mut footer_spans = Vec::new();
+            let mut used = 0usize;
+            if sel_row.tier == SettingTier::Advanced {
+                let tag = "[Advanced] ";
+                footer_spans.push(Span::styled(
+                    tag,
+                    Style::default().fg(palette.dim).bg(palette.modal_bg),
+                ));
+                used += tag.len();
+            }
+            if let Some(mode) = sel_row.apply_mode {
+                let badge = mode.badge();
+                let fg = match mode {
+                    ApplyMode::Live => palette.status_green,
+                    ApplyMode::RestartRequired => palette.status_yellow,
+                };
+                footer_spans.push(Span::styled(
+                    format!("{badge} "),
+                    Style::default()
+                        .fg(fg)
+                        .bg(palette.modal_bg)
+                        .add_modifier(Modifier::BOLD),
+                ));
+                used += badge.len() + 1;
+            }
+            let rem = max_w.saturating_sub(used);
+            footer_spans.push(Span::styled(
+                trunc(&sel_row.description, rem),
+                Style::default().fg(palette.muted).bg(palette.modal_bg),
+            ));
+            buf.set_line(
                 opt_area.x + 1,
                 dy + 1,
-                trunc(
-                    &sel_row.description,
-                    usize::from(opt_area.width.saturating_sub(2)),
-                ),
-                Style::default().fg(palette.muted).bg(palette.modal_bg),
+                &Line::from(footer_spans),
+                opt_area.width.saturating_sub(2),
             );
         }
 

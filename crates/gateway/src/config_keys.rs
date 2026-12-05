@@ -193,6 +193,89 @@ mod tests {
     }
 
     #[test]
+    fn config_schema_covers_all_parser_leaves_config_keys_and_secrets_without_leaks() {
+        use crate::config_schema::{SettingKind, config_schema};
+        use super::SECRET_KEYS;
+
+        let schema = config_schema();
+
+        // 1. Every parser leaf in `config/*.rs` must be represented in `schema.settings` or `schema.exclusions`.
+        let schema_leaves: BTreeSet<String> = schema
+            .settings
+            .iter()
+            .map(|s| s.key.as_str())
+            .chain(schema.exclusions.iter().map(|e| e.key.as_str()))
+            .flat_map(|k| k.split('.'))
+            .filter(|seg| !seg.starts_with('<'))
+            .map(str::to_owned)
+            .collect();
+        let missing_parser_leaves: Vec<String> =
+            parser_leaves().difference(&schema_leaves).cloned().collect();
+        assert!(
+            missing_parser_leaves.is_empty(),
+            "keys parsed by config/*.rs missing from config_schema(): {missing_parser_leaves:?}"
+        );
+
+        // 2. Lockstep verification between CONFIG_KEYS / SECRET_KEYS and config_schema().
+        let schema_keys: BTreeSet<&str> = schema
+            .settings
+            .iter()
+            .map(|s| s.key.as_str())
+            .chain(schema.exclusions.iter().map(|e| e.key.as_str()))
+            .collect();
+
+        for key in CONFIG_KEYS.iter().chain(SECRET_KEYS.iter()) {
+            let expanded: Vec<String> = if key.contains("<purpose>") {
+                ["reason", "classify", "consolidate"]
+                    .iter()
+                    .map(|p| key.replace("<purpose>", p))
+                    .collect()
+            } else {
+                vec![(*key).to_owned()]
+            };
+            for candidate in expanded {
+                assert!(
+                    schema_keys.contains(candidate.as_str()),
+                    "key '{candidate}' (from CONFIG_KEYS/SECRET_KEYS) missing from config_schema()"
+                );
+            }
+        }
+
+        // Reverse check: every key in config_schema() must trace back to CONFIG_KEYS or SECRET_KEYS.
+        let flat_keys: BTreeSet<String> = CONFIG_KEYS
+            .iter()
+            .chain(SECRET_KEYS.iter())
+            .flat_map(|k| {
+                if k.contains("<purpose>") {
+                    ["reason", "classify", "consolidate"]
+                        .iter()
+                        .map(|p| k.replace("<purpose>", p))
+                        .collect::<Vec<_>>()
+                } else {
+                    vec![(*k).to_owned()]
+                }
+            })
+            .collect();
+        for key in &schema_keys {
+            assert!(
+                flat_keys.contains(*key),
+                "schema key '{key}' is not listed in CONFIG_KEYS or SECRET_KEYS"
+            );
+        }
+
+        // 3. Secret descriptors must NEVER carry plaintext default values.
+        for desc in &schema.settings {
+            if matches!(desc.kind, SettingKind::Secret { .. }) {
+                assert!(
+                    desc.default_value.is_none(),
+                    "secret descriptor '{}' must never have a default_value",
+                    desc.key
+                );
+            }
+        }
+    }
+
+    #[test]
     fn scanner_finds_the_known_keys() {
         let leaves = parser_leaves();
         for k in ["seed", "hook_timeout_ms", "body_shutdown_grace_ms", "fallback", "permission_bases", "person"] {

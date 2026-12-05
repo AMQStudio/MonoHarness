@@ -4,7 +4,9 @@ use std::process::{Command, Stdio};
 
 use monoagens_gateway::{
     BodyTransportConfig, ConfigError, GatewayConfig, PluginConfig, PluginKind,
-    load_plugin_env_secrets, update_config_with_backup, write_default_config,
+    all_plugin_presets, discover_builtin_binary, find_plugin_preset, known_plugin_preset_ids,
+    load_plugin_env_secrets, resolve_builtin_command, update_config_with_backup,
+    write_default_config,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -12,107 +14,6 @@ use toml_edit::{Array, Item, Table, value};
 
 use crate::common::{load_paths, write_json_pretty};
 use crate::{PairArgs, PluginArgs, PluginSubcommand};
-
-#[derive(Debug, Clone, Copy)]
-struct BuiltinPluginPreset {
-    id: &'static str,
-    display_name: &'static str,
-    binary: &'static str,
-    kind: PluginKind,
-    default_args: &'static [&'static str],
-    default_optional_deps: &'static [&'static str],
-}
-
-const BUILTIN_PRESETS: &[BuiltinPluginPreset] = &[
-    BuiltinPluginPreset {
-        id: "telegram",
-        display_name: "Telegram",
-        binary: "body-telegram",
-        kind: PluginKind::Adapter,
-        default_args: &["--token-env", "TELEGRAM_BOT_TOKEN"],
-        default_optional_deps: &[],
-    },
-    BuiltinPluginPreset {
-        id: "whatsapp",
-        display_name: "WhatsApp",
-        binary: "body-whatsapp",
-        kind: PluginKind::Adapter,
-        default_args: &["--live"],
-        default_optional_deps: &[],
-    },
-    BuiltinPluginPreset {
-        id: "cli",
-        display_name: "CLI",
-        binary: "body-cli",
-        kind: PluginKind::Adapter,
-        default_args: &[],
-        default_optional_deps: &[],
-    },
-    BuiltinPluginPreset {
-        id: "voice",
-        display_name: "Voice",
-        binary: "body-voice",
-        kind: PluginKind::Adapter,
-        default_args: &[],
-        default_optional_deps: &[],
-    },
-    BuiltinPluginPreset {
-        id: "sim-actuator",
-        display_name: "Sim Actuator",
-        binary: "body-sim-actuator",
-        kind: PluginKind::Adapter,
-        default_args: &[],
-        default_optional_deps: &[],
-    },
-    BuiltinPluginPreset {
-        id: "mcp-bridge",
-        display_name: "MCP Bridge",
-        binary: "body-mcp-bridge",
-        kind: PluginKind::Capability,
-        default_args: &[],
-        default_optional_deps: &[],
-    },
-    BuiltinPluginPreset {
-        id: "a2a-bridge",
-        display_name: "A2A Bridge",
-        binary: "plugin-a2a-bridge",
-        kind: PluginKind::Capability,
-        default_args: &[],
-        default_optional_deps: &[],
-    },
-    BuiltinPluginPreset {
-        id: "ros2-bridge",
-        display_name: "ROS2 Bridge",
-        binary: "plugin-ros2-bridge",
-        kind: PluginKind::Adapter,
-        default_args: &[],
-        default_optional_deps: &[],
-    },
-    BuiltinPluginPreset {
-        id: "web-search",
-        display_name: "Web Search",
-        binary: "plugin-web-search",
-        kind: PluginKind::Capability,
-        default_args: &[],
-        default_optional_deps: &[],
-    },
-    BuiltinPluginPreset {
-        id: "workspace",
-        display_name: "Workspace",
-        binary: "plugin-workspace",
-        kind: PluginKind::Capability,
-        default_args: &[],
-        default_optional_deps: &["rbac"],
-    },
-    BuiltinPluginPreset {
-        id: "pdf-reader",
-        display_name: "PDF Reader",
-        binary: "plugin-pdf-reader",
-        kind: PluginKind::Capability,
-        default_args: &[],
-        default_optional_deps: &[],
-    },
-];
 
 #[derive(Debug, Serialize)]
 struct ConfiguredPluginSummary {
@@ -131,71 +32,14 @@ struct ConfiguredPluginSummary {
 
 #[derive(Debug, Serialize)]
 struct CatalogPluginSummary {
-    id: &'static str,
+    id: String,
+    display_name: String,
     kind: &'static str,
-    binary: &'static str,
+    tier: &'static str,
+    binary: String,
+    default_args: Vec<String>,
     discovered_path: Option<String>,
     installed: bool,
-}
-
-fn find_builtin_preset(id: &str) -> Option<&'static BuiltinPluginPreset> {
-    BUILTIN_PRESETS.iter().find(|p| p.id == id)
-}
-
-fn exe_filename(bin_name: &str) -> String {
-    format!("{bin_name}{}", std::env::consts::EXE_SUFFIX)
-}
-
-fn find_workspace_root() -> Option<PathBuf> {
-    if let Ok(cwd) = std::env::current_dir() {
-        for dir in cwd.ancestors() {
-            let cargo_toml = dir.join("Cargo.toml");
-            if cargo_toml.is_file()
-                && std::fs::read_to_string(&cargo_toml)
-                    .is_ok_and(|contents| contents.contains("[workspace]"))
-            {
-                return Some(dir.to_path_buf());
-            }
-        }
-    }
-    let manifest_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    if manifest_root.join("Cargo.toml").is_file() {
-        return manifest_root.canonicalize().ok().or(Some(manifest_root));
-    }
-    None
-}
-
-fn discover_builtin_binary(preset: &BuiltinPluginPreset) -> Option<PathBuf> {
-    let file_name = exe_filename(preset.binary);
-    let mut candidates = Vec::new();
-
-    if let Ok(current_exe) = std::env::current_exe()
-        && let Some(exe_dir) = current_exe.parent()
-    {
-        candidates.push(exe_dir.join(&file_name));
-        if exe_dir.file_name().is_some_and(|n| n == "deps")
-            && let Some(parent_dir) = exe_dir.parent()
-        {
-            candidates.push(parent_dir.join(&file_name));
-        }
-    }
-
-    if let Some(ws) = find_workspace_root() {
-        candidates.push(ws.join("target/release").join(&file_name));
-        candidates.push(ws.join("target/debug").join(&file_name));
-        if preset.id == "whatsapp" {
-            candidates.push(ws.join("plugins/whatsapp/target/release").join(&file_name));
-            candidates.push(ws.join("plugins/whatsapp/target/debug").join(&file_name));
-        }
-    }
-
-    if let Some(path_env) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_env) {
-            candidates.push(dir.join(&file_name));
-        }
-    }
-
-    candidates.into_iter().find(|p| p.is_file())
 }
 
 fn validate_plugin_id(id: &str) -> Result<String, String> {
@@ -321,15 +165,22 @@ fn cmd_plugin_list(
         .map(plugin_config_to_summary)
         .collect();
 
-    let catalog: Vec<CatalogPluginSummary> = BUILTIN_PRESETS
-        .iter()
-        .map(|preset| CatalogPluginSummary {
-            id: preset.id,
-            kind: preset.kind.as_str(),
-            binary: preset.binary,
-            discovered_path: discover_builtin_binary(preset)
-                .map(|p| p.display().to_string()),
-            installed: configured.iter().any(|c| c.id == preset.id),
+    let catalog: Vec<CatalogPluginSummary> = all_plugin_presets()
+        .into_iter()
+        .map(|preset| {
+            let discovered_path =
+                discover_builtin_binary(&preset).map(|p| p.display().to_string());
+            let installed = configured.iter().any(|c| c.id == preset.id);
+            CatalogPluginSummary {
+                id: preset.id,
+                display_name: preset.display_name,
+                kind: preset.kind.as_str(),
+                tier: preset.tier.as_str(),
+                binary: preset.binary,
+                default_args: preset.default_args,
+                discovered_path,
+                installed,
+            }
         })
         .collect();
 
@@ -381,8 +232,8 @@ fn cmd_plugin_list(
         let path_note = item.discovered_path.as_deref().unwrap_or("not built");
         writeln!(
             out,
-            "  - {} kind={} bin={} status={} path={}",
-            item.id, item.kind, item.binary, status, path_note
+            "  - {} kind={} tier={} bin={} status={} path={}",
+            item.id, item.kind, item.tier, item.binary, status, path_note
         )
         .map_err(|e| e.to_string())?;
     }
@@ -427,10 +278,10 @@ fn cmd_plugin_install(
 
     for raw_name in names {
         let id = validate_plugin_id(&raw_name)?;
-        let preset = find_builtin_preset(&id);
+        let preset = find_plugin_preset(&id);
 
         if preset.is_none() && command.is_none() && socket.is_none() {
-            let known: Vec<&str> = BUILTIN_PRESETS.iter().map(|p| p.id).collect();
+            let known = known_plugin_preset_ids();
             return Err(format!(
                 "unknown built-in plugin '{id}' (known presets: {}); pass --command <path> or --socket <path> for custom plugins",
                 known.join(", ")
@@ -438,25 +289,29 @@ fn cmd_plugin_install(
         }
 
         let resolved_kind = parsed_kind
-            .or_else(|| preset.map(|p| p.kind))
+            .or_else(|| preset.as_ref().map(|p| p.kind))
             .unwrap_or(PluginKind::Adapter);
 
         let resolved_args = if !args.is_empty() {
             args.clone()
-        } else if let Some(p) = preset {
-            p.default_args.iter().map(|s| (*s).to_owned()).collect()
+        } else if let Some(p) = &preset {
+            p.default_args.clone()
         } else {
             Vec::new()
         };
 
-        let resolved_deps = deps.clone();
+        let resolved_deps = if !deps.is_empty() {
+            deps.clone()
+        } else if let Some(p) = &preset {
+            p.dependencies.clone()
+        } else {
+            Vec::new()
+        };
+
         let resolved_opt_deps = if !opt_deps.is_empty() {
             opt_deps.clone()
-        } else if let Some(p) = preset {
-            p.default_optional_deps
-                .iter()
-                .map(|s| (*s).to_owned())
-                .collect()
+        } else if let Some(p) = &preset {
+            p.optional_dependencies.clone()
         } else {
             Vec::new()
         };
@@ -473,20 +328,17 @@ fn cmd_plugin_install(
                 args: resolved_args,
             }
         } else {
-            let p = preset.expect("checked preset is Some when command and socket are None");
-            let cmd = match discover_builtin_binary(p) {
-                Some(path) => path.display().to_string(),
-                None => {
-                    if !json_mode {
-                        let _ = writeln!(
-                            err,
-                            "[warn] built-in binary '{}' not found near current_exe or target/; recording command = '{}'",
-                            p.binary, p.binary
-                        );
-                    }
-                    p.binary.to_owned()
-                }
-            };
+            let p = preset
+                .as_ref()
+                .expect("checked preset is Some when command and socket are None");
+            let (cmd, found) = resolve_builtin_command(p);
+            if !found && !json_mode {
+                let _ = writeln!(
+                    err,
+                    "[warn] built-in binary '{}' not found near current_exe or target/; recording command = '{}'",
+                    p.binary, p.binary
+                );
+            }
             BodyTransportConfig::Stdio {
                 command: cmd,
                 args: resolved_args,
@@ -495,7 +347,7 @@ fn cmd_plugin_install(
 
         specs.push(PluginConfig {
             id,
-            display_name: preset.map(|p| p.display_name.to_owned()),
+            display_name: preset.map(|p| p.display_name),
             enabled: true,
             kind: resolved_kind,
             transport,
@@ -719,8 +571,8 @@ pub(crate) fn cmd_pair(config_path: Option<&Path>, args: PairArgs) -> Result<u8,
                 ));
             }
         }
-    } else if let Some(preset) = find_builtin_preset(&plugin_id) {
-        discover_builtin_binary(preset)
+    } else if let Some(preset) = find_plugin_preset(&plugin_id) {
+        discover_builtin_binary(&preset)
             .ok_or_else(|| {
                 format!(
                     "built-in binary '{}' for plugin '{plugin_id}' was not found; build it or install with `monoagens plugin install {plugin_id} --command <path>`",

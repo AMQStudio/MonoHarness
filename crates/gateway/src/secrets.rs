@@ -641,6 +641,197 @@ fn collect_toml_strings(
     Ok(())
 }
 
+/// Non-secret presence metadata for a configured secret key.
+///
+/// Intentionally carries zero secret bytes: only whether a non-empty value is present and
+/// where it comes from (`"secrets_file"`, `"env"`, or `"none"`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SecretPresence {
+    pub configured: bool,
+    pub source: String,
+}
+
+impl SecretPresence {
+    fn none() -> Self {
+        Self {
+            configured: false,
+            source: "none".to_owned(),
+        }
+    }
+
+    fn from_source(source: &str) -> Self {
+        Self {
+            configured: true,
+            source: source.to_owned(),
+        }
+    }
+}
+
+/// Returns a zero-secret presence map for known `secrets.toml` and environment secret keys
+/// (`configured: true/false` + `source` only — never reads or returns plaintext values).
+#[must_use]
+pub fn secret_presence_map(secrets_path: &Path) -> BTreeMap<String, SecretPresence> {
+    secret_presence_map_with_env(Some(secrets_path), |name| std::env::var(name).ok())
+}
+
+/// Deterministic variant of [`secret_presence_map`] accepting an injected environment lookup.
+#[must_use]
+pub fn secret_presence_map_with_env<F>(
+    secrets_path: Option<&Path>,
+    env_lookup: F,
+) -> BTreeMap<String, SecretPresence>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let env_present = |name: &str| -> bool {
+        env_lookup(name).is_some_and(|v| !v.trim().is_empty())
+    };
+
+    // Collect only key names whose value in `secrets.toml` is a non-empty string; drop values immediately.
+    let mut file_keys: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    if let Some(path) = secrets_path
+        && path.exists()
+        && let Ok(raw) = std::fs::read_to_string(path)
+    {
+        let trimmed = raw.trim();
+        if trimmed.starts_with('{') {
+            if let Ok(serde_json::Value::Object(map)) =
+                serde_json::from_str::<serde_json::Value>(trimmed)
+            {
+                for (k, v) in map {
+                    if v.as_str().is_some_and(|s| !s.trim().is_empty()) {
+                        file_keys.insert(k);
+                    }
+                }
+            }
+        } else if let Ok(doc) = raw.parse::<DocumentMut>() {
+            collect_non_empty_toml_keys(doc.as_table(), "", &mut file_keys);
+        }
+    }
+
+    let mut out = BTreeMap::new();
+
+    // Top-level embed_api_key
+    let embed_presence = if env_present("MONOAGENS_EMBED_API_KEY") {
+        SecretPresence::from_source("env")
+    } else if file_keys.contains("embed_api_key")
+        || file_keys.contains("MONOAGENS_EMBED_API_KEY")
+        || file_keys.contains("embed.api_key")
+    {
+        SecretPresence::from_source("secrets_file")
+    } else {
+        SecretPresence::none()
+    };
+    out.insert("embed_api_key".to_owned(), embed_presence);
+
+    // Attachment master key
+    let attach_presence = if env_present(ENV_ATTACHMENT_MASTER_KEY) {
+        SecretPresence::from_source("env")
+    } else if file_keys.contains("attachments.master_key")
+        || file_keys.contains("attachments.attachment_master_key")
+        || file_keys.contains("attachment_master_key")
+        || file_keys.contains(ENV_ATTACHMENT_MASTER_KEY)
+        || file_keys.contains("master_key")
+    {
+        SecretPresence::from_source("secrets_file")
+    } else {
+        SecretPresence::none()
+    };
+    out.insert("attachment_master_key".to_owned(), attach_presence);
+
+    // Approval attestation key
+    let attest_presence = if env_present(ENV_APPROVAL_ATTESTATION_KEY) {
+        SecretPresence::from_source("env")
+    } else if file_keys.contains("approvals.attestation_key")
+        || file_keys.contains("approvals.approval_attestation_key")
+        || file_keys.contains("approval_attestation_key")
+        || file_keys.contains(ENV_APPROVAL_ATTESTATION_KEY)
+        || file_keys.contains("attestation_key")
+    {
+        SecretPresence::from_source("secrets_file")
+    } else {
+        SecretPresence::none()
+    };
+    out.insert("attestation_key".to_owned(), attest_presence);
+
+    // Catalog provider API keys
+    for entry in monoagens_reason::model::catalog::entries() {
+        let key = format!("providers.{}.api_key", entry.id);
+        let in_env = entry.api_key_env.iter().any(|e| env_present(e));
+        let presence = if in_env {
+            SecretPresence::from_source("env")
+        } else if file_keys.contains(&key) {
+            SecretPresence::from_source("secrets_file")
+        } else {
+            SecretPresence::none()
+        };
+        out.insert(key, presence);
+    }
+
+    // Any extra `[providers.<id>].api_key` or `[env].<NAME>` keys present in `secrets.toml`
+    for k in &file_keys {
+        if k.starts_with("providers.") && k.ends_with(".api_key") {
+            out.entry(k.clone())
+                .or_insert_with(|| SecretPresence::from_source("secrets_file"));
+        } else if let Some(env_name) = k.strip_prefix("env.")
+            && !env_name.is_empty()
+        {
+            let presence = if env_present(env_name) {
+                SecretPresence::from_source("env")
+            } else {
+                SecretPresence::from_source("secrets_file")
+            };
+            out.insert(k.clone(), presence);
+        }
+    }
+
+    out
+}
+
+/// Checks non-secret presence for a single plugin environment secret `env.<NAME>`.
+#[must_use]
+pub fn env_secret_presence(secrets_path: &Path, env_name: &str) -> SecretPresence {
+    if std::env::var(env_name).is_ok_and(|v| !v.trim().is_empty()) {
+        return SecretPresence::from_source("env");
+    }
+    let map = secret_presence_map(secrets_path);
+    map.get(&format!("env.{env_name}"))
+        .cloned()
+        .unwrap_or_else(SecretPresence::none)
+}
+
+fn collect_non_empty_toml_keys(
+    table: &Table,
+    prefix: &str,
+    out: &mut std::collections::BTreeSet<String>,
+) {
+    for (k, item) in table.iter() {
+        let full_key = if prefix.is_empty() {
+            k.to_owned()
+        } else {
+            format!("{prefix}.{k}")
+        };
+        match item {
+            Item::Table(sub) => collect_non_empty_toml_keys(sub, &full_key, out),
+            Item::Value(Value::String(s)) => {
+                if !s.value().trim().is_empty() {
+                    out.insert(full_key);
+                }
+            }
+            Item::Value(Value::InlineTable(it)) => {
+                for (ik, iv) in it.iter() {
+                    if let Value::String(s) = iv
+                        && !s.value().trim().is_empty()
+                    {
+                        out.insert(format!("{full_key}.{ik}"));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod crlf_tests {
     use super::*;

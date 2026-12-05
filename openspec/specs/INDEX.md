@@ -1,8 +1,8 @@
 # OpenSpec Domain Index (Phase A — Non-Breaking)
 
-This index organizes all **54** active specifications under `openspec/specs/` into **7 canonical domains** without renaming or moving existing spec directories while active changes still reference legacy capability paths. Physical folder consolidation (Phase B) will follow once remaining active changes archive.
+This index organizes all **56** active specifications under `openspec/specs/` into **7 canonical domains** without renaming or moving existing spec directories while active changes still reference legacy capability paths. Physical folder consolidation (Phase B) will follow once remaining active changes archive.
 
-**Total specs indexed:** `6 + 4 + 6 + 5 + 5 + 25 + 3 = 54`
+**Total specs indexed:** `6 + 4 + 8 + 5 + 5 + 25 + 3 = 56`
 
 ---
 
@@ -24,11 +24,13 @@ Four-door Valve enforcement, Cedar/RBAC default-deny authorization, HITL approva
 - [`guest-access`](guest-access/spec.md)
 - [`guest-dm-converse`](guest-dm-converse/spec.md)
 
-## 3. `gateway-runtime-and-config` (6)
-Single-owner Gateway runtime, multi-body daemon orchestration, TOML configuration & live reload, people/identity stability, and runtime hardening.
+## 3. `gateway-runtime-and-config` (8)
+Single-owner Gateway runtime, multi-body daemon orchestration, TOML configuration & live reload, declarative `config.schema` registry, agent config concierge capabilities, people/identity stability, and runtime hardening.
 
 - [`gateway-multi-body-daemon`](gateway-multi-body-daemon/spec.md)
 - [`config-reload`](config-reload/spec.md)
+- [`config-schema-registry`](config-schema-registry/spec.md)
+- [`agent-config-concierge`](agent-config-concierge/spec.md)
 - [`runtime-hotfixes`](runtime-hotfixes/spec.md)
 - [`people-editor`](people-editor/spec.md)
 - [`adapter-identity-stability`](adapter-identity-stability/spec.md)

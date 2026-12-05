@@ -1664,6 +1664,7 @@ fn recalled_wa_segment_in_tg_turn_preserves_place_provenance_timezone_and_anchor
             daily_token_limit: Some(500_000),
             connected_bodies: vec!["Telegram".to_owned(), "WhatsApp".to_owned()],
             degraded_capabilities: vec!["live.offline_cap".to_owned()],
+            ..RuntimeRenderSnapshot::default()
         }),
         ..RenderExtras::default()
     };
@@ -1791,6 +1792,7 @@ fn static_prefix_and_digest_stay_byte_identical_across_places_budgets_and_non_ow
         runtime: Some(RuntimeRenderSnapshot {
             soul_name: Some("Mono".to_owned()),
             soul_language: Some("id".to_owned()),
+            soul_timezone: Some("Asia/Jakarta".to_owned()),
             caller_role: Some("owner".to_owned()),
             caller_is_owner: true,
             model_id: Some("gpt-5.4".to_owned()),
@@ -1801,6 +1803,7 @@ fn static_prefix_and_digest_stay_byte_identical_across_places_budgets_and_non_ow
             daily_token_limit: Some(500_000),
             connected_bodies: vec!["Telegram".to_owned(), "WhatsApp".to_owned()],
             degraded_capabilities: vec!["live.offline_cap".to_owned()],
+            ..RuntimeRenderSnapshot::default()
         }),
         ..RenderExtras::default()
     };
@@ -1809,6 +1812,7 @@ fn static_prefix_and_digest_stay_byte_identical_across_places_budgets_and_non_ow
         runtime: Some(RuntimeRenderSnapshot {
             soul_name: Some("Mono".to_owned()),
             soul_language: Some("id".to_owned()),
+            soul_timezone: Some("Asia/Jakarta".to_owned()),
             caller_role: Some("guest".to_owned()),
             caller_is_owner: false,
             // Even if populated on struct, renderer MUST redact owner-only fields for non-owners.
@@ -1820,6 +1824,7 @@ fn static_prefix_and_digest_stay_byte_identical_across_places_budgets_and_non_ow
             daily_token_limit: Some(500_000),
             connected_bodies: vec!["Telegram".to_owned(), "WhatsApp".to_owned()],
             degraded_capabilities: vec!["internal.cap".to_owned()],
+            ..RuntimeRenderSnapshot::default()
         }),
         ..RenderExtras::default()
     };
@@ -1854,4 +1859,128 @@ fn static_prefix_and_digest_stay_byte_identical_across_places_budgets_and_non_ow
     assert!(!r_b.dynamic_context.contains("connected_bodies:"));
     assert!(!r_b.dynamic_context.contains("degraded_capabilities:"));
     assert!(!r_b.dynamic_context.contains("internal.cap"));
+}
+
+#[test]
+fn enriched_owner_runtime_card_preserves_static_prefix_and_isolates_non_owners() {
+    use monoagens_reason::{RuntimePluginStatus, RuntimeRenderSnapshot};
+    use std::collections::BTreeMap;
+
+    let plan = sample_plan(true, None);
+    let mut valve_toggles = BTreeMap::new();
+    valve_toggles.insert("budget_guard".to_owned(), true);
+    valve_toggles.insert("cedar_abac".to_owned(), true);
+    valve_toggles.insert("chain_brake".to_owned(), true);
+    valve_toggles.insert("line2_scope".to_owned(), true);
+    valve_toggles.insert("pending_approval".to_owned(), true);
+    valve_toggles.insert("proactive_cap".to_owned(), true);
+    valve_toggles.insert("quiet_hours".to_owned(), false);
+    valve_toggles.insert("taint_blocking".to_owned(), true);
+
+    let plugins = vec![
+        RuntimePluginStatus {
+            id: "telegram".to_owned(),
+            kind: Some("adapter".to_owned()),
+            state: "running".to_owned(),
+            needs: Vec::new(),
+            error_summary: None,
+        },
+        RuntimePluginStatus {
+            id: "whatsapp".to_owned(),
+            kind: Some("adapter".to_owned()),
+            state: "needs_setup".to_owned(),
+            needs: vec!["pairing".to_owned()],
+            error_summary: None,
+        },
+        RuntimePluginStatus {
+            id: "discord".to_owned(),
+            kind: Some("adapter".to_owned()),
+            state: "needs_setup".to_owned(),
+            needs: vec!["secret:DISCORD_BOT_TOKEN".to_owned()],
+            error_summary: None,
+        },
+        RuntimePluginStatus {
+            id: "web-search".to_owned(),
+            kind: Some("capability".to_owned()),
+            state: "failed".to_owned(),
+            needs: Vec::new(),
+            error_summary: Some("exited with status 1".to_owned()),
+        },
+    ];
+
+    let owner_extras = RenderExtras {
+        runtime: Some(RuntimeRenderSnapshot {
+            soul_name: Some("Mono".to_owned()),
+            soul_language: Some("id".to_owned()),
+            soul_timezone: Some("Asia/Jakarta".to_owned()),
+            caller_role: Some("owner".to_owned()),
+            caller_is_owner: true,
+            provider_id: Some("openai".to_owned()),
+            model_id: Some("gpt-5.4".to_owned()),
+            plugins: plugins.clone(),
+            valve_mode: Some("enforcing".to_owned()),
+            guest_access: Some(false),
+            valve_toggles: Some(valve_toggles.clone()),
+            rbac_fallback_role: Some("guest".to_owned()),
+            rbac_guest_can_converse: Some(false),
+            ..RuntimeRenderSnapshot::default()
+        }),
+        ..RenderExtras::default()
+    };
+
+    let guest_extras = RenderExtras {
+        runtime: Some(RuntimeRenderSnapshot {
+            soul_name: Some("Mono".to_owned()),
+            soul_language: Some("id".to_owned()),
+            soul_timezone: Some("Asia/Jakarta".to_owned()),
+            caller_role: Some("guest".to_owned()),
+            caller_is_owner: false,
+            provider_id: Some("openai".to_owned()),
+            model_id: Some("gpt-5.4".to_owned()),
+            plugins,
+            valve_mode: Some("enforcing".to_owned()),
+            guest_access: Some(false),
+            valve_toggles: Some(valve_toggles),
+            rbac_fallback_role: Some("guest".to_owned()),
+            rbac_guest_can_converse: Some(false),
+            ..RuntimeRenderSnapshot::default()
+        }),
+        ..RenderExtras::default()
+    };
+
+    let baseline = render_context_plan(&plan);
+    let owner_rendered = render_context_plan_with(&plan, &owner_extras);
+    let guest_rendered = render_context_plan_with(&plan, &guest_extras);
+
+    // static_prefix and static_prefix_digest MUST remain byte-identical!
+    assert_eq!(baseline.static_prefix, owner_rendered.static_prefix);
+    assert_eq!(baseline.static_prefix_digest, owner_rendered.static_prefix_digest);
+    assert_eq!(owner_rendered.static_prefix, guest_rendered.static_prefix);
+    assert_eq!(
+        owner_rendered.static_prefix_digest,
+        guest_rendered.static_prefix_digest
+    );
+
+    // Owner receives enriched zero-secret runtime self-awareness in dynamic [RUNTIME].
+    assert!(owner_rendered.dynamic_context.contains("tz=Asia/Jakarta"));
+    assert!(owner_rendered.dynamic_context.contains(
+        "plugins: [telegram=running, whatsapp=needs_setup(pairing), discord=needs_setup(secret:DISCORD_BOT_TOKEN), web-search=failed(exited with status 1)]"
+    ));
+    assert!(owner_rendered.dynamic_context.contains(
+        "valve: mode=enforcing guest_access=false toggles=[budget_guard=on, cedar_abac=on, chain_brake=on, line2_scope=on, pending_approval=on, proactive_cap=on, quiet_hours=off, taint_blocking=on]"
+    ));
+    assert!(
+        owner_rendered
+            .dynamic_context
+            .contains("rbac: fallback_role=guest guest_can_converse=false")
+    );
+
+    // Non-owner receives zero owner topology, timezone, plugins, valve toggles, or RBAC internals.
+    assert!(!guest_rendered.dynamic_context.contains("tz=Asia/Jakarta"));
+    assert!(!guest_rendered.dynamic_context.contains("plugins:"));
+    assert!(!guest_rendered.dynamic_context.contains("DISCORD_BOT_TOKEN"));
+    assert!(!guest_rendered.dynamic_context.contains("valve:"));
+    assert!(!guest_rendered.dynamic_context.contains("guest_access="));
+    assert!(!guest_rendered.dynamic_context.contains("rbac:"));
+    assert!(!guest_rendered.dynamic_context.contains("fallback_role="));
 }

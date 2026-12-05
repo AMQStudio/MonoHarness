@@ -52,8 +52,8 @@ use crate::client::{
 };
 use crate::clipboard::{ClipboardContent, copy_to_clipboard, read_clipboard_image_or_text};
 use crate::config::{
-    BUILTIN_PLUGIN_PRESETS, LocalChatStore, TuiPreferences, discover_builtin_binary,
-    find_builtin_preset, list_secret_keys, merged_plugin_ids,
+    LocalChatStore, TuiPreferences, all_plugin_presets, discover_builtin_binary,
+    find_plugin_preset, list_secret_keys, merged_plugin_ids,
 };
 use crate::doctor::{DoctorInput, format_report, run_doctor};
 use crate::effects::TuiEffects;
@@ -440,6 +440,7 @@ async fn connect_gateway(
                     },
                 );
                 for action in [
+                    crate::settings_runtime::SettingsAction::LoadConfigSchema,
                     crate::settings_runtime::SettingsAction::LoadConfigSnapshot,
                     crate::settings_runtime::SettingsAction::LoadRbacHints,
                 ] {
@@ -1785,8 +1786,8 @@ fn run_interactive_pair_subprocess(
                 ));
             }
         }
-    } else if let Some(preset) = find_builtin_preset(plugin_id) {
-        discover_builtin_binary(preset)
+    } else if let Some(preset) = find_plugin_preset(plugin_id) {
+        discover_builtin_binary(&preset)
             .ok_or_else(|| format!("binary '{}' for '{plugin_id}' not found", preset.binary))?
             .display()
             .to_string()
@@ -1971,8 +1972,8 @@ pub fn resolve_tui_paths(config_path: Option<&Path>) -> Result<ResolvedPaths, St
 
 /// Ensures built-in plugin presets count matches catalog.
 #[must_use]
-pub const fn builtin_plugin_count() -> usize {
-    BUILTIN_PLUGIN_PRESETS.len()
+pub fn builtin_plugin_count() -> usize {
+    all_plugin_presets().len()
 }
 
 #[cfg(test)]

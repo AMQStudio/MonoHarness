@@ -11,8 +11,10 @@ pub mod attachments;
 pub mod capabilities;
 pub mod clock;
 pub mod commands;
+pub mod concierge;
 pub mod config;
 pub mod config_keys;
+pub mod config_schema;
 pub mod cues;
 pub mod governance;
 pub mod identity;
@@ -21,6 +23,7 @@ pub mod logging;
 pub mod notices;
 pub mod owner;
 pub mod percept_commands;
+pub mod plugin_presets;
 pub mod plugins;
 pub mod preview;
 pub mod prequeue;
@@ -43,6 +46,11 @@ pub use attachments::{
 pub use capabilities::{CAPABILITY_CACHE_FILENAME, CapabilityCache, friendly_capability_label};
 pub use clock::{Clock, ClockTimeout, SystemClock, VirtualClock, run_with_clock_timeout};
 pub use commands::{CommandOutcome, CommandRegistry, CommandSpec};
+pub use concierge::{
+    CAP_CONFIG_INSPECT, CAP_CONFIG_SET, CAP_PEOPLE_MANAGE, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE,
+    CAP_STATUS_DIAGNOSE, CONCIERGE_BODY_ID, CONCIERGE_PLACE_ID, ConciergeBody,
+    concierge_capabilities, execute_concierge_action,
+};
 pub use config::{
     BodyPluginConfig, BodyTransportConfig, CONFIG_FILENAME, CURRENT_CONFIG_VERSION, ConfigError,
     DEFAULT_OPENAI_ENDPOINT, EmbedBackendKind, EmbedConfig, GatewayConfig, IdentityConfig,
@@ -52,7 +60,17 @@ pub use config::{
     load_config_file, load_or_init_gateway_env, parse_config_str, resolve_paths,
     resolve_paths_with, update_config_with_backup, write_default_config,
 };
+pub use config_schema::{
+    ApplyMode, CONFIG_SCHEMA_VERSION, ConfigSchema, EnumOption, ExcludedSetting,
+    SectionDescriptor, SettingDescriptor, SettingKind, SettingTier, apply_mode_for_key,
+    config_schema, find_setting, restart_required_keys,
+};
 pub use governance::{build_valve_config, build_valve_snapshot};
+pub use plugin_presets::{
+    PluginPreset, PluginTier, all_plugin_presets, discover_builtin_binary,
+    discover_builtin_binary_by_id, find_plugin_preset, known_plugin_preset_ids,
+    resolve_builtin_command,
+};
 pub use cues::{
     CueRecorder, DEFAULT_PROGRESS_NOTE_MS, DEFAULT_WORKING_CUE_MS, LifecycleCueEvent,
     LifecycleCueKind, WaitCueGuard, spawn_wait_cue_monitor,
@@ -110,10 +128,12 @@ pub use seams::{
 };
 pub use secrets::{
     ApprovalSecrets, AttachmentSecrets, ENV_APPROVAL_ATTESTATION_KEY, ENV_ATTACHMENT_MASTER_KEY,
-    GatewaySecrets, SecretsLoadError, is_forbidden_secret_key, load_approval_secrets,
-    load_attachment_secrets, load_gateway_secrets, load_plugin_env_secrets, load_provider_secrets,
-    load_secrets_toml_file, parse_plugin_env_secrets_str, parse_secrets_toml_str,
-    resolve_approval_mac_key, validate_no_inline_secrets_in_toml, validate_non_secret_file,
+    GatewaySecrets, SecretPresence, SecretsLoadError, env_secret_presence,
+    is_forbidden_secret_key, load_approval_secrets, load_attachment_secrets, load_gateway_secrets,
+    load_plugin_env_secrets, load_provider_secrets, load_secrets_toml_file,
+    parse_plugin_env_secrets_str, parse_secrets_toml_str, resolve_approval_mac_key,
+    secret_presence_map, secret_presence_map_with_env, validate_no_inline_secrets_in_toml,
+    validate_non_secret_file,
 };
 pub use supervisor::{
     FirstOutcome, PluginInfo, PluginState, PluginStateEvent, PluginSupervisor, RestartPolicy,

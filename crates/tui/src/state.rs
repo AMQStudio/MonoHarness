@@ -5,8 +5,8 @@ use std::path::Path;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use monoagens_gateway::{
-    CommandSpec, GatewayConfig, PluginConfig, ResolvedPaths,
-    RunLogLevel,
+    CommandSpec, ConfigSchema, GatewayConfig, PluginConfig, PluginPreset, PluginTier,
+    ResolvedPaths, RunLogLevel,
 };
 use monoagens_protocol::{ActionId, ActorId, Audience, HAct, PlaceId};
 use ratatui::layout::Rect;
@@ -18,8 +18,8 @@ use crate::attachments::{
 };
 
 use crate::config::{
-    BUILTIN_PLUGIN_PRESETS, LocalChatStore, SidebarMode, StoredChatMessagePreview, TuiPreferences,
-    config_dir_from_path, discover_builtin_binary, list_secret_keys,
+    LocalChatStore, SidebarMode, StoredChatMessagePreview, TuiPreferences, config_dir_from_path,
+    discover_builtin_binary, list_secret_keys,
 };
 use crate::core::hitmap::{HitMap, HitTarget, ScrollId};
 use crate::core::input::{PasteCollapseStore, PasteTarget, TextInput, sanitize_paste};
@@ -530,6 +530,10 @@ pub struct TuiAppState {
     pub should_quit: bool,
     pub paths: ResolvedPaths,
     pub gateway_cfg: GatewayConfig,
+    /// Declarative configuration schema fetched from `config.schema` (or compiled-in default).
+    pub config_schema: ConfigSchema,
+    /// Raw TOML snapshot of `monoagens.toml` for reading dynamically registered schema keys.
+    pub config_snapshot_toml: Option<toml::Value>,
     pub secrets_summary: SecretsUiSummary,
     /// `/log` overlay state and received runtime log entries.
     pub log: crate::log::LogView,
@@ -596,7 +600,15 @@ impl TuiAppState {
         }
 
         let keymap = crate::keybindings::KeyMap::load(&crate::keybindings::KeyMap::path_for_config(&paths.config_path));
-        let plugins = build_plugin_entries(&gateway_cfg, &paths);
+        let config_schema = monoagens_gateway::config_schema();
+        let config_snapshot_toml = std::fs::read_to_string(&paths.config_path)
+            .ok()
+            .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok());
+        let plugins = build_plugin_entries_with_presets(
+            &gateway_cfg,
+            &paths,
+            &config_schema.plugin_presets,
+        );
         let settings = SettingsModalState::default();
 
         let mut app = Self {
@@ -633,6 +645,8 @@ impl TuiAppState {
             should_quit: false,
             paths,
             gateway_cfg,
+            config_schema,
+            config_snapshot_toml,
             secrets_summary,
             log: crate::log::LogView::default(),
             catalog: crate::catalog_ui::CatalogUi::default(),
@@ -736,6 +750,18 @@ impl TuiAppState {
             .unwrap_or(&[])
     }
 
+    /// Looks up a built-in plugin preset from the active `config_schema` (falling back to the
+    /// compiled-in `monoagens_gateway::plugin_presets` registry).
+    #[must_use]
+    pub fn find_plugin_preset(&self, id: &str) -> Option<PluginPreset> {
+        self.config_schema
+            .plugin_presets
+            .iter()
+            .find(|p| p.id == id)
+            .cloned()
+            .or_else(|| monoagens_gateway::find_plugin_preset(id))
+    }
+
     /// Refreshes plugin entries from `gateway_cfg` while preserving live [`PluginUiState`].
     pub fn refresh_plugins_from_config(&mut self) {
         let prev_states: HashMap<String, PluginUiState> = self
@@ -743,7 +769,11 @@ impl TuiAppState {
             .iter()
             .map(|p| (p.id.clone(), p.state.clone()))
             .collect();
-        let mut next = build_plugin_entries(&self.gateway_cfg, &self.paths);
+        let mut next = build_plugin_entries_with_presets(
+            &self.gateway_cfg,
+            &self.paths,
+            &self.config_schema.plugin_presets,
+        );
         for item in &mut next {
             if let Some(prev) = prev_states.get(&item.id) {
                 item.state = prev.clone();
@@ -2869,6 +2899,17 @@ impl TuiAppState {
 /// Builds the merged list of configured plugins and built-in catalog presets.
 #[must_use]
 pub fn build_plugin_entries(cfg: &GatewayConfig, paths: &ResolvedPaths) -> Vec<PluginUiEntry> {
+    let presets = monoagens_gateway::all_plugin_presets();
+    build_plugin_entries_with_presets(cfg, paths, &presets)
+}
+
+/// Builds the merged list of configured plugins and catalog presets from `presets`.
+#[must_use]
+pub fn build_plugin_entries_with_presets(
+    cfg: &GatewayConfig,
+    paths: &ResolvedPaths,
+    presets: &[PluginPreset],
+) -> Vec<PluginUiEntry> {
     let cfg_dir = config_dir_from_path(&paths.config_path);
     let configured: Vec<PluginConfig> = cfg.effective_plugins();
     let mut out = Vec::new();
@@ -2876,6 +2917,10 @@ pub fn build_plugin_entries(cfg: &GatewayConfig, paths: &ResolvedPaths) -> Vec<P
 
     for p in configured {
         seen.insert(p.id.clone());
+        let tier = presets
+            .iter()
+            .find(|pr| pr.id == p.id)
+            .map_or(PluginTier::Production, |pr| pr.tier);
         let (command, socket_path) = match &p.transport {
             monoagens_gateway::BodyTransportConfig::Stdio { command, .. } => {
                 (Some(command.clone()), None)
@@ -2887,6 +2932,7 @@ pub fn build_plugin_entries(cfg: &GatewayConfig, paths: &ResolvedPaths) -> Vec<P
         out.push(PluginUiEntry {
             id: p.id.clone(),
             kind: p.kind,
+            tier,
             enabled: p.enabled,
             installed: true,
             state: PluginUiState::Stopped,
@@ -2899,27 +2945,24 @@ pub fn build_plugin_entries(cfg: &GatewayConfig, paths: &ResolvedPaths) -> Vec<P
         });
     }
 
-    for preset in BUILTIN_PLUGIN_PRESETS {
-        if seen.contains(preset.id) {
+    for preset in presets {
+        if seen.contains(&preset.id) {
             continue;
         }
         let discovered = discover_builtin_binary(preset).map(|p| p.display().to_string());
         out.push(PluginUiEntry {
-            id: preset.id.to_owned(),
+            id: preset.id.clone(),
             kind: preset.kind,
+            tier: preset.tier,
             enabled: false,
             installed: false,
             state: PluginUiState::Stopped,
             command: discovered,
             socket_path: None,
             config_path: cfg_dir.join("plugins").join(format!("{}.toml", preset.id)),
-            state_dir: paths.data_dir.join("plugins").join(preset.id),
-            dependencies: Vec::new(),
-            optional_dependencies: preset
-                .default_optional_deps
-                .iter()
-                .map(|s| (*s).to_owned())
-                .collect(),
+            state_dir: paths.data_dir.join("plugins").join(&preset.id),
+            dependencies: preset.dependencies.clone(),
+            optional_dependencies: preset.optional_dependencies.clone(),
         });
     }
 

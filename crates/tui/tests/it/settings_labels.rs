@@ -71,14 +71,14 @@ fn all_valve_toggles_show_friendly_label_with_canonical_id() {
     let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
     let expected = [
         "Allow Guests (valve.guest_access)",
-        "Cedar Access Rules (cedar_abac)",
-        "Privacy Boundary (line2_scope)",
-        "Untrusted Input Shield (taint_blocking)",
-        "Require Approval for Risky Actions (pending_approval)",
-        "Daily Token Budget Guard (budget_guard)",
-        "Auto-Wake Chain Brake (chain_brake)",
-        "Quiet Hours (quiet_hours)",
-        "Daily Proactive Cap (proactive_cap)",
+        "Cedar Access Rules (valve.cedar_abac)",
+        "Privacy Boundary (valve.line2_scope)",
+        "Untrusted Input Shield (valve.taint_blocking)",
+        "Require Approval for Risky Actions (valve.pending_approval)",
+        "Daily Token Budget Guard (valve.budget_guard)",
+        "Auto-Wake Chain Brake (valve.chain_brake)",
+        "Quiet Hours (valve.quiet_hours)",
+        "Daily Proactive Cap (valve.proactive_cap)",
     ];
     for needle in expected {
         assert!(
@@ -96,8 +96,8 @@ fn all_valve_toggles_show_friendly_label_with_canonical_id() {
         state.render_settings_overlay(area, buf, &palette, &mut hit);
     });
     harness.assert_text_in_rect(hit.settings_area, "Allow Guests (valve.guest_access)");
-    harness.assert_text_in_rect(hit.settings_area, "Cedar Access Rules (cedar_abac)");
-    harness.assert_text_in_rect(hit.settings_area, "Privacy Boundary (line2_scope)");
+    harness.assert_text_in_rect(hit.settings_area, "Cedar Access Rules (valve.cedar_abac)");
+    harness.assert_text_in_rect(hit.settings_area, "Privacy Boundary (valve.line2_scope)");
 }
 
 #[test]
@@ -271,7 +271,7 @@ fn live_config_snapshot_and_mouse_scroll_and_tab_clicks_work_cleanly() {
 #[test]
 fn every_config_key_has_a_settings_row_editor_or_documented_exclusion() {
     use monoagens_tui::settings::{RowsCtx, all_settings_rows};
-    use monoagens_tui::settings_fields::{COVERAGE_EXCLUSIONS, EDITOR_COVERAGE, tui_keys};
+    use monoagens_tui::settings_fields::{schema_exclusions, tui_keys};
     let dir = TempDir::new().expect("temp dir");
     let state = make_state(&dir);
     let providers: Vec<monoagens_tui::settings::ProviderSummary> = Vec::new();
@@ -285,8 +285,12 @@ fn every_config_key_has_a_settings_row_editor_or_documented_exclusion() {
         providers: &providers,
         bindings: &bindings,
         model_name: &state.model_name,
+        schema: &state.config_schema,
+        show_advanced: true,
+        config_raw: state.config_snapshot_toml.as_ref(),
     };
     let row_ids: Vec<String> = all_settings_rows(&ctx).into_iter().map(|(_, r)| r.id).collect();
+    let exclusions = schema_exclusions(&state.config_schema);
     let mut keys: Vec<String> = monoagens_gateway::config_keys::CONFIG_KEYS
         .iter()
         .map(|k| (*k).to_owned())
@@ -304,11 +308,16 @@ fn every_config_key_has_a_settings_row_editor_or_documented_exclusion() {
         } else {
             vec![key.clone()]
         };
+        let managed_by_hub = state
+            .config_schema
+            .settings
+            .iter()
+            .any(|d| d.key == *key && d.managed_by_view.is_some());
         let covered = expanded.iter().all(|k| {
             row_ids.iter().any(|id| id == k || id == &k.replace("secrets.", ""))
                 || row_ids.iter().any(|id| id == &format!("secrets.{k}"))
-        }) || EDITOR_COVERAGE.iter().any(|(k, _)| k == key)
-            || COVERAGE_EXCLUSIONS.iter().any(|(k, _)| k == key)
+        }) || managed_by_hub
+            || exclusions.iter().any(|e| e.key == *key && !e.reason.trim().is_empty())
             || row_ids.iter().any(|id| key.starts_with(&format!("{id}.")));
         if !covered {
             missing.push(key.clone());
@@ -375,4 +384,242 @@ fn patch_to_file_preserves_comments_writes_bak_and_keybindings_help_and_conv_pre
         "expected restart-required toast, got: {}",
         toast.text
     );
+}
+
+#[test]
+fn two_tier_primary_advanced_toggle_and_plugin_tiers_work_via_keyboard_and_mouse() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("temp dir");
+    let mut state = make_state(&dir);
+    assert!(!state.settings.show_advanced, "show_advanced must default to false");
+
+    // 1. Default Soul & Brain tab shows Primary soul basics and hides Advanced knobs.
+    state.open_settings_at(SettingsTab::SoulBrain);
+    let soul_primary: Vec<String> = state.visible_settings_rows().into_iter().map(|r| r.id).collect();
+    assert!(soul_primary.contains(&"soul.name".to_owned()));
+    assert!(soul_primary.contains(&"soul.language".to_owned()));
+    assert!(soul_primary.contains(&"soul.timezone".to_owned()));
+    assert!(!soul_primary.contains(&"soul.seed".to_owned()));
+    assert!(!soul_primary.contains(&"embed.dim_d".to_owned()));
+
+    // 2. Default Model tab hides output_limit_param and usage_paths.
+    state.open_settings_at(SettingsTab::Model);
+    let model_primary: Vec<String> = state.visible_settings_rows().into_iter().map(|r| r.id).collect();
+    assert!(model_primary.contains(&"model.provider".to_owned()));
+    assert!(model_primary.contains(&"model.model".to_owned()));
+    assert!(model_primary.contains(&"model.daily_token_budget".to_owned()));
+    assert!(!model_primary.contains(&"model.output_limit_param".to_owned()));
+    assert!(!model_primary.contains(&"model.usage_paths.input_tokens".to_owned()));
+
+    // 3. Default Runtime tab hides runtime.action_timeout_ms.
+    state.open_settings_at(SettingsTab::Runtime);
+    let rt_primary: Vec<String> = state.visible_settings_rows().into_iter().map(|r| r.id).collect();
+    assert!(!rt_primary.contains(&"runtime.action_timeout_ms".to_owned()));
+
+    // 4. Default Plugins tab shows Production presets and hides Experimental presets.
+    state.open_settings_at(SettingsTab::Plugins);
+    let plg_primary: Vec<String> = state.visible_settings_rows().into_iter().map(|r| r.id).collect();
+    for prod in ["plugin.telegram", "plugin.whatsapp", "plugin.web-search", "plugin.workspace", "plugin.pdf-reader", "plugin.mcp-bridge", "plugin.cli"] {
+        assert!(plg_primary.contains(&prod.to_owned()), "expected Production preset {prod}");
+    }
+    for exp in ["plugin.a2a-bridge", "plugin.ros2-bridge", "plugin.voice", "plugin.sim-actuator"] {
+        assert!(!plg_primary.contains(&exp.to_owned()), "Experimental preset {exp} must be hidden by default");
+    }
+
+    // 5. Pressing 'a' toggles Show Advanced ON and reveals Experimental plugins & Advanced settings.
+    state.handle_key_event(key_press(KeyCode::Char('a'), KeyModifiers::NONE));
+    assert!(state.settings.show_advanced);
+    let plg_adv: Vec<String> = state.visible_settings_rows().into_iter().map(|r| r.id).collect();
+    for exp in ["plugin.a2a-bridge", "plugin.ros2-bridge", "plugin.voice", "plugin.sim-actuator"] {
+        assert!(plg_adv.contains(&exp.to_owned()), "Experimental preset {exp} must appear when Show Advanced is ON");
+    }
+
+    state.open_settings_at(SettingsTab::SoulBrain);
+    let soul_adv: Vec<String> = state.visible_settings_rows().into_iter().map(|r| r.id).collect();
+    assert!(soul_adv.contains(&"soul.seed".to_owned()));
+    assert!(soul_adv.contains(&"embed.dim_d".to_owned()));
+
+    // 6. Clicking the rendered "[Show Advanced: ON (a)]" button toggles it back OFF.
+    let palette = ThemePalette::for_preset_with_no_color(ThemePreset::Titanium, true);
+    let mut harness = TuiTestHarness::new(104, 30);
+    let mut hit = HitRegions::default();
+    let mut hitmap = HitMap::default();
+    harness.draw_with(|area, buf| {
+        hit.clear();
+        hitmap.clear();
+        state.render_settings_overlay_with_hitmap(area, buf, &palette, &mut hit, &mut hitmap);
+    });
+    harness.assert_text_in_rect(hit.settings_area, "Show Advanced: ON");
+    let mut btn_coord = None;
+    for y in hit.settings_area.y..hit.settings_area.bottom() {
+        for x in hit.settings_area.x..hit.settings_area.right() {
+            if matches!(
+                hitmap.hit_test(x, y),
+                Some(monoagens_tui::core::hitmap::HitTarget::Button(id)) if id == "settings.toggle_advanced"
+            ) {
+                btn_coord = Some((x, y));
+                break;
+            }
+        }
+        if btn_coord.is_some() {
+            break;
+        }
+    }
+    let (bx, by) = btn_coord.expect("Show Advanced toggle button hit rect");
+    let _ = state.handle_settings_mouse(mouse_click(bx, by), &hitmap);
+    assert!(!state.settings.show_advanced);
+    let soul_primary_again: Vec<String> = state.visible_settings_rows().into_iter().map(|r| r.id).collect();
+    assert!(!soul_primary_again.contains(&"soul.seed".to_owned()));
+}
+
+#[test]
+fn slash_search_and_ctrl_k_palette_auto_reveal_advanced_settings_and_render_apply_badges() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("temp dir");
+    let mut state = make_state(&dir);
+    let palette = ThemePalette::for_preset_with_no_color(ThemePreset::Titanium, true);
+
+    // 1. Live vs Restart required badges render directly from schema metadata on rows and footer.
+    state.open_settings_row(SettingsTab::SoulBrain, "soul.language");
+    let mut harness = TuiTestHarness::new(110, 32);
+    let mut hit = HitRegions::default();
+    harness.draw_with(|area, buf| {
+        hit.clear();
+        state.render_settings_overlay(area, buf, &palette, &mut hit);
+    });
+    harness.assert_text_in_rect(hit.settings_area, "[Live]");
+
+    state.open_settings_row(SettingsTab::Runtime, "runtime.action_timeout_ms");
+    harness.draw_with(|area, buf| {
+        hit.clear();
+        state.render_settings_overlay(area, buf, &palette, &mut hit);
+    });
+    harness.assert_text_in_rect(hit.settings_area, "[Restart required]");
+    harness.assert_text_in_rect(hit.settings_area, "[Advanced]");
+
+    // 2. With Show Advanced OFF, pressing '/' and typing 'seed' reveals soul.seed tagged [Advanced],
+    //    and Esc restores clean Primary view.
+    state.settings.show_advanced = false;
+    state.open_settings_at(SettingsTab::Appearance);
+    state.handle_key_event(key_press(KeyCode::Char('/'), KeyModifiers::NONE));
+    for c in "seed".chars() {
+        state.handle_key_event(key_press(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    let hits = state.visible_settings_rows();
+    assert!(hits.iter().any(|r| r.id == "soul.seed"), "expected soul.seed in / search hits: {hits:?}");
+    harness.draw_with(|area, buf| {
+        hit.clear();
+        state.render_settings_overlay(area, buf, &palette, &mut hit);
+    });
+    harness.assert_text_in_rect(hit.settings_area, "soul.seed");
+    harness.assert_text_in_rect(hit.settings_area, "[Advanced]");
+
+    // Esc clears search and restores clean Primary view with show_advanced still false.
+    state.handle_key_event(key_press(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(state.settings.open);
+    assert!(state.settings.search_query.is_empty());
+    assert!(!state.settings.show_advanced);
+    assert!(!state.visible_settings_rows().iter().any(|r| r.id == "soul.seed"));
+
+    // 3. With Show Advanced OFF, Ctrl+K typing 'usage_paths' and pressing Enter opens /settings
+    //    directly on that Advanced row with show_advanced auto-revealed.
+    state.settings.close();
+    state.settings.show_advanced = false;
+    state.handle_key_event(key_press(KeyCode::Char('k'), KeyModifiers::CONTROL));
+    assert!(state.ux.palette.is_some());
+    for c in "usage_paths".chars() {
+        state.handle_key_event(key_press(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(state.settings.open);
+    assert!(state.settings.show_advanced, "Ctrl+K jump to Advanced setting must auto-reveal Advanced");
+    assert_eq!(state.settings.tab, SettingsTab::Model);
+    let sel_row = &state.visible_settings_rows()[state.settings.selected_index];
+    assert!(sel_row.id.starts_with("model.usage_paths."), "unexpected selected row: {}", sel_row.id);
+}
+
+#[test]
+fn typed_editors_and_dynamic_schema_descriptor_work_without_hand_coded_rows() {
+    use monoagens_gateway::{ApplyMode, SettingDescriptor, SettingKind, SettingTier};
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("temp dir");
+    let mut state = make_state(&dir);
+
+    // 1. Dynamically registered schema descriptor auto-appears in /settings with its typed editor.
+    state.config_schema.settings.push(SettingDescriptor {
+        key: "soul.dynamic_flag".to_owned(),
+        label: "Dynamic Flag".to_owned(),
+        description: "Auto-discovered flag from config.schema.".to_owned(),
+        section: "soul".to_owned(),
+        subsection: "Soul Identity".to_owned(),
+        kind: SettingKind::Bool,
+        tier: SettingTier::Primary,
+        apply_mode: ApplyMode::Live,
+        default_value: Some(json!(true)),
+        optional: false,
+        managed_by_view: None,
+        security_sensitive: false,
+    });
+    state.open_settings_at(SettingsTab::SoulBrain);
+    let dyn_row = state
+        .visible_settings_rows()
+        .into_iter()
+        .find(|r| r.id == "soul.dynamic_flag")
+        .expect("dynamic schema descriptor must auto-appear");
+    assert_eq!(dyn_row.label, "Dynamic Flag (soul.dynamic_flag)");
+    assert_eq!(dyn_row.description, "Auto-discovered flag from config.schema.");
+    assert_eq!(dyn_row.apply_mode, Some(ApplyMode::Live));
+
+    // 2. Masked Secret with Ctrl+R reveal toggles mask state on schema-backed Secret descriptor.
+    state.open_settings_row(SettingsTab::Providers, "embed_api_key");
+    state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(state.settings.editing.as_ref().expect("secret editor").masked);
+    state.handle_key_event(key_press(KeyCode::Char('r'), KeyModifiers::CONTROL));
+    assert!(!state.settings.editing.as_ref().expect("secret editor").masked);
+    state.handle_key_event(key_press(KeyCode::Esc, KeyModifiers::NONE));
+
+    // 3. Number range check rejects out-of-range value cleanly.
+    state.open_settings_row(SettingsTab::Runtime, "runtime.hook_timeout_ms");
+    state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    let edit = state.settings.editing.as_mut().expect("number editor");
+    edit.buffer = "999999".to_owned();
+    edit.input.set_value("999999");
+    state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(
+        state.toast.as_ref().is_some_and(|t| t.is_error && t.text.contains("1..=60000")),
+        "expected range error toast, got: {:?}",
+        state.toast
+    );
+
+    // 4. List reorder works via ItemEditor on schema-backed List setting (embed.args).
+    state.open_settings_row(SettingsTab::SoulBrain, "embed.args");
+    state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(state.settings.items.is_some(), "expected list ItemEditor for embed.args");
+    state.handle_key_event(key_press(KeyCode::Esc, KeyModifiers::NONE));
+
+    // 5. Guided plugin install uses unified Gateway build_hint when binary is missing.
+    state.config_schema.plugin_presets.push(monoagens_gateway::PluginPreset {
+        id: "missing-test-plugin".to_owned(),
+        display_name: "Missing Test".to_owned(),
+        description: "Test preset".to_owned(),
+        kind: monoagens_gateway::PluginKind::Capability,
+        tier: monoagens_gateway::PluginTier::Production,
+        binary: "definitely-nonexistent-monoagens-bin".to_owned(),
+        default_args: Vec::new(),
+        dependencies: Vec::new(),
+        optional_dependencies: Vec::new(),
+        secret_hints: Vec::new(),
+        needs_pairing: false,
+        build_hint: "cargo build -p missing-test-plugin".to_owned(),
+    });
+    state.refresh_plugins_from_config();
+    state.open_settings_row(SettingsTab::Plugins, "plugin.missing-test-plugin");
+    state.handle_key_event(key_press(KeyCode::Char('i'), KeyModifiers::NONE));
+    let flow = state.settings.install.as_ref().expect("install flow opened");
+    assert!(flow.command.is_none());
+    assert!(flow.hint.contains("cargo build -p missing-test-plugin"));
+    state.handle_key_event(key_press(KeyCode::Esc, KeyModifiers::NONE));
+
+    // Confirmed remove asks before removing.
+    state.handle_key_event(key_press(KeyCode::Char('d'), KeyModifiers::NONE));
+    assert!(state.settings.confirm.is_some(), "remove must ask confirmation first");
+    state.handle_key_event(key_press(KeyCode::Char('n'), KeyModifiers::NONE));
+    assert!(state.settings.confirm.is_none());
 }

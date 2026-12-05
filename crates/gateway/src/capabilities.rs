@@ -63,6 +63,12 @@ fn curated_capability_label(id: &str) -> Option<&'static str> {
         "pdf.read_page" => "Read PDF Pages",
         "pdf.search" => "Search PDFs",
         "pdf.delete" => "Delete PDFs",
+        "system.config_inspect" => "Inspect Settings",
+        "system.status_diagnose" => "Diagnose Status",
+        "system.config_set" => "Change Settings",
+        "system.plugin_manage" => "Manage Plugins",
+        "system.rbac_manage" => "Manage Roles & Permissions",
+        "system.people_manage" => "Manage People & Links",
         _ => return None,
     })
 }
@@ -184,6 +190,18 @@ mod tests {
         assert_eq!(friendly_capability_label("agent.converse"), "Allow Conversation");
         assert_eq!(friendly_capability_label("chat.speak"), "Send Messages");
         assert_eq!(friendly_capability_label("approval.prompt"), "Approval Prompts");
+        assert_eq!(friendly_capability_label("system.config_inspect"), "Inspect Settings");
+        assert_eq!(friendly_capability_label("system.status_diagnose"), "Diagnose Status");
+        assert_eq!(friendly_capability_label("system.config_set"), "Change Settings");
+        assert_eq!(friendly_capability_label("system.plugin_manage"), "Manage Plugins");
+        assert_eq!(
+            friendly_capability_label("system.rbac_manage"),
+            "Manage Roles & Permissions"
+        );
+        assert_eq!(
+            friendly_capability_label("system.people_manage"),
+            "Manage People & Links"
+        );
         assert_eq!(friendly_capability_label("mcp.github.create_issue"), "Create Issue");
         assert_eq!(friendly_capability_label("custom.foo_bar"), "Foo Bar");
         assert_eq!(friendly_capability_label("single"), "Single");

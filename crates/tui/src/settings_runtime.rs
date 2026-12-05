@@ -3,6 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use monoagens_gateway::ConfigSchema;
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc};
 
@@ -34,6 +35,8 @@ pub enum SettingsAction {
     /// Reads the live gateway configuration snapshot (`config.get`) so attached TUIs match the
     /// daemon.
     LoadConfigSnapshot,
+    /// Fetches the declarative configuration schema (`config.schema`) from the connected gateway.
+    LoadConfigSchema,
     /// First-run wizard connection test: lists the provider's models with `key` (no gateway
     /// is running yet).
     WizardTest {
@@ -68,7 +71,7 @@ impl std::fmt::Debug for SecretText {
 }
 
 /// Answers folded into the state by [`crate::TuiAppState::on_settings_event`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SettingsEvent {
     /// A write finished.
     Done {
@@ -80,6 +83,8 @@ pub enum SettingsEvent {
     Pairing(PairingEvent),
     /// Live configuration snapshot returned by `config.get`.
     ConfigLoaded(Value),
+    /// Declarative configuration schema returned by `config.schema`.
+    ConfigSchemaLoaded(Box<ConfigSchema>),
     /// Known capability ids, full `capabilities.list` payload, and seen actors for RBAC pickers.
     RbacHints {
         capabilities: Vec<String>,
@@ -182,6 +187,14 @@ pub async fn run_settings_action(
         }
         SettingsAction::LoadConfigSnapshot => match client.config_get().await {
             Ok(val) => send(SettingsEvent::ConfigLoaded(val)),
+            Err(e) => send(SettingsEvent::Done {
+                ok: String::new(),
+                restart_required: Vec::new(),
+                result: Err(e.message),
+            }),
+        },
+        SettingsAction::LoadConfigSchema => match client.config_schema().await {
+            Ok(schema) => send(SettingsEvent::ConfigSchemaLoaded(Box::new(schema))),
             Err(e) => send(SettingsEvent::Done {
                 ok: String::new(),
                 restart_required: Vec::new(),

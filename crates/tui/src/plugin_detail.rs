@@ -10,11 +10,11 @@ use ratatui::text::{Line, Span};
 use serde_json::{Value, json};
 use unicode_width::UnicodeWidthStr;
 
-use monoagens_gateway::{BodyTransportConfig, PluginKind};
+use monoagens_gateway::{ApplyMode, BodyTransportConfig, PluginKind, SettingTier};
 
 use crate::config::{
     DynamicTomlDoc, DynamicTomlValue, config_dir_from_path, discover_builtin_binary,
-    find_builtin_preset,
+    find_plugin_preset,
 };
 use crate::core::hitmap::{HitMap, HitTarget, ScrollId};
 use crate::core::overlay::{OverlayId, is_key_press};
@@ -34,7 +34,7 @@ use crate::widgets::scrollbar::render_vertical_scrollbar;
 /// Plugins whose binary has a `pair` subcommand.
 #[must_use]
 pub fn can_pair(plugin_id: &str) -> bool {
-    plugin_id == "whatsapp"
+    find_plugin_preset(plugin_id).is_some_and(|p| p.needs_pairing) || plugin_id == "whatsapp"
 }
 
 /// Environment variables a plugin's arguments name (`--token-env NAME`, `--xxx-env=NAME`).
@@ -72,8 +72,9 @@ impl TuiAppState {
             .find(|p| p.id == plugin_id);
         let args: Vec<String> = match configured.map(|p| p.transport) {
             Some(BodyTransportConfig::Stdio { args, .. }) => args,
-            _ => find_builtin_preset(plugin_id)
-                .map(|p| p.default_args.iter().map(|s| (*s).to_owned()).collect())
+            _ => self
+                .find_plugin_preset(plugin_id)
+                .map(|p| p.default_args)
                 .unwrap_or_default(),
         };
         env_names_in_args(&args)
@@ -130,10 +131,12 @@ impl TuiAppState {
         let entry = self.plugins.iter().find(|p| p.id == pid);
         let row = |id: &str, label: &str, desc: &str, value: V| SettingRow {
             id: id.to_owned(),
-            section: "Plugin",
+            section: "Plugin".to_owned(),
             label: label.to_owned(),
             description: desc.to_owned(),
             value,
+            tier: SettingTier::Primary,
+            apply_mode: Some(ApplyMode::Live),
         };
         let mut rows = Vec::new();
         let (state_text, running) = match entry.map(|p| &p.state) {
@@ -627,20 +630,20 @@ impl TuiAppState {
 
     /// Starts the guided install of catalog plugin `plugin_id`.
     pub(crate) fn begin_install(&mut self, plugin_id: &str) {
-        let Some(preset) = find_builtin_preset(plugin_id) else {
+        let Some(preset) = self.find_plugin_preset(plugin_id) else {
             self.set_toast(format!("Plugin '{plugin_id}' has no built-in preset"), true);
             return;
         };
-        let found = discover_builtin_binary(preset).map(|p| p.display().to_string());
+        let found = discover_builtin_binary(&preset).map(|p| p.display().to_string());
         let hint = format!(
-            "Build it with: cargo build -p {} (or put '{}' on PATH)",
-            preset.binary, preset.binary
+            "Build it with: {} (or put '{}' on PATH)",
+            preset.build_hint, preset.binary
         );
         self.settings.install = Some(InstallFlow {
             plugin_id: plugin_id.to_owned(),
             kind: preset.kind,
             command: found,
-            binary: preset.binary.to_owned(),
+            binary: preset.binary,
             enable: true,
             hint,
         });
@@ -673,17 +676,17 @@ impl TuiAppState {
                     return Vec::new();
                 };
                 self.settings.install = None;
-                let preset = find_builtin_preset(&flow.plugin_id);
+                let preset = self.find_plugin_preset(&flow.plugin_id);
                 let args: Vec<String> = preset
-                    .map(|p| p.default_args.iter().map(|s| (*s).to_owned()).collect())
+                    .as_ref()
+                    .map(|p| p.default_args.clone())
+                    .unwrap_or_default();
+                let deps: Vec<String> = preset
+                    .as_ref()
+                    .map(|p| p.dependencies.clone())
                     .unwrap_or_default();
                 let opt: Vec<String> = preset
-                    .map(|p| {
-                        p.default_optional_deps
-                            .iter()
-                            .map(|s| (*s).to_owned())
-                            .collect()
-                    })
+                    .map(|p| p.optional_dependencies)
                     .unwrap_or_default();
                 let patch = json!({ "plugins": { flow.plugin_id.clone(): {
                     "enabled": flow.enable,
@@ -691,6 +694,7 @@ impl TuiAppState {
                     "transport": "stdio",
                     "command": cmd,
                     "args": args,
+                    "dependencies": deps,
                     "optional_dependencies": opt,
                 }}});
                 return self.submit_patch(patch, format!("Installed plugin '{}'", flow.plugin_id));

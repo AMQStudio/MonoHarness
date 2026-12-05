@@ -9,7 +9,7 @@ use crate::sync_util::UnpoisonedMutexExt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use monoagens_core::{Input, ModelPurpose};
 use monoagens_reason::model::catalog::{self, CatalogEntry};
@@ -111,21 +111,35 @@ pub struct ReloadReport {
     pub restart_required: Vec<String>,
 }
 
+/// Signals the in-process `builtin-concierge` task to exit when the last caller-owned
+/// [`GatewayOwner`] drops.
+struct ConciergeShutdownGuard {
+    shutdown_tx: tokio::sync::watch::Sender<bool>,
+}
+
+impl Drop for ConciergeShutdownGuard {
+    fn drop(&mut self) {
+        let _ = self.shutdown_tx.send(true);
+    }
+}
+
 /// Typed control surface of the lock-holding gateway process.
 pub struct GatewayOwner {
     handle: GatewayHandle,
     supervisor: PluginSupervisor,
     runlog: RunLog,
     mode: OwnerMode,
-    config: Mutex<GatewayConfig>,
+    config: Arc<Mutex<GatewayConfig>>,
     config_path: PathBuf,
     secrets_path: PathBuf,
     data_dir: PathBuf,
     owner_actor: ActorId,
-    secrets_digest: Mutex<Option<[u8; 32]>>,
-    jobs: crate::governance::Jobs,
-    approvals: tokio::sync::Mutex<ApprovalsCache>,
-    approvals_full_replays: std::sync::atomic::AtomicUsize,
+    secrets_digest: Arc<Mutex<Option<[u8; 32]>>>,
+    jobs: Arc<crate::governance::Jobs>,
+    approvals: Arc<tokio::sync::Mutex<ApprovalsCache>>,
+    approvals_full_replays: Arc<std::sync::atomic::AtomicUsize>,
+    concierge_ready: tokio::sync::watch::Receiver<bool>,
+    concierge_guard: Option<Arc<ConciergeShutdownGuard>>,
 }
 
 /// Pending approvals derived from the event log, kept between `approvals.list` polls.
@@ -139,22 +153,79 @@ struct ApprovalsCache {
 impl GatewayOwner {
     #[must_use]
     pub fn new(p: OwnerParams) -> Self {
+        p.handle.attach_plugin_supervisor(p.supervisor.clone());
         let secrets_digest = secrets_toml_digest(&p.secrets_path);
-        Self {
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let (ready_tx, ready_rx) = tokio::sync::watch::channel(false);
+        let owner = Self {
             handle: p.handle,
             supervisor: p.supervisor,
             runlog: p.runlog,
             mode: p.mode,
-            config: Mutex::new(p.config),
+            config: Arc::new(Mutex::new(p.config)),
             config_path: p.config_path,
             secrets_path: p.secrets_path,
             data_dir: p.data_dir,
             owner_actor: p.owner_actor,
-            secrets_digest: Mutex::new(secrets_digest),
-            jobs: crate::governance::Jobs::default(),
-            approvals: tokio::sync::Mutex::new(ApprovalsCache::default()),
-            approvals_full_replays: std::sync::atomic::AtomicUsize::new(0),
+            secrets_digest: Arc::new(Mutex::new(secrets_digest)),
+            jobs: Arc::new(crate::governance::Jobs::default()),
+            approvals: Arc::new(tokio::sync::Mutex::new(ApprovalsCache::default())),
+            approvals_full_replays: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            concierge_ready: ready_rx,
+            concierge_guard: Some(Arc::new(ConciergeShutdownGuard { shutdown_tx })),
+        };
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let concierge_handle = owner.clone_without_guard();
+            crate::concierge::spawn_concierge_body(concierge_handle, shutdown_rx, ready_tx);
         }
+        owner
+    }
+
+    fn clone_without_guard(&self) -> Self {
+        Self {
+            handle: self.handle.clone(),
+            supervisor: self.supervisor.clone(),
+            runlog: self.runlog.clone(),
+            mode: self.mode,
+            config: Arc::clone(&self.config),
+            config_path: self.config_path.clone(),
+            secrets_path: self.secrets_path.clone(),
+            data_dir: self.data_dir.clone(),
+            owner_actor: self.owner_actor.clone(),
+            secrets_digest: Arc::clone(&self.secrets_digest),
+            jobs: Arc::clone(&self.jobs),
+            approvals: Arc::clone(&self.approvals),
+            approvals_full_replays: Arc::clone(&self.approvals_full_replays),
+            concierge_ready: self.concierge_ready.clone(),
+            concierge_guard: None,
+        }
+    }
+
+    /// Waits until the built-in in-process `builtin-concierge` Waist-2 body has finished
+    /// `body/discover` registration on the gateway router.
+    pub async fn wait_concierge_ready(&self) {
+        let mut rx = self.concierge_ready.clone();
+        if *rx.borrow() {
+            return;
+        }
+        let _ = rx.wait_for(|ready| *ready).await;
+    }
+
+    /// Cleanly shuts down the built-in concierge body, supervised plugins, and gateway handle.
+    pub async fn shutdown(&self) {
+        if let Some(guard) = &self.concierge_guard {
+            let _ = guard.shutdown_tx.send(true);
+        }
+        self.handle
+            .router()
+            .shutdown_body(
+                &BodyId::new(crate::concierge::CONCIERGE_BODY_ID),
+                "gateway owner shutdown",
+                500,
+            )
+            .await;
+        self.supervisor.shutdown().await;
+        self.handle.shutdown().await;
     }
 
     /// Pending approvals, maintained incrementally: an idle poll only asks the store for events
@@ -879,6 +950,14 @@ impl GatewayOwner {
         Ok(json!({ "applied": res.applied }))
     }
 
+    /// `config.schema`: returns the versioned declarative configuration schema registry
+    /// (sections, settings with types/tiers/apply modes, exclusions, and built-in plugin presets).
+    #[must_use]
+    pub fn config_schema(&self) -> Value {
+        serde_json::to_value(crate::config_schema::config_schema())
+            .expect("config schema serialization is infallible")
+    }
+
     /// `config.get`: `{path, toml}` with the raw file text (comments included).
     pub fn config_get(&self) -> Result<Value, AdminError> {
         let raw = std::fs::read_to_string(&self.config_path)
@@ -958,7 +1037,7 @@ impl GatewayOwner {
     ) -> Result<ReloadReport, AdminError> {
         let old = self.config_snapshot();
         let mut report = ReloadReport {
-            restart_required: diff_restart_required_keys(&old, &new_cfg),
+            restart_required: crate::config_schema::restart_required_keys(&old, &new_cfg),
             ..ReloadReport::default()
         };
 
@@ -1239,93 +1318,6 @@ fn write_secrets_doc_private(path: &std::path::Path, doc: &toml_edit::DocumentMu
     f.sync_all()?;
     drop(f);
     std::fs::rename(&tmp, path)
-}
-
-/// Computes dotted keys that changed between `old` and `new_cfg` but cannot be hot-reloaded
-/// in place without restarting the gateway.
-fn diff_restart_required_keys(old: &GatewayConfig, new_cfg: &GatewayConfig) -> Vec<String> {
-    let mut keys = Vec::new();
-    let mut check = |changed: bool, key: &str| {
-        if changed {
-            keys.push(key.to_owned());
-        }
-    };
-
-    check(old.data_dir != new_cfg.data_dir, "data_dir");
-
-    check(old.soul.seed != new_cfg.soul.seed, "soul.seed");
-    check(old.soul.core_config != new_cfg.soul.core_config, "soul.core_config");
-    check(old.soul.model_path != new_cfg.soul.model_path, "soul.model_path");
-    check(
-        old.soul.expected_blake3 != new_cfg.soul.expected_blake3,
-        "soul.expected_blake3",
-    );
-    check(
-        old.soul.online_adaptation != new_cfg.soul.online_adaptation,
-        "soul.online_adaptation",
-    );
-
-    check(
-        old.runtime.hook_timeout_ms != new_cfg.runtime.hook_timeout_ms,
-        "runtime.hook_timeout_ms",
-    );
-    check(
-        old.runtime.action_timeout_ms != new_cfg.runtime.action_timeout_ms,
-        "runtime.action_timeout_ms",
-    );
-    check(
-        old.runtime.model_timeout_ms != new_cfg.runtime.model_timeout_ms,
-        "runtime.model_timeout_ms",
-    );
-    check(
-        old.runtime.model_max_retries != new_cfg.runtime.model_max_retries,
-        "runtime.model_max_retries",
-    );
-    check(
-        old.runtime.working_cue_ms != new_cfg.runtime.working_cue_ms,
-        "runtime.working_cue_ms",
-    );
-    check(
-        old.runtime.progress_note_ms != new_cfg.runtime.progress_note_ms,
-        "runtime.progress_note_ms",
-    );
-    check(
-        old.runtime.body_shutdown_grace_ms != new_cfg.runtime.body_shutdown_grace_ms,
-        "runtime.body_shutdown_grace_ms",
-    );
-    check(
-        old.runtime.burst_debounce_ms != new_cfg.runtime.burst_debounce_ms,
-        "runtime.burst_debounce_ms",
-    );
-    check(
-        old.runtime.burst_max_wait_ms != new_cfg.runtime.burst_max_wait_ms,
-        "runtime.burst_max_wait_ms",
-    );
-
-    check(old.embed.backend != new_cfg.embed.backend, "embed.backend");
-    check(old.embed.model_ver != new_cfg.embed.model_ver, "embed.model_ver");
-    check(old.embed.dim_d != new_cfg.embed.dim_d, "embed.dim_d");
-    check(old.embed.timeout_ms != new_cfg.embed.timeout_ms, "embed.timeout_ms");
-    check(old.embed.model_path != new_cfg.embed.model_path, "embed.model_path");
-    check(old.embed.endpoint_url != new_cfg.embed.endpoint_url, "embed.endpoint_url");
-    check(old.embed.program != new_cfg.embed.program, "embed.program");
-    check(old.embed.args != new_cfg.embed.args, "embed.args");
-    check(old.embed.remote_model != new_cfg.embed.remote_model, "embed.remote_model");
-
-    check(
-        old.identity.link_challenge_ttl_s != new_cfg.identity.link_challenge_ttl_s,
-        "identity.link_challenge_ttl_s",
-    );
-    check(
-        old.identity.link_max_attempts != new_cfg.identity.link_max_attempts,
-        "identity.link_max_attempts",
-    );
-    check(
-        old.identity.retroactive_merge != new_cfg.identity.retroactive_merge,
-        "identity.retroactive_merge",
-    );
-
-    keys
 }
 
 /// Applies a JSON merge `patch` to `monoagens.toml` on disk exactly like `config.apply` does

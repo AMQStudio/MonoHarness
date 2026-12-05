@@ -59,7 +59,7 @@ Gateway outbound, control, usage, telemetry/UI fan-out, and adapter stdio pipeli
 - **THEN** config loading fails with a clear invalid-value error on `soul.timezone`
 
 ### Requirement: Platform-Agnostic Data-Driven Place Labels and RBAC-Scoped Runtime Telemetry
-Gateway SHALL construct prompt-rendering metadata (`place_labels`, active model/effort, discovered model `context_length` when cached, daily budget used/limit, context budget bytes and dropped-item count, caller role, and owner-scoped connected bodies/plugins and degraded capabilities) strictly from plugin-declared metadata, router state, and runtime trackers — without hardcoding platform names or leaking secrets or owner-only topology to non-owners.
+Gateway SHALL build prompt-rendering metadata (`place_labels`, active model/effort, cached `context_length`, daily budget, context budget/drops, caller role, and owner-scoped connected/stopped plugin readiness, Valve mode and 8 rule toggles, and RBAC guest-access summary) strictly from plugin metadata, router/supervisor state, and config—without hardcoded platform tables or secret/topology leaks to non-owners.
 
 #### Scenario: Custom adapter display name propagates to prompt without hardcoded Gateway platform tables
 - **WHEN** a custom body `body-matrix` declares `_meta.display_name = "Matrix"` (or `plugins.matrix.display_name`) and owns `mx:dm:1`
@@ -67,7 +67,11 @@ Gateway SHALL construct prompt-rendering metadata (`place_labels`, active model/
 
 #### Scenario: Non-owner wake omits owner-only runtime topology and budget internals
 - **WHEN** a `guest` or `member` triggers a reasoning wake
-- **THEN** the dynamic `[RUNTIME]` block exposes only non-sensitive caller-scoped state (such as caller role and language) and omits owner-only plugin lists, daily budget totals, and degraded internal bodies
+- **THEN** the dynamic `[RUNTIME]` block exposes only non-sensitive caller-scoped state (such as caller role and language) and omits owner-only plugin lists, readiness reasons, Valve toggle details, RBAC summary, daily budget totals, and degraded internal bodies
+
+#### Scenario: Owner wake receives concise plugin readiness and Valve summary without secrets
+- **WHEN** the owner triggers a reasoning wake while `whatsapp` is `NeedsSetup(pairing)`, `telegram` is running, and `valve.quiet_hours` is enabled
+- **THEN** the dynamic `[RUNTIME]` block includes soul basics (`name`, `language`, `timezone`), active provider/model, plugin states with readiness reasons, active Valve mode and rule toggles, and RBAC guest status while keeping `static_prefix` byte-identical and containing zero plaintext secrets
 
 ### Requirement: Zero-LLM `/status` and Owner-Only `/context` Gateway Commands
 Gateway SHALL provide deterministic, zero-LLM `/status` (RBAC-scoped: owners see active model, reasoning mode, daily budget used/limit, timezone, connected plugins/bodies; non-owners see only permitted status summary) and owner-only `/context` (reporting last wake's context budget usage, recalled count, dropped-item count, and static-prefix cache digest) slash commands localized in `en` and `id`.

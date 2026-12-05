@@ -338,3 +338,38 @@ fn wizard_and_why_isolate_mouse_wheel_from_chat_behind_them() {
     state.handle_mouse_event(mouse_scroll_up(50, 12), &hit, viewport);
     assert_eq!(state.conv.why.as_ref().expect("why").scroll, 0);
 }
+
+#[test]
+fn settings_slash_search_focus_isolates_a_hotkey_and_two_step_esc() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let mut state = make_app_state(&dir);
+
+    state.open_settings_at(SettingsTab::SoulBrain);
+    assert!(state.settings.open);
+    assert!(!state.settings.show_advanced);
+    assert!(!state.settings.search_focused);
+
+    // Pressing '/' enters search focus without inserting '/'.
+    state.handle_key_event(key_press(KeyCode::Char('/'), KeyModifiers::NONE));
+    assert!(state.settings.search_focused);
+    assert!(state.settings.search_query.is_empty());
+
+    // Typing 'a' while search is focused appends to search_query instead of toggling show_advanced.
+    state.handle_key_event(key_press(KeyCode::Char('a'), KeyModifiers::NONE));
+    assert!(!state.settings.show_advanced);
+    assert_eq!(state.settings.search_query, "a");
+
+    // First Esc clears search and exits search focus while keeping /settings open.
+    state.handle_key_event(key_press(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(state.settings.open);
+    assert!(!state.settings.search_focused);
+    assert!(state.settings.search_query.is_empty());
+
+    // Pressing 'a' now toggles Show Advanced cleanly.
+    state.handle_key_event(key_press(KeyCode::Char('a'), KeyModifiers::NONE));
+    assert!(state.settings.show_advanced);
+
+    // Second Esc closes /settings cleanly.
+    state.handle_key_event(key_press(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(!state.settings.open);
+}

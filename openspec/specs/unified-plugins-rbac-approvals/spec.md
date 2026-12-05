@@ -35,7 +35,7 @@ Gateway SHALL support dispatching the generic `approval.prompt` capability to an
 - **THEN** `body-telegram` sends native `inline_keyboard` Approve/Deny buttons and translates button `callback_query` events into `approval/resolve`, while `body-whatsapp` sends a prompt message and translates matching inbound emoji reactions into `approval/resolve`, and both bodies still pass `monoagens-conformance body --level should`.
 
 ### Requirement: RBAC-First Action Gating and Per-Turn Taint Evaluation
-When RBAC is configured and evaluates an action to `RbacDecision::Allow`, Valve SHALL execute the action without overriding RBAC with taint-escalation or `RiskTier::R2` holds, while still enforcing non-owner `identity_changing` (Line 1), unauthorized cross-audience (Line 2), `RbacDecision::Deny`, and `RbacDecision::Hold`. Turn taint SHALL be computed strictly per `ContextPlan` without leaking permanently across turns.
+When RBAC evaluates an action to `RbacDecision::Allow`, Valve SHALL execute it without spurious taint or `RiskTier::R2` holds, while still enforcing non-owner `identity_changing` (Line 1), cross-audience isolation (Line 2), `RbacDecision::Deny`/`Hold`, taint quarantine on `identity_changing` actions, and mandatory out-of-band `PendingApproval` on security-sensitive concierge mutations. Turn taint SHALL be computed strictly per `ContextPlan`.
 
 #### Scenario: Owner and RBAC-allowed registered roles execute workspace tools from external adapters without spurious holds
 - **WHEN** an `owner` (or a registered role with `allow = ["workspace.*"]` and `approval = "yolo"`) triggers `workspace.write` or `workspace.run` from an external chat adapter
@@ -44,6 +44,10 @@ When RBAC is configured and evaluates an action to `RbacDecision::Allow`, Valve 
 #### Scenario: Untrusted turn taint does not poison subsequent clean turns
 - **WHEN** an `Untrusted` percept is followed by a subsequent `Trusted` turn whose `ContextPlan` contains only `Trusted` segments
 - **THEN** Valve evaluates the second turn as `Trusted` rather than retaining stale `Untrusted` taint from the earlier turn
+
+#### Scenario: Security-sensitive owner config mutation still requires out-of-band PendingApproval
+- **WHEN** a `Trusted` owner with default RBAC `Allow` triggers a security-sensitive mutation (`valve.mode = "off"`, `valve.guest_access = true`, `system.rbac_manage`, or `system.people_manage`)
+- **THEN** Valve holds the action as `PendingApproval` bound to canonical `H_act` until attested out-of-band `approval/resolve` is received, while safe preference updates (such as `soul.language`) proceed without a hold
 
 ### Requirement: Held Actions Dispatch Approval Prompts and Never Cause Silent Batch Hangs
 When Valve holds an action (`ApprovalLogRecord::Held`), Gateway SHALL automatically dispatch `approval.prompt` to the active place if its adapter declares `approval.prompt`. Core SHALL only withhold same-batch communicative acts (`premature_speak_with_pending_tool`) when at least one non-communicative tool act was actually dispatched.

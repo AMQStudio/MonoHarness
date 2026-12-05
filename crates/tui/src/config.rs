@@ -6,10 +6,16 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use monoagens_gateway::{
-    BodyTransportConfig, ConfigError, GatewayConfig, PluginConfig, PluginKind,
-    default_config_document, update_config_with_backup, write_default_config,
+    ApplyMode, BodyTransportConfig, ConfigError, EnumOption, GatewayConfig, PluginConfig,
+    SettingDescriptor, SettingKind, SettingTier, default_config_document,
+    update_config_with_backup, write_default_config,
+};
+pub use monoagens_gateway::{
+    PluginPreset, PluginTier, all_plugin_presets, discover_builtin_binary,
+    discover_builtin_binary_by_id, find_plugin_preset, resolve_builtin_command,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use toml_edit::{Array, DocumentMut, Item, Table, Value, value};
 
 use crate::theme::ThemePreset;
@@ -1040,155 +1046,256 @@ pub fn parse_dynamic_input(raw: &str, hint: Option<&DynamicTomlValue>) -> Dynami
     }
 }
 
-/// Built-in plugin catalog preset matching `monoagens plugin`.
-#[derive(Debug, Clone, Copy)]
-pub struct BuiltinPluginPreset {
-    pub id: &'static str,
-    pub binary: &'static str,
-    pub kind: PluginKind,
-    pub default_args: &'static [&'static str],
-    pub default_optional_deps: &'static [&'static str],
-}
-
-/// Built-in MonoAgens plugins discoverable in `/settings -> Plugins` and Setup Wizard.
-pub const BUILTIN_PLUGIN_PRESETS: &[BuiltinPluginPreset] = &[
-    BuiltinPluginPreset {
-        id: "telegram",
-        binary: "body-telegram",
-        kind: PluginKind::Adapter,
-        default_args: &["--token-env", "TELEGRAM_BOT_TOKEN"],
-        default_optional_deps: &[],
-    },
-    BuiltinPluginPreset {
-        id: "whatsapp",
-        binary: "body-whatsapp",
-        kind: PluginKind::Adapter,
-        default_args: &["--live"],
-        default_optional_deps: &[],
-    },
-    BuiltinPluginPreset {
-        id: "cli",
-        binary: "body-cli",
-        kind: PluginKind::Adapter,
-        default_args: &[],
-        default_optional_deps: &[],
-    },
-    BuiltinPluginPreset {
-        id: "voice",
-        binary: "body-voice",
-        kind: PluginKind::Adapter,
-        default_args: &[],
-        default_optional_deps: &[],
-    },
-    BuiltinPluginPreset {
-        id: "sim-actuator",
-        binary: "body-sim-actuator",
-        kind: PluginKind::Adapter,
-        default_args: &[],
-        default_optional_deps: &[],
-    },
-    BuiltinPluginPreset {
-        id: "mcp-bridge",
-        binary: "body-mcp-bridge",
-        kind: PluginKind::Capability,
-        default_args: &[],
-        default_optional_deps: &[],
-    },
-    BuiltinPluginPreset {
-        id: "a2a-bridge",
-        binary: "plugin-a2a-bridge",
-        kind: PluginKind::Capability,
-        default_args: &[],
-        default_optional_deps: &[],
-    },
-    BuiltinPluginPreset {
-        id: "ros2-bridge",
-        binary: "plugin-ros2-bridge",
-        kind: PluginKind::Adapter,
-        default_args: &[],
-        default_optional_deps: &[],
-    },
-    BuiltinPluginPreset {
-        id: "web-search",
-        binary: "plugin-web-search",
-        kind: PluginKind::Capability,
-        default_args: &[],
-        default_optional_deps: &[],
-    },
-    BuiltinPluginPreset {
-        id: "workspace",
-        binary: "plugin-workspace",
-        kind: PluginKind::Capability,
-        default_args: &[],
-        default_optional_deps: &["rbac"],
-    },
-    BuiltinPluginPreset {
-        id: "pdf-reader",
-        binary: "plugin-pdf-reader",
-        kind: PluginKind::Capability,
-        default_args: &[],
-        default_optional_deps: &[],
-    },
-];
-
-/// Looks up a built-in preset by id.
+/// Declarative schema descriptors for all `tui.toml` keys (`tui.*` and `tui.conv.*`),
+/// merged with Gateway's `config.schema` inside `/settings`.
 #[must_use]
-pub fn find_builtin_preset(id: &str) -> Option<&'static BuiltinPluginPreset> {
-    BUILTIN_PLUGIN_PRESETS.iter().find(|p| p.id == id)
-}
+pub fn tui_settings_schema() -> Vec<SettingDescriptor> {
+    let opt = |value: &str, label: &str, description: &str| EnumOption {
+        value: value.to_owned(),
+        label: label.to_owned(),
+        description: description.to_owned(),
+    };
+    let desc = |key: &str,
+                label: &str,
+                description: &str,
+                subsection: &str,
+                kind: SettingKind,
+                tier: SettingTier,
+                default_value: serde_json::Value| SettingDescriptor {
+        key: key.to_owned(),
+        label: label.to_owned(),
+        description: description.to_owned(),
+        section: "appearance".to_owned(),
+        subsection: subsection.to_owned(),
+        kind,
+        tier,
+        apply_mode: ApplyMode::Live,
+        default_value: Some(default_value),
+        optional: false,
+        managed_by_view: None,
+        security_sensitive: false,
+    };
+    let d = TuiPreferences::default();
 
-fn find_workspace_root() -> Option<PathBuf> {
-    if let Ok(cwd) = std::env::current_dir() {
-        for dir in cwd.ancestors() {
-            let cargo_toml = dir.join("Cargo.toml");
-            if cargo_toml.is_file()
-                && std::fs::read_to_string(&cargo_toml)
-                    .is_ok_and(|contents| contents.contains("[workspace]"))
-            {
-                return Some(dir.to_path_buf());
-            }
-        }
-    }
-    let manifest_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    if manifest_root.join("Cargo.toml").is_file() {
-        return manifest_root.canonicalize().ok().or(Some(manifest_root));
-    }
-    None
-}
-
-/// Discovers the binary path for a built-in plugin preset near `current_exe`, `target/`, or `PATH`.
-#[must_use]
-pub fn discover_builtin_binary(preset: &BuiltinPluginPreset) -> Option<PathBuf> {
-    let file_name = format!("{}{}", preset.binary, std::env::consts::EXE_SUFFIX);
-    let mut candidates = Vec::new();
-
-    if let Ok(current_exe) = std::env::current_exe()
-        && let Some(exe_dir) = current_exe.parent()
-    {
-        candidates.push(exe_dir.join(&file_name));
-        if exe_dir.file_name().is_some_and(|n| n == "deps")
-            && let Some(parent_dir) = exe_dir.parent()
-        {
-            candidates.push(parent_dir.join(&file_name));
-        }
-    }
-
-    if let Some(ws) = find_workspace_root() {
-        candidates.push(ws.join("target/release").join(&file_name));
-        candidates.push(ws.join("target/debug").join(&file_name));
-        if preset.id == "whatsapp" {
-            candidates.push(ws.join("plugins/whatsapp/target/release").join(&file_name));
-            candidates.push(ws.join("plugins/whatsapp/target/debug").join(&file_name));
-        }
-    }
-
-    if let Some(path_env) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_env) {
-            candidates.push(dir.join(&file_name));
-        }
-    }
-
-    candidates.into_iter().find(|p| p.is_file())
+    vec![
+        desc(
+            "tui.theme",
+            "Theme",
+            "Color palette (Titanium, Slate, Terracotta, Light).",
+            "Theme & Layout",
+            SettingKind::Enum {
+                options: vec![
+                    opt("titanium", ThemePreset::Titanium.label(), "Dark titanium palette"),
+                    opt("slate", ThemePreset::Slate.label(), "Monochrome dark slate palette"),
+                    opt("terracotta", ThemePreset::Terracotta.label(), "Warm dark terracotta palette"),
+                    opt("light", ThemePreset::Light.label(), "High-contrast light palette"),
+                ],
+            },
+            SettingTier::Primary,
+            json!(d.theme),
+        ),
+        desc(
+            "tui.message_layout",
+            "Message Layout",
+            "Chat bubbles vs full-width stream.",
+            "Theme & Layout",
+            SettingKind::Enum {
+                options: vec![
+                    opt("chat", MessageLayout::Chat.label(), "Distinct user/assistant chat bubbles"),
+                    opt("stream", MessageLayout::Stream.label(), "Full-width stream layout"),
+                ],
+            },
+            SettingTier::Primary,
+            json!(d.message_layout),
+        ),
+        desc(
+            "tui.sidebar",
+            "Sidebar",
+            "Auto (>=120 cols), Open, or Closed.",
+            "Theme & Layout",
+            SettingKind::Enum {
+                options: vec![
+                    opt("auto", SidebarMode::Auto.label(), "Show sidebar when terminal is >= 120 columns"),
+                    opt("open", SidebarMode::Open.label(), "Always keep sidebar open"),
+                    opt("closed", SidebarMode::Closed.label(), "Always keep sidebar hidden"),
+                ],
+            },
+            SettingTier::Primary,
+            json!(d.sidebar),
+        ),
+        desc(
+            "tui.icons",
+            "Icons",
+            "Chrome icons: Symbols (single-width) or Emoji.",
+            "Theme & Layout",
+            SettingKind::Enum {
+                options: vec![
+                    opt("symbols", IconMode::Symbols.label(), "Single-width Unicode symbols"),
+                    opt("emoji", IconMode::Emoji.label(), "Emoji icons"),
+                ],
+            },
+            SettingTier::Primary,
+            json!(d.icons),
+        ),
+        desc(
+            "tui.motion",
+            "Motion",
+            "tachyonfx animations (Full, Reduced, Off).",
+            "Motion & Shimmer",
+            SettingKind::Enum {
+                options: vec![
+                    opt("full", MotionMode::Full.label(), "Full UI transitions and motion"),
+                    opt("reduced", MotionMode::Reduced.label(), "Reduced subtle motion"),
+                    opt("off", MotionMode::Off.label(), "Disable motion effects"),
+                ],
+            },
+            SettingTier::Primary,
+            json!(d.motion),
+        ),
+        desc(
+            "tui.shimmer",
+            "Shimmer",
+            "Thinking status shimmer (Classic, Subtle, Off).",
+            "Motion & Shimmer",
+            SettingKind::Enum {
+                options: vec![
+                    opt("classic", ShimmerMode::Classic.label(), "Classic animated shimmer"),
+                    opt("subtle", ShimmerMode::Subtle.label(), "Subtle low-contrast shimmer"),
+                    opt("off", ShimmerMode::Off.label(), "Static thinking indicator"),
+                ],
+            },
+            SettingTier::Primary,
+            json!(d.shimmer),
+        ),
+        desc(
+            "tui.mouse_support",
+            "Mouse Support",
+            "Enable wheel scroll and click hit-testing.",
+            "Motion & Shimmer",
+            SettingKind::Bool,
+            SettingTier::Primary,
+            json!(d.mouse_support),
+        ),
+        desc(
+            "tui.copy_on_select",
+            "Copy on Select",
+            "Auto-copy dragged chat selection on mouse release.",
+            "Motion & Shimmer",
+            SettingKind::Bool,
+            SettingTier::Primary,
+            json!(d.copy_on_select),
+        ),
+        desc(
+            "tui.auto_chat_title",
+            "Auto Chat Title",
+            "LLM auto-naming & topic-shift re-titling.",
+            "Chat & Status Line",
+            SettingKind::Bool,
+            SettingTier::Primary,
+            json!(d.auto_chat_title),
+        ),
+        desc(
+            "tui.show_capability_steps",
+            "Show Capability Steps",
+            "Render tool execution blocks in the chat.",
+            "Chat & Status Line",
+            SettingKind::Bool,
+            SettingTier::Primary,
+            json!(d.show_capability_steps),
+        ),
+        desc(
+            "tui.show_turn_duration",
+            "Show Turn Duration",
+            "Display elapsed reply time below replies.",
+            "Chat & Status Line",
+            SettingKind::Bool,
+            SettingTier::Primary,
+            json!(d.show_turn_duration),
+        ),
+        desc(
+            "tui.show_brain_trace",
+            "Show Brain Trace (Lab)",
+            "Show dim brain telemetry in /lab mode.",
+            "Chat & Status Line",
+            SettingKind::Bool,
+            SettingTier::Advanced,
+            json!(d.show_brain_trace),
+        ),
+        desc(
+            "tui.show_token_budget",
+            "Status: Token Budget %",
+            "Show daily budget usage % on status line.",
+            "Chat & Status Line",
+            SettingKind::Bool,
+            SettingTier::Primary,
+            json!(d.show_token_budget),
+        ),
+        desc(
+            "tui.show_cost_estimate",
+            "Status: Cost Estimate",
+            "Show estimated session cost on status line.",
+            "Chat & Status Line",
+            SettingKind::Bool,
+            SettingTier::Primary,
+            json!(d.show_cost_estimate),
+        ),
+        desc(
+            "tui.show_valve_badge",
+            "Status: Valve Badge",
+            "Show active Valve mode on status line.",
+            "Chat & Status Line",
+            SettingKind::Bool,
+            SettingTier::Primary,
+            json!(d.show_valve_badge),
+        ),
+        desc(
+            "tui.conv.notifications",
+            "Notifications",
+            "Notify when the terminal is unfocused and a reply or approval arrives (off, bell, desktop, both).",
+            "Chat & Status Line",
+            SettingKind::Enum {
+                options: vec![
+                    opt("off", crate::notify::NotifyMode::Off.label(), "Disable unfocused notifications"),
+                    opt("bell", crate::notify::NotifyMode::Bell.label(), "Ring terminal bell"),
+                    opt("desktop", crate::notify::NotifyMode::Desktop.label(), "Send OSC desktop notification"),
+                    opt("both", crate::notify::NotifyMode::Both.label(), "Bell and OSC desktop notification"),
+                ],
+            },
+            SettingTier::Primary,
+            json!(d.conv.notifications),
+        ),
+        desc(
+            "tui.conv.live_draft_preview",
+            "Live Draft Preview",
+            "Show the reply draft while the model writes.",
+            "Chat & Status Line",
+            SettingKind::Bool,
+            SettingTier::Primary,
+            json!(d.conv.live_draft_preview),
+        ),
+        desc(
+            "tui.conv.image_preview",
+            "Image Preview",
+            "Show inline previews of image attachments where the terminal supports it.",
+            "Chat & Status Line",
+            SettingKind::Bool,
+            SettingTier::Primary,
+            json!(d.conv.image_preview),
+        ),
+        desc(
+            "tui.autocomplete_limit",
+            "Slash Menu Rows",
+            "Visible rows of the / menu (1..=10); it scrolls past that.",
+            "Chat & Status Line",
+            SettingKind::Number {
+                min: 1.0,
+                max: 10.0,
+                is_float: false,
+            },
+            SettingTier::Advanced,
+            json!(d.autocomplete_limit),
+        ),
+    ]
 }
 
 fn build_plugin_table(spec: &PluginConfig) -> Table {
@@ -1235,26 +1342,20 @@ pub fn install_builtin_plugin(
     secrets_path: &Path,
     plugin_id: &str,
 ) -> Result<PluginConfig, String> {
-    let preset = find_builtin_preset(plugin_id)
+    let preset = find_plugin_preset(plugin_id)
         .ok_or_else(|| format!("unknown built-in plugin '{plugin_id}'"))?;
-    let cmd = discover_builtin_binary(preset)
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| preset.binary.to_owned());
+    let (cmd, _) = resolve_builtin_command(&preset);
     let spec = PluginConfig {
-        id: preset.id.to_owned(),
+        id: preset.id,
         display_name: None,
         enabled: true,
         kind: preset.kind,
         transport: BodyTransportConfig::Stdio {
             command: cmd,
-            args: preset.default_args.iter().map(|s| (*s).to_owned()).collect(),
+            args: preset.default_args,
         },
-        dependencies: Vec::new(),
-        optional_dependencies: preset
-            .default_optional_deps
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect(),
+        dependencies: preset.dependencies,
+        optional_dependencies: preset.optional_dependencies,
     };
     let spec_clone = spec.clone();
     mutate_monoagens_toml(config_path, secrets_path, |doc| {
@@ -1338,10 +1439,76 @@ pub fn merged_plugin_ids(configured: &[PluginConfig]) -> Vec<String> {
             ids.push(p.id.clone());
         }
     }
-    for preset in BUILTIN_PLUGIN_PRESETS {
-        if seen.insert(preset.id.to_owned()) {
-            ids.push(preset.id.to_owned());
+    for preset in all_plugin_presets() {
+        if seen.insert(preset.id.clone()) {
+            ids.push(preset.id);
         }
     }
     ids
+}
+
+#[cfg(test)]
+mod schema_tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn merged_schema_covers_monoagens_secrets_and_tui_toml_keys() {
+        let gw_schema = monoagens_gateway::config_schema();
+        let tui_schema = tui_settings_schema();
+
+        // TUI schema must cover every key serialized by TuiPreferences::default().
+        let tui_keys = crate::settings_fields::tui_keys();
+        let tui_schema_keys: BTreeSet<&str> = tui_schema.iter().map(|d| d.key.as_str()).collect();
+        assert_eq!(
+            tui_schema_keys.len(),
+            tui_schema.len(),
+            "duplicate keys in tui_settings_schema()"
+        );
+        for key in &tui_keys {
+            assert!(
+                tui_schema_keys.contains(key.as_str()),
+                "tui.toml key '{key}' missing from tui_settings_schema()"
+            );
+        }
+        for key in &tui_schema_keys {
+            assert!(
+                tui_keys.iter().any(|k| k == key),
+                "stale key '{key}' in tui_settings_schema() not present in TuiPreferences"
+            );
+        }
+
+        // Merged Gateway + TUI schema must cover every CONFIG_KEY, SECRET_KEY, and tui.toml key
+        // (either as a SettingDescriptor or as a documented ExcludedSetting).
+        let mut all_schema_keys: BTreeSet<String> = gw_schema
+            .settings
+            .iter()
+            .map(|d| d.key.clone())
+            .chain(tui_schema.iter().map(|d| d.key.clone()))
+            .collect();
+        for excl in &gw_schema.exclusions {
+            assert!(!excl.reason.trim().is_empty(), "empty exclusion reason for {}", excl.key);
+            all_schema_keys.insert(excl.key.clone());
+        }
+
+        for key in monoagens_gateway::config_keys::CONFIG_KEYS
+            .iter()
+            .chain(monoagens_gateway::config_keys::SECRET_KEYS.iter())
+        {
+            let expanded: Vec<String> = if key.contains("<purpose>") {
+                ["reason", "classify", "consolidate"]
+                    .iter()
+                    .map(|p| key.replace("<purpose>", p))
+                    .collect()
+            } else {
+                vec![(*key).to_owned()]
+            };
+            for concrete in expanded {
+                assert!(
+                    all_schema_keys.contains(&concrete),
+                    "key '{concrete}' missing from merged schema"
+                );
+            }
+        }
+    }
 }

@@ -5,6 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use serde::{Deserialize, Serialize};
+
 use monoagens_core::{
     AutoRecallTriggerState, CommitmentSlotItem, ContextPlan, ContextSections, ContextSegment,
     ContextSlotKind, CoreSelfCard, CoreSelfSnapshot, MemoryBasis, ModelPurpose, PrincipleSeverity,
@@ -272,15 +274,37 @@ pub struct ActorRenderMeta {
     pub is_owner: bool,
 }
 
+/// Compact, zero-secret summary of a configured plugin's live state for owner-scoped `[RUNTIME]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimePluginStatus {
+    /// Configured plugin identifier (e.g. `"telegram"`, `"whatsapp"`).
+    pub id: String,
+    /// Optional plugin kind (`"adapter"` or `"capability"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Live lifecycle state (`"running"`, `"stopped"`, `"starting"`, `"needs_setup"`, `"failed"`, `"running_elsewhere"`).
+    pub state: String,
+    /// Zero-secret setup requirements (e.g. `["pairing"]`, `["secret:TELEGRAM_BOT_TOKEN"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<String>,
+    /// Optional short non-secret failure/status summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_summary: Option<String>,
+}
+
 /// Compact per-wake RBAC-scoped runtime telemetry rendered in dynamic `[RUNTIME]`.
 ///
-/// Owner-only fields (`model_id`, `provider_id`, `model_context_window`, `reasoning_effort`,
-/// `daily_tokens_used`, `daily_token_limit`, `connected_bodies`, `degraded_capabilities`) are
-/// emitted ONLY when `caller_is_owner` is `true`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Owner-only fields (`soul_timezone`, `model_id`, `provider_id`, `model_context_window`,
+/// `reasoning_effort`, `daily_tokens_used`, `daily_token_limit`, `connected_bodies`,
+/// `degraded_capabilities`, `plugins`, `valve_mode`, `guest_access`, `valve_toggles`,
+/// `rbac_fallback_role`, `rbac_guest_can_converse`) are emitted ONLY when `caller_is_owner`
+/// is `true`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeRenderSnapshot {
     pub soul_name: Option<String>,
     pub soul_language: Option<String>,
+    #[serde(default)]
+    pub soul_timezone: Option<String>,
     pub caller_role: Option<String>,
     pub caller_is_owner: bool,
     pub model_id: Option<String>,
@@ -291,6 +315,18 @@ pub struct RuntimeRenderSnapshot {
     pub daily_token_limit: Option<u64>,
     pub connected_bodies: Vec<String>,
     pub degraded_capabilities: Vec<String>,
+    #[serde(default)]
+    pub plugins: Vec<RuntimePluginStatus>,
+    #[serde(default)]
+    pub valve_mode: Option<String>,
+    #[serde(default)]
+    pub guest_access: Option<bool>,
+    #[serde(default)]
+    pub valve_toggles: Option<BTreeMap<String, bool>>,
+    #[serde(default)]
+    pub rbac_fallback_role: Option<String>,
+    #[serde(default)]
+    pub rbac_guest_can_converse: Option<bool>,
 }
 
 /// Optional gateway-supplied enrichments for rendering a [`ContextPlan`].
@@ -1269,6 +1305,14 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
                 rt_parts.push(format!("lang={clean}"));
             }
         }
+        if rt.caller_is_owner
+            && let Some(tz) = &rt.soul_timezone
+        {
+            let clean = sanitize_single_line(tz);
+            if !clean.is_empty() {
+                rt_parts.push(format!("tz={clean}"));
+            }
+        }
         if let Some(role) = &rt.caller_role {
             let clean = sanitize_single_line(role);
             if !clean.is_empty() {
@@ -1320,6 +1364,85 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
                 .collect();
             if !bodies.is_empty() {
                 lines.push(format!("connected_bodies: [{}]", bodies.join(", ")));
+            }
+
+            let plugin_items: Vec<String> = rt
+                .plugins
+                .iter()
+                .filter_map(|p| {
+                    let id = sanitize_single_line(&p.id);
+                    let state = sanitize_single_line(&p.state);
+                    if id.is_empty() || state.is_empty() {
+                        return None;
+                    }
+                    let needs: Vec<String> = p
+                        .needs
+                        .iter()
+                        .map(|n| sanitize_single_line(n))
+                        .filter(|n| !n.is_empty())
+                        .collect();
+                    if !needs.is_empty() {
+                        Some(format!("{id}={state}({})", needs.join(",")))
+                    } else if let Some(err) = p.error_summary.as_deref() {
+                        let clean_err = sanitize_single_line(err);
+                        if clean_err.is_empty() {
+                            Some(format!("{id}={state}"))
+                        } else {
+                            let truncated: String = clean_err.chars().take(80).collect();
+                            Some(format!("{id}={state}({truncated})"))
+                        }
+                    } else {
+                        Some(format!("{id}={state}"))
+                    }
+                })
+                .collect();
+            if !plugin_items.is_empty() {
+                lines.push(format!("plugins: [{}]", plugin_items.join(", ")));
+            }
+
+            let mut valve_parts: Vec<String> = Vec::new();
+            if let Some(mode) = &rt.valve_mode {
+                let clean = sanitize_single_line(mode);
+                if !clean.is_empty() {
+                    valve_parts.push(format!("mode={clean}"));
+                }
+            }
+            if let Some(guest) = rt.guest_access {
+                valve_parts.push(format!("guest_access={guest}"));
+            }
+            if let Some(toggles) = &rt.valve_toggles {
+                let items: Vec<String> = toggles
+                    .iter()
+                    .filter_map(|(k, &on)| {
+                        let clean = sanitize_single_line(k);
+                        if clean.is_empty() {
+                            None
+                        } else {
+                            let state = if on { "on" } else { "off" };
+                            Some(format!("{clean}={state}"))
+                        }
+                    })
+                    .collect();
+                if !items.is_empty() {
+                    valve_parts.push(format!("toggles=[{}]", items.join(", ")));
+                }
+            }
+            if !valve_parts.is_empty() {
+                lines.push(format!("valve: {}", valve_parts.join(" ")));
+            }
+
+            let mut rbac_parts: Vec<String> = Vec::new();
+            if let Some(role) = &rt.rbac_fallback_role {
+                let clean = sanitize_single_line(role);
+                if !clean.is_empty() {
+                    rbac_parts.push(format!("fallback_role={clean}"));
+                }
+            }
+            if let Some(can_converse) = rt.rbac_guest_can_converse {
+                rbac_parts.push(format!("guest_can_converse={can_converse}"));
+            }
+            if !rbac_parts.is_empty() {
+                lines.push(format!("rbac: {}", rbac_parts.join(" ")));
             }
         }
     }

@@ -20,11 +20,14 @@ pub mod verdict;
 pub use approvals::{
     APPROVAL_TTL_CHAT_S, APPROVAL_TTL_EMBODIED_S, ActionRiskMetadata, ApprovalGrant,
     ApprovalLogRecord, ApprovalManager, ApprovalResolveError, ApprovalResolveOutcome,
-    DEDUP_COOLDOWN_S, HoldRequestContext, MAX_PENDING_QUEUE, MAX_PROMPTS_PER_HOUR,
-    MAX_RETRY_ON_HELD, MAX_UNTRUSTED_PROMPTS_PER_HOUR, MIN_TRUSTED_SLOTS_PER_HOUR,
-    RUBBER_STAMP_LATENCY_MS, RiskTier, approval_signing_preimage, canonical_json_bytes,
-    classify_action_risk, compute_h_act, default_test_approval_mac_key, derive_approval_mac_key,
-    sign_approval_resolution, verify_approval_signature,
+    CONCIERGE_MUTATING_CAPABILITIES, CONCIERGE_READONLY_CAPABILITIES, DEDUP_COOLDOWN_S,
+    HoldRequestContext, MAX_PENDING_QUEUE, MAX_PROMPTS_PER_HOUR, MAX_RETRY_ON_HELD,
+    MAX_UNTRUSTED_PROMPTS_PER_HOUR, MIN_TRUSTED_SLOTS_PER_HOUR, RUBBER_STAMP_LATENCY_MS, RiskTier,
+    approval_signing_preimage, canonical_json_bytes, classify_action_risk, compute_h_act,
+    default_test_approval_mac_key, derive_approval_mac_key, flatten_config_patch_keys,
+    is_concierge_mutating_capability, is_concierge_readonly_capability,
+    is_security_sensitive_config_key, requires_mandatory_owner_approval, sign_approval_resolution,
+    verify_approval_signature,
 };
 pub use config::{
     DEFAULT_MAX_A2A_HOPS, DEFAULT_MAX_CONSECUTIVE_AUTOMATED_TURNS, ValveConfig, ValveMode,

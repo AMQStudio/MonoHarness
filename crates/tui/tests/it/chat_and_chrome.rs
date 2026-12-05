@@ -197,6 +197,7 @@ fn viewport_responsiveness_narrow_short_tiny_and_clean_chrome_glyphs() {
     state.plugins.push(PluginUiEntry {
         id: "whatsapp".into(),
         kind: PluginKind::Adapter,
+        tier: monoagens_gateway::PluginTier::Production,
         enabled: true,
         installed: true,
         state: PluginUiState::Running,

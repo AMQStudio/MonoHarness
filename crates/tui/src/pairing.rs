@@ -21,7 +21,7 @@ use ratatui::style::Style;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{Notify, mpsc};
 
-use crate::config::{config_dir_from_path, discover_builtin_binary, find_builtin_preset};
+use crate::config::{config_dir_from_path, discover_builtin_binary, find_plugin_preset};
 use crate::core::hitmap::{HitMap, HitTarget, ScrollId};
 use crate::core::overlay::OverlayId;
 use crate::core::theme::{ThemePalette, render_dimmed_backdrop};
@@ -61,8 +61,8 @@ pub fn pair_command(
                 ));
             }
         }
-    } else if let Some(preset) = find_builtin_preset(plugin_id) {
-        discover_builtin_binary(preset)
+    } else if let Some(preset) = find_plugin_preset(plugin_id) {
+        discover_builtin_binary(&preset)
             .ok_or_else(|| {
                 format!(
                     "binary '{}' for '{plugin_id}' not found (build it first)",

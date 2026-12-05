@@ -1,20 +1,26 @@
-//! 8-tab 2-pane `/settings` overlay model, plugin drill-down state, and first-run Setup Wizard.
+//! 8-tab 2-pane `/settings` overlay model driven by [`monoagens_gateway::ConfigSchema`] and
+//! [`crate::config::tui_settings_schema`], plugin drill-down state, and first-run Setup Wizard.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 
-use monoagens_gateway::{GatewayConfig, PluginKind, ResolvedPaths};
+use monoagens_gateway::{
+    ApplyMode, ConfigSchema, GatewayConfig, PluginKind, PluginTier, ResolvedPaths,
+    SettingDescriptor, SettingKind, SettingTier, config_schema,
+};
+use serde_json::Value as JsonValue;
 
-use crate::config::{DynamicTomlDoc, DynamicTomlEntry, TuiPreferences};
+use crate::config::{DynamicTomlDoc, DynamicTomlEntry, TuiPreferences, tui_settings_schema};
 use crate::core::hitmap::HitMap;
 use crate::core::input::{PasteTarget, TextInput};
 use crate::core::labels::{
-    friendly_plugin, friendly_setting, friendly_valve_toggle, matches_friendly_query,
+    friendly_plugin, friendly_setting, friendly_setting_descriptor, matches_friendly_query,
 };
 use crate::core::overlay::WidgetOutcome;
 use crate::list_editor::ItemEditor;
 use crate::pairing::PairingState;
 use crate::selector::Selector;
+use crate::settings_fields::toml_value_at_key;
 use crate::views::rbac::RbacViewState;
 
 /// All 8 tabs in the `/settings` modal.
@@ -59,6 +65,22 @@ impl SettingsTab {
         }
     }
 
+    /// Maps a [`SettingDescriptor::section`] ID to its owning `/settings` tab.
+    #[must_use]
+    pub fn for_schema_section(section: &str) -> Self {
+        match section {
+            "appearance" => Self::Appearance,
+            "soul" | "embeddings" => Self::SoulBrain,
+            "model" => Self::Model,
+            "valve" => Self::Valve,
+            "rbac" | "people" => Self::Rbac,
+            "providers" | "secrets" => Self::Providers,
+            "plugins" => Self::Plugins,
+            "runtime" | "identity" => Self::Runtime,
+            _ => Self::Runtime,
+        }
+    }
+
     /// Next tab (wraps around).
     #[must_use]
     pub fn next(self) -> Self {
@@ -93,7 +115,7 @@ impl SettingsTab {
             ],
             Self::Valve => &["Enforcement", "Rule Toggles"],
             Self::Rbac => &["Fallback & Roles", "Actors", "Places & Bases"],
-            Self::Providers => &["Providers", "Legacy Endpoint & Key", "Plugin [env] Secrets"],
+            Self::Providers => &["Providers", "Embeddings Key", "Plugin [env] Secrets"],
             Self::Plugins => &["Configured & Catalog"],
             Self::Runtime => &[
                 "Timeouts & Cues",
@@ -162,6 +184,7 @@ impl PluginUiState {
 pub struct PluginUiEntry {
     pub id: String,
     pub kind: PluginKind,
+    pub tier: PluginTier,
     pub enabled: bool,
     pub installed: bool,
     pub state: PluginUiState,
@@ -205,10 +228,12 @@ pub enum SettingValueKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingRow {
     pub id: String,
-    pub section: &'static str,
+    pub section: String,
     pub label: String,
     pub description: String,
     pub value: SettingValueKind,
+    pub tier: SettingTier,
+    pub apply_mode: Option<ApplyMode>,
 }
 
 /// Target of an active inline text/secret prompt inside `/settings`.
@@ -366,6 +391,11 @@ pub struct SettingsModalState {
     pub section_index: usize,
     pub selected_index: usize,
     pub scroll_offset: usize,
+    /// Two-tier UX toggle: when `false` (default), hides `SettingTier::Advanced` settings and
+    /// `PluginTier::Experimental` presets unless matched by `/` search or `Ctrl+K` jump.
+    pub show_advanced: bool,
+    /// Whether the `/` instant search bar is actively capturing keystrokes.
+    pub search_focused: bool,
     pub search_query: String,
     pub search_input: TextInput,
     pub editing: Option<InlineEditState>,
@@ -398,8 +428,10 @@ impl Default for SettingsModalState {
             section_index: 0,
             selected_index: 0,
             scroll_offset: 0,
+            show_advanced: false,
+            search_focused: false,
             search_query: String::new(),
-            search_input: TextInput::new(false).with_placeholder("type to filter settings…"),
+            search_input: TextInput::new(false).with_placeholder("press / to search settings…"),
             editing: None,
             plugin_detail: None,
             selector: None,
@@ -429,10 +461,11 @@ impl SettingsModalState {
         self.close_subviews();
     }
 
-    /// Clears both `search_input` and `search_query`.
+    /// Clears `search_input`, `search_query`, and exits search focus.
     pub fn clear_search(&mut self) {
         self.search_input.clear();
         self.search_query.clear();
+        self.search_focused = false;
     }
 
     /// Copies `search_input.value` into `search_query`.
@@ -478,9 +511,6 @@ impl SettingsModalState {
     }
 
     /// Whether a blocking sub-modal is stacked above the main Settings pane.
-    ///
-    /// Unlike [`Self::has_subview`], in-place `plugin_detail`, footer `editing`, and the
-    /// 2-pane `Rbac` view still receive mouse clicks and wheel scrolling.
     #[must_use]
     pub fn has_blocking_modal(&self) -> bool {
         self.selector.is_some()
@@ -654,21 +684,28 @@ pub struct RowsCtx<'a> {
     pub providers: &'a [ProviderSummary],
     pub bindings: &'a [(String, String)],
     pub model_name: &'a str,
+    pub schema: &'a ConfigSchema,
+    pub show_advanced: bool,
+    pub config_raw: Option<&'a toml::Value>,
 }
 
-fn row(
-    id: &str,
-    section: &'static str,
-    label: &str,
-    description: &str,
+fn make_row(
+    id: impl Into<String>,
+    section: impl Into<String>,
+    label: impl Into<String>,
+    description: impl Into<String>,
     value: SettingValueKind,
+    tier: SettingTier,
+    apply_mode: Option<ApplyMode>,
 ) -> SettingRow {
     SettingRow {
-        id: id.to_owned(),
-        section,
-        label: label.to_owned(),
-        description: description.to_owned(),
+        id: id.into(),
+        section: section.into(),
+        label: label.into(),
+        description: description.into(),
         value,
+        tier,
+        apply_mode,
     }
 }
 
@@ -693,6 +730,636 @@ fn key_status(p: &ProviderSummary) -> String {
     }
 }
 
+fn enum_display_label(desc: &SettingDescriptor, raw: &str) -> String {
+    if let SettingKind::Enum { options } = &desc.kind
+        && let Some(opt) = options.iter().find(|o| o.value == raw)
+    {
+        return opt.label.clone();
+    }
+    raw.to_owned()
+}
+
+fn fallback_value_from_toml_or_default(
+    desc: &SettingDescriptor,
+    config_raw: Option<&toml::Value>,
+) -> SettingValueKind {
+    use SettingValueKind as V;
+    let raw_toml = config_raw.and_then(|root| toml_value_at_key(root, &desc.key));
+    let default = desc.default_value.as_ref();
+
+    match &desc.kind {
+        SettingKind::Bool => {
+            let b = raw_toml
+                .and_then(toml::Value::as_bool)
+                .or_else(|| default.and_then(JsonValue::as_bool))
+                .unwrap_or(false);
+            V::Bool(b)
+        }
+        SettingKind::Enum { .. } => {
+            let s = raw_toml
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| default.and_then(JsonValue::as_str).map(str::to_owned))
+                .unwrap_or_default();
+            V::Select(enum_display_label(desc, &s))
+        }
+        SettingKind::Number { is_float, .. } => {
+            let s = if let Some(v) = raw_toml {
+                match v {
+                    toml::Value::Integer(i) => i.to_string(),
+                    toml::Value::Float(f) => format!("{f:.2}"),
+                    other => other.to_string(),
+                }
+            } else if let Some(v) = default {
+                if *is_float {
+                    v.as_f64()
+                        .map_or_else(|| "(unset)".to_owned(), |f| format!("{f:.2}"))
+                } else {
+                    v.as_i64()
+                        .or_else(|| v.as_u64().map(|u| u as i64))
+                        .map_or_else(|| "(unset)".to_owned(), |i| i.to_string())
+                }
+            } else {
+                "(unset)".to_owned()
+            };
+            V::Number(s)
+        }
+        SettingKind::Text => {
+            let s = raw_toml
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| default.and_then(JsonValue::as_str).map(str::to_owned))
+                .unwrap_or_else(|| "(unset)".to_owned());
+            V::Text(s)
+        }
+        SettingKind::Path { .. } => {
+            let s = raw_toml
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| default.and_then(JsonValue::as_str).map(str::to_owned))
+                .unwrap_or_else(|| "(unset)".to_owned());
+            V::Path(s)
+        }
+        SettingKind::List => {
+            let items = raw_toml
+                .and_then(toml::Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(toml::Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .or_else(|| {
+                    default.and_then(JsonValue::as_array).map(|arr| {
+                        arr.iter()
+                            .filter_map(JsonValue::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                })
+                .unwrap_or_default();
+            V::List(items)
+        }
+        SettingKind::Map => {
+            let entries = raw_toml
+                .and_then(toml::Value::as_table)
+                .map(|tbl| {
+                    tbl.iter()
+                        .map(|(k, v)| {
+                            (
+                                k.clone(),
+                                v.as_str().map_or_else(|| v.to_string(), str::to_owned),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            V::Map(entries)
+        }
+        SettingKind::Secret { .. } => V::MaskedSecret { is_set: false },
+    }
+}
+
+fn read_tui_setting_value(desc: &SettingDescriptor, prefs: &TuiPreferences) -> SettingValueKind {
+    use SettingValueKind as V;
+    match desc.key.as_str() {
+        "tui.theme" => V::Select(prefs.theme.label().to_owned()),
+        "tui.message_layout" => V::Select(prefs.message_layout.label().to_owned()),
+        "tui.sidebar" => V::Select(prefs.sidebar.label().to_owned()),
+        "tui.motion" => V::Select(prefs.motion.label().to_owned()),
+        "tui.shimmer" => V::Select(prefs.shimmer.label().to_owned()),
+        "tui.icons" => V::Select(prefs.icons.label().to_owned()),
+        "tui.mouse_support" => V::Bool(prefs.mouse_support),
+        "tui.copy_on_select" => V::Bool(prefs.copy_on_select),
+        "tui.auto_chat_title" => V::Bool(prefs.auto_chat_title),
+        "tui.show_capability_steps" => V::Bool(prefs.show_capability_steps),
+        "tui.show_turn_duration" => V::Bool(prefs.show_turn_duration),
+        "tui.show_brain_trace" => V::Bool(prefs.show_brain_trace),
+        "tui.show_token_budget" => V::Bool(prefs.show_token_budget),
+        "tui.show_cost_estimate" => V::Bool(prefs.show_cost_estimate),
+        "tui.show_valve_badge" => V::Bool(prefs.show_valve_badge),
+        "tui.conv.notifications" => V::Select(prefs.conv.notifications.label().to_owned()),
+        "tui.conv.live_draft_preview" => V::Bool(prefs.conv.live_draft_preview),
+        "tui.conv.image_preview" => V::Bool(prefs.conv.image_preview),
+        "tui.autocomplete_limit" => V::Number(prefs.autocomplete_limit.to_string()),
+        _ => fallback_value_from_toml_or_default(desc, None),
+    }
+}
+
+fn read_gateway_setting_value(desc: &SettingDescriptor, ctx: &RowsCtx<'_>) -> SettingValueKind {
+    use SettingValueKind as V;
+    let cfg = ctx.cfg;
+    let m = &cfg.model;
+    let up = &m.usage_paths;
+    let rt = &cfg.runtime;
+
+    match desc.key.as_str() {
+        // Soul
+        "soul.name" => V::Text(cfg.soul.name.clone()),
+        "soul.language" => V::Select(cfg.soul.language.clone()),
+        "soul.timezone" => V::Text(cfg.soul.timezone.clone()),
+        "soul.seed" => V::Number(cfg.soul.seed.to_string()),
+        "soul.core_config" => V::Path(opt_path(cfg.soul.core_config.as_ref(), "(default)")),
+        "soul.model_path" => V::Path(opt_path(
+            cfg.soul.model_path.as_ref(),
+            "(neutral fallback)",
+        )),
+        "soul.expected_blake3" => V::Text(
+            cfg.soul
+                .expected_blake3
+                .clone()
+                .unwrap_or_else(|| "(unset)".to_owned()),
+        ),
+        "soul.online_adaptation" => V::Bool(cfg.soul.online_adaptation.unwrap_or(false)),
+
+        // Embeddings
+        "embed.backend" => V::Select(cfg.embed.backend.as_str().to_owned()),
+        "embed.model_ver" => V::Text(cfg.embed.model_ver.clone()),
+        "embed.dim_d" => V::Number(cfg.embed.dim_d.to_string()),
+        "embed.timeout_ms" => V::Number(cfg.embed.timeout_ms.to_string()),
+        "embed.model_path" => V::Path(opt_path(cfg.embed.model_path.as_ref(), "(auto / unset)")),
+        "embed.endpoint_url" => V::Text(
+            cfg.embed
+                .endpoint_url
+                .clone()
+                .unwrap_or_else(|| "(unset)".to_owned()),
+        ),
+        "embed.program" => V::Text(
+            cfg.embed
+                .program
+                .clone()
+                .unwrap_or_else(|| "(unset)".to_owned()),
+        ),
+        "embed.args" => V::List(cfg.embed.args.clone()),
+        "embed.remote_model" => V::Text(
+            cfg.embed
+                .remote_model
+                .clone()
+                .unwrap_or_else(|| "(unset)".to_owned()),
+        ),
+
+        // Model
+        "model.provider" => V::Action(
+            m.catalog_provider
+                .clone()
+                .unwrap_or_else(|| m.provider.as_str().to_owned()),
+        ),
+        "model.model" => V::Action(ctx.model_name.to_owned()),
+        "model.provider_options.base_url" => V::Text(
+            m.provider_base_url
+                .clone()
+                .unwrap_or_else(|| "(provider default)".to_owned()),
+        ),
+        "model.temperature" => V::Number(
+            m.temperature
+                .map_or_else(|| "default".to_owned(), |t| format!("{t:.2}")),
+        ),
+        "model.max_output_tokens" => V::Number(
+            m.max_output_tokens
+                .map_or_else(|| "(none)".to_owned(), |n| n.to_string()),
+        ),
+        "model.output_limits.classify" => V::Number(m.output_limits.classify.to_string()),
+        "model.output_limits.reason" => V::Number(m.output_limits.reason.to_string()),
+        "model.output_limits.consolidate" => V::Number(m.output_limits.consolidate.to_string()),
+        "model.daily_token_budget" => V::Number(m.daily_token_budget.to_string()),
+        "model.output_limit_param" => V::Select(m.output_limit_param.clone()),
+        "model.usage_paths.input_tokens" => V::Text(up.input_tokens.clone()),
+        "model.usage_paths.output_tokens" => V::Text(up.output_tokens.clone()),
+        "model.usage_paths.cached_tokens" => V::Text(up.cached_tokens.clone()),
+        "model.usage_paths.reasoning_tokens" => V::Text(up.reasoning_tokens.clone()),
+        "model.usage_paths.total_tokens" => V::Text(up.total_tokens.clone()),
+        "model.usage_paths.cost" => V::Text(up.cost.clone().unwrap_or_default()),
+
+        // Valve
+        "valve.mode" => V::Select(cfg.valve.mode.clone()),
+        "valve.max_chain_wakes" => V::Number(cfg.valve.max_chain_wakes.to_string()),
+        "valve.guest_access" => V::Bool(cfg.valve.guest_access),
+        "valve.cedar_abac" => V::Bool(cfg.valve.cedar_abac),
+        "valve.line2_scope" => V::Bool(cfg.valve.line2_scope),
+        "valve.taint_blocking" => V::Bool(cfg.valve.taint_blocking),
+        "valve.pending_approval" => V::Bool(cfg.valve.pending_approval),
+        "valve.budget_guard" => V::Bool(cfg.valve.budget_guard),
+        "valve.chain_brake" => V::Bool(cfg.valve.chain_brake),
+        "valve.quiet_hours" => V::Bool(cfg.valve.quiet_hours),
+        "valve.proactive_cap" => V::Bool(cfg.valve.proactive_cap),
+
+        // Secrets
+        "embed_api_key" => V::MaskedSecret {
+            is_set: ctx
+                .secrets
+                .top_level_keys
+                .iter()
+                .any(|k| k == "embed_api_key"),
+        },
+
+        // Runtime & Identity
+        "data_dir" => V::Path(cfg.data_dir.as_ref().map_or_else(
+            || ctx.paths.data_dir.display().to_string(),
+            |p| p.display().to_string(),
+        )),
+        "runtime.hook_timeout_ms" => V::Number(rt.hook_timeout_ms.to_string()),
+        "runtime.action_timeout_ms" => V::Number(rt.action_timeout_ms.to_string()),
+        "runtime.model_timeout_ms" => V::Number(rt.model_timeout_ms.to_string()),
+        "runtime.model_max_retries" => V::Number(rt.model_max_retries.to_string()),
+        "runtime.working_cue_ms" => V::Number(rt.working_cue_ms.to_string()),
+        "runtime.progress_note_ms" => V::Number(rt.progress_note_ms.to_string()),
+        "runtime.body_shutdown_grace_ms" => V::Number(rt.body_shutdown_grace_ms.to_string()),
+        "runtime.burst_debounce_ms" => V::Number(rt.burst_debounce_ms.to_string()),
+        "runtime.burst_max_wait_ms" => V::Number(rt.burst_max_wait_ms.to_string()),
+        "identity.link_challenge_ttl_s" => {
+            V::Number(cfg.identity.link_challenge_ttl_s.to_string())
+        }
+        "identity.link_max_attempts" => V::Number(cfg.identity.link_max_attempts.to_string()),
+
+        // Per-purpose model & provider overrides + any dynamically added schema descriptors
+        key => {
+            if let Some(rest) = key.strip_prefix("model.purposes.") {
+                if let Some(purpose) = rest.strip_suffix(".model") {
+                    let pm = m.purposes.get(purpose);
+                    return V::Text(
+                        pm.map_or_else(|| "(main model)".to_owned(), |p| p.model.clone()),
+                    );
+                }
+                if let Some(purpose) = rest.strip_suffix(".provider") {
+                    let pm = m.purposes.get(purpose);
+                    return V::Select(
+                        pm.and_then(|p| p.catalog_provider.as_deref())
+                            .unwrap_or("(main provider)")
+                            .to_owned(),
+                    );
+                }
+            }
+            if let SettingKind::Secret { section, .. } = &desc.kind {
+                let is_set = if section == "env" {
+                    ctx.secrets.env_keys.iter().any(|k| k == key)
+                } else {
+                    ctx.secrets.top_level_keys.iter().any(|k| k == key)
+                };
+                return V::MaskedSecret { is_set };
+            }
+            fallback_value_from_toml_or_default(desc, ctx.config_raw)
+        }
+    }
+}
+
+fn row_from_descriptor(desc: &SettingDescriptor, value: SettingValueKind) -> SettingRow {
+    SettingRow {
+        id: desc.key.clone(),
+        section: desc.subsection.clone(),
+        label: friendly_setting_descriptor(desc).format_inline(),
+        description: desc.description.clone(),
+        value,
+        tier: desc.tier,
+        apply_mode: Some(desc.apply_mode),
+    }
+}
+
+fn schema_rows_for_tab(tab: SettingsTab, ctx: &RowsCtx<'_>) -> Vec<SettingRow> {
+    use SettingValueKind as V;
+    let mut rows = Vec::new();
+    let mut emitted_extra_headers = false;
+    let mut emitted_prices = false;
+
+    for desc in &ctx.schema.settings {
+        if SettingsTab::for_schema_section(&desc.section) != tab {
+            continue;
+        }
+        match desc.managed_by_view.as_deref() {
+            None => {
+                let val = read_gateway_setting_value(desc, ctx);
+                rows.push(row_from_descriptor(desc, val));
+            }
+            Some("model.extra_headers") if !emitted_extra_headers => {
+                emitted_extra_headers = true;
+                rows.push(make_row(
+                    "model.extra_headers",
+                    desc.subsection.clone(),
+                    friendly_setting("model.extra_headers", &desc.label).format_inline(),
+                    desc.description.clone(),
+                    V::Map(ctx.cfg.model.extra_headers.clone()),
+                    desc.tier,
+                    Some(desc.apply_mode),
+                ));
+            }
+            Some("model.prices") if !emitted_prices => {
+                emitted_prices = true;
+                rows.push(make_row(
+                    "model.prices",
+                    desc.subsection.clone(),
+                    friendly_setting("model.prices", "Token Prices").format_inline(),
+                    "USD per million tokens as 'input,output' per provider/model (drives cost estimates)",
+                    V::Map(
+                        ctx.cfg
+                            .model
+                            .prices
+                            .iter()
+                            .map(|(k, p)| {
+                                (
+                                    k.clone(),
+                                    format!("{},{}", p.input_per_mtok, p.output_per_mtok),
+                                )
+                            })
+                            .collect(),
+                    ),
+                    desc.tier,
+                    Some(desc.apply_mode),
+                ));
+            }
+            _ => {}
+        }
+    }
+    rows
+}
+
+fn build_tab_rows_unfiltered(tab: SettingsTab, ctx: &RowsCtx<'_>) -> Vec<SettingRow> {
+    use SettingValueKind as V;
+    match tab {
+        SettingsTab::Appearance => {
+            let mut rows: Vec<SettingRow> = tui_settings_schema()
+                .iter()
+                .map(|desc| row_from_descriptor(desc, read_tui_setting_value(desc, ctx.prefs)))
+                .collect();
+            rows.push(make_row(
+                "keys.edit",
+                "Keybindings",
+                friendly_setting("keys.edit", "Key Bindings").format_inline(),
+                "Rebind actions; stored in keybindings.toml next to tui.toml (? shows the current keys)",
+                V::Map(ctx.bindings.to_vec()),
+                SettingTier::Advanced,
+                Some(ApplyMode::Live),
+            ));
+            rows
+        }
+        SettingsTab::SoulBrain | SettingsTab::Model | SettingsTab::Valve => {
+            schema_rows_for_tab(tab, ctx)
+        }
+        SettingsTab::Rbac => {
+            let mut out = Vec::new();
+            let rbac = ctx.cfg.rbac.as_ref();
+            out.push(make_row(
+                "rbac.fallback",
+                "Fallback & Roles",
+                friendly_setting("roles.fallback", "Fallback Role").format_inline(),
+                "Role of actors without an assignment (roles.fallback)",
+                V::Select(
+                    rbac.and_then(|r| r.fallback_role.as_deref())
+                        .unwrap_or("(none)")
+                        .to_owned(),
+                ),
+                SettingTier::Primary,
+                Some(ApplyMode::Live),
+            ));
+            if let Some(r) = rbac {
+                for (name, role) in &r.roles {
+                    out.push(make_row(
+                        format!("rbac.role.{name}"),
+                        "Fallback & Roles",
+                        format!("role {name}"),
+                        format!("allow=[{}] deny=[{}]", role.allow.join(","), role.deny.join(",")),
+                        V::Action(format!(
+                            "base={} approval={} allow={} deny={}",
+                            role.base.as_str(),
+                            role.approval.map_or("inherit", |a| a.as_str()),
+                            role.allow.len(),
+                            role.deny.len()
+                        )),
+                        SettingTier::Primary,
+                        Some(ApplyMode::Live),
+                    ));
+                }
+            }
+            out.push(make_row(
+                "rbac.new_role",
+                "Fallback & Roles",
+                "[ + New role ]",
+                "Create a role; [roles.<name>] is written on first edit",
+                V::Action("Create".to_owned()),
+                SettingTier::Primary,
+                Some(ApplyMode::Live),
+            ));
+            for person in &ctx.cfg.persons {
+                out.push(make_row(
+                    format!("rbac.actor.{}", person.actor_id.as_str()),
+                    "Actors",
+                    format!("actor {}", person.actor_id.as_str()),
+                    "Roles assigned to this actor",
+                    V::Action(format!(
+                        "{}{}",
+                        if person.roles.is_empty() {
+                            "(no roles)".to_owned()
+                        } else {
+                            person.roles.join(", ")
+                        },
+                        if person.is_owner { " (owner)" } else { "" }
+                    )),
+                    SettingTier::Primary,
+                    Some(ApplyMode::Live),
+                ));
+            }
+            out.push(make_row(
+                "rbac.new_actor",
+                "Actors",
+                "[ + Assign roles to an actor ]",
+                "Pick an actor seen in the event log or type an id",
+                V::Action("Add".to_owned()),
+                SettingTier::Primary,
+                Some(ApplyMode::Live),
+            ));
+            if let Some(r) = rbac {
+                for (place, rule) in &r.places {
+                    out.push(make_row(
+                        format!("rbac.place.{}", place.as_str()),
+                        "Places & Bases",
+                        format!("place {}", place.as_str()),
+                        "Per-place narrowing: allow / deny capability patterns",
+                        V::Action(format!("allow={} deny={}", rule.allow.len(), rule.deny.len())),
+                        SettingTier::Advanced,
+                        Some(ApplyMode::Live),
+                    ));
+                }
+            }
+            out.push(make_row(
+                "rbac.new_place",
+                "Places & Bases",
+                "[ + Add place rule ]",
+                "Narrow what is allowed in one place id",
+                V::Action("Add".to_owned()),
+                SettingTier::Advanced,
+                Some(ApplyMode::Live),
+            ));
+            if let Some(r) = rbac {
+                for (cap, tier) in &r.permission_bases {
+                    out.push(make_row(
+                        format!("rbac.base.{cap}"),
+                        "Places & Bases",
+                        format!("base {cap}"),
+                        "Minimum tier required for this capability",
+                        V::Action(
+                            tier.map_or_else(|| "owner-only".to_owned(), |t| t.as_str().to_owned()),
+                        ),
+                        SettingTier::Advanced,
+                        Some(ApplyMode::Live),
+                    ));
+                }
+            }
+            out.push(make_row(
+                "rbac.new_base",
+                "Places & Bases",
+                "[ + Set permission base ]",
+                "Require a minimum tier (or owner-only) for a capability id",
+                V::Action("Add".to_owned()),
+                SettingTier::Advanced,
+                Some(ApplyMode::Live),
+            ));
+            out
+        }
+        SettingsTab::Providers => {
+            let mut out = Vec::new();
+            let (configured, available): (Vec<_>, Vec<_>) =
+                ctx.providers.iter().partition(|p| p.logged_in);
+            for (group, list) in [("Configured", configured), ("Available", available)] {
+                for p in list {
+                    out.push(make_row(
+                        format!("provider.{}", p.id),
+                        "Providers",
+                        p.label.clone(),
+                        format!("{group}: Enter opens the key / test / use page ({})", p.id),
+                        V::Action(key_status(p)),
+                        SettingTier::Primary,
+                        Some(ApplyMode::Live),
+                    ));
+                }
+            }
+            // Schema-driven non-hub provider/secret settings (e.g. embed_api_key).
+            out.extend(schema_rows_for_tab(SettingsTab::Providers, ctx));
+            out.push(make_row(
+                "secrets.add_env",
+                "Plugin [env] Secrets",
+                "[ + Add / Update [env] Secret ]",
+                "Write masked secret into secrets.toml [env] (0600)",
+                V::Action("Add Key".to_owned()),
+                SettingTier::Primary,
+                Some(ApplyMode::Live),
+            ));
+            for env_key in &ctx.secrets.env_keys {
+                out.push(make_row(
+                    format!("secrets.env.{env_key}"),
+                    "Plugin [env] Secrets",
+                    format!("[env] {env_key}"),
+                    "Press Enter to rotate, d to unset",
+                    V::MaskedSecret { is_set: true },
+                    SettingTier::Primary,
+                    Some(ApplyMode::Live),
+                ));
+            }
+            out
+        }
+        SettingsTab::Plugins => ctx
+            .plugins
+            .iter()
+            .map(|p| {
+                let kind_badge = match p.kind {
+                    PluginKind::Adapter => "[Adapter]",
+                    PluginKind::Capability => "[Capabilities]",
+                };
+                let exp_badge = if p.tier == PluginTier::Experimental {
+                    " [Experimental]"
+                } else {
+                    ""
+                };
+                let status_label = if !p.installed {
+                    "available (press i to install)".to_owned()
+                } else {
+                    format!("{} {} (enabled={})", p.state.dot_glyph(), p.state.label(), p.enabled)
+                };
+                let preset_desc = ctx
+                    .schema
+                    .plugin_presets
+                    .iter()
+                    .find(|pr| pr.id == p.id)
+                    .map(|pr| pr.description.as_str());
+                let desc = match preset_desc {
+                    Some(d) => {
+                        format!("{d} · Space: Start/Stop · Enter: Details & TOML · i: Install · d: Remove")
+                    }
+                    None => {
+                        "Space: Start/Stop · Enter: Details & TOML · i: Install · d: Remove"
+                            .to_owned()
+                    }
+                };
+                // Configured plugins are always Primary; uninstalled Experimental presets are Advanced.
+                let tier = if p.installed || p.tier == PluginTier::Production {
+                    SettingTier::Primary
+                } else {
+                    SettingTier::Advanced
+                };
+                make_row(
+                    format!("plugin.{}", p.id),
+                    "Configured & Catalog",
+                    format!("{}{} {}", friendly_plugin(&p.id).format_inline(), exp_badge, kind_badge),
+                    desc,
+                    V::Action(status_label),
+                    tier,
+                    Some(ApplyMode::Live),
+                )
+            })
+            .collect(),
+        SettingsTab::Runtime => {
+            let mut rows = schema_rows_for_tab(SettingsTab::Runtime, ctx);
+            rows.extend([
+                make_row(
+                    "paths.config",
+                    "Resolved Paths",
+                    friendly_setting("monoagens.toml", "Config File Path").format_inline(),
+                    "Active config path",
+                    V::ReadOnly(ctx.paths.config_path.display().to_string()),
+                    SettingTier::Primary,
+                    None,
+                ),
+                make_row(
+                    "paths.secrets",
+                    "Resolved Paths",
+                    friendly_setting("secrets.toml", "Secrets File Path").format_inline(),
+                    "Active secrets path (0600)",
+                    V::ReadOnly(ctx.paths.secrets_path.display().to_string()),
+                    SettingTier::Primary,
+                    None,
+                ),
+                make_row(
+                    "paths.data",
+                    "Resolved Paths",
+                    friendly_setting("data_dir", "Resolved Data Directory").format_inline(),
+                    "SegmentedStore & tui_chats.json directory",
+                    V::ReadOnly(ctx.paths.data_dir.display().to_string()),
+                    SettingTier::Primary,
+                    None,
+                ),
+            ]);
+            rows
+        }
+    }
+}
+
 /// Builds the filtered option rows for the active `/settings` tab (compatibility wrapper).
 #[must_use]
 #[allow(clippy::too_many_arguments)]
@@ -705,6 +1372,7 @@ pub fn build_settings_rows(
     secrets: &SecretsUiSummary,
     plugins: &[PluginUiEntry],
 ) -> Vec<SettingRow> {
+    let schema = config_schema();
     build_settings_rows_with(
         tab,
         search_query,
@@ -717,870 +1385,65 @@ pub fn build_settings_rows(
             providers: &[],
             bindings: &[],
             model_name: &cfg.model.model,
+            schema: &schema,
+            show_advanced: false,
+            config_raw: None,
         },
     )
 }
 
-/// All rows of every tab, unfiltered (used by the coverage test and the palette).
+/// All rows of every tab (both `Primary` and `Advanced`), unfiltered (used by coverage tests and `Ctrl+K` palette).
 #[must_use]
 pub fn all_settings_rows(ctx: &RowsCtx<'_>) -> Vec<(SettingsTab, SettingRow)> {
     SettingsTab::ALL
         .iter()
         .flat_map(|t| {
-            build_settings_rows_with(*t, "", ctx)
+            build_tab_rows_unfiltered(*t, ctx)
                 .into_iter()
                 .map(move |r| (*t, r))
         })
         .collect()
 }
 
-/// Builds the filtered option rows for the active `/settings` tab.
+/// Builds the visible option rows for `/settings`:
+/// - When `search_query` is empty: returns `tab`'s rows, hiding `SettingTier::Advanced` rows when
+///   `!ctx.show_advanced`.
+/// - When `search_query` is non-empty: searches across BOTH `Primary` and `Advanced` descriptors
+///   across all tabs (current tab first) so `/` auto-reveals matching `Advanced` settings.
 #[must_use]
-#[allow(clippy::too_many_lines)]
 pub fn build_settings_rows_with(
     tab: SettingsTab,
     search_query: &str,
     ctx: &RowsCtx<'_>,
 ) -> Vec<SettingRow> {
-    use SettingValueKind as V;
-    let RowsCtx {
-        prefs,
-        cfg,
-        paths,
-        secrets,
-        plugins,
-        providers,
-        bindings,
-        model_name,
-    } = ctx;
-    let sel = |s: &str| V::Select(s.to_owned());
-    let mut rows = match tab {
-        SettingsTab::Appearance => {
-            let mut v = vec![
-                row(
-                    "tui.theme",
-                    "Theme & Layout",
-                    "Theme",
-                    "Color palette (Titanium, Slate, Terracotta, Light)",
-                    sel(prefs.theme.label()),
-                ),
-                row(
-                    "tui.message_layout",
-                    "Theme & Layout",
-                    "Message Layout",
-                    "Chat bubbles vs full-width stream",
-                    sel(prefs.message_layout.label()),
-                ),
-                row(
-                    "tui.sidebar",
-                    "Theme & Layout",
-                    "Sidebar",
-                    "Auto (>=120 cols), Open, or Closed",
-                    sel(prefs.sidebar.label()),
-                ),
-                row(
-                    "tui.motion",
-                    "Motion & Shimmer",
-                    "Motion",
-                    "tachyonfx animations (Full, Reduced, Off)",
-                    sel(prefs.motion.label()),
-                ),
-                row(
-                    "tui.shimmer",
-                    "Motion & Shimmer",
-                    "Shimmer",
-                    "Thinking status shimmer (Classic, Subtle, Off)",
-                    sel(prefs.shimmer.label()),
-                ),
-                row(
-                    "tui.icons",
-                    "Theme & Layout",
-                    "Icons",
-                    "Chrome icons: Symbols (single-width) or Emoji",
-                    sel(prefs.icons.label()),
-                ),
-                row(
-                    "tui.mouse_support",
-                    "Motion & Shimmer",
-                    "Mouse Support",
-                    "Enable wheel scroll and click hit-testing",
-                    V::Bool(prefs.mouse_support),
-                ),
-                row(
-                    "tui.copy_on_select",
-                    "Motion & Shimmer",
-                    "Copy on Select",
-                    "Auto-copy dragged chat selection on mouse release",
-                    V::Bool(prefs.copy_on_select),
-                ),
-                row(
-                    "tui.auto_chat_title",
-                    "Chat & Status Line",
-                    "Auto Chat Title",
-                    "LLM auto-naming & topic-shift re-titling",
-                    V::Bool(prefs.auto_chat_title),
-                ),
-                row(
-                    "tui.show_capability_steps",
-                    "Chat & Status Line",
-                    "Show Capability Steps",
-                    "Render tool execution blocks in the chat",
-                    V::Bool(prefs.show_capability_steps),
-                ),
-                row(
-                    "tui.show_turn_duration",
-                    "Chat & Status Line",
-                    "Show Turn Duration",
-                    "Display elapsed reply time below replies",
-                    V::Bool(prefs.show_turn_duration),
-                ),
-                row(
-                    "tui.show_brain_trace",
-                    "Chat & Status Line",
-                    "Show Brain Trace (Lab)",
-                    "Show dim brain telemetry in /lab mode",
-                    V::Bool(prefs.show_brain_trace),
-                ),
-                row(
-                    "tui.show_token_budget",
-                    "Chat & Status Line",
-                    "Status: Token Budget %",
-                    "Show daily budget usage % on status line",
-                    V::Bool(prefs.show_token_budget),
-                ),
-                row(
-                    "tui.show_cost_estimate",
-                    "Chat & Status Line",
-                    "Status: Cost Estimate",
-                    "Show estimated session cost on status line",
-                    V::Bool(prefs.show_cost_estimate),
-                ),
-                row(
-                    "tui.show_valve_badge",
-                    "Chat & Status Line",
-                    "Status: Valve Badge",
-                    "Show active Valve mode on status line",
-                    V::Bool(prefs.show_valve_badge),
-                ),
-                row(
-                    "tui.conv.notifications",
-                    "Chat & Status Line",
-                    "Notifications",
-                    "Notify when the terminal is unfocused and a reply or approval arrives (off, bell, desktop, both)",
-                    sel(prefs.conv.notifications.label()),
-                ),
-                row(
-                    "tui.conv.live_draft_preview",
-                    "Chat & Status Line",
-                    "Live draft preview",
-                    "Show the reply draft while the model writes",
-                    V::Bool(prefs.conv.live_draft_preview),
-                ),
-                row(
-                    "tui.conv.image_preview",
-                    "Chat & Status Line",
-                    "Image preview",
-                    "Show inline previews of image attachments where the terminal supports it",
-                    V::Bool(prefs.conv.image_preview),
-                ),
-                row(
-                    "tui.autocomplete_limit",
-                    "Chat & Status Line",
-                    "Slash Menu Rows",
-                    "Visible rows of the / menu (1..=10); it scrolls past that",
-                    V::Number(prefs.autocomplete_limit.to_string()),
-                ),
-            ];
-            v.push(row(
-                "keys.edit",
-                "Keybindings",
-                "Key bindings",
-                "Rebind actions; stored in keybindings.toml next to tui.toml (? shows the current keys)",
-                V::Map(bindings.to_vec()),
-            ));
-            v
-        }
-        SettingsTab::SoulBrain => vec![
-            row(
-                "soul.name",
-                "Soul Identity",
-                &friendly_setting("soul.name", "Soul Name").format_inline(),
-                "Persistent soul display name",
-                V::Text(cfg.soul.name.clone()),
-            ),
-            row(
-                "soul.language",
-                "Soul Identity",
-                &friendly_setting("soul.language", "Notice Language").format_inline(),
-                "Language for gateway-generated user notices (en or id)",
-                V::Select(cfg.soul.language.clone()),
-            ),
-            row(
-                "soul.timezone",
-                "Soul Identity",
-                &friendly_setting("soul.timezone", "Soul Timezone").format_inline(),
-                "IANA timezone for prompt local times and Valve quiet hours (e.g. UTC, Asia/Jakarta)",
-                V::Text(cfg.soul.timezone.clone()),
-            ),
-            row(
-                "soul.seed",
-                "Soul Identity",
-                &friendly_setting("soul.seed", "Deterministic Seed").format_inline(),
-                "Deterministic PRNG seed",
-                V::Number(cfg.soul.seed.to_string()),
-            ),
-            row(
-                "soul.core_config",
-                "Neural Core",
-                &friendly_setting("soul.core_config", "Core Config File").format_inline(),
-                "Optional CoreConfig JSON file",
-                V::Path(opt_path(cfg.soul.core_config.as_ref(), "(default)")),
-            ),
-            row(
-                "soul.model_path",
-                "Neural Core",
-                &friendly_setting("soul.model_path", "Neural Weights Path").format_inline(),
-                "Optional .safetensors neural gate weights path",
-                V::Path(opt_path(cfg.soul.model_path.as_ref(), "(neutral fallback)")),
-            ),
-            row(
-                "soul.expected_blake3",
-                "Neural Core",
-                &friendly_setting("soul.expected_blake3", "Weights BLAKE3 Checksum")
-                    .format_inline(),
-                "Expected BLAKE3 of the weights file (64 hex characters)",
-                V::Text(
-                    cfg.soul
-                        .expected_blake3
-                        .clone()
-                        .unwrap_or_else(|| "(unset)".to_owned()),
-                ),
-            ),
-            row(
-                "soul.online_adaptation",
-                "Neural Core",
-                &friendly_setting("soul.online_adaptation", "Online Adaptation").format_inline(),
-                "Online 3-factor Hebbian / LinUCB adaptation",
-                V::Bool(cfg.soul.online_adaptation.unwrap_or(false)),
-            ),
-            row(
-                "embed.backend",
-                "Embeddings",
-                &friendly_setting("embed.backend", "Embedding Backend").format_inline(),
-                "Pre-queue embedder backend",
-                sel(cfg.embed.backend.as_str()),
-            ),
-            row(
-                "embed.model_ver",
-                "Embeddings",
-                &friendly_setting("embed.model_ver", "Embedding Model Version").format_inline(),
-                "Embedding model version tag stored with vectors",
-                V::Text(cfg.embed.model_ver.clone()),
-            ),
-            row(
-                "embed.dim_d",
-                "Embeddings",
-                &friendly_setting("embed.dim_d", "Embedding Dimensions").format_inline(),
-                "Embedding dimension",
-                V::Number(cfg.embed.dim_d.to_string()),
-            ),
-            row(
-                "embed.timeout_ms",
-                "Embeddings",
-                &friendly_setting("embed.timeout_ms", "Embedding Timeout").format_inline(),
-                "Pre-queue embedding timeout in ms",
-                V::Number(cfg.embed.timeout_ms.to_string()),
-            ),
-            row(
-                "embed.model_path",
-                "Embeddings",
-                &friendly_setting("embed.model_path", "Embedding Model Path").format_inline(),
-                "Local embedding model directory",
-                V::Path(opt_path(cfg.embed.model_path.as_ref(), "(auto / unset)")),
-            ),
-            row(
-                "embed.endpoint_url",
-                "Embeddings",
-                &friendly_setting("embed.endpoint_url", "Embedding Endpoint URL").format_inline(),
-                "Sidecar or remote embeddings endpoint",
-                V::Text(
-                    cfg.embed
-                        .endpoint_url
-                        .clone()
-                        .unwrap_or_else(|| "(unset)".to_owned()),
-                ),
-            ),
-            row(
-                "embed.program",
-                "Embeddings",
-                &friendly_setting("embed.program", "Embedding Sidecar Program").format_inline(),
-                "Sidecar program for the stdio backend",
-                V::Text(
-                    cfg.embed
-                        .program
-                        .clone()
-                        .unwrap_or_else(|| "(unset)".to_owned()),
-                ),
-            ),
-            row(
-                "embed.args",
-                "Embeddings",
-                &friendly_setting("embed.args", "Embedding Sidecar Args").format_inline(),
-                "Arguments passed to the sidecar program",
-                V::List(cfg.embed.args.clone()),
-            ),
-            row(
-                "embed.remote_model",
-                "Embeddings",
-                &friendly_setting("embed.remote_model", "Remote Embedding Model").format_inline(),
-                "Model name sent to a remote embeddings endpoint",
-                V::Text(
-                    cfg.embed
-                        .remote_model
-                        .clone()
-                        .unwrap_or_else(|| "(unset)".to_owned()),
-                ),
-            ),
-        ],
-        SettingsTab::Model => {
-            let m = &cfg.model;
-            let provider_label = m
-                .catalog_provider
-                .clone()
-                .unwrap_or_else(|| m.provider.as_str().to_owned());
-            let mut v = vec![
-                row(
-                    "model.provider",
-                    "Provider & Model",
-                    &friendly_setting("model.provider", "Provider").format_inline(),
-                    "Open the provider picker (same screen as /model)",
-                    V::Action(provider_label),
-                ),
-                row(
-                    "model.model",
-                    "Provider & Model",
-                    &friendly_setting("model.model", "Model").format_inline(),
-                    "Open the model picker with search (same screen as /model)",
-                    V::Action((*model_name).to_owned()),
-                ),
-                row(
-                    "model.provider_options.base_url",
-                    "Provider & Model",
-                    &friendly_setting("model.provider_options.base_url", "Base URL Override")
-                        .format_inline(),
-                    "Overrides the provider's base URL (empty removes it)",
-                    V::Text(
-                        m.provider_base_url
-                            .clone()
-                            .unwrap_or_else(|| "(provider default)".to_owned()),
-                    ),
-                ),
-                row(
-                    "model.temperature",
-                    "Provider & Model",
-                    &friendly_setting("model.temperature", "Temperature").format_inline(),
-                    "Sampling temperature (0.0..=2.0, empty = provider default)",
-                    V::Number(
-                        m.temperature
-                            .map_or_else(|| "default".to_owned(), |t| format!("{t:.2}")),
-                    ),
-                ),
-                row(
-                    "model.max_output_tokens",
-                    "Output Limits",
-                    &friendly_setting("model.max_output_tokens", "Max Output Tokens")
-                        .format_inline(),
-                    "Hard cap on output tokens for every purpose (empty = none)",
-                    V::Number(
-                        m.max_output_tokens
-                            .map_or_else(|| "(none)".to_owned(), |n| n.to_string()),
-                    ),
-                ),
-                row(
-                    "model.output_limits.classify",
-                    "Output Limits",
-                    &friendly_setting("model.output_limits.classify", "Classify Token Limit")
-                        .format_inline(),
-                    "Max output tokens for Classify calls",
-                    V::Number(m.output_limits.classify.to_string()),
-                ),
-                row(
-                    "model.output_limits.reason",
-                    "Output Limits",
-                    &friendly_setting("model.output_limits.reason", "Reason Token Limit")
-                        .format_inline(),
-                    "Max output tokens for Reason calls",
-                    V::Number(m.output_limits.reason.to_string()),
-                ),
-                row(
-                    "model.output_limits.consolidate",
-                    "Output Limits",
-                    &friendly_setting("model.output_limits.consolidate", "Consolidate Token Limit")
-                        .format_inline(),
-                    "Max output tokens for Consolidate calls",
-                    V::Number(m.output_limits.consolidate.to_string()),
-                ),
-                row(
-                    "model.daily_token_budget",
-                    "Budget & Headers",
-                    &friendly_setting("model.daily_token_budget", "Daily Token Budget")
-                        .format_inline(),
-                    "UTC-day token budget cap",
-                    V::Number(m.daily_token_budget.to_string()),
-                ),
-                row(
-                    "model.output_limit_param",
-                    "Budget & Headers",
-                    &friendly_setting("model.output_limit_param", "Output Limit Wire Key")
-                        .format_inline(),
-                    "Wire JSON key for max tokens (max_tokens or max_completion_tokens)",
-                    sel(&m.output_limit_param),
-                ),
-                row(
-                    "model.extra_headers",
-                    "Budget & Headers",
-                    &friendly_setting("model.extra_headers", "Extra HTTP Headers").format_inline(),
-                    "Extra HTTP headers sent with every model request",
-                    V::Map(m.extra_headers.clone()),
-                ),
-            ];
-            let up = &m.usage_paths;
-            for (key, fallback, val) in [
-                (
-                    "input_tokens",
-                    "Usage Input Tokens Path",
-                    up.input_tokens.clone(),
-                ),
-                (
-                    "output_tokens",
-                    "Usage Output Tokens Path",
-                    up.output_tokens.clone(),
-                ),
-                (
-                    "cached_tokens",
-                    "Usage Cached Tokens Path",
-                    up.cached_tokens.clone(),
-                ),
-                (
-                    "reasoning_tokens",
-                    "Usage Reasoning Tokens Path",
-                    up.reasoning_tokens.clone(),
-                ),
-                (
-                    "total_tokens",
-                    "Usage Total Tokens Path",
-                    up.total_tokens.clone(),
-                ),
-                (
-                    "cost",
-                    "Usage Cost Path",
-                    up.cost.clone().unwrap_or_default(),
-                ),
-            ] {
-                let id = format!("model.usage_paths.{key}");
-                v.push(row(
-                    &id,
-                    "Usage Paths & Prices",
-                    &friendly_setting(&format!("usage_paths.{key}"), fallback).format_inline(),
-                    "JSON path of this counter in the provider's usage object",
-                    V::Text(val),
-                ));
-            }
-            v.push(row(
-                "model.prices",
-                "Usage Paths & Prices",
-                &friendly_setting("model.prices", "Token Prices").format_inline(),
-                "USD per million tokens as 'input,output' per provider/model (drives cost estimates)",
-                V::Map(
-                    m.prices
-                        .iter()
-                        .map(|(k, p)| (k.clone(), format!("{},{}", p.input_per_mtok, p.output_per_mtok)))
-                        .collect(),
-                ),
-            ));
-            for (purpose, title) in [
-                ("reason", "Reason"),
-                ("classify", "Classify"),
-                ("consolidate", "Consolidate"),
-            ] {
-                let pm = m.purposes.get(purpose);
-                v.push(row(
-                    &format!("model.purposes.{purpose}.model"),
-                    "Per-purpose Models",
-                    &friendly_setting(&format!("{purpose}.model"), &format!("{title} Model"))
-                        .format_inline(),
-                    "Model for this purpose only (empty = use the main model)",
-                    V::Text(pm.map_or_else(|| "(main model)".to_owned(), |p| p.model.clone())),
-                ));
-                v.push(row(
-                    &format!("model.purposes.{purpose}.provider"),
-                    "Per-purpose Models",
-                    &friendly_setting(&format!("{purpose}.provider"), &format!("{title} Provider"))
-                        .format_inline(),
-                    "Provider for this purpose (default: the main provider)",
-                    sel(pm
-                        .and_then(|p| p.catalog_provider.as_deref())
-                        .unwrap_or("(main provider)")),
-                ));
-            }
-            v
-        }
-        SettingsTab::Valve => {
-            let mut v = vec![
-                row(
-                    "valve.mode",
-                    "Enforcement",
-                    &friendly_setting("valve.mode", "Enforcement Mode").format_inline(),
-                    "enforcing | partial | off",
-                    sel(&cfg.valve.mode),
-                ),
-                row(
-                    "valve.max_chain_wakes",
-                    "Enforcement",
-                    &friendly_setting("valve.max_chain_wakes", "Max Chain Wakes").format_inline(),
-                    "Circuit-breaker limit for chained wakes",
-                    V::Number(cfg.valve.max_chain_wakes.to_string()),
-                ),
-                row(
-                    "valve.guest_access",
-                    "Enforcement",
-                    &friendly_valve_toggle("valve.guest_access").format_inline(),
-                    "Admit unregistered senders as guests; RBAC agent.converse decides whether they may use the agent",
-                    V::Bool(cfg.valve.guest_access),
-                ),
-            ];
-            let on = |k: &str| match k {
-                "cedar_abac" => cfg.valve.cedar_abac,
-                "line2_scope" => cfg.valve.line2_scope,
-                "taint_blocking" => cfg.valve.taint_blocking,
-                "pending_approval" => cfg.valve.pending_approval,
-                "budget_guard" => cfg.valve.budget_guard,
-                "chain_brake" => cfg.valve.chain_brake,
-                "quiet_hours" => cfg.valve.quiet_hours,
-                _ => cfg.valve.proactive_cap,
-            };
-            for (key, desc) in crate::settings_fields::VALVE_TOGGLES {
-                v.push(row(
-                    &format!("valve.{key}"),
-                    "Rule Toggles",
-                    &friendly_valve_toggle(key).format_inline(),
-                    desc,
-                    V::Bool(on(key)),
-                ));
-            }
-            v
-        }
-        SettingsTab::Rbac => {
-            let mut out = Vec::new();
-            let rbac = cfg.rbac.as_ref();
-            out.push(row(
-                "rbac.fallback",
-                "Fallback & Roles",
-                "Fallback role",
-                "Role of actors without an assignment (roles.fallback)",
-                sel(rbac
-                    .and_then(|r| r.fallback_role.as_deref())
-                    .unwrap_or("(none)")),
-            ));
-            if let Some(r) = rbac {
-                for (name, role) in &r.roles {
-                    out.push(row(
-                        &format!("rbac.role.{name}"),
-                        "Fallback & Roles",
-                        &format!("role {name}"),
-                        &format!(
-                            "allow=[{}] deny=[{}]",
-                            role.allow.join(","),
-                            role.deny.join(",")
-                        ),
-                        V::Action(format!(
-                            "base={} approval={} allow={} deny={}",
-                            role.base.as_str(),
-                            role.approval.map_or("inherit", |a| a.as_str()),
-                            role.allow.len(),
-                            role.deny.len()
-                        )),
-                    ));
-                }
-            }
-            out.push(row(
-                "rbac.new_role",
-                "Fallback & Roles",
-                "[ + New role ]",
-                "Create a role; [roles.<name>] is written on first edit",
-                V::Action("Create".to_owned()),
-            ));
-            for person in &cfg.persons {
-                out.push(row(
-                    &format!("rbac.actor.{}", person.actor_id.as_str()),
-                    "Actors",
-                    &format!("actor {}", person.actor_id.as_str()),
-                    "Roles assigned to this actor",
-                    V::Action(format!(
-                        "{}{}",
-                        if person.roles.is_empty() {
-                            "(no roles)".to_owned()
-                        } else {
-                            person.roles.join(", ")
-                        },
-                        if person.is_owner { " (owner)" } else { "" }
-                    )),
-                ));
-            }
-            out.push(row(
-                "rbac.new_actor",
-                "Actors",
-                "[ + Assign roles to an actor ]",
-                "Pick an actor seen in the event log or type an id",
-                V::Action("Add".to_owned()),
-            ));
-            if let Some(r) = rbac {
-                for (place, rule) in &r.places {
-                    out.push(row(
-                        &format!("rbac.place.{}", place.as_str()),
-                        "Places & Bases",
-                        &format!("place {}", place.as_str()),
-                        "Per-place narrowing: allow / deny capability patterns",
-                        V::Action(format!(
-                            "allow={} deny={}",
-                            rule.allow.len(),
-                            rule.deny.len()
-                        )),
-                    ));
-                }
-            }
-            out.push(row(
-                "rbac.new_place",
-                "Places & Bases",
-                "[ + Add place rule ]",
-                "Narrow what is allowed in one place id",
-                V::Action("Add".to_owned()),
-            ));
-            if let Some(r) = rbac {
-                for (cap, tier) in &r.permission_bases {
-                    out.push(row(
-                        &format!("rbac.base.{cap}"),
-                        "Places & Bases",
-                        &format!("base {cap}"),
-                        "Minimum tier required for this capability",
-                        V::Action(
-                            tier.map_or_else(|| "owner-only".to_owned(), |t| t.as_str().to_owned()),
-                        ),
-                    ));
-                }
-            }
-            out.push(row(
-                "rbac.new_base",
-                "Places & Bases",
-                "[ + Set permission base ]",
-                "Require a minimum tier (or owner-only) for a capability id",
-                V::Action("Add".to_owned()),
-            ));
-            out
-        }
-        SettingsTab::Providers => {
-            let mut out = Vec::new();
-            let (configured, available): (Vec<_>, Vec<_>) =
-                providers.iter().partition(|p| p.logged_in);
-            for (group, list) in [("Configured", configured), ("Available", available)] {
-                for p in list {
-                    out.push(row(
-                        &format!("provider.{}", p.id),
-                        "Providers",
-                        &p.label,
-                        &format!("{group}: Enter opens the key / test / use page ({})", p.id),
-                        V::Action(key_status(p)),
-                    ));
-                }
-            }
-            out.extend([
-                row(
-                    "secrets.embed_api_key",
-                    "Embeddings Key",
-                    &friendly_setting("embed_api_key", "Embeddings API Key").format_inline(),
-                    "API key of a remote embeddings backend (secrets.toml, masked)",
-                    V::MaskedSecret {
-                        is_set: secrets.top_level_keys.iter().any(|k| k == "embed_api_key"),
-                    },
-                ),
-                row(
-                    "secrets.add_env",
-                    "Plugin [env] Secrets",
-                    "[ + Add / Update [env] Secret ]",
-                    "Write masked secret into secrets.toml [env] (0600)",
-                    V::Action("Add Key".to_owned()),
-                ),
-            ]);
-            for env_key in &secrets.env_keys {
-                out.push(row(
-                    &format!("secrets.env.{env_key}"),
-                    "Plugin [env] Secrets",
-                    &format!("[env] {env_key}"),
-                    "Press Enter to rotate, d to unset",
-                    V::MaskedSecret { is_set: true },
-                ));
-            }
-            out
-        }
-        SettingsTab::Plugins => plugins
-            .iter()
-            .map(|p| {
-                let kind_badge = match p.kind {
-                    PluginKind::Adapter => "[Adapter]",
-                    PluginKind::Capability => "[Capabilities]",
-                };
-                let status_label = if !p.installed {
-                    "available (press i to install)".to_owned()
-                } else {
-                    format!(
-                        "{} {} (enabled={})",
-                        p.state.dot_glyph(),
-                        p.state.label(),
-                        p.enabled
-                    )
-                };
-                row(
-                    &format!("plugin.{}", p.id),
-                    "Configured & Catalog",
-                    &format!("{} {}", friendly_plugin(&p.id).format_inline(), kind_badge),
-                    "Space: Start/Stop · Enter: Details & TOML · i: Install · d: Remove",
-                    V::Action(status_label),
-                )
-            })
-            .collect(),
-        SettingsTab::Runtime => {
-            let rt = &cfg.runtime;
-            let n = |v: u64| V::Number(v.to_string());
-            vec![
-                row(
-                    "runtime.hook_timeout_ms",
-                    "Timeouts & Cues",
-                    &friendly_setting("runtime.hook_timeout_ms", "Hook Timeout").format_inline(),
-                    "Body handshake / hook timeout (ms)",
-                    n(rt.hook_timeout_ms),
-                ),
-                row(
-                    "runtime.action_timeout_ms",
-                    "Timeouts & Cues",
-                    &friendly_setting("runtime.action_timeout_ms", "Action Timeout")
-                        .format_inline(),
-                    "Action execution timeout (ms)",
-                    n(rt.action_timeout_ms),
-                ),
-                row(
-                    "runtime.model_timeout_ms",
-                    "Timeouts & Cues",
-                    &friendly_setting("runtime.model_timeout_ms", "Model Timeout").format_inline(),
-                    "Model HTTP request timeout (ms)",
-                    n(rt.model_timeout_ms),
-                ),
-                row(
-                    "runtime.model_max_retries",
-                    "Timeouts & Cues",
-                    &friendly_setting("runtime.model_max_retries", "Model Max Retries")
-                        .format_inline(),
-                    "Max transient HTTP retries per model call (0 disables retry)",
-                    n(u64::from(rt.model_max_retries)),
-                ),
-                row(
-                    "runtime.working_cue_ms",
-                    "Timeouts & Cues",
-                    &friendly_setting("runtime.working_cue_ms", "Working Cue Delay")
-                        .format_inline(),
-                    "Honest R-47 working cue threshold (ms)",
-                    n(rt.working_cue_ms),
-                ),
-                row(
-                    "runtime.progress_note_ms",
-                    "Timeouts & Cues",
-                    &friendly_setting("runtime.progress_note_ms", "Progress Note Delay")
-                        .format_inline(),
-                    "Honest R-47 progress note threshold (ms)",
-                    n(rt.progress_note_ms),
-                ),
-                row(
-                    "runtime.body_shutdown_grace_ms",
-                    "Timeouts & Cues",
-                    &friendly_setting("runtime.body_shutdown_grace_ms", "Body Shutdown Grace")
-                        .format_inline(),
-                    "Grace period when shutting down bodies (ms)",
-                    n(rt.body_shutdown_grace_ms),
-                ),
-                row(
-                    "runtime.burst_debounce_ms",
-                    "Timeouts & Cues",
-                    &friendly_setting("runtime.burst_debounce_ms", "Burst Debounce")
-                        .format_inline(),
-                    "Sliding pre-wake debounce for stacked external chat bubbles (ms, 0 disables)",
-                    n(rt.burst_debounce_ms),
-                ),
-                row(
-                    "runtime.burst_max_wait_ms",
-                    "Timeouts & Cues",
-                    &friendly_setting("runtime.burst_max_wait_ms", "Burst Max Wait")
-                        .format_inline(),
-                    "Maximum total wait cap when batching rapid external chat bubbles (ms)",
-                    n(rt.burst_max_wait_ms),
-                ),
-                row(
-                    "identity.link_challenge_ttl_s",
-                    "Identity Linking",
-                    &friendly_setting("identity.link_challenge_ttl_s", "Link Challenge TTL")
-                        .format_inline(),
-                    "Lifetime of an account-link challenge (seconds)",
-                    n(cfg.identity.link_challenge_ttl_s),
-                ),
-                row(
-                    "identity.link_max_attempts",
-                    "Identity Linking",
-                    &friendly_setting("identity.link_max_attempts", "Link Max Attempts")
-                        .format_inline(),
-                    "Wrong-code attempts before a link challenge is void",
-                    n(u64::from(cfg.identity.link_max_attempts)),
-                ),
-                row(
-                    "data_dir",
-                    "Storage",
-                    &friendly_setting("data_dir", "Data Directory").format_inline(),
-                    "Directory of the store, logs and sockets (applies after a restart)",
-                    V::Path(cfg.data_dir.as_ref().map_or_else(
-                        || paths.data_dir.display().to_string(),
-                        |p| p.display().to_string(),
-                    )),
-                ),
-                row(
-                    "paths.config",
-                    "Resolved Paths",
-                    &friendly_setting("monoagens.toml", "Config File Path").format_inline(),
-                    "Active config path",
-                    V::ReadOnly(paths.config_path.display().to_string()),
-                ),
-                row(
-                    "paths.secrets",
-                    "Resolved Paths",
-                    &friendly_setting("secrets.toml", "Secrets File Path").format_inline(),
-                    "Active secrets path (0600)",
-                    V::ReadOnly(paths.secrets_path.display().to_string()),
-                ),
-                row(
-                    "paths.data",
-                    "Resolved Paths",
-                    &friendly_setting("data_dir", "Resolved Data Directory").format_inline(),
-                    "SegmentedStore & tui_chats.json directory",
-                    V::ReadOnly(paths.data_dir.display().to_string()),
-                ),
-            ]
-        }
-    };
-
     let q_trimmed = search_query.trim();
-    if !q_trimmed.is_empty() {
-        let q = q_trimmed.to_ascii_lowercase();
-        rows.retain(|r| {
-            matches_friendly_query(q_trimmed, &r.label, &r.id)
+    if q_trimmed.is_empty() {
+        let mut rows = build_tab_rows_unfiltered(tab, ctx);
+        if !ctx.show_advanced {
+            rows.retain(|r| r.tier == SettingTier::Primary);
+        }
+        return rows;
+    }
+
+    let q = q_trimmed.to_ascii_lowercase();
+    let mut tabs = Vec::with_capacity(SettingsTab::ALL.len());
+    tabs.push(tab);
+    for &t in &SettingsTab::ALL {
+        if t != tab {
+            tabs.push(t);
+        }
+    }
+
+    let mut rows = Vec::new();
+    for t in tabs {
+        for r in build_tab_rows_unfiltered(t, ctx) {
+            if matches_friendly_query(q_trimmed, &r.label, &r.id)
                 || r.description.to_ascii_lowercase().contains(&q)
                 || r.section.to_ascii_lowercase().contains(&q)
-        });
+            {
+                rows.push(r);
+            }
+        }
     }
     rows
 }

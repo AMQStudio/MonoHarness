@@ -15,8 +15,8 @@ use monoagens_reason::{
     ActorRenderMeta, CallOutcome, GenerateContentModelConfig, GenerateContentModelProvider,
     MessagesModelConfig, MessagesModelProvider, ModelCallFailure, ModelCallRecord,
     ModelCallSuccess, ModelOutput, ModelProvider, OpenAiModelConfig, OpenAiModelProvider,
-    ProviderFailureClass, ProviderSecrets, RenderExtras, RuntimeRenderSnapshot,
-    ScriptedModelProvider, build_model_request_from_plan,
+    ProviderFailureClass, ProviderSecrets, RenderExtras, RuntimePluginStatus,
+    RuntimeRenderSnapshot, ScriptedModelProvider, build_model_request_from_plan,
 };
 
 use tokio::sync::mpsc;
@@ -810,17 +810,32 @@ pub(crate) struct RenderRuntimeConfig {
     pub persons: Vec<PersonMappingConfig>,
     pub rbac: Option<monoagens_valve::RbacConfig>,
     pub plugin_display_names: BTreeMap<String, String>,
+    pub plugin_kinds: BTreeMap<String, String>,
+    pub valve_mode: String,
+    pub valve_guest_access: bool,
+    pub valve_toggles: BTreeMap<String, bool>,
     pub model_cache_dir: Option<PathBuf>,
 }
 
 impl RenderRuntimeConfig {
     pub(crate) fn from_config(config: &GatewayConfig) -> Self {
         let mut plugin_display_names = BTreeMap::new();
+        let mut plugin_kinds = BTreeMap::new();
         for p in &config.plugins {
             if let Some(name) = p.display_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 plugin_display_names.insert(p.id.clone(), name.to_owned());
             }
+            plugin_kinds.insert(p.id.clone(), p.kind.as_str().to_owned());
         }
+        let mut valve_toggles = BTreeMap::new();
+        valve_toggles.insert("budget_guard".to_owned(), config.valve.budget_guard);
+        valve_toggles.insert("cedar_abac".to_owned(), config.valve.cedar_abac);
+        valve_toggles.insert("chain_brake".to_owned(), config.valve.chain_brake);
+        valve_toggles.insert("line2_scope".to_owned(), config.valve.line2_scope);
+        valve_toggles.insert("pending_approval".to_owned(), config.valve.pending_approval);
+        valve_toggles.insert("proactive_cap".to_owned(), config.valve.proactive_cap);
+        valve_toggles.insert("quiet_hours".to_owned(), config.valve.quiet_hours);
+        valve_toggles.insert("taint_blocking".to_owned(), config.valve.taint_blocking);
         let model_cache_dir = config
             .data_dir
             .as_ref()
@@ -832,6 +847,10 @@ impl RenderRuntimeConfig {
             persons: config.persons.clone(),
             rbac: config.rbac.clone(),
             plugin_display_names,
+            plugin_kinds,
+            valve_mode: config.valve.mode.clone(),
+            valve_guest_access: config.valve.guest_access,
+            valve_toggles,
             model_cache_dir,
         }
     }
@@ -922,6 +941,7 @@ pub struct GatewayModelExecutor {
     wait_places: Arc<Mutex<std::collections::HashMap<u64, monoagens_protocol::PlaceId>>>,
     render_cfg: Arc<RwLock<RenderRuntimeConfig>>,
     router: Option<crate::waist2::BodyRouter>,
+    plugin_supervisor: Arc<RwLock<Option<crate::supervisor::PluginSupervisor>>>,
     last_wake_stats: Arc<Mutex<Option<LastWakeContextStats>>>,
 }
 
@@ -968,6 +988,7 @@ impl GatewayModelExecutor {
             wait_places: Arc::new(Mutex::new(std::collections::HashMap::new())),
             render_cfg: Arc::new(RwLock::new(RenderRuntimeConfig::from_config(config))),
             router: None,
+            plugin_supervisor: Arc::new(RwLock::new(None)),
             last_wake_stats: Arc::new(Mutex::new(None)),
         }
     }
@@ -976,6 +997,14 @@ impl GatewayModelExecutor {
     /// place labels and connected bodies without hardcoded platform tables.
     pub(crate) fn attach_router(&mut self, router: crate::waist2::BodyRouter) {
         self.router = Some(router);
+    }
+
+    /// Shared handle to the optional live [`crate::supervisor::PluginSupervisor`] (wired by
+    /// [`crate::GatewayOwner::new`] so owner-scoped `[RUNTIME]` reflects live plugin states).
+    pub(crate) fn plugin_supervisor_handle(
+        &self,
+    ) -> Arc<RwLock<Option<crate::supervisor::PluginSupervisor>>> {
+        Arc::clone(&self.plugin_supervisor)
     }
 
     /// Hot-reloads non-secret prompt-rendering metadata (timezone, person names, roles, plugin labels).
@@ -1227,6 +1256,9 @@ impl GatewayModelExecutor {
         };
 
         if caller_is_owner {
+            if !rcfg.soul_timezone.trim().is_empty() {
+                rt_snap.soul_timezone = Some(rcfg.soul_timezone.clone());
+            }
             rt_snap.provider_id = Some(provider_label.clone());
             rt_snap.model_id = Some(model_name.clone());
             rt_snap.model_context_window = lookup_cached_model_context_window(
@@ -1260,6 +1292,45 @@ impl GatewayModelExecutor {
                 }
                 rt_snap.connected_bodies = labels.into_iter().collect();
             }
+            if let Some(sup) = self
+                .plugin_supervisor
+                .read_unpoisoned("plugin supervisor lock")
+                .as_ref()
+            {
+                rt_snap.plugins = sup
+                    .list()
+                    .into_iter()
+                    .map(|info| {
+                        let error_summary = match info.state {
+                            crate::supervisor::PluginState::Failed => info.reason.clone(),
+                            crate::supervisor::PluginState::NeedsSetup if info.needs.is_empty() => {
+                                info.reason.clone()
+                            }
+                            _ => None,
+                        };
+                        RuntimePluginStatus {
+                            kind: rcfg.plugin_kinds.get(&info.id).cloned(),
+                            id: info.id,
+                            state: info.state.as_str().to_owned(),
+                            needs: info.needs,
+                            error_summary,
+                        }
+                    })
+                    .collect();
+            }
+            rt_snap.valve_mode = Some(rcfg.valve_mode.clone());
+            rt_snap.guest_access = Some(rcfg.valve_guest_access);
+            rt_snap.valve_toggles = Some(rcfg.valve_toggles.clone());
+            rt_snap.rbac_fallback_role = rcfg.rbac.as_ref().and_then(|r| r.fallback_role.clone());
+            let synthetic_guest = ActorId::new("__guest_probe__");
+            rt_snap.rbac_guest_can_converse = Some(monoagens_valve::agent_converse_permitted(
+                rcfg.rbac.as_ref(),
+                Some(&owner_actor),
+                &synthetic_guest,
+                None,
+                false,
+                rcfg.valve_guest_access,
+            ));
         }
         extras.runtime = Some(rt_snap);
 

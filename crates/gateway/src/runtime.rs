@@ -320,9 +320,18 @@ pub struct GatewayHandle {
     live_model: LiveModel,
     preview: crate::preview::PreviewHub,
     last_wake_stats: Arc<Mutex<Option<LastWakeContextStats>>>,
+    plugin_supervisor: Arc<std::sync::RwLock<Option<crate::supervisor::PluginSupervisor>>>,
 }
 
 impl GatewayHandle {
+    /// Attaches the live [`crate::supervisor::PluginSupervisor`] so owner-scoped `[RUNTIME]`
+    /// prompt cards include live plugin states and zero-secret readiness reasons.
+    pub fn attach_plugin_supervisor(&self, supervisor: crate::supervisor::PluginSupervisor) {
+        use crate::sync_util::UnpoisonedRwLockExt;
+        *self
+            .plugin_supervisor
+            .write_unpoisoned("plugin supervisor lock") = Some(supervisor);
+    }
     /// Submits an [`Input`] into the single bounded ingress queue (non-blocking).
     pub fn try_submit(&self, input: Input) -> Result<QueueClass, GatewayError> {
         self.ingress.try_submit(input)
@@ -796,6 +805,7 @@ impl GatewayRuntime {
         let live_model = model_exec.live_model().clone();
         let preview = model_exec.preview().clone();
         let last_wake_stats = model_exec.last_wake_stats_handle();
+        let plugin_supervisor = model_exec.plugin_supervisor_handle();
         let seams_for_handle = options.seams.clone();
         let pre_queue_for_owner = options.seams.pre_queue_service.clone();
         let ingress = IngressQueue::new();
@@ -878,6 +888,7 @@ impl GatewayRuntime {
             live_model,
             preview,
             last_wake_stats,
+            plugin_supervisor,
         };
 
         Ok(Self {
@@ -1437,17 +1448,30 @@ fn persist_door_approval_events<S: Store, D: DoorController>(
                     .and_then(|s| s.place)
                     .or_else(|| pending.places.first().cloned())
                     .unwrap_or_else(|| ev.place.clone());
+                let summary = pending
+                    .reason
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|r| {
+                        !r.is_empty()
+                            && *r != monoagens_valve::ValveReasonTag::PendingApproval.as_str()
+                            && *r != monoagens_valve::ValveReasonTag::TaintBlocked.as_str()
+                    })
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| {
+                        format!(
+                            "Approve {} ({})",
+                            pending.capability_id.as_str(),
+                            pending.action_id.as_str()
+                        )
+                    });
                 let req = crate::waist2::ApprovalPromptRequest {
                     action_id: pending.action_id.clone(),
                     h_act: pending.h_act.clone(),
                     state_epoch: pending.state_epoch,
                     capability_id: pending.capability_id.clone(),
                     target_places: pending.places.clone(),
-                    summary: format!(
-                        "Approve {} ({})",
-                        pending.capability_id.as_str(),
-                        pending.action_id.as_str()
-                    ),
+                    summary,
                     expires_at_ms: pending.expires_at_ms,
                 };
                 Some((prompt_place, ev.audience.clone(), req))

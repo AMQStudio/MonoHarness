@@ -1475,3 +1475,238 @@ async fn people_recent_reverse_resolves_pseudonymized_whatsapp_guest() {
     rt.shutdown().await;
     let _ = body_task.await;
 }
+
+#[tokio::test]
+async fn owner_wake_gets_enriched_runtime_card_while_guest_wake_stays_isolated_and_secret_free() {
+    use monoagens_reason::{
+        MessagePart, ModelCallFailure, ModelCallSuccess, ModelProvider, ModelRequest,
+        ScriptedReply, SecretString,
+    };
+    use std::sync::Mutex as StdMutex;
+
+    struct CapturingProvider {
+        inner: ScriptedModelProvider,
+        captured: Arc<StdMutex<Vec<ModelRequest>>>,
+    }
+
+    impl ModelProvider for CapturingProvider {
+        fn provider_name(&self) -> &'static str {
+            "capturing"
+        }
+
+        fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
+            self.captured
+                .lock()
+                .expect("capture lock")
+                .push(request.clone());
+            self.inner.invoke(request)
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let rbac = guest_rbac(&[PERMISSION_AGENT_CONVERSE]);
+    let mut cfg = GatewayConfig::default();
+    cfg.soul.name = "Mono".to_owned();
+    cfg.soul.language = "id".to_owned();
+    cfg.soul.timezone = "Asia/Jakarta".to_owned();
+    cfg.valve.mode = "enforcing".to_owned();
+    cfg.valve.guest_access = true;
+    cfg.valve.quiet_hours = true;
+    cfg.model.provider = ModelProviderKind::Scripted;
+    cfg.model.model = "mock-model".to_owned();
+    cfg.runtime.burst_debounce_ms = 0;
+    cfg.rbac = Some(rbac.clone());
+    let plugin_cfg = PluginConfig {
+        id: "telegram".to_owned(),
+        display_name: Some("Telegram".to_owned()),
+        enabled: false,
+        kind: PluginKind::Adapter,
+        transport: BodyTransportConfig::Stdio {
+            command: "/bin/false".to_owned(),
+            args: vec!["--token-env".to_owned(), "TELEGRAM_BOT_TOKEN".to_owned()],
+        },
+        dependencies: Vec::new(),
+        optional_dependencies: Vec::new(),
+    };
+    cfg.plugins.push(plugin_cfg.clone());
+
+    let captured: Arc<StdMutex<Vec<ModelRequest>>> = Arc::new(StdMutex::new(Vec::new()));
+    let mut scripted = ScriptedModelProvider::new();
+    scripted.set_fallback(ScriptedReply::text(r#"{"acts":[]}"#));
+    let provider = Arc::new(CapturingProvider {
+        inner: scripted,
+        captured: Arc::clone(&captured),
+    });
+
+    let secrets = ProviderSecrets::default();
+    let rt = GatewayRuntime::start(
+        cfg.clone(),
+        &secrets,
+        || Ok(MemStore::new()),
+        CoreConfig::default(),
+        controller(&rbac).await,
+        GatewayOptions {
+            clock: Arc::new(SystemClock::new()),
+            provider: Some(provider),
+            diagnostics: DiagnosticSink::new(&secrets),
+            cues: CueRecorder::new(),
+            seams: GatewaySeams::default(),
+        },
+    )
+    .await
+    .expect("start gateway");
+    let handle = rt.handle();
+
+    // Wire a live PluginSupervisor via GatewayOwner::new with a real secret in PluginEnvContext
+    // to prove zero plaintext secret values ever leak into [RUNTIME].
+    let log = RunLog::new(
+        Arc::clone(handle.clock()),
+        handle.diagnostics().clone(),
+        None,
+    );
+    let mut plugin_env = BTreeMap::new();
+    plugin_env.insert(
+        "TELEGRAM_BOT_TOKEN".to_owned(),
+        SecretString::new("tg-secret-value-never-leak"),
+    );
+    let sup = PluginSupervisor::new(
+        handle.clone(),
+        PluginEnvContext {
+            config_dir: None,
+            data_dir: Some(dir.path().to_path_buf()),
+            rbac_enabled: true,
+            plugin_env,
+        },
+        Arc::clone(handle.clock()),
+        log.clone(),
+        RestartPolicy::default(),
+        vec![plugin_cfg],
+    );
+    let _owner = GatewayOwner::new(OwnerParams {
+        handle: handle.clone(),
+        supervisor: sup,
+        runlog: log,
+        mode: OwnerMode::Serve,
+        config: cfg,
+        config_path: dir.path().join("monoagens.toml"),
+        secrets_path: dir.path().join("secrets.toml"),
+        data_dir: dir.path().to_path_buf(),
+        owner_actor: ActorId::new("per_owner"),
+    });
+
+    // 1. Trigger an owner wake.
+    let mut owner_p = Percept::minimal(
+        ActorId::new("per_owner"),
+        PlaceId::new("tui:local"),
+        Audience::new([ActorId::new("per_owner"), ActorId::new("soul")]),
+        Time::from_millis(1_000_000),
+        OpaquePayload::from_bytes(b"check runtime status"),
+    );
+    owner_p.addressees = vec![ActorId::new("soul")];
+    handle
+        .submit_and_wait(monoagens_core::Input::Percept(Box::new(owner_p)))
+        .await
+        .expect("submit owner percept");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if !captured.lock().expect("cap").is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("owner model call captured");
+
+    // 2. Trigger a guest wake via an adapter body.
+    let (body_task, ctrl) = spawn_ndjson_mock_body(
+        &handle,
+        "body-whatsapp",
+        PLACE,
+        "chat.speak",
+        MockBodyBehavior::ImmediateDone,
+    );
+    let tx = ctrl.wait_connected().await;
+    mpsc_tx_handle::BodyControl::send_percept(&tx, 1, percept("hello from guest"));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if captured.lock().expect("cap").len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("guest model call captured");
+
+    let flatten_prompt = |req: &ModelRequest| -> String {
+        req.messages
+            .iter()
+            .flat_map(|m| m.parts.iter())
+            .filter_map(|p| match p {
+                MessagePart::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let reqs = captured.lock().expect("cap").clone();
+    let owner_prompt = flatten_prompt(&reqs[0]);
+    let guest_prompt = flatten_prompt(&reqs[1]);
+
+    // Owner wake receives enriched zero-secret runtime card.
+    assert!(owner_prompt.contains("tz=Asia/Jakarta"), "{owner_prompt}");
+    assert!(
+        owner_prompt.contains("plugins: [telegram=stopped]"),
+        "{owner_prompt}"
+    );
+    assert!(
+        owner_prompt.contains("valve: mode=enforcing guest_access=true toggles=[budget_guard=on, cedar_abac=on, chain_brake=on, line2_scope=on, pending_approval=on, proactive_cap=on, quiet_hours=on, taint_blocking=on]"),
+        "{owner_prompt}"
+    );
+    assert!(
+        owner_prompt.contains("rbac: fallback_role=guest guest_can_converse=true"),
+        "{owner_prompt}"
+    );
+    assert!(
+        !owner_prompt.contains("tg-secret-value-never-leak"),
+        "secret value leaked into owner prompt!"
+    );
+
+    // Guest wake MUST omit all owner-only runtime topology (Δ_NI = 0) and zero secrets.
+    let guest_runtime_block = guest_prompt
+        .split("[RUNTIME]")
+        .nth(1)
+        .and_then(|rest| rest.split("[/RUNTIME]").next())
+        .expect("guest prompt must contain [RUNTIME] block");
+    assert!(
+        guest_runtime_block.contains("caller_role=guest caller_owner=false"),
+        "{guest_runtime_block}"
+    );
+    assert!(
+        !guest_runtime_block.contains("tz=Asia/Jakarta"),
+        "{guest_runtime_block}"
+    );
+    assert!(!guest_runtime_block.contains("plugins:"), "{guest_runtime_block}");
+    assert!(
+        !guest_prompt.contains("telegram=stopped"),
+        "{guest_prompt}"
+    );
+    assert!(!guest_runtime_block.contains("valve:"), "{guest_runtime_block}");
+    assert!(
+        !guest_runtime_block.contains("guest_access="),
+        "{guest_runtime_block}"
+    );
+    assert!(!guest_runtime_block.contains("rbac:"), "{guest_runtime_block}");
+    assert!(
+        !guest_runtime_block.contains("fallback_role="),
+        "{guest_runtime_block}"
+    );
+    assert!(
+        !guest_prompt.contains("tg-secret-value-never-leak"),
+        "secret value leaked into guest prompt!"
+    );
+
+    rt.shutdown().await;
+    let _ = body_task.await;
+}

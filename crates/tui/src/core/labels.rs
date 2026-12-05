@@ -38,55 +38,57 @@ pub fn friendly_capability(id: &str) -> FriendlyLabel {
     }
 }
 
-/// Resolves a plugin identifier to a [`FriendlyLabel`].
+/// Resolves a plugin identifier to a [`FriendlyLabel`], sourcing built-in plugin display names
+/// directly from `monoagens_gateway::plugin_presets`.
 #[must_use]
 pub fn friendly_plugin(id: &str) -> FriendlyLabel {
-    let label = match id {
-        "whatsapp" => "WhatsApp".to_owned(),
-        "telegram" => "Telegram".to_owned(),
-        "discord" => "Discord".to_owned(),
-        "slack" => "Slack".to_owned(),
-        "workspace" => "Workspace".to_owned(),
-        "web-fetch" => "Web Fetch".to_owned(),
-        "pdf-reader" => "PDF Reader".to_owned(),
-        _ => humanize_words(id),
-    };
+    let label = monoagens_gateway::find_plugin_preset(id)
+        .map(|preset| preset.display_name)
+        .unwrap_or_else(|| humanize_words(id));
     FriendlyLabel {
         label,
         id: id.to_owned(),
     }
 }
 
-/// Resolves a Valve toggle key to a curated [`FriendlyLabel`], falling back to Title Case.
+/// Resolves a Valve toggle key to its [`FriendlyLabel`] directly from `config.schema`, falling
+/// back to deterministic Title Case for unknown keys.
 #[must_use]
 pub fn friendly_valve_toggle(key: &str) -> FriendlyLabel {
-    let label = match key {
-        "valve.guest_access" => "Allow Guests".to_owned(),
-        "cedar_abac" => "Cedar Access Rules".to_owned(),
-        "line2_scope" => "Privacy Boundary".to_owned(),
-        "taint_blocking" => "Untrusted Input Shield".to_owned(),
-        "pending_approval" => "Require Approval for Risky Actions".to_owned(),
-        "budget_guard" => "Daily Token Budget Guard".to_owned(),
-        "chain_brake" => "Auto-Wake Chain Brake".to_owned(),
-        "quiet_hours" => "Quiet Hours".to_owned(),
-        "proactive_cap" => "Daily Proactive Cap".to_owned(),
-        _ => humanize_words(key),
+    let canonical = if key.starts_with("valve.") {
+        key.to_owned()
+    } else {
+        format!("valve.{key}")
     };
+    let label = monoagens_gateway::find_setting(&canonical)
+        .map(|desc| desc.label)
+        .unwrap_or_else(|| humanize_words(key));
     FriendlyLabel {
         label,
         id: key.to_owned(),
     }
 }
 
+/// Formats a [`monoagens_gateway::SettingDescriptor`] into `Friendly Label (tech.id)`.
+#[must_use]
+pub fn friendly_setting_descriptor(desc: &monoagens_gateway::SettingDescriptor) -> FriendlyLabel {
+    FriendlyLabel {
+        label: desc.label.clone(),
+        id: desc.key.clone(),
+    }
+}
+
 /// Resolves a setting key to a [`FriendlyLabel`], using `fallback` when non-empty or
-/// Title-Case humanization of `key` otherwise.
+/// `config.schema` / Title-Case humanization of `key` otherwise.
 #[must_use]
 pub fn friendly_setting(key: &str, fallback: &str) -> FriendlyLabel {
     let trimmed = fallback.trim();
-    let label = if trimmed.is_empty() {
-        humanize_words(key)
-    } else {
+    let label = if !trimmed.is_empty() {
         trimmed.to_owned()
+    } else {
+        monoagens_gateway::find_setting(key)
+            .map(|desc| desc.label)
+            .unwrap_or_else(|| humanize_words(key))
     };
     FriendlyLabel {
         label,

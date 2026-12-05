@@ -1,6 +1,7 @@
 mod attachment_tests;
 mod catalog_admin_tests;
 mod catalog_provider_tests;
+mod concierge_tests;
 mod gateway_tests;
 mod governance_tests;
 mod guest_tests;

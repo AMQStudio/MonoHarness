@@ -355,14 +355,365 @@ pub struct ApprovalResolveOutcome {
     pub rubber_stamped: bool,
 }
 
+/// Built-in read-only Gateway config concierge capabilities (default owner-only, overrideable via RBAC `permission_bases`).
+pub const CONCIERGE_READONLY_CAPABILITIES: &[&str] = &[
+    "system.config_inspect",
+    "system.status_diagnose",
+];
+
+/// Returns `true` when `capability_id` is one of the built-in read-only Gateway config
+/// concierge capabilities.
+#[must_use]
+pub fn is_concierge_readonly_capability(capability_id: &str) -> bool {
+    CONCIERGE_READONLY_CAPABILITIES.contains(&capability_id)
+}
+
+/// Built-in mutating Gateway config concierge capabilities (`identity_changing = true`).
+pub const CONCIERGE_MUTATING_CAPABILITIES: &[&str] = &[
+    "system.config_set",
+    "system.plugin_manage",
+    "system.rbac_manage",
+    "system.people_manage",
+];
+
+/// Returns `true` when `capability_id` is one of the built-in mutating Gateway config
+/// concierge capabilities.
+#[must_use]
+pub fn is_concierge_mutating_capability(capability_id: &str) -> bool {
+    CONCIERGE_MUTATING_CAPABILITIES.contains(&capability_id)
+}
+
+/// Deterministic, fail-closed classification of whether a `monoagens.toml` / `secrets.toml`
+/// configuration key is security-sensitive and therefore requires mandatory out-of-band
+/// Owner Approval (`PendingApproval`) when modified by the agent.
+///
+/// Safe non-endpoint preferences (e.g. `soul.name`, `soul.language`, `soul.timezone`,
+/// `model.model`, `model.temperature`, `model.daily_token_budget`, `model.max_output_tokens`,
+/// `model.output_limits.*`, `valve.quiet_hours`, `runtime.*`) return `false`.
+/// Security controls, endpoints, subprocesses, RBAC/people/plugin tables, secrets, and
+/// any unknown/unrecognized keys return `true` (fail-closed).
+#[must_use]
+pub fn is_security_sensitive_config_key(key: &str) -> bool {
+    let k = key.trim();
+    if k.is_empty() {
+        return true;
+    }
+
+    if matches!(
+        k,
+        "soul.name"
+            | "soul.language"
+            | "soul.timezone"
+            | "soul.seed"
+            | "model.model"
+            | "model.temperature"
+            | "model.daily_token_budget"
+            | "model.max_output_tokens"
+            | "model.output_limit_param"
+            | "model.output_limits.classify"
+            | "model.output_limits.reason"
+            | "model.output_limits.consolidate"
+            | "model.usage_paths.input_tokens"
+            | "model.usage_paths.output_tokens"
+            | "model.usage_paths.cached_tokens"
+            | "model.usage_paths.reasoning_tokens"
+            | "model.usage_paths.total_tokens"
+            | "model.usage_paths.cost"
+            | "valve.quiet_hours"
+            | "runtime.hook_timeout_ms"
+            | "runtime.action_timeout_ms"
+            | "runtime.model_timeout_ms"
+            | "runtime.model_max_retries"
+            | "runtime.working_cue_ms"
+            | "runtime.progress_note_ms"
+            | "runtime.body_shutdown_grace_ms"
+            | "runtime.burst_debounce_ms"
+            | "runtime.burst_max_wait_ms"
+            | "embed.model_ver"
+            | "embed.dim_d"
+            | "embed.timeout_ms"
+            | "embed.remote_model"
+            | "version"
+    ) {
+        return false;
+    }
+
+    if let Some(rest) = k.strip_prefix("model.extra_headers.")
+        && !rest.is_empty()
+    {
+        return false;
+    }
+
+    if let Some(rest) = k.strip_prefix("model.prices.")
+        && let Some((id, field)) = rest.rsplit_once('.')
+        && !id.is_empty()
+        && matches!(field, "input_per_mtok" | "output_per_mtok")
+    {
+        return false;
+    }
+
+    if let Some(rest) = k.strip_prefix("model.purposes.")
+        && let Some((purpose, field)) = rest.rsplit_once('.')
+        && !purpose.is_empty()
+        && !purpose.contains('.')
+        && field == "model"
+    {
+        return false;
+    }
+
+    true
+}
+
+fn is_secret_like_config_key(key: &str) -> bool {
+    let lower = key.trim().to_ascii_lowercase();
+    lower.starts_with("secrets.")
+        || lower.starts_with("env.")
+        || matches!(
+            lower.as_str(),
+            "embed_api_key" | "attachment_master_key" | "attestation_key"
+        )
+        || lower.ends_with(".api_key")
+        || lower.ends_with(".secret")
+        || lower.ends_with(".token")
+        || lower.ends_with(".password")
+}
+
+/// Deterministically parses a `system.config_set` JSON payload (supporting flat dotted keys,
+/// nested JSON tables, `{"patch": {...}}`, `{"changes": {...}}`, `{"updates": {...}}`, or
+/// `{"key": "...", "value": ...}`) into sorted canonical dotted-key entries.
+pub fn flatten_config_patch_keys(
+    payload: &[u8],
+) -> Result<BTreeMap<String, serde_json::Value>, &'static str> {
+    let val: serde_json::Value =
+        serde_json::from_slice(payload).map_err(|_| "invalid JSON payload")?;
+    let serde_json::Value::Object(obj) = val else {
+        return Err("payload must be a JSON object");
+    };
+
+    let mut out = BTreeMap::new();
+    if obj.len() == 1
+        && let Some((wrapper, inner)) = obj.iter().next()
+        && matches!(wrapper.as_str(), "patch" | "changes" | "updates")
+        && let serde_json::Value::Object(inner_map) = inner
+    {
+        flatten_json_object("", inner_map, &mut out)?;
+        return Ok(out);
+    }
+
+    if obj.len() == 2
+        && let Some(serde_json::Value::String(k)) = obj.get("key")
+        && let Some(v) = obj.get("value")
+    {
+        let trimmed = k.trim();
+        if trimmed.is_empty() {
+            return Err("config key must not be empty");
+        }
+        out.insert(trimmed.to_owned(), v.clone());
+        return Ok(out);
+    }
+
+    flatten_json_object("", &obj, &mut out)?;
+    Ok(out)
+}
+
+fn flatten_json_object(
+    prefix: &str,
+    map: &serde_json::Map<String, serde_json::Value>,
+    out: &mut BTreeMap<String, serde_json::Value>,
+) -> Result<(), &'static str> {
+    for (raw_k, v) in map {
+        let k = raw_k.trim();
+        if k.is_empty() {
+            return Err("config key segment must not be empty");
+        }
+        let full = if prefix.is_empty() {
+            k.to_owned()
+        } else {
+            format!("{prefix}.{k}")
+        };
+        match v {
+            serde_json::Value::Object(nested) if !nested.is_empty() => {
+                flatten_json_object(&full, nested, out)?;
+            }
+            _ => {
+                out.insert(full, v.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn sanitize_approval_summary(raw: &str) -> String {
+    let single: String = raw
+        .chars()
+        .map(|c| match c {
+            '\n' | '\r' | '\t' => ' ',
+            other => other,
+        })
+        .collect();
+    let trimmed = single.trim();
+    if trimmed.chars().count() <= 240 {
+        trimmed.to_owned()
+    } else {
+        let mut s: String = trimmed.chars().take(237).collect();
+        s.push_str("...");
+        s
+    }
+}
+
+fn format_compact_json_value(val: &serde_json::Value) -> String {
+    let raw = match val {
+        serde_json::Value::String(s) => format!("\"{s}\""),
+        other => other.to_string(),
+    };
+    let clean = sanitize_approval_summary(&raw);
+    if clean.chars().count() <= 64 {
+        clean
+    } else {
+        let mut s: String = clean.chars().take(61).collect();
+        s.push_str("...");
+        s
+    }
+}
+
+fn format_rbac_approval_summary(payload: &[u8]) -> String {
+    let Ok(serde_json::Value::Object(obj)) = serde_json::from_slice::<serde_json::Value>(payload)
+    else {
+        return "Modify RBAC policy (unparseable payload)".to_owned();
+    };
+    let mut parts = Vec::new();
+    for field in ["action", "op", "role", "actor_id", "place", "capability", "fallback_role"] {
+        if let Some(serde_json::Value::String(v)) = obj.get(field) {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                parts.push(format!("{field}={trimmed}"));
+            }
+        }
+    }
+    if parts.is_empty() {
+        "Modify RBAC policy".to_owned()
+    } else {
+        sanitize_approval_summary(&format!("Modify RBAC policy ({})", parts.join(", ")))
+    }
+}
+
+fn format_people_approval_summary(payload: &[u8]) -> String {
+    let Ok(serde_json::Value::Object(obj)) = serde_json::from_slice::<serde_json::Value>(payload)
+    else {
+        return "Modify people/identity mapping (unparseable payload)".to_owned();
+    };
+    let mut parts = Vec::new();
+    for field in ["action", "op", "actor_id", "name", "body_id", "account_id"] {
+        if let Some(serde_json::Value::String(v)) = obj.get(field) {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                parts.push(format!("{field}={trimmed}"));
+            }
+        }
+    }
+    if let Some(serde_json::Value::Bool(owner)) = obj.get("owner") {
+        parts.push(format!("owner={owner}"));
+    }
+    if parts.is_empty() {
+        "Modify people/identity mapping".to_owned()
+    } else {
+        sanitize_approval_summary(&format!(
+            "Modify people/identity mapping ({})",
+            parts.join(", ")
+        ))
+    }
+}
+
+/// Evaluates whether a concierge action deterministically requires mandatory out-of-band
+/// Owner Approval (`PendingApproval`) even for a `Trusted` owner with RBAC `Allow`.
+///
+/// Returns `Some(human_readable_summary)` when mandatory approval is required, or `None`
+/// when the action may proceed without an approval hold.
+#[must_use]
+pub fn requires_mandatory_owner_approval(capability_id: &str, payload: &[u8]) -> Option<String> {
+    match capability_id {
+        "system.rbac_manage" => Some(format_rbac_approval_summary(payload)),
+        "system.people_manage" => Some(format_people_approval_summary(payload)),
+        "system.plugin_manage" => {
+            let Ok(serde_json::Value::Object(obj)) =
+                serde_json::from_slice::<serde_json::Value>(payload)
+            else {
+                return Some(
+                    "Approve system.plugin_manage (unparseable payload)".to_owned(),
+                );
+            };
+            let action = obj
+                .get("action")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim);
+            let plugin_id = obj
+                .get("id")
+                .or_else(|| obj.get("plugin_id"))
+                .or_else(|| obj.get("plugin"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match action {
+                Some("status" | "list" | "stop" | "restart" | "disable") => None,
+                Some("enable") => Some(match plugin_id {
+                    Some(id) => sanitize_approval_summary(&format!(
+                        "Enable plugin '{id}' on startup (persists plugin and exposes its tools/surfaces)"
+                    )),
+                    None => {
+                        "Enable plugin on startup (persists plugin and exposes its tools/surfaces)"
+                            .to_owned()
+                    }
+                }),
+                _ => Some(
+                    "Approve system.plugin_manage (unrecognized or missing action)".to_owned(),
+                ),
+            }
+        }
+        "system.config_set" => {
+            let Ok(entries) = flatten_config_patch_keys(payload) else {
+                return Some("Modify configuration (unparseable payload)".to_owned());
+            };
+            if entries.is_empty() {
+                return Some("Modify configuration (empty patch)".to_owned());
+            }
+            let sensitive: Vec<(&String, &serde_json::Value)> = entries
+                .iter()
+                .filter(|(k, _)| is_security_sensitive_config_key(k))
+                .collect();
+            if sensitive.is_empty() {
+                return None;
+            }
+            let mut diffs = Vec::new();
+            for (k, v) in sensitive.iter().take(4) {
+                let rendered = if is_secret_like_config_key(k) {
+                    "[REDACTED]".to_owned()
+                } else {
+                    format_compact_json_value(v)
+                };
+                diffs.push(format!("{k} -> {rendered}"));
+            }
+            if sensitive.len() > 4 {
+                diffs.push(format!("(+{} more)", sensitive.len() - 4));
+            }
+            Some(sanitize_approval_summary(&format!(
+                "Change {}",
+                diffs.join(", ")
+            )))
+        }
+        _ => None,
+    }
+}
+
 /// Snapshot and classification context supplied to [`ApprovalManager::try_hold`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HoldRequestContext {
     pub state_epoch: u64,
     pub t_now: Time,
     pub is_embodied: bool,
     pub reason_tag: ValveReasonTag,
     pub is_trusted_owner_chain: bool,
+    /// Optional plain-language impact summary stored on [`PendingApproval::reason`].
+    pub summary: Option<String>,
 }
 
 /// Stateful, deterministic `PendingApproval` + partitioned sliding-cap manager (`max_retry_on_held = 0`).
@@ -1127,6 +1478,11 @@ impl ApprovalManager {
         places.sort();
         places.dedup();
 
+        let pending_reason = ctx
+            .summary
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| ctx.reason_tag.as_str().to_owned());
+
         let pending = PendingApproval {
             action_id: action.action_id.clone(),
             capability_id: action.capability_id.clone(),
@@ -1135,7 +1491,7 @@ impl ApprovalManager {
             requested_at_ms: ctx.t_now,
             expires_at_ms,
             places,
-            reason: Some(ctx.reason_tag.as_str().to_owned()),
+            reason: Some(pending_reason),
         };
 
         action.h_act = Some(computed_h_act.clone());

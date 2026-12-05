@@ -15,4 +15,4 @@ Installing a catalog plugin SHALL consume the unified built-in plugin preset reg
 
 #### Scenario: Built-in catalog matches Gateway preset registry
 - **WHEN** `/settings` -> Plugins renders the installable built-in plugin catalog
-- **THEN** every built-in entry (`telegram`, `whatsapp`, `web-search`, `workspace`, `pdf-reader`, `cli`, `mcp-bridge`, `a2a-bridge`, `ros2-bridge`, `voice`) comes from the shared Gateway preset registry with no TUI-local hardcoded preset duplication.
+- **THEN** every built-in entry comes from the shared Gateway preset registry with no TUI-local hardcoded preset duplication, displaying `Production` presets (`telegram`, `whatsapp`, `web-search`, `workspace`, `pdf-reader`, `mcp-bridge`, `cli`) by default and revealing `Experimental` presets (`a2a-bridge`, `ros2-bridge`, `voice`) when `Show Advanced` is toggled on (or via search).
