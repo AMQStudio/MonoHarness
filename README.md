@@ -1,4 +1,18 @@
-# MonoAgens
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/Mono_Brand_Kit/02_Logo/Harness/SVG/harness-lockup-gradient-on-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/Mono_Brand_Kit/02_Logo/Harness/SVG/harness-lockup-gradient-on-light.svg">
+  <img alt="Mono Harness" src="assets/Mono_Brand_Kit/02_Logo/Harness/PNG/harness-lockup-gradient-on-light.png" width="340">
+</picture>
+
+### **MonoAgens** · *The Open-Source Agent Harness for **Mono***
+
+[![License: Apache-2.0](https://img.shields.io/badge/Code%20License-Apache--2.0-41413E.svg)](LICENSE)
+[![Trademarks: All Rights Reserved](https://img.shields.io/badge/Brand%20%26%20Logos-All%20Rights%20Reserved-111111.svg)](TRADEMARK.md)
+[![Rust: Edition 2024](https://img.shields.io/badge/Rust-Edition%202024-BBB8B0.svg)](Cargo.toml)
+
+</div>
 
 An autonomous agent runtime built around a tiny, inspectable four-layer core (`Bodies <-> Gateway <-> Valve <-> Core`) where every action emits one of five explicit outcomes (`done`, `refused`, `held`, `failed`, `unknown`) and zero hidden prompts, unattributed state, or silent failures cross system boundaries.
 
@@ -45,15 +59,16 @@ Key runtime capabilities:
 | [`crates/tui/`](crates/tui/) | Interactive terminal UI (`monoagens-tui`) over the Gateway admin socket & Waist-2 body |
 | [`crates/cli/`](crates/cli/) | `monoagens` operator CLI (`chat [--interactive]`, `serve`, `log`, `replay`, `approvals`, `link`, `conformance`, `inspector`, `export-learning`) |
 | [`plugins/`](plugins/) | `kit`, production adapters (`cli`, `telegram`, `whatsapp`), capability plugins (`web-search`, `workspace`, `pdf-reader`, `mcp-bridge`), and experimental/hardware bridges (`ros2-bridge`, `a2a-bridge`, `sim-actuator`, `voice`) |
+| [`sdk/`](sdk/) | Clean-room Waist-2 SDK shims for Rust (`sdk/rust`), TypeScript (`sdk/typescript`), and Python (`sdk/python`) |
+| [`examples/cleanroom-body/`](examples/cleanroom-body/) | 181 LOC clean-room Waist-2 body passing `monoagens-conformance body --level must` |
+| [`docs/`](docs/) | [`docs/README.md`](docs/README.md), [`docs/messaging-bodies.md`](docs/messaging-bodies.md), [`docs/waist2.md`](docs/waist2.md), [`docs/valve.md`](docs/valve.md), [`docs/conformance.md`](docs/conformance.md), [`docs/lab-datasets.md`](docs/lab-datasets.md), and [`docs/eval-logs/`](docs/eval-logs/hasil-percakapan-live-v3-chrono.md) |
+| [`assets/Mono_Brand_Kit/`](assets/Mono_Brand_Kit/) | Official **Harness** & **Mono** brand board, SVG/PNG logo sets, and Figtree font (**brand assets are trademarked — All Rights Reserved**, see [`TRADEMARK.md`](TRADEMARK.md)) |
 
 **Workspace Crate Boundaries:**
 - **Runtime Core (`crates/{protocol,core,store,valve,reason,gateway,cli}`):** Production agent loop, storage, provider/embedder adapters, Valve enforcement, Gateway runtime, and operator CLI.
 - **UI (`crates/tui`):** Interactive operator TUI layered strictly on top of Gateway's admin socket and Waist-2 body contract.
 - **Evaluation (`crates/lab`, `crates/conformance`):** Offline/live benchmarks, dataset converters, and black-box conformance TCK (never imported by runtime core; slated for evaluation into a separate excluded Cargo workspace once active `lab-*` changes finish).
 - **Experimental / Hardware Plugins (`plugins/{ros2-bridge,a2a-bridge,sim-actuator,voice}`):** Standalone Waist-2 binaries isolated from core; like `plugins/whatsapp` (already an excluded workspace), they may be split into an excluded workspace once active bridge changes complete.
-| [`sdk/`](sdk/) | Clean-room Waist-2 SDK shims for Rust (`sdk/rust`), TypeScript (`sdk/typescript`), and Python (`sdk/python`) |
-| [`examples/cleanroom-body/`](examples/cleanroom-body/) | 181 LOC clean-room Waist-2 body passing `monoagens-conformance body --level must` |
-| [`docs/`](docs/) | [`docs/README.md`](docs/README.md), [`docs/messaging-bodies.md`](docs/messaging-bodies.md), [`docs/waist2.md`](docs/waist2.md), [`docs/valve.md`](docs/valve.md), [`docs/conformance.md`](docs/conformance.md), [`docs/lab-datasets.md`](docs/lab-datasets.md), and [`docs/eval-logs/`](docs/eval-logs/hasil-percakapan-live-v3-chrono.md) |
 
 ---
 
@@ -122,3 +137,25 @@ cargo run -p monoagens-cli -- serve
 - **Host-Absent Hardware Items (Unverified on Host)**:
   - `plugin-ros2-bridge` against live ROS 2 (`Lyrical Luth`) is **UNVERIFIED** (ROS 2 absent on host).
   - `body-voice` live Silero ONNX weights are **UNVERIFIED** (weights absent on host; verified using `webrtc-vad` fallback + `simulated_clock`).
+
+---
+
+## Brand Identity & Logo System
+
+The Continuum brand kit in [`assets/Mono_Brand_Kit/`](assets/Mono_Brand_Kit/) ships two distinct official marks built on the same warm monochrome visual system:
+
+| Mark | Preview | Purpose |
+|---|---|---|
+| **Harness** | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/Mono_Brand_Kit/02_Logo/Harness/SVG/harness-lockup-gradient-on-dark.svg"><source media="(prefers-color-scheme: light)" srcset="assets/Mono_Brand_Kit/02_Logo/Harness/SVG/harness-lockup-gradient-on-light.svg"><img alt="Harness logo" src="assets/Mono_Brand_Kit/02_Logo/Harness/PNG/harness-lockup-gradient-on-light.png" height="28"></picture> | Open-source runtime, Waist-2 protocol, Gateway, Valve, and operator harness (`MonoHarness` / `MonoAgens`) |
+| **Mono** | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/Mono_Brand_Kit/02_Logo/SVG/mono-lockup-gradient-on-dark.svg"><source media="(prefers-color-scheme: light)" srcset="assets/Mono_Brand_Kit/02_Logo/SVG/mono-lockup-gradient-on-light.svg"><img alt="Mono logo" src="assets/Mono_Brand_Kit/02_Logo/PNG/mono-lockup-gradient-on-light.png" height="28"></picture> | The **Mono** personal AI companion product & ecosystem (*"Intelligence on your side"*) |
+
+**Official Warm Monochrome Palette** ([`Mono_Brand_Board.png`](assets/Mono_Brand_Kit/01_Brand_Board/Mono_Brand_Board.png)):
+`Carbon #111111` · `Graphite #41413E` · `Silver #BBB8B0` · `Ivory #E7E5DD` · `Paper #FAF9F6` · Typography: **Figtree**
+
+---
+
+## License & Trademarks
+
+- **Source Code & Technical Documentation:** Licensed under the **[Apache License, Version 2.0](LICENSE)** (`Copyright © 2026 Abdul Muqsith (AMQStudio)`).
+- **Trademarks & Brand Assets (All Rights Reserved):** In accordance with **Section 6 of the Apache License 2.0**, the names **Mono**, **MonoAgens**, **MonoHarness**, and **Harness**, the **Continuum** symbol, custom wordmarks, lockups, and brand board under [`assets/Mono_Brand_Kit/01_Brand_Board/`](assets/Mono_Brand_Kit/01_Brand_Board/) and [`assets/Mono_Brand_Kit/02_Logo/`](assets/Mono_Brand_Kit/02_Logo/) are **proprietary trademarks and copyrighted brand assets owned by Abdul Muqsith (AMQStudio)** — **All Rights Reserved**. They are **not** licensed under Apache-2.0. Forks or derivative products must remove these brand assets and use distinct branding. See [`TRADEMARK.md`](TRADEMARK.md) and [`assets/Mono_Brand_Kit/LICENSE.md`](assets/Mono_Brand_Kit/LICENSE.md).
+- **Third-Party Font:** The **Figtree** font files in [`assets/Mono_Brand_Kit/03_Font/Figtree/`](assets/Mono_Brand_Kit/03_Font/Figtree/) are licensed separately under the [SIL Open Font License 1.1](assets/Mono_Brand_Kit/03_Font/Figtree/OFL.txt).
