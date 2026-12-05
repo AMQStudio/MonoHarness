@@ -37,3 +37,14 @@ The Gateway admin RPC surface SHALL expose `config.schema` alongside `config.get
 #### Scenario: CLI and TUI report identical built-in plugin catalog
 - **WHEN** `monoagens plugin list --json` and TUI `/settings` -> Plugins enumerate built-in presets
 - **THEN** both source their entries from the single Gateway registry with identical IDs, kinds, tiers (`Production` for `telegram`, `whatsapp`, `web-search`, `workspace`, `pdf-reader`, `mcp-bridge`, `cli`; `Experimental` for `a2a-bridge`, `ros2-bridge`, `voice`), binary names, and default arguments.
+
+### Requirement: Compile-Time Struct Reflection Auto-Discovery (`JsonSchema`)
+`crates/gateway` and `crates/tui` SHALL auto-discover `SettingDescriptor` entries (key, title/label, description, typed `SettingKind`, numeric bounds, enum options, defaults, `tier`, `apply_mode`, and `security_sensitive`) directly by walking `schemars::JsonSchema` generated from `GatewayConfig` and `TuiPreferences` structs, and SHALL read and diff non-secret config values generically by dotted key path over serialized config JSON without per-key match tables.
+
+#### Scenario: Adding a new field to a `JsonSchema` config struct auto-discovers it
+- **WHEN** a new typed field with doc comments is added to a `#[derive(Serialize, JsonSchema)]` configuration struct walked by `descriptors_from_json_schema`
+- **THEN** the walker emits a matching `SettingDescriptor` with its dotted key, inferred `SettingKind`, bounds/enum options, default value, and fail-safe defaults (`SettingTier::Advanced`, `ApplyMode::RestartRequired`) with zero manual registration code.
+
+#### Scenario: Generic JSON value diffing drives `ReloadReport::restart_required` without a per-key match table
+- **WHEN** any `RestartRequired` field on `GatewayConfig` changes between old and new configs
+- **THEN** `restart_required_keys(&old, &new)` detects the difference via generic dotted-path JSON comparison and includes that key automatically.

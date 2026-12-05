@@ -4,13 +4,21 @@ use ratatui::style::Color;
 use serde::{Deserialize, Serialize};
 
 /// Visual theme preset selectable in `/settings -> Appearance` and persisted in `tui.toml`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemePreset {
+    /// # Titanium (Dark)
+    /// Dark titanium palette
     #[default]
     Titanium,
+    /// # Slate (Mono Dark)
+    /// Monochrome dark slate palette
     Slate,
+    /// # Terracotta (Warm Dark)
+    /// Warm dark terracotta palette
     Terracotta,
+    /// # Light
+    /// High-contrast light palette
     Light,
 }
 

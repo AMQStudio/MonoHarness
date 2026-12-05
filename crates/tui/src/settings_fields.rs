@@ -7,7 +7,6 @@ use std::path::Path;
 use monoagens_gateway::{
     ConfigSchema, ExcludedSetting, GatewayConfig, SettingDescriptor, SettingKind, config_schema,
 };
-use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::config::{TuiPreferences, tui_settings_schema};
@@ -96,13 +95,6 @@ pub fn valve_toggle_label(key: &str) -> crate::core::labels::FriendlyLabel {
     crate::core::labels::friendly_valve_toggle(key)
 }
 
-fn serde_str<T: Serialize>(v: &T) -> String {
-    serde_json::to_value(v)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .unwrap_or_default()
-}
-
 /// Reads a dotted key from a [`toml::Value`] tree (`a.b.c`).
 #[must_use]
 pub fn toml_value_at_key<'a>(root: &'a toml::Value, key: &str) -> Option<&'a toml::Value> {
@@ -114,32 +106,28 @@ pub fn toml_value_at_key<'a>(root: &'a toml::Value, key: &str) -> Option<&'a tom
 }
 
 fn current_enum_value(id: &str, desc: &SettingDescriptor, ctx: &SelectCtx<'_>) -> String {
-    let p = ctx.prefs;
-    match id {
-        "tui.theme" => serde_str(&p.theme),
-        "tui.message_layout" => serde_str(&p.message_layout),
-        "tui.sidebar" => serde_str(&p.sidebar),
-        "tui.motion" => serde_str(&p.motion),
-        "tui.shimmer" => serde_str(&p.shimmer),
-        "tui.icons" => serde_str(&p.icons),
-        "tui.conv.notifications" => serde_str(&p.conv.notifications),
-        "embed.backend" => ctx.cfg.embed.backend.as_str().to_owned(),
-        "soul.language" => ctx.cfg.soul.language.clone(),
-        "valve.mode" => ctx.cfg.valve.mode.clone(),
-        "model.output_limit_param" => ctx.cfg.model.output_limit_param.clone(),
-        _ => ctx
-            .config_raw
-            .and_then(|root| toml_value_at_key(root, id))
-            .and_then(toml::Value::as_str)
-            .map(str::to_owned)
-            .or_else(|| {
-                desc.default_value
-                    .as_ref()
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
-            .unwrap_or_default(),
+    if let Some(sub) = id.strip_prefix("tui.")
+        && let Ok(tree) = serde_json::to_value(ctx.prefs)
+        && let Some(s) = monoagens_gateway::json_value_at_key(&tree, sub).and_then(Value::as_str)
+    {
+        return s.to_owned();
     }
+    if let Some(s) =
+        monoagens_gateway::json_value_at_key(&ctx.cfg.to_json_tree(), id).and_then(Value::as_str)
+    {
+        return s.to_owned();
+    }
+    ctx.config_raw
+        .and_then(|root| toml_value_at_key(root, id))
+        .and_then(toml::Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            desc.default_value
+                .as_ref()
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_default()
 }
 
 /// Options and current value of an enum row driven by `schema`, or `None` when `id` is not an enum.

@@ -709,10 +709,6 @@ fn make_row(
     }
 }
 
-fn opt_path(p: Option<&PathBuf>, none: &str) -> String {
-    p.map_or_else(|| none.to_owned(), |p| p.display().to_string())
-}
-
 fn key_status(p: &ProviderSummary) -> String {
     if p.keyless && !p.key_set {
         if p.logged_in {
@@ -840,186 +836,128 @@ fn fallback_value_from_toml_or_default(
     }
 }
 
-fn read_tui_setting_value(desc: &SettingDescriptor, prefs: &TuiPreferences) -> SettingValueKind {
+fn value_from_json(
+    desc: &SettingDescriptor,
+    val: &JsonValue,
+    unset: &str,
+    use_enum_label: bool,
+) -> SettingValueKind {
     use SettingValueKind as V;
-    match desc.key.as_str() {
-        "tui.theme" => V::Select(prefs.theme.label().to_owned()),
-        "tui.message_layout" => V::Select(prefs.message_layout.label().to_owned()),
-        "tui.sidebar" => V::Select(prefs.sidebar.label().to_owned()),
-        "tui.motion" => V::Select(prefs.motion.label().to_owned()),
-        "tui.shimmer" => V::Select(prefs.shimmer.label().to_owned()),
-        "tui.icons" => V::Select(prefs.icons.label().to_owned()),
-        "tui.mouse_support" => V::Bool(prefs.mouse_support),
-        "tui.copy_on_select" => V::Bool(prefs.copy_on_select),
-        "tui.auto_chat_title" => V::Bool(prefs.auto_chat_title),
-        "tui.show_capability_steps" => V::Bool(prefs.show_capability_steps),
-        "tui.show_turn_duration" => V::Bool(prefs.show_turn_duration),
-        "tui.show_brain_trace" => V::Bool(prefs.show_brain_trace),
-        "tui.show_token_budget" => V::Bool(prefs.show_token_budget),
-        "tui.show_cost_estimate" => V::Bool(prefs.show_cost_estimate),
-        "tui.show_valve_badge" => V::Bool(prefs.show_valve_badge),
-        "tui.conv.notifications" => V::Select(prefs.conv.notifications.label().to_owned()),
-        "tui.conv.live_draft_preview" => V::Bool(prefs.conv.live_draft_preview),
-        "tui.conv.image_preview" => V::Bool(prefs.conv.image_preview),
-        "tui.autocomplete_limit" => V::Number(prefs.autocomplete_limit.to_string()),
-        _ => fallback_value_from_toml_or_default(desc, None),
+    match &desc.kind {
+        SettingKind::Bool => V::Bool(val.as_bool().unwrap_or(false)),
+        SettingKind::Enum { .. } => {
+            let s = val.as_str().unwrap_or(unset);
+            V::Select(if use_enum_label && !val.is_null() {
+                enum_display_label(desc, s)
+            } else {
+                s.to_owned()
+            })
+        }
+        SettingKind::Number { is_float, .. } => {
+            if val.is_null() {
+                V::Number(unset.to_owned())
+            } else if *is_float {
+                V::Number(
+                    val.as_f64()
+                        .map_or_else(|| val.to_string(), |f| format!("{f:.2}")),
+                )
+            } else {
+                V::Number(val.to_string())
+            }
+        }
+        SettingKind::Text => V::Text(val.as_str().unwrap_or(unset).to_owned()),
+        SettingKind::Path { .. } => V::Path(val.as_str().unwrap_or(unset).to_owned()),
+        SettingKind::List => V::List(
+            val.as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(JsonValue::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        ),
+        SettingKind::Map => V::Map(
+            val.as_object()
+                .map(|obj| {
+                    obj.iter()
+                        .map(|(k, v)| {
+                            (
+                                k.clone(),
+                                v.as_str().map_or_else(|| v.to_string(), str::to_owned),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        ),
+        SettingKind::Secret { .. } => V::MaskedSecret { is_set: false },
     }
 }
 
-fn read_gateway_setting_value(desc: &SettingDescriptor, ctx: &RowsCtx<'_>) -> SettingValueKind {
-    use SettingValueKind as V;
-    let cfg = ctx.cfg;
-    let m = &cfg.model;
-    let up = &m.usage_paths;
-    let rt = &cfg.runtime;
-
-    match desc.key.as_str() {
-        // Soul
-        "soul.name" => V::Text(cfg.soul.name.clone()),
-        "soul.language" => V::Select(cfg.soul.language.clone()),
-        "soul.timezone" => V::Text(cfg.soul.timezone.clone()),
-        "soul.seed" => V::Number(cfg.soul.seed.to_string()),
-        "soul.core_config" => V::Path(opt_path(cfg.soul.core_config.as_ref(), "(default)")),
-        "soul.model_path" => V::Path(opt_path(
-            cfg.soul.model_path.as_ref(),
-            "(neutral fallback)",
-        )),
-        "soul.expected_blake3" => V::Text(
-            cfg.soul
-                .expected_blake3
-                .clone()
-                .unwrap_or_else(|| "(unset)".to_owned()),
-        ),
-        "soul.online_adaptation" => V::Bool(cfg.soul.online_adaptation.unwrap_or(false)),
-
-        // Embeddings
-        "embed.backend" => V::Select(cfg.embed.backend.as_str().to_owned()),
-        "embed.model_ver" => V::Text(cfg.embed.model_ver.clone()),
-        "embed.dim_d" => V::Number(cfg.embed.dim_d.to_string()),
-        "embed.timeout_ms" => V::Number(cfg.embed.timeout_ms.to_string()),
-        "embed.model_path" => V::Path(opt_path(cfg.embed.model_path.as_ref(), "(auto / unset)")),
-        "embed.endpoint_url" => V::Text(
-            cfg.embed
-                .endpoint_url
-                .clone()
-                .unwrap_or_else(|| "(unset)".to_owned()),
-        ),
-        "embed.program" => V::Text(
-            cfg.embed
-                .program
-                .clone()
-                .unwrap_or_else(|| "(unset)".to_owned()),
-        ),
-        "embed.args" => V::List(cfg.embed.args.clone()),
-        "embed.remote_model" => V::Text(
-            cfg.embed
-                .remote_model
-                .clone()
-                .unwrap_or_else(|| "(unset)".to_owned()),
-        ),
-
-        // Model
-        "model.provider" => V::Action(
-            m.catalog_provider
-                .clone()
-                .unwrap_or_else(|| m.provider.as_str().to_owned()),
-        ),
-        "model.model" => V::Action(ctx.model_name.to_owned()),
-        "model.provider_options.base_url" => V::Text(
-            m.provider_base_url
-                .clone()
-                .unwrap_or_else(|| "(provider default)".to_owned()),
-        ),
-        "model.temperature" => V::Number(
-            m.temperature
-                .map_or_else(|| "default".to_owned(), |t| format!("{t:.2}")),
-        ),
-        "model.max_output_tokens" => V::Number(
-            m.max_output_tokens
-                .map_or_else(|| "(none)".to_owned(), |n| n.to_string()),
-        ),
-        "model.output_limits.classify" => V::Number(m.output_limits.classify.to_string()),
-        "model.output_limits.reason" => V::Number(m.output_limits.reason.to_string()),
-        "model.output_limits.consolidate" => V::Number(m.output_limits.consolidate.to_string()),
-        "model.daily_token_budget" => V::Number(m.daily_token_budget.to_string()),
-        "model.output_limit_param" => V::Select(m.output_limit_param.clone()),
-        "model.usage_paths.input_tokens" => V::Text(up.input_tokens.clone()),
-        "model.usage_paths.output_tokens" => V::Text(up.output_tokens.clone()),
-        "model.usage_paths.cached_tokens" => V::Text(up.cached_tokens.clone()),
-        "model.usage_paths.reasoning_tokens" => V::Text(up.reasoning_tokens.clone()),
-        "model.usage_paths.total_tokens" => V::Text(up.total_tokens.clone()),
-        "model.usage_paths.cost" => V::Text(up.cost.clone().unwrap_or_default()),
-
-        // Valve
-        "valve.mode" => V::Select(cfg.valve.mode.clone()),
-        "valve.max_chain_wakes" => V::Number(cfg.valve.max_chain_wakes.to_string()),
-        "valve.guest_access" => V::Bool(cfg.valve.guest_access),
-        "valve.cedar_abac" => V::Bool(cfg.valve.cedar_abac),
-        "valve.line2_scope" => V::Bool(cfg.valve.line2_scope),
-        "valve.taint_blocking" => V::Bool(cfg.valve.taint_blocking),
-        "valve.pending_approval" => V::Bool(cfg.valve.pending_approval),
-        "valve.budget_guard" => V::Bool(cfg.valve.budget_guard),
-        "valve.chain_brake" => V::Bool(cfg.valve.chain_brake),
-        "valve.quiet_hours" => V::Bool(cfg.valve.quiet_hours),
-        "valve.proactive_cap" => V::Bool(cfg.valve.proactive_cap),
-
-        // Secrets
-        "embed_api_key" => V::MaskedSecret {
-            is_set: ctx
-                .secrets
-                .top_level_keys
-                .iter()
-                .any(|k| k == "embed_api_key"),
-        },
-
-        // Runtime & Identity
-        "data_dir" => V::Path(cfg.data_dir.as_ref().map_or_else(
-            || ctx.paths.data_dir.display().to_string(),
-            |p| p.display().to_string(),
-        )),
-        "runtime.hook_timeout_ms" => V::Number(rt.hook_timeout_ms.to_string()),
-        "runtime.action_timeout_ms" => V::Number(rt.action_timeout_ms.to_string()),
-        "runtime.model_timeout_ms" => V::Number(rt.model_timeout_ms.to_string()),
-        "runtime.model_max_retries" => V::Number(rt.model_max_retries.to_string()),
-        "runtime.working_cue_ms" => V::Number(rt.working_cue_ms.to_string()),
-        "runtime.progress_note_ms" => V::Number(rt.progress_note_ms.to_string()),
-        "runtime.body_shutdown_grace_ms" => V::Number(rt.body_shutdown_grace_ms.to_string()),
-        "runtime.burst_debounce_ms" => V::Number(rt.burst_debounce_ms.to_string()),
-        "runtime.burst_max_wait_ms" => V::Number(rt.burst_max_wait_ms.to_string()),
-        "identity.link_challenge_ttl_s" => {
-            V::Number(cfg.identity.link_challenge_ttl_s.to_string())
-        }
-        "identity.link_max_attempts" => V::Number(cfg.identity.link_max_attempts.to_string()),
-
-        // Per-purpose model & provider overrides + any dynamically added schema descriptors
-        key => {
-            if let Some(rest) = key.strip_prefix("model.purposes.") {
-                if let Some(purpose) = rest.strip_suffix(".model") {
-                    let pm = m.purposes.get(purpose);
-                    return V::Text(
-                        pm.map_or_else(|| "(main model)".to_owned(), |p| p.model.clone()),
-                    );
-                }
-                if let Some(purpose) = rest.strip_suffix(".provider") {
-                    let pm = m.purposes.get(purpose);
-                    return V::Select(
-                        pm.and_then(|p| p.catalog_provider.as_deref())
-                            .unwrap_or("(main provider)")
-                            .to_owned(),
-                    );
-                }
-            }
-            if let SettingKind::Secret { section, .. } = &desc.kind {
-                let is_set = if section == "env" {
-                    ctx.secrets.env_keys.iter().any(|k| k == key)
-                } else {
-                    ctx.secrets.top_level_keys.iter().any(|k| k == key)
-                };
-                return V::MaskedSecret { is_set };
-            }
-            fallback_value_from_toml_or_default(desc, ctx.config_raw)
-        }
+fn read_tui_setting_value(desc: &SettingDescriptor, prefs: &TuiPreferences) -> SettingValueKind {
+    if let Some(sub) = desc.key.strip_prefix("tui.")
+        && let Ok(tree) = serde_json::to_value(prefs)
+        && let Some(val) = monoagens_gateway::json_value_at_key(&tree, sub)
+    {
+        return value_from_json(desc, val, "(unset)", true);
     }
+    fallback_value_from_toml_or_default(desc, None)
+}
+
+fn read_gateway_setting_value(
+    desc: &SettingDescriptor,
+    cfg_tree: &JsonValue,
+    ctx: &RowsCtx<'_>,
+) -> SettingValueKind {
+    use SettingValueKind as V;
+    match desc.key.as_str() {
+        "model.provider" => {
+            let m = &ctx.cfg.model;
+            return V::Action(
+                m.catalog_provider
+                    .clone()
+                    .unwrap_or_else(|| m.provider.as_str().to_owned()),
+            );
+        }
+        "model.model" => return V::Action(ctx.model_name.to_owned()),
+        "data_dir" => {
+            return V::Path(ctx.cfg.data_dir.as_ref().map_or_else(
+                || ctx.paths.data_dir.display().to_string(),
+                |p| p.display().to_string(),
+            ));
+        }
+        _ => {}
+    }
+    if let SettingKind::Secret { section, .. } = &desc.kind {
+        let is_set = if section == "env" {
+            ctx.secrets.env_keys.iter().any(|k| k == &desc.key)
+        } else {
+            ctx.secrets.top_level_keys.iter().any(|k| k == &desc.key)
+        };
+        return V::MaskedSecret { is_set };
+    }
+    if desc.key.starts_with("model.purposes.") && desc.key.ends_with(".provider") {
+        let cur = monoagens_gateway::json_value_at_key(cfg_tree, &desc.key)
+            .and_then(JsonValue::as_str)
+            .unwrap_or("(main provider)");
+        return V::Select(cur.to_owned());
+    }
+    let unset = match desc.key.as_str() {
+        "soul.core_config" => "(default)",
+        "soul.model_path" => "(neutral fallback)",
+        "embed.model_path" => "(auto / unset)",
+        "model.provider_options.base_url" => "(provider default)",
+        "model.temperature" => "default",
+        "model.max_output_tokens" => "(none)",
+        "model.usage_paths.cost" => "",
+        k if k.starts_with("model.purposes.") && k.ends_with(".model") => "(main model)",
+        _ => "(unset)",
+    };
+    if let Some(val) = monoagens_gateway::json_value_at_key(cfg_tree, &desc.key) {
+        return value_from_json(desc, val, unset, false);
+    }
+    fallback_value_from_toml_or_default(desc, ctx.config_raw)
 }
 
 fn row_from_descriptor(desc: &SettingDescriptor, value: SettingValueKind) -> SettingRow {
@@ -1036,6 +974,7 @@ fn row_from_descriptor(desc: &SettingDescriptor, value: SettingValueKind) -> Set
 
 fn schema_rows_for_tab(tab: SettingsTab, ctx: &RowsCtx<'_>) -> Vec<SettingRow> {
     use SettingValueKind as V;
+    let cfg_tree = ctx.cfg.to_json_tree();
     let mut rows = Vec::new();
     let mut emitted_extra_headers = false;
     let mut emitted_prices = false;
@@ -1046,7 +985,7 @@ fn schema_rows_for_tab(tab: SettingsTab, ctx: &RowsCtx<'_>) -> Vec<SettingRow> {
         }
         match desc.managed_by_view.as_deref() {
             None => {
-                let val = read_gateway_setting_value(desc, ctx);
+                let val = read_gateway_setting_value(desc, &cfg_tree, ctx);
                 rows.push(row_from_descriptor(desc, val));
             }
             Some("model.extra_headers") if !emitted_extra_headers => {

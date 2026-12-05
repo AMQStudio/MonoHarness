@@ -62,8 +62,9 @@ pub use config::{
 };
 pub use config_schema::{
     ApplyMode, CONFIG_SCHEMA_VERSION, ConfigSchema, EnumOption, ExcludedSetting,
-    SectionDescriptor, SettingDescriptor, SettingKind, SettingTier, apply_mode_for_key,
-    config_schema, find_setting, restart_required_keys,
+    SchemaWalkOptions, SectionDescriptor, SettingDescriptor, SettingKind, SettingTier,
+    apply_mode_for_key, config_schema, descriptors_from_json_schema, find_setting,
+    json_value_at_key, restart_required_keys,
 };
 pub use governance::{build_valve_config, build_valve_snapshot};
 pub use plugin_presets::{

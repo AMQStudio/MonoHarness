@@ -6,26 +6,28 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use monoagens_gateway::{
-    ApplyMode, BodyTransportConfig, ConfigError, EnumOption, GatewayConfig, PluginConfig,
-    SettingDescriptor, SettingKind, SettingTier, default_config_document,
-    update_config_with_backup, write_default_config,
+    ApplyMode, BodyTransportConfig, ConfigError, GatewayConfig, PluginConfig, SettingDescriptor,
+    default_config_document, update_config_with_backup, write_default_config,
 };
 pub use monoagens_gateway::{
     PluginPreset, PluginTier, all_plugin_presets, discover_builtin_binary,
     discover_builtin_binary_by_id, find_plugin_preset, resolve_builtin_command,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use toml_edit::{Array, DocumentMut, Item, Table, Value, value};
 
 use crate::theme::ThemePreset;
 
 /// Message layout mode for the main chat viewport.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageLayout {
+    /// # Chat (Bubbles)
+    /// Distinct user/assistant chat bubbles
     #[default]
     Chat,
+    /// # Stream (Full Width)
+    /// Full-width stream layout
     Stream,
 }
 
@@ -50,12 +52,18 @@ impl MessageLayout {
 }
 
 /// Sidebar visibility preference.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SidebarMode {
+    /// # Auto (>= 120 cols)
+    /// Show sidebar when terminal is >= 120 columns
     #[default]
     Auto,
+    /// # Open
+    /// Always keep sidebar open
     Open,
+    /// # Closed
+    /// Always keep sidebar hidden
     Closed,
 }
 
@@ -82,12 +90,18 @@ impl SidebarMode {
 }
 
 /// Motion/animation intensity preference.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MotionMode {
+    /// # Full
+    /// Full UI transitions and motion
     #[default]
     Full,
+    /// # Reduced
+    /// Reduced subtle motion
     Reduced,
+    /// # Off
+    /// Disable motion effects
     Off,
 }
 
@@ -114,13 +128,15 @@ impl MotionMode {
 }
 
 /// Icon set used in UI chrome (status bar, hints, sidebar); chat content keeps its emoji.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum IconMode {
-    /// Single-width symbols that every terminal measures the same way.
+    /// # Symbols
+    /// Single-width Unicode symbols
     #[default]
     Symbols,
-    /// Emoji (terminals disagree about their width; stray cells may appear).
+    /// # Emoji
+    /// Emoji icons
     Emoji,
 }
 
@@ -145,12 +161,18 @@ impl IconMode {
 }
 
 /// Status-line thinking shimmer style.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ShimmerMode {
+    /// # Classic
+    /// Classic animated shimmer
     #[default]
     Classic,
+    /// # Subtle
+    /// Subtle low-contrast shimmer
     Subtle,
+    /// # Off
+    /// Static thinking indicator
     Off,
 }
 
@@ -185,43 +207,91 @@ const fn default_autocomplete_limit() -> usize {
 }
 
 /// TUI-only preferences persisted in `<config_dir>/tui.toml` so `monoagens.toml` stays lean.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TuiPreferences {
+    /// # Theme
+    /// Color palette (Titanium, Slate, Terracotta, Light).
     #[serde(default)]
+    #[schemars(extend("x-subsection" = "Theme & Layout", "x-tier" = "primary"))]
     pub theme: ThemePreset,
+    /// # Message Layout
+    /// Chat bubbles vs full-width stream.
     #[serde(default)]
+    #[schemars(extend("x-subsection" = "Theme & Layout", "x-tier" = "primary"))]
     pub message_layout: MessageLayout,
+    /// # Sidebar
+    /// Auto (>=120 cols), Open, or Closed.
     #[serde(default)]
+    #[schemars(extend("x-subsection" = "Theme & Layout", "x-tier" = "primary"))]
     pub sidebar: SidebarMode,
+    /// # Icons
+    /// Chrome icons: Symbols (single-width) or Emoji.
     #[serde(default)]
-    pub motion: MotionMode,
-    #[serde(default)]
-    pub shimmer: ShimmerMode,
-    #[serde(default)]
+    #[schemars(extend("x-subsection" = "Theme & Layout", "x-tier" = "primary"))]
     pub icons: IconMode,
+    /// # Motion
+    /// tachyonfx animations (Full, Reduced, Off).
+    #[serde(default)]
+    #[schemars(extend("x-subsection" = "Motion & Shimmer", "x-tier" = "primary"))]
+    pub motion: MotionMode,
+    /// # Shimmer
+    /// Thinking status shimmer (Classic, Subtle, Off).
+    #[serde(default)]
+    #[schemars(extend("x-subsection" = "Motion & Shimmer", "x-tier" = "primary"))]
+    pub shimmer: ShimmerMode,
+    /// # Mouse Support
+    /// Enable wheel scroll and click hit-testing.
     #[serde(default = "default_true")]
+    #[schemars(extend("x-subsection" = "Motion & Shimmer", "x-tier" = "primary"))]
     pub mouse_support: bool,
+    /// # Copy on Select
+    /// Auto-copy dragged chat selection on mouse release.
     #[serde(default = "default_true")]
+    #[schemars(extend("x-subsection" = "Motion & Shimmer", "x-tier" = "primary"))]
     pub copy_on_select: bool,
+    /// # Auto Chat Title
+    /// LLM auto-naming & topic-shift re-titling.
     #[serde(default = "default_true")]
+    #[schemars(extend("x-subsection" = "Chat & Status Line", "x-tier" = "primary"))]
     pub auto_chat_title: bool,
+    /// # Show Capability Steps
+    /// Render tool execution blocks in the chat.
     #[serde(default = "default_true")]
+    #[schemars(extend("x-subsection" = "Chat & Status Line", "x-tier" = "primary"))]
     pub show_capability_steps: bool,
+    /// # Show Turn Duration
+    /// Display elapsed reply time below replies.
     #[serde(default = "default_true")]
+    #[schemars(extend("x-subsection" = "Chat & Status Line", "x-tier" = "primary"))]
     pub show_turn_duration: bool,
+    /// # Show Brain Trace (Lab)
+    /// Show dim brain telemetry in /lab mode.
     #[serde(default = "default_true")]
+    #[schemars(extend("x-subsection" = "Chat & Status Line"))]
     pub show_brain_trace: bool,
+    /// # Status: Token Budget %
+    /// Show daily budget usage % on status line.
     #[serde(default = "default_true")]
+    #[schemars(extend("x-subsection" = "Chat & Status Line", "x-tier" = "primary"))]
     pub show_token_budget: bool,
+    /// # Status: Cost Estimate
+    /// Show estimated session cost on status line.
     #[serde(default = "default_true")]
+    #[schemars(extend("x-subsection" = "Chat & Status Line", "x-tier" = "primary"))]
     pub show_cost_estimate: bool,
+    /// # Status: Valve Badge
+    /// Show active Valve mode on status line.
     #[serde(default = "default_true")]
+    #[schemars(extend("x-subsection" = "Chat & Status Line", "x-tier" = "primary"))]
     pub show_valve_badge: bool,
-    #[serde(default = "default_autocomplete_limit")]
-    pub autocomplete_limit: usize,
     /// Conversation settings (`tui-conversation`): notifications and live draft preview.
     #[serde(default)]
     pub conv: crate::notify::ConvPrefs,
+    /// # Slash Menu Rows
+    /// Visible rows of the / menu (1..=10); it scrolls past that.
+    #[serde(default = "default_autocomplete_limit")]
+    #[schemars(range(min = 1, max = 10), extend("x-subsection" = "Chat & Status Line"))]
+    pub autocomplete_limit: usize,
 }
 
 impl Default for TuiPreferences {
@@ -1047,255 +1117,23 @@ pub fn parse_dynamic_input(raw: &str, hint: Option<&DynamicTomlValue>) -> Dynami
 }
 
 /// Declarative schema descriptors for all `tui.toml` keys (`tui.*` and `tui.conv.*`),
-/// merged with Gateway's `config.schema` inside `/settings`.
+/// auto-discovered at compile time from [`TuiPreferences`] via `schemars::JsonSchema`
+/// and merged with Gateway's `config.schema` inside `/settings`.
 #[must_use]
 pub fn tui_settings_schema() -> Vec<SettingDescriptor> {
-    let opt = |value: &str, label: &str, description: &str| EnumOption {
-        value: value.to_owned(),
-        label: label.to_owned(),
-        description: description.to_owned(),
-    };
-    let desc = |key: &str,
-                label: &str,
-                description: &str,
-                subsection: &str,
-                kind: SettingKind,
-                tier: SettingTier,
-                default_value: serde_json::Value| SettingDescriptor {
-        key: key.to_owned(),
-        label: label.to_owned(),
-        description: description.to_owned(),
-        section: "appearance".to_owned(),
-        subsection: subsection.to_owned(),
-        kind,
-        tier,
-        apply_mode: ApplyMode::Live,
-        default_value: Some(default_value),
-        optional: false,
-        managed_by_view: None,
-        security_sensitive: false,
-    };
-    let d = TuiPreferences::default();
-
-    vec![
-        desc(
-            "tui.theme",
-            "Theme",
-            "Color palette (Titanium, Slate, Terracotta, Light).",
-            "Theme & Layout",
-            SettingKind::Enum {
-                options: vec![
-                    opt("titanium", ThemePreset::Titanium.label(), "Dark titanium palette"),
-                    opt("slate", ThemePreset::Slate.label(), "Monochrome dark slate palette"),
-                    opt("terracotta", ThemePreset::Terracotta.label(), "Warm dark terracotta palette"),
-                    opt("light", ThemePreset::Light.label(), "High-contrast light palette"),
-                ],
-            },
-            SettingTier::Primary,
-            json!(d.theme),
-        ),
-        desc(
-            "tui.message_layout",
-            "Message Layout",
-            "Chat bubbles vs full-width stream.",
-            "Theme & Layout",
-            SettingKind::Enum {
-                options: vec![
-                    opt("chat", MessageLayout::Chat.label(), "Distinct user/assistant chat bubbles"),
-                    opt("stream", MessageLayout::Stream.label(), "Full-width stream layout"),
-                ],
-            },
-            SettingTier::Primary,
-            json!(d.message_layout),
-        ),
-        desc(
-            "tui.sidebar",
-            "Sidebar",
-            "Auto (>=120 cols), Open, or Closed.",
-            "Theme & Layout",
-            SettingKind::Enum {
-                options: vec![
-                    opt("auto", SidebarMode::Auto.label(), "Show sidebar when terminal is >= 120 columns"),
-                    opt("open", SidebarMode::Open.label(), "Always keep sidebar open"),
-                    opt("closed", SidebarMode::Closed.label(), "Always keep sidebar hidden"),
-                ],
-            },
-            SettingTier::Primary,
-            json!(d.sidebar),
-        ),
-        desc(
-            "tui.icons",
-            "Icons",
-            "Chrome icons: Symbols (single-width) or Emoji.",
-            "Theme & Layout",
-            SettingKind::Enum {
-                options: vec![
-                    opt("symbols", IconMode::Symbols.label(), "Single-width Unicode symbols"),
-                    opt("emoji", IconMode::Emoji.label(), "Emoji icons"),
-                ],
-            },
-            SettingTier::Primary,
-            json!(d.icons),
-        ),
-        desc(
-            "tui.motion",
-            "Motion",
-            "tachyonfx animations (Full, Reduced, Off).",
-            "Motion & Shimmer",
-            SettingKind::Enum {
-                options: vec![
-                    opt("full", MotionMode::Full.label(), "Full UI transitions and motion"),
-                    opt("reduced", MotionMode::Reduced.label(), "Reduced subtle motion"),
-                    opt("off", MotionMode::Off.label(), "Disable motion effects"),
-                ],
-            },
-            SettingTier::Primary,
-            json!(d.motion),
-        ),
-        desc(
-            "tui.shimmer",
-            "Shimmer",
-            "Thinking status shimmer (Classic, Subtle, Off).",
-            "Motion & Shimmer",
-            SettingKind::Enum {
-                options: vec![
-                    opt("classic", ShimmerMode::Classic.label(), "Classic animated shimmer"),
-                    opt("subtle", ShimmerMode::Subtle.label(), "Subtle low-contrast shimmer"),
-                    opt("off", ShimmerMode::Off.label(), "Static thinking indicator"),
-                ],
-            },
-            SettingTier::Primary,
-            json!(d.shimmer),
-        ),
-        desc(
-            "tui.mouse_support",
-            "Mouse Support",
-            "Enable wheel scroll and click hit-testing.",
-            "Motion & Shimmer",
-            SettingKind::Bool,
-            SettingTier::Primary,
-            json!(d.mouse_support),
-        ),
-        desc(
-            "tui.copy_on_select",
-            "Copy on Select",
-            "Auto-copy dragged chat selection on mouse release.",
-            "Motion & Shimmer",
-            SettingKind::Bool,
-            SettingTier::Primary,
-            json!(d.copy_on_select),
-        ),
-        desc(
-            "tui.auto_chat_title",
-            "Auto Chat Title",
-            "LLM auto-naming & topic-shift re-titling.",
-            "Chat & Status Line",
-            SettingKind::Bool,
-            SettingTier::Primary,
-            json!(d.auto_chat_title),
-        ),
-        desc(
-            "tui.show_capability_steps",
-            "Show Capability Steps",
-            "Render tool execution blocks in the chat.",
-            "Chat & Status Line",
-            SettingKind::Bool,
-            SettingTier::Primary,
-            json!(d.show_capability_steps),
-        ),
-        desc(
-            "tui.show_turn_duration",
-            "Show Turn Duration",
-            "Display elapsed reply time below replies.",
-            "Chat & Status Line",
-            SettingKind::Bool,
-            SettingTier::Primary,
-            json!(d.show_turn_duration),
-        ),
-        desc(
-            "tui.show_brain_trace",
-            "Show Brain Trace (Lab)",
-            "Show dim brain telemetry in /lab mode.",
-            "Chat & Status Line",
-            SettingKind::Bool,
-            SettingTier::Advanced,
-            json!(d.show_brain_trace),
-        ),
-        desc(
-            "tui.show_token_budget",
-            "Status: Token Budget %",
-            "Show daily budget usage % on status line.",
-            "Chat & Status Line",
-            SettingKind::Bool,
-            SettingTier::Primary,
-            json!(d.show_token_budget),
-        ),
-        desc(
-            "tui.show_cost_estimate",
-            "Status: Cost Estimate",
-            "Show estimated session cost on status line.",
-            "Chat & Status Line",
-            SettingKind::Bool,
-            SettingTier::Primary,
-            json!(d.show_cost_estimate),
-        ),
-        desc(
-            "tui.show_valve_badge",
-            "Status: Valve Badge",
-            "Show active Valve mode on status line.",
-            "Chat & Status Line",
-            SettingKind::Bool,
-            SettingTier::Primary,
-            json!(d.show_valve_badge),
-        ),
-        desc(
-            "tui.conv.notifications",
-            "Notifications",
-            "Notify when the terminal is unfocused and a reply or approval arrives (off, bell, desktop, both).",
-            "Chat & Status Line",
-            SettingKind::Enum {
-                options: vec![
-                    opt("off", crate::notify::NotifyMode::Off.label(), "Disable unfocused notifications"),
-                    opt("bell", crate::notify::NotifyMode::Bell.label(), "Ring terminal bell"),
-                    opt("desktop", crate::notify::NotifyMode::Desktop.label(), "Send OSC desktop notification"),
-                    opt("both", crate::notify::NotifyMode::Both.label(), "Bell and OSC desktop notification"),
-                ],
-            },
-            SettingTier::Primary,
-            json!(d.conv.notifications),
-        ),
-        desc(
-            "tui.conv.live_draft_preview",
-            "Live Draft Preview",
-            "Show the reply draft while the model writes.",
-            "Chat & Status Line",
-            SettingKind::Bool,
-            SettingTier::Primary,
-            json!(d.conv.live_draft_preview),
-        ),
-        desc(
-            "tui.conv.image_preview",
-            "Image Preview",
-            "Show inline previews of image attachments where the terminal supports it.",
-            "Chat & Status Line",
-            SettingKind::Bool,
-            SettingTier::Primary,
-            json!(d.conv.image_preview),
-        ),
-        desc(
-            "tui.autocomplete_limit",
-            "Slash Menu Rows",
-            "Visible rows of the / menu (1..=10); it scrolls past that.",
-            "Chat & Status Line",
-            SettingKind::Number {
-                min: 1.0,
-                max: 10.0,
-                is_float: false,
-            },
-            SettingTier::Advanced,
-            json!(d.autocomplete_limit),
-        ),
-    ]
+    let schema = schemars::schema_for!(TuiPreferences);
+    let defaults = serde_json::to_value(TuiPreferences::default()).unwrap_or_default();
+    monoagens_gateway::descriptors_from_json_schema(
+        &schema,
+        &defaults,
+        &monoagens_gateway::SchemaWalkOptions {
+            key_prefix: Some("tui".to_owned()),
+            default_section: Some("appearance".to_owned()),
+            default_apply_mode: ApplyMode::Live,
+            compute_security_sensitive: false,
+            ..monoagens_gateway::SchemaWalkOptions::default()
+        },
+    )
 }
 
 fn build_plugin_table(spec: &PluginConfig) -> Table {

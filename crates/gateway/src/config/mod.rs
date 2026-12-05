@@ -23,6 +23,7 @@ use monoagens_store::{
 use monoagens_valve::{
     ApprovalMode, PlaceAccessRule, RbacConfig, RoleDefinition, RoleTier,
 };
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value as TomlValue, value};
 
@@ -158,16 +159,43 @@ impl From<&BodyPluginConfig> for PluginConfig {
 }
 
 /// Runtime bounds and lifecycle cue timings.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct RuntimeConfig {
+    /// # Hook Timeout
+    /// Body handshake and hook timeout in milliseconds.
+    #[schemars(range(min = 1, max = 60_000), extend("x-subsection" = "Timeouts & Cues"))]
     pub hook_timeout_ms: u64,
+    /// # Action Timeout
+    /// Action execution timeout in milliseconds.
+    #[schemars(range(min = 1, max = 600_000), extend("x-subsection" = "Timeouts & Cues"))]
     pub action_timeout_ms: u64,
+    /// # Model Timeout
+    /// Model HTTP request timeout in milliseconds.
+    #[schemars(range(min = 1, max = 600_000), extend("x-subsection" = "Timeouts & Cues"))]
     pub model_timeout_ms: u64,
+    /// # Model Max Retries
+    /// Maximum transient HTTP retries per model call (0 disables retry).
+    #[schemars(range(min = 0, max = 10), extend("x-subsection" = "Timeouts & Cues"))]
     pub model_max_retries: u32,
+    /// # Working Cue Delay
+    /// Honest R-47 working cue threshold in milliseconds.
+    #[schemars(range(min = 1, max = 60_000), extend("x-subsection" = "Timeouts & Cues"))]
     pub working_cue_ms: u64,
+    /// # Progress Note Delay
+    /// Honest R-47 progress note threshold in milliseconds.
+    #[schemars(range(min = 1, max = 600_000), extend("x-subsection" = "Timeouts & Cues"))]
     pub progress_note_ms: u64,
+    /// # Body Shutdown Grace
+    /// Grace period in milliseconds when shutting down body plugins.
+    #[schemars(range(min = 1, max = 60_000), extend("x-subsection" = "Timeouts & Cues"))]
     pub body_shutdown_grace_ms: u64,
+    /// # Burst Debounce
+    /// Sliding pre-wake debounce for stacked external chat bubbles in milliseconds (0 disables).
+    #[schemars(range(min = 0, max = 10_000), extend("x-subsection" = "Timeouts & Cues"))]
     pub burst_debounce_ms: u64,
+    /// # Burst Max Wait
+    /// Maximum total wait cap when batching rapid external chat bubbles in milliseconds.
+    #[schemars(range(min = 0, max = 30_000), extend("x-subsection" = "Timeouts & Cues"))]
     pub burst_max_wait_ms: u64,
 }
 
@@ -255,15 +283,47 @@ impl Default for ModelConfig {
 }
 
 /// Soul identity, deterministic PRNG seed, and optional prior file path.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct SoulConfig {
+    /// # Soul Name
+    /// Persistent display name used by the agent.
+    #[schemars(extend("x-subsection" = "Soul Identity", "x-tier" = "primary", "x-apply" = "live"))]
     pub name: String,
+    /// # Notice Language
+    /// Language for gateway-generated user notices (en or id).
+    #[schemars(extend(
+        "x-subsection" = "Soul Identity",
+        "x-tier" = "primary",
+        "x-apply" = "live",
+        "x-enum" = [
+            {"value": "en", "label": "English", "description": "English gateway notices (default)"},
+            {"value": "id", "label": "Bahasa Indonesia", "description": "Bahasa Indonesia gateway notices"}
+        ]
+    ))]
     pub language: String,
+    /// # Soul Timezone
+    /// IANA timezone for prompt local times and Valve quiet hours (e.g. UTC, Asia/Jakarta).
+    #[schemars(extend("x-subsection" = "Soul Identity", "x-tier" = "primary", "x-apply" = "live"))]
     pub timezone: String,
+    /// # Deterministic Seed
+    /// Deterministic PRNG seed for the neural core.
+    #[schemars(range(min = 0, max = i64::MAX), extend("x-subsection" = "Soul Identity"))]
     pub seed: u64,
+    /// # Core Config File
+    /// Optional CoreConfig JSON file overriding built-in core parameters.
+    #[schemars(extend("x-subsection" = "Neural Core", "x-path" = "exists"))]
     pub core_config: Option<PathBuf>,
+    /// # Neural Weights Path
+    /// Optional .safetensors neural gate weights file path.
+    #[schemars(extend("x-subsection" = "Neural Core", "x-path" = "exists"))]
     pub model_path: Option<PathBuf>,
+    /// # Weights BLAKE3 Checksum
+    /// Expected 64-character hex BLAKE3 digest of the neural weights file.
+    #[schemars(extend("x-subsection" = "Neural Core"))]
     pub expected_blake3: Option<String>,
+    /// # Online Adaptation
+    /// Enable online 3-factor Hebbian / LinUCB gate weight adaptation.
+    #[schemars(extend("x-subsection" = "Neural Core", "x-default" = false))]
     pub online_adaptation: Option<bool>,
 }
 
@@ -311,19 +371,60 @@ impl Default for ValveRuleToggles {
 }
 
 /// Valve mode and per-rule toggle settings surfaced in `monoagens.toml` (seam for `crates/valve`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct ValveSectionConfig {
+    /// # Enforcement Mode
+    /// Controls whether Valve blocks denied actions (enforcing), relaxes holds (partial), or disables checks (off).
+    #[schemars(extend(
+        "x-subsection" = "Enforcement",
+        "x-tier" = "primary",
+        "x-apply" = "live",
+        "x-enum" = [
+            {"value": "enforcing", "label": "Enforcing", "description": "Full Valve safety enforcement across all doors (recommended)"},
+            {"value": "partial", "label": "Partial", "description": "Relaxed holds while keeping core safety boundaries"},
+            {"value": "off", "label": "Off", "description": "Disable Valve checks (development/testing only)"}
+        ]
+    ))]
     pub mode: String,
+    /// # Max Chain Wakes
+    /// Circuit-breaker limit for consecutive self-triggered wakes.
+    #[schemars(range(min = 1, max = 1_000), extend("x-subsection" = "Enforcement", "x-apply" = "live"))]
     pub max_chain_wakes: u32,
-    /// Admit unregistered senders as guests (`[valve] guest_access`, default on).
+    /// # Allow Guests
+    /// Admit unregistered senders as guests; RBAC agent.converse decides whether they may use the agent.
+    #[schemars(extend("x-subsection" = "Enforcement", "x-tier" = "primary", "x-apply" = "live"))]
     pub guest_access: bool,
+    /// # Cedar Access Rules
+    /// Evaluates the Cedar policy rules (attribute-based access) on every action; off skips them.
+    #[schemars(extend("x-subsection" = "Rule Toggles", "x-tier" = "primary", "x-apply" = "live"))]
     pub cedar_abac: bool,
+    /// # Privacy Boundary
+    /// Keeps replies inside the audience of the message that caused them (Line 2 visibility boundary).
+    #[schemars(extend("x-subsection" = "Rule Toggles", "x-tier" = "primary", "x-apply" = "live"))]
     pub line2_scope: bool,
+    /// # Untrusted Input Shield
+    /// Quarantines content from untrusted sources at all three doors so it cannot trigger actions.
+    #[schemars(extend("x-subsection" = "Rule Toggles", "x-tier" = "primary", "x-apply" = "live"))]
     pub taint_blocking: bool,
+    /// # Require Approval for Risky Actions
+    /// Holds high-risk actions until the owner approves them instead of running them at once.
+    #[schemars(extend("x-subsection" = "Rule Toggles", "x-tier" = "primary", "x-apply" = "live"))]
     pub pending_approval: bool,
+    /// # Daily Token Budget Guard
+    /// Stops model calls once the daily token budget is used up.
+    #[schemars(extend("x-subsection" = "Rule Toggles", "x-tier" = "primary", "x-apply" = "live"))]
     pub budget_guard: bool,
+    /// # Auto-Wake Chain Brake
+    /// Stops a chain of self-triggered wakes after the limit set by max_chain_wakes.
+    #[schemars(extend("x-subsection" = "Rule Toggles", "x-tier" = "primary", "x-apply" = "live"))]
     pub chain_brake: bool,
+    /// # Quiet Hours
+    /// Holds non-urgent outbound notifications during quiet hours (for example 23:00-07:00).
+    #[schemars(extend("x-subsection" = "Rule Toggles", "x-tier" = "primary", "x-apply" = "live"))]
     pub quiet_hours: bool,
+    /// # Daily Proactive Cap
+    /// Caps unsolicited proactive notifications per day.
+    #[schemars(extend("x-subsection" = "Rule Toggles", "x-tier" = "primary", "x-apply" = "live"))]
     pub proactive_cap: bool,
 }
 
@@ -384,12 +485,21 @@ pub struct PersonMappingConfig {
 ///
 /// `heuristic_merge_enabled` is invariant-locked to `false` (`T_μ = +∞`) and
 /// `owner_escalation_guard` is invariant-locked to `true`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct IdentityConfig {
+    #[schemars(skip)]
     pub heuristic_merge_enabled: bool,
+    /// # Link Challenge TTL
+    /// Lifetime of an account-link challenge in seconds.
+    #[schemars(range(min = 1, max = 86_400), extend("x-subsection" = "Identity Linking"))]
     pub link_challenge_ttl_s: u64,
+    /// # Link Max Attempts
+    /// Wrong-code attempts allowed before an account-link challenge is voided.
+    #[schemars(range(min = 1, max = 20), extend("x-subsection" = "Identity Linking"))]
     pub link_max_attempts: u32,
+    #[schemars(skip)]
     pub retroactive_merge: bool,
+    #[schemars(skip)]
     pub owner_escalation_guard: bool,
 }
 
@@ -406,13 +516,31 @@ impl Default for IdentityConfig {
 }
 
 /// Selected pre-queue embedder backend kind in `[embed]` (`4.5`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 pub enum EmbedBackendKind {
+    /// # None
+    /// No pre-queue embedding
+    #[serde(rename = "none")]
     None,
+    /// # Hash
+    /// Deterministic hash embedder (no model needed)
+    #[serde(rename = "hash")]
     Hash,
+    /// # EmbeddingGemma 2 HTTP
+    /// EmbeddingGemma 2 sidecar over HTTP
+    #[serde(rename = "embeddinggemma2_http")]
     EmbeddingGemma2Http,
+    /// # EmbeddingGemma 2 Stdio
+    /// EmbeddingGemma 2 sidecar over stdio
+    #[serde(rename = "embeddinggemma2_stdio")]
     EmbeddingGemma2Stdio,
+    /// # EmbeddingGemma 2 Remote
+    /// Remote embeddings API serving EmbeddingGemma 2
+    #[serde(rename = "embeddinggemma2_remote")]
     EmbeddingGemma2Remote,
+    /// # OpenAI-Compatible
+    /// OpenAI-compatible embeddings endpoint
+    #[serde(rename = "openai_compatible")]
     OpenAiCompatible,
 }
 
@@ -444,16 +572,43 @@ impl EmbedBackendKind {
 }
 
 /// Pre-queue embedding configuration in `[embed]` (`4.5`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct EmbedConfig {
+    /// # Embedding Backend
+    /// Pre-queue vector embedder backend.
+    #[schemars(extend("x-section" = "embeddings", "x-subsection" = "Embeddings"))]
     pub backend: EmbedBackendKind,
+    /// # Embedding Model Version
+    /// Embedding model version tag recorded alongside stored vectors.
+    #[schemars(extend("x-section" = "embeddings", "x-subsection" = "Embeddings"))]
     pub model_ver: String,
+    /// # Embedding Dimensions
+    /// Vector dimensionality produced by the embedding backend.
+    #[schemars(range(min = 1, max = 8_192), extend("x-section" = "embeddings", "x-subsection" = "Embeddings"))]
     pub dim_d: u32,
+    /// # Embedding Timeout
+    /// Pre-queue embedding request timeout in milliseconds.
+    #[schemars(range(min = 1, max = 600_000), extend("x-section" = "embeddings", "x-subsection" = "Embeddings"))]
     pub timeout_ms: u64,
+    /// # Embedding Model Path
+    /// Local directory containing embedding model weights.
+    #[schemars(extend("x-section" = "embeddings", "x-subsection" = "Embeddings", "x-path" = "exists"))]
     pub model_path: Option<PathBuf>,
+    /// # Embedding Endpoint URL
+    /// HTTP URL of a sidecar or remote embeddings endpoint.
+    #[schemars(extend("x-section" = "embeddings", "x-subsection" = "Embeddings"))]
     pub endpoint_url: Option<String>,
+    /// # Embedding Sidecar Program
+    /// Executable path for the stdio embedding sidecar backend.
+    #[schemars(extend("x-section" = "embeddings", "x-subsection" = "Embeddings"))]
     pub program: Option<String>,
+    /// # Embedding Sidecar Args
+    /// Command-line arguments passed to the stdio embedding sidecar.
+    #[schemars(extend("x-section" = "embeddings", "x-subsection" = "Embeddings"))]
     pub args: Vec<String>,
+    /// # Remote Embedding Model
+    /// Model identifier sent to a remote embeddings API endpoint.
+    #[schemars(extend("x-section" = "embeddings", "x-subsection" = "Embeddings"))]
     pub remote_model: Option<String>,
 }
 
@@ -519,6 +674,91 @@ impl Default for GatewayConfig {
 }
 
 impl GatewayConfig {
+    /// Projects non-secret `GatewayConfig` fields into a canonical JSON tree keyed by
+    /// `monoagens.toml` dotted paths (used by generic schema default extraction,
+    /// `restart_required_keys` diffing, concierge inspection, and TUI value lookup).
+    #[must_use]
+    pub fn to_json_tree(&self) -> serde_json::Value {
+        let mut purposes = serde_json::Map::new();
+        for purpose in ["reason", "classify", "consolidate"] {
+            let entry = self.model.purposes.get(purpose);
+            purposes.insert(
+                purpose.to_owned(),
+                serde_json::json!({
+                    "model": entry.map(|p| p.model.as_str()),
+                    "provider": entry.and_then(|p| p.catalog_provider.as_deref()),
+                }),
+            );
+        }
+        let extra_headers: serde_json::Map<String, serde_json::Value> = self
+            .model
+            .extra_headers
+            .iter()
+            .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
+            .collect();
+        let prices: serde_json::Map<String, serde_json::Value> = self
+            .model
+            .prices
+            .iter()
+            .map(|(k, p)| {
+                (
+                    k.clone(),
+                    serde_json::json!({
+                        "input_per_mtok": p.input_per_mtok,
+                        "output_per_mtok": p.output_per_mtok,
+                    }),
+                )
+            })
+            .collect();
+        let active_provider = self
+            .model
+            .catalog_provider
+            .as_deref()
+            .unwrap_or_else(|| self.model.provider.as_str());
+        serde_json::json!({
+            "version": self.version,
+            "data_dir": self.data_dir.as_ref().map(|p| p.display().to_string()),
+            "soul": self.soul,
+            "runtime": self.runtime,
+            "valve": self.valve,
+            "embed": self.embed,
+            "identity": self.identity,
+            "providers": {
+                "enabled": self.enabled_providers,
+            },
+            "roles": {
+                "fallback": self.rbac.as_ref().and_then(|r| r.fallback_role.as_deref()),
+            },
+            "model": {
+                "provider": active_provider,
+                "model": self.model.model,
+                "daily_token_budget": self.model.daily_token_budget,
+                "provider_options": {
+                    "base_url": self.model.provider_base_url,
+                },
+                "temperature": self.model.temperature,
+                "max_output_tokens": self.model.max_output_tokens,
+                "output_limits": {
+                    "classify": self.model.output_limits.classify,
+                    "reason": self.model.output_limits.reason,
+                    "consolidate": self.model.output_limits.consolidate,
+                },
+                "output_limit_param": self.model.output_limit_param,
+                "extra_headers": extra_headers,
+                "usage_paths": {
+                    "input_tokens": self.model.usage_paths.input_tokens,
+                    "output_tokens": self.model.usage_paths.output_tokens,
+                    "cached_tokens": self.model.usage_paths.cached_tokens,
+                    "reasoning_tokens": self.model.usage_paths.reasoning_tokens,
+                    "total_tokens": self.model.usage_paths.total_tokens,
+                    "cost": self.model.usage_paths.cost,
+                },
+                "prices": prices,
+                "purposes": purposes,
+            }
+        })
+    }
+
     /// Returns the unified list of configured plugins, merging `[plugins.<id>]` entries
     /// with legacy `[[bodies]]` aliases (`[plugins.<id>]` takes precedence on duplicate `id`).
     #[must_use]

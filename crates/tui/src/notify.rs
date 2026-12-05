@@ -9,12 +9,20 @@
 use serde::{Deserialize, Serialize};
 
 /// `Appearance -> Notifications`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NotifyMode {
+    /// # off
+    /// Disable unfocused notifications
     Off,
+    /// # bell
+    /// Ring terminal bell
     Bell,
+    /// # desktop
+    /// Send OSC desktop notification
     Desktop,
+    /// # both
+    /// Bell and OSC desktop notification
     #[default]
     Both,
 }
@@ -60,16 +68,22 @@ const fn on() -> bool {
 }
 
 /// Preferences of the conversation features (the `[conv]` table of `tui.toml`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ConvPrefs {
-    /// `Appearance -> Notifications`.
+    /// # Notifications
+    /// Notify when the terminal is unfocused and a reply or approval arrives (off, bell, desktop, both).
     #[serde(default)]
+    #[schemars(extend("x-subsection" = "Chat & Status Line", "x-tier" = "primary"))]
     pub notifications: NotifyMode,
-    /// `Appearance -> Live draft preview` (default on).
+    /// # Live Draft Preview
+    /// Show the reply draft while the model writes.
     #[serde(default = "on")]
+    #[schemars(extend("x-subsection" = "Chat & Status Line", "x-tier" = "primary"))]
     pub live_draft_preview: bool,
+    /// # Image Preview
     /// Show inline previews of image attachments where the terminal supports it.
     #[serde(default = "on")]
+    #[schemars(extend("x-subsection" = "Chat & Status Line", "x-tier" = "primary"))]
     pub image_preview: bool,
 }
 

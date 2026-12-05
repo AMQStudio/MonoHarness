@@ -14,6 +14,7 @@ monoagens-store = { workspace = true }
 monoagens-valve = { path = "../valve" }
 rustix = { version = "1", default-features = false, features = ["process", "std"] }
 ratatui = { version = "0.30", default-features = false, features = ["all-widgets", "crossterm_0_29", "layout-cache", "macros", "underline-color"] }
+schemars = "1.2"
 serde = { workspace = true }
 serde_json = { workspace = true }
 tachyonfx = { version = "0.25", default-features = false, features = ["std"] }

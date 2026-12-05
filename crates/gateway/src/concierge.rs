@@ -613,149 +613,55 @@ fn render_inspected_setting(
 }
 
 fn extract_config_value(cfg: &GatewayConfig, key: &str) -> Option<Value> {
-    match key {
-        "version" => Some(json!(cfg.version)),
-        "data_dir" => Some(json!(cfg.data_dir.as_ref().map(|p| p.display().to_string()))),
-        "soul.name" => Some(json!(cfg.soul.name)),
-        "soul.language" => Some(json!(cfg.soul.language)),
-        "soul.timezone" => Some(json!(cfg.soul.timezone)),
-        "soul.seed" => Some(json!(cfg.soul.seed)),
-        "soul.core_config" => Some(json!(cfg.soul.core_config.as_ref().map(|p| p.display().to_string()))),
-        "soul.model_path" => Some(json!(cfg.soul.model_path.as_ref().map(|p| p.display().to_string()))),
-        "soul.expected_blake3" => Some(json!(cfg.soul.expected_blake3)),
-        "soul.online_adaptation" => Some(json!(cfg.soul.online_adaptation)),
-        "runtime.hook_timeout_ms" => Some(json!(cfg.runtime.hook_timeout_ms)),
-        "runtime.action_timeout_ms" => Some(json!(cfg.runtime.action_timeout_ms)),
-        "runtime.model_timeout_ms" => Some(json!(cfg.runtime.model_timeout_ms)),
-        "runtime.model_max_retries" => Some(json!(cfg.runtime.model_max_retries)),
-        "runtime.working_cue_ms" => Some(json!(cfg.runtime.working_cue_ms)),
-        "runtime.progress_note_ms" => Some(json!(cfg.runtime.progress_note_ms)),
-        "runtime.body_shutdown_grace_ms" => Some(json!(cfg.runtime.body_shutdown_grace_ms)),
-        "runtime.burst_debounce_ms" => Some(json!(cfg.runtime.burst_debounce_ms)),
-        "runtime.burst_max_wait_ms" => Some(json!(cfg.runtime.burst_max_wait_ms)),
-        "model.provider" => Some(json!(
-            cfg.model
-                .catalog_provider
-                .as_deref()
-                .unwrap_or_else(|| cfg.model.provider.as_str())
-        )),
-        "model.model" => Some(json!(cfg.model.model)),
-        "model.daily_token_budget" => Some(json!(cfg.model.daily_token_budget)),
-        "model.max_output_tokens" => Some(json!(cfg.model.max_output_tokens)),
-        "model.temperature" => Some(json!(cfg.model.temperature)),
-        "model.output_limit_param" => Some(json!(cfg.model.output_limit_param)),
-        "model.output_limits.reason" => Some(json!(cfg.model.output_limits.reason)),
-        "model.output_limits.classify" => Some(json!(cfg.model.output_limits.classify)),
-        "model.output_limits.consolidate" => Some(json!(cfg.model.output_limits.consolidate)),
-        "model.provider_options.base_url" => Some(json!(cfg.model.provider_base_url)),
-        "model.usage_paths.input_tokens" => Some(json!(cfg.model.usage_paths.input_tokens)),
-        "model.usage_paths.output_tokens" => Some(json!(cfg.model.usage_paths.output_tokens)),
-        "model.usage_paths.cached_tokens" => Some(json!(cfg.model.usage_paths.cached_tokens)),
-        "model.usage_paths.reasoning_tokens" => Some(json!(cfg.model.usage_paths.reasoning_tokens)),
-        "model.usage_paths.total_tokens" => Some(json!(cfg.model.usage_paths.total_tokens)),
-        "model.usage_paths.cost" => Some(json!(cfg.model.usage_paths.cost)),
-        "providers.enabled" => Some(json!(cfg.enabled_providers)),
-        "valve.mode" => Some(json!(cfg.valve.mode)),
-        "valve.max_chain_wakes" => Some(json!(cfg.valve.max_chain_wakes)),
-        "valve.guest_access" => Some(json!(cfg.valve.guest_access)),
-        "valve.cedar_abac" => Some(json!(cfg.valve.cedar_abac)),
-        "valve.line2_scope" => Some(json!(cfg.valve.line2_scope)),
-        "valve.taint_blocking" => Some(json!(cfg.valve.taint_blocking)),
-        "valve.pending_approval" => Some(json!(cfg.valve.pending_approval)),
-        "valve.budget_guard" => Some(json!(cfg.valve.budget_guard)),
-        "valve.chain_brake" => Some(json!(cfg.valve.chain_brake)),
-        "valve.quiet_hours" => Some(json!(cfg.valve.quiet_hours)),
-        "valve.proactive_cap" => Some(json!(cfg.valve.proactive_cap)),
-        "embed.backend" => Some(json!(cfg.embed.backend.as_str())),
-        "embed.model_ver" => Some(json!(cfg.embed.model_ver)),
-        "embed.dim_d" => Some(json!(cfg.embed.dim_d)),
-        "embed.timeout_ms" => Some(json!(cfg.embed.timeout_ms)),
-        "embed.model_path" => Some(json!(cfg.embed.model_path.as_ref().map(|p| p.display().to_string()))),
-        "embed.endpoint_url" => Some(json!(cfg.embed.endpoint_url)),
-        "embed.program" => Some(json!(cfg.embed.program)),
-        "embed.args" => Some(json!(cfg.embed.args)),
-        "embed.remote_model" => Some(json!(cfg.embed.remote_model)),
-        "identity.heuristic_merge_enabled" => Some(json!(cfg.identity.heuristic_merge_enabled)),
-        "identity.link_challenge_ttl_s" => Some(json!(cfg.identity.link_challenge_ttl_s)),
-        "identity.link_max_attempts" => Some(json!(cfg.identity.link_max_attempts)),
-        "identity.retroactive_merge" => Some(json!(cfg.identity.retroactive_merge)),
-        "identity.owner_escalation_guard" => Some(json!(cfg.identity.owner_escalation_guard)),
-        "roles.fallback" => Some(json!(cfg.rbac.as_ref().and_then(|r| r.fallback_role.as_deref()))),
-        other => {
-            if let Some(rest) = other.strip_prefix("model.purposes.")
-                && let Some((purpose, field)) = rest.rsplit_once('.')
-            {
-                let p = cfg.model.purposes.get(purpose);
-                return match field {
-                    "model" => Some(json!(p.map(|x| x.model.as_str()))),
-                    "provider" => Some(json!(p.and_then(|x| x.catalog_provider.as_deref()))),
-                    _ => None,
-                };
-            }
-            if let Some(rest) = other.strip_prefix("model.prices.")
-                && let Some((id, field)) = rest.rsplit_once('.')
-            {
-                let p = cfg.model.prices.get(id);
-                return match field {
-                    "input_per_mtok" => Some(json!(p.map(|x| x.input_per_mtok))),
-                    "output_per_mtok" => Some(json!(p.map(|x| x.output_per_mtok))),
-                    _ => None,
-                };
-            }
-            if let Some(header) = other.strip_prefix("model.extra_headers.") {
-                let v = cfg
-                    .model
-                    .extra_headers
-                    .iter()
-                    .find(|(k, _)| k == header)
-                    .map(|(_, v)| v.as_str());
-                return Some(json!(v));
-            }
-            if let Some(rest) = other.strip_prefix("plugins.")
-                && let Some((pid, field)) = rest.split_once('.')
-                && let Some(plugin) = cfg.effective_plugins().into_iter().find(|p| p.id == pid)
-            {
-                return match field {
-                    "display_name" => Some(json!(plugin.display_name)),
-                    "enabled" => Some(json!(plugin.enabled)),
-                    "kind" => Some(json!(plugin.kind.as_str())),
-                    "dependencies" => Some(json!(plugin.dependencies)),
-                    "optional_dependencies" => Some(json!(plugin.optional_dependencies)),
-                    "transport" => Some(json!(match plugin.transport {
-                        BodyTransportConfig::Stdio { .. } => "stdio",
-                        BodyTransportConfig::UnixSocket { .. } => "unix_socket",
-                    })),
-                    "command" => match plugin.transport {
-                        BodyTransportConfig::Stdio { command, .. } => Some(json!(command)),
-                        BodyTransportConfig::UnixSocket { .. } => Some(Value::Null),
-                    },
-                    "args" => match plugin.transport {
-                        BodyTransportConfig::Stdio { args, .. } => Some(json!(args)),
-                        BodyTransportConfig::UnixSocket { .. } => Some(Value::Null),
-                    },
-                    "socket_path" => match plugin.transport {
-                        BodyTransportConfig::UnixSocket { path } => {
-                            Some(json!(path.display().to_string()))
-                        }
-                        BodyTransportConfig::Stdio { .. } => Some(Value::Null),
-                    },
-                    _ => None,
-                };
-            }
-            if let Some(cap) = other.strip_prefix("permission_bases.")
-                && !cap.contains('<')
-            {
-                let tier = cfg.rbac.as_ref().and_then(|r| {
-                    r.permission_bases.get(cap).map(|opt| match opt {
-                        None => "owner-only",
-                        Some(t) => t.as_str(),
-                    })
-                });
-                return Some(json!(tier));
-            }
-            None
-        }
+    if let Some(val) = crate::config_schema::json_value_at_key(&cfg.to_json_tree(), key) {
+        return Some(val.clone());
     }
+    if key.starts_with("model.extra_headers.") {
+        return Some(Value::Null);
+    }
+    if let Some(rest) = key.strip_prefix("plugins.")
+        && let Some((pid, field)) = rest.split_once('.')
+        && let Some(plugin) = cfg.effective_plugins().into_iter().find(|p| p.id == pid)
+    {
+        return match field {
+            "display_name" => Some(json!(plugin.display_name)),
+            "enabled" => Some(json!(plugin.enabled)),
+            "kind" => Some(json!(plugin.kind.as_str())),
+            "dependencies" => Some(json!(plugin.dependencies)),
+            "optional_dependencies" => Some(json!(plugin.optional_dependencies)),
+            "transport" => Some(json!(match plugin.transport {
+                BodyTransportConfig::Stdio { .. } => "stdio",
+                BodyTransportConfig::UnixSocket { .. } => "unix_socket",
+            })),
+            "command" => match plugin.transport {
+                BodyTransportConfig::Stdio { command, .. } => Some(json!(command)),
+                BodyTransportConfig::UnixSocket { .. } => Some(Value::Null),
+            },
+            "args" => match plugin.transport {
+                BodyTransportConfig::Stdio { args, .. } => Some(json!(args)),
+                BodyTransportConfig::UnixSocket { .. } => Some(Value::Null),
+            },
+            "socket_path" => match plugin.transport {
+                BodyTransportConfig::UnixSocket { path } => {
+                    Some(json!(path.display().to_string()))
+                }
+                BodyTransportConfig::Stdio { .. } => Some(Value::Null),
+            },
+            _ => None,
+        };
+    }
+    if let Some(cap) = key.strip_prefix("permission_bases.")
+        && !cap.contains('<')
+    {
+        let tier = cfg.rbac.as_ref().and_then(|r| {
+            r.permission_bases.get(cap).map(|opt| match opt {
+                None => "owner-only",
+                Some(t) => t.as_str(),
+            })
+        });
+        return Some(json!(tier));
+    }
+    None
 }
 
 async fn handle_status_diagnose(owner: &GatewayOwner) -> (ReceiptOutcome, Option<String>, Value) {
