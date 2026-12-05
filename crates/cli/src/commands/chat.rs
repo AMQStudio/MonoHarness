@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::io::{self, BufRead, IsTerminal, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -11,8 +11,9 @@ use monoagens_core::{
     EventKind, EventRecord, Input, LogSeq,
 };
 use monoagens_gateway::{
-    Clock, DoorController, GatewayHandle, LifecycleCueEvent, LifecycleCueKind, RunLog,
-    ValveDoorController,
+    Clock, DoorController, GatewayHandle, LifecycleCueEvent, LifecycleCueKind, PluginConfig,
+    PluginEnvContext, PluginKind, PluginSupervisor, RestartPolicy, RunLog, ValveDoorController,
+    load_plugin_env_secrets,
 };
 use monoagens_protocol::{
     Action, ActionId, ActorId, ApprovalResolveParams, ApprovalResolveResult, Audience, BodyId,
@@ -662,11 +663,37 @@ pub(crate) fn cmd_chat(
     let is_interactive =
         args.interactive || (args.messages.is_empty() && !json_mode && io::stdin().is_terminal());
     let show_brain = args.show_brain || is_interactive;
-    let max_wait_polls: usize = if provider_override.is_some() {
+    let with_plugins = args.with_plugins;
+    let capability_plugins: Vec<PluginConfig> = if with_plugins {
+        loaded
+            .config
+            .effective_plugins()
+            .into_iter()
+            .filter(|p| p.enabled && p.kind == PluginKind::Capability)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let config_dir = loaded
+        .paths
+        .config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .or_else(|| Some(PathBuf::from(".")));
+    let rbac_enabled = loaded.config.rbac.is_some();
+    let plugin_env = if capability_plugins.is_empty() {
+        std::collections::BTreeMap::new()
+    } else {
+        load_plugin_env_secrets(&loaded.paths.secrets_path).map_err(|e| e.to_string())?
+    };
+    let max_wait_polls: usize = if provider_override.is_some() && !with_plugins {
         100
+    } else if provider_override.is_some() {
+        1_000
     } else {
         12_000
-    }; // 500ms scripted vs 60s live LLM
+    }; // 500ms scripted, 5s scripted with plugins, 60s live LLM
 
     let batch_inputs: Vec<String> = if is_interactive {
         Vec::new()
@@ -773,6 +800,27 @@ pub(crate) fn cmd_chat(
             .connect_ndjson_body(gw_read, gw_write, Some(BodyId::new("body-cli")))
             .await
             .map_err(|e| format!("failed to register body-cli over Waist 2: {e}"))?;
+
+        let plugin_supervisor = if !capability_plugins.is_empty() {
+            let env_ctx = PluginEnvContext {
+                config_dir,
+                data_dir: Some(store_dir.clone()),
+                rbac_enabled,
+                plugin_env,
+            };
+            let sup = PluginSupervisor::new(
+                handle.clone(),
+                env_ctx,
+                Arc::clone(&clock) as Arc<dyn Clock>,
+                chat_runlog.clone(),
+                RestartPolicy::default(),
+                capability_plugins,
+            );
+            sup.start_enabled().await;
+            Some(sup)
+        } else {
+            None
+        };
 
         let mut session = ReplSessionState::new(owner_actor, start_place, show_brain);
         let mut emitted_outputs = Vec::new();
@@ -1004,6 +1052,9 @@ pub(crate) fn cmd_chat(
                 }
             }
             let events = handle.read_events().await.unwrap_or_default();
+            if let Some(sup) = plugin_supervisor {
+                sup.shutdown().await;
+            }
             runtime.shutdown().await;
             let _ = &chat_runlog;
             body_handle.abort();
@@ -1015,6 +1066,9 @@ pub(crate) fn cmd_chat(
         }
 
         let events = handle.read_events().await.unwrap_or_default();
+        if let Some(sup) = plugin_supervisor {
+            sup.shutdown().await;
+        }
         runtime.shutdown().await;
         let _ = &chat_runlog;
         body_handle.abort();

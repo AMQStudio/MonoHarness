@@ -865,11 +865,17 @@ pub(super) fn flush_recalibration_if_pending<S: Store>(
         },
         ..ContextPlan::default()
     };
-    let verdict_label = match doors.context(&mut plan) {
-        DoorDecision::Allow => "recalibrated: allow",
-        DoorDecision::Strip { .. } => "recalibrated: strip",
-        DoorDecision::Hold { .. } => "recalibration_held",
-        DoorDecision::Refuse { .. } => "recalibration_refused",
+    let (verdict_label, removed_ids) = match doors.context(&mut plan) {
+        DoorDecision::Allow => ("recalibrated: allow", Vec::new()),
+        DoorDecision::Strip {
+            mut removed_ids, ..
+        } => {
+            removed_ids.sort_unstable();
+            removed_ids.dedup();
+            ("recalibrated: strip", removed_ids)
+        }
+        DoorDecision::Hold { .. } => ("recalibration_held", Vec::new()),
+        DoorDecision::Refuse { .. } => ("recalibration_refused", Vec::new()),
     };
     let dv = EventRecord::derived_from(
         cause_rec,
@@ -887,6 +893,7 @@ pub(super) fn flush_recalibration_if_pending<S: Store>(
             target_event_id: Some(cause_rec.id),
             rule: "self_card_recalibration".to_owned(),
             verdict: verdict_label.to_owned(),
+            removed_ids,
         }),
     );
     append_and_apply(core, dv)?;

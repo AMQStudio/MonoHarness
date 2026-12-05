@@ -18,6 +18,7 @@ pub mod governance;
 pub mod identity;
 pub mod lock;
 pub mod logging;
+pub mod notices;
 pub mod owner;
 pub mod percept_commands;
 pub mod plugins;
@@ -56,9 +57,14 @@ pub use cues::{
 };
 pub use identity::{
     ACTOR_ID_DOMAIN_PREFIX, ActiveActorLink, DEFAULT_LINK_CHALLENGE_TTL_S,
-    DEFAULT_LINK_MAX_ATTEMPTS, HEURISTIC_MERGE_ENABLED, HEURISTIC_MERGE_THRESHOLD_MU,
-    IdentityError, IdentityLinkEvent, IdentityResolver, IssuedLinkChallenge,
-    LINK_NONCE_DOMAIN_PREFIX, OWNER_ESCALATION_GUARD, canonical_kappa, derive_per_actor_id,
+    DEFAULT_LINK_MAX_ATTEMPTS, GUEST_ACTOR_ID_DOMAIN_PREFIX, HEURISTIC_MERGE_ENABLED,
+    HEURISTIC_MERGE_THRESHOLD_MU, IdentityError, IdentityLinkEvent, IdentityResolver,
+    IssuedLinkChallenge, LINK_NONCE_DOMAIN_PREFIX, OWNER_ESCALATION_GUARD, canonical_kappa,
+    derive_guest_actor_id, derive_per_actor_id,
+};
+pub use notices::{
+    DEFAULT_SOUL_LANGUAGE, GatewayNoticeKind, SUPPORTED_SOUL_LANGUAGES, normalize_soul_language,
+    render_notice,
 };
 pub use lock::{
     DataDirLock, FileLock, GATEWAY_LOCK_FILENAME, LockError, LockHeld, acquire_data_dir_lock,

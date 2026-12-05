@@ -166,6 +166,7 @@ pub fn explain_decision(events: &[EventRecord], query_id: u64) -> Result<Explain
                 target_event_id: dv_target,
                 rule,
                 verdict,
+                ..
             }) if *dv_target == Some(*target_event_id) || *dv_target == Some(decision_ev.id) => {
                 Some(DoorVerdictSummary {
                     event_id: ev.id.as_u64(),

@@ -1081,6 +1081,7 @@ fn approval_manager_restart_replay_and_partitioned_untrusted_flood_protection() 
                 target_event_id: None,
                 rule: "valve.approval.pending".to_owned(),
                 verdict: "hold: PendingApproval".to_owned(),
+                removed_ids: Vec::new(),
             }),
         ),
     ];
@@ -1192,6 +1193,7 @@ fn digest_queue_reconsider_before_send_and_restart_replay() {
                 target_event_id: None,
                 rule: "valve.quiet_hours.digest".to_owned(),
                 verdict: "hold: quiet_hours_digest".to_owned(),
+                removed_ids: Vec::new(),
             }),
         ),
         EventRecord::new_root(

@@ -12,6 +12,7 @@ pub const CONFIG_KEYS: &[&str] = &[
     "version",
     "data_dir",
     "soul.name",
+    "soul.language",
     "soul.seed",
     "soul.core_config",
     "soul.model_path",

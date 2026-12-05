@@ -249,6 +249,7 @@ impl Default for ModelConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SoulConfig {
     pub name: String,
+    pub language: String,
     pub seed: u64,
     pub core_config: Option<PathBuf>,
     pub model_path: Option<PathBuf>,
@@ -260,6 +261,7 @@ impl Default for SoulConfig {
     fn default() -> Self {
         Self {
             name: "MonoAgens".to_owned(),
+            language: crate::notices::DEFAULT_SOUL_LANGUAGE.to_owned(),
             seed: 1,
             core_config: None,
             model_path: None,
@@ -791,6 +793,7 @@ pub fn default_config_document(cfg: &GatewayConfig) -> DocumentMut {
 
     let mut soul = Table::new();
     soul["name"] = value(cfg.soul.name.clone());
+    soul["language"] = value(cfg.soul.language.clone());
     soul["seed"] = value(cfg.soul.seed as i64);
     if let Some(cfg_path) = &cfg.soul.core_config {
         soul["core_config"] = value(cfg_path.display().to_string());
@@ -1177,6 +1180,16 @@ fn parse_config_document(doc: &DocumentMut) -> Result<GatewayConfig, ConfigError
                 });
             }
             cfg.soul.name = name;
+        }
+        if let Some(lang) = get_opt_str(soul_tbl, "language", "soul.language")? {
+            let normalized = crate::notices::normalize_soul_language(&lang).ok_or_else(|| {
+                ConfigError::InvalidValue {
+                    key: "soul.language".to_owned(),
+                    value: lang,
+                    expected: "'en' or 'id'",
+                }
+            })?;
+            cfg.soul.language = normalized.to_owned();
         }
         if let Some(seed_i64) = get_opt_i64(soul_tbl, "seed", "soul.seed")? {
             cfg.soul.seed = u64::try_from(seed_i64).map_err(|_| ConfigError::OutOfRange {

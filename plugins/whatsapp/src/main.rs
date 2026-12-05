@@ -795,6 +795,7 @@ async fn run_live_stdio(
     let auto_mark_read = config.auto_mark_read;
     let body = Arc::new(Mutex::new(
         WhatsAppBody::new(BodyId::new(body_id), transport)
+            .with_live_mode(true)
             .with_config(config)
             .with_blob_lookup(blob_lookup.clone()),
     ));

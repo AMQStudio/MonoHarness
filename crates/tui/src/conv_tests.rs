@@ -499,6 +499,7 @@ fn valve_denial_replaces_the_draft_with_the_verdict_and_the_text_appears_nowhere
             target_event_id: None,
             rule: "action_door".into(),
             verdict: "deny".into(),
+            removed_ids: Vec::new(),
         }),
     );
     let mut approvals = std::collections::BTreeSet::new();

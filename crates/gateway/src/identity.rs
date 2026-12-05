@@ -22,6 +22,9 @@ use crate::seams::IdentitySeam;
 /// Domain separation prefix for canonical `per_` actor ID derivation.
 pub const ACTOR_ID_DOMAIN_PREFIX: &[u8] = b"monoagens.actor.v1";
 
+/// Domain separation prefix for pseudonymized `guest_` actor ID derivation.
+pub const GUEST_ACTOR_ID_DOMAIN_PREFIX: &[u8] = b"monoagens.guest.v1";
+
 /// Domain separation prefix for bilateral link nonce commitments.
 pub const LINK_NONCE_DOMAIN_PREFIX: &[u8] = b"monoagens.link.nonce.v1";
 
@@ -68,6 +71,26 @@ pub fn derive_per_actor_id(body_id: &BodyId, account_id: &str) -> ActorId {
     hasher.update(&kappa);
     let hex = hasher.finalize().to_hex();
     ActorId::new(format!("per_{}", &hex[..32]))
+}
+
+/// Derives deterministic `guest_<hex16(BLAKE3("monoagens.guest.v1" || κ(b, a)))>` for
+/// unmapped guest accounts (domain-separated from `per_<hex32>`).
+#[must_use]
+pub fn derive_guest_actor_id(body_id: &BodyId, account_id: &str) -> ActorId {
+    let kappa = canonical_kappa(body_id.as_str(), account_id);
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(GUEST_ACTOR_ID_DOMAIN_PREFIX);
+    hasher.update(&kappa);
+    let hex = hasher.finalize().to_hex();
+    ActorId::new(format!("guest_{}", &hex[..16]))
+}
+
+/// Persisted local reverse-lookup entry (`guest_aliases.jsonl`, stored outside `hot.db`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct GuestAliasRecord {
+    guest_actor: ActorId,
+    body_id: BodyId,
+    account_id: String,
 }
 
 /// Errors produced by identity resolution or bilateral challenge linking.
@@ -291,6 +314,9 @@ struct IdentityInner {
     /// Append-only event log (in memory + optional JSONL file).
     events: Vec<IdentityLinkEvent>,
     log_path: Option<PathBuf>,
+    /// Local gateway reverse-lookup table for pseudonymized guests (`guest_<hex16> -> (body_id, raw_account_id)`).
+    guest_aliases: BTreeMap<ActorId, (BodyId, String)>,
+    guest_aliases_path: Option<PathBuf>,
     next_challenge_seq: u64,
 }
 
@@ -335,6 +361,17 @@ impl IdentityResolver {
             }
         }
 
+        let guest_aliases_path = log_path
+            .as_ref()
+            .map(|p| p.with_file_name("guest_aliases.jsonl"));
+        let mut guest_aliases = BTreeMap::new();
+        if let Some(alias_path) = &guest_aliases_path
+            && alias_path.exists()
+            && let Ok(loaded_aliases) = read_guest_aliases_jsonl(alias_path)
+        {
+            guest_aliases = loaded_aliases;
+        }
+
         let mut inner = IdentityInner {
             config: identity_cfg,
             config_map,
@@ -344,6 +381,8 @@ impl IdentityResolver {
             challenges: BTreeMap::new(),
             events: Vec::new(),
             log_path: log_path.clone(),
+            guest_aliases,
+            guest_aliases_path,
             next_challenge_seq: 1,
         };
 
@@ -742,6 +781,49 @@ impl IdentityResolver {
             .cloned()
             .collect()
     }
+
+    /// Derives a deterministic `guest_<hex16>` actor ID for an unmapped guest account and
+    /// persists the local reverse-lookup `(guest_<hex16> -> (body_id, raw_account_id))`.
+    #[must_use]
+    pub fn register_guest_alias(&self, body_id: &BodyId, raw_account_id: &str) -> ActorId {
+        let guest_actor = derive_guest_actor_id(body_id, raw_account_id);
+        let mut st = self.inner.write().expect("identity lock");
+        let target = (body_id.clone(), raw_account_id.to_owned());
+        if st.guest_aliases.get(&guest_actor) == Some(&target) {
+            return guest_actor;
+        }
+        st.guest_aliases.insert(guest_actor.clone(), target);
+        if let Some(path) = st.guest_aliases_path.clone() {
+            let _ = append_guest_alias_jsonl(
+                &path,
+                &GuestAliasRecord {
+                    guest_actor: guest_actor.clone(),
+                    body_id: body_id.clone(),
+                    account_id: raw_account_id.to_owned(),
+                },
+            );
+        }
+        guest_actor
+    }
+
+    /// Resolves a pseudonymized `guest_<hex16>` actor back to `(body_id, raw_account_id)`
+    /// using the gateway's local guest alias map.
+    #[must_use]
+    pub fn lookup_guest_alias(&self, guest_actor: &ActorId) -> Option<(BodyId, String)> {
+        let st = self.inner.read().expect("identity lock");
+        if let Some(found) = st.guest_aliases.get(guest_actor) {
+            return Some(found.clone());
+        }
+        let path = st.guest_aliases_path.clone()?;
+        drop(st);
+        let loaded = read_guest_aliases_jsonl(&path).ok()?;
+        let found = loaded.get(guest_actor).cloned();
+        if found.is_some() {
+            let mut st = self.inner.write().expect("identity lock");
+            st.guest_aliases.extend(loaded);
+        }
+        found
+    }
 }
 
 impl IdentitySeam for IdentityResolver {
@@ -756,6 +838,64 @@ impl IdentitySeam for IdentityResolver {
     fn reload_persons(&self, persons: &[PersonMappingConfig]) {
         IdentityResolver::reload_persons(self, persons);
     }
+
+    fn pseudonymize_guest(&self, body_id: &BodyId, raw_account_id: &ActorId) -> ActorId {
+        self.register_guest_alias(body_id, raw_account_id.as_str())
+    }
+
+    fn lookup_guest_alias(&self, guest_actor: &ActorId) -> Option<(BodyId, String)> {
+        IdentityResolver::lookup_guest_alias(self, guest_actor)
+    }
+}
+
+fn read_guest_aliases_jsonl(
+    path: &Path,
+) -> Result<BTreeMap<ActorId, (BodyId, String)>, IdentityError> {
+    let file = fs::File::open(path).map_err(|e| IdentityError::Io {
+        path: path.display().to_string(),
+        detail: e.to_string(),
+    })?;
+    let mut out = BTreeMap::new();
+    for line in BufReader::new(file).lines() {
+        let line = line.map_err(|e| IdentityError::Io {
+            path: path.display().to_string(),
+            detail: e.to_string(),
+        })?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(rec) = serde_json::from_str::<GuestAliasRecord>(trimmed) {
+            out.insert(rec.guest_actor, (rec.body_id, rec.account_id));
+        }
+    }
+    Ok(out)
+}
+
+fn append_guest_alias_jsonl(path: &Path, rec: &GuestAliasRecord) -> Result<(), IdentityError> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| IdentityError::Io {
+            path: parent.display().to_string(),
+            detail: e.to_string(),
+        })?;
+    }
+    let line = serde_json::to_string(rec).map_err(|e| IdentityError::Parse {
+        detail: e.to_string(),
+    })?;
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| IdentityError::Io {
+            path: path.display().to_string(),
+            detail: e.to_string(),
+        })?;
+    writeln!(file, "{line}").map_err(|e| IdentityError::Io {
+        path: path.display().to_string(),
+        detail: e.to_string(),
+    })?;
+    let _ = file.flush();
+    Ok(())
 }
 
 fn resolve_with_state(st: &IdentityInner, body_id: &BodyId, account_id: &str) -> ActorId {
@@ -955,4 +1095,50 @@ fn read_identity_events_jsonl(path: &Path) -> Result<Vec<IdentityLinkEvent>, Ide
         out.push(ev);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod guest_pseudonym_tests {
+    use super::*;
+
+    #[test]
+    fn guest_id_is_deterministic_domain_separated_and_persists_reverse_lookup() {
+        let body = BodyId::new("body-whatsapp");
+        let raw = "wa:user:6280000000960@s.whatsapp.net";
+        let g1 = derive_guest_actor_id(&body, raw);
+        let g2 = derive_guest_actor_id(&body, raw);
+        let per = derive_per_actor_id(&body, raw);
+
+        assert_eq!(g1, g2);
+        assert!(g1.as_str().starts_with("guest_"));
+        assert_eq!(g1.as_str().len(), "guest_".len() + 16);
+        assert_ne!(g1, per);
+        assert_ne!(&g1.as_str()[6..], &per.as_str()[4..20]);
+
+        let tmp = std::env::temp_dir().join(format!(
+            "monoagens-guest-alias-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let log_path = tmp.join("identity_events.jsonl");
+
+        let resolver1 =
+            IdentityResolver::new(IdentityConfig::default(), &[], Some(log_path.clone()))
+                .expect("init resolver 1");
+        let registered = resolver1.register_guest_alias(&body, raw);
+        assert_eq!(registered, g1);
+        assert_eq!(
+            resolver1.lookup_guest_alias(&g1),
+            Some((body.clone(), raw.to_owned()))
+        );
+
+        // Fresh resolver simulates restart and recovers reverse-lookup from guest_aliases.jsonl.
+        let resolver2 = IdentityResolver::new(IdentityConfig::default(), &[], Some(log_path))
+            .expect("init resolver 2");
+        assert_eq!(
+            resolver2.lookup_guest_alias(&g1),
+            Some((body, raw.to_owned()))
+        );
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

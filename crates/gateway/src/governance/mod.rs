@@ -130,6 +130,16 @@ pub async fn governance_call(
                 .map(|p| p.actor_id.as_str())
                 .chain([owner.owner_actor().as_str(), "soul"])
                 .collect();
+            let registered_accounts: std::collections::BTreeSet<(&str, &str)> = cfg
+                .persons
+                .iter()
+                .flat_map(|p| {
+                    p.accounts
+                        .iter()
+                        .map(|a| (a.body_id.as_str(), a.account_id.as_str()))
+                })
+                .collect();
+            let identity_seam = owner.handle().seams().identity.as_ref();
             let mut seen: std::collections::BTreeMap<(String, String), (String, u64, u64)> =
                 std::collections::BTreeMap::new();
             for ev in events.iter().filter(|e| e.kind == monoagens_core::EventKind::Percept) {
@@ -137,11 +147,21 @@ pub async fn governance_call(
                 if registered.contains(actor) {
                     continue;
                 }
-                let Some(body) = owner.handle().router().body_of_place(&ev.place) else {
-                    continue;
+                let (body_str, account_str) = if let Some((alias_body, raw_account)) =
+                    identity_seam.and_then(|id| id.lookup_guest_alias(&ev.actor))
+                {
+                    (alias_body.as_str().to_owned(), raw_account)
+                } else {
+                    let Some(body) = owner.handle().router().body_of_place(&ev.place) else {
+                        continue;
+                    };
+                    (body.as_str().to_owned(), actor.to_owned())
                 };
+                if registered_accounts.contains(&(body_str.as_str(), account_str.as_str())) {
+                    continue;
+                }
                 let entry = seen
-                    .entry((body.as_str().to_owned(), actor.to_owned()))
+                    .entry((body_str, account_str))
                     .or_insert_with(|| (ev.place.as_str().to_owned(), 0, 0));
                 entry.0 = ev.place.as_str().to_owned();
                 entry.1 += 1;

@@ -1179,13 +1179,24 @@ impl BodyRouter {
         }
 
         // Seam 4.3: canonical κ(b, a) identity resolution if wired.
-        if let (Some(id_seam), Some(bid)) = (&self.seams.identity, body_id) {
-            let raw_actor = percept.actor.clone();
-            // Registered people resolve to their canonical actor; an unregistered sender is a
-            // guest and keeps the account's own actor id (readable, and pickable in /people).
-            let resolved = id_seam
-                .resolve_registered(bid, &raw_actor)
-                .unwrap_or_else(|| raw_actor.clone());
+        // Keep the sender's raw account ID for direct gateway slash commands (`/whoami`),
+        // while pseudonymizing unmapped WhatsApp guest phone numbers (`wa:user:...`) to
+        // deterministic `guest_<hex16>` before persisting into `events.actor`.
+        let raw_actor = percept.actor.clone();
+        if let Some(bid) = body_id {
+            let resolved = if let Some(id_seam) = &self.seams.identity {
+                match id_seam.resolve_registered(bid, &raw_actor) {
+                    Some(canonical) => canonical,
+                    None if raw_actor.as_str().starts_with("wa:user:") => {
+                        id_seam.pseudonymize_guest(bid, &raw_actor)
+                    }
+                    None => raw_actor.clone(),
+                }
+            } else if raw_actor.as_str().starts_with("wa:user:") {
+                crate::identity::derive_guest_actor_id(bid, raw_actor.as_str())
+            } else {
+                raw_actor.clone()
+            };
             if resolved != raw_actor {
                 percept.actor = resolved.clone();
                 if let Some(origin) = &percept.origin_actor
@@ -1207,13 +1218,17 @@ impl BodyRouter {
             && text.trim_start().starts_with('/')
         {
             let capabilities = self.all_capabilities();
+            let mut cmd_percept = percept.clone();
+            if cmd_percept.actor.as_str().starts_with("guest_") {
+                cmd_percept.actor = raw_actor.clone();
+            }
             let reply = {
                 let ctx = self.command_ctx.read().expect("command ctx lock");
                 let registry = self.commands.lock().expect("commands lock");
                 percept_commands::answer_with_descriptors(
                     &registry,
                     &ctx,
-                    &percept,
+                    &cmd_percept,
                     &text,
                     &capabilities,
                 )

@@ -368,7 +368,10 @@ impl GenerateContentModelProvider {
                 .headers(headers.clone())
                 .json(&payload);
             if let Some(key) = &self.config.api_key {
-                req = req.header("x-goog-api-key", key.expose());
+                let clean = key.expose().trim();
+                if !clean.is_empty() {
+                    req = req.header("x-goog-api-key", clean);
+                }
             }
 
             match req.send() {

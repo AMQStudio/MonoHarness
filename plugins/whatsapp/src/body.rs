@@ -85,6 +85,7 @@ pub struct WhatsAppBody<T: WhatsAppTransport = OfflineWhatsAppTransport> {
     held_actions: HashSet<ActionId>,
     blob_lookup: Box<dyn BlobLookup + Send>,
     clock_now_ms: u64,
+    live_mode: bool,
 }
 
 impl WhatsAppBody<OfflineWhatsAppTransport> {
@@ -115,7 +116,15 @@ impl<T: WhatsAppTransport> WhatsAppBody<T> {
             held_actions: HashSet::new(),
             blob_lookup: Box::new(MemoryBlobLookup::default()),
             clock_now_ms: 0,
+            live_mode: false,
         }
+    }
+
+    /// Enables or disables live-mode guards (e.g., refusing non-probe `chat.speak` to `wa:system`).
+    #[must_use]
+    pub const fn with_live_mode(mut self, live: bool) -> Self {
+        self.live_mode = live;
+        self
     }
 
     /// Configures plugin settings loaded from `whatsapp.toml`.
@@ -831,6 +840,14 @@ impl<T: WhatsAppTransport> BodyHandler for WhatsAppBody<T> {
                     Time::from_millis(self.clock_now_ms),
                 ));
             }
+            if self.live_mode && params.capability_id.as_str() == CAP_CHAT_SPEAK {
+                return Ok(refused_result(
+                    &params,
+                    "ERR_INVALID_PLACE",
+                    "wa:system is not a conversation place; chat.speak is refused in live mode",
+                    self.clock_now_ms,
+                ));
+            }
             return Ok(done_result(
                 &params,
                 1,
@@ -1084,5 +1101,64 @@ fn failed_result(
     ActionExecuteResult {
         accepted: true,
         receipt: Some(receipt),
+    }
+}
+
+#[cfg(test)]
+mod live_system_place_tests {
+    use super::*;
+    use monoagens_body_sdk::{
+        ActionId, ActorId, Audience, BodyHandler, CapabilityId, OpaquePayload, Waist2Headers,
+    };
+
+    fn speak_to_system(delivery_probe: bool) -> ActionExecuteParams {
+        let mut headers = Waist2Headers::new("idem-sys-1");
+        if delivery_probe {
+            headers.meta.insert(
+                "org.monoagens.delivery_probe".to_owned(),
+                MetaValue::Bool(true),
+            );
+        }
+        ActionExecuteParams {
+            headers,
+            action_id: ActionId::new("act-sys-1"),
+            capability_id: CapabilityId::new(CAP_CHAT_SPEAK),
+            places: vec![PlaceId::new(DEFAULT_SYSTEM_PLACE)],
+            audience: Audience::new([ActorId::new("soul")]),
+            payload: OpaquePayload::from_bytes(br#"{"text":"hello system"}"#),
+            timeout_ms: Some(5_000),
+            h_act: None,
+        }
+    }
+
+    #[test]
+    fn live_mode_refuses_non_probe_chat_speak_to_wa_system_and_keeps_probes_and_offline_ok() {
+        // Live mode refuses non-probe chat.speak targeting wa:system with ERR_INVALID_PLACE.
+        let mut live_body = WhatsAppBody::offline(BodyId::new("body-whatsapp")).with_live_mode(true);
+        let res = live_body
+            .execute(speak_to_system(false))
+            .expect("live execute returns receipt");
+        let receipt = res.receipt.expect("terminal receipt");
+        assert_eq!(receipt.outcome, ReceiptOutcome::Refused);
+        assert_eq!(receipt.reason_code.as_deref(), Some("ERR_INVALID_PLACE"));
+
+        // Delivery probe on wa:system still succeeds in live mode.
+        let probe_res = live_body
+            .execute(speak_to_system(true))
+            .expect("live probe returns receipt");
+        assert_eq!(
+            probe_res.receipt.expect("probe receipt").outcome,
+            ReceiptOutcome::Done
+        );
+
+        // Offline / conformance mode still accepts wa:system system probe.
+        let mut offline_body = WhatsAppBody::offline(BodyId::new("body-whatsapp"));
+        let off_res = offline_body
+            .execute(speak_to_system(false))
+            .expect("offline execute returns receipt");
+        assert_eq!(
+            off_res.receipt.expect("offline receipt").outcome,
+            ReceiptOutcome::Done
+        );
     }
 }

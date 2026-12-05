@@ -944,3 +944,152 @@ async fn daily_budget_persists_across_restart_including_repair_attempt_and_class
     assert_eq!(rt3.handle().budget().snapshot(clock3.now()), (0, 1_000));
     rt3.shutdown().await;
 }
+
+#[tokio::test]
+async fn soul_language_id_emits_indonesian_failure_notice_on_external_chat() {
+    use monoagens_protocol::{
+        ActionExecuteParams, ActionExecuteResult, BodyDiscoverResult, BodyId, CapabilityDescriptor,
+        CapabilityFlags, CapabilityId, CapabilitySchemaHash, PerceptEmitParams, PlaceId, Receipt,
+        ReceiptOutcome, RpcId, Waist2Headers, Waist2Method, Waist2Request, Waist2Response,
+    };
+    use monoagens_reason::ProviderFailureClass;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let mut cfg = GatewayConfig::default();
+    cfg.soul.language = "id".to_owned();
+    cfg.runtime.burst_debounce_ms = 0;
+
+    let provider = Arc::new(ScriptedModelProvider::from_replies([
+        ScriptedReply::failure(ProviderFailureClass::Authentication, "401 unauthorized"),
+    ]));
+    let clock = Arc::new(VirtualClock::new(Time::from_millis(5_000_000)));
+    let rt = GatewayRuntime::start(
+        cfg,
+        &ProviderSecrets::default(),
+        || Ok(monoagens_core::MemStore::new()),
+        CoreConfig::default(),
+        NoopDoors,
+        GatewayOptions {
+            clock,
+            provider: Some(provider),
+            diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
+            cues: CueRecorder::new(),
+            seams: GatewaySeams::default(),
+        },
+    )
+    .await
+    .expect("start gateway");
+    let handle = rt.handle();
+
+    let (gw_stream, body_stream) = tokio::io::duplex(64 * 1024);
+    let (gw_read, gw_write) = tokio::io::split(gw_stream);
+    let (body_read, mut body_write) = tokio::io::split(body_stream);
+    let spoken = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let spoken_clone = Arc::clone(&spoken);
+    let (emit_tx, mut emit_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+
+    let body_task = tokio::spawn(async move {
+        let mut reader = BufReader::new(body_read);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            tokio::select! {
+                res = reader.read_line(&mut line) => {
+                    let Ok(n) = res else { break; };
+                    if n == 0 { break; }
+                    let Ok(val) = serde_json::from_str::<serde_json::Value>(line.trim()) else { continue; };
+                    let Some(method) = val.get("method").and_then(|v| v.as_str()) else { continue; };
+                    let rpc_id = val.get("id").and_then(|v| serde_json::from_value::<RpcId>(v.clone()).ok());
+                    let reply = match method {
+                        "body/discover" => Some(serde_json::to_string(&Waist2Response::ok(
+                            rpc_id,
+                            BodyDiscoverResult {
+                                body_id: BodyId::new("body-tg"),
+                                protocol_version: CURRENT_PROTOCOL_VERSION,
+                                places: vec![PlaceId::new("tg:dm:10")],
+                                capabilities: vec![CapabilityDescriptor {
+                                    id: CapabilityId::new("chat.speak"),
+                                    description: "speak".to_owned(),
+                                    places: vec![],
+                                    flags: CapabilityFlags {
+                                        communicative: true,
+                                        pin_static_core: true,
+                                        ..CapabilityFlags::default()
+                                    },
+                                    typical_latency_ms: 10,
+                                    capability_schema_hash: CapabilitySchemaHash::new("h1"),
+                                    sensed_effect: None,
+                                }],
+                            },
+                        )).unwrap()),
+                        "action/execute" => {
+                            let params: ActionExecuteParams =
+                                serde_json::from_value(val["params"].clone()).unwrap();
+                            spoken_clone
+                                .lock()
+                                .unwrap()
+                                .push(String::from_utf8_lossy(params.payload.as_bytes()).into_owned());
+                            Some(serde_json::to_string(&Waist2Response::ok(
+                                rpc_id,
+                                ActionExecuteResult {
+                                    accepted: true,
+                                    receipt: Some(Receipt {
+                                        action_id: params.action_id,
+                                        capability_id: params.capability_id,
+                                        outcome: ReceiptOutcome::Done,
+                                        reason_code: None,
+                                        detail: None,
+                                        termination_reason: None,
+                                        progress: Some(1.0),
+                                        delivered_units: Some(1),
+                                        h_act: None,
+                                        timestamp_ms: Time::from_millis(5_000_050),
+                                    }),
+                                },
+                            )).unwrap())
+                        }
+                        _ => None,
+                    };
+                    if let Some(mut r) = reply {
+                        r.push('\n');
+                        let _ = body_write.write_all(r.as_bytes()).await;
+                        let _ = body_write.flush().await;
+                    }
+                }
+                Some(mut outbound) = emit_rx.recv() => {
+                    outbound.push('\n');
+                    let _ = body_write.write_all(outbound.as_bytes()).await;
+                    let _ = body_write.flush().await;
+                }
+            }
+        }
+    });
+
+    handle
+        .connect_ndjson_body(gw_read, gw_write, Some(BodyId::new("body-tg")))
+        .await
+        .expect("connect body-tg");
+
+    let p = make_chat_percept("tg:dm:10", "per_owner", &["per_owner", "soul"], 5_000_010, "halo");
+    let req = Waist2Request::new(
+        Some(RpcId::Int(1)),
+        Waist2Method::PerceptEmit,
+        PerceptEmitParams::from_percept(Waist2Headers::new("idem-id-notice"), p),
+    );
+    emit_tx.send(serde_json::to_string(&req).unwrap()).unwrap();
+
+    for _ in 0..100 {
+        if !spoken.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+
+    let replies = spoken.lock().unwrap().clone();
+    assert!(
+        replies.iter().any(|r| r.contains("gangguan sementara")),
+        "expected Indonesian failure notice when [soul] language = 'id', got: {replies:?}"
+    );
+    body_task.abort();
+    rt.shutdown().await;
+}

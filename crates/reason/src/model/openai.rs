@@ -643,7 +643,10 @@ impl OpenAiModelProvider {
                 .headers(headers)
                 .json(&payload);
             if let Some(key) = &self.config.api_key {
-                req = req.bearer_auth(key.expose());
+                let clean = key.expose().trim();
+                if !clean.is_empty() {
+                    req = req.bearer_auth(clean);
+                }
             }
 
             match req.send() {

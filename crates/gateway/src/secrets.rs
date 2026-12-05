@@ -640,3 +640,47 @@ fn collect_toml_strings(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod crlf_tests {
+    use super::*;
+    use monoagens_reason::model::catalog::{Dialect, custom_entry};
+
+    #[test]
+    fn env_secrets_trim_crlf_and_ascii_whitespace() {
+        let env = |name: &str| -> Option<String> {
+            match name {
+                "TEST_PROVIDER_API_KEY" => Some("prov-secret-123\r\n".to_owned()),
+                "MONOAGENS_MODEL_API_KEY" => Some("  sk-model-456\r".to_owned()),
+                "MONOAGENS_ATTACHMENT_MASTER_KEY" => Some("attach-key-789\r\n".to_owned()),
+                "MONOAGENS_APPROVAL_ATTESTATION_KEY" => Some("\tapprove-key-000\r\n".to_owned()),
+                _ => None,
+            }
+        };
+        let loaded = load_gateway_secrets(None, env).expect("load env secrets");
+        let mut entry = custom_entry(
+            "test_provider",
+            "https://example.invalid/v1",
+            Dialect::GenerateContentApi,
+            false,
+        );
+        entry.api_key_env = vec!["TEST_PROVIDER_API_KEY".to_owned()];
+        let prov_key = loaded
+            .providers
+            .api_key_for(&entry, env)
+            .expect("provider key resolved");
+        assert_eq!(prov_key.expose(), "prov-secret-123");
+        assert_eq!(
+            loaded.providers.model_api_key.as_ref().map(|s| s.expose()),
+            Some("sk-model-456")
+        );
+        assert_eq!(
+            loaded.attachments.master_key.as_ref().map(|s| s.expose()),
+            Some("attach-key-789")
+        );
+        assert_eq!(
+            loaded.approvals.attestation_key.as_ref().map(|s| s.expose()),
+            Some("approve-key-000")
+        );
+    }
+}

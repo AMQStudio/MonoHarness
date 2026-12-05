@@ -37,6 +37,7 @@ parser.add_argument("--emit-actor", default="alice")
 parser.add_argument("--meta-kind", default="")
 parser.add_argument("--meta-cmd", default="")
 parser.add_argument("--log-env", action="append", default=[])
+parser.add_argument("--non-communicative", action="store_true")
 args = parser.parse_args()
 
 write_lock = threading.Lock()
@@ -107,7 +108,7 @@ for raw in sys.stdin:
                 "description": "Mock channel send",
                 "places": [],
                 "flags": {
-                    "communicative": True,
+                    "communicative": not args.non_communicative,
                     "identity_changing": False,
                     "irreversible": False,
                     "pin_static_core": args.cap_id == "chat.speak",
@@ -905,5 +906,178 @@ fn cli_serve_refuses_a_second_host_on_the_same_data_dir_naming_the_holder_pid() 
         third.status.success(),
         "stderr={}",
         String::from_utf8_lossy(&third.stderr)
+    );
+}
+
+#[test]
+fn chat_with_plugins_spawns_only_capability_plugins_and_default_keeps_body_cli_only() {
+    let tmp = TempDir::new().expect("tempdir");
+    let script = write_mock_stdio_body_script(tmp.path());
+    let ws_log = tmp.path().join("workspace.log");
+    let tg_log = tmp.path().join("telegram.log");
+    let cfg_path = tmp.path().join("monoagens.toml");
+    let data_dir = tmp.path().join("data");
+
+    let cfg = format!(
+        r#"
+version = 1
+
+[paths]
+data_dir = "{data}"
+
+[model]
+provider = "openai"
+model = "test-model"
+
+[plugins.workspace]
+enabled = true
+kind = "capability"
+body_id = "plugin-workspace"
+transport = "stdio"
+command = "python3"
+args = [
+  "{script}",
+  "--body-id", "plugin-workspace",
+  "--cap-id", "workspace.write",
+  "--non-communicative",
+  "--log-file", "{ws_log}",
+]
+
+[plugins.telegram]
+enabled = true
+kind = "adapter"
+body_id = "body-telegram"
+transport = "stdio"
+command = "python3"
+args = [
+  "{script}",
+  "--body-id", "body-telegram",
+  "--cap-id", "tg.send",
+  "--log-file", "{tg_log}",
+]
+"#,
+        data = data_dir.display(),
+        script = script.display(),
+        ws_log = ws_log.display(),
+        tg_log = tg_log.display(),
+    );
+    fs::write(&cfg_path, cfg).expect("write config");
+
+    // 1. Default `monoagens chat` (with_plugins = false) starts only body-cli.
+    let provider_default = Arc::new(ScriptedModelProvider::from_replies([ScriptedReply::text(
+        json!({
+            "protocol_version": { "major": 1, "minor": 0 },
+            "acts": [{
+                "act": "act",
+                "capability_id": "chat.speak",
+                "places": ["cli:terminal"],
+                "people": [],
+                "payload": b"only cli".to_vec(),
+                "motivation": 5,
+                "confidence_0_20": 18,
+                "used_ids": [],
+                "expected": null,
+                "domain": null
+            }]
+        })
+        .to_string(),
+    )]));
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = monoagens_cli::run_chat_with_provider(
+        Some(&cfg_path),
+        false,
+        monoagens_cli::ChatArgs {
+            messages: vec!["hello default".to_owned()],
+            with_plugins: false,
+            ..Default::default()
+        },
+        Some(provider_default),
+        &mut out,
+        &mut err,
+    )
+    .expect("default chat must succeed");
+    assert_eq!(code, 0, "stderr={}", String::from_utf8_lossy(&err));
+    assert!(
+        !ws_log.exists(),
+        "default chat must not spawn capability plugins"
+    );
+    assert!(
+        !tg_log.exists(),
+        "default chat must not spawn adapter plugins"
+    );
+
+    // 2. `monoagens chat --with-plugins` spawns capability plugins (`workspace`), never adapters (`telegram`).
+    let provider_plugins = Arc::new(ScriptedModelProvider::from_replies([
+        ScriptedReply::text(
+            json!({
+                "protocol_version": { "major": 1, "minor": 0 },
+                "acts": [{
+                    "act": "act",
+                    "capability_id": "workspace.write",
+                    "places": ["cli:terminal"],
+                    "people": [],
+                    "payload": br#"{"path":"a.txt","content":"ok"}"#.to_vec(),
+                    "motivation": 5,
+                    "confidence_0_20": 19,
+                    "used_ids": [],
+                    "expected": null,
+                    "domain": null
+                }]
+            })
+            .to_string(),
+        ),
+        ScriptedReply::text(
+            json!({
+                "protocol_version": { "major": 1, "minor": 0 },
+                "acts": [{
+                    "act": "act",
+                    "capability_id": "chat.speak",
+                    "places": ["cli:terminal"],
+                    "people": [],
+                    "payload": b"wrote a.txt".to_vec(),
+                    "motivation": 5,
+                    "confidence_0_20": 19,
+                    "used_ids": [],
+                    "expected": null,
+                    "domain": null
+                }]
+            })
+            .to_string(),
+        ),
+    ]));
+    let mut out2 = Vec::new();
+    let mut err2 = Vec::new();
+    let code2 = monoagens_cli::run_chat_with_provider(
+        Some(&cfg_path),
+        false,
+        monoagens_cli::ChatArgs {
+            messages: vec!["please write a.txt".to_owned()],
+            with_plugins: true,
+            ..Default::default()
+        },
+        Some(provider_plugins),
+        &mut out2,
+        &mut err2,
+    )
+    .expect("chat --with-plugins must succeed");
+    assert_eq!(code2, 0, "stderr={}", String::from_utf8_lossy(&err2));
+    assert!(
+        String::from_utf8_lossy(&out2).contains("wrote a.txt"),
+        "expected final grounded reply, stdout={}",
+        String::from_utf8_lossy(&out2)
+    );
+    assert!(
+        ws_log.exists(),
+        "chat --with-plugins must connect kind=capability plugin"
+    );
+    let ws_content = fs::read_to_string(&ws_log).expect("read workspace log");
+    assert!(
+        ws_content.contains("\"type\": \"discover\"") && ws_content.contains("\"capability_id\": \"workspace.write\""),
+        "workspace plugin must discover and execute workspace.write: {ws_content}"
+    );
+    assert!(
+        !tg_log.exists(),
+        "chat --with-plugins must never spawn kind=adapter messaging bodies"
     );
 }

@@ -1012,6 +1012,13 @@ pub fn build_settings_rows_with(
                 V::Text(cfg.soul.name.clone()),
             ),
             row(
+                "soul.language",
+                "Soul Identity",
+                &friendly_setting("soul.language", "Notice Language").format_inline(),
+                "Language for gateway-generated user notices (en or id)",
+                V::Select(cfg.soul.language.clone()),
+            ),
+            row(
                 "soul.seed",
                 "Soul Identity",
                 &friendly_setting("soul.seed", "Deterministic Seed").format_inline(),

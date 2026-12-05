@@ -592,6 +592,8 @@ pub enum EventDetail {
         target_event_id: Option<EventId>,
         rule: String,
         verdict: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        removed_ids: Vec<EventId>,
     },
     Failure {
         target_event_id: Option<EventId>,
@@ -1800,12 +1802,19 @@ fn encode_opt_detail(w: &mut BinWriter, detail: Option<&EventDetail>) {
             target_event_id,
             rule,
             verdict,
+            removed_ids,
         } => {
             w.u8(8);
             w.u8(door.code());
             w.opt_u64(target_event_id.map(EventId::as_u64));
             w.str(rule);
             w.str(verdict);
+            if !removed_ids.is_empty() {
+                w.u32(removed_ids.len() as u32);
+                for id in removed_ids {
+                    w.u64(id.as_u64());
+                }
+            }
         }
         EventDetail::Failure {
             target_event_id,
@@ -2532,11 +2541,22 @@ fn decode_opt_detail(r: &mut BinReader<'_>) -> Result<Option<EventDetail>, Event
             let target_event_id = r.opt_u64()?.map(EventId::new);
             let rule = r.string()?;
             let verdict = r.string()?;
+            let removed_ids = if r.remaining() > 0 {
+                let len = r.u32()? as usize;
+                let mut ids = Vec::with_capacity(len.min(1024));
+                for _ in 0..len {
+                    ids.push(EventId::new(r.u64()?));
+                }
+                ids
+            } else {
+                Vec::new()
+            };
             Ok(Some(EventDetail::DoorVerdict {
                 door,
                 target_event_id,
                 rule,
                 verdict,
+                removed_ids,
             }))
         }
         9 => Ok(Some(EventDetail::Failure {

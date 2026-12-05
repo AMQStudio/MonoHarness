@@ -188,6 +188,13 @@ pub fn select_spec(id: &str, ctx: &SelectCtx<'_>) -> Option<(Vec<SelectOption>, 
             .collect(),
             ctx.cfg.embed.backend.as_str().to_owned(),
         ),
+        "soul.language" => (
+            vec![
+                SelectOption::plain("en", "English gateway notices (default)"),
+                SelectOption::plain("id", "Bahasa Indonesia gateway notices"),
+            ],
+            ctx.cfg.soul.language.clone(),
+        ),
         "valve.mode" => (
             vec![
                 SelectOption::plain(

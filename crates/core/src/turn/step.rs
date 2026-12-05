@@ -135,6 +135,7 @@ pub(crate) fn execute_turn<S: Store>(
                             target_event_id: Some(stored.id),
                             rule,
                             verdict: "strip".to_owned(),
+                            removed_ids: Vec::new(),
                         }),
                     );
                     append_and_apply(core, verdict_rec)?;
@@ -157,6 +158,7 @@ pub(crate) fn execute_turn<S: Store>(
                             target_event_id: Some(stored.id),
                             rule,
                             verdict: format!("hold: {reason}"),
+                            removed_ids: Vec::new(),
                         }),
                     );
                     append_and_apply(core, verdict_rec)?;
@@ -179,6 +181,7 @@ pub(crate) fn execute_turn<S: Store>(
                             target_event_id: Some(stored.id),
                             rule,
                             verdict: format!("refuse: {reason}"),
+                            removed_ids: Vec::new(),
                         }),
                     );
                     append_and_apply(core, verdict_rec)?;
@@ -1306,6 +1309,23 @@ pub(crate) fn execute_turn<S: Store>(
             turn_created_ids.insert(stored_thought.id);
             let mut last_think_stakes: Option<(Option<f32>, Option<f32>, Option<DomainId>)> = None;
 
+            let batch_has_tool_act = acts.iter().any(|a| match a {
+                ThoughtAct::Act { capability_id, .. } => {
+                    !is_communicative_capability(core.state(), capability_id)
+                        && (capability_id.as_str() == "memory.recall"
+                            || core.state().capability_descriptors.is_empty()
+                            || wake_snapshot.as_ref().map_or_else(
+                                || {
+                                    core.state()
+                                        .capability_descriptors
+                                        .contains_key(capability_id)
+                                },
+                                |snap| snap.disclosed_capabilities.contains(capability_id),
+                            ))
+                }
+                _ => false,
+            });
+
             let mut effects = Vec::new();
             for act in acts {
                 match act {
@@ -1344,6 +1364,7 @@ pub(crate) fn execute_turn<S: Store>(
                                         "refuse: ungrounded citation {}",
                                         bad_id.as_u64()
                                     ),
+                                    removed_ids: Vec::new(),
                                 }),
                             );
                             append_and_apply(core, dv)?;
@@ -1641,6 +1662,7 @@ pub(crate) fn execute_turn<S: Store>(
                                         "refuse: immutable_target {}",
                                         target_id.as_u64()
                                     ),
+                                    removed_ids: Vec::new(),
                                 }),
                             );
                             append_and_apply(core, dv)?;
@@ -1940,6 +1962,7 @@ pub(crate) fn execute_turn<S: Store>(
                                         target_event_id: Some(stored_thought.id),
                                         rule: "write_door_procedure_taint".to_owned(),
                                         verdict: "refuse: untrusted_procedure".to_owned(),
+                                        removed_ids: Vec::new(),
                                     }),
                                 );
                                 append_and_apply(core, dv)?;
@@ -2012,6 +2035,7 @@ pub(crate) fn execute_turn<S: Store>(
                                         target_event_id: Some(stored_thought.id),
                                         rule: "write_door_lesson_taint".to_owned(),
                                         verdict: "refuse: untrusted_lesson".to_owned(),
+                                        removed_ids: Vec::new(),
                                     }),
                                 );
                                 append_and_apply(core, dv)?;
@@ -2301,6 +2325,22 @@ pub(crate) fn execute_turn<S: Store>(
                             continue;
                         }
 
+                        // Guard 4b: Mixed tool + communicative batch gating (D.6)
+                        if batch_has_tool_act
+                            && is_communicative_capability(core.state(), &capability_id)
+                        {
+                            record_withheld(
+                                core,
+                                &stored_thought,
+                                confidence_0_20,
+                                f64::from(confidence_0_20),
+                                0.0,
+                                "premature_speak_with_pending_tool",
+                                now,
+                            )?;
+                            continue;
+                        }
+
                         // Guard 5: `[0, 20]` confidence + `1-5` motivation bars & `P_rc` report control (7.4)
                         if capability_id.as_str() != "memory.recall" {
                             let (think_val, think_cost, think_dom) = match &last_think_stakes {
@@ -2342,19 +2382,8 @@ pub(crate) fn execute_turn<S: Store>(
                                 !turn_allocated || has_explicit_stakes || existing_ar.is_some();
 
                             if should_check_prc && c_cal < p_rc {
-                                let is_communicative = core
-                                    .state()
-                                    .capability_descriptors
-                                    .get(&capability_id)
-                                    .map_or_else(
-                                        || {
-                                            let s = capability_id.as_str();
-                                            s.contains("chat")
-                                                || s.contains("reply")
-                                                || s.contains("message")
-                                        },
-                                        |d| d.flags.communicative,
-                                    );
+                                let is_communicative =
+                                    is_communicative_capability(core.state(), &capability_id);
                                 let mut ar =
                                     existing_ar.unwrap_or(AutoRecallTriggerState {
                                         active: true,
@@ -2542,6 +2571,7 @@ pub(crate) fn execute_turn<S: Store>(
                                     target_event_id: Some(stored_thought.id),
                                     rule: "depends_on".to_owned(),
                                     verdict: format!("deferred_on:{dep_id}"),
+                                    removed_ids: Vec::new(),
                                 }),
                             );
                             append_and_apply(core, dv)?;
@@ -2952,6 +2982,22 @@ fn flush_deferred_dependents<S: Store>(
         }
     }
     Ok(effects)
+}
+
+/// Returns `true` when `capability_id` is a communicative capability according to
+/// registered capability descriptors (falling back to well-known conversational names
+/// only when no descriptor is registered, e.g. minimal unit tests).
+pub(crate) fn is_communicative_capability(
+    state: &crate::state::CoreState,
+    capability_id: &CapabilityId,
+) -> bool {
+    state.capability_descriptors.get(capability_id).map_or_else(
+        || {
+            let s = capability_id.as_str();
+            s.contains("chat") || s.contains("reply") || s.contains("message")
+        },
+        |d| d.flags.communicative,
+    )
 }
 
 /// Redirects a communicative act addressed only to places that never hosted a conversation

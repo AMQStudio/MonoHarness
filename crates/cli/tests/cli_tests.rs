@@ -114,6 +114,7 @@ fn seed_sample_store_with_held_action(data_dir: &std::path::Path) -> (u64, Actio
             target_event_id: Some(monoagens_protocol::EventId::new(decision_id)),
             rule: "valve.action.pending_approval".to_owned(),
             verdict: "PendingApproval".to_owned(),
+            removed_ids: Vec::new(),
         }),
     );
     store2.append(dv).expect("append door_verdict");

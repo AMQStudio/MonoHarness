@@ -40,7 +40,7 @@ pub struct Cli {
 pub enum Commands {
     /// Launch the interactive terminal chat TUI (also the default when running `monoagens` in a TTY).
     Tui(TuiArgs),
-    /// Boot Gateway + Valve + body-cli for interactive or single-message chat.
+    /// Boot Gateway + Valve + body-cli for interactive or single-message chat (connects only `body-cli` by default; pass `--with-plugins` for capability plugins).
     Chat(ChatArgs),
     /// Run a long-lived Gateway daemon connected to configured plugins (`[plugins.<id>]` / `[[bodies]]`).
     Serve(ServeArgs),
@@ -105,6 +105,9 @@ pub struct ChatArgs {
     /// Optional pre-registered simulated actors (REPL `/group` and `/as` also register live).
     #[arg(long, value_delimiter = ',')]
     pub actors: Vec<String>,
+    /// Connect configured enabled `kind = "capability"` plugins from `monoagens.toml` alongside `body-cli` (never starts `kind = "adapter"` messaging bodies).
+    #[arg(long)]
+    pub with_plugins: bool,
 }
 
 #[derive(Debug, Default, Args)]

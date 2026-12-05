@@ -3160,6 +3160,7 @@ mod tests {
                     target_event_id: None,
                     rule: rule.to_owned(),
                     verdict: verdict.to_owned(),
+                    removed_ids: Vec::new(),
                 }),
             );
             rec.id = EventId::new(id);

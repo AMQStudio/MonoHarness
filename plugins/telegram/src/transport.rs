@@ -599,7 +599,7 @@ impl LiveTelegramTransport {
         Ok(Self {
             client,
             api_base: base,
-            token: token.into(),
+            token: token.into().trim().to_owned(),
         })
     }
 

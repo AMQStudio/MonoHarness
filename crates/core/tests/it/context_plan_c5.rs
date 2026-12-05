@@ -1889,3 +1889,340 @@ fn next_due_with_sleep_floor_defers_overdue_sleep_only() -> Result<(), CoreError
     assert_eq!(core.next_due_with_sleep_floor(t(500_000)), Some(t(500_000)));
     Ok(())
 }
+
+#[test]
+fn mixed_tool_and_communicative_batch_withholds_premature_speak_until_receipt_wake()
+-> Result<(), CoreError> {
+    let mut core = Core::open(MemStore::new(), unit_cfg_low_bar(91), None)?;
+    let mut doors = NoopDoors;
+    core.step(
+        Input::BodyState(BodyState {
+            protocol_version: CURRENT_PROTOCOL_VERSION,
+            body_id: BodyId::new("body-cli"),
+            status: BodyStatus::Ready,
+            capabilities: vec![
+                cap_desc("chat.speak", "send reply", "h-chat", true, false),
+                cap_desc("workspace.read", "read a workspace file", "h-ws", false, false),
+            ],
+            timestamp_ms: t(10),
+        }),
+        t(10),
+        &mut doors,
+    )?;
+
+    let eff = core.step(
+        Input::Percept(Box::new(basic_percept(
+            "owner",
+            "cli:terminal",
+            &["owner", "soul"],
+            &["soul"],
+            b"read qa-note.txt",
+            100,
+            vec![],
+        ))),
+        t(100),
+        &mut doors,
+    )?;
+    let wake_id = eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Model {
+                purpose: ModelPurpose::Reason,
+                plan,
+            } => plan.trigger_event_id,
+            _ => None,
+        })
+        .expect("initial wake");
+
+    // Mixed batch [workspace.read, chat.speak]: only workspace.read should dispatch.
+    let batch_eff = core.step(
+        Input::ModelResult {
+            request_id: wake_id,
+            acts: vec![
+                ThoughtAct::Act {
+                    capability_id: CapabilityId::new("workspace.read"),
+                    places: vec![PlaceId::new("cli:terminal")],
+                    people: vec![],
+                    payload: OpaquePayload::from_bytes(br#"{"path":"qa-note.txt"}"#),
+                    motivation: 5,
+                    confidence_0_20: 19,
+                    used_ids: vec![wake_id],
+                    expected: None,
+                    domain: None,
+                },
+                ThoughtAct::Act {
+                    capability_id: CapabilityId::new("chat.speak"),
+                    places: vec![PlaceId::new("cli:terminal")],
+                    people: vec![],
+                    payload: OpaquePayload::from_bytes(b"The file says fabricated content"),
+                    motivation: 5,
+                    confidence_0_20: 19,
+                    used_ids: vec![wake_id],
+                    expected: None,
+                    domain: None,
+                },
+            ],
+        },
+        t(200),
+        &mut doors,
+    )?;
+
+    let dispatched: Vec<&Action> = batch_eff
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Dispatch(a) => Some(a),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dispatched.len(), 1, "only non-communicative tool act may dispatch");
+    assert_eq!(dispatched[0].capability_id.as_str(), "workspace.read");
+    let tool_action_id = dispatched[0].action_id.clone();
+
+    let events = core.store().read_after_seq(None, 200)?;
+    assert!(
+        events.iter().any(|r| matches!(
+            &r.detail,
+            Some(EventDetail::Withheld { reason, .. })
+                if reason == "premature_speak_with_pending_tool"
+        )),
+        "premature chat.speak must be recorded as Withheld(premature_speak_with_pending_tool)"
+    );
+
+    // Receipt for workspace.read triggers follow-up reasoning wake.
+    let receipt_eff = core.step(
+        Input::Receipt(monoagens_protocol::Receipt {
+            action_id: tool_action_id,
+            capability_id: CapabilityId::new("workspace.read"),
+            outcome: monoagens_protocol::ReceiptOutcome::Done,
+            reason_code: None,
+            detail: Some("actual note content".to_owned()),
+            termination_reason: Some(monoagens_protocol::TerminationReason::Normal),
+            progress: Some(1.0),
+            delivered_units: Some(1),
+            h_act: None,
+            timestamp_ms: t(300),
+        }),
+        t(300),
+        &mut doors,
+    )?;
+    let followup_wake = receipt_eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Model {
+                purpose: ModelPurpose::Reason,
+                plan,
+            } => plan.trigger_event_id,
+            _ => None,
+        })
+        .expect("tool receipt must trigger follow-up reasoning wake");
+
+    // Follow-up communicative-only batch delivers the grounded reply.
+    let reply_eff = core.step(
+        Input::ModelResult {
+            request_id: followup_wake,
+            acts: vec![ThoughtAct::Act {
+                capability_id: CapabilityId::new("chat.speak"),
+                places: vec![PlaceId::new("cli:terminal")],
+                people: vec![],
+                payload: OpaquePayload::from_bytes(b"The file says: actual note content"),
+                motivation: 5,
+                confidence_0_20: 19,
+                used_ids: vec![followup_wake],
+                expected: None,
+                domain: None,
+            }],
+        },
+        t(400),
+        &mut doors,
+    )?;
+    let reply = reply_eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Dispatch(a) if a.capability_id.as_str() == "chat.speak" => Some(a),
+            _ => None,
+        })
+        .expect("grounded follow-up chat.speak must dispatch");
+    assert_eq!(reply.payload.as_bytes(), b"The file says: actual note content");
+
+    // Reversed order [chat.speak, workspace.read] also gates premature chat.speak.
+    let eff2 = core.step(
+        Input::Percept(Box::new(basic_percept(
+            "owner",
+            "cli:terminal",
+            &["owner", "soul"],
+            &["soul"],
+            b"read second file",
+            500,
+            vec![],
+        ))),
+        t(500),
+        &mut doors,
+    )?;
+    let wake2 = eff2
+        .iter()
+        .find_map(|e| match e {
+            Effect::Model {
+                purpose: ModelPurpose::Reason,
+                plan,
+            } => plan.trigger_event_id,
+            _ => None,
+        })
+        .expect("second wake");
+    let rev_eff = core.step(
+        Input::ModelResult {
+            request_id: wake2,
+            acts: vec![
+                ThoughtAct::Act {
+                    capability_id: CapabilityId::new("chat.speak"),
+                    places: vec![PlaceId::new("cli:terminal")],
+                    people: vec![],
+                    payload: OpaquePayload::from_bytes(b"premature first"),
+                    motivation: 5,
+                    confidence_0_20: 19,
+                    used_ids: vec![wake2],
+                    expected: None,
+                    domain: None,
+                },
+                ThoughtAct::Act {
+                    capability_id: CapabilityId::new("workspace.read"),
+                    places: vec![PlaceId::new("cli:terminal")],
+                    people: vec![],
+                    payload: OpaquePayload::from_bytes(br#"{"path":"second.txt"}"#),
+                    motivation: 5,
+                    confidence_0_20: 19,
+                    used_ids: vec![wake2],
+                    expected: None,
+                    domain: None,
+                },
+            ],
+        },
+        t(600),
+        &mut doors,
+    )?;
+    let rev_dispatched: Vec<&str> = rev_eff
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Dispatch(a) => Some(a.capability_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rev_dispatched, vec!["workspace.read"]);
+    Ok(())
+}
+
+#[test]
+fn line2_door_verdict_records_sorted_opaque_removed_ids_with_zero_payload_leakage()
+-> Result<(), CoreError> {
+    struct StrippingContextDoor {
+        strip_ids: Vec<EventId>,
+    }
+    impl Doors for StrippingContextDoor {
+        fn inbound(&mut self, _percept: &mut Percept) -> DoorDecision {
+            DoorDecision::Allow
+        }
+        fn context(&mut self, _plan: &mut monoagens_core::ContextPlan) -> DoorDecision {
+            DoorDecision::Strip {
+                removed_ids: self.strip_ids.clone(),
+                rule: "line2.visible_scope".to_owned(),
+            }
+        }
+        fn action(&mut self, _action: &mut Action) -> DoorDecision {
+            DoorDecision::Allow
+        }
+    }
+
+    let mut core = Core::open(MemStore::new(), unit_cfg_low_bar(92), None)?;
+    let mut noop = NoopDoors;
+    let secret = "TOP_SECRET_PRIVATE_NOTE_999";
+    let _ = core.step(
+        Input::Percept(Box::new(basic_percept(
+            "alice",
+            "dm:alice",
+            &["alice", "soul"],
+            &[],
+            secret.as_bytes(),
+            100,
+            vec![],
+        ))),
+        t(100),
+        &mut noop,
+    )?;
+    let secret_event_id = core
+        .store()
+        .read_after_seq(None, 50)?
+        .into_iter()
+        .find(|r| r.payload.as_bytes() == secret.as_bytes())
+        .expect("secret event stored")
+        .id;
+
+    let mut strip_door = StrippingContextDoor {
+        strip_ids: vec![EventId::new(42), secret_event_id, EventId::new(42)],
+    };
+    let _ = core.step(
+        Input::Percept(Box::new(basic_percept(
+            "bob",
+            "room:public",
+            &["bob", "soul"],
+            &["soul"],
+            b"hello public room",
+            200,
+            vec![],
+        ))),
+        t(200),
+        &mut strip_door,
+    )?;
+
+    let events = core.store().read_after_seq(None, 200)?;
+    let dv = events
+        .iter()
+        .find(|r| {
+            matches!(
+                &r.detail,
+                Some(EventDetail::DoorVerdict {
+                    door: monoagens_core::DoorKind::Context,
+                    verdict,
+                    ..
+                }) if verdict == "strip"
+            )
+        })
+        .expect("Line-2 DoorVerdict(strip) must be recorded");
+
+    let mut expected_ids = vec![secret_event_id, EventId::new(42)];
+    expected_ids.sort_unstable();
+    expected_ids.dedup();
+
+    match &dv.detail {
+        Some(EventDetail::DoorVerdict {
+            rule,
+            verdict,
+            removed_ids,
+            ..
+        }) => {
+            assert_eq!(rule, "line2.visible_scope");
+            assert_eq!(verdict, "strip");
+            assert_eq!(removed_ids, &expected_ids);
+        }
+        other => panic!("unexpected detail: {other:?}"),
+    }
+
+    // MGEV binary round-trip preserves removed_ids and contains zero bytes of stripped private content.
+    let encoded = dv.encode_bytes();
+    assert!(
+        !encoded.windows(secret.len()).any(|w| w == secret.as_bytes()),
+        "DoorVerdict must never leak stripped payload text"
+    );
+    let decoded = EventRecord::decode_and_upcast(&encoded).expect("decode MGEV with removed_ids");
+    assert_eq!(decoded, *dv);
+
+    // Legacy DoorVerdict with empty removed_ids encodes without trailing length and decodes cleanly.
+    let mut legacy = dv.clone();
+    if let Some(EventDetail::DoorVerdict { removed_ids, .. }) = &mut legacy.detail {
+        removed_ids.clear();
+    }
+    let legacy_bytes = legacy.encode_bytes();
+    assert!(legacy_bytes.len() < encoded.len());
+    let legacy_decoded =
+        EventRecord::decode_and_upcast(&legacy_bytes).expect("decode legacy DoorVerdict");
+    assert_eq!(legacy_decoded, legacy);
+    Ok(())
+}

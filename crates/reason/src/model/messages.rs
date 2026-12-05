@@ -243,7 +243,10 @@ impl MessagesModelProvider {
             req = req.header(k.as_str(), v.as_str());
         }
         if let Some(key) = &self.config.api_key {
-            req = req.header(self.config.key_header.as_str(), key.expose());
+            let clean = key.expose().trim();
+            if !clean.is_empty() {
+                req = req.header(self.config.key_header.as_str(), clean);
+            }
         }
         let resp = req.send().map_err(|err| {
             let class = if err.is_timeout() {

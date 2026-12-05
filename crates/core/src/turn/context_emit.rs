@@ -628,7 +628,12 @@ fn run_context_door_and_emit<S: Store>(
     }
     let blocked = match door_decision {
         DoorDecision::Allow => false,
-        DoorDecision::Strip { removed_ids, rule } => {
+        DoorDecision::Strip {
+            mut removed_ids,
+            rule,
+        } => {
+            removed_ids.sort_unstable();
+            removed_ids.dedup();
             plan.items.retain(|id| !removed_ids.contains(id));
             plan.sections
                 .recalled
@@ -659,6 +664,7 @@ fn run_context_door_and_emit<S: Store>(
                     target_event_id: Some(cause.id),
                     rule,
                     verdict: "strip".to_owned(),
+                    removed_ids,
                 }),
             );
             append_and_apply(core, dv)?;
@@ -681,6 +687,7 @@ fn run_context_door_and_emit<S: Store>(
                     target_event_id: Some(cause.id),
                     rule,
                     verdict: format!("hold: {reason}"),
+                    removed_ids: Vec::new(),
                 }),
             );
             append_and_apply(core, dv)?;
@@ -703,6 +710,7 @@ fn run_context_door_and_emit<S: Store>(
                     target_event_id: Some(cause.id),
                     rule,
                     verdict: format!("refuse: {reason}"),
+                    removed_ids: Vec::new(),
                 }),
             );
             append_and_apply(core, dv)?;
@@ -1134,6 +1142,7 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
                     target_event_id: Some(causing_thought.id),
                     rule,
                     verdict: format!("hold: {reason}"),
+                    removed_ids: Vec::new(),
                 }),
             );
             append_and_apply(core, dv)?;
@@ -1199,6 +1208,7 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
                     target_event_id: Some(causing_thought.id),
                     rule,
                     verdict: format!("refuse: {reason}"),
+                    removed_ids: Vec::new(),
                 }),
             );
             append_and_apply(core, dv)?;
@@ -1434,6 +1444,7 @@ pub(super) fn record_classify_refusal<S: Store>(
             target_event_id: Some(trigger.id),
             rule: "classify_missing_inputs".to_owned(),
             verdict: format!("refused: {reason}"),
+            removed_ids: Vec::new(),
         }),
     );
     append_and_apply(core, dv)?;
@@ -1983,6 +1994,7 @@ pub(super) fn record_act_refused<S: Store>(
             target_event_id: Some(stored_thought.id),
             rule: rule.to_owned(),
             verdict,
+            removed_ids: Vec::new(),
         }),
     );
     append_and_apply(core, dv)?;

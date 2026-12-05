@@ -815,6 +815,7 @@ impl GatewayRuntime {
             pre_queue_service: pre_queue_for_owner,
             burst_debounce_ms: config.runtime.burst_debounce_ms,
             burst_max_wait_ms: config.runtime.burst_max_wait_ms,
+            soul_language: config.soul.language.clone(),
         };
 
         let owner_join = tokio::spawn(async move {
@@ -951,6 +952,7 @@ struct OwnerTaskContext<D: DoorController> {
     pre_queue_service: Option<Arc<PreQueueService>>,
     burst_debounce_ms: u64,
     burst_max_wait_ms: u64,
+    soul_language: String,
 }
 
 struct IngressCloseGuard(IngressQueue);
@@ -1604,22 +1606,28 @@ fn maybe_send_user_visible_fallbacks<D: DoorController>(
                 });
                 if !on_cooldown && notified_places.insert(ev.place.clone()) {
                     guest_cooldown.insert(key, now);
-                    let notice = if verdict == "refuse: unknown_audience" {
-                        "Guest access is currently disabled. Send /whoami or /link to request access from the owner."
+                    let kind = if verdict == "refuse: unknown_audience" {
+                        crate::notices::GatewayNoticeKind::GuestDisabled
                     } else {
-                        "This account is not permitted to chat with the agent yet. Send /whoami or /link to request access from the owner."
+                        crate::notices::GatewayNoticeKind::GuestNotPermitted
                     };
+                    let notice = crate::notices::render_notice(&ctx.soul_language, kind);
                     ctx.router
                         .spawn_direct_reply(ev.place.clone(), target_actor, notice.to_owned());
                 }
             }
-            (EventKind::Failure, Some(EventDetail::Failure { .. }))
+            (EventKind::Failure, Some(EventDetail::Failure { detail, .. }))
                 if !dispatched_speak && notified_places.insert(ev.place.clone()) =>
             {
+                let kind = if detail.to_ascii_lowercase().contains("budget") {
+                    crate::notices::GatewayNoticeKind::BudgetExhausted
+                } else {
+                    crate::notices::GatewayNoticeKind::ModelFailure
+                };
                 ctx.router.spawn_direct_reply(
                     ev.place.clone(),
                     target_actor,
-                    "Sorry, I ran into a temporary error and couldn't reply right now. Please try again shortly.".to_owned(),
+                    crate::notices::render_notice(&ctx.soul_language, kind).to_owned(),
                 );
             }
             (
@@ -1637,8 +1645,11 @@ fn maybe_send_user_visible_fallbacks<D: DoorController>(
                 ctx.router.spawn_direct_reply(
                     ev.place.clone(),
                     target_actor,
-                    "Sorry, I wasn't able to deliver my reply right now. Please try again."
-                        .to_owned(),
+                    crate::notices::render_notice(
+                        &ctx.soul_language,
+                        crate::notices::GatewayNoticeKind::DeliveryFailure,
+                    )
+                    .to_owned(),
                 );
             }
             _ => {}

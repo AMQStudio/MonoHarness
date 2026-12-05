@@ -190,7 +190,10 @@ impl Embedder for OpenAiEmbedder {
 
         let mut req = self.client.post(&self.config.endpoint_url).json(&body);
         if let Some(key) = &self.config.api_key {
-            req = req.bearer_auth(key.expose());
+            let clean = key.expose().trim();
+            if !clean.is_empty() {
+                req = req.bearer_auth(clean);
+            }
         }
 
         let resp = req.send().map_err(|err| {

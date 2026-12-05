@@ -60,6 +60,17 @@ pub trait IdentitySeam: Send + Sync {
 
     /// Applies edited `[[person]]` mappings without a restart.
     fn reload_persons(&self, _persons: &[crate::config::PersonMappingConfig]) {}
+
+    /// Derives a deterministic `guest_<hex16>` actor ID for an unmapped guest account and
+    /// records its local reverse-lookup `(body_id, raw_account_id)`.
+    fn pseudonymize_guest(&self, body_id: &BodyId, raw_account_id: &ActorId) -> ActorId {
+        crate::identity::derive_guest_actor_id(body_id, raw_account_id.as_str())
+    }
+
+    /// Resolves a pseudonymized `guest_<hex16>` actor back to `(body_id, raw_account_id)`.
+    fn lookup_guest_alias(&self, _guest_actor: &ActorId) -> Option<(BodyId, String)> {
+        None
+    }
 }
 
 /// Seam for task `4.4`: scope-keyed `BLAKE3` attachment custody, `blob/put`/`blob/get`,
@@ -263,6 +274,7 @@ impl ValveDoorController {
                 target_event_id: None,
                 rule: rule.into(),
                 verdict: verdict.into(),
+                removed_ids: Vec::new(),
             }),
         )
     }

@@ -217,12 +217,31 @@ async fn guest_facts_are_rebuilt_from_events_after_a_restart() {
         MockBodyBehavior::ImmediateDone,
     );
     let tx = ctrl.wait_connected().await;
+    let expected_guest =
+        monoagens_gateway::derive_guest_actor_id(&BodyId::new("body-whatsapp"), SENDER);
+    assert!(expected_guest.as_str().starts_with("guest_"));
+    assert_eq!(expected_guest.as_str().len(), "guest_".len() + 16);
     mpsc_tx_handle::BodyControl::send_percept(&tx, 1, percept("halo"));
     wait_for(&handle, |events| {
-        events.iter().any(|e| e.kind == EventKind::Percept && e.actor.as_str() == SENDER)
+        events
+            .iter()
+            .any(|e| e.kind == EventKind::Percept && e.actor == expected_guest)
     })
     .await;
     let events = handle.read_events().await.expect("events");
+    assert!(
+        !events.iter().any(|e| e.actor.as_str() == SENDER),
+        "raw WhatsApp phone number must never be persisted in events.actor"
+    );
+    assert_eq!(
+        handle
+            .seams()
+            .identity
+            .as_ref()
+            .and_then(|id| id.lookup_guest_alias(&expected_guest)),
+        Some((BodyId::new("body-whatsapp"), SENDER.to_owned())),
+        "gateway local guest alias map must reverse-resolve guest_<hex16> for /people"
+    );
     rt.shutdown().await;
     let _ = body_task.await;
 
@@ -230,8 +249,11 @@ async fn guest_facts_are_rebuilt_from_events_after_a_restart() {
     let mut restarted = controller(&rbac).await;
     assert!(restarted.valve().snapshot().guest_actors.is_empty());
     restarted.replay_from_store_events(&events);
-    assert!(restarted.valve().snapshot().guest_actors.contains(&ActorId::new(SENDER)));
+    assert!(restarted.valve().snapshot().guest_actors.contains(&expected_guest));
+    assert!(!restarted.valve().snapshot().guest_actors.contains(&ActorId::new(SENDER)));
     let mut p = percept("halo again");
+    p.actor = expected_guest.clone();
+    p.audience = Audience::new([expected_guest, ActorId::new("soul")]);
     assert_eq!(restarted.inbound(&mut p), monoagens_core::DoorDecision::Allow);
 }
 
@@ -1381,4 +1403,75 @@ async fn direct_reply_and_typing_action_ids_are_unique_across_restarts() {
         typing_1.headers.idempotency_key,
         typing_2.headers.idempotency_key
     );
+}
+
+#[tokio::test]
+async fn people_recent_reverse_resolves_pseudonymized_whatsapp_guest() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let rbac = guest_rbac(&[]);
+    let mut cfg = GatewayConfig::default();
+    cfg.model.provider = ModelProviderKind::Scripted;
+    cfg.model.model = "mock".to_owned();
+    cfg.runtime.burst_debounce_ms = 0;
+    cfg.rbac = Some(rbac.clone());
+
+    let secrets = ProviderSecrets::default();
+    let rt = GatewayRuntime::start(
+        cfg.clone(),
+        &secrets,
+        || Ok(MemStore::new()),
+        CoreConfig::default(),
+        controller(&rbac).await,
+        GatewayOptions {
+            clock: Arc::new(SystemClock::new()),
+            provider: Some(Arc::new(ScriptedModelProvider::new())),
+            diagnostics: DiagnosticSink::new(&secrets),
+            cues: CueRecorder::new(),
+            seams: GatewaySeams::default(),
+        },
+    )
+    .await
+    .expect("start gateway");
+    let handle = rt.handle();
+    let (body_task, ctrl) = spawn_ndjson_mock_body(
+        &handle,
+        "body-whatsapp",
+        PLACE,
+        "chat.speak",
+        MockBodyBehavior::ImmediateDone,
+    );
+    let tx = ctrl.wait_connected().await;
+
+    let expected_guest =
+        monoagens_gateway::derive_guest_actor_id(&BodyId::new("body-whatsapp"), SENDER);
+    mpsc_tx_handle::BodyControl::send_percept(&tx, 1, percept("halo recent"));
+    wait_for(&handle, |events| {
+        events
+            .iter()
+            .any(|e| e.kind == EventKind::Percept && e.actor == expected_guest)
+    })
+    .await;
+
+    let _lock = acquire_data_dir_lock(dir.path()).expect("data dir lock");
+    let owner = Arc::new(test_owner(handle.clone(), cfg, dir.path(), Vec::new()));
+    let server = AdminServer::start(&_lock, dir.path(), Arc::clone(&owner))
+        .await
+        .expect("admin server");
+    let mut client = AdminClient::connect(dir.path()).await.expect("admin client");
+
+    let recent = client
+        .call("people.recent", json!({}))
+        .await
+        .expect("people.recent");
+    let rows = recent["recent"].as_array().expect("recent array");
+    assert!(
+        rows.iter().any(|r| {
+            r["body_id"] == "body-whatsapp" && r["account_id"] == SENDER
+        }),
+        "people.recent must reverse-resolve guest_<hex16> to raw WA account for /people promote: {recent}"
+    );
+
+    server.shutdown();
+    rt.shutdown().await;
+    let _ = body_task.await;
 }

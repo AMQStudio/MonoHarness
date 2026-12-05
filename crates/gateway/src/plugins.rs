@@ -82,9 +82,19 @@ pub fn build_plugin_env(plugin_id: &str, ctx: &PluginEnvContext) -> Vec<(String,
         if ctx.rbac_enabled { "1" } else { "0" }.to_owned(),
     ));
     for (key, secret) in &ctx.plugin_env {
-        let value = secret.expose();
-        if !value.is_empty() && std::env::var_os(key).is_none() {
-            envs.push((key.clone(), value.to_owned()));
+        match std::env::var(key) {
+            Ok(parent_val) => {
+                let trimmed = parent_val.trim();
+                if trimmed != parent_val {
+                    envs.push((key.clone(), trimmed.to_owned()));
+                }
+            }
+            Err(_) => {
+                let value = secret.expose().trim();
+                if !value.is_empty() {
+                    envs.push((key.clone(), value.to_owned()));
+                }
+            }
         }
     }
     envs

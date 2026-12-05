@@ -198,7 +198,10 @@ pub fn list_models(
             let key = key.filter(|k| !k.is_empty());
             let mut req = client.get(format!("{base}/models"));
             if let Some(k) = key {
-                req = req.bearer_auth(k.expose());
+                let clean = k.expose().trim();
+                if !clean.is_empty() {
+                    req = req.bearer_auth(clean);
+                }
             }
             let (_, body) = send(req, key)?;
             parse_openai_models(&body)
