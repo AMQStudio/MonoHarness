@@ -49,7 +49,6 @@ pub fn friendly_plugin(id: &str) -> FriendlyLabel {
         "workspace" => "Workspace".to_owned(),
         "web-fetch" => "Web Fetch".to_owned(),
         "pdf-reader" => "PDF Reader".to_owned(),
-        "soul-tuning" => "Soul Tuning".to_owned(),
         _ => humanize_words(id),
     };
     FriendlyLabel {

@@ -28,13 +28,6 @@ The system SHALL provide a pure-Rust Waist-2 capability plugin `plugin-pdf-reade
 - **WHEN** `pdf.index` ingests a multi-page PDF and `pdf.search` queries a topic appearing on a specific page
 - **THEN** `pdf.index` returns compact document metadata without raw full text and `pdf.search` returns the matching top-K chunks with accurate page citations.
 
-### Requirement: Speech Mode Tuning Capability Plugin (`plugin-soul-tuning`)
-The system SHALL provide a pure-Rust Waist-2 capability plugin `plugin-soul-tuning` declaring `soul_tuning.get_mode`, `soul_tuning.list_modes`, and owner-only (`identity_changing: true`) `soul_tuning.set_mode`, clamping `talkativeness_offset` to `[-0.2, 0.2]`, persisting the active mode in `MONOAGENS_PLUGIN_STATE_DIR`, managing its own `soul-tuning.toml`, and passing `monoagens-conformance body --level should`.
-
-#### Scenario: Mode switching persists across restarts and marks `set_mode` as `identity_changing`
-- **WHEN** `body/discover` is queried on `plugin-soul-tuning` and `soul_tuning.set_mode` switches from `daily` to `professional`
-- **THEN** `soul_tuning.set_mode` declares `identity_changing: true` and the switched mode persists across plugin restarts in `MONOAGENS_PLUGIN_STATE_DIR`.
-
 ### Requirement: Opt-In Managed SearXNG Sidecar Extension in `plugin-web-search`
 `plugin-web-search` SHALL support an opt-in `[searxng]` sidecar configuration block in `web-search.toml` (`mode = "off" | "external" | "sidecar"`, default `"off"`) that provisions localhost `settings.yml`, lazily runs a Podman or Docker container on `127.0.0.1:<port>`, and stops it cleanly on `body/shutdown`.
 

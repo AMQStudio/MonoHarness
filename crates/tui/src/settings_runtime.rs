@@ -73,6 +73,7 @@ pub enum SettingsEvent {
     /// A write finished.
     Done {
         ok: String,
+        restart_required: Vec<String>,
         result: Result<(), String>,
     },
     /// Output of the pairing process.
@@ -91,6 +92,33 @@ pub enum SettingsEvent {
 
 static PAIRING_CANCEL: Mutex<Option<Arc<Notify>>> = Mutex::new(None);
 
+/// Extracts `reloaded.restart_required` keys from a `config.apply` / `config.reload` JSON response.
+#[must_use]
+pub fn extract_restart_required(val: &Value) -> Vec<String> {
+    val.pointer("/reloaded/restart_required")
+        .or_else(|| val.get("restart_required"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Formats the success toast for a saved setting, explicitly naming any keys requiring a restart.
+#[must_use]
+pub fn format_apply_ok_toast(ok: &str, restart_required: &[String]) -> String {
+    if restart_required.is_empty() {
+        ok.to_owned()
+    } else if ok.trim().is_empty() {
+        format!("Saved — restart required for: {}", restart_required.join(", "))
+    } else {
+        format!("{ok} — restart required for: {}", restart_required.join(", "))
+    }
+}
+
 /// Runs one action against `client` and reports through `tx`.
 pub async fn run_settings_action(
     action: SettingsAction,
@@ -102,17 +130,24 @@ pub async fn run_settings_action(
     };
     match action {
         SettingsAction::Apply { patch, ok } => {
-            let result = client
-                .config_apply(patch)
-                .await
-                .map(|_| ())
-                .map_err(|e| e.message);
+            let mut restart_required = Vec::new();
+            let result = match client.config_apply(patch).await {
+                Ok(val) => {
+                    restart_required = extract_restart_required(&val);
+                    Ok(())
+                }
+                Err(e) => Err(e.message),
+            };
             if result.is_ok()
                 && let Ok(snapshot) = client.config_get().await
             {
                 send(SettingsEvent::ConfigLoaded(snapshot));
             }
-            send(SettingsEvent::Done { ok, result });
+            send(SettingsEvent::Done {
+                ok,
+                restart_required,
+                result,
+            });
         }
         SettingsAction::Secret {
             section,
@@ -125,7 +160,11 @@ pub async fn run_settings_action(
                 .await
                 .map(|_| ())
                 .map_err(|e| e.message);
-            send(SettingsEvent::Done { ok, result });
+            send(SettingsEvent::Done {
+                ok,
+                restart_required: Vec::new(),
+                result,
+            });
         }
         SettingsAction::RestartPlugin(id) => {
             let result = client
@@ -134,6 +173,7 @@ pub async fn run_settings_action(
                 .map_err(|e| e.message);
             send(SettingsEvent::Done {
                 ok: format!("Restarted plugin '{id}'"),
+                restart_required: Vec::new(),
                 result,
             });
         }
@@ -144,6 +184,7 @@ pub async fn run_settings_action(
             Ok(val) => send(SettingsEvent::ConfigLoaded(val)),
             Err(e) => send(SettingsEvent::Done {
                 ok: String::new(),
+                restart_required: Vec::new(),
                 result: Err(e.message),
             }),
         },
@@ -244,6 +285,7 @@ pub async fn run_settings_action_without_client(
         }
         other => send(SettingsEvent::Done {
             ok: String::new(),
+            restart_required: Vec::new(),
             result: Err(format!("the gateway is not running ({other:?})")),
         }),
     }

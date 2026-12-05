@@ -227,7 +227,7 @@ fn live_config_snapshot_and_mouse_scroll_and_tab_clicks_work_cleanly() {
         "toml": "version = 1\n[valve]\nguest_access = true\nquiet_hours = true\n"
     })));
     assert!(state.gateway_cfg.valve.guest_access);
-    assert!(state.settings.valve_toggles.quiet_hours);
+    assert!(state.gateway_cfg.valve.quiet_hours);
 
     // Render to populate HitMap, verify horizontal scroll drift is ignored, wheel scrolls,
     // and clicking a Tab switches tabs.
@@ -281,7 +281,6 @@ fn every_config_key_has_a_settings_row_editor_or_documented_exclusion() {
         cfg: &state.gateway_cfg,
         paths: &state.paths,
         secrets: &state.secrets_summary,
-        valve_toggles: &state.settings.valve_toggles,
         plugins: &state.plugins,
         providers: &providers,
         bindings: &bindings,
@@ -363,4 +362,17 @@ fn patch_to_file_preserves_comments_writes_bak_and_keybindings_help_and_conv_pre
     }
     state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
     assert!(state.settings.open);
+
+    // Restart-required keys returned by config.apply surface an explicit restart toast.
+    state.on_settings_event(SettingsEvent::Done {
+        ok: "Saved runtime.action_timeout_ms".to_owned(),
+        restart_required: vec!["runtime.action_timeout_ms".to_owned()],
+        result: Ok(()),
+    });
+    let toast = state.toast.as_ref().expect("restart toast shown");
+    assert!(
+        toast.text.contains("restart required") && toast.text.contains("runtime.action_timeout_ms"),
+        "expected restart-required toast, got: {}",
+        toast.text
+    );
 }

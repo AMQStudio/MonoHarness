@@ -452,6 +452,12 @@ impl BodyRouter {
         *self.command_ctx.write_unpoisoned("command ctx lock") = ctx;
     }
 
+    /// Returns a snapshot of the live adapter slash-command context.
+    #[must_use]
+    pub fn command_context(&self) -> CommandContext {
+        self.command_ctx.read_unpoisoned("command ctx lock").clone()
+    }
+
     /// Attaches live runtime handles so zero-LLM `/status` and `/context` commands report
     /// accurate model, budget, connected-body, and last-wake context telemetry.
     pub(crate) fn set_command_runtime(&self, handles: CommandRuntimeHandles) {

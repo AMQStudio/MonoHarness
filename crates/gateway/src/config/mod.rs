@@ -282,21 +282,83 @@ impl Default for SoulConfig {
     }
 }
 
-/// Valve mode setting surfaced in `monoagens.toml` (seam for `crates/valve`).
+/// The 8 configurable per-rule Valve toggles surfaced under `[valve]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValveRuleToggles {
+    pub cedar_abac: bool,
+    pub line2_scope: bool,
+    pub taint_blocking: bool,
+    pub pending_approval: bool,
+    pub budget_guard: bool,
+    pub chain_brake: bool,
+    pub quiet_hours: bool,
+    pub proactive_cap: bool,
+}
+
+impl Default for ValveRuleToggles {
+    fn default() -> Self {
+        Self {
+            cedar_abac: true,
+            line2_scope: true,
+            taint_blocking: true,
+            pending_approval: true,
+            budget_guard: true,
+            chain_brake: true,
+            quiet_hours: false,
+            proactive_cap: true,
+        }
+    }
+}
+
+/// Valve mode and per-rule toggle settings surfaced in `monoagens.toml` (seam for `crates/valve`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValveSectionConfig {
     pub mode: String,
     pub max_chain_wakes: u32,
     /// Admit unregistered senders as guests (`[valve] guest_access`, default on).
     pub guest_access: bool,
+    pub cedar_abac: bool,
+    pub line2_scope: bool,
+    pub taint_blocking: bool,
+    pub pending_approval: bool,
+    pub budget_guard: bool,
+    pub chain_brake: bool,
+    pub quiet_hours: bool,
+    pub proactive_cap: bool,
+}
+
+impl ValveSectionConfig {
+    /// Returns the 8 per-rule toggle booleans as a typed [`ValveRuleToggles`] struct.
+    #[must_use]
+    pub const fn rule_toggles(&self) -> ValveRuleToggles {
+        ValveRuleToggles {
+            cedar_abac: self.cedar_abac,
+            line2_scope: self.line2_scope,
+            taint_blocking: self.taint_blocking,
+            pending_approval: self.pending_approval,
+            budget_guard: self.budget_guard,
+            chain_brake: self.chain_brake,
+            quiet_hours: self.quiet_hours,
+            proactive_cap: self.proactive_cap,
+        }
+    }
 }
 
 impl Default for ValveSectionConfig {
     fn default() -> Self {
+        let toggles = ValveRuleToggles::default();
         Self {
             mode: "enforcing".to_owned(),
             max_chain_wakes: 8,
             guest_access: true,
+            cedar_abac: toggles.cedar_abac,
+            line2_scope: toggles.line2_scope,
+            taint_blocking: toggles.taint_blocking,
+            pending_approval: toggles.pending_approval,
+            budget_guard: toggles.budget_guard,
+            chain_brake: toggles.chain_brake,
+            quiet_hours: toggles.quiet_hours,
+            proactive_cap: toggles.proactive_cap,
         }
     }
 }

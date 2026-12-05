@@ -27,7 +27,7 @@ use monoagens_gateway::{
     DoorController, EmbedBackendKind, GatewayConfig, GatewayOptions, GatewayOwner, GatewayRuntime,
     GatewaySeams, LoadedGatewayEnv, LockError, OwnerMode, OwnerParams, PluginEnvContext,
     PluginSupervisor, ResolvedPaths, RestartPolicy, RunLog, RunLogLevel, SystemClock,
-    ValveDoorController, acquire_data_dir_lock,
+    ValveDoorController, acquire_data_dir_lock, build_valve_config, build_valve_snapshot,
     load_approval_secrets, load_or_init_gateway_env, load_plugin_env_secrets,
     read_data_dir_lock_pid, resolve_approval_mac_key, resolve_paths, resolve_paths_with,
 };
@@ -37,9 +37,7 @@ use monoagens_protocol::{
     Receipt, Taint, Time, Waist2Error,
 };
 use monoagens_reason::{LocalEmbedSidecar, ModelProvider, ProviderSecrets};
-use monoagens_valve::{
-    ApprovalLogRecord, Valve, ValveConfig, ValveMode, ValveSnapshot, sign_approval_resolution,
-};
+use monoagens_valve::{ApprovalLogRecord, Valve, sign_approval_resolution};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use tokio::sync::mpsc;
@@ -60,7 +58,7 @@ use crate::config::{
 use crate::doctor::{DoctorInput, format_report, run_doctor};
 use crate::effects::TuiEffects;
 use crate::render::render_to_buffer;
-use crate::settings::{PluginUiState, SecretsUiSummary, SetupWizardState, ValveRuleTogglesState};
+use crate::settings::{PluginUiState, SecretsUiSummary, SetupWizardState};
 use crate::state::{AppAction, ChatTimelineItem, HitRegions, PendingApprovalCard, TuiAppState};
 use crate::titler::{
     TitleTrigger, extract_topic_ngrams, run_titler, should_request_title_with_embeddings, should_request_title,
@@ -1154,7 +1152,13 @@ fn format_reload_toast(v: &serde_json::Value) -> String {
         .pointer("/reloaded/provider")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
-    format!("Reloaded config (valve={valve}, plugins={plugins}, provider={provider})")
+    let restart = crate::settings_runtime::extract_restart_required(v);
+    let base = format!("Reloaded config (valve={valve}, plugins={plugins}, provider={provider})");
+    if restart.is_empty() {
+        base
+    } else {
+        format!("{base} — restart required for: {}", restart.join(", "))
+    }
 }
 
 async fn try_boot_after_reload(
@@ -1568,28 +1572,8 @@ async fn host_gateway(
     owner_actor: ActorId,
     mac_key: [u8; 32],
 ) -> Result<InProcessClient, String> {
-    let toggles = ValveRuleTogglesState::load_from_config(&loaded.paths.config_path);
-    let valve_cfg = build_valve_config(&loaded.config, &toggles);
-    let mut snapshot = ValveSnapshot {
-        owner_actor_id: Some(owner_actor.clone()),
-        t_now: SystemClock::new().now(),
-        ..ValveSnapshot::default()
-    };
-    let tz = loaded.config.soul.timezone.trim();
-    snapshot.known_actors.insert(owner_actor.clone());
-    if !tz.is_empty() {
-        snapshot
-            .recipient_timezones
-            .insert(owner_actor.clone(), tz.to_owned());
-    }
-    for person in &loaded.config.persons {
-        snapshot.known_actors.insert(person.actor_id.clone());
-        if !tz.is_empty() {
-            snapshot
-                .recipient_timezones
-                .insert(person.actor_id.clone(), tz.to_owned());
-        }
-    }
+    let valve_cfg = build_valve_config(&loaded.config);
+    let snapshot = build_valve_snapshot(&loaded.config, &owner_actor, SystemClock::new().now());
 
     let mut valve =
         tokio::task::spawn_blocking(move || Valve::with_default_policies(valve_cfg, snapshot))
@@ -1704,29 +1688,6 @@ async fn host_gateway(
     let supervisor = owner.supervisor().clone();
     tokio::spawn(async move { supervisor.start_enabled().await });
     Ok(client)
-}
-
-fn build_valve_config(cfg: &GatewayConfig, toggles: &ValveRuleTogglesState) -> ValveConfig {
-    ValveConfig {
-        mode: match cfg.valve.mode.as_str() {
-            "partial" => ValveMode::Partial,
-            "off" => ValveMode::Off,
-            _ => ValveMode::Enforcing,
-        },
-        cedar_enabled: toggles.cedar_abac,
-        line2_enabled: toggles.line2_scope,
-        taint_blocking_enabled: toggles.taint_blocking,
-        pending_approval_enabled: toggles.pending_approval,
-        budget_guard_enabled: toggles.budget_guard,
-        chain_brake_enabled: toggles.chain_brake,
-        quiet_hours_enabled: toggles.quiet_hours,
-        proactive_cap_enabled: toggles.proactive_cap,
-        max_chain_wakes: cfg.valve.max_chain_wakes,
-        daily_token_budget: cfg.model.daily_token_budget,
-        rbac: cfg.rbac.clone(),
-        guest_access: cfg.valve.guest_access,
-        ..ValveConfig::default()
-    }
 }
 
 fn owner_actor_from_cfg(cfg: Option<&GatewayConfig>) -> ActorId {

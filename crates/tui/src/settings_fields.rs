@@ -490,6 +490,10 @@ pub const COVERAGE_EXCLUSIONS: &[(&str, &str)] = &[
         "invariant-locked to true (Absolute Line 1)",
     ),
     (
+        "identity.retroactive_merge",
+        "unwired: recall does not yet filter by historical link timestamps",
+    ),
+    (
         "person.id",
         "alias of person.actor_id; the RBAC editor writes actor_id",
     ),

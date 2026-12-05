@@ -112,14 +112,6 @@ const BUILTIN_PRESETS: &[BuiltinPluginPreset] = &[
         default_args: &[],
         default_optional_deps: &[],
     },
-    BuiltinPluginPreset {
-        id: "soul-tuning",
-        display_name: "Soul Tuning",
-        binary: "plugin-soul-tuning",
-        kind: PluginKind::Capability,
-        default_args: &[],
-        default_optional_deps: &[],
-    },
 ];
 
 #[derive(Debug, Serialize)]

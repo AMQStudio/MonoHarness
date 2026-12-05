@@ -14,7 +14,6 @@ pub mod core;
 pub mod draft_preview;
 pub mod doctor;
 pub mod effects;
-pub mod graphics;
 pub mod keybindings;
 pub mod list_editor;
 pub mod log;
@@ -71,7 +70,7 @@ pub use runtime::{TerminalGuard, TuiLaunchOptions, run_tui, run_tui_with_provide
 pub use settings::{
     InlineEditState, InlineEditTarget, PluginDetailState, PluginUiEntry, PluginUiState,
     SecretsUiSummary, SettingRow, SettingValueKind, SettingsModalState, SettingsTab,
-    SetupWizardState, ValveRuleTogglesState, WizardStep, build_settings_rows,
+    SetupWizardState, WizardStep, build_settings_rows,
 };
 pub use state::{
     AppAction, ChatSelection, ChatTimelineItem, ComposerState, EventOutcome, HitRegions, LabSimulationState,

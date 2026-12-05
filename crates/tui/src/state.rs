@@ -27,7 +27,7 @@ use crate::core::overlay::{OverlayEntry, OverlayId, OverlayStack, is_key_press};
 use crate::core::viewport::{is_horizontal_scroll, offset_from_scrollbar_y};
 use crate::settings::{
     PluginUiEntry, PluginUiState, SecretsUiSummary, SettingsModalState, SettingsTab, SetupWizardState,
-    ValveRuleTogglesState, WizardStep,
+    WizardStep,
 };
 use crate::theme::ThemePreset;
 use crate::turn::{NO_REPLY_NOTICE, QueuedMessage, TurnState};
@@ -596,12 +596,8 @@ impl TuiAppState {
         }
 
         let keymap = crate::keybindings::KeyMap::load(&crate::keybindings::KeyMap::path_for_config(&paths.config_path));
-        let valve_toggles = ValveRuleTogglesState::load_from_config(&paths.config_path);
         let plugins = build_plugin_entries(&gateway_cfg, &paths);
-        let settings = SettingsModalState {
-            valve_toggles,
-            ..SettingsModalState::default()
-        };
+        let settings = SettingsModalState::default();
 
         let mut app = Self {
             prefs,
@@ -1971,10 +1967,6 @@ impl TuiAppState {
     pub fn open_gov(&mut self, panel: crate::views::Panel) -> Vec<AppAction> {
         self.gov.lab_mode = self.lab_mode;
         self.gov.status.link = self.gateway_link.clone();
-        if panel == crate::views::Panel::Policy {
-            let toggles = ValveRuleTogglesState::load_from_config(&self.paths.config_path);
-            self.gov.policy.toggles = crate::views::policy::toggle_rows(&toggles);
-        }
         let actions = self.gov.open(panel);
         self.sync_overlay_stack();
         actions

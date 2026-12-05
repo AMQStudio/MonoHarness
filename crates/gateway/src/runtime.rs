@@ -671,10 +671,10 @@ impl GatewayHandle {
         self.turns.in_flight()
     }
 
-    /// Hot-reloads Valve settings from `config` inside the Core owner task (applies from the
-    /// next door evaluation). Returns `false` when the door controller has no Valve.
+    /// Hot-reloads Valve settings and live runtime metadata (`soul.*`, `[[person]]`, RBAC)
+    /// from `config` inside the Core owner task (applies from the next door evaluation).
+    /// Returns `false` when the door controller has no Valve.
     pub async fn reload_valve(&self, config: &GatewayConfig) -> Result<bool, GatewayError> {
-        self.router.apply_config(config);
         let (tx, rx) = oneshot::channel();
         self.control_tx
             .send(ControlCommand::ReloadValve {
@@ -1601,6 +1601,7 @@ fn handle_control_command<S: Store, D: DoorController>(
         }
         ControlCommand::ReloadValve { config, reply } => {
             let applied = ctx.doors.reload_valve(&config);
+            ctx.soul_language = config.soul.language.clone();
             ctx.model_exec.reload_render_config(&config);
             ctx.router.apply_config(&config);
             let _ = reply.send(applied);

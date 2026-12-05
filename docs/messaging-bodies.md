@@ -178,10 +178,6 @@ command = "/path/to/MonoHarness/target/release/plugin-workspace"
 kind = "capability"
 command = "/path/to/MonoHarness/target/release/plugin-pdf-reader"
 
-[plugins.soul-tuning]
-kind = "capability"
-command = "/path/to/MonoHarness/target/release/plugin-soul-tuning"
-
 [[person]]
 actor_id = "owner"
 owner = true

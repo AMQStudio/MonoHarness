@@ -133,7 +133,8 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
     assert_eq!(ws["optional_dependencies"], serde_json::json!(["rbac"]));
 
     let catalog = list_json["catalog"].as_array().expect("catalog array");
-    assert!(catalog.len() >= 12);
+    assert!(catalog.len() >= 11);
+    assert!(!catalog.iter().any(|c| c["id"] == "soul-tuning"));
     let tg_cat = catalog.iter().find(|c| c["id"] == "telegram").unwrap();
     assert_eq!(tg_cat["installed"], true);
 

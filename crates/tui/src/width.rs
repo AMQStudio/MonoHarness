@@ -50,6 +50,24 @@ pub fn fit_prefix(s: &str, max_w: usize) -> String {
     out
 }
 
+/// Truncates `s` to at most `max_w` display columns, appending `…` when clipped without
+/// splitting a grapheme cluster.
+#[must_use]
+pub fn truncate_to_width(s: &str, max_w: usize) -> String {
+    if max_w == 0 {
+        return String::new();
+    }
+    if UnicodeWidthStr::width(s) <= max_w {
+        return s.to_owned();
+    }
+    if max_w == 1 {
+        return "…".to_owned();
+    }
+    let mut out = fit_prefix(s, max_w - 1);
+    out.push('…');
+    out
+}
+
 /// Single-width symbol standing in for a chrome emoji in `Symbols` mode.
 #[must_use]
 pub const fn symbol_for(ch: char) -> Option<&'static str> {

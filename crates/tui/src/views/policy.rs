@@ -29,7 +29,7 @@ enum Line {
 
 /// The valve rule toggles with the descriptions `/settings -> Valve` shows.
 #[must_use]
-pub fn toggle_rows(t: &crate::settings::ValveRuleTogglesState) -> Vec<(String, bool, String)> {
+pub fn toggle_rows(t: &monoagens_gateway::ValveRuleToggles) -> Vec<(String, bool, String)> {
     [
         ("cedar_abac", t.cedar_abac, "Cedar policy ABAC evaluation"),
         ("line2_scope", t.line2_scope, "VisibleScope Line-2 audience boundary"),
@@ -47,6 +47,11 @@ pub fn toggle_rows(t: &crate::settings::ValveRuleTogglesState) -> Vec<(String, b
 
 impl PolicyView {
     pub fn set(&mut self, v: &Value) {
+        let toggles = v
+            .get("rule_toggles")
+            .and_then(|raw| serde_json::from_value::<monoagens_gateway::ValveRuleToggles>(raw.clone()).ok())
+            .unwrap_or_default();
+        self.toggles = toggle_rows(&toggles);
         self.report = Some(v.clone());
         let n = self.lines().len();
         self.nav.clamp(n);

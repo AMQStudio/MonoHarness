@@ -262,6 +262,45 @@ fn governance_approvals_policy_people_events_and_status_render_and_navigate() {
 }
 
 #[test]
+fn policy_panel_renders_rule_toggles_from_policy_get_not_local_disk() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    // Local disk has default toggles (`taint_blocking = true`, `quiet_hours = false`),
+    // while `policy.get` returns `taint_blocking = false`, `quiet_hours = true`.
+    let mut state = make_app_state(&dir);
+    let _ = state.open_gov(Panel::Policy);
+    let _ = state.gov.apply(GovResponse {
+        tag: GovTag::Policy,
+        result: Ok(json!({
+            "valve_mode": "enforcing",
+            "rule_toggles": {
+                "cedar_abac": true,
+                "line2_scope": true,
+                "taint_blocking": false,
+                "pending_approval": true,
+                "budget_guard": true,
+                "chain_brake": true,
+                "quiet_hours": true,
+                "proactive_cap": false
+            },
+            "symcc_proof": {"status": "verified", "solver": "cvc5", "counterexamples": 0},
+            "absolute_lines": ["Only the owner changes who the soul is."],
+            "rules": [{"id": "default_cedar_rule_01_permit", "kind": "permit", "source": "permit(principal, action, resource);"}],
+            "rbac": {"fallback_role": "guest", "place_rules": 0, "roles": ["guest"], "actor_roles": []}
+        })),
+    });
+
+    let mut harness = TuiTestHarness::new(100, 24);
+    let mut effects = TuiEffects::new();
+    let mut hit = HitRegions::default();
+    harness.draw_with(|area, buf| {
+        render_to_buffer(area, buf, &state, &mut effects, &mut hit, 16);
+    });
+    harness.assert_text_in_rect(harness.area(), "[off] taint_blocking");
+    harness.assert_text_in_rect(harness.area(), "[on ] quiet_hours");
+    harness.assert_text_in_rect(harness.area(), "[off] proactive_cap");
+}
+
+#[test]
 fn people_panel_adds_owner_account_and_promotes_recent_guest_via_config_apply() {
     let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
     let mut state = make_app_state(&dir);

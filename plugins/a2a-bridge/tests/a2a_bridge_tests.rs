@@ -276,3 +276,20 @@ fn a2a_bridge_rejects_transitive_cycles_and_hop_overflow_fail_closed() {
     assert_eq!(overflow_rcpt.outcome, ReceiptOutcome::Refused);
     assert_eq!(overflow_rcpt.reason_code.as_deref(), Some(ERR_A2A_CYCLE));
 }
+
+#[test]
+fn a2a_bridge_binary_fails_closed_without_host_unless_mock_in_memory() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_plugin-a2a-bridge"))
+        .env_remove("MONOAGENS_A2A_HOST")
+        .output()
+        .expect("run plugin-a2a-bridge");
+    assert!(
+        !out.status.success(),
+        "expected non-zero exit when --a2a-host / MONOAGENS_A2A_HOST is missing"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("--a2a-host") && stderr.contains("--mock-in-memory"),
+        "expected clear stderr guidance, got: {stderr}"
+    );
+}

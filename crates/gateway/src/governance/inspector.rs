@@ -3,7 +3,7 @@
 use monoagens_valve::{DEFAULT_CEDAR_POLICIES, PolicyBundle, SymccProofReport, ValveReasonTag};
 use serde::Serialize;
 
-use crate::config::GatewayConfig;
+use crate::config::{GatewayConfig, ValveRuleToggles};
 
 use super::approvals::build_valve_config;
 
@@ -64,6 +64,7 @@ pub fn extract_cedar_rules(policy_src: &str) -> Vec<CedarRule> {
 #[derive(Debug, Clone, Serialize)]
 pub struct PolicyReport {
     pub valve_mode: String,
+    pub rule_toggles: ValveRuleToggles,
     pub symcc_proof: SymccProofReport,
     /// Identifiers, identical to the CLI's `active_rule_names`.
     pub active_rule_names: Vec<String>,
@@ -113,6 +114,7 @@ pub fn policy_report(cfg: &GatewayConfig) -> Result<PolicyReport, String> {
     });
     Ok(PolicyReport {
         valve_mode: valve_cfg.mode.as_str().to_owned(),
+        rule_toggles: cfg.valve.rule_toggles(),
         symcc_proof: proof,
         active_rule_names: rules.iter().map(|r| r.id.clone()).collect(),
         canonical_reason_tags: ValveReasonTag::ALL.iter().map(|t| t.as_str().to_owned()).collect(),

@@ -48,10 +48,11 @@ pub use config::{
     DEFAULT_OPENAI_ENDPOINT, EmbedBackendKind, EmbedConfig, GatewayConfig, IdentityConfig,
     LegacyMigration, LoadedGatewayEnv, ModelConfig, ModelPrice, ModelProviderKind, PurposeModelConfig, PersonAccountConfig, PersonMappingConfig,
     PluginConfig, PluginKind, ResolvedPaths, RuntimeConfig, SECRETS_FILENAME, SoulConfig,
-    ValveSectionConfig, default_config_document, extract_cli_config_arg, load_config_file,
-    load_or_init_gateway_env, parse_config_str, resolve_paths, resolve_paths_with,
-    update_config_with_backup, write_default_config,
+    ValveRuleToggles, ValveSectionConfig, default_config_document, extract_cli_config_arg,
+    load_config_file, load_or_init_gateway_env, parse_config_str, resolve_paths,
+    resolve_paths_with, update_config_with_backup, write_default_config,
 };
+pub use governance::{build_valve_config, build_valve_snapshot};
 pub use cues::{
     CueRecorder, DEFAULT_PROGRESS_NOTE_MS, DEFAULT_WORKING_CUE_MS, LifecycleCueEvent,
     LifecycleCueKind, WaitCueGuard, spawn_wait_cue_monitor,

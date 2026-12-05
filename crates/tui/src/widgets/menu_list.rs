@@ -5,7 +5,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use unicode_segmentation::UnicodeSegmentation;
+use crate::width::truncate_to_width;
 use unicode_width::UnicodeWidthStr;
 
 use crate::core::hitmap::{HitMap, HitTarget, ScrollId};
@@ -367,31 +367,6 @@ fn fill_row(buf: &mut Buffer, rect: Rect, style: Style) {
 
 fn display_width(s: &str) -> usize {
     UnicodeWidthStr::width(s)
-}
-
-fn truncate_to_width(s: &str, max_w: usize) -> String {
-    if max_w == 0 {
-        return String::new();
-    }
-    if display_width(s) <= max_w {
-        return s.to_owned();
-    }
-    if max_w == 1 {
-        return "…".to_owned();
-    }
-    let target = max_w - 1;
-    let mut out = String::new();
-    let mut used = 0usize;
-    for g in s.graphemes(true) {
-        let w = display_width(g);
-        if used + w > target {
-            break;
-        }
-        out.push_str(g);
-        used += w;
-    }
-    out.push('…');
-    out
 }
 
 #[cfg(test)]

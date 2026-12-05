@@ -22,7 +22,7 @@ use crate::list_editor::{ItemMode, ItemOutcome, render_item_editor};
 use crate::selector::{SelectorOutcome, render_selector, render_selector_with_hitmap};
 use crate::settings::{
     InlineEditState, InlineEditTarget, ProviderSummary, RowsCtx, SettingRow, SettingValueKind,
-    SettingsTab, ValveRuleTogglesState, build_settings_rows_with,
+    SettingsTab, build_settings_rows_with,
 };
 use crate::settings_fields::{
     Edit, SelectCtx, apply_pref, config_patch, number_spec, path_rule, select_spec,
@@ -120,7 +120,6 @@ impl TuiAppState {
                 cfg: &self.gateway_cfg,
                 paths: &self.paths,
                 secrets: &self.secrets_summary,
-                valve_toggles: &self.settings.valve_toggles,
                 plugins: &self.plugins,
                 providers: &providers,
                 bindings: &bindings,
@@ -913,8 +912,6 @@ impl TuiAppState {
             self.gateway_cfg = cfg;
             self.refresh_plugins_from_config();
         }
-        self.settings.valve_toggles =
-            ValveRuleTogglesState::load_from_config(&self.paths.config_path);
         self.refresh_secrets_summary();
         self.sync_rbac_view();
         let n = self.visible_settings_rows().len();
@@ -933,7 +930,6 @@ impl TuiAppState {
                 self.gateway_cfg = cfg;
                 self.refresh_plugins_from_config();
             }
-            self.settings.valve_toggles = ValveRuleTogglesState::parse_toml(raw);
         } else {
             let root = val.get("config").unwrap_or(val);
             if let Some(rbac_val) = root.get("rbac")
@@ -952,7 +948,19 @@ impl TuiAppState {
                 if let Some(guest) = valve_obj.get("guest_access").and_then(Value::as_bool) {
                     self.gateway_cfg.valve.guest_access = guest;
                 }
-                self.settings.valve_toggles.apply_json(valve_obj);
+                let apply_bool = |k: &str, dst: &mut bool| {
+                    if let Some(v) = valve_obj.get(k).and_then(Value::as_bool) {
+                        *dst = v;
+                    }
+                };
+                apply_bool("cedar_abac", &mut self.gateway_cfg.valve.cedar_abac);
+                apply_bool("line2_scope", &mut self.gateway_cfg.valve.line2_scope);
+                apply_bool("taint_blocking", &mut self.gateway_cfg.valve.taint_blocking);
+                apply_bool("pending_approval", &mut self.gateway_cfg.valve.pending_approval);
+                apply_bool("budget_guard", &mut self.gateway_cfg.valve.budget_guard);
+                apply_bool("chain_brake", &mut self.gateway_cfg.valve.chain_brake);
+                apply_bool("quiet_hours", &mut self.gateway_cfg.valve.quiet_hours);
+                apply_bool("proactive_cap", &mut self.gateway_cfg.valve.proactive_cap);
             }
         }
         self.sync_rbac_view();
@@ -963,7 +971,11 @@ impl TuiAppState {
     /// Folds an answer of [`crate::settings_runtime`] into the state.
     pub fn on_settings_event(&mut self, ev: SettingsEvent) {
         match ev {
-            SettingsEvent::Done { ok, result } => match result {
+            SettingsEvent::Done {
+                ok,
+                restart_required,
+                result,
+            } => match result {
                 Ok(()) => {
                     if self.gateway_link.is_empty() || self.paths.config_path.exists() {
                         self.reload_config_from_disk();
@@ -971,8 +983,9 @@ impl TuiAppState {
                         self.refresh_secrets_summary();
                         self.sync_rbac_view();
                     }
-                    if !ok.is_empty() {
-                        self.set_toast(ok, false);
+                    let msg = crate::settings_runtime::format_apply_ok_toast(&ok, &restart_required);
+                    if !msg.is_empty() {
+                        self.set_toast(msg, false);
                     }
                 }
                 Err(e) => {

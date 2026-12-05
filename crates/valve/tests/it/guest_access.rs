@@ -169,7 +169,7 @@ fn admitted_guest_is_default_denied_unlisted_capabilities_while_member_base_and_
         "workspace.run",
         "workspace.write",
         "pdf.delete",
-        "soul_tuning.set_mode",
+        "identity.change_mode",
     ] {
         assert!(
             matches!(
@@ -179,7 +179,7 @@ fn admitted_guest_is_default_denied_unlisted_capabilities_while_member_base_and_
             "guest should be denied '{cap}'"
         );
     }
-    for cap in ["workspace.run", "pdf.delete", "soul_tuning.set_mode"] {
+    for cap in ["workspace.run", "pdf.delete", "identity.change_mode"] {
         assert_eq!(
             v.check_rbac(&owner_actor, Some(&place), cap),
             RbacDecision::Allow
@@ -296,7 +296,7 @@ fn context_door_strips_unauthorized_and_identity_changing_tools_for_member_and_b
     snap.register_capability(cap("chat.speak", true, false));
     snap.register_capability(cap("chat.react", true, false));
     snap.register_capability(cap("approval.prompt", true, false));
-    snap.register_capability(cap("soul_tuning.set_mode", false, true));
+    snap.register_capability(cap("identity.change_mode", false, true));
     snap.register_capability(cap("workspace.write", false, false));
 
     let mut v = Valve::with_default_policies(
@@ -332,12 +332,12 @@ fn context_door_strips_unauthorized_and_identity_changing_tools_for_member_and_b
         attachments: Vec::new(),
         estimated_bytes: 32,
         is_reference_only: false,
-        label: "set_mode write".to_owned(),
+        label: "change_mode write".to_owned(),
     });
     plan.sections.static_core_caps = vec![cap("chat.speak", true, false)];
     plan.sections.dynamic_caps = vec![
         cap("approval.prompt", true, false),
-        cap("soul_tuning.set_mode", false, true),
+        cap("identity.change_mode", false, true),
         cap("workspace.write", false, false),
     ];
 
@@ -356,7 +356,7 @@ fn context_door_strips_unauthorized_and_identity_changing_tools_for_member_and_b
     );
     assert!(
         !all_ids.contains(&"approval.prompt")
-            && !all_ids.contains(&"soul_tuning.set_mode")
+            && !all_ids.contains(&"identity.change_mode")
             && !all_ids.contains(&"workspace.write"),
         "unauthorized / internal tools must be stripped: {all_ids:?}"
     );

@@ -21,8 +21,9 @@ use crate::owner::{AdminError, ERR_METHOD_NOT_FOUND, GatewayOwner};
 
 pub use activity::{ActivityRow, Outcome, activity_rows, activity_rows_with_router, is_adapter_place};
 pub use approvals::{
-    PendingApprovalEntry, build_valve_config, canonical_h_act_details, owner_actor_from_cfg,
-    pending_approvals, pending_approvals_with_router, plugin_for_place, resolve_place_plugin,
+    PendingApprovalEntry, build_valve_config, build_valve_snapshot, canonical_h_act_details,
+    owner_actor_from_cfg, pending_approvals, pending_approvals_with_router, plugin_for_place,
+    resolve_place_plugin,
 };
 pub use events::{
     EventFilter, EventRow, ExplainDecision, ReplaySummary, TraceIndex, event_summary,
@@ -81,6 +82,26 @@ fn require_owner(owner: &GatewayOwner, params: &Value) -> Result<(), AdminError>
     }
 }
 
+/// Runs `f` against the running gateway's live [`crate::identity::IdentityResolver`] seam when
+/// wired, falling back to opening a standalone resolver from disk only when absent.
+fn with_resolver<T>(
+    owner: &GatewayOwner,
+    cfg: &crate::config::GatewayConfig,
+    f: impl FnOnce(&crate::identity::IdentityResolver) -> Result<T, AdminError>,
+) -> Result<T, AdminError> {
+    if let Some(live) = owner
+        .handle()
+        .seams()
+        .identity
+        .as_deref()
+        .and_then(crate::seams::IdentitySeam::as_resolver)
+    {
+        return f(live);
+    }
+    let fallback = links::open_resolver(cfg, owner.data_dir()).map_err(AdminError::server)?;
+    f(&fallback)
+}
+
 /// Dispatches one governance method. Unknown names answer method-not-found.
 pub async fn governance_call(
     owner: &GatewayOwner,
@@ -94,8 +115,9 @@ pub async fn governance_call(
         }
         "people.list" => {
             let cfg = owner.config_snapshot();
-            let resolver = links::open_resolver(&cfg, owner.data_dir()).map_err(AdminError::server)?;
-            let mut list = links::link_list_json(&cfg, &resolver);
+            let mut list = with_resolver(owner, &cfg, |resolver| {
+                Ok(links::link_list_json(&cfg, resolver))
+            })?;
             let roles = |actor: &str| -> Vec<String> {
                 cfg.rbac
                     .as_ref()
@@ -182,42 +204,45 @@ pub async fn governance_call(
         "links.initiate" => {
             require_owner(owner, params)?;
             let cfg = owner.config_snapshot();
-            let resolver = links::open_resolver(&cfg, owner.data_dir()).map_err(AdminError::server)?;
-            links::link_initiate_json(
-                &resolver,
-                (req_str(params, "primary_body")?, req_str(params, "primary_account")?),
-                (req_str(params, "secondary_body")?, req_str(params, "secondary_account")?),
-                params.get("emit_nonces").and_then(Value::as_bool).unwrap_or(true),
-                owner.handle().clock().now(),
-            )
-            .map_err(AdminError::server)
+            with_resolver(owner, &cfg, |resolver| {
+                links::link_initiate_json(
+                    resolver,
+                    (req_str(params, "primary_body")?, req_str(params, "primary_account")?),
+                    (req_str(params, "secondary_body")?, req_str(params, "secondary_account")?),
+                    params.get("emit_nonces").and_then(Value::as_bool).unwrap_or(true),
+                    owner.handle().clock().now(),
+                )
+                .map_err(AdminError::server)
+            })
         }
         "links.verify" => {
             require_owner(owner, params)?;
             let cfg = owner.config_snapshot();
-            let resolver = links::open_resolver(&cfg, owner.data_dir()).map_err(AdminError::server)?;
-            links::link_verify_json(
-                &resolver,
-                req_str(params, "challenge")?,
-                req_str(params, "nonce1")?,
-                req_str(params, "nonce2")?,
-                params.get("owner_confirmed").and_then(Value::as_bool).unwrap_or(false),
-                owner.handle().clock().now(),
-            )
-            .map_err(AdminError::server)
+            with_resolver(owner, &cfg, |resolver| {
+                links::link_verify_json(
+                    resolver,
+                    req_str(params, "challenge")?,
+                    req_str(params, "nonce1")?,
+                    req_str(params, "nonce2")?,
+                    params.get("owner_confirmed").and_then(Value::as_bool).unwrap_or(false),
+                    owner.handle().clock().now(),
+                )
+                .map_err(AdminError::server)
+            })
         }
         "links.unlink" => {
             require_owner(owner, params)?;
             let cfg = owner.config_snapshot();
-            let resolver = links::open_resolver(&cfg, owner.data_dir()).map_err(AdminError::server)?;
-            links::link_unlink_json(
-                &resolver,
-                req_str(params, "body")?,
-                req_str(params, "account")?,
-                p_str(params, "reason").unwrap_or("unlinked from the TUI"),
-                owner.handle().clock().now(),
-            )
-            .map_err(AdminError::server)
+            with_resolver(owner, &cfg, |resolver| {
+                links::link_unlink_json(
+                    resolver,
+                    req_str(params, "body")?,
+                    req_str(params, "account")?,
+                    p_str(params, "reason").unwrap_or("unlinked from the TUI"),
+                    owner.handle().clock().now(),
+                )
+                .map_err(AdminError::server)
+            })
         }
         "policy.get" => {
             let cfg = owner.config_snapshot();

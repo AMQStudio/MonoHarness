@@ -132,7 +132,10 @@ struct Env {
 
 async fn boot(seed: impl FnOnce(&mut MemStore) + Send + 'static, with_valve: bool) -> Env {
     let dir = test_dir();
-    let mut cfg = GatewayConfig::default();
+    let mut cfg = GatewayConfig {
+        data_dir: Some(dir.path().to_path_buf()),
+        ..Default::default()
+    };
     cfg.model.provider = ModelProviderKind::Scripted;
     cfg.model.model = "mock".to_owned();
     let secrets = monoagens_reason::ProviderSecrets::default();
@@ -502,7 +505,121 @@ async fn policy_get_lists_the_cli_rule_ids_and_source_text() {
         assert!(r["source"].as_str().unwrap().contains("permit(") || r["source"].as_str().unwrap().contains("forbid("));
     }
     assert_eq!(p["valve_mode"], json!("enforcing"));
+    assert_eq!(p["rule_toggles"]["cedar_abac"], json!(true));
+    assert_eq!(p["rule_toggles"]["taint_blocking"], json!(true));
+    assert_eq!(p["rule_toggles"]["quiet_hours"], json!(false));
+    assert_eq!(p["rule_toggles"]["proactive_cap"], json!(true));
     assert_eq!(p["absolute_lines"].as_array().unwrap().len(), 2);
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn config_apply_valve_rule_toggles_hot_reload_live_valve_and_policy_get() {
+    use monoagens_core::{ContextPlan, Doors};
+    use monoagens_gateway::{
+        DoorController, build_valve_config, build_valve_snapshot, parse_config_str,
+    };
+
+    // 1. Cold-start path (`monoagens serve` / `chat` / TUI) uses `build_valve_config` +
+    //    `build_valve_snapshot` and honors configured toggles from disk.
+    let cold_cfg = parse_config_str(
+        "version = 1\n[valve]\nquiet_hours = true\ntaint_blocking = false\nproactive_cap = false\n",
+        std::path::Path::new("m.toml"),
+        std::path::Path::new("s.toml"),
+    )
+    .expect("cold config parses");
+    let owner = ActorId::new("per_owner");
+    // Use 00:00:01 UTC so quiet hours (23:00-07:00 UTC) are deterministically active when enabled.
+    let mut cold_snap = build_valve_snapshot(&cold_cfg, &owner, Time::from_millis(1_000));
+    cold_snap.active_recipient = Some(owner.clone());
+    let cold_valve = tokio::task::block_in_place(|| {
+        Valve::with_default_policies(build_valve_config(&cold_cfg), cold_snap)
+    })
+    .expect("cold valve");
+    let mut cold_controller = ValveDoorController::new(cold_valve);
+    let mut cold_plan = ContextPlan::default();
+    let _ = cold_controller.context(&mut cold_plan);
+    let cold_vs = cold_plan
+        .valve_self_snapshot
+        .expect("valve_self_snapshot attached");
+    assert!(!cold_vs.taint_gating_active);
+    assert!(cold_vs.quiet_hours_active);
+    assert!(cold_vs.daily_cap_remaining.is_none());
+
+    // 2. Live hot-reload via `config.apply` updates both `policy.get` and the running Valve
+    //    controller for the very next turn.
+    let env = boot(|_| {}, true).await;
+    std::fs::write(
+        env.dir.path().join("monoagens.toml"),
+        "version = 1\n[model]\nprovider = \"scripted\"\nmodel = \"mock\"\n",
+    )
+    .expect("write initial monoagens.toml");
+
+    let mut c = AdminClient::connect(env.dir.path()).await.unwrap();
+    let before = call(&mut c, "policy.get", Value::Null).await.unwrap();
+    assert_eq!(before["rule_toggles"]["taint_blocking"], json!(true));
+    assert_eq!(before["rule_toggles"]["quiet_hours"], json!(false));
+
+    let applied = call(
+        &mut c,
+        "config.apply",
+        json!({ "patch": { "valve": { "taint_blocking": false, "quiet_hours": true } } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(applied["reloaded"]["valve"], json!(true));
+
+    let after = call(&mut c, "policy.get", Value::Null).await.unwrap();
+    assert_eq!(after["rule_toggles"]["taint_blocking"], json!(false));
+    assert_eq!(after["rule_toggles"]["quiet_hours"], json!(true));
+
+    // Confirm `ValveDoorController::reload_valve` directly flips live enforcement on the next
+    // Context door pass.
+    let updated_cfg = env.owner.config_snapshot();
+    assert!(cold_controller.reload_valve(&GatewayConfig::default()));
+    let mut plan_default = ContextPlan::default();
+    let _ = cold_controller.context(&mut plan_default);
+    assert!(
+        plan_default
+            .valve_self_snapshot
+            .as_ref()
+            .unwrap()
+            .taint_gating_active
+    );
+    assert!(
+        !plan_default
+            .valve_self_snapshot
+            .as_ref()
+            .unwrap()
+            .quiet_hours_active
+    );
+    assert!(
+        plan_default
+            .valve_self_snapshot
+            .as_ref()
+            .unwrap()
+            .daily_cap_remaining
+            .is_some()
+    );
+
+    assert!(cold_controller.reload_valve(&updated_cfg));
+    let mut plan_reloaded = ContextPlan::default();
+    let _ = cold_controller.context(&mut plan_reloaded);
+    assert!(
+        !plan_reloaded
+            .valve_self_snapshot
+            .as_ref()
+            .unwrap()
+            .taint_gating_active
+    );
+    assert!(
+        plan_reloaded
+            .valve_self_snapshot
+            .as_ref()
+            .unwrap()
+            .quiet_hours_active
+    );
+
     env.rt.shutdown().await;
 }
 
@@ -530,6 +647,7 @@ accounts = [{ body_id = "body-tg", account_id = "owner@tg" }]
     .unwrap();
     // The owner reads the configuration it was started with; reload it from the file.
     let cfg = monoagens_gateway::load_config_file(&cfg_path, &env.dir.path().join("secrets.toml")).expect("cfg");
+    env.handle.router().apply_config(&cfg);
     let owner2 = Arc::new(GatewayOwner::new(OwnerParams {
         handle: env.handle.clone(),
         supervisor: PluginSupervisor::new(

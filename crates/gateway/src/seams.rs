@@ -71,6 +71,12 @@ pub trait IdentitySeam: Send + Sync {
     fn lookup_guest_alias(&self, _guest_actor: &ActorId) -> Option<(BodyId, String)> {
         None
     }
+
+    /// Downcasts to the live [`crate::identity::IdentityResolver`] when backed by one so admin
+    /// `people.list` / `links.*` calls operate directly on the running gateway's resolver.
+    fn as_resolver(&self) -> Option<&crate::identity::IdentityResolver> {
+        None
+    }
 }
 
 /// Seam for task `4.4`: scope-keyed `BLAKE3` attachment custody, `blob/put`/`blob/get`,
@@ -377,6 +383,14 @@ impl DoorController for ValveDoorController {
             "off" => ValveMode::Off,
             _ => ValveMode::Enforcing,
         };
+        next.cedar_enabled = config.valve.cedar_abac;
+        next.line2_enabled = config.valve.line2_scope;
+        next.taint_blocking_enabled = config.valve.taint_blocking;
+        next.pending_approval_enabled = config.valve.pending_approval;
+        next.budget_guard_enabled = config.valve.budget_guard;
+        next.chain_brake_enabled = config.valve.chain_brake;
+        next.quiet_hours_enabled = config.valve.quiet_hours;
+        next.proactive_cap_enabled = config.valve.proactive_cap;
         next.max_chain_wakes = config.valve.max_chain_wakes;
         next.daily_token_budget = config.model.daily_token_budget;
         next.rbac = config.rbac.clone();

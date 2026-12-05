@@ -59,21 +59,6 @@ impl SettingsTab {
         }
     }
 
-    /// Expressive tab icon shown in `/settings`.
-    #[must_use]
-    pub const fn icon(self) -> &'static str {
-        match self {
-            Self::Appearance => "🎨",
-            Self::SoulBrain => "🧠",
-            Self::Model => "🤖",
-            Self::Valve => "🛡️",
-            Self::Rbac => "🔐",
-            Self::Providers => "🔑",
-            Self::Plugins => "🔌",
-            Self::Runtime => "⚡",
-        }
-    }
-
     /// Next tab (wraps around).
     #[must_use]
     pub fn next(self) -> Self {
@@ -186,88 +171,6 @@ pub struct PluginUiEntry {
     pub state_dir: PathBuf,
     pub dependencies: Vec<String>,
     pub optional_dependencies: Vec<String>,
-}
-
-/// Valve per-rule toggles displayed in `/settings -> Valve` and persisted under `[valve]`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ValveRuleTogglesState {
-    pub cedar_abac: bool,
-    pub line2_scope: bool,
-    pub taint_blocking: bool,
-    pub pending_approval: bool,
-    pub budget_guard: bool,
-    pub chain_brake: bool,
-    pub quiet_hours: bool,
-    pub proactive_cap: bool,
-}
-
-impl Default for ValveRuleTogglesState {
-    fn default() -> Self {
-        Self {
-            cedar_abac: true,
-            line2_scope: true,
-            taint_blocking: true,
-            pending_approval: true,
-            budget_guard: true,
-            chain_brake: true,
-            quiet_hours: false,
-            proactive_cap: true,
-        }
-    }
-}
-
-impl ValveRuleTogglesState {
-    /// Reads optional boolean rule toggles under `[valve]` from `monoagens.toml`.
-    #[must_use]
-    pub fn load_from_config(config_path: &std::path::Path) -> Self {
-        let Ok(raw) = std::fs::read_to_string(config_path) else {
-            return Self::default();
-        };
-        Self::parse_toml(&raw)
-    }
-
-    /// Parses optional boolean rule toggles under `[valve]` from raw `monoagens.toml` text.
-    #[must_use]
-    pub fn parse_toml(raw: &str) -> Self {
-        let mut out = Self::default();
-        let Ok(doc) = raw.parse::<toml_edit::DocumentMut>() else {
-            return out;
-        };
-        let Some(tbl) = doc.get("valve").and_then(toml_edit::Item::as_table_like) else {
-            return out;
-        };
-        let read = |k: &str, default: bool| {
-            tbl.get(k)
-                .and_then(toml_edit::Item::as_bool)
-                .unwrap_or(default)
-        };
-        out.cedar_abac = read("cedar_abac", out.cedar_abac);
-        out.line2_scope = read("line2_scope", out.line2_scope);
-        out.taint_blocking = read("taint_blocking", out.taint_blocking);
-        out.pending_approval = read("pending_approval", out.pending_approval);
-        out.budget_guard = read("budget_guard", out.budget_guard);
-        out.chain_brake = read("chain_brake", out.chain_brake);
-        out.quiet_hours = read("quiet_hours", out.quiet_hours);
-        out.proactive_cap = read("proactive_cap", out.proactive_cap);
-        out
-    }
-
-    /// Updates rule toggles from a JSON `[valve]` object when provided by a snapshot.
-    pub fn apply_json(&mut self, obj: &serde_json::Map<String, serde_json::Value>) {
-        let read = |k: &str, cur: bool| {
-            obj.get(k)
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(cur)
-        };
-        self.cedar_abac = read("cedar_abac", self.cedar_abac);
-        self.line2_scope = read("line2_scope", self.line2_scope);
-        self.taint_blocking = read("taint_blocking", self.taint_blocking);
-        self.pending_approval = read("pending_approval", self.pending_approval);
-        self.budget_guard = read("budget_guard", self.budget_guard);
-        self.chain_brake = read("chain_brake", self.chain_brake);
-        self.quiet_hours = read("quiet_hours", self.quiet_hours);
-        self.proactive_cap = read("proactive_cap", self.proactive_cap);
-    }
 }
 
 /// Non-secret summary of `secrets.toml` (never retains plaintext secret values).
@@ -467,7 +370,6 @@ pub struct SettingsModalState {
     pub search_input: TextInput,
     pub editing: Option<InlineEditState>,
     pub plugin_detail: Option<PluginDetailState>,
-    pub valve_toggles: ValveRuleTogglesState,
     /// Enum selector over the list.
     pub selector: Option<Selector>,
     /// List / map editor over the list.
@@ -500,7 +402,6 @@ impl Default for SettingsModalState {
             search_input: TextInput::new(false).with_placeholder("type to filter settings…"),
             editing: None,
             plugin_detail: None,
-            valve_toggles: ValveRuleTogglesState::default(),
             selector: None,
             items: None,
             items_base: Vec::new(),
@@ -749,7 +650,6 @@ pub struct RowsCtx<'a> {
     pub cfg: &'a GatewayConfig,
     pub paths: &'a ResolvedPaths,
     pub secrets: &'a SecretsUiSummary,
-    pub valve_toggles: &'a ValveRuleTogglesState,
     pub plugins: &'a [PluginUiEntry],
     pub providers: &'a [ProviderSummary],
     pub bindings: &'a [(String, String)],
@@ -803,7 +703,6 @@ pub fn build_settings_rows(
     cfg: &GatewayConfig,
     paths: &ResolvedPaths,
     secrets: &SecretsUiSummary,
-    valve_toggles: &ValveRuleTogglesState,
     plugins: &[PluginUiEntry],
 ) -> Vec<SettingRow> {
     build_settings_rows_with(
@@ -814,7 +713,6 @@ pub fn build_settings_rows(
             cfg,
             paths,
             secrets,
-            valve_toggles,
             plugins,
             providers: &[],
             bindings: &[],
@@ -850,7 +748,6 @@ pub fn build_settings_rows_with(
         cfg,
         paths,
         secrets,
-        valve_toggles,
         plugins,
         providers,
         bindings,
@@ -1353,14 +1250,14 @@ pub fn build_settings_rows_with(
                 ),
             ];
             let on = |k: &str| match k {
-                "cedar_abac" => valve_toggles.cedar_abac,
-                "line2_scope" => valve_toggles.line2_scope,
-                "taint_blocking" => valve_toggles.taint_blocking,
-                "pending_approval" => valve_toggles.pending_approval,
-                "budget_guard" => valve_toggles.budget_guard,
-                "chain_brake" => valve_toggles.chain_brake,
-                "quiet_hours" => valve_toggles.quiet_hours,
-                _ => valve_toggles.proactive_cap,
+                "cedar_abac" => cfg.valve.cedar_abac,
+                "line2_scope" => cfg.valve.line2_scope,
+                "taint_blocking" => cfg.valve.taint_blocking,
+                "pending_approval" => cfg.valve.pending_approval,
+                "budget_guard" => cfg.valve.budget_guard,
+                "chain_brake" => cfg.valve.chain_brake,
+                "quiet_hours" => cfg.valve.quiet_hours,
+                _ => cfg.valve.proactive_cap,
             };
             for (key, desc) in crate::settings_fields::VALVE_TOGGLES {
                 v.push(row(
@@ -1640,14 +1537,6 @@ pub fn build_settings_rows_with(
                         .format_inline(),
                     "Wrong-code attempts before a link challenge is void",
                     n(u64::from(cfg.identity.link_max_attempts)),
-                ),
-                row(
-                    "identity.retroactive_merge",
-                    "Identity Linking",
-                    &friendly_setting("identity.retroactive_merge", "Retroactive History Merge")
-                        .format_inline(),
-                    "Merge earlier history of linked accounts into one actor",
-                    V::Bool(cfg.identity.retroactive_merge),
                 ),
                 row(
                     "data_dir",

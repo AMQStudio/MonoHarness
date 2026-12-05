@@ -2,7 +2,7 @@
 //! turn cancel (change `tui-foundation`, tasks 1.2, 2.1-2.5, 4.1-4.3).
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -687,7 +687,6 @@ async fn config_apply_writes_bak_preserves_comments_and_reloads_valve() {
     let sup = supervisor(&booted.handle, dir.path(), Arc::new(SystemClock::new()), &log, vec![]);
     let config_path = dir.path().join("monoagens.toml");
     std::fs::write(&config_path, CONFIG_TEXT).unwrap();
-    let hook_calls = Arc::new(AtomicUsize::new(0));
     let owner = GatewayOwner::new(OwnerParams {
         handle: booted.handle.clone(),
         supervisor: sup,
@@ -700,10 +699,6 @@ async fn config_apply_writes_bak_preserves_comments_and_reloads_valve() {
         data_dir: dir.path().to_path_buf(),
         owner_actor: ActorId::new("per_owner"),
     });
-    let hc = Arc::clone(&hook_calls);
-    owner.set_provider_rebuild_hook(Arc::new(move |_| {
-        hc.fetch_add(1, Ordering::SeqCst);
-    }));
 
     let report = owner
         .config_apply(&json!({ "valve": { "mode": "off" } }))
@@ -711,6 +706,7 @@ async fn config_apply_writes_bak_preserves_comments_and_reloads_valve() {
         .expect("apply");
     assert!(report.valve);
     assert!(!report.provider);
+    assert!(report.restart_required.is_empty());
     assert_eq!(modes.lock().unwrap().as_slice(), ["off".to_owned()]);
 
     let bak = std::fs::read_to_string(dir.path().join("monoagens.toml.bak")).unwrap();
@@ -721,13 +717,70 @@ async fn config_apply_writes_bak_preserves_comments_and_reloads_valve() {
     assert!(new.contains("# keep this note"), "inline comment kept: {new}");
     assert!(new.contains("max_chain_wakes = 8"));
 
-    // Provider settings go through the hook stub.
+    // Provider settings trigger live provider reload without restart_required.
     let report = owner
         .config_apply(&json!({ "model": { "model": "other" } }))
         .await
         .unwrap();
     assert!(report.provider && !report.valve);
-    assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
+    assert!(report.restart_required.is_empty());
+
+    // Live soul.* settings hot-reload without restart_required.
+    let report = owner
+        .config_apply(&json!({
+            "soul": {
+                "name": "Nova",
+                "language": "id",
+                "timezone": "Asia/Jakarta"
+            }
+        }))
+        .await
+        .unwrap();
+    assert!(report.valve);
+    assert!(report.restart_required.is_empty());
+    assert!(
+        serde_json::to_value(&report)
+            .unwrap()
+            .get("restart_required")
+            .is_none(),
+        "empty restart_required must be omitted from wire JSON"
+    );
+    let cmd_ctx = booted.handle.router().command_context();
+    assert_eq!(cmd_ctx.soul_name, "Nova");
+    assert_eq!(cmd_ctx.soul_language, "id");
+    assert_eq!(cmd_ctx.soul_timezone, "Asia/Jakarta");
+
+    // Restart-only keys are reported explicitly in ReloadReport::restart_required.
+    let report = owner
+        .config_apply(&json!({
+            "runtime": { "action_timeout_ms": 45_000 },
+            "embed": { "backend": "hash" },
+            "soul": { "seed": 42 },
+            "identity": { "link_challenge_ttl_s": 300 }
+        }))
+        .await
+        .unwrap();
+    assert!(!report.provider);
+    assert!(!report.valve);
+    assert_eq!(
+        report.restart_required,
+        vec![
+            "soul.seed".to_owned(),
+            "runtime.action_timeout_ms".to_owned(),
+            "embed.backend".to_owned(),
+            "identity.link_challenge_ttl_s".to_owned(),
+        ]
+    );
+    let report_json = serde_json::to_value(&report).unwrap();
+    assert_eq!(
+        report_json["restart_required"],
+        json!([
+            "soul.seed",
+            "runtime.action_timeout_ms",
+            "embed.backend",
+            "identity.link_challenge_ttl_s"
+        ])
+    );
 
     // Invalid patch: rejected, file untouched.
     let before = std::fs::read_to_string(&config_path).unwrap();

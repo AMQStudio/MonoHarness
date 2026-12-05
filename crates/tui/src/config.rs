@@ -1129,13 +1129,6 @@ pub const BUILTIN_PLUGIN_PRESETS: &[BuiltinPluginPreset] = &[
         default_args: &[],
         default_optional_deps: &[],
     },
-    BuiltinPluginPreset {
-        id: "soul-tuning",
-        binary: "plugin-soul-tuning",
-        kind: PluginKind::Capability,
-        default_args: &[],
-        default_optional_deps: &[],
-    },
 ];
 
 /// Looks up a built-in preset by id.

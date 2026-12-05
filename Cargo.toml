@@ -22,7 +22,6 @@ members = [
     "plugins/web-search",
     "plugins/workspace",
     "plugins/pdf-reader",
-    "plugins/soul-tuning",
     "examples/cleanroom-body",
 ]
 exclude = ["sdk/rust", "plugins/whatsapp", "fuzz"]

@@ -13,7 +13,7 @@ refactors.
 
 ## Workspace Boundaries
 
-- **Runtime core crates**: `crates/{protocol,core,store,valve,reason,gateway,cli}` + production plugins (`plugins/{kit,cli,telegram,whatsapp,web-search,workspace,pdf-reader,soul-tuning,mcp-bridge}`). Keep runtime changes minimal and strictly within these crates.
+- **Runtime core crates**: `crates/{protocol,core,store,valve,reason,gateway,cli}` + production plugins (`plugins/{kit,cli,telegram,whatsapp,web-search,workspace,pdf-reader,mcp-bridge}`). Keep runtime changes minimal and strictly within these crates.
 - **Interactive UI**: `crates/tui` (terminal operator interface consuming Gateway admin socket / Waist-2 body).
 - **Evaluation & conformance**: `crates/lab` and `crates/conformance` (ablation, dataset converters, black-box TCK; excluded from runtime dependency DAG — candidate for separate excluded Cargo workspace once active `lab-*` changes conclude).
 - **Experimental / hardware plugins**: `plugins/{ros2-bridge,a2a-bridge,sim-actuator,voice}` (isolated Waist-2 binaries; candidate for excluded workspace alongside `plugins/whatsapp` once active bridge changes finish).

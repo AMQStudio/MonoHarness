@@ -112,7 +112,6 @@ impl TuiAppState {
             cfg: &self.gateway_cfg,
             paths: &self.paths,
             secrets: &self.secrets_summary,
-            valve_toggles: &self.settings.valve_toggles,
             plugins: &self.plugins,
             providers: &providers,
             bindings: &bindings,

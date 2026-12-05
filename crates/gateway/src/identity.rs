@@ -846,6 +846,10 @@ impl IdentitySeam for IdentityResolver {
     fn lookup_guest_alias(&self, guest_actor: &ActorId) -> Option<(BodyId, String)> {
         IdentityResolver::lookup_guest_alias(self, guest_actor)
     }
+
+    fn as_resolver(&self) -> Option<&IdentityResolver> {
+        Some(self)
+    }
 }
 
 fn read_guest_aliases_jsonl(

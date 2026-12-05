@@ -4127,18 +4127,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "plugin-soul-tuning"
-version = "0.1.0"
-dependencies = [
- "monoagens-body-kit",
- "monoagens-body-sdk",
- "serde",
- "serde_json",
- "tempfile",
- "toml",
-]
-
-[[package]]
 name = "plugin-web-search"
 version = "0.1.0"
 dependencies = [

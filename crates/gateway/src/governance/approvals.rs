@@ -135,7 +135,7 @@ pub fn resolve_place_plugin(
     plugin_for_place(place)
 }
 
-/// Valve configuration the CLI and the admin methods derive from the gateway config.
+/// Valve configuration the CLI, TUI, and admin methods derive from the gateway config.
 #[must_use]
 pub fn build_valve_config(cfg: &GatewayConfig) -> ValveConfig {
     ValveConfig {
@@ -144,12 +144,51 @@ pub fn build_valve_config(cfg: &GatewayConfig) -> ValveConfig {
             "off" => ValveMode::Off,
             _ => ValveMode::Enforcing,
         },
+        cedar_enabled: cfg.valve.cedar_abac,
+        line2_enabled: cfg.valve.line2_scope,
+        taint_blocking_enabled: cfg.valve.taint_blocking,
+        pending_approval_enabled: cfg.valve.pending_approval,
+        budget_guard_enabled: cfg.valve.budget_guard,
+        chain_brake_enabled: cfg.valve.chain_brake,
+        quiet_hours_enabled: cfg.valve.quiet_hours,
+        proactive_cap_enabled: cfg.valve.proactive_cap,
         max_chain_wakes: cfg.valve.max_chain_wakes,
         daily_token_budget: cfg.model.daily_token_budget,
         rbac: cfg.rbac.clone(),
         guest_access: cfg.valve.guest_access,
         ..ValveConfig::default()
     }
+}
+
+/// Builds the initial [`monoagens_valve::ValveSnapshot`] for `cfg`, seeding the owner actor,
+/// all configured `[[person]]` actors, and their `recipient_timezones` from `cfg.soul.timezone`.
+#[must_use]
+pub fn build_valve_snapshot(
+    cfg: &GatewayConfig,
+    owner_actor: &ActorId,
+    now: monoagens_protocol::Time,
+) -> monoagens_valve::ValveSnapshot {
+    let mut snapshot = monoagens_valve::ValveSnapshot {
+        owner_actor_id: Some(owner_actor.clone()),
+        t_now: now,
+        ..monoagens_valve::ValveSnapshot::default()
+    };
+    let tz = cfg.soul.timezone.trim();
+    snapshot.known_actors.insert(owner_actor.clone());
+    if !tz.is_empty() {
+        snapshot
+            .recipient_timezones
+            .insert(owner_actor.clone(), tz.to_owned());
+    }
+    for person in &cfg.persons {
+        snapshot.known_actors.insert(person.actor_id.clone());
+        if !tz.is_empty() {
+            snapshot
+                .recipient_timezones
+                .insert(person.actor_id.clone(), tz.to_owned());
+        }
+    }
+    snapshot
 }
 
 /// The owner actor named by `[[person]] is_owner`, or `per_owner`.

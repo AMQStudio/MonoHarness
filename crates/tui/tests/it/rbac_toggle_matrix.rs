@@ -81,23 +81,23 @@ fn sample_caps_json() -> Value {
                 ]
             },
             {
-                "id": "soul-tuning",
-                "label": "Soul Tuning",
+                "id": "identity-admin",
+                "label": "Identity Admin",
                 "kind": "tool",
                 "running": false,
-                "body_id": "soul-tuning",
+                "body_id": "identity-admin",
                 "capabilities": [
                     {
-                        "id": "soul_tuning.get_mode",
+                        "id": "identity.view_mode",
                         "display_name": "View Active Mode",
-                        "description": "Read active soul mode",
+                        "description": "Read active identity mode",
                         "flags": { "communicative": false, "identity_changing": false, "irreversible": false },
                         "risk_tier": "R0",
                         "owner_only": false
                     },
                     {
-                        "id": "soul_tuning.set_mode",
-                        "display_name": "Switch Soul Mode",
+                        "id": "identity.change_mode",
+                        "display_name": "Change Identity Mode",
                         "description": "Change identity mode",
                         "flags": { "communicative": false, "identity_changing": true, "irreversible": false },
                         "risk_tier": "R3",
@@ -165,13 +165,13 @@ fn rbac_matrix_renders_detected_groups_status_dots_friendly_labels_and_locked_ro
         if w >= 56 {
             assert!(full.contains("● Core Agent"), "missing running dot at {w}x{h}:\n{full}");
             assert!(full.contains("● WhatsApp [3/3]"), "missing whatsapp badge at {w}x{h}:\n{full}");
-            assert!(full.contains("○ Soul Tuning [0/2]"), "missing stopped dot at {w}x{h}:\n{full}");
+            assert!(full.contains("○ Identity Admin [0/2]"), "missing stopped dot at {w}x{h}:\n{full}");
             assert!(full.contains("Custom patterns"), "missing custom patterns at {w}x{h}:\n{full}");
         }
     }
 
-    // Switch to Soul Tuning group and verify owner-only capability renders locked & cannot be toggled.
-    view.selected_domain_id = "soul-tuning".to_owned();
+    // Switch to Identity Admin group and verify owner-only capability renders locked & cannot be toggled.
+    view.selected_domain_id = "identity-admin".to_owned();
     view.focus = RbacPaneFocus::Matrix;
     let mut harness = TuiTestHarness::new(100, 24);
     let palette = ThemePalette::for_preset_with_no_color(ThemePreset::Titanium, true);
@@ -181,11 +181,11 @@ fn rbac_matrix_renders_detected_groups_status_dots_friendly_labels_and_locked_ro
         view.render(area, buf, &rbac, &palette, &mut hitmap);
     });
     let full = harness.buffer_text();
-    assert!(full.contains("[🔒] Switch Soul Mode (soul_tuning.set_mode)"), "expected lock badge:\n{full}");
+    assert!(full.contains("[🔒] Change Identity Mode (identity.change_mode)"), "expected lock badge:\n{full}");
 
     let locked_entry = CapabilityEntry {
-        id: "soul_tuning.set_mode".to_owned(),
-        display_name: "Switch Soul Mode".to_owned(),
+        id: "identity.change_mode".to_owned(),
+        display_name: "Change Identity Mode".to_owned(),
         description: String::new(),
         risk_tier: "R3".to_owned(),
         owner_only: true,
@@ -198,8 +198,8 @@ fn rbac_matrix_renders_detected_groups_status_dots_friendly_labels_and_locked_ro
     let role = rbac.roles.get("guest").expect("guest role");
     assert_eq!(capability_state(role, &locked_entry), ToggleState::LockedOwner);
 
-    // Move cursor to soul_tuning.set_mode row and press Space -> refusal toast, no ApplyPatch.
-    view.matrix_idx = 2; // 0 = All in Soul Tuning, 1 = get_mode, 2 = set_mode
+    // Move cursor to identity.change_mode row and press Space -> refusal toast, no ApplyPatch.
+    view.matrix_idx = 2; // 0 = All in Identity Admin, 1 = view_mode, 2 = change_mode
     let outcome = view.handle_key(key_press(KeyCode::Char(' '), KeyModifiers::NONE), &rbac);
     match outcome {
         WidgetOutcome::Action(acts) => {

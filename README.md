@@ -11,7 +11,7 @@ An autonomous agent runtime built around a tiny, inspectable four-layer core (`B
 MonoAgens is governed by canonical behavior specifications in [`openspec/specs/`](openspec/specs/) (indexed by 7 canonical domains in [`openspec/specs/INDEX.md`](openspec/specs/INDEX.md)), while active feature and infrastructure changes go through [`openspec/changes/`](openspec/changes/).
 
 ```text
-Plugins — Adapters & Capabilities (plugins/, examples/, sdk/ — e.g. cli, telegram, whatsapp, web-search, workspace, pdf-reader, soul-tuning)
+Plugins — Adapters & Capabilities (plugins/, examples/, sdk/ — e.g. cli, telegram, whatsapp, web-search, workspace, pdf-reader)
    │  NDJSON JSON-RPC 2.0 (Waist-2: monoagens.body.v1)
    ▼
 Gateway (crates/gateway) ── kappa(b,a) identity · <=256 KiB strip · Tool RAG · EmbeddingGemma 2 (256d)
@@ -44,7 +44,7 @@ Key runtime capabilities:
 | [`crates/lab/`](crates/lab/) | Evaluation harness: 22-row mechanism ablation, seeded offline replay, external dataset converters, Pareto scorecard & live conversation sampling |
 | [`crates/tui/`](crates/tui/) | Interactive terminal UI (`monoagens-tui`) over the Gateway admin socket & Waist-2 body |
 | [`crates/cli/`](crates/cli/) | `monoagens` operator CLI (`chat [--interactive]`, `serve`, `log`, `replay`, `approvals`, `link`, `conformance`, `inspector`, `export-learning`) |
-| [`plugins/`](plugins/) | `kit`, production adapters (`cli`, `telegram`, `whatsapp`), capability plugins (`web-search`, `workspace`, `pdf-reader`, `soul-tuning`, `mcp-bridge`), and experimental/hardware bridges (`ros2-bridge`, `a2a-bridge`, `sim-actuator`, `voice`) |
+| [`plugins/`](plugins/) | `kit`, production adapters (`cli`, `telegram`, `whatsapp`), capability plugins (`web-search`, `workspace`, `pdf-reader`, `mcp-bridge`), and experimental/hardware bridges (`ros2-bridge`, `a2a-bridge`, `sim-actuator`, `voice`) |
 
 **Workspace Crate Boundaries:**
 - **Runtime Core (`crates/{protocol,core,store,valve,reason,gateway,cli}`):** Production agent loop, storage, provider/embedder adapters, Valve enforcement, Gateway runtime, and operator CLI.
@@ -90,7 +90,7 @@ cargo run -p monoagens-cli -- serve
 ./target/debug/monoagens-conformance body --target target/debug/body-cli --level must
 ./target/debug/monoagens-conformance body --target target/debug/body-mcp-bridge --level must
 ./target/debug/monoagens-conformance body --target target/debug/body-sim-actuator --level must
-./target/debug/monoagens-conformance body --target target/debug/plugin-a2a-bridge --level must
+./target/debug/monoagens-conformance body --target target/debug/plugin-a2a-bridge --target-arg --mock-in-memory --level must
 ./target/debug/monoagens-conformance body --target target/debug/plugin-ros2-bridge --target-arg --mock-in-memory --level must
 ./target/debug/monoagens-conformance body --target target/debug/body-voice --level must
 ./target/debug/monoagens-conformance body --target target/debug/cleanroom-body --level must
@@ -111,7 +111,7 @@ cargo run -p monoagens-cli -- serve
 ## Observed Status
 
 - **Verified Workspace Suites**:
-  - `monoagens-protocol` (`14/14`), `monoagens-core` (`63+73=136/136`), `monoagens-store` (`10/10`), `monoagens-reason` (`11+45=56/56`), `monoagens-tui` (`101+52=153/153`), `monoagens-cli` (`4+14+4+10+7+3+4=46/46`), `monoagens-body-kit` (`5/5`), `body-cli` (`4/4`), `body-mcp-bridge` (`4/4`), `body-sim-actuator` (`2/2`), `body-telegram` (`2+15=17/17`), `body-voice` (`3/3`), `plugin-a2a-bridge` (`2/2`), `plugin-ros2-bridge` (`3/3`), `plugin-pdf-reader` (`5+5=10/10`), `plugin-soul-tuning` (`4+6=10/10`), `plugin-web-search` (`8+6=14/14`), `plugin-workspace` (`3+10=13/13`), `sdk/rust` (`3/3`), and `plugins/whatsapp` (`4+15=19/19`) pass unit/integration suites; `cargo clippy --workspace --all-targets -- -D warnings` (plus `sdk/rust` and `plugins/whatsapp`) passes with 0 warnings.
+  - `monoagens-protocol` (`14/14`), `monoagens-core` (`63+73=136/136`), `monoagens-store` (`10/10`), `monoagens-reason` (`11+45=56/56`), `monoagens-tui` (`101+52=153/153`), `monoagens-cli` (`4+14+4+10+7+3+4=46/46`), `monoagens-body-kit` (`5/5`), `body-cli` (`4/4`), `body-mcp-bridge` (`4/4`), `body-sim-actuator` (`2/2`), `body-telegram` (`2+15=17/17`), `body-voice` (`3/3`), `plugin-a2a-bridge` (`2/2`), `plugin-ros2-bridge` (`3/3`), `plugin-pdf-reader` (`5+5=10/10`), `plugin-web-search` (`8+6=14/14`), `plugin-workspace` (`3+10=13/13`), `sdk/rust` (`3/3`), and `plugins/whatsapp` (`4+15=19/19`) pass unit/integration suites; `cargo clippy --workspace --all-targets -- -D warnings` (plus `sdk/rust` and `plugins/whatsapp`) passes with 0 warnings.
   - `monoagens-valve`: **34/34 PASS**; `door_verdict` Criterion microbenchmark `[12.784 µs, 12.852 µs, 12.923 µs]` (`< 50 µs` budget).
   - `monoagens-gateway`: **16/16 unit + 110/110 integration PASS** (`2.93s` integration test execution / `4.04s` wall clock, `< 15 s` budget); inbound `approval/resolve` is implemented via attested out-of-band control channel (`handle_approval_resolve` in [`crates/gateway/src/waist2.rs`](crates/gateway/src/waist2.rs), rejecting in-band chat bodies and accepting attested OOB bodies).
   - `monoagens-conformance`: **16/16 PASS** (Core TCK `C-MUST-01..04` + `C-SHOULD-01..04` across `3` Core profiles: `neutral`, `neural-mingru`, `neural-gdn2` with `Delta_NI = 0.0`); all `7` Bodies (`body-cli`, `body-mcp-bridge`, `body-sim-actuator`, `plugin-a2a-bridge`, `body-voice`, `cleanroom-body`, plus `plugin-ros2-bridge --mock-in-memory`) pass `monoagens-conformance body --level must` (`B-MUST-01..07`) and `--level should` (`B-SHOULD-01..03`).

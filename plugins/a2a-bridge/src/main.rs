@@ -26,6 +26,7 @@ fn main() {
     let mut a2a_host_port = env::var("MONOAGENS_A2A_HOST")
         .ok()
         .filter(|s| !s.is_empty());
+    let mut mock_in_memory = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -42,6 +43,9 @@ fn main() {
                     i += 1;
                 }
             }
+            "--mock-in-memory" => {
+                mock_in_memory = true;
+            }
             _ => {}
         }
         i += 1;
@@ -53,9 +57,17 @@ fn main() {
     if let Some(host) = a2a_host_port {
         let mut body = A2aBridgeBody::connect(config, HttpLoopbackA2aTransport::new(host));
         run_loop(runtime, &mut body);
-    } else {
+    } else if mock_in_memory {
+        eprintln!(
+            "plugin-a2a-bridge: --mock-in-memory active (offline Waist-2 protocol double; no live A2A peer)"
+        );
         let peer = LocalMockA2aPeer::new(&agent_id, "http://127.0.0.1:0/rpc");
         let mut body = A2aBridgeBody::connect(config, peer);
         run_loop(runtime, &mut body);
+    } else {
+        eprintln!(
+            "plugin-a2a-bridge: missing --a2a-host or MONOAGENS_A2A_HOST (pass --mock-in-memory explicitly for offline protocol testing)"
+        );
+        std::process::exit(1);
     }
 }

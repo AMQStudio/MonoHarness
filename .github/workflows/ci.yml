@@ -70,9 +70,12 @@ jobs:
               --target-arg --core-profile --target-arg "$profile" \
               --level should >/dev/null
           done
-          for bin in body-cli body-mcp-bridge body-sim-actuator plugin-a2a-bridge body-voice cleanroom-body; do
+          for bin in body-cli body-mcp-bridge body-sim-actuator body-voice cleanroom-body; do
             ./target/debug/monoagens-conformance body --target "./target/debug/$bin" --level should >/dev/null
           done
+          ./target/debug/monoagens-conformance body \
+            --target ./target/debug/plugin-a2a-bridge \
+            --target-arg --mock-in-memory --level should >/dev/null
           ./target/debug/monoagens-conformance body \
             --target ./target/debug/plugin-ros2-bridge \
             --target-arg --mock-in-memory --level should >/dev/null

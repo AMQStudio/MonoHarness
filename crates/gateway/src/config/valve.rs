@@ -28,6 +28,30 @@ pub(super) fn parse_valve_section(
         if let Some(ga) = get_opt_bool(valve_tbl, "guest_access", "valve.guest_access")? {
             cfg.valve.guest_access = ga;
         }
+        if let Some(v) = get_opt_bool(valve_tbl, "cedar_abac", "valve.cedar_abac")? {
+            cfg.valve.cedar_abac = v;
+        }
+        if let Some(v) = get_opt_bool(valve_tbl, "line2_scope", "valve.line2_scope")? {
+            cfg.valve.line2_scope = v;
+        }
+        if let Some(v) = get_opt_bool(valve_tbl, "taint_blocking", "valve.taint_blocking")? {
+            cfg.valve.taint_blocking = v;
+        }
+        if let Some(v) = get_opt_bool(valve_tbl, "pending_approval", "valve.pending_approval")? {
+            cfg.valve.pending_approval = v;
+        }
+        if let Some(v) = get_opt_bool(valve_tbl, "budget_guard", "valve.budget_guard")? {
+            cfg.valve.budget_guard = v;
+        }
+        if let Some(v) = get_opt_bool(valve_tbl, "chain_brake", "valve.chain_brake")? {
+            cfg.valve.chain_brake = v;
+        }
+        if let Some(v) = get_opt_bool(valve_tbl, "quiet_hours", "valve.quiet_hours")? {
+            cfg.valve.quiet_hours = v;
+        }
+        if let Some(v) = get_opt_bool(valve_tbl, "proactive_cap", "valve.proactive_cap")? {
+            cfg.valve.proactive_cap = v;
+        }
     }
 
     Ok(())

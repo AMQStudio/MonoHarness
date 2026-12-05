@@ -9,7 +9,7 @@ use crate::sync_util::UnpoisonedMutexExt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use monoagens_core::{Input, ModelPurpose};
 use monoagens_reason::model::catalog::{self, CatalogEntry};
@@ -101,15 +101,15 @@ pub struct OwnerParams {
     pub owner_actor: ActorId,
 }
 
-/// What `config.apply` reloaded.
+/// What `config.apply` / `config.reload` reloaded, plus any changed keys requiring a restart.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ReloadReport {
     pub valve: bool,
     pub plugins: Vec<String>,
     pub provider: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restart_required: Vec<String>,
 }
-
-type ProviderHook = Arc<dyn Fn(&GatewayConfig) + Send + Sync>;
 
 /// Typed control surface of the lock-holding gateway process.
 pub struct GatewayOwner {
@@ -122,7 +122,6 @@ pub struct GatewayOwner {
     secrets_path: PathBuf,
     data_dir: PathBuf,
     owner_actor: ActorId,
-    provider_hook: Mutex<Option<ProviderHook>>,
     secrets_digest: Mutex<Option<[u8; 32]>>,
     jobs: crate::governance::Jobs,
     approvals: tokio::sync::Mutex<ApprovalsCache>,
@@ -151,7 +150,6 @@ impl GatewayOwner {
             secrets_path: p.secrets_path,
             data_dir: p.data_dir,
             owner_actor: p.owner_actor,
-            provider_hook: Mutex::new(None),
             secrets_digest: Mutex::new(secrets_digest),
             jobs: crate::governance::Jobs::default(),
             approvals: tokio::sync::Mutex::new(ApprovalsCache::default()),
@@ -284,12 +282,6 @@ impl GatewayOwner {
     #[must_use]
     pub fn runlog(&self) -> &RunLog {
         &self.runlog
-    }
-
-    /// Installs an optional observer run by `config.apply` after `[model]` / `[embed]`
-    /// changed. The live provider rebuild itself always happens in `config.apply`.
-    pub fn set_provider_rebuild_hook(&self, hook: ProviderHook) {
-        *self.provider_hook.lock_unpoisoned("provider hook lock") = Some(hook);
     }
 
     /// `status`: `{owner:{pid,mode}, data_dir, provider, model, embedder, plugins, queue_depth}`.
@@ -896,8 +888,9 @@ impl GatewayOwner {
 
     /// `config.apply`: merges the JSON `patch` into `monoagens.toml` with `toml_edit` (a `.bak`
     /// copy is written first, comments are preserved, `null` removes a key) and reloads only
-    /// what changed: valve (in the Core owner task), plugins (restart changed ones) and, via
-    /// the stub hook, the provider.
+    /// what changed: valve and live soul metadata (in the Core owner task), plugins (restart
+    /// changed ones), and live model provider routes, while reporting any non-live changed keys
+    /// in [`ReloadReport::restart_required`].
     pub async fn config_apply(&self, patch: &Value) -> Result<ReloadReport, AdminError> {
         let Some(obj) = patch.as_object() else {
             return Err(AdminError::invalid_params("config.apply patch must be an object"));
@@ -964,13 +957,14 @@ impl GatewayOwner {
         verb: &str,
     ) -> Result<ReloadReport, AdminError> {
         let old = self.config_snapshot();
-        let mut report = ReloadReport::default();
+        let mut report = ReloadReport {
+            restart_required: diff_restart_required_keys(&old, &new_cfg),
+            ..ReloadReport::default()
+        };
 
-        if old.model != new_cfg.model || old.embed != new_cfg.embed || secrets_changed {
+        if old.model != new_cfg.model || secrets_changed {
             report.provider = true;
-            if (old.model != new_cfg.model || secrets_changed)
-                && new_cfg.model.provider != crate::config::ModelProviderKind::Scripted
-            {
+            if new_cfg.model.provider != crate::config::ModelProviderKind::Scripted {
                 // Scripted providers are injected by the embedder and cannot be rebuilt
                 // from config; every other provider is rebuilt live for the next request.
                 let secrets = match secrets {
@@ -1001,10 +995,14 @@ impl GatewayOwner {
             }
         }
 
+        let soul_live_changed = old.soul.name != new_cfg.soul.name
+            || old.soul.language != new_cfg.soul.language
+            || old.soul.timezone != new_cfg.soul.timezone;
         if old.valve != new_cfg.valve
             || old.rbac != new_cfg.rbac
             || old.persons != new_cfg.persons
             || old.model.daily_token_budget != new_cfg.model.daily_token_budget
+            || soul_live_changed
         {
             report.valve = self
                 .handle
@@ -1021,27 +1019,24 @@ impl GatewayOwner {
         // Valve / RBAC settings feed the approval projection: rebuild it on the next poll.
         self.approvals.lock().await.last_id = None;
 
-        if report.provider {
-            let hook = self.provider_hook.lock_unpoisoned("provider hook lock").clone();
-            match hook {
-                Some(h) => h(&new_cfg),
-                // The live model providers were rebuilt above (identically for `serve` and
-                // a TUI-hosted gateway); the hook is only an extra observer.
-                None if old.embed != new_cfg.embed => self.runlog.info(
-                    "settings",
-                    "embedder settings changed; they take effect on the next start",
+        if !report.restart_required.is_empty() {
+            self.runlog.info(
+                "settings",
+                &format!(
+                    "restart required for: {}",
+                    report.restart_required.join(", ")
                 ),
-                None => {}
-            }
+            );
         }
 
         self.runlog.info(
             "settings",
             &format!(
-                "config {verb} (valve={}, plugins=[{}], provider={})",
+                "config {verb} (valve={}, plugins=[{}], provider={}, restart_required=[{}])",
                 report.valve,
                 report.plugins.join(","),
-                report.provider
+                report.provider,
+                report.restart_required.join(",")
             ),
         );
         Ok(report)
@@ -1244,6 +1239,93 @@ fn write_secrets_doc_private(path: &std::path::Path, doc: &toml_edit::DocumentMu
     f.sync_all()?;
     drop(f);
     std::fs::rename(&tmp, path)
+}
+
+/// Computes dotted keys that changed between `old` and `new_cfg` but cannot be hot-reloaded
+/// in place without restarting the gateway.
+fn diff_restart_required_keys(old: &GatewayConfig, new_cfg: &GatewayConfig) -> Vec<String> {
+    let mut keys = Vec::new();
+    let mut check = |changed: bool, key: &str| {
+        if changed {
+            keys.push(key.to_owned());
+        }
+    };
+
+    check(old.data_dir != new_cfg.data_dir, "data_dir");
+
+    check(old.soul.seed != new_cfg.soul.seed, "soul.seed");
+    check(old.soul.core_config != new_cfg.soul.core_config, "soul.core_config");
+    check(old.soul.model_path != new_cfg.soul.model_path, "soul.model_path");
+    check(
+        old.soul.expected_blake3 != new_cfg.soul.expected_blake3,
+        "soul.expected_blake3",
+    );
+    check(
+        old.soul.online_adaptation != new_cfg.soul.online_adaptation,
+        "soul.online_adaptation",
+    );
+
+    check(
+        old.runtime.hook_timeout_ms != new_cfg.runtime.hook_timeout_ms,
+        "runtime.hook_timeout_ms",
+    );
+    check(
+        old.runtime.action_timeout_ms != new_cfg.runtime.action_timeout_ms,
+        "runtime.action_timeout_ms",
+    );
+    check(
+        old.runtime.model_timeout_ms != new_cfg.runtime.model_timeout_ms,
+        "runtime.model_timeout_ms",
+    );
+    check(
+        old.runtime.model_max_retries != new_cfg.runtime.model_max_retries,
+        "runtime.model_max_retries",
+    );
+    check(
+        old.runtime.working_cue_ms != new_cfg.runtime.working_cue_ms,
+        "runtime.working_cue_ms",
+    );
+    check(
+        old.runtime.progress_note_ms != new_cfg.runtime.progress_note_ms,
+        "runtime.progress_note_ms",
+    );
+    check(
+        old.runtime.body_shutdown_grace_ms != new_cfg.runtime.body_shutdown_grace_ms,
+        "runtime.body_shutdown_grace_ms",
+    );
+    check(
+        old.runtime.burst_debounce_ms != new_cfg.runtime.burst_debounce_ms,
+        "runtime.burst_debounce_ms",
+    );
+    check(
+        old.runtime.burst_max_wait_ms != new_cfg.runtime.burst_max_wait_ms,
+        "runtime.burst_max_wait_ms",
+    );
+
+    check(old.embed.backend != new_cfg.embed.backend, "embed.backend");
+    check(old.embed.model_ver != new_cfg.embed.model_ver, "embed.model_ver");
+    check(old.embed.dim_d != new_cfg.embed.dim_d, "embed.dim_d");
+    check(old.embed.timeout_ms != new_cfg.embed.timeout_ms, "embed.timeout_ms");
+    check(old.embed.model_path != new_cfg.embed.model_path, "embed.model_path");
+    check(old.embed.endpoint_url != new_cfg.embed.endpoint_url, "embed.endpoint_url");
+    check(old.embed.program != new_cfg.embed.program, "embed.program");
+    check(old.embed.args != new_cfg.embed.args, "embed.args");
+    check(old.embed.remote_model != new_cfg.embed.remote_model, "embed.remote_model");
+
+    check(
+        old.identity.link_challenge_ttl_s != new_cfg.identity.link_challenge_ttl_s,
+        "identity.link_challenge_ttl_s",
+    );
+    check(
+        old.identity.link_max_attempts != new_cfg.identity.link_max_attempts,
+        "identity.link_max_attempts",
+    );
+    check(
+        old.identity.retroactive_merge != new_cfg.identity.retroactive_merge,
+        "identity.retroactive_merge",
+    );
+
+    keys
 }
 
 /// Applies a JSON merge `patch` to `monoagens.toml` on disk exactly like `config.apply` does

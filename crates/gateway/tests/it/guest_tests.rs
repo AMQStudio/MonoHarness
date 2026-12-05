@@ -581,7 +581,7 @@ async fn guest_dm_with_28_capabilities_and_no_embed_model_wakes_and_delivers_rep
 
 #[tokio::test]
 async fn multi_body_guest_help_deduplicates_and_excludes_workspace_and_identity_changing() {
-    let rbac = guest_rbac(&["chat.speak", "approval.prompt", "soul_tuning.set_mode"]);
+    let rbac = guest_rbac(&["chat.speak", "approval.prompt", "identity.change_mode"]);
     let (rt, handle) = start(&rbac).await;
 
     let (wa_task, wa_ctrl, wa_done) = spawn_mock_body_with_caps(
@@ -610,16 +610,16 @@ async fn multi_body_guest_help_deduplicates_and_excludes_workspace_and_identity_
             make_cap("workspace.read", "Read files", &["ws:local"], false, false, false),
             make_cap("workspace.write", "Write files", &["ws:local"], false, false, true),
             make_cap(
-                "soul_tuning.set_mode",
-                "Change soul mode",
+                "identity.change_mode",
+                "Change identity mode",
                 &["ws:local"],
                 false,
                 true,
                 false,
             ),
             make_cap(
-                "soul_tuning.get_mode",
-                "View soul mode",
+                "identity.view_mode",
+                "View identity mode",
                 &["ws:local"],
                 false,
                 false,
@@ -652,8 +652,8 @@ async fn multi_body_guest_help_deduplicates_and_excludes_workspace_and_identity_
         "{help}"
     );
     assert!(!help.contains("workspace."), "{help}");
-    assert!(!help.contains("soul_tuning.set_mode"), "{help}");
-    assert!(!help.contains("soul_tuning.get_mode"), "{help}");
+    assert!(!help.contains("identity.change_mode"), "{help}");
+    assert!(!help.contains("identity.view_mode"), "{help}");
 }
 
 fn test_owner(
@@ -776,8 +776,8 @@ async fn capabilities_list_returns_core_connected_and_stopped_cached_plugins() {
         vec![
             make_cap("custom.foo_bar", "Custom action", &["extra:1"], false, false, false),
             make_cap(
-                "soul_tuning.set_mode",
-                "Change soul mode",
+                "identity.change_mode",
+                "Change identity mode",
                 &["extra:1"],
                 false,
                 true,
@@ -838,9 +838,9 @@ async fn capabilities_list_returns_core_connected_and_stopped_cached_plugins() {
     assert_eq!(custom["owner_only"], false);
     let set_mode = extra_caps
         .iter()
-        .find(|c| c["id"] == "soul_tuning.set_mode")
-        .expect("soul_tuning.set_mode");
-    assert_eq!(set_mode["display_name"], "Change Soul Mode");
+        .find(|c| c["id"] == "identity.change_mode")
+        .expect("identity.change_mode");
+    assert_eq!(set_mode["display_name"], "Change Mode");
     assert_eq!(set_mode["risk_tier"], "R3");
     assert_eq!(set_mode["owner_only"], true);
 

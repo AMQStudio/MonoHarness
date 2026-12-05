@@ -63,9 +63,6 @@ fn curated_capability_label(id: &str) -> Option<&'static str> {
         "pdf.read_page" => "Read PDF Pages",
         "pdf.search" => "Search PDFs",
         "pdf.delete" => "Delete PDFs",
-        "soul_tuning.get_mode" => "View Soul Mode",
-        "soul_tuning.list_modes" => "List Soul Modes",
-        "soul_tuning.set_mode" => "Change Soul Mode",
         _ => return None,
     })
 }
@@ -187,7 +184,6 @@ mod tests {
         assert_eq!(friendly_capability_label("agent.converse"), "Allow Conversation");
         assert_eq!(friendly_capability_label("chat.speak"), "Send Messages");
         assert_eq!(friendly_capability_label("approval.prompt"), "Approval Prompts");
-        assert_eq!(friendly_capability_label("soul_tuning.set_mode"), "Change Soul Mode");
         assert_eq!(friendly_capability_label("mcp.github.create_issue"), "Create Issue");
         assert_eq!(friendly_capability_label("custom.foo_bar"), "Foo Bar");
         assert_eq!(friendly_capability_label("single"), "Single");

@@ -1206,3 +1206,244 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
     ch_task.abort();
     rt.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_links_initiate_verify_and_unlink_update_inbound_percept_resolution_without_restart() {
+    use monoagens_gateway::{
+        GatewayOwner, OwnerMode, OwnerParams, PluginEnvContext, PluginSupervisor, RestartPolicy,
+        RunLog,
+    };
+    use serde_json::json;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let tmp = TempDir::new().expect("temp dir");
+    let mut cfg = GatewayConfig {
+        data_dir: Some(tmp.path().to_path_buf()),
+        ..GatewayConfig::default()
+    };
+    cfg.model.provider = monoagens_gateway::ModelProviderKind::Scripted;
+    cfg.runtime.burst_debounce_ms = 0;
+    cfg.persons = vec![
+        PersonMappingConfig {
+            actor_id: ActorId::new("per_owner"),
+            name: Some("Owner".to_owned()),
+            is_owner: true,
+            accounts: vec![PersonAccountConfig {
+                body_id: BodyId::new("body-cli"),
+                account_id: "owner@cli".to_owned(),
+            }],
+            roles: vec!["owner".to_owned()],
+        },
+        PersonMappingConfig {
+            actor_id: ActorId::new("per_alice"),
+            name: Some("Alice".to_owned()),
+            is_owner: false,
+            accounts: vec![PersonAccountConfig {
+                body_id: BodyId::new("body-wa"),
+                account_id: "alice@wa".to_owned(),
+            }],
+            roles: vec!["member".to_owned()],
+        },
+    ];
+
+    let secrets = ProviderSecrets::default();
+    let clock = Arc::new(VirtualClock::new(Time::from_millis(5_000_000)));
+    let rt = GatewayRuntime::start(
+        cfg.clone(),
+        &secrets,
+        || Ok(monoagens_core::MemStore::new()),
+        monoagens_core::CoreConfig::default(),
+        monoagens_core::NoopDoors,
+        GatewayOptions {
+            clock: clock.clone(),
+            provider: Some(Arc::new(ScriptedModelProvider::new())),
+            diagnostics: DiagnosticSink::new(&secrets),
+            cues: CueRecorder::new(),
+            seams: GatewaySeams::default(),
+        },
+    )
+    .await
+    .expect("start gateway");
+    let handle = rt.handle();
+    let runlog = RunLog::new(Arc::clone(handle.clock()), handle.diagnostics().clone(), None);
+    let supervisor = PluginSupervisor::new(
+        handle.clone(),
+        PluginEnvContext {
+            config_dir: None,
+            data_dir: Some(tmp.path().to_path_buf()),
+            rbac_enabled: false,
+            plugin_env: Default::default(),
+        },
+        clock.clone(),
+        runlog.clone(),
+        RestartPolicy::default(),
+        vec![],
+    );
+    let owner = Arc::new(GatewayOwner::new(OwnerParams {
+        handle: handle.clone(),
+        supervisor,
+        runlog,
+        mode: OwnerMode::Serve,
+        config: cfg,
+        config_path: tmp.path().join("monoagens.toml"),
+        secrets_path: tmp.path().join("secrets.toml"),
+        data_dir: tmp.path().to_path_buf(),
+        owner_actor: ActorId::new("per_owner"),
+    }));
+
+    // Connect a Telegram mock body emitting inbound percepts for alice@tg.
+    let (gw_stream, body_stream) = tokio::io::duplex(64 * 1024);
+    let (gw_read, gw_write) = tokio::io::split(gw_stream);
+    let (body_read, mut body_write) = tokio::io::split(body_stream);
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let body_task = tokio::spawn(async move {
+        let mut reader = TokioBufReader::new(body_read);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            tokio::select! {
+                biased;
+                maybe_out = cmd_rx.recv() => {
+                    if let Some(s) = maybe_out {
+                        let _ = body_write.write_all(s.as_bytes()).await;
+                        let _ = body_write.write_all(b"\n").await;
+                        let _ = body_write.flush().await;
+                    }
+                }
+                res = reader.read_line(&mut line) => {
+                    let Ok(n) = res else { break; };
+                    if n == 0 { break; }
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() { continue; }
+                    let val: Value = serde_json::from_str(trimmed).unwrap();
+                    if val.get("method").is_none() { continue; }
+                    let req: Waist2Request<Value> = serde_json::from_value(val).unwrap();
+                    match req.method {
+                        Waist2Method::BodyDiscover => {
+                            let _p: BodyDiscoverParams = serde_json::from_value(req.params).unwrap();
+                            let res = BodyDiscoverResult {
+                                body_id: BodyId::new("body-tg"),
+                                protocol_version: CURRENT_PROTOCOL_VERSION,
+                                capabilities: vec![],
+                                places: vec![PlaceId::new("tg:dm:alice")],
+                            };
+                            let resp = serde_json::to_string(&Waist2Response::ok(req.id, res)).unwrap();
+                            let _ = body_write.write_all(resp.as_bytes()).await;
+                            let _ = body_write.write_all(b"\n").await;
+                            let _ = body_write.flush().await;
+                        }
+                        Waist2Method::BodyShutdown => {
+                            let resp = serde_json::to_string(&Waist2Response::ok(
+                                req.id,
+                                monoagens_protocol::BodyShutdownResult { accepted: true },
+                            ))
+                            .unwrap();
+                            let _ = body_write.write_all(resp.as_bytes()).await;
+                            let _ = body_write.write_all(b"\n").await;
+                            let _ = body_write.flush().await;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    });
+    handle
+        .connect_ndjson_body(gw_read, gw_write, Some(BodyId::new("body-tg")))
+        .await
+        .expect("connect body-tg");
+
+    let send_percept = |rpc_id: i64, ts: u64, body: &[u8]| {
+        let p = Percept::minimal(
+            ActorId::new("alice@tg"),
+            PlaceId::new("tg:dm:alice"),
+            Audience::new([ActorId::new("alice@tg"), ActorId::new("soul")]),
+            Time::from_millis(ts),
+            OpaquePayload::from_bytes(body),
+        );
+        let req = Waist2Request::new(
+            Some(monoagens_protocol::RpcId::Int(rpc_id)),
+            Waist2Method::PerceptEmit,
+            PerceptEmitParams::from_percept(Waist2Headers::new(format!("live-link-{rpc_id}")), p),
+        );
+        cmd_tx.send(serde_json::to_string(&req).unwrap()).unwrap();
+    };
+
+    let wait_percept_count = |want: usize| {
+        let h = handle.clone();
+        async move {
+            for _ in 0..100 {
+                let evs = h.read_events().await.unwrap();
+                let ps: Vec<_> = evs
+                    .into_iter()
+                    .filter(|e| e.kind == monoagens_core::EventKind::Percept)
+                    .collect();
+                if ps.len() >= want {
+                    return ps;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("timed out waiting for {want} percepts");
+        }
+    };
+
+    // 1. Before linking: alice@tg is NOT resolved to per_alice.
+    send_percept(1, 5_000_010, b"before link");
+    let ps = wait_percept_count(1).await;
+    assert_ne!(ps[0].actor, ActorId::new("per_alice"));
+
+    // 2. Link (body-tg, alice@tg) -> (body-wa, alice@wa) via live governance RPCs without restart.
+    let issued = monoagens_gateway::governance::governance_call(
+        &owner,
+        "links.initiate",
+        &json!({
+            "primary_body": "body-wa",
+            "primary_account": "alice@wa",
+            "secondary_body": "body-tg",
+            "secondary_account": "alice@tg"
+        }),
+    )
+    .await
+    .expect("links.initiate");
+    let verified = monoagens_gateway::governance::governance_call(
+        &owner,
+        "links.verify",
+        &json!({
+            "challenge": issued["challenge_id"],
+            "nonce1": issued["nonce_1"],
+            "nonce2": issued["nonce_2"],
+            "owner_confirmed": false
+        }),
+    )
+    .await
+    .expect("links.verify");
+    assert_eq!(verified["status"], json!("linked"));
+    assert!(tmp.path().join("identity_events.jsonl").exists());
+
+    // 3. Next inbound percept immediately resolves to per_alice without restarting the gateway.
+    send_percept(2, 5_000_020, b"after link");
+    let ps = wait_percept_count(2).await;
+    assert_eq!(ps[1].actor, ActorId::new("per_alice"));
+
+    // 4. Unlink via governance RPC immediately revokes resolution on the next inbound percept.
+    monoagens_gateway::governance::governance_call(
+        &owner,
+        "links.unlink",
+        &json!({
+            "body": "body-tg",
+            "account": "alice@tg",
+            "reason": "revoked in live test"
+        }),
+    )
+    .await
+    .expect("links.unlink");
+
+    send_percept(3, 5_000_030, b"after unlink");
+    let ps = wait_percept_count(3).await;
+    assert_ne!(ps[2].actor, ActorId::new("per_alice"));
+
+    rt.shutdown().await;
+    let _ = body_task.await;
+}

@@ -56,6 +56,14 @@ pub const CONFIG_KEYS: &[&str] = &[
     "valve.mode",
     "valve.max_chain_wakes",
     "valve.guest_access",
+    "valve.cedar_abac",
+    "valve.line2_scope",
+    "valve.taint_blocking",
+    "valve.pending_approval",
+    "valve.budget_guard",
+    "valve.chain_brake",
+    "valve.quiet_hours",
+    "valve.proactive_cap",
     "embed.backend",
     "embed.model_ver",
     "embed.dim_d",
@@ -211,5 +219,72 @@ mod tests {
             Path::new("s.toml"),
         );
         assert!(bad.is_err());
+    }
+
+    #[test]
+    fn valve_rule_toggles_parse_defaults_overrides_and_build_valve_config() {
+        use crate::config::parse_config_str;
+        use crate::{build_valve_config, build_valve_snapshot};
+        use monoagens_protocol::{ActorId, Time};
+        use std::path::Path;
+
+        let default_cfg = parse_config_str("version = 1\n", Path::new("m.toml"), Path::new("s.toml"))
+            .expect("default parses");
+        assert!(default_cfg.valve.cedar_abac);
+        assert!(default_cfg.valve.line2_scope);
+        assert!(default_cfg.valve.taint_blocking);
+        assert!(default_cfg.valve.pending_approval);
+        assert!(default_cfg.valve.budget_guard);
+        assert!(default_cfg.valve.chain_brake);
+        assert!(!default_cfg.valve.quiet_hours);
+        assert!(default_cfg.valve.proactive_cap);
+
+        let custom_cfg = parse_config_str(
+            concat!(
+                "version = 1\n",
+                "[soul]\n",
+                "timezone = \"Asia/Jakarta\"\n",
+                "[valve]\n",
+                "cedar_abac = false\n",
+                "line2_scope = false\n",
+                "taint_blocking = false\n",
+                "pending_approval = false\n",
+                "budget_guard = false\n",
+                "chain_brake = false\n",
+                "quiet_hours = true\n",
+                "proactive_cap = false\n",
+                "[[person]]\n",
+                "actor_id = \"per_owner\"\n",
+                "owner = true\n",
+            ),
+            Path::new("m.toml"),
+            Path::new("s.toml"),
+        )
+        .expect("custom toggles parse");
+
+        let vc = build_valve_config(&custom_cfg);
+        assert!(!vc.cedar_enabled);
+        assert!(!vc.line2_enabled);
+        assert!(!vc.taint_blocking_enabled);
+        assert!(!vc.pending_approval_enabled);
+        assert!(!vc.budget_guard_enabled);
+        assert!(!vc.chain_brake_enabled);
+        assert!(vc.quiet_hours_enabled);
+        assert!(!vc.proactive_cap_enabled);
+
+        let owner = ActorId::new("per_owner");
+        let snap = build_valve_snapshot(&custom_cfg, &owner, Time::from_millis(1_000));
+        assert_eq!(snap.owner_actor_id, Some(owner.clone()));
+        assert_eq!(
+            snap.recipient_timezones.get(&owner).map(String::as_str),
+            Some("Asia/Jakarta")
+        );
+
+        let bad_type = parse_config_str(
+            "version = 1\n[valve]\nquiet_hours = \"yes\"\n",
+            Path::new("m.toml"),
+            Path::new("s.toml"),
+        );
+        assert!(bad_type.is_err());
     }
 }

@@ -240,6 +240,7 @@ pub(crate) fn cmd_inspector(
     let rules = &report.active_rule_names;
     let payload = json!({
         "valve_mode": report.valve_mode,
+        "rule_toggles": report.rule_toggles,
         "symcc_proof": proof,
         "active_rule_names": rules,
         "canonical_reason_tags": report.canonical_reason_tags,
@@ -259,6 +260,20 @@ pub(crate) fn cmd_inspector(
             proof.counterexamples
         )
         .map_err(|e| e.to_string())?;
+        let t = report.rule_toggles;
+        for (name, on) in [
+            ("cedar_abac", t.cedar_abac),
+            ("line2_scope", t.line2_scope),
+            ("taint_blocking", t.taint_blocking),
+            ("pending_approval", t.pending_approval),
+            ("budget_guard", t.budget_guard),
+            ("chain_brake", t.chain_brake),
+            ("quiet_hours", t.quiet_hours),
+            ("proactive_cap", t.proactive_cap),
+        ] {
+            writeln!(out, "  toggle: {name}={}", if on { "on" } else { "off" })
+                .map_err(|e| e.to_string())?;
+        }
         for r in rules {
             writeln!(out, "  rule: {r}").map_err(|e| e.to_string())?;
         }

@@ -574,7 +574,7 @@ fn non_owner_default_deny_enforces_allow_lists_permission_bases_and_owner_overri
         "workspace.run",
         "workspace.write",
         "pdf.delete",
-        "soul_tuning.set_mode",
+        "identity.change_mode",
     ] {
         assert!(
             matches!(
@@ -634,7 +634,7 @@ fn non_owner_default_deny_enforces_allow_lists_permission_bases_and_owner_overri
         "workspace.run",
         "workspace.write",
         "pdf.delete",
-        "soul_tuning.set_mode",
+        "identity.change_mode",
         "web.search",
     ] {
         assert_eq!(
