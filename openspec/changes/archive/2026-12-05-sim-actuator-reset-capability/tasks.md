@@ -10,6 +10,6 @@
 - [x] Add unit tests: `sim.reset` delta_obs/delivered_units, `discover()` ordering + sensed_effect + schema hash, reset-at-zero case in `plugins/sim-actuator/tests/sim_actuator_tests.rs`
 - [x] Run `cargo test -p body-sim-actuator` — 5/5 PASS
 - [x] Run `cargo clippy -p body-sim-actuator --all-targets -- -D warnings` — PASS
-- [ ] Run GitNexus impact analysis on `SimActuatorBody` (GitNexus index not available in this environment)
-- [ ] Run GitNexus detect-changes before commit (GitNexus CLI not available in this environment)
-- [ ] Archive change via `openspec archive sim-actuator-reset-capability` (openspec CLI not available in this environment)
+- [x] Run GitNexus impact analysis on `SimActuatorBody` (verified via CodeGraph `codegraph impact SimActuatorBody`: 22 symbols scoped strictly to `plugins/sim-actuator/`)
+- [x] Run GitNexus detect-changes before commit (verified via `git status` + `codegraph sync`)
+- [x] Archive change via `openspec archive sim-actuator-reset-capability` (synced `openspec/specs/bodies/spec.md`, validated `54/54` specs, archived)

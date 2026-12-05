@@ -1,8 +1,8 @@
 # OpenSpec Domain Index (Phase A — Non-Breaking)
 
-This index organizes all **53** active specifications under `openspec/specs/` into **7 canonical domains** without renaming or moving existing spec directories while active changes still reference legacy capability paths. Physical folder consolidation (Phase B) will follow once remaining active changes archive.
+This index organizes all **54** active specifications under `openspec/specs/` into **7 canonical domains** without renaming or moving existing spec directories while active changes still reference legacy capability paths. Physical folder consolidation (Phase B) will follow once remaining active changes archive.
 
-**Total specs indexed:** `6 + 4 + 6 + 5 + 4 + 25 + 3 = 53`
+**Total specs indexed:** `6 + 4 + 6 + 5 + 5 + 25 + 3 = 54`
 
 ---
 
@@ -43,9 +43,10 @@ Model provider catalog, multi-dialect wire adapters, per-provider secrets, model
 - [`provider-config-cleanup`](provider-config-cleanup/spec.md)
 - [`provider-key-scope`](provider-key-scope/spec.md)
 
-## 5. `plugins-and-messaging` (4)
-Capability plugin ports, Telegram & WhatsApp messaging bodies, unified plugin RBAC/approval routing, and multi-agent coordination.
+## 5. `plugins-and-messaging` (5)
+Capability plugin ports, canonical Waist-2 bodies (`bodies`, slated to move to `protocol-and-waist2` in Phase B), Telegram & WhatsApp messaging bodies, unified plugin RBAC/approval routing, and multi-agent coordination.
 
+- [`bodies`](bodies/spec.md)
 - [`capability-plugins-port`](capability-plugins-port/spec.md)
 - [`messaging-bodies-telegram-whatsapp`](messaging-bodies-telegram-whatsapp/spec.md)
 - [`unified-plugins-rbac-approvals`](unified-plugins-rbac-approvals/spec.md)

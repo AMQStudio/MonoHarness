@@ -473,3 +473,278 @@ async fn gateway_waist2_percept_emit_resolves_canonical_kappa_actors() {
     rt.shutdown().await;
     let _ = body_task.await;
 }
+
+#[tokio::test]
+async fn linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from_guests() {
+    use monoagens_protocol::Taint;
+    use monoagens_reason::{
+        ModelCallFailure, ModelCallSuccess, ModelProvider, ModelRequest, ScriptedReply, TokenUsage,
+    };
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    struct CapturingProvider {
+        prompts: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl ModelProvider for CapturingProvider {
+        fn provider_name(&self) -> &str {
+            "capturing-cross-adapter"
+        }
+
+        fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
+            let combined = format!("{:?}", request.messages);
+            self.prompts.lock().expect("prompts lock").push(combined);
+            let raw = json!({
+                "protocol_version": { "major": 1, "minor": 0 },
+                "acts": [{
+                    "act": "think",
+                    "thought": "noted",
+                    "motivation": 4,
+                    "confidence_0_20": 18,
+                    "used_ids": [],
+                    "importance": 0.5,
+                    "basis": "observed",
+                    "value": null,
+                    "cost": null,
+                    "domain": null
+                }]
+            })
+            .to_string();
+            let inner = ScriptedModelProvider::from_replies([ScriptedReply::RawText {
+                text: raw,
+                usage: TokenUsage {
+                    input_tokens: 10,
+                    output_tokens: 5,
+                    cached_tokens: None,
+                    reasoning_tokens: None,
+                    total_tokens: 15,
+                },
+                latency_ms: 1,
+            }]);
+            inner.invoke(request)
+        }
+    }
+
+    async fn spawn_mock_chat_body(
+        handle: &monoagens_gateway::GatewayHandle,
+        body_id: &str,
+        place: &str,
+    ) -> (
+        tokio::sync::mpsc::UnboundedSender<String>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let (gw_stream, body_stream) = tokio::io::duplex(64 * 1024);
+        let (gw_read, gw_write) = tokio::io::split(gw_stream);
+        let (body_read, mut body_write) = tokio::io::split(body_stream);
+        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let bid = body_id.to_owned();
+        let pl = place.to_owned();
+        let task = tokio::spawn(async move {
+            let mut reader = TokioBufReader::new(body_read);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                tokio::select! {
+                    biased;
+                    maybe_out = cmd_rx.recv() => {
+                        if let Some(s) = maybe_out {
+                            let _ = body_write.write_all(s.as_bytes()).await;
+                            let _ = body_write.write_all(b"\n").await;
+                            let _ = body_write.flush().await;
+                        }
+                    }
+                    res = reader.read_line(&mut line) => {
+                        let Ok(n) = res else { break; };
+                        if n == 0 { break; }
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() { continue; }
+                        let val: Value = serde_json::from_str(trimmed).unwrap();
+                        if val.get("method").is_none() { continue; }
+                        let req: Waist2Request<Value> = serde_json::from_value(val).unwrap();
+                        match req.method {
+                            Waist2Method::BodyDiscover => {
+                                let _p: BodyDiscoverParams = serde_json::from_value(req.params).unwrap();
+                                let res = BodyDiscoverResult {
+                                    body_id: BodyId::new(&bid),
+                                    protocol_version: CURRENT_PROTOCOL_VERSION,
+                                    capabilities: vec![],
+                                    places: vec![PlaceId::new(&pl)],
+                                };
+                                let resp = serde_json::to_string(&Waist2Response::ok(req.id, res)).unwrap();
+                                let _ = body_write.write_all(resp.as_bytes()).await;
+                                let _ = body_write.write_all(b"\n").await;
+                                let _ = body_write.flush().await;
+                            }
+                            Waist2Method::BodyShutdown => {
+                                let resp = serde_json::to_string(&Waist2Response::ok(
+                                    req.id,
+                                    monoagens_protocol::BodyShutdownResult { accepted: true },
+                                ))
+                                .unwrap();
+                                let _ = body_write.write_all(resp.as_bytes()).await;
+                                let _ = body_write.write_all(b"\n").await;
+                                let _ = body_write.flush().await;
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        });
+        handle
+            .connect_ndjson_body(gw_read, gw_write, Some(BodyId::new(body_id)))
+            .await
+            .expect("connect mock body");
+        (cmd_tx, task)
+    }
+
+    let mut cfg = GatewayConfig::default();
+    cfg.model.provider = monoagens_gateway::ModelProviderKind::Scripted;
+    cfg.runtime.burst_debounce_ms = 0;
+    cfg.persons = vec![PersonMappingConfig {
+        actor_id: ActorId::new("per_owner"),
+        is_owner: true,
+        roles: vec!["owner".to_owned()],
+        accounts: vec![
+            PersonAccountConfig {
+                body_id: BodyId::new("body-whatsapp"),
+                account_id: "wa:user:6280000000960@s.whatsapp.net".to_owned(),
+            },
+            PersonAccountConfig {
+                body_id: BodyId::new("body-telegram"),
+                account_id: "tg:user:42".to_owned(),
+            },
+        ],
+    }];
+
+    let prompts = Arc::new(Mutex::new(Vec::<String>::new()));
+    let provider = Arc::new(CapturingProvider {
+        prompts: Arc::clone(&prompts),
+    });
+    let secrets = ProviderSecrets::default();
+    let clock = Arc::new(VirtualClock::new(Time::from_millis(2_000_000)));
+    let resolver = Arc::new(IdentityResolver::from_gateway_config(&cfg, None).expect("resolver"));
+    let seams = GatewaySeams {
+        identity: Some(resolver as Arc<dyn IdentitySeam>),
+        ..Default::default()
+    };
+
+    let rt = GatewayRuntime::start(
+        cfg,
+        &secrets,
+        || Ok(monoagens_core::MemStore::new()),
+        monoagens_core::CoreConfig::default(),
+        monoagens_core::NoopDoors,
+        GatewayOptions {
+            clock: clock.clone(),
+            provider: Some(provider),
+            diagnostics: DiagnosticSink::new(&secrets),
+            cues: CueRecorder::new(),
+            seams,
+        },
+    )
+    .await
+    .expect("start gateway");
+    let handle = rt.handle();
+
+    let (wa_tx, wa_task) =
+        spawn_mock_chat_body(&handle, "body-whatsapp", "wa:dm:6280000000960@s.whatsapp.net").await;
+    let (tg_tx, tg_task) = spawn_mock_chat_body(&handle, "body-telegram", "tg:dm:42").await;
+
+    // 1. Owner states their name on WhatsApp DM (audience = {sender, soul}, no bot JID).
+    let mut wa_p = Percept::minimal(
+        ActorId::new("wa:user:6280000000960@s.whatsapp.net"),
+        PlaceId::new("wa:dm:6280000000960@s.whatsapp.net"),
+        Audience::new([
+            ActorId::new("wa:user:6280000000960@s.whatsapp.net"),
+            ActorId::new("soul"),
+        ]),
+        Time::from_millis(2_000_010),
+        OpaquePayload::from_bytes(b"namaku Muqsith dan warna favoritku biru"),
+    );
+    wa_p.taint = Taint::Trusted;
+    wa_p.addressees = vec![ActorId::new("soul")];
+    let wa_req = Waist2Request::new(
+        Some(monoagens_protocol::RpcId::Int(1)),
+        Waist2Method::PerceptEmit,
+        PerceptEmitParams::from_percept(Waist2Headers::new("wa-name-1"), wa_p),
+    );
+    wa_tx.send(serde_json::to_string(&wa_req).unwrap()).unwrap();
+
+    for _ in 0..100 {
+        if !prompts.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert_eq!(prompts.lock().unwrap().len(), 1, "WhatsApp turn should wake model");
+
+    // 2. Same linked owner asks on Telegram DM (audience = {sender, soul}, no tg:bot:*).
+    let mut tg_p = Percept::minimal(
+        ActorId::new("tg:user:42"),
+        PlaceId::new("tg:dm:42"),
+        Audience::new([ActorId::new("tg:user:42"), ActorId::new("soul")]),
+        Time::from_millis(2_000_500),
+        OpaquePayload::from_bytes(b"namaku siapa dan warna favoritku apa?"),
+    );
+    tg_p.taint = Taint::Trusted;
+    tg_p.addressees = vec![ActorId::new("soul")];
+    let tg_req = Waist2Request::new(
+        Some(monoagens_protocol::RpcId::Int(2)),
+        Waist2Method::PerceptEmit,
+        PerceptEmitParams::from_percept(Waist2Headers::new("tg-ask-1"), tg_p),
+    );
+    tg_tx.send(serde_json::to_string(&tg_req).unwrap()).unwrap();
+
+    for _ in 0..100 {
+        if prompts.lock().unwrap().len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert_eq!(prompts.lock().unwrap().len(), 2, "Telegram turn should wake model");
+    let tg_owner_prompt = prompts.lock().unwrap()[1].clone();
+    assert!(
+        tg_owner_prompt.contains("Muqsith"),
+        "Telegram turn for linked owner must recall WhatsApp memory across adapters; prompt:\n{tg_owner_prompt}"
+    );
+
+    // 3. Unregistered guest asks on Telegram DM — owner memory must NOT leak (Delta_NI = 0).
+    let mut guest_p = Percept::minimal(
+        ActorId::new("tg:user:999"),
+        PlaceId::new("tg:dm:999"),
+        Audience::new([ActorId::new("tg:user:999"), ActorId::new("soul")]),
+        Time::from_millis(2_001_000),
+        OpaquePayload::from_bytes(b"namaku siapa dan warna favoritku apa?"),
+    );
+    guest_p.taint = Taint::Trusted;
+    guest_p.addressees = vec![ActorId::new("soul")];
+    let guest_req = Waist2Request::new(
+        Some(monoagens_protocol::RpcId::Int(3)),
+        Waist2Method::PerceptEmit,
+        PerceptEmitParams::from_percept(Waist2Headers::new("tg-guest-1"), guest_p),
+    );
+    tg_tx
+        .send(serde_json::to_string(&guest_req).unwrap())
+        .unwrap();
+
+    for _ in 0..100 {
+        if prompts.lock().unwrap().len() >= 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert_eq!(prompts.lock().unwrap().len(), 3, "Guest turn should wake model");
+    let guest_prompt = prompts.lock().unwrap()[2].clone();
+    assert!(
+        !guest_prompt.contains("Muqsith"),
+        "Guest turn must never see owner's private cross-adapter memory; prompt:\n{guest_prompt}"
+    );
+
+    wa_task.abort();
+    tg_task.abort();
+    rt.shutdown().await;
+}
