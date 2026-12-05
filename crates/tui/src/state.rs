@@ -546,6 +546,9 @@ pub struct TuiAppState {
     pub chat_disabled_reason: Option<String>,
     /// How this TUI reaches the gateway (`hosting`, `attached`), for the status line and `/doctor`.
     pub gateway_link: String,
+    /// `true` when the live TUI runtime has no running/attached Gateway client (e.g. fresh install
+    /// after skipping Setup Wizard). Drives honest offline indicators and read-only runtime locks.
+    pub gateway_offline: bool,
     /// Effects the owner step of the latest finished turn spawned (for `turn.no_reply`).
     pub turn_effects: usize,
     /// `/approvals`, `/people`, `/policy`, `/activity`, `/events` and `/status` panels.
@@ -653,6 +656,7 @@ impl TuiAppState {
             config_error: None,
             chat_disabled_reason: None,
             gateway_link: String::new(),
+            gateway_offline: false,
             turn_effects: 0,
             gov: crate::views::GovState::default(),
             conv: crate::conv::ConvState::default(),
@@ -663,6 +667,26 @@ impl TuiAppState {
         };
         app.filter_autocomplete();
         app
+    }
+
+    /// Returns whether Gateway-runtime settings tabs should be locked read-only because no
+    /// Gateway is running and there is no configuration error needing repair.
+    #[must_use]
+    pub const fn is_runtime_settings_locked(&self) -> bool {
+        self.gateway_offline && self.config_error.is_none()
+    }
+
+    /// Opens the offline-capable Setup Wizard to configure a provider, model, and API key.
+    pub fn open_setup_wizard(&mut self) {
+        self.settings.close();
+        self.catalog.screen = Default::default();
+        let plugin_ids = crate::config::merged_plugin_ids(&self.gateway_cfg.effective_plugins());
+        self.wizard = Some(SetupWizardState::new(
+            &self.gateway_cfg,
+            self.secrets_summary.model_endpoint.as_deref(),
+            plugin_ids,
+        ));
+        self.sync_overlay_stack();
     }
 
     /// Returns whether the sidebar is currently visible for `viewport_width`.
@@ -814,6 +838,24 @@ impl TuiAppState {
     pub fn available_slash_commands(&self) -> Vec<SlashCommandItem> {
         let mut cmds = vec![
             SlashCommandItem {
+                name: "chats".to_owned(),
+                usage: "/chats".to_owned(),
+                description: "Search and switch between local chats".to_owned(),
+                current_value: Some(format!("{} chats", self.chats.chats.len())),
+                icon: "≡",
+                lab_only: false,
+                from_plugin: None,
+            },
+            SlashCommandItem {
+                name: "setup".to_owned(),
+                usage: "/setup".to_owned(),
+                description: "Open provider & API key Setup Wizard".to_owned(),
+                current_value: self.gateway_offline.then(|| "offline".to_owned()),
+                icon: "⚙",
+                lab_only: false,
+                from_plugin: None,
+            },
+            SlashCommandItem {
                 name: "new".to_owned(),
                 usage: "/new [name]".to_owned(),
                 description: "Create a new local chat (same persistent soul)".to_owned(),
@@ -937,8 +979,16 @@ impl TuiAppState {
             SlashCommandItem {
                 name: "model".to_owned(),
                 usage: "/model".to_owned(),
-                description: format!("Pick provider and model (now {})", self.model_name),
-                current_value: Some(self.model_name.clone()),
+                description: if self.gateway_offline {
+                    "Configure provider and model (Gateway offline)".to_owned()
+                } else {
+                    format!("Pick provider and model (now {})", self.model_name)
+                },
+                current_value: Some(if self.gateway_offline {
+                    "no-model".to_owned()
+                } else {
+                    self.model_name.clone()
+                }),
                 icon: "◆",
                 lab_only: false,
                 from_plugin: None,
@@ -2092,11 +2142,27 @@ impl TuiAppState {
                 self.settings.open_tab(SettingsTab::Plugins);
                 Vec::new()
             }
+            "/chats" | "/resume" => {
+                self.open_chats_palette();
+                Vec::new()
+            }
+            "/setup" => {
+                self.open_setup_wizard();
+                Vec::new()
+            }
             "/model" => {
+                if self.gateway_offline {
+                    self.open_setup_wizard();
+                    return Vec::new();
+                }
                 let provider = self.gateway_cfg.model.catalog_provider.clone();
                 self.catalog.open_picker(provider, self.model_name.clone())
             }
             "/provider" => {
+                if self.gateway_offline {
+                    self.open_setup_wizard();
+                    return Vec::new();
+                }
                 let provider = self.gateway_cfg.model.catalog_provider.clone();
                 self.catalog.open_login(provider, self.model_name.clone())
             }

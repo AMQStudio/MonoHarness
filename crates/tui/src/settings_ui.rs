@@ -94,6 +94,21 @@ fn selected_text(v: &SettingValueKind) -> String {
 }
 
 impl TuiAppState {
+    fn is_tab_locked_offline(&self, tab: SettingsTab) -> bool {
+        self.is_runtime_settings_locked()
+            && !matches!(tab, SettingsTab::Appearance | SettingsTab::Providers)
+    }
+
+    fn is_row_locked_offline(&self, row_id: &str) -> bool {
+        if !self.is_runtime_settings_locked() {
+            return false;
+        }
+        !(row_id.starts_with("tui.")
+            || row_id == "keys.edit"
+            || row_id.starts_with("provider.")
+            || row_id.starts_with("secrets."))
+    }
+
     /// Catalog providers as the Providers tab lists them.
     fn provider_summaries(&self) -> Vec<ProviderSummary> {
         self.catalog
@@ -235,12 +250,13 @@ impl TuiAppState {
         }
         if matches!(tab, SettingsTab::Providers | SettingsTab::Model)
             && !self.catalog.providers_loaded
+            && !self.gateway_offline
         {
             acts.push(AppAction::Catalog(
                 crate::catalog_ui::CatalogAction::LoadProviders,
             ));
         }
-        if tab == SettingsTab::Rbac {
+        if tab == SettingsTab::Rbac && !self.gateway_offline {
             acts.push(AppAction::Settings(SettingsAction::LoadRbacHints));
         }
         acts
@@ -258,12 +274,13 @@ impl TuiAppState {
         }
         if matches!(tab, SettingsTab::Providers | SettingsTab::Model)
             && !self.catalog.providers_loaded
+            && !self.gateway_offline
         {
             acts.push(AppAction::Catalog(
                 crate::catalog_ui::CatalogAction::LoadProviders,
             ));
         }
-        if tab == SettingsTab::Rbac {
+        if tab == SettingsTab::Rbac && !self.gateway_offline {
             acts.push(AppAction::Settings(SettingsAction::LoadRbacHints));
         }
         acts
@@ -387,6 +404,25 @@ impl TuiAppState {
             return self.handle_plugin_detail_key(key);
         }
         if self.settings.tab == SettingsTab::Rbac {
+            if self.is_tab_locked_offline(SettingsTab::Rbac) {
+                match key.code {
+                    KeyCode::Esc => self.settings.close(),
+                    KeyCode::Left => {
+                        return self.switch_settings_tab(self.settings.tab.prev());
+                    }
+                    KeyCode::Right => {
+                        return self.switch_settings_tab(self.settings.tab.next());
+                    }
+                    KeyCode::Enter | KeyCode::Char(' ') => {
+                        self.set_toast(
+                            "Gateway offline — configure a provider in Providers or run /setup first",
+                            false,
+                        );
+                    }
+                    _ => {}
+                }
+                return Vec::new();
+            }
             if key.modifiers.contains(KeyModifiers::CONTROL)
                 && matches!(key.code, KeyCode::Char('v' | 'V'))
             {
@@ -467,11 +503,25 @@ impl TuiAppState {
                     && let Some(row) = rows.get(self.settings.selected_index)
                     && let Some(pid) = row.id.strip_prefix("plugin.")
                 {
+                    if self.is_tab_locked_offline(SettingsTab::Plugins) {
+                        self.set_toast(
+                            "Gateway offline — configure a provider in Providers or run /setup first",
+                            false,
+                        );
+                        return Vec::new();
+                    }
                     return self.toggle_plugin_running(pid);
                 }
                 return self.activate_settings_row(self.settings.selected_index);
             }
             KeyCode::Char('i') if !searching => {
+                if self.is_tab_locked_offline(self.settings.tab) {
+                    self.set_toast(
+                        "Gateway offline — configure a provider in Providers or run /setup first",
+                        false,
+                    );
+                    return Vec::new();
+                }
                 if let Some(row) = rows.get(self.settings.selected_index)
                     && let Some(pid) = row.id.strip_prefix("plugin.")
                 {
@@ -481,6 +531,13 @@ impl TuiAppState {
             KeyCode::Char('d') if !searching => {
                 if let Some(row) = rows.get(self.settings.selected_index) {
                     if let Some(pid) = row.id.strip_prefix("plugin.") {
+                        if self.is_tab_locked_offline(self.settings.tab) {
+                            self.set_toast(
+                                "Gateway offline — configure a provider in Providers or run /setup first",
+                                false,
+                            );
+                            return Vec::new();
+                        }
                         self.begin_remove(pid);
                     } else if let Some(env_k) = row.id.strip_prefix("secrets.env.") {
                         return self.secret_action(
@@ -737,11 +794,22 @@ impl TuiAppState {
             return Vec::new();
         };
         let id = row.id.clone();
+        if self.is_row_locked_offline(&id) {
+            self.set_toast(
+                "Gateway offline — configure a provider in Providers or run /setup first",
+                false,
+            );
+            return Vec::new();
+        }
         if let Some(pid) = id.strip_prefix("plugin.") {
             self.open_plugin_detail(pid);
             return Vec::new();
         }
         if let Some(pid) = id.strip_prefix("provider.") {
+            if pid == "setup_wizard" || self.gateway_offline {
+                self.open_setup_wizard();
+                return Vec::new();
+            }
             let provider = Some(pid.to_owned());
             return self.catalog.open_login(provider, self.model_name.clone());
         }
@@ -750,6 +818,10 @@ impl TuiAppState {
         }
         match id.as_str() {
             "model.provider" | "model.model" => {
+                if self.gateway_offline {
+                    self.open_setup_wizard();
+                    return Vec::new();
+                }
                 let provider = self.gateway_cfg.model.catalog_provider.clone();
                 return self.catalog.open_picker(provider, self.model_name.clone());
             }
@@ -1615,9 +1687,31 @@ impl TuiAppState {
             );
         } else if is_new_rbac {
             let rbac_cfg = self.current_rbac_config();
+            let rbac_area = if self.is_tab_locked_offline(SettingsTab::Rbac) && areas.main.height >= 3
+            {
+                let banner =
+                    " Gateway offline (read-only) — configure a provider in Providers or /setup";
+                buf.set_string(
+                    areas.main.x,
+                    areas.main.y,
+                    trunc(banner, usize::from(areas.main.width)),
+                    Style::default()
+                        .fg(palette.status_yellow)
+                        .bg(palette.modal_bg)
+                        .add_modifier(Modifier::BOLD),
+                );
+                Rect::new(
+                    areas.main.x,
+                    areas.main.y + 1,
+                    areas.main.width,
+                    areas.main.height - 1,
+                )
+            } else {
+                areas.main
+            };
             self.settings
                 .rbac
-                .render(areas.main, buf, &rbac_cfg, palette, hitmap);
+                .render(rbac_area, buf, &rbac_cfg, palette, hitmap);
         } else {
             if let Some(rail_rect) = areas.rail {
                 self.render_settings_rail(rail_rect, buf, palette, hit, hitmap);
@@ -1785,6 +1879,28 @@ impl TuiAppState {
             main
         };
 
+        let opt_area = if self.is_tab_locked_offline(self.settings.tab) && opt_area.height >= 4 {
+            let banner =
+                " Gateway offline (read-only) — configure a provider in Providers or /setup";
+            buf.set_string(
+                opt_area.x,
+                opt_area.y,
+                trunc(banner, usize::from(opt_area.width)),
+                Style::default()
+                    .fg(palette.status_yellow)
+                    .bg(palette.modal_bg)
+                    .add_modifier(Modifier::BOLD),
+            );
+            Rect::new(
+                opt_area.x,
+                opt_area.y + 1,
+                opt_area.width,
+                opt_area.height - 1,
+            )
+        } else {
+            opt_area
+        };
+
         let rows = self.visible_settings_rows();
         let desc_h = if !rows.is_empty() && opt_area.height >= 6 {
             2u16
@@ -1833,24 +1949,29 @@ impl TuiAppState {
             };
             fill(buf, rect, bg, palette.fg);
 
-            let val_style = match &row.value {
-                SettingValueKind::Bool(true) => Style::default()
-                    .fg(palette.status_green)
-                    .bg(bg)
-                    .add_modifier(Modifier::BOLD),
-                SettingValueKind::Bool(false) => Style::default().fg(palette.dim).bg(bg),
-                SettingValueKind::Select(_) => Style::default().fg(palette.accent).bg(bg),
-                SettingValueKind::Action(_) => Style::default()
-                    .fg(palette.accent)
-                    .bg(bg)
-                    .add_modifier(Modifier::BOLD),
-                SettingValueKind::MaskedSecret { is_set: true } => {
-                    Style::default().fg(palette.status_green).bg(bg)
+            let locked = self.is_row_locked_offline(&row.id);
+            let val_style = if locked {
+                Style::default().fg(palette.dim).bg(bg)
+            } else {
+                match &row.value {
+                    SettingValueKind::Bool(true) => Style::default()
+                        .fg(palette.status_green)
+                        .bg(bg)
+                        .add_modifier(Modifier::BOLD),
+                    SettingValueKind::Bool(false) => Style::default().fg(palette.dim).bg(bg),
+                    SettingValueKind::Select(_) => Style::default().fg(palette.accent).bg(bg),
+                    SettingValueKind::Action(_) => Style::default()
+                        .fg(palette.accent)
+                        .bg(bg)
+                        .add_modifier(Modifier::BOLD),
+                    SettingValueKind::MaskedSecret { is_set: true } => {
+                        Style::default().fg(palette.status_green).bg(bg)
+                    }
+                    SettingValueKind::MaskedSecret { is_set: false } => {
+                        Style::default().fg(palette.status_yellow).bg(bg)
+                    }
+                    _ => Style::default().fg(palette.muted).bg(bg),
                 }
-                SettingValueKind::MaskedSecret { is_set: false } => {
-                    Style::default().fg(palette.status_yellow).bg(bg)
-                }
-                _ => Style::default().fg(palette.muted).bg(bg),
             };
             let val_str = value_text(&row.value);
             let row_cols = usize::from(row_w);
@@ -1865,7 +1986,10 @@ impl TuiAppState {
             } else {
                 ""
             };
-            let mode_badge = row.apply_mode.map_or("", ApplyMode::badge);
+            let mode_badge = match row.apply_mode {
+                Some(ApplyMode::RestartRequired) => "[Restart]",
+                _ => "",
+            };
             let badge_cols = if !adv_badge.is_empty() && !mode_badge.is_empty() {
                 adv_badge.len() + 1 + mode_badge.len() + 1
             } else if !adv_badge.is_empty() {
@@ -1883,9 +2007,15 @@ impl TuiAppState {
             let label_fit = trunc(&row.label, label_max);
             let label_pad = label_max.saturating_sub(UnicodeWidthStr::width(label_fit.as_str()));
             let label_style = Style::default()
-                .fg(if is_sel { palette.accent } else { palette.fg })
+                .fg(if locked {
+                    palette.dim
+                } else if is_sel {
+                    palette.accent
+                } else {
+                    palette.fg
+                })
                 .bg(bg)
-                .add_modifier(if is_sel {
+                .add_modifier(if is_sel && !locked {
                     Modifier::BOLD
                 } else {
                     Modifier::empty()
@@ -1916,13 +2046,11 @@ impl TuiAppState {
                     ));
                 }
                 if !mode_badge.is_empty() {
-                    let mode_fg = match row.apply_mode {
-                        Some(ApplyMode::Live) => palette.status_green,
-                        Some(ApplyMode::RestartRequired) => palette.status_yellow,
-                        None => palette.dim,
-                    };
                     spans.push(Span::styled(" ", Style::default().bg(bg)));
-                    spans.push(Span::styled(mode_badge, Style::default().fg(mode_fg).bg(bg)));
+                    spans.push(Span::styled(
+                        mode_badge,
+                        Style::default().fg(palette.status_yellow).bg(bg),
+                    ));
                 }
             }
             spans.push(Span::styled(" ", Style::default().bg(bg)));
@@ -1972,16 +2100,12 @@ impl TuiAppState {
                 ));
                 used += tag.len();
             }
-            if let Some(mode) = sel_row.apply_mode {
-                let badge = mode.badge();
-                let fg = match mode {
-                    ApplyMode::Live => palette.status_green,
-                    ApplyMode::RestartRequired => palette.status_yellow,
-                };
+            if matches!(sel_row.apply_mode, Some(ApplyMode::RestartRequired)) {
+                let badge = ApplyMode::RestartRequired.badge();
                 footer_spans.push(Span::styled(
                     format!("{badge} "),
                     Style::default()
-                        .fg(fg)
+                        .fg(palette.status_yellow)
                         .bg(palette.modal_bg)
                         .add_modifier(Modifier::BOLD),
                 ));

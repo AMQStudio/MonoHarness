@@ -7,9 +7,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemePreset {
+    /// # Terminal (Native)
+    /// Match your terminal's native background and ANSI palette
+    #[default]
+    Terminal,
     /// # Titanium (Dark)
     /// Dark titanium palette
-    #[default]
     Titanium,
     /// # Slate (Mono Dark)
     /// Monochrome dark slate palette
@@ -24,12 +27,19 @@ pub enum ThemePreset {
 
 impl ThemePreset {
     /// All available presets in cycle order.
-    pub const ALL: [Self; 4] = [Self::Titanium, Self::Slate, Self::Terracotta, Self::Light];
+    pub const ALL: [Self; 5] = [
+        Self::Terminal,
+        Self::Titanium,
+        Self::Slate,
+        Self::Terracotta,
+        Self::Light,
+    ];
 
     /// Display label for UI menus and previews.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Terminal => "Terminal (Native)",
             Self::Titanium => "Titanium (Dark)",
             Self::Slate => "Slate (Mono Dark)",
             Self::Terracotta => "Terracotta (Warm Dark)",
@@ -41,6 +51,7 @@ impl ThemePreset {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Terminal => "terminal",
             Self::Titanium => "titanium",
             Self::Slate => "slate",
             Self::Terracotta => "terracotta",
@@ -52,10 +63,11 @@ impl ThemePreset {
     #[must_use]
     pub const fn next(self) -> Self {
         match self {
+            Self::Terminal => Self::Titanium,
             Self::Titanium => Self::Slate,
             Self::Slate => Self::Terracotta,
             Self::Terracotta => Self::Light,
-            Self::Light => Self::Titanium,
+            Self::Light => Self::Terminal,
         }
     }
 }
@@ -131,6 +143,30 @@ impl ThemePalette {
         }
 
         match preset {
+            ThemePreset::Terminal => Self {
+                no_color: false,
+                bg: Color::Reset,
+                fg: Color::Reset,
+                dim: Color::DarkGray,
+                muted: Color::Gray,
+                accent: Color::Cyan,
+                accent_fg: Color::Black,
+                bubble_bg: Color::DarkGray,
+                bubble_fg: Color::White,
+                sidebar_bg: Color::Reset,
+                status_bg: Color::Reset,
+                modal_bg: Color::Reset,
+                selection_bg: Color::DarkGray,
+                separator: Color::DarkGray,
+                status_green: Color::Green,
+                status_yellow: Color::Yellow,
+                status_red: Color::Red,
+                lab_badge_bg: Color::Yellow,
+                lab_badge_fg: Color::Black,
+                approval_bar: Color::Yellow,
+                shimmer_hi: Color::Cyan,
+                shimmer_lo: Color::Blue,
+            },
             ThemePreset::Titanium => Self {
                 no_color: false,
                 bg: Color::Rgb(15, 17, 23),

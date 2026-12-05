@@ -477,7 +477,7 @@ fn slash_search_and_ctrl_k_palette_auto_reveal_advanced_settings_and_render_appl
     let mut state = make_state(&dir);
     let palette = ThemePalette::for_preset_with_no_color(ThemePreset::Titanium, true);
 
-    // 1. Live vs Restart required badges render directly from schema metadata on rows and footer.
+    // 1. Live rows stay clean (no [Live] spam); RestartRequired rows show [Restart] + [Restart required].
     state.open_settings_row(SettingsTab::SoulBrain, "soul.language");
     let mut harness = TuiTestHarness::new(110, 32);
     let mut hit = HitRegions::default();
@@ -485,13 +485,14 @@ fn slash_search_and_ctrl_k_palette_auto_reveal_advanced_settings_and_render_appl
         hit.clear();
         state.render_settings_overlay(area, buf, &palette, &mut hit);
     });
-    harness.assert_text_in_rect(hit.settings_area, "[Live]");
+    assert!(!harness.rect_text(hit.settings_area).contains("[Live]"));
 
     state.open_settings_row(SettingsTab::Runtime, "runtime.action_timeout_ms");
     harness.draw_with(|area, buf| {
         hit.clear();
         state.render_settings_overlay(area, buf, &palette, &mut hit);
     });
+    harness.assert_text_in_rect(hit.settings_area, "[Restart]");
     harness.assert_text_in_rect(hit.settings_area, "[Restart required]");
     harness.assert_text_in_rect(hit.settings_area, "[Advanced]");
 
@@ -622,4 +623,67 @@ fn typed_editors_and_dynamic_schema_descriptor_work_without_hand_coded_rows() {
     assert!(state.settings.confirm.is_some(), "remove must ask confirmation first");
     state.handle_key_event(key_press(KeyCode::Char('n'), KeyModifiers::NONE));
     assert!(state.settings.confirm.is_none());
+}
+
+#[test]
+fn offline_gateway_locks_runtime_tabs_and_keeps_appearance_and_providers_editable() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("temp dir");
+    let mut state = make_state(&dir);
+    state.gateway_offline = true;
+    let palette = ThemePalette::for_preset_with_no_color(ThemePreset::Terminal, true);
+    let mut harness = TuiTestHarness::new(110, 32);
+    let mut hit = HitRegions::default();
+
+    // 1. Appearance tab remains editable offline (no offline lock banner).
+    state.open_settings_row(SettingsTab::Appearance, "tui.mouse_support");
+    harness.draw_with(|area, buf| {
+        hit.clear();
+        state.render_settings_overlay(area, buf, &palette, &mut hit);
+    });
+    assert!(!harness.rect_text(hit.settings_area).contains("Gateway offline (read-only)"));
+    let before_mouse = state.prefs.mouse_support;
+    state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    assert_ne!(state.prefs.mouse_support, before_mouse);
+
+    // 2. Providers tab remains editable offline and opens Setup Wizard cleanly.
+    state.open_settings_row(SettingsTab::Providers, "provider.setup_wizard");
+    harness.draw_with(|area, buf| {
+        hit.clear();
+        state.render_settings_overlay(area, buf, &palette, &mut hit);
+    });
+    assert!(!harness.rect_text(hit.settings_area).contains("Gateway offline (read-only)"));
+    state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(state.wizard.is_some(), "Setup Wizard must open from offline Providers tab");
+    state.wizard = None;
+
+    // 3. Gateway-runtime tabs render the offline banner and block edits with a calm non-error toast.
+    for (tab, row_id) in [
+        (SettingsTab::SoulBrain, "soul.language"),
+        (SettingsTab::Model, "model.model"),
+        (SettingsTab::Valve, "valve.mode"),
+    ] {
+        state.toast = None;
+        state.open_settings_row(tab, row_id);
+        harness.draw_with(|area, buf| {
+            hit.clear();
+            state.render_settings_overlay(area, buf, &palette, &mut hit);
+        });
+        harness.assert_text_in_rect(hit.settings_area, "Gateway offline (read-only)");
+        state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(state.settings.editing.is_none(), "{row_id} must stay locked offline");
+        assert!(state.settings.selector.is_none(), "{row_id} selector must stay locked offline");
+        let toast = state.toast.as_ref().expect("calm offline notice toast");
+        assert!(!toast.is_error, "offline lock toast must not be an error: {toast:?}");
+        assert!(toast.text.contains("Gateway offline"), "{toast:?}");
+    }
+
+    // 4. Config error unlocks runtime tabs so malformed monoagens.toml can still be repaired.
+    state.set_config_error("bad value".to_owned(), Some("soul.language".to_owned()));
+    assert!(!state.is_runtime_settings_locked());
+    state.open_settings_row(SettingsTab::SoulBrain, "soul.language");
+    harness.draw_with(|area, buf| {
+        hit.clear();
+        state.render_settings_overlay(area, buf, &palette, &mut hit);
+    });
+    assert!(!harness.rect_text(hit.settings_area).contains("Gateway offline (read-only)"));
 }

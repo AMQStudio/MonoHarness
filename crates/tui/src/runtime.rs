@@ -411,6 +411,7 @@ async fn connect_gateway(
 ) -> Option<Arc<dyn GatewayClient>> {
     match boot_gateway(inputs.loaded, inputs.options, inputs.provider_override.clone(), inputs.tx.clone()).await {
         Ok(client) => {
+            state.gateway_offline = false;
             state.gateway_link = match client.kind() {
                 ClientKind::Hosting => "hosting",
                 ClientKind::Attached => "attached",
@@ -454,6 +455,7 @@ async fn connect_gateway(
             Some(client)
         }
         Err(err) => {
+            state.gateway_offline = true;
             state.set_toast(err.clone(), true);
             state.push_timeline_item(
                 &state.chats.active_chat_id.clone(),
@@ -490,6 +492,7 @@ async fn run_tui_event_loop(
         };
         client = connect_gateway(state, &mut inputs, &mut follower).await;
     }
+    state.gateway_offline = client.is_none();
 
     let (key_tx, mut key_rx) = mpsc::unbounded_channel::<Event>();
     std::thread::spawn(move || {
@@ -774,7 +777,12 @@ async fn handle_app_action(
             Some(c) => {
                 tokio::spawn(crate::catalog_ui::run_action(action, Arc::clone(c), tx.clone()));
             }
-            None => state.set_toast("The gateway is not running", true),
+            None => {
+                if !matches!(action, crate::catalog_ui::CatalogAction::LoadProviders) {
+                    state.open_setup_wizard();
+                    state.set_toast("Gateway offline — configure a provider in Setup Wizard", false);
+                }
+            }
         },
         AppAction::RunDoctor => {
             let input = DoctorInput {
@@ -1170,6 +1178,7 @@ async fn try_boot_after_reload(
 ) {
     if client.is_none() && reload_config(state, inputs.loaded, inputs.options) {
         *client = connect_gateway(state, inputs, follower).await;
+        state.gateway_offline = client.is_none();
         if client.is_some() {
             state.set_toast("Gateway booted", false);
         }

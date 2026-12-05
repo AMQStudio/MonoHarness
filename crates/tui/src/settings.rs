@@ -1174,6 +1174,17 @@ fn build_tab_rows_unfiltered(tab: SettingsTab, ctx: &RowsCtx<'_>) -> Vec<Setting
         }
         SettingsTab::Providers => {
             let mut out = Vec::new();
+            if ctx.providers.is_empty() {
+                out.push(make_row(
+                    "provider.setup_wizard",
+                    "Providers",
+                    "Configure Provider (Setup Wizard)",
+                    "Choose a provider, model, and API key in the Setup Wizard",
+                    V::Action("Open Setup".to_owned()),
+                    SettingTier::Primary,
+                    None,
+                ));
+            }
             let (configured, available): (Vec<_>, Vec<_>) =
                 ctx.providers.iter().partition(|p| p.logged_in);
             for (group, list) in [("Configured", configured), ("Available", available)] {

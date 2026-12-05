@@ -130,7 +130,10 @@ impl TuiAppState {
             } else {
                 ""
             };
-            let mode_tag = row.apply_mode.map_or("", monoagens_gateway::ApplyMode::badge);
+            let mode_tag = match row.apply_mode {
+                Some(monoagens_gateway::ApplyMode::RestartRequired) => "[Restart required]",
+                _ => "",
+            };
             let detail = if mode_tag.is_empty() {
                 format!("{tier_tag}{}", row.description)
             } else {
@@ -153,6 +156,45 @@ impl TuiAppState {
         }
         let mut palette = Palette::new(items);
         palette.view_rows = (20u16.min(self.last_viewport.height)).saturating_sub(4).max(1) as usize;
+        self.ux.palette = Some(palette);
+        self.overlays.raise_or_push(OverlayEntry {
+            id: OverlayId::Palette,
+            blocks_chat: true,
+            dim_backdrop: true,
+            sub_input_active: true,
+        });
+    }
+
+    /// Opens the fuzzy palette scoped exclusively to local chats (`/chats`, `/resume`).
+    pub fn open_chats_palette(&mut self) {
+        let items: Vec<PaletteItem> = crate::chat_search::visible_chats(
+            &self.chats,
+            &self.timelines,
+            None,
+        )
+        .into_iter()
+        .map(|chat| {
+            let label = if chat.pinned {
+                format!("* {}", chat.title)
+            } else {
+                chat.title.clone()
+            };
+            let detail = if chat.id == self.chats.active_chat_id {
+                format!("active · {}", chat.place_id)
+            } else {
+                chat.place_id.clone()
+            };
+            PaletteItem {
+                kind: "chat",
+                label,
+                detail,
+                target: PaletteTarget::Chat(chat.id.clone()),
+            }
+        })
+        .collect();
+        let mut palette = Palette::new(items);
+        palette.view_rows =
+            (20u16.min(self.last_viewport.height)).saturating_sub(4).max(1) as usize;
         self.ux.palette = Some(palette);
         self.overlays.raise_or_push(OverlayEntry {
             id: OverlayId::Palette,

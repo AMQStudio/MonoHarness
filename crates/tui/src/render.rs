@@ -252,6 +252,7 @@ fn fill_bg(buf: &mut Buffer, area: Rect, bg: ratatui::style::Color, fg: ratatui:
 
 enum SidebarRow {
     Header(String),
+    Empty(String),
     Spacer,
     Chat { id: String, title: String, active: bool },
     Plugin { id: String, kind: PluginKind, state: PluginUiState },
@@ -343,20 +344,17 @@ fn render_sidebar(
     rows.push(SidebarRow::Spacer);
     rows.push(SidebarRow::Header(format!("{} PLUGINS", glyphs.tab_model)));
 
-    let visible_plugins: Vec<_> = {
-        let installed: Vec<_> = state.plugins.iter().filter(|p| p.installed).collect();
-        if installed.is_empty() {
-            state.plugins.iter().take(4).collect()
-        } else {
-            installed
+    let installed: Vec<_> = state.plugins.iter().filter(|p| p.installed).collect();
+    if installed.is_empty() {
+        rows.push(SidebarRow::Empty("(none installed)".to_owned()));
+    } else {
+        for plugin in installed {
+            rows.push(SidebarRow::Plugin {
+                id: plugin.id.clone(),
+                kind: plugin.kind,
+                state: plugin.state.clone(),
+            });
         }
-    };
-    for plugin in visible_plugins {
-        rows.push(SidebarRow::Plugin {
-            id: plugin.id.clone(),
-            kind: plugin.kind,
-            state: plugin.state.clone(),
-        });
     }
 
     if state.lab_mode {
@@ -388,6 +386,16 @@ fn render_sidebar(
                             .fg(palette.dim)
                             .bg(palette.sidebar_bg)
                             .add_modifier(Modifier::BOLD),
+                    )],
+                );
+            }
+            SidebarRow::Empty(label) => {
+                put_line(
+                    buf,
+                    y,
+                    vec![Span::styled(
+                        format!("  {}", truncate_to_width(label, inner_w.saturating_sub(2))),
+                        Style::default().fg(palette.dim).bg(palette.sidebar_bg),
                     )],
                 );
             }
@@ -838,30 +846,41 @@ fn render_chat_feed(
         for _ in 0..top_pad {
             rendered_lines.push(Line::default());
         }
-        let header = format!(
-            "  {} {} · ready",
-            glyphs.tab_plugins, state.gateway_cfg.soul.name
-        );
+        let offline = state.gateway_offline && state.config_error.is_none();
+        let (header, header_fg, subtitle, tips) = if offline {
+            (
+                format!("  {} {} · offline", glyphs.dot_off, state.gateway_cfg.soul.name),
+                palette.status_yellow,
+                "  No provider configured yet — run /setup or /settings → Providers to connect",
+                format!(
+                    "  {} /setup · {} /settings · Ctrl+K palette · /chats · Ctrl+B sidebar",
+                    glyphs.arrow_right, glyphs.tab_runtime
+                ),
+            )
+        } else {
+            (
+                format!("  {} {} · ready", glyphs.tab_plugins, state.gateway_cfg.soul.name),
+                palette.accent,
+                "  Ready to chat — type a message, drop a file, or try /settings",
+                format!(
+                    "  {} Start chatting · /chats · /new · /settings · Ctrl+K palette · Ctrl+B sidebar",
+                    glyphs.arrow_right
+                ),
+            )
+        };
         rendered_lines.push(Line::from(Span::styled(
             truncate_to_width(&header, content_w),
             Style::default()
-                .fg(palette.accent)
+                .fg(header_fg)
                 .add_modifier(Modifier::BOLD),
         )));
-        for wline in wrap_text_lines(
-            "  Ready to chat — type a message, drop a file, or try /settings",
-            content_w,
-        ) {
+        for wline in wrap_text_lines(subtitle, content_w) {
             rendered_lines.push(Line::from(Span::styled(
                 wline,
                 Style::default().fg(palette.fg),
             )));
         }
         rendered_lines.push(Line::default());
-        let tips = format!(
-            "  {} Start chatting · {} /new · {} /attach · {} /settings · {} drag to copy · Ctrl+B sidebar",
-            glyphs.arrow_right, glyphs.tab_plugins, glyphs.bullet, glyphs.tab_runtime, glyphs.info
-        );
         for wline in wrap_text_lines(&tips, content_w) {
             rendered_lines.push(Line::from(Span::styled(
                 wline,
@@ -1091,6 +1110,40 @@ fn render_status_bar(
     fill_bg(buf, area, palette.status_bg, palette.muted);
     let glyphs = ChromeGlyphs::for_mode(state.prefs.icons);
     let mut spans: Vec<Span<'static>> = Vec::new();
+    let offline = state.gateway_offline && state.config_error.is_none();
+    let compact = area.width < MIN_SIDEBAR_COLS;
+    if offline {
+        spans.push(Span::styled(
+            format!(" {} ", glyphs.dot_off),
+            Style::default()
+                .fg(palette.status_yellow)
+                .bg(palette.status_bg),
+        ));
+        spans.push(Span::styled(
+            "offline · no-model".to_owned(),
+            Style::default()
+                .fg(palette.status_yellow)
+                .bg(palette.status_bg),
+        ));
+        if !compact {
+            spans.push(Span::styled(
+                format!(
+                    " · {} {}",
+                    glyphs.arrow_right,
+                    sanitize(&state.chats.active_chat().title, false)
+                ),
+                Style::default().fg(palette.dim).bg(palette.status_bg),
+            ));
+            spans.push(Span::styled(
+                " · /setup to configure".to_owned(),
+                Style::default().fg(palette.dim).bg(palette.status_bg),
+            ));
+        }
+        let line = Line::from(spans);
+        buf.set_line(area.x, area.y, &line, area.width);
+        return;
+    }
+
     if state.is_busy() {
         let spinner = effects.spinner_glyph(state.prefs.motion);
         let elapsed = TuiAppState::format_elapsed(Duration::from_millis(state.thinking_elapsed_ms));
@@ -1113,7 +1166,6 @@ fn render_status_bar(
         Style::default().fg(palette.fg).bg(palette.status_bg),
     ));
 
-    let compact = area.width < MIN_SIDEBAR_COLS;
     if state.prefs.show_valve_badge && !compact {
         spans.push(Span::styled(
             format!(" · {} Valve: {}", glyphs.tab_valve, state.valve_mode),
@@ -1383,9 +1435,9 @@ fn render_composer(
         let hint = if state.is_busy()
             || state.slash_menu_open()
         {
-            " esc to cancel · enter send · shift+enter newline · / commands · ctrl+b sidebar · ctrl+v paste"
+            " esc cancel · enter send · / commands · ctrl+k palette · ctrl+b sidebar · ctrl+v paste"
         } else {
-            " esc to clear · enter send · shift+enter newline · / commands · ctrl+b sidebar · ctrl+v paste"
+            " esc clear · enter send · shift+enter newline · / commands · ctrl+k palette · ctrl+b sidebar"
         };
         buf.set_string(
             area.x,

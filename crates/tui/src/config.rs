@@ -57,13 +57,13 @@ impl MessageLayout {
 pub enum SidebarMode {
     /// # Auto (>= 120 cols)
     /// Show sidebar when terminal is >= 120 columns
-    #[default]
     Auto,
     /// # Open
     /// Always keep sidebar open
     Open,
     /// # Closed
     /// Always keep sidebar hidden
+    #[default]
     Closed,
 }
 
@@ -210,7 +210,7 @@ const fn default_autocomplete_limit() -> usize {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TuiPreferences {
     /// # Theme
-    /// Color palette (Titanium, Slate, Terracotta, Light).
+    /// Color palette (Terminal, Titanium, Slate, Terracotta, Light).
     #[serde(default)]
     #[schemars(extend("x-subsection" = "Theme & Layout", "x-tier" = "primary"))]
     pub theme: ThemePreset,
@@ -297,9 +297,9 @@ pub struct TuiPreferences {
 impl Default for TuiPreferences {
     fn default() -> Self {
         Self {
-            theme: ThemePreset::Titanium,
+            theme: ThemePreset::Terminal,
             message_layout: MessageLayout::Chat,
-            sidebar: SidebarMode::Auto,
+            sidebar: SidebarMode::Closed,
             motion: MotionMode::Full,
             shimmer: ShimmerMode::Classic,
             icons: IconMode::Symbols,

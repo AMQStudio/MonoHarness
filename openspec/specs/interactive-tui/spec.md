@@ -7,11 +7,15 @@ TBD - created by archiving change interactive-tui. Update Purpose after archive.
 ## Requirements
 
 ### Requirement: Default Interactive Chat TUI with Borderless Aesthetics and Local `CHATS` Sidebar
-Invoking `monoagens` without a subcommand in an interactive TTY (or `monoagens tui`) SHALL launch a pure-Rust `ratatui` + `crossterm` + `tachyonfx` chat TUI with right-aligned dark user bubbles (no `You`/`Mono` labels in 1:1 local chats), left-aligned replies, inline `/` autocomplete, generic Valve approval cards, and a `Ctrl+B` sidebar showing local `CHATS` (one persistent soul) and `PLUGINS`.
+Invoking `monoagens` without a subcommand in an interactive TTY (or `monoagens tui`) SHALL launch a pure-Rust `ratatui` + `crossterm` + `tachyonfx` chat TUI defaulting to `ThemePreset::Terminal` (`Color::Reset` canvas + ANSI colors) and `SidebarMode::Closed` full-width layout, with `/` autocomplete, a discoverable `Ctrl+K` palette, `/chats`/`/resume`, `/setup`, and an optional `Ctrl+B` sidebar showing local `CHATS` and installed `PLUGINS`.
 
 #### Scenario: Local chats render with right-aligned dark user bubbles and toggleable sidebar
-- **WHEN** the TUI renders a local 1:1 chat exchange on a wide viewport (`>= 120` columns) and then toggles the sidebar with `Ctrl+B`
-- **THEN** the user message renders right-aligned in a dark bubble without a `You` label, Mono's reply renders left-aligned without a `Mono` label, the left sidebar displays `CHATS` and `PLUGINS` when open, and `Ctrl+B` hides and restores the sidebar cleanly.
+- **WHEN** the TUI renders a local 1:1 chat exchange on a wide viewport (`>= 120` columns) with default preferences and no plugins installed, and then toggles the sidebar with `Ctrl+B`
+- **THEN** the default theme is `ThemePreset::Terminal` (`Color::Reset` canvas), the sidebar starts closed (`SidebarMode::Closed`), the user message renders right-aligned without a `You` label, Mono's reply renders left-aligned without a `Mono` label, `Ctrl+B` opens the sidebar showing `CHATS` and a quiet `(none installed)` empty state under `PLUGINS` (never fabricating uninstalled presets with red dots), and pressing `Ctrl+B` again hides it cleanly.
+
+#### Scenario: Switching chats without opening the sidebar via `/chats` or `/resume`
+- **WHEN** the user runs `/chats` or `/resume` with multiple local chats while the sidebar is closed
+- **THEN** a chat-filtered fuzzy picker opens allowing selection and switching of the active chat without opening the sidebar.
 
 ### Requirement: Three-Color Live Plugin Status Indicators and Kind Badges
 The `PLUGINS` sidebar and `/settings -> Plugins` view SHALL display every plugin's kind (`Adapter` or `Capabilities`) alongside a three-state color indicator: **green** for running/connected, **yellow** for starting or stopping transitions, and **red** for stopped, disabled, or failed.
@@ -54,3 +58,10 @@ The TUI SHALL support `/attach <path>`, `/detach [id]`, `Ctrl+V` clipboard image
 #### Scenario: Native media and long text attach directly while PDFs and non-media files respect active plugins
 - **WHEN** a user pastes an image, long multi-line text, a PDF, and a `.jar` file with plugins stopped vs. `pdf-reader` and `workspace` running
 - **THEN** the image and long text become numbered preview cards in both cases, the PDF attaches as a `📄 #N` card when `pdf-reader` is running (and is refused when neither `pdf-reader` nor `workspace` is running), and the `.jar` is copied into the soul's workspace sandbox and inserted as `inbox/<name>` only when `workspace` is running.
+
+### Requirement: Honest Offline Status and Read-Only Runtime Lock in `/settings`
+When the Gateway is offline without a config error (`gateway_offline && config_error.is_none()`), the welcome screen and status band SHALL show offline/no-model status; `Appearance` and `Providers` SHALL remain editable; `/setup`, `/provider`, `/model`, and provider rows SHALL open the offline Setup Wizard without `! The gateway is not running` errors; and Gateway-runtime tabs SHALL render locked read-only with an offline banner.
+
+#### Scenario: Offline Gateway displays honest status and locks runtime settings tabs without error toasts
+- **WHEN** the TUI runs with `gateway_offline = true` and `config_error = None` (e.g., after skipping Setup Wizard on a fresh install)
+- **THEN** the welcome screen and status band show offline/no-model status instead of `ready` or a green dot, `Appearance` and `Providers` remain editable, Gateway-runtime tabs display an offline lock banner and block edits calmly without red error toasts, and `/model`, `/provider`, or `/setup` open the Setup Wizard cleanly.

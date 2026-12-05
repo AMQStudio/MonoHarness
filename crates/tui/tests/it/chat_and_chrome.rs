@@ -211,7 +211,13 @@ fn viewport_responsiveness_narrow_short_tiny_and_clean_chrome_glyphs() {
     send_msg(&mut state, "hello 🌟 world");
     state.on_assistant_reply(None, None, "reply with emoji 🎉\n# Heading\n- bullet".into(), 12);
 
-    // Normal 120x24: sidebar visible, markdown rendered, emoji in content preserved.
+    // Default SidebarMode::Closed keeps 120x24 full-width; opening sidebar displays installed plugins.
+    let full_width = render_text(&state, 120, 24);
+    assert!(full_width.contains("Heading"));
+    assert!(!full_width.contains("whatsapp"));
+    assert!(full_width.contains("🎉"));
+
+    state.prefs.sidebar = SidebarMode::Auto;
     let normal = render_text(&state, 120, 24);
     assert!(normal.contains("Heading"));
     assert!(normal.contains("whatsapp"));
@@ -245,7 +251,9 @@ fn drag_select_copy_attachment_png_dimensions_sidebar_ctrl_b_and_prefs_persisten
     png.extend_from_slice(&240u32.to_be_bytes());
     assert_eq!(parse_image_dimensions(&png), Some((320, 240)));
 
-    // Sidebar toggle via Ctrl+B (SidebarMode::Auto is visible at >= 120 cols).
+    // Sidebar toggle via Ctrl+B (SidebarMode::Closed is default; Ctrl+B opens then closes).
+    assert!(!state.sidebar_visible(120));
+    state.handle_key_event(key_press(KeyCode::Char('b'), KeyModifiers::CONTROL));
     assert!(state.sidebar_visible(120));
     state.handle_key_event(key_press(KeyCode::Char('b'), KeyModifiers::CONTROL));
     assert!(!state.sidebar_visible(120));
@@ -323,4 +331,65 @@ fn drag_select_copy_attachment_png_dimensions_sidebar_ctrl_b_and_prefs_persisten
         SidebarMode::Open,
         ThemePreset::Terracotta,
     );
+}
+
+#[test]
+fn terminal_theme_default_honest_empty_sidebar_chats_picker_and_offline_mode() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let (mut state, _) = make_state(&dir);
+
+    // 1. Default theme is Terminal (Color::Reset canvas) and sidebar starts Closed.
+    assert_eq!(state.prefs.theme, ThemePreset::Terminal);
+    assert_eq!(state.prefs.sidebar, SidebarMode::Closed);
+    let pal = monoagens_tui::ThemePalette::for_preset_with_no_color(ThemePreset::Terminal, false);
+    assert_eq!(pal.bg, ratatui::style::Color::Reset);
+    assert_eq!(pal.fg, ratatui::style::Color::Reset);
+    assert_eq!(pal.modal_bg, ratatui::style::Color::Reset);
+
+    // 2. Opening sidebar with no installed plugins shows "(none installed)", never fake red presets.
+    state.prefs.sidebar = SidebarMode::Open;
+    let with_sidebar = render_text(&state, 120, 24);
+    assert!(with_sidebar.contains("(none installed)"), "{with_sidebar}");
+    assert!(!with_sidebar.contains("telegram (Adapter)"), "{with_sidebar}");
+    assert!(!with_sidebar.contains("whatsapp (Adapter)"), "{with_sidebar}");
+    state.prefs.sidebar = SidebarMode::Closed;
+
+    // 3. /chats and /resume open a chat-only fuzzy picker and switch active chat while sidebar is closed.
+    state.execute_slash_command("/new Work Notes");
+    assert_eq!(state.chats.chats.len(), 2);
+    let first_id = state.chats.chats[0].id.clone();
+    state.execute_slash_command("/chats");
+    assert!(state.ux.palette.is_some());
+    assert!(
+        state
+            .ux
+            .palette
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .all(|i| i.kind == "chat")
+    );
+    // Filter for the first chat ("New Chat") and press Enter.
+    for c in "New Chat".chars() {
+        state.handle_key_event(key_press(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(state.ux.palette.is_none());
+    assert_eq!(state.chats.active_chat_id, first_id);
+
+    // 4. Offline mode renders honest welcome + status band and routes /model, /provider, /setup to Wizard.
+    state.gateway_offline = true;
+    let offline_view = render_text(&state, 120, 24);
+    assert!(offline_view.contains("offline"), "{offline_view}");
+    assert!(offline_view.contains("no-model"), "{offline_view}");
+    assert!(!offline_view.contains("· ready"), "{offline_view}");
+    assert!(offline_view.contains("ctrl+k palette"), "{offline_view}");
+
+    for cmd in ["/model", "/provider", "/setup"] {
+        state.wizard = None;
+        let acts = state.execute_slash_command(cmd);
+        assert!(acts.is_empty(), "{cmd} offline should not emit RPC actions");
+        assert!(state.wizard.is_some(), "{cmd} offline should open Setup Wizard");
+    }
 }
