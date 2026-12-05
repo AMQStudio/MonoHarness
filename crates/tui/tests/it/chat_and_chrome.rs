@@ -490,3 +490,156 @@ fn inline_interaction_cards_secret_masking_paste_qr_rendering_and_cancel() {
     );
     assert!(state.active_interaction.is_none());
 }
+
+#[test]
+fn setup_wizard_supports_unlisted_custom_provider_endpoint_and_saves_named_custom_table() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let (mut state, _) = make_state(&dir);
+
+    // Open Setup Wizard via /setup.
+    let _ = state.execute_slash_command("/setup");
+    assert!(state.wizard.is_some());
+
+    // Search for an unlisted provider ("palepale"): falls back to + Custom Provider and pre-fills name.
+    type_str(&mut state, "palepale");
+    let view1 = render_text(&state, 100, 26);
+    assert!(view1.contains("+ Custom Provider"), "{view1}");
+    state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+
+    // Step 2: Base URL + pre-filled custom provider name + dialect toggle -> saves immediately on Enter!
+    let view_ep = render_text(&state, 100, 26);
+    assert!(view_ep.contains("Base URL"), "{view_ep}");
+    assert!(view_ep.contains("palepale"), "{view_ep}");
+    state.handle_paste("https://api.palepale.example/v1");
+    state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    let after_ep = std::fs::read_to_string(&state.paths.config_path).expect("saved after StepEndpoint");
+    assert!(after_ep.contains("[providers.custom.palepale]"), "{after_ep}");
+
+    // Step 2b: API key (optional) + Ctrl+S -> saves key to secrets.toml immediately!
+    state.handle_paste("pp-secret-key-123");
+    state.handle_key_event(key_press(KeyCode::Char('s'), KeyModifiers::CONTROL));
+    let after_key = std::fs::read_to_string(&state.paths.secrets_path).expect("saved after StepKey");
+    assert!(after_key.contains("pp-secret-key-123"), "{after_key}");
+
+    // Step 3: Custom model name -> saves [model] immediately before Step 4!
+    type_str(&mut state, "palepale-pro-1");
+    state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    let after_model = std::fs::read_to_string(&state.paths.config_path).expect("saved after StepModel");
+    assert!(after_model.contains("model = \"palepale-pro-1\""), "{after_model}");
+
+    // Step 4: Even skipping plugins with Esc keeps every progressively saved setting intact!
+    let finish_acts = state.handle_key_event(key_press(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(
+        finish_acts
+            .iter()
+            .any(|a| matches!(a, AppAction::CompleteSetupWizard)),
+        "expected CompleteSetupWizard on Esc skip, got {finish_acts:?}"
+    );
+    assert!(state.wizard.is_none());
+
+    // Verify `[providers.custom.palepale]` & `[model]` written to monoagens.toml, key to secrets.toml.
+    let cfg_disk = std::fs::read_to_string(&state.paths.config_path).expect("read monoagens.toml");
+    assert!(
+        cfg_disk.contains("[providers.custom.palepale]"),
+        "expected named custom provider table: {cfg_disk}"
+    );
+    assert!(
+        cfg_disk.contains("https://api.palepale.example/v1"),
+        "expected custom base_url: {cfg_disk}"
+    );
+    assert!(
+        cfg_disk.contains("provider = \"palepale\"") && cfg_disk.contains("model = \"palepale-pro-1\""),
+        "expected active model/provider: {cfg_disk}"
+    );
+    let secrets_disk =
+        std::fs::read_to_string(&state.paths.secrets_path).expect("read secrets.toml");
+    assert!(
+        secrets_disk.contains("[providers.palepale]") && secrets_disk.contains("pp-secret-key-123"),
+        "expected provider key in secrets.toml: {secrets_disk}"
+    );
+}
+
+#[test]
+fn effort_slash_command_default_rbac_roles_rbac_subtab_clicks_and_clean_settings_rail() {
+    use monoagens_tui::views::rbac::RbacSubTab;
+    use monoagens_tui::{SettingsTab, ThemePalette};
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let (mut state, _) = make_state(&dir);
+
+    // 1. `/effort` sets explicit reasoning effort and cycles cleanly.
+    state.gateway_offline = true;
+    let _ = state.execute_slash_command("/effort high");
+    assert_eq!(
+        state.gateway_cfg.model.reasoning_effort,
+        Some(monoagens_reason::ReasoningEffort::High)
+    );
+    let _ = state.execute_slash_command("/effort auto");
+    assert_eq!(state.gateway_cfg.model.reasoning_effort, None);
+    let _ = state.execute_slash_command("/effort");
+    assert_eq!(
+        state.gateway_cfg.model.reasoning_effort,
+        Some(monoagens_reason::ReasoningEffort::Low)
+    );
+    state.gateway_offline = false;
+
+    // 2. Fresh RBAC (`gateway_cfg.rbac == None`) seeds owner/admin/guest roles automatically.
+    assert!(state.gateway_cfg.rbac.is_none());
+    let _ = state.open_settings_at(SettingsTab::Rbac);
+    let area = Rect::new(0, 0, 120, 36);
+    let mut buf = Buffer::empty(area);
+    let mut hit = HitRegions::default();
+    let pal = ThemePalette::for_preset_with_no_color(state.prefs.theme, false);
+    state.render_settings_overlay(area, &mut buf, &pal, &mut hit);
+    let mut rendered = String::new();
+    for y in 0..area.height {
+        for x in 0..area.width {
+            rendered.push_str(buf[(x, y)].symbol());
+        }
+        rendered.push('\n');
+    }
+    assert!(rendered.contains("owner"), "expected seeded owner role:\n{rendered}");
+    assert!(rendered.contains("admin"), "expected seeded admin role:\n{rendered}");
+    assert!(rendered.contains("guest"), "expected seeded guest role:\n{rendered}");
+
+    // 3. Clicking `Actors` and `Places` sub-tabs inside RBAC MUST switch RBAC sub-tabs and MUST
+    //    NOT jump to outer `/settings` tabs (like `Soul & Brain` or `Model`).
+    let outer_tab_y = state.settings.outer_tab_bar.get().expect("outer tab bar").y;
+    let mut actors_pos = None;
+    let mut places_pos = None;
+    for y in (outer_tab_y + 1)..area.height {
+        let mut line = String::new();
+        for x in 0..area.width {
+            line.push_str(buf[(x, y)].symbol());
+        }
+        if let Some(col) = line.find("Actors") {
+            actors_pos = Some((col as u16 + 1, y));
+        }
+        if let Some(col) = line.find("Places") {
+            places_pos = Some((col as u16 + 1, y));
+        }
+    }
+    let (ax, ay) = actors_pos.expect("Actors sub-tab rendered");
+    let (px, py) = places_pos.expect("Places sub-tab rendered");
+
+    state.handle_mouse_event(mouse_click(ax, ay), &hit, area);
+    assert_eq!(state.settings.tab, SettingsTab::Rbac);
+    assert_eq!(state.settings.rbac.sub_tab, RbacSubTab::Actors);
+
+    state.handle_mouse_event(mouse_click(px, py), &hit, area);
+    assert_eq!(state.settings.tab, SettingsTab::Rbac);
+    assert_eq!(state.settings.rbac.sub_tab, RbacSubTab::PlacesBases);
+
+    // 4. `/settings` left rail collapses when a tab has <= 1 visible section (e.g. Plugins).
+    let _ = state.open_settings_at(SettingsTab::Plugins);
+    let mut buf2 = Buffer::empty(area);
+    let mut hit2 = HitRegions::default();
+    state.render_settings_overlay(area, &mut buf2, &pal, &mut hit2);
+    assert!(
+        hit2.settings_sections.is_empty(),
+        "1-section tab should hide empty left rail, got {:?}",
+        hit2.settings_sections
+    );
+}

@@ -227,6 +227,9 @@ pub struct ModelConfig {
     pub extra_headers: Vec<(String, String)>,
     pub usage_paths: monoagens_reason::UsageFieldPaths,
     pub temperature: Option<f32>,
+    /// Optional explicit reasoning effort override (`low`, `medium`, `high`, `max`).
+    /// `None` (`"auto"`) defers to Core's adaptive `ComputeTier`.
+    pub reasoning_effort: Option<monoagens_reason::ReasoningEffort>,
     /// Catalog provider id when `[model] provider` names a catalog entry (for example
     /// a catalog id); `provider` is then [`ModelProviderKind::OpenAiCompatible`] (HTTP kinds).
     /// `None` keeps the legacy `openai_compatible` behaviour (endpoint from secrets/env).
@@ -274,6 +277,7 @@ impl Default for ModelConfig {
             extra_headers: Vec::new(),
             usage_paths: monoagens_reason::UsageFieldPaths::default(),
             temperature: None,
+            reasoning_effort: None,
             catalog_provider: None,
             provider_base_url: None,
             purposes: BTreeMap::new(),
@@ -737,6 +741,10 @@ impl GatewayConfig {
                     "base_url": self.model.provider_base_url,
                 },
                 "temperature": self.model.temperature,
+                "reasoning_effort": self
+                    .model
+                    .reasoning_effort
+                    .map_or("auto", monoagens_reason::ReasoningEffort::as_str),
                 "max_output_tokens": self.model.max_output_tokens,
                 "output_limits": {
                     "classify": self.model.output_limits.classify,

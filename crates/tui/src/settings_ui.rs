@@ -205,8 +205,34 @@ impl TuiAppState {
         self.settings.scroll_offset = 0;
     }
 
+    /// Returns the ordered list of section names that actually have at least one visible row in
+    /// the current `/settings` tab (respecting `show_advanced` and the search query).
+    pub(crate) fn visible_settings_sections(&self) -> Vec<String> {
+        let rows = self.current_settings_rows();
+        let mut out: Vec<String> = Vec::new();
+        for row in &rows {
+            if !row.section.is_empty() && !out.iter().any(|s| s == &row.section) {
+                out.push(row.section.clone());
+            }
+        }
+        out
+    }
+
     fn current_rbac_config(&self) -> RbacConfig {
-        self.gateway_cfg.rbac.clone().unwrap_or_default()
+        match &self.gateway_cfg.rbac {
+            Some(cfg) if !cfg.roles.is_empty() => cfg.clone(),
+            Some(cfg) => {
+                let mut seeded = default_seeded_rbac_config();
+                seeded.actor_roles.clone_from(&cfg.actor_roles);
+                seeded.places.clone_from(&cfg.places);
+                seeded.permission_bases.clone_from(&cfg.permission_bases);
+                if cfg.fallback_role.is_some() {
+                    seeded.fallback_role.clone_from(&cfg.fallback_role);
+                }
+                seeded
+            }
+            None => default_seeded_rbac_config(),
+        }
     }
 
     /// Synchronizes `self.settings.rbac` from `gateway_cfg.rbac`, `capabilities_json`,
@@ -222,10 +248,18 @@ impl TuiAppState {
     }
 
     fn apply_rbac_actions(&mut self, actions: Vec<RbacAction>) -> Vec<AppAction> {
+        let needs_seed = self
+            .gateway_cfg
+            .rbac
+            .as_ref()
+            .is_none_or(|r| r.roles.is_empty());
         let mut out = Vec::new();
         for act in actions {
             match act {
-                RbacAction::ApplyPatch { patch, toast } => {
+                RbacAction::ApplyPatch { mut patch, toast } => {
+                    if needs_seed {
+                        merge_seeded_rbac_roles_into_patch(&mut patch);
+                    }
                     out.extend(self.submit_patch(patch, toast));
                 }
                 RbacAction::Toast { message, error } => {
@@ -482,7 +516,7 @@ impl TuiAppState {
                 return self.switch_settings_tab(self.settings.tab.next());
             }
             KeyCode::Tab if !searching => {
-                let sec_len = self.settings.tab.sections().len();
+                let sec_len = self.visible_settings_sections().len();
                 if sec_len > 0 {
                     self.settings.section_index = (self.settings.section_index + 1) % sec_len;
                     self.jump_to_section(self.settings.section_index);
@@ -1426,6 +1460,35 @@ impl TuiAppState {
                     return Vec::new();
                 }
 
+                let on_outer_tab_bar = self.settings.outer_tab_bar.get().is_some_and(|r| {
+                    mouse.column >= r.x
+                        && mouse.column < r.x.saturating_add(r.width)
+                        && mouse.row >= r.y
+                        && mouse.row < r.y.saturating_add(r.height)
+                });
+                if self.settings.tab == SettingsTab::Rbac
+                    && self.settings.plugin_detail.is_none()
+                    && !on_outer_tab_bar
+                    && !matches!(
+                        effective_map.hit_test(mouse.column, mouse.row),
+                        Some(HitTarget::Backdrop(_))
+                    )
+                {
+                    let rbac_cfg = self.current_rbac_config();
+                    return match self
+                        .settings
+                        .rbac
+                        .handle_mouse(mouse, effective_map, &rbac_cfg)
+                    {
+                        WidgetOutcome::Action(acts) => self.apply_rbac_actions(acts),
+                        WidgetOutcome::Close => {
+                            self.settings.close();
+                            Vec::new()
+                        }
+                        WidgetOutcome::Consumed | WidgetOutcome::Ignored => Vec::new(),
+                    };
+                }
+
                 match effective_map.hit_test(mouse.column, mouse.row).cloned() {
                     Some(HitTarget::Backdrop(_)) => {
                         self.settings.close();
@@ -1639,6 +1702,11 @@ impl TuiAppState {
             "Settings".to_owned()
         };
 
+        let visible_sections = if is_detail || is_new_rbac {
+            Vec::new()
+        } else {
+            self.visible_settings_sections()
+        };
         let cfg = HubFrameConfig {
             overlay_id: OverlayId::Settings,
             title,
@@ -1647,7 +1715,11 @@ impl TuiAppState {
             width_pct: 90,
             height_pct: 88,
             tab_bar: if is_detail { None } else { Some(&tab_bar) },
-            rail_width: if is_detail || is_new_rbac { 0 } else { 24 },
+            rail_width: if is_detail || is_new_rbac || visible_sections.len() <= 1 {
+                0
+            } else {
+                24
+            },
             inspector_height: 0,
         };
 
@@ -1679,6 +1751,7 @@ impl TuiAppState {
         };
 
         let areas = render_hub_frame(area, buf, &cfg, footer, palette, hitmap);
+        self.settings.outer_tab_bar.set(areas.tab_bar);
         hit.settings_area = areas.outer;
 
         if let Some(detail) = &self.settings.plugin_detail {
@@ -1733,7 +1806,7 @@ impl TuiAppState {
         if rail.width == 0 || rail.height == 0 {
             return;
         }
-        let sections = self.settings.tab.sections();
+        let sections = self.visible_settings_sections();
         let visible = usize::from(rail.height);
         let has_sb = sections.len() > visible && rail.width > 3;
         let row_w = if has_sb { rail.width - 1 } else { rail.width };
@@ -2160,4 +2233,121 @@ fn split_friendly_paren(text: &str) -> Option<(&str, &str)> {
     }
     let idx = text.rfind(" (")?;
     Some((&text[..idx], &text[idx..]))
+}
+
+/// Default RBAC template shown in `/settings -> RBAC` before `[roles.*]` has been written to
+/// `monoagens.toml`, so owners immediately see and can customize `owner`, `admin`, and `guest`.
+fn default_seeded_rbac_config() -> RbacConfig {
+    use monoagens_valve::{ApprovalMode, RoleDefinition, RoleTier};
+    let mut roles = std::collections::BTreeMap::new();
+    roles.insert(
+        "owner".to_owned(),
+        RoleDefinition {
+            name: "owner".to_owned(),
+            base: RoleTier::Owner,
+            allow: vec!["*".to_owned()],
+            deny: Vec::new(),
+            approval: Some(ApprovalMode::Yolo),
+            label: Some("Owner".to_owned()),
+            context: None,
+            settings: std::collections::BTreeMap::new(),
+        },
+    );
+    roles.insert(
+        "admin".to_owned(),
+        RoleDefinition {
+            name: "admin".to_owned(),
+            base: RoleTier::Admin,
+            allow: vec!["*".to_owned()],
+            deny: Vec::new(),
+            approval: Some(ApprovalMode::Default),
+            label: Some("Admin".to_owned()),
+            context: None,
+            settings: std::collections::BTreeMap::new(),
+        },
+    );
+    roles.insert(
+        "guest".to_owned(),
+        RoleDefinition {
+            name: "guest".to_owned(),
+            base: RoleTier::Guest,
+            allow: vec!["agent.converse".to_owned(), "chat.speak".to_owned()],
+            deny: Vec::new(),
+            approval: Some(ApprovalMode::Strict),
+            label: Some("Guest".to_owned()),
+            context: None,
+            settings: std::collections::BTreeMap::new(),
+        },
+    );
+    RbacConfig {
+        fallback_role: Some("guest".to_owned()),
+        roles,
+        actor_roles: std::collections::BTreeMap::new(),
+        places: std::collections::BTreeMap::new(),
+        permission_bases: std::collections::BTreeMap::new(),
+    }
+}
+
+/// Merges the default `owner`/`admin`/`guest` seed roles underneath a first-time RBAC patch so
+/// editing any role on a fresh install produces a complete, valid `[roles]` section on disk.
+fn merge_seeded_rbac_roles_into_patch(patch: &mut serde_json::Value) {
+    let Some(root) = patch.as_object_mut() else {
+        return;
+    };
+    let roles_entry = root
+        .entry("roles".to_owned())
+        .or_insert_with(|| serde_json::json!({}));
+    let Some(roles_map) = roles_entry.as_object_mut() else {
+        return;
+    };
+    roles_map
+        .entry("fallback".to_owned())
+        .or_insert_with(|| serde_json::json!("guest"));
+    let seed = [
+        (
+            "owner",
+            serde_json::json!({
+                "base": "owner",
+                "allow": ["*"],
+                "deny": [],
+                "approval": "yolo",
+                "label": "Owner",
+            }),
+        ),
+        (
+            "admin",
+            serde_json::json!({
+                "base": "admin",
+                "allow": ["*"],
+                "deny": [],
+                "approval": "default",
+                "label": "Admin",
+            }),
+        ),
+        (
+            "guest",
+            serde_json::json!({
+                "base": "guest",
+                "allow": ["agent.converse", "chat.speak"],
+                "deny": [],
+                "approval": "strict",
+                "label": "Guest",
+            }),
+        ),
+    ];
+    for (name, default_def) in seed {
+        match roles_map.get_mut(name) {
+            None => {
+                roles_map.insert(name.to_owned(), default_def);
+            }
+            Some(existing) => {
+                if let (Some(dst), Some(src)) = (existing.as_object_mut(), default_def.as_object())
+                {
+                    for (k, v) in src {
+                        dst.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
+                }
+            }
+        }
+    }
 }

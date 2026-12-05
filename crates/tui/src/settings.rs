@@ -416,6 +416,8 @@ pub struct SettingsModalState {
     pub hints: RbacHints,
     /// Rows the list showed in the last frame (written by the renderer).
     pub list_rows: Cell<usize>,
+    /// Bounding rect of the outer `/settings` top tab bar (used to disambiguate inner sub-tabs).
+    pub outer_tab_bar: Cell<Option<ratatui::layout::Rect>>,
     /// Last rendered `HitMap` for Settings (updated by `render_settings_overlay`).
     pub hitmap: RefCell<HitMap>,
 }
@@ -444,6 +446,7 @@ impl Default for SettingsModalState {
             install: None,
             hints: RbacHints::default(),
             list_rows: Cell::new(0),
+            outer_tab_bar: Cell::new(None),
             hitmap: RefCell::new(HitMap::default()),
         }
     }
@@ -562,6 +565,12 @@ pub struct SetupWizardState {
     pub step: WizardStep,
     /// Raw endpoint (`custom` provider) or the legacy endpoint.
     pub endpoint: String,
+    /// Optional slug/name for `[providers.custom.<name>]` (auto-derived from URL host if blank).
+    pub custom_name: String,
+    /// Wire dialect for custom provider (`openai_chat`, `messages_api`, `generate_content_api`).
+    pub custom_dialect: monoagens_reason::model::catalog::Dialect,
+    /// Active input field inside `WizardStep::StepEndpoint` (`0` = URL, `1` = provider name).
+    pub endpoint_field: usize,
     pub api_key: String,
     pub model: String,
     pub selected_field: usize,
@@ -591,7 +600,7 @@ impl SetupWizardState {
     #[must_use]
     pub fn new(cfg: &GatewayConfig, endpoint: Option<&str>, plugin_ids: Vec<String>) -> Self {
         let len = plugin_ids.len();
-        let providers: Vec<WizardProvider> = monoagens_reason::model::catalog::entries()
+        let mut providers: Vec<WizardProvider> = monoagens_reason::model::catalog::entries()
             .iter()
             .map(|e| WizardProvider {
                 id: e.id.clone(),
@@ -599,12 +608,29 @@ impl SetupWizardState {
                 keyless: e.keyless,
             })
             .collect();
+        for cp in &cfg.custom_providers {
+            if !providers.iter().any(|p| p.id == cp.id) {
+                providers.push(WizardProvider {
+                    id: cp.id.clone(),
+                    label: cp.label.clone(),
+                    keyless: cp.keyless,
+                });
+            }
+        }
+        providers.push(WizardProvider {
+            id: "custom".to_owned(),
+            label: "+ Custom Provider (OpenAI-compatible / Self-hosted)".to_owned(),
+            keyless: true,
+        });
         Self {
             step: WizardStep::Step1Provider,
             endpoint: endpoint
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or(monoagens_gateway::DEFAULT_OPENAI_ENDPOINT)
-                .to_owned(),
+                .map(str::to_owned)
+                .unwrap_or_default(),
+            custom_name: String::new(),
+            custom_dialect: monoagens_reason::model::catalog::Dialect::OpenAiChat,
+            endpoint_field: 0,
             api_key: String::new(),
             model: cfg.model.model.clone(),
             selected_field: 1,
@@ -631,25 +657,37 @@ impl SetupWizardState {
     #[must_use]
     pub fn masked_api_key(&self) -> String {
         if self.api_key.is_empty() {
-            "(not set — press Enter to type)".to_owned()
+            if self.provider.as_deref() == Some("custom") {
+                "(optional — press Enter if server needs no key)".to_owned()
+            } else {
+                "(not set — type or paste API key)".to_owned()
+            }
         } else {
             let dots = "●".repeat(self.api_key.chars().count().min(12));
             format!("{dots} ({} chars)", self.api_key.chars().count())
         }
     }
 
-    /// Providers matching the search text.
+    /// Providers matching the search text. Always includes `+ Custom Provider` when no built-in
+    /// provider matches, so any unlisted provider can be configured in one keypress.
     #[must_use]
     pub fn filtered_providers(&self) -> Vec<&WizardProvider> {
         let q = self.search.trim().to_lowercase();
-        self.providers
+        let mut matched: Vec<&WizardProvider> = self
+            .providers
             .iter()
             .filter(|p| {
                 q.is_empty()
                     || p.id.to_lowercase().contains(&q)
                     || p.label.to_lowercase().contains(&q)
             })
-            .collect()
+            .collect();
+        if matched.is_empty()
+            && let Some(custom) = self.providers.iter().find(|p| p.id == "custom")
+        {
+            matched.push(custom);
+        }
+        matched
     }
 
     /// Models matching the search text.
@@ -949,6 +987,7 @@ fn read_gateway_setting_value(
         "embed.model_path" => "(auto / unset)",
         "model.provider_options.base_url" => "(provider default)",
         "model.temperature" => "default",
+        "model.reasoning_effort" => "auto",
         "model.max_output_tokens" => "(none)",
         "model.usage_paths.cost" => "",
         k if k.starts_with("model.purposes.") && k.ends_with(".model") => "(main model)",

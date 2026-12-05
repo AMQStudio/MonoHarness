@@ -2135,9 +2135,10 @@ fn spawn_model_effect<S: Store, D: DoorController>(
     plan: ContextPlan,
 ) {
     let mut req = ctx.model_exec.prepare_request(purpose, &plan, core.store());
-    if let Some(tier) = plan.compute_tier {
-        req.reasoning_effort = Some(map_compute_tier_to_reasoning_effort(tier));
-    }
+    req.reasoning_effort = ctx
+        .model_exec
+        .configured_reasoning_effort()
+        .or_else(|| plan.compute_tier.map(map_compute_tier_to_reasoning_effort));
     let exec = ctx.model_exec.clone();
     let ingress = ctx.ingress.clone();
     let diagnostics = ctx.diagnostics.clone();

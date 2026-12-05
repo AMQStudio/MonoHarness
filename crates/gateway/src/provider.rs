@@ -230,6 +230,7 @@ fn openai_config(
     key: Option<monoagens_reason::SecretString>,
 ) -> OpenAiModelConfig {
     let mut oa_cfg = OpenAiModelConfig::new(endpoint, key);
+    oa_cfg.compat_fallback_on_400 = true;
     oa_cfg.default_timeout_ms = config.runtime.model_timeout_ms.max(1);
     oa_cfg.max_retries = config.runtime.model_max_retries;
     oa_cfg.output_limits = config.model.output_limits.clone();
@@ -815,6 +816,7 @@ pub(crate) struct RenderRuntimeConfig {
     pub valve_guest_access: bool,
     pub valve_toggles: BTreeMap<String, bool>,
     pub model_cache_dir: Option<PathBuf>,
+    pub reasoning_effort: Option<monoagens_reason::ReasoningEffort>,
 }
 
 impl RenderRuntimeConfig {
@@ -852,6 +854,7 @@ impl RenderRuntimeConfig {
             valve_guest_access: config.valve.guest_access,
             valve_toggles,
             model_cache_dir,
+            reasoning_effort: config.model.reasoning_effort,
         }
     }
 
@@ -1054,6 +1057,14 @@ impl GatewayModelExecutor {
     #[must_use]
     pub fn turns(&self) -> &TurnRegistry {
         &self.turns
+    }
+
+    /// Returns the owner-configured `[model].reasoning_effort` override (`None` = `auto`).
+    #[must_use]
+    pub(crate) fn configured_reasoning_effort(&self) -> Option<monoagens_reason::ReasoningEffort> {
+        self.render_cfg
+            .read_unpoisoned("render cfg lock")
+            .reasoning_effort
     }
 
     /// Renders `plan` synchronously against `store` inside the Core owner task, returning a
@@ -1266,14 +1277,13 @@ impl GatewayModelExecutor {
                 &provider_label,
                 &model_name,
             );
-            rt_snap.reasoning_effort = plan.compute_tier.map(|tier| {
-                match crate::runtime::map_compute_tier_to_reasoning_effort(tier) {
-                    monoagens_reason::ReasoningEffort::Low => "low".to_owned(),
-                    monoagens_reason::ReasoningEffort::Medium => "medium".to_owned(),
-                    monoagens_reason::ReasoningEffort::High => "high".to_owned(),
-                    monoagens_reason::ReasoningEffort::Max => "max".to_owned(),
-                }
-            });
+            rt_snap.reasoning_effort = rcfg
+                .reasoning_effort
+                .or_else(|| {
+                    plan.compute_tier
+                        .map(crate::runtime::map_compute_tier_to_reasoning_effort)
+                })
+                .map(|e| e.as_str().to_owned());
             let (used, limit) = self.budget.snapshot(self.clock.now());
             rt_snap.daily_tokens_used = Some(used);
             rt_snap.daily_token_limit = Some(limit);

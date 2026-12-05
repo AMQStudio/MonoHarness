@@ -3,7 +3,7 @@
 use core::fmt;
 use std::str::FromStr;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use monoagens_protocol::ModalitySlot;
@@ -217,6 +217,12 @@ pub struct OpenAiModelConfig {
     pub profile_name: Option<String>,
     pub user_agent: Option<String>,
     pub max_retries: u32,
+    /// When `true`, an HTTP 400/422 response to a payload carrying optional/strict OpenAI
+    /// extensions (`store`, `response_format`, `reasoning_effort`, `stream_options`,
+    /// `max_completion_tokens`, and if still rejected `max_tokens`/`temperature`) progressively
+    /// strips those fields, retries once per stage, and latches the working compatibility level
+    /// for subsequent calls. Defaults to `false` on [`OpenAiModelConfig::new`].
+    pub compat_fallback_on_400: bool,
 }
 
 impl fmt::Debug for OpenAiModelConfig {
@@ -234,6 +240,7 @@ impl fmt::Debug for OpenAiModelConfig {
             .field("profile_name", &self.profile_name)
             .field("user_agent", &self.user_agent)
             .field("max_retries", &self.max_retries)
+            .field("compat_fallback_on_400", &self.compat_fallback_on_400)
             .finish()
     }
 }
@@ -254,6 +261,7 @@ impl OpenAiModelConfig {
             profile_name: None,
             user_agent: None,
             max_retries: 0,
+            compat_fallback_on_400: false,
         }
     }
 }
@@ -332,6 +340,10 @@ pub struct OpenAiModelProvider {
     header_secrets: Vec<SecretString>,
     retries_total: AtomicU64,
     rate_limit_hits: AtomicU64,
+    /// Latched compatibility level (`0` = full OpenAI payload, `1` = strip strict extensions &
+    /// rename `max_completion_tokens` -> `max_tokens`, `2` = also strip `max_tokens` and
+    /// `temperature`) when `compat_fallback_on_400` succeeds after an HTTP 400/422.
+    compat_level: AtomicU8,
     telemetry: Mutex<OpenAiTelemetrySnapshot>,
 }
 
@@ -391,6 +403,7 @@ impl OpenAiModelProvider {
             header_secrets,
             retries_total: AtomicU64::new(0),
             rate_limit_hits: AtomicU64::new(0),
+            compat_level: AtomicU8::new(0),
             telemetry: Mutex::new(OpenAiTelemetrySnapshot::default()),
         })
     }
@@ -600,6 +613,15 @@ impl OpenAiModelProvider {
             }
         }
 
+        let mut active_compat_level = if self.config.compat_fallback_on_400 {
+            self.compat_level.load(Ordering::Relaxed)
+        } else {
+            0
+        };
+        if active_compat_level > 0 {
+            apply_compat_level(&mut payload, active_compat_level);
+        }
+
         let mut retry = RetryBudget::new(start, timeout_ms, self.config.max_retries);
         let conv_header_val = request
             .conversation_id
@@ -703,6 +725,23 @@ impl OpenAiModelProvider {
                     match body_result {
                         Ok(body) => {
                             let code = status.as_u16();
+                            if status.is_success() && active_compat_level > 0 {
+                                self.compat_level
+                                    .fetch_max(active_compat_level, Ordering::Relaxed);
+                            }
+                            if self.config.compat_fallback_on_400 && matches!(code, 400 | 422) {
+                                let mut stepped = false;
+                                while active_compat_level < 2 {
+                                    active_compat_level += 1;
+                                    if apply_compat_level(&mut payload, active_compat_level) {
+                                        stepped = true;
+                                        break;
+                                    }
+                                }
+                                if stepped {
+                                    continue;
+                                }
+                            }
                             if !status.is_success()
                                 && is_retryable_http_status(code)
                                 && retry.wait_for_retry(retry_after_ms)
@@ -931,6 +970,40 @@ fn extract_message_text(content: Option<&Value>) -> Option<String> {
     }
 }
 
+/// Applies progressive OpenAI-compatible payload simplification for third-party relays
+/// that reject newer/strict OpenAI fields with HTTP 400/422.
+///
+/// - Level 1: removes `store`, `response_format`, `reasoning_effort`, `stream_options`,
+///   and renames `max_completion_tokens` -> `max_tokens`.
+/// - Level 2: also removes `max_tokens` and `temperature`.
+///
+/// Returns `true` if any field was modified.
+fn apply_compat_level(payload: &mut Value, level: u8) -> bool {
+    let Some(obj) = payload.as_object_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    if level >= 1 {
+        for key in ["store", "response_format", "reasoning_effort", "stream_options"] {
+            if obj.remove(key).is_some() {
+                changed = true;
+            }
+        }
+        if let Some(limit) = obj.remove("max_completion_tokens") {
+            obj.entry("max_tokens".to_owned()).or_insert(limit);
+            changed = true;
+        }
+    }
+    if level >= 2 {
+        for key in ["max_tokens", "temperature"] {
+            if obj.remove(key).is_some() {
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::{Read, Write};
@@ -1031,5 +1104,204 @@ mod tests {
         let _ = provider2.invoke(&req2).expect("invoke fallback");
         let parsed2: Value = serde_json::from_str(&cap2.lock().unwrap()).expect("json2");
         assert_eq!(parsed2["reasoning_effort"], "high");
+    }
+
+    #[test]
+    fn http_400_on_strict_extensions_auto_falls_back_and_latches_compat_minimal() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let req_count = Arc::new(AtomicUsize::new(0));
+        let req_count_srv = Arc::clone(&req_count);
+
+        let srv = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                loop {
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        let hdr = String::from_utf8_lossy(&raw[..pos]);
+                        for line in hdr.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end
+                        && raw.len() >= end + content_len
+                    {
+                        break;
+                    }
+                }
+                req_count_srv.fetch_add(1, Ordering::SeqCst);
+                let body_str = header_end
+                    .map(|end| String::from_utf8_lossy(&raw[end..]).into_owned())
+                    .unwrap_or_default();
+                let parsed: Value = serde_json::from_str(&body_str).unwrap_or(Value::Null);
+                let has_strict = parsed.get("store").is_some()
+                    || parsed.get("response_format").is_some()
+                    || parsed.get("reasoning_effort").is_some()
+                    || parsed.get("max_completion_tokens").is_some();
+                if has_strict {
+                    let err = r#"{"error":{"type":"invalid_request","message":"The request is invalid or unsupported."}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{err}",
+                        err.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else {
+                    assert!(parsed.get("max_tokens").is_some(), "expected max_tokens fallback: {parsed}");
+                    let ok = r#"{"model":"test-model","choices":[{"message":{"content":"{\"acts\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ok}",
+                        ok.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let mut cfg = OpenAiModelConfig::new(format!("http://{addr}/v1/chat/completions"), None);
+        cfg.reasoning_effort = Some(ReasoningEffort::High);
+        cfg.compat_fallback_on_400 = true;
+        let provider = OpenAiModelProvider::new(cfg).expect("provider");
+
+        let mut req1 = ModelRequest::text(
+            EventId::new(1),
+            ModelPurpose::Reason,
+            "test-model",
+            "sys",
+            "hello",
+        );
+        req1.response_schema = ResponseSchemaMode::ThoughtBatchStrict;
+        let ok1 = provider.invoke(&req1).expect("compat fallback succeeds");
+        assert!(ok1.raw_text.contains("acts"));
+        assert_eq!(req_count.load(Ordering::SeqCst), 2);
+
+        // Second call uses latched compat level immediately (1 HTTP request, zero 400s!).
+        let ok2 = provider.invoke(&req1).expect("latched compat succeeds on first try");
+        assert!(ok2.raw_text.contains("acts"));
+        assert_eq!(req_count.load(Ordering::SeqCst), 3);
+
+        let _ = srv.join();
+    }
+
+    #[test]
+    fn http_400_stage2_drops_max_tokens_and_temperature_and_latches() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let req_count = Arc::new(AtomicUsize::new(0));
+        let req_count_srv = Arc::clone(&req_count);
+
+        let srv = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                loop {
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        let hdr = String::from_utf8_lossy(&raw[..pos]);
+                        for line in hdr.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end
+                        && raw.len() >= end + content_len
+                    {
+                        break;
+                    }
+                }
+                req_count_srv.fetch_add(1, Ordering::SeqCst);
+                let body_str = header_end
+                    .map(|end| String::from_utf8_lossy(&raw[end..]).into_owned())
+                    .unwrap_or_default();
+                let parsed: Value = serde_json::from_str(&body_str).unwrap_or(Value::Null);
+                let has_extra = parsed.get("store").is_some()
+                    || parsed.get("response_format").is_some()
+                    || parsed.get("max_completion_tokens").is_some()
+                    || parsed.get("max_tokens").is_some()
+                    || parsed.get("temperature").is_some();
+                if has_extra {
+                    let err = r#"{"error":{"type":"invalid_request","message":"The request is invalid or unsupported."}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{err}",
+                        err.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else {
+                    let ok = r#"{"model":"test-model","choices":[{"message":{"content":"{\"acts\":[]}"},"finish_reason":"stop"}]}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ok}",
+                        ok.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let mut cfg = OpenAiModelConfig::new(format!("http://{addr}/v1/chat/completions"), None);
+        cfg.compat_fallback_on_400 = true;
+        let provider = OpenAiModelProvider::new(cfg).expect("provider");
+
+        let mut req = ModelRequest::text(
+            EventId::new(10),
+            ModelPurpose::Reason,
+            "test-model",
+            "sys",
+            "hello",
+        );
+        req.temperature = Some(0.2);
+        let ok1 = provider.invoke(&req).expect("stage 2 fallback succeeds");
+        assert!(ok1.raw_text.contains("acts"));
+        assert_eq!(req_count.load(Ordering::SeqCst), 3);
+
+        // Next call skips stages 0 and 1 immediately (1 HTTP request total).
+        let ok2 = provider.invoke(&req).expect("latched stage 2 succeeds");
+        assert!(ok2.raw_text.contains("acts"));
+        assert_eq!(req_count.load(Ordering::SeqCst), 4);
+
+        let _ = srv.join();
     }
 }

@@ -884,6 +884,21 @@ impl TuiAppState {
                 from_plugin: None,
             },
             SlashCommandItem {
+                name: "effort".to_owned(),
+                usage: "/effort [auto|low|medium|high|max]".to_owned(),
+                description: "Set or cycle model reasoning effort".to_owned(),
+                current_value: Some(
+                    self.gateway_cfg
+                        .model
+                        .reasoning_effort
+                        .map_or("auto", monoagens_reason::ReasoningEffort::as_str)
+                        .to_owned(),
+                ),
+                icon: "⚡",
+                lab_only: false,
+                from_plugin: None,
+            },
+            SlashCommandItem {
                 name: "setup".to_owned(),
                 usage: "/setup".to_owned(),
                 description: "Open provider & API key Setup Wizard".to_owned(),
@@ -2218,6 +2233,57 @@ impl TuiAppState {
                 self.open_chats_palette();
                 Vec::new()
             }
+            "/effort" => {
+                use monoagens_reason::ReasoningEffort;
+                let arg = rest.trim().to_ascii_lowercase();
+                let next_val: Option<ReasoningEffort> = if arg.is_empty() {
+                    match self.gateway_cfg.model.reasoning_effort {
+                        None => Some(ReasoningEffort::Low),
+                        Some(ReasoningEffort::Low) => Some(ReasoningEffort::Medium),
+                        Some(ReasoningEffort::Medium) => Some(ReasoningEffort::High),
+                        Some(ReasoningEffort::High) => Some(ReasoningEffort::Max),
+                        Some(ReasoningEffort::Max) => None,
+                    }
+                } else if arg == "auto" || arg == "default" || arg == "off" {
+                    None
+                } else {
+                    match arg.parse::<ReasoningEffort>() {
+                        Ok(v) => Some(v),
+                        Err(_) => {
+                            self.set_toast(
+                                "Usage: /effort [auto|low|medium|high|max]",
+                                true,
+                            );
+                            return Vec::new();
+                        }
+                    }
+                };
+                let label = next_val.map_or("auto", ReasoningEffort::as_str);
+                self.gateway_cfg.model.reasoning_effort = next_val;
+                let patch = serde_json::json!({
+                    "model": { "reasoning_effort": label }
+                });
+                let msg = format!("Reasoning effort set to {label}");
+                if self.gateway_offline {
+                    if !self.paths.config_path.exists() {
+                        let _ = monoagens_gateway::write_default_config(
+                            &self.paths.config_path,
+                            &self.gateway_cfg,
+                        );
+                    }
+                    match monoagens_gateway::apply_config_patch_to_file(
+                        &self.paths.config_path,
+                        &self.paths.secrets_path,
+                        &patch,
+                    ) {
+                        Ok(()) => self.set_toast(msg, false),
+                        Err(e) => self.set_toast(format!("Failed to save effort: {e}"), true),
+                    }
+                    Vec::new()
+                } else {
+                    self.submit_patch(patch, msg)
+                }
+            }
             "/setup" => {
                 self.open_setup_wizard();
                 Vec::new()
@@ -2995,7 +3061,7 @@ impl TuiAppState {
     }
 
     pub(crate) fn jump_to_section(&mut self, sec_idx: usize) {
-        let sections = self.settings.tab.sections();
+        let sections = self.visible_settings_sections();
         let Some(target_sec) = sections.get(sec_idx) else {
             return;
         };

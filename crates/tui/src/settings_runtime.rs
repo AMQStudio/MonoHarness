@@ -43,6 +43,7 @@ pub enum SettingsAction {
         provider: String,
         key: SecretText,
         base_url: Option<String>,
+        dialect: Option<monoagens_reason::model::catalog::Dialect>,
     },
 }
 
@@ -273,20 +274,38 @@ pub async fn run_settings_action_without_client(
             provider,
             key,
             base_url,
+            dialect,
         } => {
             let started = std::time::Instant::now();
             let res = tokio::task::spawn_blocking(move || {
-                let entry = monoagens_reason::model::catalog::find(&provider)
-                    .ok_or_else(|| format!("unknown provider '{provider}'"))?;
                 let secret = (!key.expose().is_empty())
                     .then(|| monoagens_reason::SecretString::new(key.expose()));
-                monoagens_reason::model::discovery::list_models(
-                    entry,
-                    secret.as_ref(),
-                    base_url.as_deref(),
-                )
-                .map(|models| models.into_iter().map(|m| m.id).collect::<Vec<_>>())
-                .map_err(|e| e.to_string())
+                if let Some(entry) = monoagens_reason::model::catalog::find(&provider) {
+                    monoagens_reason::model::discovery::list_models(
+                        entry,
+                        secret.as_ref(),
+                        base_url.as_deref(),
+                    )
+                    .map(|models| models.into_iter().map(|m| m.id).collect::<Vec<_>>())
+                    .map_err(|e| e.to_string())
+                } else if provider == "custom" {
+                    let url = base_url
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| "custom provider requires a base URL".to_owned())?;
+                    let custom = monoagens_reason::model::catalog::custom_entry(
+                        "custom",
+                        url,
+                        dialect.unwrap_or(monoagens_reason::model::catalog::Dialect::OpenAiChat),
+                        secret.is_none(),
+                    );
+                    monoagens_reason::model::discovery::list_models(&custom, secret.as_ref(), None)
+                        .map(|models| models.into_iter().map(|m| m.id).collect::<Vec<_>>())
+                        .map_err(|e| e.to_string())
+                } else {
+                    Err(format!("unknown provider '{provider}'"))
+                }
             })
             .await
             .unwrap_or_else(|e| Err(format!("connection test task failed: {e}")));

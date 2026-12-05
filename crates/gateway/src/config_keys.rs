@@ -42,6 +42,7 @@ pub const CONFIG_KEYS: &[&str] = &[
     "model.daily_token_budget",
     "model.max_output_tokens",
     "model.temperature",
+    "model.reasoning_effort",
     "model.output_limit_param",
     "model.output_limits.reason",
     "model.output_limits.classify",

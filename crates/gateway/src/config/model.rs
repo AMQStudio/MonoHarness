@@ -255,6 +255,23 @@ fn parse_model_section(
             }
             cfg.model.temperature = Some(temp as f32);
         }
+        if let Some(effort_raw) =
+            get_opt_str(model_tbl, "reasoning_effort", "model.reasoning_effort")?
+        {
+            let trimmed = effort_raw.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+                cfg.model.reasoning_effort = None;
+            } else {
+                let parsed = trimmed
+                    .parse::<monoagens_reason::ReasoningEffort>()
+                    .map_err(|_| ConfigError::InvalidValue {
+                        key: "model.reasoning_effort".to_owned(),
+                        value: effort_raw,
+                        expected: "auto | low | medium | high | max",
+                    })?;
+                cfg.model.reasoning_effort = Some(parsed);
+            }
+        }
         if let Some(param) =
             get_opt_str(model_tbl, "output_limit_param", "model.output_limit_param")?
         {

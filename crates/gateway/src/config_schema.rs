@@ -630,6 +630,22 @@ mod projection {
         #[schemars(range(min = 1, max = 100_000_000), extend("x-subsection" = "Budget & Headers", "x-tier" = "primary", "x-apply" = "live"))]
         daily_token_budget: u64,
         provider_options: ModelProviderOptionsSchema,
+        /// # Reasoning Effort
+        /// Reasoning effort override (auto follows Core ComputeTier; or force low/medium/high/max).
+        #[schemars(extend(
+            "x-subsection" = "Provider & Model",
+            "x-tier" = "primary",
+            "x-apply" = "live",
+            "x-default" = "auto",
+            "x-enum" = [
+                {"value": "auto", "label": "Auto (Core adaptive)", "description": "Let Core pick fast/standard/deep reasoning effort per turn"},
+                {"value": "low", "label": "Low", "description": "Fast responses with minimal reasoning tokens"},
+                {"value": "medium", "label": "Medium", "description": "Balanced reasoning depth and latency"},
+                {"value": "high", "label": "High", "description": "Deep reasoning for complex tasks"},
+                {"value": "max", "label": "Max", "description": "Maximum reasoning budget supported by the model"}
+            ]
+        ))]
+        reasoning_effort: Option<String>,
         /// # Temperature
         /// Sampling temperature (0.0..=2.0; empty uses the provider default).
         #[schemars(range(min = 0.0, max = 2.0), extend("x-subsection" = "Provider & Model", "x-apply" = "live"))]

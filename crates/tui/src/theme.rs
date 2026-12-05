@@ -1,4 +1,5 @@
-//! Theme presets (`Titanium`, `Slate`, `Terracotta`, `Light`) and `NO_COLOR` support.
+//! Theme presets (`Terminal`, `Mono Dark`, `Mono Light`, `Titanium`, `Slate`, `Terracotta`, `Light`)
+//! aligned with the official Mono warm monochrome brand palette and `NO_COLOR` support.
 
 use ratatui::style::Color;
 use serde::{Deserialize, Serialize};
@@ -8,27 +9,35 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum ThemePreset {
     /// # Terminal (Native)
-    /// Match your terminal's native background and ANSI palette
+    /// Match your terminal's native background and calm monochrome ANSI accents
     #[default]
     Terminal,
+    /// # Mono Dark (Carbon)
+    /// Official Mono warm monochrome dark palette (Carbon #111111, Graphite #41413E, Silver #BBB8B0, Paper #FAF9F6)
+    MonoDark,
+    /// # Mono Light (Paper)
+    /// Official Mono warm monochrome light palette (Paper #FAF9F6, Ivory #E7E5DD, Silver #BBB8B0, Carbon #111111)
+    MonoLight,
     /// # Titanium (Dark)
     /// Dark titanium palette
     Titanium,
-    /// # Slate (Mono Dark)
-    /// Monochrome dark slate palette
+    /// # Slate (Cool Dark)
+    /// Cool monochrome dark slate palette
     Slate,
     /// # Terracotta (Warm Dark)
     /// Warm dark terracotta palette
     Terracotta,
-    /// # Light
-    /// High-contrast light palette
+    /// # Light (Classic)
+    /// High-contrast classic light palette
     Light,
 }
 
 impl ThemePreset {
     /// All available presets in cycle order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Terminal,
+        Self::MonoDark,
+        Self::MonoLight,
         Self::Titanium,
         Self::Slate,
         Self::Terracotta,
@@ -40,10 +49,12 @@ impl ThemePreset {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Terminal => "Terminal (Native)",
+            Self::MonoDark => "Mono Dark (Carbon)",
+            Self::MonoLight => "Mono Light (Paper)",
             Self::Titanium => "Titanium (Dark)",
-            Self::Slate => "Slate (Mono Dark)",
+            Self::Slate => "Slate (Cool Dark)",
             Self::Terracotta => "Terracotta (Warm Dark)",
-            Self::Light => "Light",
+            Self::Light => "Light (Classic)",
         }
     }
 
@@ -52,6 +63,8 @@ impl ThemePreset {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Terminal => "terminal",
+            Self::MonoDark => "mono_dark",
+            Self::MonoLight => "mono_light",
             Self::Titanium => "titanium",
             Self::Slate => "slate",
             Self::Terracotta => "terracotta",
@@ -63,7 +76,9 @@ impl ThemePreset {
     #[must_use]
     pub const fn next(self) -> Self {
         match self {
-            Self::Terminal => Self::Titanium,
+            Self::Terminal => Self::MonoDark,
+            Self::MonoDark => Self::MonoLight,
+            Self::MonoLight => Self::Titanium,
             Self::Titanium => Self::Slate,
             Self::Slate => Self::Terracotta,
             Self::Terracotta => Self::Light,
@@ -142,6 +157,14 @@ impl ThemePalette {
             };
         }
 
+        // Official Mono warm monochrome brand tokens (`assets/Mono_Brand_Kit/01_Brand_Board`):
+        // Carbon #111111 · Graphite #41413E · Silver #BBB8B0 · Ivory #E7E5DD · Paper #FAF9F6
+        const CARBON: Color = Color::Rgb(0x11, 0x11, 0x11);
+        const GRAPHITE: Color = Color::Rgb(0x41, 0x41, 0x3E);
+        const SILVER: Color = Color::Rgb(0xBB, 0xB8, 0xB0);
+        const IVORY: Color = Color::Rgb(0xE7, 0xE5, 0xDD);
+        const PAPER: Color = Color::Rgb(0xFA, 0xF9, 0xF6);
+
         match preset {
             ThemePreset::Terminal => Self {
                 no_color: false,
@@ -149,7 +172,7 @@ impl ThemePalette {
                 fg: Color::Reset,
                 dim: Color::DarkGray,
                 muted: Color::Gray,
-                accent: Color::Cyan,
+                accent: Color::White,
                 accent_fg: Color::Black,
                 bubble_bg: Color::DarkGray,
                 bubble_fg: Color::White,
@@ -161,11 +184,59 @@ impl ThemePalette {
                 status_green: Color::Green,
                 status_yellow: Color::Yellow,
                 status_red: Color::Red,
-                lab_badge_bg: Color::Yellow,
-                lab_badge_fg: Color::Black,
+                lab_badge_bg: Color::DarkGray,
+                lab_badge_fg: Color::White,
                 approval_bar: Color::Yellow,
-                shimmer_hi: Color::Cyan,
-                shimmer_lo: Color::Blue,
+                shimmer_hi: Color::White,
+                shimmer_lo: Color::Gray,
+            },
+            ThemePreset::MonoDark => Self {
+                no_color: false,
+                bg: CARBON,
+                fg: PAPER,
+                dim: Color::Rgb(0x73, 0x71, 0x6B),
+                muted: SILVER,
+                accent: IVORY,
+                accent_fg: CARBON,
+                bubble_bg: Color::Rgb(0x23, 0x23, 0x21),
+                bubble_fg: PAPER,
+                sidebar_bg: Color::Rgb(0x17, 0x17, 0x16),
+                status_bg: Color::Rgb(0x1D, 0x1D, 0x1B),
+                modal_bg: Color::Rgb(0x1B, 0x1B, 0x19),
+                selection_bg: GRAPHITE,
+                separator: GRAPHITE,
+                status_green: Color::Rgb(0x86, 0xC5, 0x94),
+                status_yellow: Color::Rgb(0xE5, 0xC0, 0x7B),
+                status_red: Color::Rgb(0xE0, 0x6C, 0x75),
+                lab_badge_bg: GRAPHITE,
+                lab_badge_fg: PAPER,
+                approval_bar: IVORY,
+                shimmer_hi: PAPER,
+                shimmer_lo: SILVER,
+            },
+            ThemePreset::MonoLight => Self {
+                no_color: false,
+                bg: PAPER,
+                fg: CARBON,
+                dim: Color::Rgb(0x7B, 0x79, 0x73),
+                muted: GRAPHITE,
+                accent: CARBON,
+                accent_fg: PAPER,
+                bubble_bg: IVORY,
+                bubble_fg: CARBON,
+                sidebar_bg: Color::Rgb(0xF2, 0xF0, 0xEA),
+                status_bg: IVORY,
+                modal_bg: PAPER,
+                selection_bg: IVORY,
+                separator: SILVER,
+                status_green: Color::Rgb(0x22, 0x78, 0x3E),
+                status_yellow: Color::Rgb(0xA1, 0x62, 0x07),
+                status_red: Color::Rgb(0xB9, 0x1C, 0x1C),
+                lab_badge_bg: GRAPHITE,
+                lab_badge_fg: PAPER,
+                approval_bar: GRAPHITE,
+                shimmer_hi: CARBON,
+                shimmer_lo: SILVER,
             },
             ThemePreset::Titanium => Self {
                 no_color: false,
@@ -264,5 +335,35 @@ impl ThemePalette {
                 shimmer_lo: Color::Rgb(2, 132, 199),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mono_dark_and_light_match_brand_board_hex_tokens() {
+        let dark = ThemePalette::for_preset_with_no_color(ThemePreset::MonoDark, false);
+        assert_eq!(dark.bg, Color::Rgb(0x11, 0x11, 0x11)); // Carbon #111111
+        assert_eq!(dark.fg, Color::Rgb(0xFA, 0xF9, 0xF6)); // Paper #FAF9F6
+        assert_eq!(dark.muted, Color::Rgb(0xBB, 0xB8, 0xB0)); // Silver #BBB8B0
+        assert_eq!(dark.accent, Color::Rgb(0xE7, 0xE5, 0xDD)); // Ivory #E7E5DD
+        assert_eq!(dark.selection_bg, Color::Rgb(0x41, 0x41, 0x3E)); // Graphite #41413E
+
+        let light = ThemePalette::for_preset_with_no_color(ThemePreset::MonoLight, false);
+        assert_eq!(light.bg, Color::Rgb(0xFA, 0xF9, 0xF6)); // Paper #FAF9F6
+        assert_eq!(light.fg, Color::Rgb(0x11, 0x11, 0x11)); // Carbon #111111
+        assert_eq!(light.bubble_bg, Color::Rgb(0xE7, 0xE5, 0xDD)); // Ivory #E7E5DD
+        assert_eq!(light.muted, Color::Rgb(0x41, 0x41, 0x3E)); // Graphite #41413E
+        assert_eq!(light.separator, Color::Rgb(0xBB, 0xB8, 0xB0)); // Silver #BBB8B0
+
+        // Cycle covers every variant cleanly.
+        let mut cur = ThemePreset::ALL[0];
+        for expected in ThemePreset::ALL {
+            assert_eq!(cur, expected);
+            cur = cur.next();
+        }
+        assert_eq!(cur, ThemePreset::ALL[0]);
     }
 }

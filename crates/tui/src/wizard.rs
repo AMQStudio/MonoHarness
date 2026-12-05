@@ -44,7 +44,11 @@ impl PasteTarget for SetupWizardState {
                 true
             }
             WizardStep::StepEndpoint => {
-                self.endpoint.push_str(&cleaned);
+                if self.endpoint_field == 1 {
+                    self.custom_name.push_str(&cleaned);
+                } else {
+                    self.endpoint.push_str(&cleaned);
+                }
                 self.error = None;
                 true
             }
@@ -150,23 +154,57 @@ impl TuiAppState {
                 }
             }
             WizardStep::StepEndpoint => match key.code {
-                KeyCode::Esc => w.step = WizardStep::Step1Provider,
+                KeyCode::Esc => {
+                    w.error = None;
+                    w.step = WizardStep::Step1Provider;
+                }
+                KeyCode::Up | KeyCode::Down => {
+                    w.endpoint_field = if w.endpoint_field == 0 { 1 } else { 0 };
+                }
+                KeyCode::Tab => {
+                    use monoagens_reason::model::catalog::Dialect;
+                    w.custom_dialect = match w.custom_dialect {
+                        Dialect::OpenAiChat => Dialect::MessagesApi,
+                        Dialect::MessagesApi => Dialect::GenerateContentApi,
+                        Dialect::GenerateContentApi => Dialect::OpenAiChat,
+                    };
+                }
                 KeyCode::Enter => {
-                    if w.endpoint.trim().is_empty() {
-                        w.error = Some("The custom provider needs an endpoint URL".to_owned());
+                    let url = w.endpoint.trim();
+                    if url.is_empty() {
+                        w.error = Some("Enter a base URL (e.g. https://api.example.com/v1)".to_owned());
+                    } else if !url.starts_with("http://") && !url.starts_with("https://") {
+                        w.error = Some("Endpoint URL must start with http:// or https://".to_owned());
                     } else {
                         w.error = None;
                         w.step = WizardStep::StepKey;
+                        self.save_wizard_endpoint_progress();
                     }
                 }
                 KeyCode::Char('u') if ctrl => {
-                    w.endpoint.clear();
+                    if w.endpoint_field == 1 {
+                        w.custom_name.clear();
+                    } else {
+                        w.endpoint.clear();
+                    }
                     w.error = None;
                 }
                 KeyCode::Backspace => {
-                    w.endpoint.pop();
+                    if w.endpoint_field == 1 {
+                        w.custom_name.pop();
+                    } else {
+                        w.endpoint.pop();
+                    }
+                    w.error = None;
                 }
-                KeyCode::Char(c) if !ctrl => w.endpoint.push(c),
+                KeyCode::Char(c) if !ctrl && !c.is_whitespace() => {
+                    if w.endpoint_field == 1 {
+                        w.custom_name.push(c);
+                    } else {
+                        w.endpoint.push(c);
+                    }
+                    w.error = None;
+                }
                 _ => {}
             },
             WizardStep::StepKey => return self.wizard_key_step(key),
@@ -191,6 +229,8 @@ impl TuiAppState {
                         if let Some(m) = picked {
                             w.model = m;
                             w.step = WizardStep::Step2Plugins;
+                            self.save_wizard_model_progress();
+                            return Vec::new();
                         }
                     }
                     KeyCode::Char(c) if !ctrl => {
@@ -220,6 +260,7 @@ impl TuiAppState {
                 KeyCode::Enter => return self.finish_wizard(),
                 KeyCode::Esc => {
                     self.wizard = None;
+                    self.reload_config_from_disk();
                     self.overlays.remove(OverlayId::Wizard);
                     return vec![AppAction::CompleteSetupWizard];
                 }
@@ -240,9 +281,17 @@ impl TuiAppState {
         w.key_phase = WizardKeyPhase::Editing;
         w.api_key.clear();
         w.error = None;
-        w.step = if p.id == "custom" { WizardStep::StepEndpoint } else { WizardStep::StepKey };
-        if p.id != "custom" {
+        if p.id == "custom" {
+            w.endpoint_field = 0;
+            let q = sanitize_custom_slug(&w.search);
+            if w.custom_name.is_empty() && !q.is_empty() && q != "custom" {
+                w.custom_name = q;
+            }
+            w.step = WizardStep::StepEndpoint;
+        } else {
             w.endpoint.clear();
+            w.custom_name.clear();
+            w.step = WizardStep::StepKey;
         }
         Vec::new()
     }
@@ -253,7 +302,7 @@ impl TuiAppState {
         };
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let provider = w.provider.clone().unwrap_or_default();
-        let keyless = catalog::find(&provider).is_some_and(|e| e.keyless);
+        let keyless = provider == "custom" || catalog::find(&provider).is_some_and(|e| e.keyless);
         match key.code {
             KeyCode::Esc => {
                 w.step = if provider == "custom" { WizardStep::StepEndpoint } else { WizardStep::Step1Provider };
@@ -266,6 +315,7 @@ impl TuiAppState {
                 }
                 if let WizardKeyPhase::Ok { .. } = w.key_phase {
                     w.step = WizardStep::StepModel;
+                    self.save_wizard_key_progress();
                     return Vec::new();
                 }
                 if w.api_key.trim().is_empty() && !keyless {
@@ -278,10 +328,12 @@ impl TuiAppState {
                 } else {
                     w.base_override.clone()
                 };
+                let dialect = (provider == "custom").then_some(w.custom_dialect);
                 return vec![AppAction::Settings(SettingsAction::WizardTest {
                     provider,
                     key: SecretText::new(w.api_key.trim()),
                     base_url: base,
+                    dialect,
                 })];
             }
             // Continue without a successful test (offline, or the provider has no listing).
@@ -289,6 +341,7 @@ impl TuiAppState {
                 if !matches!(w.key_phase, WizardKeyPhase::Testing) && (keyless || !w.api_key.trim().is_empty()) {
                     w.models = seed_models(&provider);
                     w.step = WizardStep::StepModel;
+                    self.save_wizard_key_progress();
                 }
             }
             KeyCode::Char('u') if ctrl => w.api_key.clear(),
@@ -323,6 +376,7 @@ impl TuiAppState {
                 w.model_sel = 0;
                 w.model_off = 0;
                 w.step = WizardStep::StepModel;
+                self.save_wizard_key_progress();
             }
             Err(e) => {
                 w.key_phase = WizardKeyPhase::Failed(format!("Test failed: {e}. Ctrl+S continues anyway."));
@@ -344,6 +398,7 @@ impl TuiAppState {
                 if let Some(m) = w.filtered_models().get(btn_idx).map(|m| (*m).clone()) {
                     w.model = m;
                     w.step = WizardStep::Step2Plugins;
+                    self.save_wizard_model_progress();
                 }
                 Vec::new()
             }
@@ -362,6 +417,146 @@ impl TuiAppState {
                 }
             }
             _ => Vec::new(),
+        }
+    }
+
+    /// Persists `[providers.custom.<slug>]` immediately when leaving StepEndpoint.
+    fn save_wizard_endpoint_progress(&mut self) {
+        let Some(w) = self.wizard.clone() else {
+            return;
+        };
+        if w.provider.as_deref() != Some("custom") {
+            return;
+        }
+        let url = w.endpoint.trim().trim_end_matches('/');
+        if url.is_empty() {
+            return;
+        }
+        if !self.paths.config_path.exists() {
+            let _ = monoagens_gateway::write_default_config(&self.paths.config_path, &self.gateway_cfg);
+        }
+        let slug = resolve_custom_provider_slug(&w.custom_name, url);
+        let dialect_str = match w.custom_dialect {
+            catalog::Dialect::OpenAiChat => "openai_chat",
+            catalog::Dialect::MessagesApi => "messages_api",
+            catalog::Dialect::GenerateContentApi => "generate_content_api",
+        };
+        let keyless = w.api_key.trim().is_empty();
+        catalog::register_custom(catalog::custom_entry(&slug, url, w.custom_dialect, keyless));
+        let mut custom_tbl = json!({
+            "base_url": url,
+            "dialect": dialect_str,
+        });
+        if keyless {
+            custom_tbl["keyless"] = json!(true);
+        }
+        let patch = json!({
+            "providers": {
+                "custom": {
+                    slug: custom_tbl,
+                }
+            }
+        });
+        if monoagens_gateway::apply_config_patch_to_file(
+            &self.paths.config_path,
+            &self.paths.secrets_path,
+            &patch,
+        )
+        .is_ok()
+        {
+            self.reload_config_from_disk();
+        }
+    }
+
+    /// Persists the provider API key (`secrets.toml`, mode 0600) and custom provider table
+    /// immediately when leaving StepKey.
+    fn save_wizard_key_progress(&mut self) {
+        let Some(w) = self.wizard.clone() else {
+            return;
+        };
+        let Some(provider) = w.provider.as_deref() else {
+            return;
+        };
+        if !self.paths.config_path.exists() {
+            let _ = monoagens_gateway::write_default_config(&self.paths.config_path, &self.gateway_cfg);
+        }
+        if provider == "custom" {
+            let url = w.endpoint.trim().trim_end_matches('/');
+            if url.is_empty() {
+                return;
+            }
+            let slug = resolve_custom_provider_slug(&w.custom_name, url);
+            let keyless = w.api_key.trim().is_empty();
+            if !keyless {
+                let _ = monoagens_gateway::write_provider_key(
+                    &self.paths.secrets_path,
+                    &slug,
+                    w.api_key.trim(),
+                );
+            }
+            let dialect_str = match w.custom_dialect {
+                catalog::Dialect::OpenAiChat => "openai_chat",
+                catalog::Dialect::MessagesApi => "messages_api",
+                catalog::Dialect::GenerateContentApi => "generate_content_api",
+            };
+            catalog::register_custom(catalog::custom_entry(&slug, url, w.custom_dialect, keyless));
+            let custom_tbl = json!({
+                "base_url": url,
+                "dialect": dialect_str,
+                "keyless": if keyless { json!(true) } else { serde_json::Value::Null },
+            });
+            let patch = json!({
+                "providers": { "custom": { slug.clone(): custom_tbl } },
+                "model": {
+                    "provider": slug,
+                    "provider_options": { "base_url": serde_json::Value::Null },
+                }
+            });
+            if monoagens_gateway::apply_config_patch_to_file(
+                &self.paths.config_path,
+                &self.paths.secrets_path,
+                &patch,
+            )
+            .is_ok()
+            {
+                self.reload_config_from_disk();
+            }
+        } else {
+            if !w.api_key.trim().is_empty() {
+                let _ = monoagens_gateway::write_provider_key(
+                    &self.paths.secrets_path,
+                    provider,
+                    w.api_key.trim(),
+                );
+            }
+            let patch = json!({
+                "model": {
+                    "provider": provider,
+                    "provider_options": { "base_url": serde_json::Value::Null },
+                }
+            });
+            if monoagens_gateway::apply_config_patch_to_file(
+                &self.paths.config_path,
+                &self.paths.secrets_path,
+                &patch,
+            )
+            .is_ok()
+            {
+                self.reload_config_from_disk();
+            }
+        }
+    }
+
+    /// Persists the selected provider + model immediately when leaving StepModel for Step2Plugins.
+    fn save_wizard_model_progress(&mut self) {
+        let Some(w) = self.wizard.clone() else {
+            return;
+        };
+        let Some(provider) = w.provider.clone() else {
+            return;
+        };
+        if self.save_wizard_provider(&w, &provider).is_ok() {
+            self.reload_config_from_disk();
         }
     }
 
@@ -394,19 +589,60 @@ impl TuiAppState {
     }
 
     fn save_wizard_provider(&mut self, w: &SetupWizardState, provider: &str) -> Result<(), String> {
+        if !self.paths.config_path.exists() {
+            monoagens_gateway::write_default_config(&self.paths.config_path, &self.gateway_cfg)
+                .map_err(|e| format!("failed to initialize config: {e}"))?;
+        }
+        if provider == "custom" {
+            let url = w.endpoint.trim().trim_end_matches('/');
+            if url.is_empty() {
+                return Err("custom provider requires an endpoint URL".to_owned());
+            }
+            let slug = resolve_custom_provider_slug(&w.custom_name, url);
+            let keyless = w.api_key.trim().is_empty();
+            if !keyless {
+                monoagens_gateway::write_provider_key(&self.paths.secrets_path, &slug, w.api_key.trim())
+                    .map_err(|e| format!("failed to write secrets: {e}"))?;
+            }
+            let dialect_str = match w.custom_dialect {
+                catalog::Dialect::OpenAiChat => "openai_chat",
+                catalog::Dialect::MessagesApi => "messages_api",
+                catalog::Dialect::GenerateContentApi => "generate_content_api",
+            };
+            catalog::register_custom(catalog::custom_entry(&slug, url, w.custom_dialect, keyless));
+            let custom_tbl = json!({
+                "base_url": url,
+                "dialect": dialect_str,
+                "keyless": if keyless { json!(true) } else { serde_json::Value::Null },
+            });
+            let patch = json!({
+                "providers": {
+                    "custom": {
+                        slug.clone(): custom_tbl,
+                    }
+                },
+                "model": {
+                    "provider": slug,
+                    "model": w.model.trim(),
+                    "provider_options": { "base_url": serde_json::Value::Null },
+                }
+            });
+            return monoagens_gateway::apply_config_patch_to_file(
+                &self.paths.config_path,
+                &self.paths.secrets_path,
+                &patch,
+            )
+            .map_err(|e| e.to_string());
+        }
+
         if !w.api_key.trim().is_empty() {
             monoagens_gateway::write_provider_key(&self.paths.secrets_path, provider, w.api_key.trim())
                 .map_err(|e| format!("failed to write secrets: {e}"))?;
         }
-        let base = if provider == "custom" && !w.endpoint.trim().is_empty() {
-            json!(w.endpoint.trim())
-        } else {
-            serde_json::Value::Null
-        };
         let patch = json!({ "model": {
             "provider": provider,
             "model": w.model.trim(),
-            "provider_options": { "base_url": base },
+            "provider_options": { "base_url": serde_json::Value::Null },
         }});
         monoagens_gateway::apply_config_patch_to_file(&self.paths.config_path, &self.paths.secrets_path, &patch)
             .map_err(|e| e.to_string())
@@ -426,6 +662,32 @@ impl TuiAppState {
 
 fn w_sel_index(state: &TuiAppState) -> usize {
     state.wizard.as_ref().map_or(0, |w| w.sel)
+}
+
+fn sanitize_custom_slug(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    cleaned.trim_matches('-').to_owned()
+}
+
+fn resolve_custom_provider_slug(custom_name: &str, url: &str) -> String {
+    let mut slug = sanitize_custom_slug(custom_name);
+    if slug.is_empty() || slug == "custom" {
+        slug = catalog::custom_name_from_url(url);
+    }
+    if catalog::entries().iter().any(|e| e.id == slug) {
+        slug.push_str("-custom");
+    }
+    slug
 }
 
 /// Default and seed models of a catalog provider (when discovery is not possible).
@@ -505,16 +767,80 @@ pub fn render_wizard(area: Rect, buf: &mut Buffer, w: &SetupWizardState, palette
             buf.set_string(inner.x + 1, inner.y + inner.height - 1, "Enter choose · type to search · Esc skip setup", dim);
         }
         WizardStep::StepEndpoint => {
-            buf.set_string(inner.x + 1, inner.y + 1, "Endpoint URL of your OpenAI-compatible server:", normal);
-            buf.set_string(inner.x + 1, inner.y + 3, format!("{}▏", trunc(&w.endpoint, width)), accent);
+            let url_active = w.endpoint_field == 0;
+            let name_active = w.endpoint_field == 1;
+            let url_val = if w.endpoint.is_empty() && !url_active {
+                "https://api.example.com/v1".to_owned()
+            } else {
+                w.endpoint.clone()
+            };
+            let derived_name = if w.endpoint.trim().is_empty() {
+                "auto from URL host".to_owned()
+            } else {
+                format!("auto: {}", resolve_custom_provider_slug("", w.endpoint.trim()))
+            };
+            let name_val = if w.custom_name.is_empty() && !name_active {
+                derived_name
+            } else {
+                w.custom_name.clone()
+            };
+            let dialect_label = match w.custom_dialect {
+                catalog::Dialect::OpenAiChat => "OpenAI Chat Completions (/chat/completions)",
+                catalog::Dialect::MessagesApi => "Anthropic Messages (/messages)",
+                catalog::Dialect::GenerateContentApi => "Google GenerateContent (:generateContent)",
+            };
+
+            buf.set_string(inner.x + 1, inner.y + 1, "Base URL (paste or type, e.g. https://api.example.com/v1):", normal);
+            buf.set_string(
+                inner.x + 1,
+                inner.y + 2,
+                format!(
+                    "{} {}{}",
+                    if url_active { "›" } else { " " },
+                    trunc(&url_val, width.saturating_sub(4)),
+                    if url_active { "▏" } else { "" }
+                ),
+                if url_active { accent } else { dim },
+            );
+
+            buf.set_string(inner.x + 1, inner.y + 4, "Provider name (optional slug for monoagens.toml):", normal);
+            buf.set_string(
+                inner.x + 1,
+                inner.y + 5,
+                format!(
+                    "{} {}{}",
+                    if name_active { "›" } else { " " },
+                    trunc(&name_val, width.saturating_sub(4)),
+                    if name_active { "▏" } else { "" }
+                ),
+                if name_active { accent } else { dim },
+            );
+
+            buf.set_string(
+                inner.x + 1,
+                inner.y + 7,
+                trunc(&format!("API dialect (Tab cycles): {dialect_label}"), width),
+                normal,
+            );
+
             if let Some(e) = &w.error {
-                buf.set_string(inner.x + 1, inner.y + 5, trunc(e, width), Style::default().fg(palette.status_red).bg(palette.modal_bg));
+                buf.set_string(inner.x + 1, inner.y + 9, trunc(e, width), Style::default().fg(palette.status_red).bg(palette.modal_bg));
             }
-            buf.set_string(inner.x + 1, inner.y + inner.height - 1, "Enter next · Esc back", dim);
+            buf.set_string(inner.x + 1, inner.y + inner.height - 1, "Up/Down switch field · Tab dialect · Enter next · Esc back", dim);
         }
         WizardStep::StepKey => {
-            let name = w.provider.as_deref().unwrap_or("provider");
-            buf.set_string(inner.x + 1, inner.y + 1, format!("API key for {name} (stored in secrets.toml, mode 0600):"), normal);
+            let is_custom = w.provider.as_deref() == Some("custom");
+            let name = if is_custom {
+                resolve_custom_provider_slug(&w.custom_name, w.endpoint.trim())
+            } else {
+                w.provider.clone().unwrap_or_else(|| "provider".to_owned())
+            };
+            let heading = if is_custom {
+                format!("API key for {name} (optional — stored in secrets.toml, mode 0600):")
+            } else {
+                format!("API key for {name} (stored in secrets.toml, mode 0600):")
+            };
+            buf.set_string(inner.x + 1, inner.y + 1, trunc(&heading, width), normal);
             buf.set_string(inner.x + 1, inner.y + 3, format!("{}▏", w.masked_api_key()), accent);
             let (msg, st) = match &w.key_phase {
                 WizardKeyPhase::Editing => (String::new(), dim),
@@ -526,7 +852,12 @@ pub fn render_wizard(area: Rect, buf: &mut Buffer, w: &SetupWizardState, palette
                 ),
             };
             buf.set_string(inner.x + 1, inner.y + 5, trunc(&msg, width), st);
-            buf.set_string(inner.x + 1, inner.y + inner.height - 1, "Enter test · Ctrl+S continue without test · Esc back", dim);
+            let footer = if is_custom {
+                "Enter test (blank OK if keyless) · Ctrl+S skip test · Esc back"
+            } else {
+                "Enter test · Ctrl+S continue without test · Esc back"
+            };
+            buf.set_string(inner.x + 1, inner.y + inner.height - 1, footer, dim);
         }
         WizardStep::StepModel => {
             buf.set_string(inner.x + 1, inner.y, format!("Model (type to search, Enter picks): {}▏", w.model_search), accent);

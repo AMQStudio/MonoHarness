@@ -409,6 +409,7 @@ pub fn is_security_sensitive_config_key(key: &str) -> bool {
             | "soul.seed"
             | "model.model"
             | "model.temperature"
+            | "model.reasoning_effort"
             | "model.daily_token_budget"
             | "model.max_output_tokens"
             | "model.output_limit_param"
