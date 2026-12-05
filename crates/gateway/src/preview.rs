@@ -12,6 +12,9 @@
 //! * [`PreviewHub`] holds the subscriptions (the in-process TUI, or the admin socket's
 //!   `preview.subscribe`) and the set of model requests allowed to stream.
 
+use crate::sync_util::{
+    BoundedSendOutcome, DEFAULT_BOUNDED_QUEUE_CAP, UnpoisonedMutexExt, try_send_bounded,
+};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -371,7 +374,7 @@ pub enum PreviewEvent {
 struct HubInner {
     place: String,
     next: AtomicU64,
-    subs: Mutex<Vec<(u64, mpsc::UnboundedSender<PreviewEvent>)>>,
+    subs: Mutex<Vec<(u64, mpsc::Sender<PreviewEvent>)>>,
     eligible: Mutex<HashSet<u64>>,
 }
 
@@ -400,7 +403,7 @@ impl Default for PreviewHub {
 pub struct PreviewSubscription {
     id: u64,
     hub: PreviewHub,
-    rx: mpsc::UnboundedReceiver<PreviewEvent>,
+    rx: mpsc::Receiver<PreviewEvent>,
 }
 
 impl PreviewSubscription {
@@ -446,7 +449,7 @@ impl PreviewHub {
     /// Number of subscribers.
     #[must_use]
     pub fn subscriber_count(&self) -> usize {
-        self.inner.subs.lock().expect("preview subs lock").len()
+        self.inner.subs.lock_unpoisoned("preview subs lock").len()
     }
 
     /// Whether anyone listens (no subscriber, no streaming request).
@@ -459,8 +462,8 @@ impl PreviewHub {
     #[must_use]
     pub fn subscribe(&self) -> PreviewSubscription {
         let id = self.inner.next.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = mpsc::unbounded_channel();
-        self.inner.subs.lock().expect("preview subs lock").push((id, tx));
+        let (tx, rx) = mpsc::channel(DEFAULT_BOUNDED_QUEUE_CAP);
+        self.inner.subs.lock_unpoisoned("preview subs lock").push((id, tx));
         PreviewSubscription {
             id,
             hub: self.clone(),
@@ -472,14 +475,13 @@ impl PreviewHub {
     pub fn unsubscribe(&self, id: u64) {
         self.inner
             .subs
-            .lock()
-            .expect("preview subs lock")
+            .lock_unpoisoned("preview subs lock")
             .retain(|(sid, _)| *sid != id);
     }
 
     /// Marks a model request as allowed to stream (called when it is prepared for the TUI place).
     pub fn mark_eligible(&self, request_id: u64) {
-        let mut set = self.inner.eligible.lock().expect("preview eligible lock");
+        let mut set = self.inner.eligible.lock_unpoisoned("preview eligible lock");
         if set.len() > 256 {
             set.clear();
         }
@@ -491,15 +493,19 @@ impl PreviewHub {
     pub fn take_eligible(&self, request_id: u64) -> bool {
         self.inner
             .eligible
-            .lock()
-            .expect("preview eligible lock")
+            .lock_unpoisoned("preview eligible lock")
             .remove(&request_id)
     }
 
     /// Sends a notification to every subscriber.
     pub fn publish(&self, event: &PreviewEvent) {
-        let mut subs = self.inner.subs.lock().expect("preview subs lock");
-        subs.retain(|(_, tx)| tx.send(event.clone()).is_ok());
+        let mut subs = self.inner.subs.lock_unpoisoned("preview subs lock");
+        subs.retain(|(_, tx)| {
+            !matches!(
+                try_send_bounded(tx, event.clone(), "gateway.preview"),
+                BoundedSendOutcome::Closed
+            )
+        });
     }
 }
 

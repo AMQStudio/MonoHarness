@@ -1093,3 +1093,107 @@ async fn soul_language_id_emits_indonesian_failure_notice_on_external_chat() {
     body_task.abort();
     rt.shutdown().await;
 }
+
+#[tokio::test]
+async fn bounded_cues_and_preview_channels_saturate_non_blockingly_without_deadlock() {
+    use monoagens_gateway::{
+        DEFAULT_BOUNDED_QUEUE_CAP, LifecycleCueEvent, LifecycleCueKind, PreviewEnd, PreviewEvent,
+        PreviewHub,
+    };
+
+    let cues = CueRecorder::new();
+    let mut cue_rx = cues.subscribe();
+    let total = DEFAULT_BOUNDED_QUEUE_CAP + 32;
+    for i in 0..total {
+        cues.emit(LifecycleCueEvent {
+            wait_id: format!("wait-{i}"),
+            kind: LifecycleCueKind::WorkingCue,
+            place: None,
+            elapsed_ms: i as u64,
+            emitted_at_ms: Time::from_millis(i as u64),
+            detail: format!("tick-{i}"),
+        });
+    }
+    let mut drained_cues = 0_usize;
+    while cue_rx.try_recv().is_ok() {
+        drained_cues += 1;
+    }
+    assert_eq!(
+        drained_cues, DEFAULT_BOUNDED_QUEUE_CAP,
+        "bounded cue queue must cap buffered frames without blocking emitter"
+    );
+    // Slow subscriber remains subscribed after saturation and receives subsequent cues once drained.
+    cues.emit(LifecycleCueEvent {
+        wait_id: "wait-after".to_owned(),
+        kind: LifecycleCueKind::ProgressNote,
+        place: None,
+        elapsed_ms: 999,
+        emitted_at_ms: Time::from_millis(999),
+        detail: "recovered".to_owned(),
+    });
+    let next_cue = cue_rx
+        .try_recv()
+        .expect("subscriber stays alive after saturation");
+    assert_eq!(next_cue.detail, "recovered");
+
+    let hub = PreviewHub::new("cli:terminal");
+    let mut sub = hub.subscribe();
+    for i in 0..total {
+        hub.publish(&PreviewEvent::Draft {
+            request_id: 1,
+            text: format!("chunk-{i}"),
+        });
+    }
+    for _ in 0..DEFAULT_BOUNDED_QUEUE_CAP {
+        let ev = tokio::time::timeout(Duration::from_millis(200), sub.recv())
+            .await
+            .expect("buffered preview event should be immediately ready")
+            .expect("subscription must stay open after saturation");
+        assert!(matches!(ev, PreviewEvent::Draft { .. }));
+    }
+    hub.publish(&PreviewEvent::End {
+        request_id: 1,
+        outcome: PreviewEnd::Completed,
+    });
+    let end = tokio::time::timeout(Duration::from_millis(200), sub.recv())
+        .await
+        .expect("post-drain preview event should arrive")
+        .expect("subscription remains open");
+    assert_eq!(
+        end,
+        PreviewEvent::End {
+            request_id: 1,
+            outcome: PreviewEnd::Completed
+        }
+    );
+}
+
+#[test]
+fn gateway_sync_util_recovers_poisoned_locks_without_panicking() {
+    use monoagens_gateway::{lock_unpoisoned, read_unpoisoned, write_unpoisoned};
+    use std::sync::{Arc, Mutex, RwLock};
+
+    let mutex = Arc::new(Mutex::new(vec![1_u32]));
+    let mutex_c = Arc::clone(&mutex);
+    let _ = std::thread::spawn(move || {
+        let mut g = mutex_c.lock().unwrap();
+        g.push(2);
+        panic!("simulated mutex poison");
+    })
+    .join();
+    assert!(mutex.is_poisoned());
+    assert_eq!(*lock_unpoisoned(&mutex, "it.mutex"), vec![1, 2]);
+
+    let rw = Arc::new(RwLock::new(10_u64));
+    let rw_c = Arc::clone(&rw);
+    let _ = std::thread::spawn(move || {
+        let mut g = rw_c.write().unwrap();
+        *g = 20;
+        panic!("simulated rwlock poison");
+    })
+    .join();
+    assert!(rw.is_poisoned());
+    assert_eq!(*read_unpoisoned(&rw, "it.rw.read"), 20);
+    *write_unpoisoned(&rw, "it.rw.write") = 30;
+    assert_eq!(*read_unpoisoned(&rw, "it.rw.read2"), 30);
+}

@@ -1,6 +1,7 @@
 //! Pre-queue `EmbeddingGemma 2` (`256d` MRL, `8K` ctx) enrichment, `A-14` `dialogue_act_gap`
 //! scoring, and hybrid BM25 + `256d` `Tool RAG` (`R-38`) capability indexing (`4.5`).
 
+use crate::sync_util::{UnpoisonedMutexExt, UnpoisonedRwLockExt};
 use core::fmt;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, RwLock};
@@ -639,8 +640,7 @@ impl PreQueueService {
     #[must_use]
     pub fn query_tools(&self, query_text: &str, top_k: usize) -> ToolRagQueryResult {
         self.tool_rag
-            .read()
-            .expect("tool_rag lock")
+            .read_unpoisoned("tool_rag lock")
             .query(query_text, top_k)
     }
 
@@ -660,24 +660,21 @@ impl PreQueueService {
     #[must_use]
     pub fn core_capability_catalog(&self) -> Vec<CapabilityCatalogEntry> {
         self.tool_rag
-            .read()
-            .expect("tool_rag lock")
+            .read_unpoisoned("tool_rag lock")
             .to_core_catalog()
     }
 
     /// Indexes capabilities for `body_id` in the `Tool RAG` index.
     pub fn index_capabilities(&self, body_id: &BodyId, capabilities: &[CapabilityDescriptor]) {
         self.tool_rag
-            .write()
-            .expect("tool_rag lock")
+            .write_unpoisoned("tool_rag lock")
             .index_capabilities(body_id, capabilities);
     }
 
     /// Removes capabilities owned by `body_id` from the `Tool RAG` index.
     pub fn remove_body_capabilities(&self, body_id: &BodyId) {
         self.tool_rag
-            .write()
-            .expect("tool_rag lock")
+            .write_unpoisoned("tool_rag lock")
             .remove_body_capabilities(body_id);
     }
 
@@ -825,7 +822,7 @@ fn enrich_percept_with_embedder(
         let scope_id = percept.actor.as_str();
         for handle in &percept.attachments {
             let fetched = {
-                let guard = att_store.lock().expect("attachment store lock");
+                let guard = att_store.lock_unpoisoned("attachment store lock");
                 guard.fetch_scoped_bytes_uncached(scope_id, &handle.handle_id, now)
             };
             let bytes = match fetched {

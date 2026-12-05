@@ -31,6 +31,7 @@ pub mod runtime;
 pub mod seams;
 pub mod secrets;
 pub mod supervisor;
+pub mod sync_util;
 pub mod waist2;
 
 pub use admin::{ADMIN_SOCKET_FILENAME, AdminClient, AdminServer, admin_socket_path, admin_socket_path_in};
@@ -61,6 +62,10 @@ pub use identity::{
     HEURISTIC_MERGE_THRESHOLD_MU, IdentityError, IdentityLinkEvent, IdentityResolver,
     IssuedLinkChallenge, LINK_NONCE_DOMAIN_PREFIX, OWNER_ESCALATION_GUARD, canonical_kappa,
     derive_guest_actor_id, derive_per_actor_id,
+};
+pub use sync_util::{
+    BoundedSendOutcome, DEFAULT_BOUNDED_QUEUE_CAP, UnpoisonedMutexExt, UnpoisonedRwLockExt,
+    lock_unpoisoned, read_unpoisoned, try_send_bounded, write_unpoisoned,
 };
 pub use notices::{
     DEFAULT_SOUL_LANGUAGE, GatewayNoticeKind, SUPPORTED_SOUL_LANGUAGES, normalize_soul_language,

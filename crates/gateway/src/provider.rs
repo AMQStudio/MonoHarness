@@ -1,6 +1,7 @@
 //! Model provider wiring (`scripted` / stateless OpenAI-compatible HTTP `store: false`),
 //! daily token budget tracking, and bounded async execution over `crates/reason`.
 
+use crate::sync_util::{UnpoisonedMutexExt, try_send_bounded};
 use core::fmt;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -38,7 +39,7 @@ pub(crate) struct PersistedModelUsage {
     pub total_tokens: u64,
 }
 
-pub(crate) type UsageSink = mpsc::UnboundedSender<PersistedModelUsage>;
+pub(crate) type UsageSink = mpsc::Sender<PersistedModelUsage>;
 
 pub(crate) fn emit_persisted_usage(
     sink: Option<&UsageSink>,
@@ -58,16 +59,20 @@ pub(crate) fn emit_persisted_usage(
         reasoning_tokens: None,
         total_tokens: 0,
     });
-    let _ = tx.send(PersistedModelUsage {
-        timestamp_ms: now.as_millis(),
-        purpose: purpose_name(purpose).to_owned(),
-        provider: provider.to_owned(),
-        model: model.to_owned(),
-        input_tokens: u.input_tokens,
-        output_tokens: u.output_tokens,
-        cached_tokens: u.cached_tokens,
-        total_tokens: u.total_tokens,
-    });
+    let _ = try_send_bounded(
+        tx,
+        PersistedModelUsage {
+            timestamp_ms: now.as_millis(),
+            purpose: purpose_name(purpose).to_owned(),
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            input_tokens: u.input_tokens,
+            output_tokens: u.output_tokens,
+            cached_tokens: u.cached_tokens,
+            total_tokens: u.total_tokens,
+        },
+        "gateway.usage",
+    );
 }
 
 /// Errors constructing a [`ModelProvider`] from Gateway configuration and secrets.
@@ -142,7 +147,7 @@ impl DailyBudgetTracker {
 
     /// Records `tokens` at `now`, rolling over cleanly at UTC midnight, and returns `(used, limit)`.
     pub fn record_tokens(&self, now: Time, tokens: u64) -> (u64, u64) {
-        let mut st = self.state.lock().expect("daily budget lock");
+        let mut st = self.state.lock_unpoisoned("daily budget lock");
         let day = utc_day_of(now);
         if day != st.utc_day {
             st.utc_day = day;
@@ -164,7 +169,7 @@ impl DailyBudgetTracker {
         usage: Option<monoagens_reason::TokenUsage>,
     ) -> (u64, u64) {
         let out = self.record_tokens(now, usage.map_or(0, |u| u.total_tokens));
-        let mut st = self.state.lock().expect("daily budget lock");
+        let mut st = self.state.lock_unpoisoned("daily budget lock");
         let c = st
             .usage
             .entry((purpose_name(purpose), provider.to_owned(), model.to_owned()))
@@ -180,7 +185,7 @@ impl DailyBudgetTracker {
     /// Today's usage per `(purpose, provider, model)`.
     #[must_use]
     pub fn usage_snapshot(&self, now: Time) -> Vec<UsageRow> {
-        let mut st = self.state.lock().expect("daily budget lock");
+        let mut st = self.state.lock_unpoisoned("daily budget lock");
         let day = utc_day_of(now);
         if day != st.utc_day {
             st.utc_day = day;
@@ -201,7 +206,7 @@ impl DailyBudgetTracker {
     /// Returns current `(used_tokens, daily_limit)` at `now`.
     #[must_use]
     pub fn snapshot(&self, now: Time) -> (u64, u64) {
-        let mut st = self.state.lock().expect("daily budget lock");
+        let mut st = self.state.lock_unpoisoned("daily budget lock");
         let day = utc_day_of(now);
         if day != st.utc_day {
             st.utc_day = day;
@@ -510,11 +515,11 @@ impl LiveModel {
 
     /// Swaps in new routes; in-flight calls keep the provider they started with.
     pub fn replace(&self, routes: ModelRoutes) {
-        *self.routes.lock().expect("live model lock") = Arc::new(LiveRoutes::from_routes(routes));
+        *self.routes.lock_unpoisoned("live model lock") = Arc::new(LiveRoutes::from_routes(routes));
     }
 
     fn snapshot(&self) -> Arc<LiveRoutes> {
-        Arc::clone(&self.routes.lock().expect("live model lock"))
+        Arc::clone(&self.routes.lock_unpoisoned("live model lock"))
     }
 
     /// Provider label (catalog id) currently used for `purpose`.
@@ -687,8 +692,7 @@ impl Drop for InFlightGuard {
     fn drop(&mut self) {
         self.registry
             .calls
-            .lock()
-            .expect("turn registry lock")
+            .lock_unpoisoned("turn registry lock")
             .remove(&self.key);
     }
 }
@@ -703,8 +707,7 @@ impl TurnRegistry {
             cancelled: tokio::sync::Notify::new(),
         });
         self.calls
-            .lock()
-            .expect("turn registry lock")
+            .lock_unpoisoned("turn registry lock")
             .insert(key, Arc::clone(&call));
         (
             call,
@@ -718,7 +721,7 @@ impl TurnRegistry {
     /// Number of model calls currently in flight.
     #[must_use]
     pub fn in_flight(&self) -> usize {
-        self.calls.lock().expect("turn registry lock").len()
+        self.calls.lock_unpoisoned("turn registry lock").len()
     }
 
     /// Cancels every in-flight `Reason` model call that has not been settled yet: each one
@@ -727,8 +730,7 @@ impl TurnRegistry {
     pub fn cancel_reasoning(&self, ingress: &IngressQueue, diagnostics: &DiagnosticSink, now: Time) -> Vec<EventId> {
         let candidates: Vec<Arc<InFlightCall>> = self
             .calls
-            .lock()
-            .expect("turn registry lock")
+            .lock_unpoisoned("turn registry lock")
             .values()
             .filter(|c| c.purpose == ModelPurpose::Reason)
             .cloned()

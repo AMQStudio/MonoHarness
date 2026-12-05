@@ -2,6 +2,7 @@
 //! `blob/put`/`blob/get` staging (`60 s` TTL, SHA-256 verification), SQLite `attachment_refs`,
 //! and synchronous `hard_forget` cascade erasure (`4.4`, `R-37`).
 
+use crate::sync_util::UnpoisonedMutexExt;
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
@@ -1223,7 +1224,7 @@ impl ScopedAttachmentBlobReader {
 
 impl AttachmentBlobStore for ScopedAttachmentBlobReader {
     fn fetch_bytes(&self, handle: &AttachmentHandle) -> Result<Vec<u8>, AttachmentError> {
-        let mut guard = self.store.lock().expect("attachment store lock");
+        let mut guard = self.store.lock_unpoisoned("attachment store lock");
         guard
             .fetch_scoped_bytes(&self.scope_id, &handle.handle_id, self.now_ms)
             .map_err(|err| match err {
@@ -1281,7 +1282,7 @@ impl AttachmentCustodySeam for GatewayAttachmentBridge {
         _body_id: &BodyId,
         percept: &mut Percept,
     ) -> Result<(), SeamError> {
-        let mut guard = self.store.lock().expect("attachment store lock");
+        let mut guard = self.store.lock_unpoisoned("attachment store lock");
         let now = self.clock.now();
         let _ = guard
             .purge_expired_staging(now)
@@ -1336,14 +1337,14 @@ impl AttachmentCustodySeam for GatewayAttachmentBridge {
     }
 
     fn handle_blob_put(&mut self, params: BlobPutParams) -> Result<BlobPutResult, Waist2Error> {
-        let mut guard = self.store.lock().expect("attachment store lock");
+        let mut guard = self.store.lock_unpoisoned("attachment store lock");
         let now = self.clock.now();
         let _ = guard.purge_expired_staging(now);
         guard.put_staged_blob(None, params, now)
     }
 
     fn handle_blob_get(&self, params: BlobGetParams) -> Result<BlobGetResult, Waist2Error> {
-        let guard = self.store.lock().expect("attachment store lock");
+        let guard = self.store.lock_unpoisoned("attachment store lock");
         guard.get_blob(None, params, self.clock.now())
     }
 
@@ -1352,7 +1353,7 @@ impl AttachmentCustodySeam for GatewayAttachmentBridge {
         event_ids: &[EventId],
         actor_ids: &[ActorId],
     ) -> Result<(), SeamError> {
-        let mut guard = self.store.lock().expect("attachment store lock");
+        let mut guard = self.store.lock_unpoisoned("attachment store lock");
         guard
             .hard_forget(event_ids, actor_ids, &[])
             .map(|_| ())

@@ -5,6 +5,7 @@
 //! never fed. No model is called (replay uses the recorded decisions). Progress is polled with
 //! `lab.job`.
 
+use crate::sync_util::UnpoisonedMutexExt;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -42,12 +43,12 @@ impl Jobs {
             cancel: AtomicBool::new(false),
             result: Mutex::new(None),
         });
-        let mut map = self.jobs.lock().expect("jobs lock");
+        let mut map = self.jobs.lock_unpoisoned("jobs lock");
         // Keep the registry small: forget the oldest finished jobs.
         while map.len() >= 16 {
             let finished = map
                 .iter()
-                .find(|(_, j)| j.result.lock().expect("job result").is_some())
+                .find(|(_, j)| j.result.lock_unpoisoned("job result").is_some())
                 .map(|(k, _)| *k);
             match finished {
                 Some(k) => {
@@ -61,12 +62,12 @@ impl Jobs {
     }
 
     fn get(&self, id: u64) -> Option<Arc<Job>> {
-        self.jobs.lock().expect("jobs lock").get(&id).cloned()
+        self.jobs.lock_unpoisoned("jobs lock").get(&id).cloned()
     }
 }
 
 fn job_json(id: u64, job: &Job) -> Value {
-    let result = job.result.lock().expect("job result").clone();
+    let result = job.result.lock_unpoisoned("job result").clone();
     let (state, result_json, error) = match result {
         None => ("running", Value::Null, Value::Null),
         Some(Ok(v)) => ("done", v, Value::Null),
@@ -100,7 +101,7 @@ where
             let total = job.total.load(Ordering::Relaxed);
             job.done.store(total, Ordering::Relaxed);
         }
-        *job.result.lock().expect("job result") = Some(res);
+        *job.result.lock_unpoisoned("job result") = Some(res);
     });
 }
 

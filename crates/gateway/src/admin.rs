@@ -28,6 +28,7 @@ use std::time::Duration;
 use monoagens_protocol::{ApprovalResolveParams, BodyId, Percept};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use crate::sync_util::{BoundedSendOutcome, DEFAULT_BOUNDED_QUEUE_CAP, try_send_bounded};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{broadcast, mpsc};
@@ -177,7 +178,7 @@ async fn read_limited_line<R: tokio::io::AsyncBufRead + Unpin>(
 
 async fn serve_connection(stream: UnixStream, owner: Arc<GatewayOwner>) {
     let (rd, mut wr) = stream.into_split();
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+    let (out_tx, mut out_rx) = mpsc::channel::<String>(DEFAULT_BOUNDED_QUEUE_CAP);
     // The writer hands the write half back so `body.attach` can reuse the stream.
     let writer = tokio::spawn(async move {
         while let Some(line) = out_rx.recv().await {
@@ -206,7 +207,11 @@ async fn serve_connection(stream: UnixStream, owner: Arc<GatewayOwner>) {
         let parsed: Value = match serde_json::from_str(trimmed) {
             Ok(v) => v,
             Err(e) => {
-                let _ = out_tx.send(err_line(&Value::Null, ERR_PARSE, &format!("parse error: {e}")));
+                let _ = try_send_bounded(
+                    &out_tx,
+                    err_line(&Value::Null, ERR_PARSE, &format!("parse error: {e}")),
+                    "gateway.admin.out",
+                );
                 continue;
             }
         };
@@ -214,7 +219,11 @@ async fn serve_connection(stream: UnixStream, owner: Arc<GatewayOwner>) {
             let rid = parsed.get("id").cloned().unwrap_or(Value::Null);
             match check_body_attach(&owner, parsed.get("params").unwrap_or(&Value::Null)) {
                 Ok(body_id) => {
-                    let _ = out_tx.send(ok_line(&rid, json!({ "ok": true, "body_id": body_id.as_str() })));
+                    let _ = try_send_bounded(
+                        &out_tx,
+                        ok_line(&rid, json!({ "ok": true, "body_id": body_id.as_str() })),
+                        "gateway.admin.out",
+                    );
                     drop(out_tx);
                     let Ok(Ok(wr)) = tokio::time::timeout(Duration::from_secs(2), writer).await
                     else {
@@ -235,7 +244,11 @@ async fn serve_connection(stream: UnixStream, owner: Arc<GatewayOwner>) {
                     return;
                 }
                 Err(e) => {
-                    let _ = out_tx.send(err_line(&rid, e.code, &e.message));
+                    let _ = try_send_bounded(
+                        &out_tx,
+                        err_line(&rid, e.code, &e.message),
+                        "gateway.admin.out",
+                    );
                     continue;
                 }
             }
@@ -284,7 +297,7 @@ fn check_body_attach(owner: &GatewayOwner, params: &Value) -> Result<BodyId, Adm
 
 async fn handle_request(
     owner: Arc<GatewayOwner>,
-    out: mpsc::UnboundedSender<String>,
+    out: mpsc::Sender<String>,
     sub_ids: Arc<AtomicU64>,
     req: Value,
 ) {
@@ -292,7 +305,11 @@ async fn handle_request(
     let respond_id = id.clone().unwrap_or(Value::Null);
     let Some(method) = req.get("method").and_then(Value::as_str) else {
         if id.is_some() {
-            let _ = out.send(err_line(&respond_id, ERR_INVALID_REQUEST, "missing method"));
+            let _ = try_send_bounded(
+                &out,
+                err_line(&respond_id, ERR_INVALID_REQUEST, "missing method"),
+                "gateway.admin.out",
+            );
         }
         return;
     };
@@ -308,17 +325,29 @@ async fn handle_request(
         let snapshot = owner.runlog().tail(backlog);
         let sub = sub_ids.fetch_add(1, Ordering::Relaxed);
         if id.is_some() {
-            let _ = out.send(ok_line(&respond_id, json!({ "subscription": sub })));
+            let _ = try_send_bounded(
+                &out,
+                ok_line(&respond_id, json!({ "subscription": sub })),
+                "gateway.admin.out",
+            );
         }
         for entry in snapshot {
-            let _ = out.send(notification("logs.entry", &entry));
+            if matches!(
+                try_send_bounded(&out, notification("logs.entry", &entry), "gateway.admin.out"),
+                BoundedSendOutcome::Closed
+            ) {
+                return;
+            }
         }
         loop {
             tokio::select! {
                 () = out.closed() => break,
                 got = rx.recv() => match got {
                     Ok(entry) => {
-                        if out.send(notification("logs.entry", &entry)).is_err() {
+                        if matches!(
+                            try_send_bounded(&out, notification("logs.entry", &entry), "gateway.admin.out"),
+                            BoundedSendOutcome::Closed
+                        ) {
                             break;
                         }
                     }
@@ -333,14 +362,21 @@ async fn handle_request(
         let mut rx = owner.handle().cues().subscribe();
         let sub = sub_ids.fetch_add(1, Ordering::Relaxed);
         if id.is_some() {
-            let _ = out.send(ok_line(&respond_id, json!({ "subscription": sub })));
+            let _ = try_send_bounded(
+                &out,
+                ok_line(&respond_id, json!({ "subscription": sub })),
+                "gateway.admin.out",
+            );
         }
         loop {
             tokio::select! {
                 () = out.closed() => break,
                 got = rx.recv() => match got {
                     Some(cue) => {
-                        if out.send(notification("cues.event", &cue)).is_err() {
+                        if matches!(
+                            try_send_bounded(&out, notification("cues.event", &cue), "gateway.admin.out"),
+                            BoundedSendOutcome::Closed
+                        ) {
                             break;
                         }
                     }
@@ -358,12 +394,24 @@ async fn handle_request(
             Some(sub) => {
                 owner.handle().preview().unsubscribe(sub);
                 if id.is_some() {
-                    let _ = out.send(ok_line(&respond_id, json!({ "ok": true })));
+                    let _ = try_send_bounded(
+                        &out,
+                        ok_line(&respond_id, json!({ "ok": true })),
+                        "gateway.admin.out",
+                    );
                 }
             }
             None => {
                 if id.is_some() {
-                    let _ = out.send(err_line(&respond_id, ERR_INVALID_PARAMS, "missing integer param 'subscription'"));
+                    let _ = try_send_bounded(
+                        &out,
+                        err_line(
+                            &respond_id,
+                            ERR_INVALID_PARAMS,
+                            "missing integer param 'subscription'",
+                        ),
+                        "gateway.admin.out",
+                    );
                 }
             }
         }
@@ -372,14 +420,21 @@ async fn handle_request(
     if method == "preview.subscribe" {
         let mut sub = owner.handle().preview().subscribe();
         if id.is_some() {
-            let _ = out.send(ok_line(&respond_id, json!({ "subscription": sub.id() })));
+            let _ = try_send_bounded(
+                &out,
+                ok_line(&respond_id, json!({ "subscription": sub.id() })),
+                "gateway.admin.out",
+            );
         }
         loop {
             tokio::select! {
                 () = out.closed() => break,
                 got = sub.recv() => match got {
                     Some(ev) => {
-                        if out.send(notification("preview.event", &ev)).is_err() {
+                        if matches!(
+                            try_send_bounded(&out, notification("preview.event", &ev), "gateway.admin.out"),
+                            BoundedSendOutcome::Closed
+                        ) {
                             break;
                         }
                     }
@@ -393,14 +448,21 @@ async fn handle_request(
         let mut rx = owner.supervisor().subscribe();
         let sub = sub_ids.fetch_add(1, Ordering::Relaxed);
         if id.is_some() {
-            let _ = out.send(ok_line(&respond_id, json!({ "subscription": sub })));
+            let _ = try_send_bounded(
+                &out,
+                ok_line(&respond_id, json!({ "subscription": sub })),
+                "gateway.admin.out",
+            );
         }
         loop {
             tokio::select! {
                 () = out.closed() => break,
                 got = rx.recv() => match got {
                     Ok(ev) => {
-                        if out.send(notification("plugins.state", &ev)).is_err() {
+                        if matches!(
+                            try_send_bounded(&out, notification("plugins.state", &ev), "gateway.admin.out"),
+                            BoundedSendOutcome::Closed
+                        ) {
                             break;
                         }
                     }
@@ -429,7 +491,11 @@ async fn handle_request(
         }
         let sub = sub_ids.fetch_add(1, Ordering::Relaxed);
         if id.is_some() {
-            let _ = out.send(ok_line(&respond_id, json!({ "subscription": sub })));
+            let _ = try_send_bounded(
+                &out,
+                ok_line(&respond_id, json!({ "subscription": sub })),
+                "gateway.admin.out",
+            );
         }
         let mut tick = tokio::time::interval(Duration::from_millis(1000));
         loop {
@@ -445,7 +511,10 @@ async fn handle_request(
                     ) {
                         if sent.get(&r.trace).is_none_or(|o| o != r.outcome.as_str()) {
                             sent.insert(r.trace, r.outcome.as_str().to_owned());
-                            if out.send(notification("activity.row", &r)).is_err() {
+                            if matches!(
+                                try_send_bounded(&out, notification("activity.row", &r), "gateway.admin.out"),
+                                BoundedSendOutcome::Closed
+                            ) {
                                 return;
                             }
                         }
@@ -464,7 +533,7 @@ async fn handle_request(
         Ok(v) => ok_line(&respond_id, v),
         Err(e) => err_line(&respond_id, e.code, &e.message),
     };
-    let _ = out.send(line);
+    let _ = try_send_bounded(&out, line, "gateway.admin.out");
 }
 
 fn notification<T: serde::Serialize>(method: &str, params: &T) -> String {

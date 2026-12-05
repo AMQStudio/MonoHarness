@@ -454,7 +454,7 @@ async fn enrich_and_submit_percept(
 
 #[allow(clippy::too_many_arguments)]
 fn drain_async_chat_outputs(
-    cue_rx: &mut tokio::sync::mpsc::UnboundedReceiver<LifecycleCueEvent>,
+    cue_rx: &mut tokio::sync::mpsc::Receiver<LifecycleCueEvent>,
     rendered_bubbles: &Arc<Mutex<Vec<(String, String)>>>,
     rendered_cursor: &mut usize,
     emitted_outputs: &mut Vec<String>,
@@ -562,7 +562,7 @@ async fn wait_for_turn_completion(
     handle: &GatewayHandle,
     before_events: usize,
     max_wait_polls: usize,
-    cue_rx: &mut tokio::sync::mpsc::UnboundedReceiver<LifecycleCueEvent>,
+    cue_rx: &mut tokio::sync::mpsc::Receiver<LifecycleCueEvent>,
     rendered_bubbles: &Arc<Mutex<Vec<(String, String)>>>,
     rendered_cursor: &mut usize,
     emitted_outputs: &mut Vec<String>,

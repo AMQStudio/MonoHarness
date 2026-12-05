@@ -1,5 +1,6 @@
 //! Secret-redacting Gateway diagnostics and model-call audit logs.
 
+use crate::sync_util::UnpoisonedMutexExt;
 use std::sync::{Arc, Mutex};
 
 use monoagens_protocol::Time;
@@ -68,7 +69,7 @@ impl DiagnosticSink {
 
     /// Installs a callback mirroring every future redacted record (e.g. into the runtime log).
     pub fn set_mirror(&self, mirror: DiagnosticMirror) {
-        *self.mirror.lock().expect("diagnostic mirror lock") = Some(mirror);
+        *self.mirror.lock_unpoisoned("diagnostic mirror lock") = Some(mirror);
     }
 
     /// Creates a sink that also mirrors redacted diagnostic lines to stderr.
@@ -81,7 +82,7 @@ impl DiagnosticSink {
 
     /// Registers additional secrets to scrub from all future log lines.
     pub fn register_secrets(&self, secrets: &ProviderSecrets) {
-        let mut guard = self.secrets.lock().expect("diagnostic secrets lock");
+        let mut guard = self.secrets.lock_unpoisoned("diagnostic secrets lock");
         for sec in secrets.all_secrets() {
             if !sec.is_empty() && !guard.iter().any(|existing| existing == sec) {
                 guard.push(sec.clone());
@@ -94,7 +95,7 @@ impl DiagnosticSink {
         if secret.is_empty() {
             return;
         }
-        let mut guard = self.secrets.lock().expect("diagnostic secrets lock");
+        let mut guard = self.secrets.lock_unpoisoned("diagnostic secrets lock");
         if !guard.iter().any(|existing| existing == secret) {
             guard.push(secret.clone());
         }
@@ -102,7 +103,7 @@ impl DiagnosticSink {
 
     /// Registers multiple raw secret string values (such as `[env]` plugin secrets) for output redaction.
     pub fn register_secret_values<'a>(&self, values: impl IntoIterator<Item = &'a str>) {
-        let mut guard = self.secrets.lock().expect("diagnostic secrets lock");
+        let mut guard = self.secrets.lock_unpoisoned("diagnostic secrets lock");
         for raw in values {
             if raw.is_empty() {
                 continue;
@@ -117,7 +118,7 @@ impl DiagnosticSink {
     /// Scrubs all registered secrets and common token shapes from `text`.
     #[must_use]
     pub fn redact(&self, text: &str) -> String {
-        let guard = self.secrets.lock().expect("diagnostic secrets lock");
+        let guard = self.secrets.lock_unpoisoned("diagnostic secrets lock");
         let refs: Vec<&SecretString> = guard.iter().collect();
         redact_secrets(text, &refs)
     }
@@ -149,13 +150,12 @@ impl DiagnosticSink {
             component,
             message: redacted_msg,
         };
-        let mirror = self.mirror.lock().expect("diagnostic mirror lock").clone();
+        let mirror = self.mirror.lock_unpoisoned("diagnostic mirror lock").clone();
         if let Some(mirror) = mirror {
             mirror(&record);
         }
         self.records
-            .lock()
-            .expect("diagnostic records lock")
+            .lock_unpoisoned("diagnostic records lock")
             .push(record);
     }
 
@@ -163,8 +163,7 @@ impl DiagnosticSink {
     pub fn record_model_call(&self, mut record: ModelCallRecord) {
         record.model = self.redact(&record.model);
         self.model_calls
-            .lock()
-            .expect("diagnostic model_calls lock")
+            .lock_unpoisoned("diagnostic model_calls lock")
             .push(record);
     }
 
@@ -172,8 +171,7 @@ impl DiagnosticSink {
     #[must_use]
     pub fn records(&self) -> Vec<DiagnosticRecord> {
         self.records
-            .lock()
-            .expect("diagnostic records lock")
+            .lock_unpoisoned("diagnostic records lock")
             .clone()
     }
 
@@ -181,8 +179,7 @@ impl DiagnosticSink {
     #[must_use]
     pub fn model_calls(&self) -> Vec<ModelCallRecord> {
         self.model_calls
-            .lock()
-            .expect("diagnostic model_calls lock")
+            .lock_unpoisoned("diagnostic model_calls lock")
             .clone()
     }
 }

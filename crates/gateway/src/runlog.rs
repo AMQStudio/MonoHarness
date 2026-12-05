@@ -5,6 +5,7 @@
 //! [`DiagnosticSink`] redaction (registered secrets plus `Bearer` / `sk-` token shapes)
 //! before it reaches the ring, the file or a subscriber.
 
+use crate::sync_util::UnpoisonedMutexExt;
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -316,8 +317,7 @@ impl RunLog {
         }
         self.inner
             .buffer
-            .lock()
-            .expect("runlog buffer lock")
+            .lock_unpoisoned("runlog buffer lock")
             .push(entry.clone());
         let _ = self.inner.tx.send(entry);
     }
@@ -325,13 +325,13 @@ impl RunLog {
     /// Snapshot of the whole ring, oldest first.
     #[must_use]
     pub fn snapshot(&self) -> Vec<LogEntry> {
-        self.inner.buffer.lock().expect("runlog buffer lock").snapshot()
+        self.inner.buffer.lock_unpoisoned("runlog buffer lock").snapshot()
     }
 
     /// Snapshot of the newest `n` entries, oldest first.
     #[must_use]
     pub fn tail(&self, n: usize) -> Vec<LogEntry> {
-        self.inner.buffer.lock().expect("runlog buffer lock").tail(n)
+        self.inner.buffer.lock_unpoisoned("runlog buffer lock").tail(n)
     }
 
     /// Subscribes to every entry recorded from now on.

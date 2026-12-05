@@ -8,7 +8,7 @@ An autonomous agent runtime built around a tiny, inspectable four-layer core (`B
 
 ## Architecture & OpenSpec Layout
 
-MonoAgens is governed by canonical behavior specifications in [`openspec/specs/`](openspec/specs/) (including archived V3 Neural Cognitive Controller `v3-synaptic-active-inference`, `cli-interactive-chat`, `proactive-group-embed-s1`, `lab-live-eval-hygiene`, `context-chronological-recall-and-hygiene`, `lab-e2e-conversation-samples`, `hitl-governance`, `multi-agent-coordination`, `multiday-chat-lab`, `neural-controller`, `neural-training-pipeline`, and `slim-core-harness`), while active feature and infrastructure changes go through [`openspec/changes/`](openspec/changes/) (including [`gateway-multi-body-daemon`](openspec/changes/gateway-multi-body-daemon/proposal.md) for WhatsApp/Telegram multi-body readiness, [`waist-valve-and-bodies`](openspec/changes/waist-valve-and-bodies/proposal.md), [`lab-datasets`](openspec/changes/lab-datasets/proposal.md), and [`lab-memory-comparison`](openspec/changes/lab-memory-comparison/proposal.md)).
+MonoAgens is governed by canonical behavior specifications in [`openspec/specs/`](openspec/specs/) (indexed by 7 canonical domains in [`openspec/specs/INDEX.md`](openspec/specs/INDEX.md)), while active feature and infrastructure changes go through [`openspec/changes/`](openspec/changes/).
 
 ```text
 Plugins — Adapters & Capabilities (plugins/, examples/, sdk/ — e.g. cli, telegram, whatsapp, web-search, workspace, pdf-reader, soul-tuning)
@@ -41,9 +41,16 @@ Key runtime capabilities:
 | [`crates/valve/`](crates/valve/) | Cedar + `cedar-policy-symcc` (`cvc5`) verification, `R_0..R_3` approvals, 3-door taint quarantine, DST quiet hours |
 | [`crates/gateway/`](crates/gateway/) | Single Core-owner runtime, `κ(b, a)` linking, `XChaCha20Poly1305` attachment store, Tool RAG pre-queue, attested OOB `approval/resolve`, dynamic place ownership |
 | [`crates/conformance/`](crates/conformance/) | Black-box `monoagens-conformance` runner (`B-MUST/SHOULD/MAY`, `C-MUST/SHOULD/MAY`) |
-| [`crates/lab/`](crates/lab/) | 22-row mechanism ablation, seeded offline replay, external dataset converters, Pareto scorecard & live conversation sampling |
+| [`crates/lab/`](crates/lab/) | Evaluation harness: 22-row mechanism ablation, seeded offline replay, external dataset converters, Pareto scorecard & live conversation sampling |
+| [`crates/tui/`](crates/tui/) | Interactive terminal UI (`monoagens-tui`) over the Gateway admin socket & Waist-2 body |
 | [`crates/cli/`](crates/cli/) | `monoagens` operator CLI (`chat [--interactive]`, `serve`, `log`, `replay`, `approvals`, `link`, `conformance`, `inspector`, `export-learning`) |
-| [`plugins/`](plugins/) | `kit`, adapters (`cli`, `telegram`, `whatsapp`, `voice`, `sim-actuator`), bridges (`mcp-bridge`, `a2a-bridge`, `ros2-bridge`), and capability plugins (`web-search`, `workspace`, `pdf-reader`, `soul-tuning`) |
+| [`plugins/`](plugins/) | `kit`, production adapters (`cli`, `telegram`, `whatsapp`), capability plugins (`web-search`, `workspace`, `pdf-reader`, `soul-tuning`, `mcp-bridge`), and experimental/hardware bridges (`ros2-bridge`, `a2a-bridge`, `sim-actuator`, `voice`) |
+
+**Workspace Crate Boundaries:**
+- **Runtime Core (`crates/{protocol,core,store,valve,reason,gateway,cli}`):** Production agent loop, storage, provider/embedder adapters, Valve enforcement, Gateway runtime, and operator CLI.
+- **UI (`crates/tui`):** Interactive operator TUI layered strictly on top of Gateway's admin socket and Waist-2 body contract.
+- **Evaluation (`crates/lab`, `crates/conformance`):** Offline/live benchmarks, dataset converters, and black-box conformance TCK (never imported by runtime core; slated for evaluation into a separate excluded Cargo workspace once active `lab-*` changes finish).
+- **Experimental / Hardware Plugins (`plugins/{ros2-bridge,a2a-bridge,sim-actuator,voice}`):** Standalone Waist-2 binaries isolated from core; like `plugins/whatsapp` (already an excluded workspace), they may be split into an excluded workspace once active bridge changes complete.
 | [`sdk/`](sdk/) | Clean-room Waist-2 SDK shims for Rust (`sdk/rust`), TypeScript (`sdk/typescript`), and Python (`sdk/python`) |
 | [`examples/cleanroom-body/`](examples/cleanroom-body/) | 181 LOC clean-room Waist-2 body passing `monoagens-conformance body --level must` |
 | [`docs/`](docs/) | [`docs/README.md`](docs/README.md), [`docs/messaging-bodies.md`](docs/messaging-bodies.md), [`docs/waist2.md`](docs/waist2.md), [`docs/valve.md`](docs/valve.md), [`docs/conformance.md`](docs/conformance.md), [`docs/lab-datasets.md`](docs/lab-datasets.md), and [`docs/eval-logs/`](docs/eval-logs/hasil-percakapan-live-v3-chrono.md) |

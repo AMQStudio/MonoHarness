@@ -5,6 +5,7 @@
 //! Admin methods never bypass a door: `turn.submit` enters through the same inbound path as
 //! any body (`Input::Percept`), and `config.apply` only edits `monoagens.toml` and reloads.
 
+use crate::sync_util::UnpoisonedMutexExt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
@@ -248,7 +249,7 @@ impl GatewayOwner {
     /// Copy of the current configuration (after the latest `config.apply`).
     #[must_use]
     pub fn config_snapshot(&self) -> GatewayConfig {
-        self.config.lock().expect("owner config lock").clone()
+        self.config.lock_unpoisoned("owner config lock").clone()
     }
 
     #[must_use]
@@ -288,13 +289,13 @@ impl GatewayOwner {
     /// Installs an optional observer run by `config.apply` after `[model]` / `[embed]`
     /// changed. The live provider rebuild itself always happens in `config.apply`.
     pub fn set_provider_rebuild_hook(&self, hook: ProviderHook) {
-        *self.provider_hook.lock().expect("provider hook lock") = Some(hook);
+        *self.provider_hook.lock_unpoisoned("provider hook lock") = Some(hook);
     }
 
     /// `status`: `{owner:{pid,mode}, data_dir, provider, model, embedder, plugins, queue_depth}`.
     #[must_use]
     pub fn status(&self) -> Value {
-        let cfg = self.config.lock().expect("owner config lock").clone();
+        let cfg = self.config.lock_unpoisoned("owner config lock").clone();
         json!({
             "owner": { "pid": std::process::id(), "mode": self.mode },
             "data_dir": self.data_dir.display().to_string(),
@@ -338,7 +339,7 @@ impl GatewayOwner {
     /// Today's cost in USD and the per-row costs, or `None` while any price is unknown
     /// (including the active model's): the status bar then hides the cost.
     fn cost_today(&self) -> (Option<f64>, Vec<Option<f64>>) {
-        let cfg = self.config.lock().expect("owner config lock").clone();
+        let cfg = self.config.lock_unpoisoned("owner config lock").clone();
         let rows = self.handle.budget().usage_snapshot(self.handle.clock().now());
         let label = self.handle.live_model().label_for(ModelPurpose::Reason);
         let (_, model) = self.handle.live_model().route_for(ModelPurpose::Reason);
@@ -403,7 +404,7 @@ impl GatewayOwner {
 
     /// Base URL override from `[model.provider_options]`, only for the configured provider.
     fn base_override(&self, id: &str) -> Option<String> {
-        let cfg = self.config.lock().expect("owner config lock");
+        let cfg = self.config.lock_unpoisoned("owner config lock");
         (cfg.model.catalog_provider.as_deref() == Some(id))
             .then(|| cfg.model.provider_base_url.clone())
             .flatten()
@@ -416,8 +417,7 @@ impl GatewayOwner {
             || (entry.keyless
                 && self
                     .config
-                    .lock()
-                    .expect("owner config lock")
+                    .lock_unpoisoned("owner config lock")
                     .enabled_providers
                     .iter()
                     .any(|p| p == &entry.id))
@@ -429,7 +429,7 @@ impl GatewayOwner {
     pub fn providers_list(&self) -> Result<Value, AdminError> {
         let secrets = self.load_secrets()?;
         let (current, model, custom_ids, enabled) = {
-            let cfg = self.config.lock().expect("owner config lock");
+            let cfg = self.config.lock_unpoisoned("owner config lock");
             (
                 cfg.model.catalog_provider.clone(),
                 cfg.model.model.clone(),
@@ -582,14 +582,14 @@ impl GatewayOwner {
         }
         write_provider_key(&self.secrets_path, &entry.id, key)
             .map_err(|e| AdminError::server(format!("failed to write secrets: {e}")))?;
-        *self.secrets_digest.lock().expect("secrets digest lock") =
+        *self.secrets_digest.lock_unpoisoned("secrets digest lock") =
             secrets_toml_digest(&self.secrets_path);
         self.handle
             .diagnostics()
             .register_secret(&SecretString::new(key));
         self.runlog
             .info("settings", &format!("API key saved for provider '{}'", entry.id));
-        let cfg = self.config.lock().expect("owner config lock").clone();
+        let cfg = self.config.lock_unpoisoned("owner config lock").clone();
         let in_use = cfg.model.catalog_provider.as_deref() == Some(entry.id.as_str())
             || cfg
                 .model
@@ -639,7 +639,7 @@ impl GatewayOwner {
         }
         write_named_secret(&self.secrets_path, section, name, val)
             .map_err(|e| AdminError::server(format!("failed to write secrets: {e}")))?;
-        *self.secrets_digest.lock().expect("secrets digest lock") =
+        *self.secrets_digest.lock_unpoisoned("secrets digest lock") =
             secrets_toml_digest(&self.secrets_path);
         if let Some(v) = val
             && name != "model_endpoint"
@@ -662,8 +662,7 @@ impl GatewayOwner {
         let sup_list = self.supervisor.list();
         let cfg_plugins = self
             .config
-            .lock()
-            .expect("owner config lock")
+            .lock_unpoisoned("owner config lock")
             .effective_plugins();
 
         let mut sup_by_id: BTreeMap<&str, &PluginInfo> = BTreeMap::new();
@@ -834,8 +833,7 @@ impl GatewayOwner {
     pub fn commands_list(&self) -> Value {
         let reg = self.handle.command_registry();
         let specs: Vec<_> = reg
-            .lock()
-            .expect("cmd reg lock")
+            .lock_unpoisoned("cmd reg lock")
             .all_commands()
             .into_iter()
             .cloned()
@@ -851,12 +849,11 @@ impl GatewayOwner {
         let actor = actor.map_or_else(|| self.owner_actor.clone(), ActorId::new);
         let place = place.map(PlaceId::new);
         let caps = self.handle.router().all_capabilities();
-        let rbac = self.config.lock().expect("owner config lock").rbac.clone();
+        let rbac = self.config.lock_unpoisoned("owner config lock").rbac.clone();
         let outcome = self
             .handle
             .command_registry()
-            .lock()
-            .expect("cmd reg lock")
+            .lock_unpoisoned("cmd reg lock")
             .try_handle_slash_command_with_descriptors(
                 raw,
                 &actor,
@@ -945,7 +942,7 @@ impl GatewayOwner {
                 .map_err(|e| AdminError::server(format!("failed to load secrets: {e}")))?;
         let new_secrets_digest = secrets_toml_digest(&self.secrets_path);
         let secrets_changed =
-            *self.secrets_digest.lock().expect("secrets digest lock") != new_secrets_digest;
+            *self.secrets_digest.lock_unpoisoned("secrets digest lock") != new_secrets_digest;
         let report = self
             .reload_from_parsed(
                 new_cfg,
@@ -954,7 +951,7 @@ impl GatewayOwner {
                 "reloaded",
             )
             .await?;
-        *self.secrets_digest.lock().expect("secrets digest lock") = new_secrets_digest;
+        *self.secrets_digest.lock_unpoisoned("secrets digest lock") = new_secrets_digest;
         register_provider_secrets(&self.handle, &gw_secrets.providers);
         Ok(report)
     }
@@ -1020,12 +1017,12 @@ impl GatewayOwner {
             report.plugins = self.supervisor.reload(new_cfg.effective_plugins()).await;
         }
 
-        *self.config.lock().expect("owner config lock") = new_cfg.clone();
+        *self.config.lock_unpoisoned("owner config lock") = new_cfg.clone();
         // Valve / RBAC settings feed the approval projection: rebuild it on the next poll.
         self.approvals.lock().await.last_id = None;
 
         if report.provider {
-            let hook = self.provider_hook.lock().expect("provider hook lock").clone();
+            let hook = self.provider_hook.lock_unpoisoned("provider hook lock").clone();
             match hook {
                 Some(h) => h(&new_cfg),
                 // The live model providers were rebuilt above (identically for `serve` and

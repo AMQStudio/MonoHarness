@@ -41,3 +41,10 @@ The TypeScript (`sdk/typescript`), Python (`sdk/python`), and Rust (`sdk/rust`) 
 #### Scenario: SDK client handles inbound action/execute while emitting outbound percept/emit
 - **WHEN** an external body built with `sdk/typescript`, `sdk/python`, or `sdk/rust` connects over stdio or Unix socket to the Gateway
 - **THEN** it completes `body/discover`, sends `percept/emit` requests awaiting correlated JSON-RPC responses, and handles inbound `action/execute` requests concurrently
+
+### Requirement: Gateway Async Queues Enforce Bounded Backpressure and Avoid Poison Panics
+Gateway outbound, control, usage, telemetry/UI fan-out, and adapter stdio pipelines SHALL use bounded channels with non-blocking `try_send` saturation diagnostics (never blocking inside locks or bidirectional stdio reader loops), and runtime locks in `crates/gateway` SHALL recover from poison with diagnostics instead of panicking via `.expect(...)`.
+
+#### Scenario: Slow plugin stdout consumer triggers non-blocking bounded backpressure instead of OOM or deadlock
+- **WHEN** a plugin stops reading stdin while the gateway dispatches actions or replies on the bidirectional stdio pipe
+- **THEN** the bounded outbound channel reaches capacity, fails/drops non-blockingly via `try_send`, and emits a structured warning/error diagnostic without growing heap memory without bound or deadlocking the reader loop

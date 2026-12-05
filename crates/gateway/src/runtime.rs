@@ -1,6 +1,7 @@
 //! Single-owner Core task, bounded 3-class `IngressQueue`, `next_due()` timer driver,
 //! and clean lifecycle management.
 
+use crate::sync_util::{DEFAULT_BOUNDED_QUEUE_CAP, UnpoisonedMutexExt};
 use core::fmt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -166,7 +167,7 @@ impl IngressQueue {
                 return Err(GatewayError::OwnerExited);
             }
             {
-                let mut q = self.queue.lock().expect("ingress queue lock");
+                let mut q = self.queue.lock_unpoisoned("ingress queue lock");
                 if q.class_len(class) < class.capacity() {
                     let item = opt_input.take().expect("input present before push");
                     q.push(class, IngressEnvelope { input: item, ack: None })?;
@@ -195,7 +196,7 @@ impl IngressQueue {
         ack: Option<oneshot::Sender<Result<TurnOutcome, GatewayError>>>,
     ) -> Result<QueueClass, GatewayError> {
         let class = input.queue_class();
-        let mut q = self.queue.lock().expect("ingress queue lock");
+        let mut q = self.queue.lock_unpoisoned("ingress queue lock");
         q.push(class, IngressEnvelope { input, ack })?;
         drop(q);
         self.notify.notify_one();
@@ -204,7 +205,7 @@ impl IngressQueue {
 
     /// Pops the highest-priority item (`A > B > C`).
     pub fn try_pop(&self) -> Option<(QueueClass, IngressEnvelope)> {
-        let popped = self.queue.lock().expect("ingress queue lock").pop();
+        let popped = self.queue.lock_unpoisoned("ingress queue lock").pop();
         if popped.is_some() {
             self.drained.notify_waiters();
         }
@@ -214,21 +215,20 @@ impl IngressQueue {
     /// Returns total queued items across all 3 classes.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.queue.lock().expect("ingress queue lock").len()
+        self.queue.lock_unpoisoned("ingress queue lock").len()
     }
 
     /// Returns `true` if all 3 classes are empty.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.queue.lock().expect("ingress queue lock").is_empty()
+        self.queue.lock_unpoisoned("ingress queue lock").is_empty()
     }
 
     /// Returns current length of `class`.
     #[must_use]
     pub fn class_len(&self, class: QueueClass) -> usize {
         self.queue
-            .lock()
-            .expect("ingress queue lock")
+            .lock_unpoisoned("ingress queue lock")
             .class_len(class)
     }
 
@@ -306,12 +306,12 @@ impl OwnershipStats {
 #[derive(Clone)]
 pub struct GatewayHandle {
     ingress: IngressQueue,
-    control_tx: mpsc::UnboundedSender<ControlCommand>,
+    control_tx: mpsc::Sender<ControlCommand>,
     router: BodyRouter,
     diagnostics: DiagnosticSink,
     cues: CueRecorder,
     budget: DailyBudgetTracker,
-    usage_tx: mpsc::UnboundedSender<PersistedModelUsage>,
+    usage_tx: mpsc::Sender<PersistedModelUsage>,
     clock: Arc<dyn Clock>,
     seams: GatewaySeams,
     ownership_stats: OwnershipStats,
@@ -500,6 +500,7 @@ impl GatewayHandle {
         let (tx, rx) = oneshot::channel();
         self.control_tx
             .send(ControlCommand::ReadEvents { reply: tx })
+            .await
             .map_err(|_| GatewayError::OwnerExited)?;
         rx.await.map_err(|_| GatewayError::OwnerExited)?
     }
@@ -512,6 +513,7 @@ impl GatewayHandle {
         let (tx, rx) = oneshot::channel();
         self.control_tx
             .send(ControlCommand::ReadEventsAfter { after, reply: tx })
+            .await
             .map_err(|_| GatewayError::OwnerExited)?;
         rx.await.map_err(|_| GatewayError::OwnerExited)?
     }
@@ -521,6 +523,7 @@ impl GatewayHandle {
         let (tx, rx) = oneshot::channel();
         self.control_tx
             .send(ControlCommand::NextDue { reply: tx })
+            .await
             .map_err(|_| GatewayError::OwnerExited)?;
         rx.await.map_err(|_| GatewayError::OwnerExited)
     }
@@ -542,6 +545,7 @@ impl GatewayHandle {
                 from_in_band_body: None,
                 reply: tx,
             })
+            .await
             .map_err(|_| Waist2Error::invalid_receipt_transition("owner task exited"))?;
         rx.await
             .map_err(|_| Waist2Error::invalid_receipt_transition("owner task exited"))?
@@ -668,6 +672,7 @@ impl GatewayHandle {
                 config: Box::new(config.clone()),
                 reply: tx,
             })
+            .await
             .map_err(|_| GatewayError::OwnerExited)?;
         rx.await.map_err(|_| GatewayError::OwnerExited)
     }
@@ -679,6 +684,7 @@ impl GatewayHandle {
         if self
             .control_tx
             .send(ControlCommand::Shutdown { reply: tx })
+            .await
             .is_ok()
         {
             let _ = rx.await;
@@ -765,7 +771,7 @@ impl GatewayRuntime {
             .await
             .map_err(|e| GatewayError::ProviderInit(e.to_string()))?;
 
-        let (usage_tx, usage_rx) = mpsc::unbounded_channel();
+        let (usage_tx, usage_rx) = mpsc::channel(DEFAULT_BOUNDED_QUEUE_CAP);
         let budget = DailyBudgetTracker::new(options.clock.now(), config.model.daily_token_budget);
         let model_exec = GatewayModelExecutor::with_routes(
             routes,
@@ -795,7 +801,7 @@ impl GatewayRuntime {
             config.runtime.progress_note_ms,
         );
 
-        let (control_tx, control_rx) = mpsc::unbounded_channel();
+        let (control_tx, control_rx) = mpsc::channel(DEFAULT_BOUNDED_QUEUE_CAP);
         router.set_control_tx(control_tx.clone());
         router.set_command_context(crate::percept_commands::CommandContext::from_config(&config));
         let (ready_tx, ready_rx) = oneshot::channel();
@@ -941,8 +947,8 @@ impl GatewayRuntime {
 struct OwnerTaskContext<D: DoorController> {
     doors: D,
     ingress: IngressQueue,
-    control_rx: mpsc::UnboundedReceiver<ControlCommand>,
-    usage_rx: mpsc::UnboundedReceiver<PersistedModelUsage>,
+    control_rx: mpsc::Receiver<ControlCommand>,
+    usage_rx: mpsc::Receiver<PersistedModelUsage>,
     router: BodyRouter,
     model_exec: GatewayModelExecutor,
     budget: DailyBudgetTracker,

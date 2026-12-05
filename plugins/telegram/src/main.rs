@@ -47,17 +47,45 @@ struct CliArgs {
     place: Vec<String>,
 }
 
+const TELEGRAM_CHANNEL_CAP: usize = 256;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BoundedSendStatus {
+    Sent,
+    Full,
+    Closed,
+}
+
+fn try_send_bounded_line(
+    tx: &mpsc::Sender<String>,
+    line: String,
+    channel: &str,
+) -> BoundedSendStatus {
+    match tx.try_send(line) {
+        Ok(()) => BoundedSendStatus::Sent,
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            eprintln!(
+                "{{\"level\":\"warn\",\"component\":\"body-telegram.channel\",\"event\":\"channel_saturated\",\"channel\":{},\"capacity\":{}}}",
+                serde_json::to_string(channel).unwrap_or_else(|_| "\"unknown\"".to_owned()),
+                tx.max_capacity()
+            );
+            BoundedSendStatus::Full
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => BoundedSendStatus::Closed,
+    }
+}
+
 type PendingMap = Arc<Mutex<HashMap<RpcId, oneshot::Sender<Waist2Response<Value>>>>>;
 
 #[derive(Clone)]
 struct StdioRpcBridge {
-    stdout_tx: mpsc::UnboundedSender<String>,
+    stdout_tx: mpsc::Sender<String>,
     pending: PendingMap,
     builder: Arc<Mutex<OutboundBuilder>>,
 }
 
 impl StdioRpcBridge {
-    fn new(stdout_tx: mpsc::UnboundedSender<String>, pending: PendingMap, prefix: &str) -> Self {
+    fn new(stdout_tx: mpsc::Sender<String>, pending: PendingMap, prefix: &str) -> Self {
         Self {
             stdout_tx,
             pending,
@@ -82,9 +110,16 @@ impl StdioRpcBridge {
         let (tx, rx) = oneshot::channel();
         self.pending.lock().expect("pending map lock").insert(id.clone(), tx);
 
-        if self.stdout_tx.send(wire).is_err() {
-            self.pending.lock().expect("pending map lock").remove(&id);
-            return Err("stdout channel closed".to_owned());
+        match try_send_bounded_line(&self.stdout_tx, wire, "telegram.stdout") {
+            BoundedSendStatus::Sent => {}
+            BoundedSendStatus::Full => {
+                self.pending.lock().expect("pending map lock").remove(&id);
+                return Err("stdout channel saturated".to_owned());
+            }
+            BoundedSendStatus::Closed => {
+                self.pending.lock().expect("pending map lock").remove(&id);
+                return Err("stdout channel closed".to_owned());
+            }
         }
 
         let resp = rx
@@ -203,8 +238,8 @@ fn run_live(args: CliArgs, token: String) -> Result<(), String> {
 
     let shutdown = Arc::new(AtomicBool::new(false));
     let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
-    let (stdout_tx, mut stdout_rx) = mpsc::unbounded_channel::<String>();
-    let (req_tx, mut req_rx) = mpsc::unbounded_channel::<String>();
+    let (stdout_tx, mut stdout_rx) = mpsc::channel::<String>(TELEGRAM_CHANNEL_CAP);
+    let (req_tx, mut req_rx) = mpsc::channel::<String>(TELEGRAM_CHANNEL_CAP);
 
     let bridge = StdioRpcBridge::new(stdout_tx.clone(), Arc::clone(&pending), "tg");
 
@@ -350,13 +385,27 @@ fn run_live(args: CliArgs, token: String) -> Result<(), String> {
                                 }
                             }
                             Ok(InboundFrame::Request(_)) => {
-                                if req_tx.send(trimmed.to_owned()).is_err() {
+                                if matches!(
+                                    try_send_bounded_line(
+                                        &req_tx,
+                                        trimmed.to_owned(),
+                                        "telegram.inbound_req"
+                                    ),
+                                    BoundedSendStatus::Closed
+                                ) {
                                     break;
                                 }
                             }
                             Err(_) => {
                                 // Let PersistentBodyRuntime produce a structured JSON-RPC error.
-                                if req_tx.send(trimmed.to_owned()).is_err() {
+                                if matches!(
+                                    try_send_bounded_line(
+                                        &req_tx,
+                                        trimmed.to_owned(),
+                                        "telegram.inbound_req"
+                                    ),
+                                    BoundedSendStatus::Closed
+                                ) {
                                     break;
                                 }
                             }
@@ -389,7 +438,10 @@ fn run_live(args: CliArgs, token: String) -> Result<(), String> {
                 .flatten();
 
                 if let Some(out) = reply
-                    && out_exec.send(out).is_err()
+                    && matches!(
+                        try_send_bounded_line(&out_exec, out, "telegram.stdout"),
+                        BoundedSendStatus::Closed
+                    )
                 {
                     break;
                 }

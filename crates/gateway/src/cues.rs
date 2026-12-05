@@ -3,6 +3,9 @@
 //! Fast paths emit zero cues and incur zero artificial delay (`d_art = 0 ms`).
 //! Only genuine waits that cross `working_cue_ms` or `progress_note_ms` emit cues.
 
+use crate::sync_util::{
+    BoundedSendOutcome, DEFAULT_BOUNDED_QUEUE_CAP, UnpoisonedMutexExt, try_send_bounded,
+};
 use std::sync::{Arc, Mutex};
 
 use monoagens_protocol::{PlaceId, Time};
@@ -51,7 +54,7 @@ pub struct LifecycleCueEvent {
 #[derive(Clone, Default)]
 pub struct CueRecorder {
     events: Arc<Mutex<Vec<LifecycleCueEvent>>>,
-    subscribers: Arc<Mutex<Vec<mpsc::UnboundedSender<LifecycleCueEvent>>>>,
+    subscribers: Arc<Mutex<Vec<mpsc::Sender<LifecycleCueEvent>>>>,
 }
 
 impl std::fmt::Debug for CueRecorder {
@@ -74,11 +77,10 @@ impl CueRecorder {
 
     /// Subscribes to live [`LifecycleCueEvent`] notifications.
     #[must_use]
-    pub fn subscribe(&self) -> mpsc::UnboundedReceiver<LifecycleCueEvent> {
-        let (tx, rx) = mpsc::unbounded_channel();
+    pub fn subscribe(&self) -> mpsc::Receiver<LifecycleCueEvent> {
+        let (tx, rx) = mpsc::channel(DEFAULT_BOUNDED_QUEUE_CAP);
         self.subscribers
-            .lock()
-            .expect("cue subscribers lock")
+            .lock_unpoisoned("cue subscribers lock")
             .push(tx);
         rx
     }
@@ -86,17 +88,21 @@ impl CueRecorder {
     /// Emits a cue event to the recorder and any active subscribers.
     pub fn emit(&self, event: LifecycleCueEvent) {
         self.events
-            .lock()
-            .expect("cue events lock")
+            .lock_unpoisoned("cue events lock")
             .push(event.clone());
-        let mut subs = self.subscribers.lock().expect("cue subscribers lock");
-        subs.retain(|tx| tx.send(event.clone()).is_ok());
+        let mut subs = self.subscribers.lock_unpoisoned("cue subscribers lock");
+        subs.retain(|tx| {
+            !matches!(
+                try_send_bounded(tx, event.clone(), "gateway.cues"),
+                BoundedSendOutcome::Closed
+            )
+        });
     }
 
     /// Returns all recorded cues in emission order.
     #[must_use]
     pub fn events(&self) -> Vec<LifecycleCueEvent> {
-        self.events.lock().expect("cue events lock").clone()
+        self.events.lock_unpoisoned("cue events lock").clone()
     }
 }
 

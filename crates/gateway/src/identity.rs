@@ -6,6 +6,7 @@
 //! 2. Active non-revoked append-only link (`E_link`: `actor_linked` / `actor_unlinked`)
 //! 3. Length-prefixed `per_<hex32(BLAKE3("monoagens.actor.v1" || κ(b, a)))>`
 
+use crate::sync_util::UnpoisonedRwLockExt;
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
@@ -416,7 +417,7 @@ impl IdentityResolver {
     ) -> Result<Self, IdentityError> {
         let resolver = Self::new(identity_cfg, persons, None)?;
         {
-            let mut st = resolver.inner.write().expect("identity lock");
+            let mut st = resolver.inner.write_unpoisoned("identity lock");
             for ev in events {
                 apply_identity_event(&mut st, ev.clone())?;
             }
@@ -428,7 +429,7 @@ impl IdentityResolver {
     /// `[[person]]` account or a non-revoked link. Everything else is a guest (`None`).
     #[must_use]
     pub fn resolve_registered(&self, body_id: &BodyId, account_id: &str) -> Option<ActorId> {
-        let st = self.inner.read().expect("identity lock");
+        let st = self.inner.read_unpoisoned("identity lock");
         let key = (body_id.clone(), account_id.to_owned());
         st.config_map
             .get(&key)
@@ -439,7 +440,7 @@ impl IdentityResolver {
     /// Replaces the static `[[person]]` mapping (and re-reads the link log) so edits made in
     /// the TUI take effect on the next message.
     pub fn reload_persons(&self, persons: &[PersonMappingConfig]) {
-        let mut st = self.inner.write().expect("identity lock");
+        let mut st = self.inner.write_unpoisoned("identity lock");
         st.config_map.clear();
         st.owner_accounts.clear();
         st.owner_actors.clear();
@@ -487,7 +488,7 @@ impl IdentityResolver {
     /// `[[person]]` config -> non-revoked `actor_linked` -> `per_<hex32(BLAKE3("monoagens.actor.v1" || κ(b, a)))>`.
     #[must_use]
     pub fn resolve(&self, body_id: &BodyId, account_id: &str) -> ActorId {
-        let st = self.inner.read().expect("identity lock");
+        let st = self.inner.read_unpoisoned("identity lock");
         resolve_with_state(&st, body_id, account_id)
     }
 
@@ -497,7 +498,7 @@ impl IdentityResolver {
         &self,
         stream: impl IntoIterator<Item = (&'a BodyId, &'a str)>,
     ) -> Vec<ActorId> {
-        let st = self.inner.read().expect("identity lock");
+        let st = self.inner.read_unpoisoned("identity lock");
         stream
             .into_iter()
             .map(|(b, a)| resolve_with_state(&st, b, a))
@@ -511,7 +512,7 @@ impl IdentityResolver {
     /// never acquire owner-only privileges.
     #[must_use]
     pub fn is_owner_account(&self, body_id: &BodyId, account_id: &str) -> bool {
-        let st = self.inner.read().expect("identity lock");
+        let st = self.inner.read_unpoisoned("identity lock");
         st.owner_accounts
             .contains(&(body_id.clone(), account_id.to_owned()))
     }
@@ -529,7 +530,7 @@ impl IdentityResolver {
         secondary_account_id: &str,
         now_ms: Time,
     ) -> Result<IssuedLinkChallenge, IdentityError> {
-        let mut st = self.inner.write().expect("identity lock");
+        let mut st = self.inner.write_unpoisoned("identity lock");
 
         if let Some(cfg_actor) = st
             .config_map
@@ -606,7 +607,7 @@ impl IdentityResolver {
         owner_confirmed: bool,
         now_ms: Time,
     ) -> Result<ActorId, IdentityError> {
-        let mut st = self.inner.write().expect("identity lock");
+        let mut st = self.inner.write_unpoisoned("identity lock");
 
         let (
             primary_actor,
@@ -715,7 +716,7 @@ impl IdentityResolver {
         reason: impl Into<String>,
         now_ms: Time,
     ) -> Result<(), IdentityError> {
-        let mut st = self.inner.write().expect("identity lock");
+        let mut st = self.inner.write_unpoisoned("identity lock");
         let current = resolve_with_state(&st, body_id, account_id);
         let event = IdentityLinkEvent::ActorUnlinked {
             body_id: body_id.clone(),
@@ -741,7 +742,7 @@ impl IdentityResolver {
         historical_actor: &ActorId,
         event_ts_ms: Time,
     ) -> bool {
-        let st = self.inner.read().expect("identity lock");
+        let st = self.inner.read_unpoisoned("identity lock");
         let key = (viewer_body_id.clone(), viewer_account_id.to_owned());
 
         // Static config mapping is present from t = 0.
@@ -767,15 +768,14 @@ impl IdentityResolver {
     /// Returns a snapshot of all append-only [`IdentityLinkEvent`]s recorded so far.
     #[must_use]
     pub fn events(&self) -> Vec<IdentityLinkEvent> {
-        self.inner.read().expect("identity lock").events.clone()
+        self.inner.read_unpoisoned("identity lock").events.clone()
     }
 
     /// Returns a snapshot of all currently active prospective links.
     #[must_use]
     pub fn active_links(&self) -> Vec<ActiveActorLink> {
         self.inner
-            .read()
-            .expect("identity lock")
+            .read_unpoisoned("identity lock")
             .active_links
             .values()
             .cloned()
@@ -787,7 +787,7 @@ impl IdentityResolver {
     #[must_use]
     pub fn register_guest_alias(&self, body_id: &BodyId, raw_account_id: &str) -> ActorId {
         let guest_actor = derive_guest_actor_id(body_id, raw_account_id);
-        let mut st = self.inner.write().expect("identity lock");
+        let mut st = self.inner.write_unpoisoned("identity lock");
         let target = (body_id.clone(), raw_account_id.to_owned());
         if st.guest_aliases.get(&guest_actor) == Some(&target) {
             return guest_actor;
@@ -810,7 +810,7 @@ impl IdentityResolver {
     /// using the gateway's local guest alias map.
     #[must_use]
     pub fn lookup_guest_alias(&self, guest_actor: &ActorId) -> Option<(BodyId, String)> {
-        let st = self.inner.read().expect("identity lock");
+        let st = self.inner.read_unpoisoned("identity lock");
         if let Some(found) = st.guest_aliases.get(guest_actor) {
             return Some(found.clone());
         }
@@ -819,7 +819,7 @@ impl IdentityResolver {
         let loaded = read_guest_aliases_jsonl(&path).ok()?;
         let found = loaded.get(guest_actor).cloned();
         if found.is_some() {
-            let mut st = self.inner.write().expect("identity lock");
+            let mut st = self.inner.write_unpoisoned("identity lock");
             st.guest_aliases.extend(loaded);
         }
         found

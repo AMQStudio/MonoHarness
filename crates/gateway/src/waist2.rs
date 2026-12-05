@@ -1,6 +1,10 @@
 //! Waist-2 (`monoagens.body.v1`) NDJSON transport, body routing, and single-receipt
 //! action settlement (`R-36`, `R-45`, `R-50`).
 
+use crate::sync_util::{
+    BoundedSendOutcome, DEFAULT_BOUNDED_QUEUE_CAP, UnpoisonedMutexExt, UnpoisonedRwLockExt,
+    try_send_bounded,
+};
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -141,7 +145,7 @@ impl ActionSettlementTracker {
         cue_guard: Option<WaitCueGuard>,
     ) -> Arc<Notify> {
         let notify = Arc::new(Notify::new());
-        let mut st = self.state.lock().expect("settlement lock");
+        let mut st = self.state.lock_unpoisoned("settlement lock");
         st.pending.insert(
             action.action_id.clone(),
             PendingActionEntry {
@@ -158,7 +162,7 @@ impl ActionSettlementTracker {
     /// Attempts to settle `action_id` with `receipt`. Only the first settlement succeeds;
     /// duplicate or post-timeout receipts return [`SettlementOutcome::AlreadySettledOrUnknown`].
     pub fn try_settle(&self, action_id: &ActionId, receipt: Receipt) -> SettlementOutcome {
-        let mut st = self.state.lock().expect("settlement lock");
+        let mut st = self.state.lock_unpoisoned("settlement lock");
         if st.settled.contains_key(action_id) {
             return SettlementOutcome::AlreadySettledOrUnknown;
         }
@@ -177,8 +181,7 @@ impl ActionSettlementTracker {
     #[must_use]
     pub fn is_settled(&self, action_id: &ActionId) -> bool {
         self.state
-            .lock()
-            .expect("settlement lock")
+            .lock_unpoisoned("settlement lock")
             .settled
             .contains_key(action_id)
     }
@@ -186,7 +189,7 @@ impl ActionSettlementTracker {
     /// Settles all pending actions belonging to `body_id` ONCE as `ReceiptOutcome::Unknown`
     /// when the body crashes or disconnects mid-action.
     pub fn settle_crashed_body(&self, body_id: &BodyId, now: Time, reason: &str) -> Vec<Receipt> {
-        let mut st = self.state.lock().expect("settlement lock");
+        let mut st = self.state.lock_unpoisoned("settlement lock");
         let target_ids: Vec<ActionId> = st
             .pending
             .iter()
@@ -249,7 +252,7 @@ pub struct BodyConnection {
     run_nonce: u64,
     places: Vec<PlaceId>,
     capabilities: Vec<CapabilityDescriptor>,
-    outbound_tx: mpsc::UnboundedSender<String>,
+    outbound_tx: mpsc::Sender<String>,
     pending_rpcs: PendingRpcMap,
     next_rpc_id: Arc<AtomicI64>,
     alive: Arc<AtomicBool>,
@@ -299,23 +302,33 @@ impl BodyConnection {
 
         let (tx, rx) = oneshot::channel();
         {
-            let mut pending = self.pending_rpcs.lock().expect("pending_rpcs lock");
+            let mut pending = self.pending_rpcs.lock_unpoisoned("pending_rpcs lock");
             pending.insert(RpcKey::Int(id_num), tx);
         }
 
-        if self.outbound_tx.send(line).is_err() {
-            self.pending_rpcs
-                .lock()
-                .expect("pending_rpcs lock")
-                .remove(&RpcKey::Int(id_num));
-            return Err(BodyRpcError::Disconnected);
+        match try_send_bounded(&self.outbound_tx, line, "waist2.outbound") {
+            BoundedSendOutcome::Sent => {}
+            BoundedSendOutcome::Full => {
+                self.pending_rpcs
+                    .lock_unpoisoned("pending_rpcs lock")
+                    .remove(&RpcKey::Int(id_num));
+                return Err(BodyRpcError::Transport(format!(
+                    "outbound queue saturated for body '{}' (capacity={DEFAULT_BOUNDED_QUEUE_CAP})",
+                    self.body_id
+                )));
+            }
+            BoundedSendOutcome::Closed => {
+                self.pending_rpcs
+                    .lock_unpoisoned("pending_rpcs lock")
+                    .remove(&RpcKey::Int(id_num));
+                return Err(BodyRpcError::Disconnected);
+            }
         }
 
         let res = match run_with_clock_timeout(clock, timeout_ms.max(1), rx).await {
             Err(_timed_out) => {
                 self.pending_rpcs
-                    .lock()
-                    .expect("pending_rpcs lock")
+                    .lock_unpoisoned("pending_rpcs lock")
                     .remove(&RpcKey::Int(id_num));
                 return Err(BodyRpcError::Timeout { timeout_ms });
             }
@@ -361,7 +374,7 @@ pub struct BodyRouter {
     diagnostics: DiagnosticSink,
     cues: CueRecorder,
     clock: Arc<dyn Clock>,
-    control_tx: Arc<Mutex<Option<mpsc::UnboundedSender<ControlCommand>>>>,
+    control_tx: Arc<Mutex<Option<mpsc::Sender<ControlCommand>>>>,
     run_nonce: u64,
     next_direct_reply_seq: Arc<AtomicU64>,
     next_typing_cue_seq: Arc<AtomicU64>,
@@ -426,7 +439,7 @@ impl BodyRouter {
 
     /// Replaces the facts adapter slash commands are answered from.
     pub fn set_command_context(&self, ctx: CommandContext) {
-        *self.command_ctx.write().expect("command ctx lock") = ctx;
+        *self.command_ctx.write_unpoisoned("command ctx lock") = ctx;
     }
 
     /// Applies an edited configuration live: `[[person]]` account mappings (identity) and the
@@ -447,7 +460,7 @@ impl BodyRouter {
         {
             return false;
         }
-        let st = self.inner.lock().expect("router lock");
+        let st = self.inner.lock_unpoisoned("router lock");
         st.place_to_body
             .get(place)
             .and_then(|bid| st.bodies.get(bid))
@@ -469,7 +482,7 @@ impl BodyRouter {
         text: String,
     ) {
         let conn = {
-            let st = self.inner.lock().expect("router lock");
+            let st = self.inner.lock_unpoisoned("router lock");
             st.place_to_body
                 .get(&place)
                 .and_then(|bid| st.bodies.get(bid))
@@ -525,7 +538,7 @@ impl BodyRouter {
     /// to the connected adapter owning `place`, if that adapter declares `chat.typing`.
     pub(crate) fn spawn_typing_cue(&self, place: PlaceId, composing: bool) {
         let conn = {
-            let st = self.inner.lock().expect("router lock");
+            let st = self.inner.lock_unpoisoned("router lock");
             st.place_to_body
                 .get(&place)
                 .and_then(|bid| st.bodies.get(bid))
@@ -585,16 +598,15 @@ impl BodyRouter {
         });
     }
 
-    pub(crate) fn set_control_tx(&self, tx: mpsc::UnboundedSender<ControlCommand>) {
-        *self.control_tx.lock().expect("control_tx lock") = Some(tx);
+    pub(crate) fn set_control_tx(&self, tx: mpsc::Sender<ControlCommand>) {
+        *self.control_tx.lock_unpoisoned("control_tx lock") = Some(tx);
     }
 
     /// Registers a `BodyId` as an attested out-of-band owner control channel permitted to
     /// submit `approval/resolve` (`I-HITL`). Unregistered chat bodies fail closed.
     pub fn register_out_of_band_control_body(&self, body_id: BodyId) {
         self.inner
-            .lock()
-            .expect("router lock")
+            .lock_unpoisoned("router lock")
             .attested_oob_bodies
             .insert(body_id);
     }
@@ -602,8 +614,7 @@ impl BodyRouter {
     /// Revokes out-of-band control status for `body_id`.
     pub fn unregister_out_of_band_control_body(&self, body_id: &BodyId) {
         self.inner
-            .lock()
-            .expect("router lock")
+            .lock_unpoisoned("router lock")
             .attested_oob_bodies
             .remove(body_id);
     }
@@ -618,8 +629,7 @@ impl BodyRouter {
     #[must_use]
     pub fn registered_bodies(&self) -> Vec<BodyId> {
         self.inner
-            .lock()
-            .expect("router lock")
+            .lock_unpoisoned("router lock")
             .bodies
             .keys()
             .cloned()
@@ -630,8 +640,7 @@ impl BodyRouter {
     #[must_use]
     pub fn is_body_connected(&self, body_id: &BodyId) -> bool {
         self.inner
-            .lock()
-            .expect("router lock")
+            .lock_unpoisoned("router lock")
             .bodies
             .get(body_id)
             .is_some_and(BodyConnection::is_alive)
@@ -640,7 +649,7 @@ impl BodyRouter {
     /// Sends `body/shutdown` to one body (best effort, bounded by `timeout_ms`) and marks it dead.
     pub async fn shutdown_body(&self, body_id: &BodyId, reason: &str, timeout_ms: u64) {
         let conn = {
-            let mut st = self.inner.lock().expect("router lock");
+            let mut st = self.inner.lock_unpoisoned("router lock");
             let conn = st.bodies.get(body_id).cloned();
             if conn.is_some() {
                 st.stopping.insert(body_id.clone());
@@ -662,7 +671,7 @@ impl BodyRouter {
     /// Returns all [`PlaceId`]s currently owned by `body_id` (static + dynamically registered).
     #[must_use]
     pub fn owned_places(&self, body_id: &BodyId) -> Vec<PlaceId> {
-        let st = self.inner.lock().expect("router lock");
+        let st = self.inner.lock_unpoisoned("router lock");
         st.place_to_body
             .iter()
             .filter_map(|(place, owner)| (owner == body_id).then_some(place.clone()))
@@ -673,8 +682,7 @@ impl BodyRouter {
     #[must_use]
     pub fn body_of_place(&self, place: &PlaceId) -> Option<BodyId> {
         self.inner
-            .lock()
-            .expect("router lock")
+            .lock_unpoisoned("router lock")
             .place_to_body
             .get(place)
             .cloned()
@@ -685,8 +693,7 @@ impl BodyRouter {
     #[must_use]
     pub fn body_display_names(&self) -> BTreeMap<BodyId, String> {
         self.inner
-            .lock()
-            .expect("router lock")
+            .lock_unpoisoned("router lock")
             .body_display_names
             .clone()
     }
@@ -695,7 +702,7 @@ impl BodyRouter {
     /// deduplicated by [`CapabilityId`].
     #[must_use]
     pub fn all_capabilities(&self) -> Vec<CapabilityDescriptor> {
-        let st = self.inner.lock().expect("router lock");
+        let st = self.inner.lock_unpoisoned("router lock");
         let mut by_id: BTreeMap<CapabilityId, CapabilityDescriptor> = BTreeMap::new();
         for conn in st.bodies.values() {
             for cap in conn.capabilities() {
@@ -727,7 +734,7 @@ impl BodyRouter {
     /// Returns currently registered [`CapabilityDescriptor`]s grouped by connected [`BodyId`].
     #[must_use]
     pub fn capabilities_by_body(&self) -> BTreeMap<BodyId, Vec<CapabilityDescriptor>> {
-        let st = self.inner.lock().expect("router lock");
+        let st = self.inner.lock_unpoisoned("router lock");
         st.bodies
             .iter()
             .map(|(body_id, conn)| {
@@ -774,7 +781,7 @@ impl BodyRouter {
             .stdout
             .take()
             .ok_or_else(|| BodyRpcError::Transport("child missing piped stdout".to_owned()))?;
-        self.inner.lock().expect("router lock").children.push(child);
+        self.inner.lock_unpoisoned("router lock").children.push(child);
         self.connect_ndjson_stream(stdout, stdin, None).await
     }
 
@@ -802,7 +809,7 @@ impl BodyRouter {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        let (outbound_tx, mut outbound_rx) = mpsc::unbounded_channel::<String>();
+        let (outbound_tx, mut outbound_rx) = mpsc::channel::<String>(DEFAULT_BOUNDED_QUEUE_CAP);
         let pending_rpcs: PendingRpcMap = Arc::new(Mutex::new(HashMap::new()));
         let alive = Arc::new(AtomicBool::new(true));
         let next_rpc_id = Arc::new(AtomicI64::new(1));
@@ -844,7 +851,7 @@ impl BodyRouter {
                         if trimmed.is_empty() {
                             continue;
                         }
-                        let current_body_id = body_slot_r.lock().expect("body_slot lock").clone();
+                        let current_body_id = body_slot_r.lock_unpoisoned("body_slot lock").clone();
                         router_r
                             .handle_inbound_ndjson_line(
                                 trimmed,
@@ -855,7 +862,7 @@ impl BodyRouter {
                             .await;
                     }
                     Err(err) => {
-                        let bid = body_slot_r.lock().expect("body_slot lock").clone();
+                        let bid = body_slot_r.lock_unpoisoned("body_slot lock").clone();
                         router_r.diagnostics.log(
                             router_r.clock.now(),
                             LogLevel::Warn,
@@ -873,7 +880,7 @@ impl BodyRouter {
             alive_r.store(false, Ordering::SeqCst);
             // Fail all waiting outbound RPCs immediately.
             let drained: Vec<_> = {
-                let mut map = pending_r.lock().expect("pending_rpcs lock");
+                let mut map = pending_r.lock_unpoisoned("pending_rpcs lock");
                 map.drain().map(|(_, tx)| tx).collect()
             };
             for tx in drained {
@@ -881,7 +888,7 @@ impl BodyRouter {
                     "body stream closed",
                 )));
             }
-            let disconnected_bid = body_slot_r.lock().expect("body_slot lock").clone();
+            let disconnected_bid = body_slot_r.lock_unpoisoned("body_slot lock").clone();
             if let Some(bid) = disconnected_bid {
                 router_r
                     .handle_body_disconnect_async(&bid, "body stream closed unexpectedly")
@@ -927,14 +934,13 @@ impl BodyRouter {
         let mut caps = discover.capabilities;
         sort_capabilities(&mut caps);
         let body_id = discover.body_id.clone();
-        *body_slot.lock().expect("body_slot lock") = Some(body_id.clone());
+        *body_slot.lock_unpoisoned("body_slot lock") = Some(body_id.clone());
 
         if let Some(cmds_val) = discover_val.get("_meta").and_then(|m| m.get("commands")) {
             match serde_json::from_value::<Vec<CommandSpec>>(cmds_val.clone()) {
                 Ok(cmds) => {
                     self.commands
-                        .lock()
-                        .expect("commands lock")
+                        .lock_unpoisoned("commands lock")
                         .register_plugin_commands(&body_id, cmds);
                 }
                 Err(err) => {
@@ -968,7 +974,7 @@ impl BodyRouter {
         };
 
         {
-            let mut st = self.inner.lock().expect("router lock");
+            let mut st = self.inner.lock_unpoisoned("router lock");
             for place in &discover.places {
                 st.place_to_body.insert(place.clone(), body_id.clone());
             }
@@ -985,8 +991,7 @@ impl BodyRouter {
         }
         if let Some(index) = &self.seams.pre_queue_index {
             index
-                .lock()
-                .expect("pre_queue_index lock")
+                .lock_unpoisoned("pre_queue_index lock")
                 .index_capabilities(&body_id, &caps);
         }
 
@@ -1012,7 +1017,7 @@ impl BodyRouter {
         line: &str,
         body_id: Option<&BodyId>,
         pending_rpcs: &PendingRpcTable,
-        outbound_tx: &mpsc::UnboundedSender<String>,
+        outbound_tx: &mpsc::Sender<String>,
     ) {
         let val: Value = match serde_json::from_str(line) {
             Ok(v) => v,
@@ -1031,8 +1036,18 @@ impl BodyRouter {
                         data: None,
                     },
                 );
-                if let Ok(s) = serde_json::to_string(&resp) {
-                    let _ = outbound_tx.send(s);
+                if let Ok(s) = serde_json::to_string(&resp)
+                    && matches!(
+                        try_send_bounded(outbound_tx, s, "waist2.outbound.parse_error"),
+                        BoundedSendOutcome::Full
+                    )
+                {
+                    self.diagnostics.log(
+                        self.clock.now(),
+                        LogLevel::Warn,
+                        "gateway.waist2",
+                        "dropped parse-error reply because body outbound queue is saturated",
+                    );
                 }
                 return;
             }
@@ -1054,7 +1069,7 @@ impl BodyRouter {
             };
             if let Some(id) = resp.id {
                 let key = RpcKey::from(&id);
-                let sender = pending_rpcs.lock().expect("pending_rpcs lock").remove(&key);
+                let sender = pending_rpcs.lock_unpoisoned("pending_rpcs lock").remove(&key);
                 if let Some(tx) = sender {
                     let payload = match (resp.result, resp.error) {
                         (_, Some(err)) => Err(err),
@@ -1100,8 +1115,17 @@ impl BodyRouter {
 
         if rpc_id.is_some()
             && let Some(line) = reply_json
+            && matches!(
+                try_send_bounded(outbound_tx, line, "waist2.outbound.reply"),
+                BoundedSendOutcome::Full
+            )
         {
-            let _ = outbound_tx.send(line);
+            self.diagnostics.log(
+                self.clock.now(),
+                LogLevel::Warn,
+                "gateway.waist2",
+                "dropped inbound RPC reply because body outbound queue is saturated",
+            );
         }
     }
 
@@ -1143,7 +1167,7 @@ impl BodyRouter {
 
         // Dynamic place ownership registration + anti-hijack guard for authenticated bodies.
         if let Some(bid) = body_id {
-            let mut st = self.inner.lock().expect("router lock");
+            let mut st = self.inner.lock_unpoisoned("router lock");
             match st.place_to_body.get(&percept.place) {
                 None => {
                     st.place_to_body.insert(percept.place.clone(), bid.clone());
@@ -1223,8 +1247,8 @@ impl BodyRouter {
                 cmd_percept.actor = raw_actor.clone();
             }
             let reply = {
-                let ctx = self.command_ctx.read().expect("command ctx lock");
-                let registry = self.commands.lock().expect("commands lock");
+                let ctx = self.command_ctx.read_unpoisoned("command ctx lock");
+                let registry = self.commands.lock_unpoisoned("commands lock");
                 percept_commands::answer_with_descriptors(
                     &registry,
                     &ctx,
@@ -1246,8 +1270,7 @@ impl BodyRouter {
         // Seam 4.4: inline attachment custody if wired; reject oversized inline payloads cleanly.
         if let (Some(att_seam), Some(bid)) = (&self.seams.attachments, body_id) {
             if let Err(err) = att_seam
-                .lock()
-                .expect("attachments seam lock")
+                .lock_unpoisoned("attachments seam lock")
                 .ingest_percept_attachments(bid, &mut percept)
             {
                 return serialize_err_response(rpc_id, RPC_INVALID_PARAMS, &err.to_string());
@@ -1277,8 +1300,7 @@ impl BodyRouter {
             }
         } else if let Some(embed_seam) = &self.seams.pre_queue_index
             && let Err(err) = embed_seam
-                .lock()
-                .expect("pre_queue_index seam lock")
+                .lock_unpoisoned("pre_queue_index seam lock")
                 .enrich_percept(&mut percept)
         {
             self.diagnostics.log(
@@ -1443,7 +1465,7 @@ impl BodyRouter {
             ))
             .ok();
         }
-        let Some(control_tx) = self.control_tx.lock().expect("control_tx lock").clone() else {
+        let Some(control_tx) = self.control_tx.lock_unpoisoned("control_tx lock").clone() else {
             return serialize_err_response(
                 rpc_id,
                 RPC_METHOD_NOT_FOUND,
@@ -1460,8 +1482,7 @@ impl BodyRouter {
 
         let is_attested_oob = body_id.is_some_and(|bid| {
             self.inner
-                .lock()
-                .expect("router lock")
+                .lock_unpoisoned("router lock")
                 .attested_oob_bodies
                 .contains(bid)
         });
@@ -1476,15 +1497,26 @@ impl BodyRouter {
         };
 
         let (tx, rx) = oneshot::channel();
-        if control_tx
-            .send(ControlCommand::ResolveApproval {
+        match try_send_bounded(
+            &control_tx,
+            ControlCommand::ResolveApproval {
                 params: Box::new(parsed),
                 from_in_band_body,
                 reply: tx,
-            })
-            .is_err()
-        {
-            return serialize_err_response(rpc_id, RPC_BACKPRESSURE, "owner task exited");
+            },
+            "gateway.control",
+        ) {
+            BoundedSendOutcome::Sent => {}
+            BoundedSendOutcome::Full => {
+                return serialize_err_response(
+                    rpc_id,
+                    RPC_BACKPRESSURE,
+                    "control queue saturated",
+                );
+            }
+            BoundedSendOutcome::Closed => {
+                return serialize_err_response(rpc_id, RPC_BACKPRESSURE, "owner task exited");
+            }
         }
         match rx.await {
             Ok(Ok(res)) => serde_json::to_string(&Waist2Response::ok(rpc_id, res)).ok(),
@@ -1511,8 +1543,7 @@ impl BodyRouter {
             }
         };
         match att_seam
-            .lock()
-            .expect("attachments seam lock")
+            .lock_unpoisoned("attachments seam lock")
             .handle_blob_put(parsed)
         {
             Ok(res) => serde_json::to_string(&Waist2Response::ok(rpc_id, res)).ok(),
@@ -1535,8 +1566,7 @@ impl BodyRouter {
             }
         };
         match att_seam
-            .lock()
-            .expect("attachments seam lock")
+            .lock_unpoisoned("attachments seam lock")
             .handle_blob_get(parsed)
         {
             Ok(res) => serde_json::to_string(&Waist2Response::ok(rpc_id, res)).ok(),
@@ -1597,7 +1627,7 @@ impl BodyRouter {
         reason: &str,
     ) -> Option<(Vec<Receipt>, BodyState)> {
         let (removed, intentional) = {
-            let mut st = self.inner.lock().expect("router lock");
+            let mut st = self.inner.lock_unpoisoned("router lock");
             let conn = st.bodies.remove(body_id);
             st.place_to_body.retain(|_, owner| owner != body_id);
             (conn.is_some(), st.stopping.remove(body_id))
@@ -1608,16 +1638,14 @@ impl BodyRouter {
         }
 
         self.commands
-            .lock()
-            .expect("commands lock")
+            .lock_unpoisoned("commands lock")
             .unregister_plugin_commands(body_id);
         if let Some(service) = &self.seams.pre_queue_service {
             service.remove_body_capabilities(body_id);
         }
         if let Some(index) = &self.seams.pre_queue_index {
             index
-                .lock()
-                .expect("pre_queue_index lock")
+                .lock_unpoisoned("pre_queue_index lock")
                 .remove_body_capabilities(body_id);
         }
 
@@ -1663,7 +1691,7 @@ impl BodyRouter {
         let primary_place = action.places.first().cloned();
         let mut effective_places = action.places.clone();
         let (target_conn, refusal_reason) = {
-            let st = self.inner.lock().expect("router lock");
+            let st = self.inner.lock_unpoisoned("router lock");
             let body_supports = |conn: &BodyConnection| {
                 conn.is_alive()
                     && conn
@@ -1981,7 +2009,7 @@ impl BodyRouter {
         req: &ApprovalPromptRequest,
     ) -> Result<bool, BodyRpcError> {
         let target_conn = {
-            let st = self.inner.lock().expect("router lock");
+            let st = self.inner.lock_unpoisoned("router lock");
             st.place_to_body
                 .get(prompt_place)
                 .and_then(|bid| st.bodies.get(bid))
@@ -2031,7 +2059,7 @@ impl BodyRouter {
         reason: Option<String>,
     ) -> Result<ActionCancelResult, BodyRpcError> {
         let target_conn = {
-            let st = self.inner.lock().expect("router lock");
+            let st = self.inner.lock_unpoisoned("router lock");
             place
                 .and_then(|p| st.place_to_body.get(p))
                 .and_then(|bid| st.bodies.get(bid))
@@ -2061,8 +2089,7 @@ impl BodyRouter {
     ) -> Result<StateQueryResult, BodyRpcError> {
         let conn = self
             .inner
-            .lock()
-            .expect("router lock")
+            .lock_unpoisoned("router lock")
             .bodies
             .get(body_id)
             .cloned()
@@ -2083,8 +2110,7 @@ impl BodyRouter {
     pub async fn shutdown_all(&self, grace_ms: u64) {
         let conns: Vec<BodyConnection> = self
             .inner
-            .lock()
-            .expect("router lock")
+            .lock_unpoisoned("router lock")
             .bodies
             .values()
             .cloned()
@@ -2098,7 +2124,7 @@ impl BodyRouter {
             .await;
         }
         let mut children: Vec<Child> = {
-            let mut st = self.inner.lock().expect("router lock");
+            let mut st = self.inner.lock_unpoisoned("router lock");
             st.bodies.clear();
             st.place_to_body.clear();
             std::mem::take(&mut st.children)

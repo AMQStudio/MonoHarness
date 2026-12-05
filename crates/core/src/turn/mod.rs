@@ -1,9 +1,13 @@
 //! Sans-IO cognitive loop turn execution, record-first enforcement, and crash recovery.
 
+pub(crate) mod actions;
 pub(crate) mod context_emit;
+pub(crate) mod inbound;
 pub(crate) mod open;
+pub(crate) mod receipts;
 pub(crate) mod sleep_and_beliefs;
 pub(crate) mod step;
+pub(crate) mod wake;
 
 pub(crate) use open::{open_core, run_startup_recovery, take_snapshot};
 pub(crate) use sleep_and_beliefs::{

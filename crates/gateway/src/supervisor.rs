@@ -8,6 +8,7 @@
 //! Backoff uses the injected [`Clock`], so tests advance a [`crate::VirtualClock`] instead of
 //! sleeping.
 
+use crate::sync_util::UnpoisonedMutexExt;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::os::unix::process::ExitStatusExt;
@@ -279,7 +280,7 @@ impl PluginSupervisor {
     /// Snapshot of every plugin in configuration order.
     #[must_use]
     pub fn list(&self) -> Vec<PluginInfo> {
-        let t = self.inner.table.lock().expect("supervisor table lock");
+        let t = self.inner.table.lock_unpoisoned("supervisor table lock");
         t.order
             .iter()
             .filter_map(|id| t.slots.get(id))
@@ -292,8 +293,7 @@ impl PluginSupervisor {
         let config = self
             .inner
             .table
-            .lock()
-            .expect("supervisor table lock")
+            .lock_unpoisoned("supervisor table lock")
             .slots
             .get(id)
             .map(|s| s.config.clone())?;
@@ -305,8 +305,7 @@ impl PluginSupervisor {
     pub fn info(&self, id: &str) -> Option<PluginInfo> {
         self.inner
             .table
-            .lock()
-            .expect("supervisor table lock")
+            .lock_unpoisoned("supervisor table lock")
             .slots
             .get(id)
             .map(Slot::info)
@@ -316,7 +315,7 @@ impl PluginSupervisor {
     /// cyclic hard dependency becomes `Failed` with the reason; the others still start.
     pub async fn start_enabled(&self) {
         let (configs, rbac) = {
-            let t = self.inner.table.lock().expect("supervisor table lock");
+            let t = self.inner.table.lock_unpoisoned("supervisor table lock");
             (
                 t.order
                     .iter()
@@ -362,7 +361,7 @@ impl PluginSupervisor {
     /// A plugin that is already running is left untouched.
     pub async fn start(&self, id: &str) -> Result<FirstOutcome, SupervisorError> {
         let rx = {
-            let mut t = self.inner.table.lock().expect("supervisor table lock");
+            let mut t = self.inner.table.lock_unpoisoned("supervisor table lock");
             let slot = t
                 .slots
                 .get_mut(id)
@@ -389,7 +388,7 @@ impl PluginSupervisor {
     /// process if it lingers. Idempotent.
     pub async fn stop(&self, id: &str) -> Result<(), SupervisorError> {
         let run = {
-            let mut t = self.inner.table.lock().expect("supervisor table lock");
+            let mut t = self.inner.table.lock_unpoisoned("supervisor table lock");
             let slot = t
                 .slots
                 .get_mut(id)
@@ -405,8 +404,7 @@ impl PluginSupervisor {
         let already_stopped = self
             .inner
             .table
-            .lock()
-            .expect("supervisor table lock")
+            .lock_unpoisoned("supervisor table lock")
             .slots
             .get(id)
             .is_some_and(|s| s.state == PluginState::Stopped);
@@ -428,8 +426,7 @@ impl PluginSupervisor {
         let ids: Vec<String> = self
             .inner
             .table
-            .lock()
-            .expect("supervisor table lock")
+            .lock_unpoisoned("supervisor table lock")
             .order
             .clone();
         for id in ids {
@@ -443,7 +440,7 @@ impl PluginSupervisor {
     pub async fn reload(&self, new_configs: Vec<PluginConfig>) -> Vec<String> {
         let mut changed = Vec::new();
         let current: Vec<(String, PluginConfig)> = {
-            let t = self.inner.table.lock().expect("supervisor table lock");
+            let t = self.inner.table.lock_unpoisoned("supervisor table lock");
             t.order
                 .iter()
                 .filter_map(|id| t.slots.get(id).map(|s| (id.clone(), s.config.clone())))
@@ -453,7 +450,7 @@ impl PluginSupervisor {
         for (id, _) in &current {
             if !new_ids.contains(id) {
                 let _ = self.stop(id).await;
-                let mut t = self.inner.table.lock().expect("supervisor table lock");
+                let mut t = self.inner.table.lock_unpoisoned("supervisor table lock");
                 t.slots.remove(id);
                 t.order.retain(|x| x != id);
                 changed.push(id.clone());
@@ -466,7 +463,7 @@ impl PluginSupervisor {
                 None => {
                     let id = cfg.id.clone();
                     let enabled = cfg.enabled;
-                    let mut t = self.inner.table.lock().expect("supervisor table lock");
+                    let mut t = self.inner.table.lock_unpoisoned("supervisor table lock");
                     t.order.push(id.clone());
                     t.slots.insert(id.clone(), Slot::new(cfg));
                     drop(t);
@@ -480,8 +477,7 @@ impl PluginSupervisor {
                     let was_active = self
                         .inner
                         .table
-                        .lock()
-                        .expect("supervisor table lock")
+                        .lock_unpoisoned("supervisor table lock")
                         .slots
                         .get(&id)
                         .is_some_and(|s| s.run.as_ref().is_some_and(|r| !r.join.is_finished()));
@@ -490,8 +486,7 @@ impl PluginSupervisor {
                     if let Some(slot) = self
                         .inner
                         .table
-                        .lock()
-                        .expect("supervisor table lock")
+                        .lock_unpoisoned("supervisor table lock")
                         .slots
                         .get_mut(&id)
                     {
@@ -537,7 +532,7 @@ impl SupInner {
         needs: Vec<String>,
     ) {
         {
-            let mut t = self.table.lock().expect("supervisor table lock");
+            let mut t = self.table.lock_unpoisoned("supervisor table lock");
             let Some(slot) = t.slots.get_mut(id) else {
                 return;
             };
@@ -569,7 +564,7 @@ impl SupInner {
     }
 
     fn push_tail(&self, id: &str, line: String) {
-        let mut t = self.table.lock().expect("supervisor table lock");
+        let mut t = self.table.lock_unpoisoned("supervisor table lock");
         if let Some(slot) = t.slots.get_mut(id) {
             if slot.tail.len() == STDERR_TAIL_LINES {
                 slot.tail.pop_front();
@@ -580,8 +575,7 @@ impl SupInner {
 
     fn last_stderr_line(&self, id: &str) -> Option<String> {
         self.table
-            .lock()
-            .expect("supervisor table lock")
+            .lock_unpoisoned("supervisor table lock")
             .slots
             .get(id)
             .and_then(|s| s.tail.back().cloned())

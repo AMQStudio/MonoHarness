@@ -117,12 +117,24 @@ mod tests {
     /// Leaf names the parser asks for: `get_opt_*(tbl, "leaf", ..)`, `get_required_*`, and
     /// `root.get("section")`.
     fn parser_leaves() -> BTreeSet<String> {
-        let src: String = include_str!("config.rs")
-            .split("#[cfg(test)]")
-            .next()
-            .unwrap_or_default()
-            .chars()
-            .filter(|c| !c.is_whitespace())
+        let sources = [
+            include_str!("config/mod.rs"),
+            include_str!("config/model.rs"),
+            include_str!("config/embed.rs"),
+            include_str!("config/valve.rs"),
+            include_str!("config/plugins.rs"),
+            include_str!("config/people.rs"),
+            include_str!("config/migrate.rs"),
+        ];
+        let src: String = sources
+            .into_iter()
+            .flat_map(|raw| {
+                raw.split("#[cfg(test)]")
+                    .next()
+                    .unwrap_or_default()
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+            })
             .collect();
         let mut out = BTreeSet::new();
         for marker in ["get_opt_", "get_required_"] {
