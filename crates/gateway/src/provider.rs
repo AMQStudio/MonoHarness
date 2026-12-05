@@ -1,26 +1,28 @@
 //! Model provider wiring (`scripted` / stateless OpenAI-compatible HTTP `store: false`),
 //! daily token budget tracking, and bounded async execution over `crates/reason`.
 
-use crate::sync_util::{UnpoisonedMutexExt, try_send_bounded};
+use crate::sync_util::{UnpoisonedMutexExt, UnpoisonedRwLockExt, try_send_bounded};
 use core::fmt;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use monoagens_core::{ContextPlan, Input, ModelPurpose, Store};
-use monoagens_protocol::{EventId, Time};
+use monoagens_protocol::{ActorId, BodyId, EventId, PlaceId, Time};
 use monoagens_reason::model::catalog::{self, Dialect};
 use monoagens_reason::{
-    CallOutcome, GenerateContentModelConfig, GenerateContentModelProvider, MessagesModelConfig,
-    MessagesModelProvider, ModelCallFailure, ModelCallRecord, ModelCallSuccess, ModelOutput,
-    ModelProvider, OpenAiModelConfig, OpenAiModelProvider, ProviderFailureClass, ProviderSecrets,
-    RenderExtras, ScriptedModelProvider, build_model_request_from_plan,
+    ActorRenderMeta, CallOutcome, GenerateContentModelConfig, GenerateContentModelProvider,
+    MessagesModelConfig, MessagesModelProvider, ModelCallFailure, ModelCallRecord,
+    ModelCallSuccess, ModelOutput, ModelProvider, OpenAiModelConfig, OpenAiModelProvider,
+    ProviderFailureClass, ProviderSecrets, RenderExtras, RuntimeRenderSnapshot,
+    ScriptedModelProvider, build_model_request_from_plan,
 };
 
 use tokio::sync::mpsc;
 
 use crate::clock::{Clock, run_with_clock_timeout};
-use crate::config::{GatewayConfig, ModelProviderKind};
+use crate::config::{GatewayConfig, ModelProviderKind, PersonMappingConfig};
 use crate::cues::{CueRecorder, spawn_wait_cue_monitor};
 use crate::logging::{DiagnosticSink, LogLevel};
 use crate::runtime::IngressQueue;
@@ -785,6 +787,118 @@ impl Drop for ProviderSlot {
     }
 }
 
+/// Snapshot of the most recent reasoning wake's context budget & cache telemetry (for `/context`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastWakeContextStats {
+    pub timestamp_ms: u64,
+    pub place: Option<PlaceId>,
+    pub bytes_used: usize,
+    pub bytes_budget: usize,
+    pub recalled_count: usize,
+    pub dropped_count: usize,
+    pub static_prefix_digest_hex: String,
+    pub model_id: String,
+    pub provider_id: String,
+}
+
+/// Live configuration subset needed to populate [`RenderExtras`] and `/status`.
+#[derive(Debug, Clone)]
+pub(crate) struct RenderRuntimeConfig {
+    pub soul_name: String,
+    pub soul_language: String,
+    pub soul_timezone: String,
+    pub persons: Vec<PersonMappingConfig>,
+    pub rbac: Option<monoagens_valve::RbacConfig>,
+    pub plugin_display_names: BTreeMap<String, String>,
+    pub model_cache_dir: Option<PathBuf>,
+}
+
+impl RenderRuntimeConfig {
+    pub(crate) fn from_config(config: &GatewayConfig) -> Self {
+        let mut plugin_display_names = BTreeMap::new();
+        for p in &config.plugins {
+            if let Some(name) = p.display_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                plugin_display_names.insert(p.id.clone(), name.to_owned());
+            }
+        }
+        let model_cache_dir = config
+            .data_dir
+            .as_ref()
+            .map(|d| d.join("cache").join("models"));
+        Self {
+            soul_name: config.soul.name.clone(),
+            soul_language: config.soul.language.clone(),
+            soul_timezone: config.soul.timezone.clone(),
+            persons: config.persons.clone(),
+            rbac: config.rbac.clone(),
+            plugin_display_names,
+            model_cache_dir,
+        }
+    }
+
+    pub(crate) fn owner_actor_id(&self) -> ActorId {
+        self.persons
+            .iter()
+            .find(|p| p.is_owner)
+            .map_or_else(|| ActorId::new("per_owner"), |p| p.actor_id.clone())
+    }
+}
+
+/// Resolves a data-driven display label for `body_id` strictly from plugin-declared
+/// `_meta.display_name`, `[plugins.<id>].display_name`, or generic `friendly_plugin_label`
+/// (zero hardcoded platform tables).
+pub(crate) fn resolve_body_display_label(
+    body_id: &BodyId,
+    body_display_names: &BTreeMap<BodyId, String>,
+    plugin_display_names: &BTreeMap<String, String>,
+) -> String {
+    if let Some(declared) = body_display_names
+        .get(body_id)
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return declared.to_owned();
+    }
+    let raw = body_id.as_str();
+    let stripped = raw.strip_prefix("body-").unwrap_or(raw);
+    if let Some(cfg_name) = plugin_display_names
+        .get(raw)
+        .or_else(|| plugin_display_names.get(stripped))
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return cfg_name.to_owned();
+    }
+    crate::capabilities::friendly_plugin_label(stripped, None)
+}
+
+/// Looks up a discovered `ModelInfo.context_length` from the local on-disk discovery cache
+/// without making any network request.
+pub(crate) fn lookup_cached_model_context_window(
+    cache_dir: Option<&Path>,
+    provider_label: &str,
+    model_id: &str,
+) -> Option<u64> {
+    let dir = cache_dir?;
+    let list = monoagens_reason::model::discovery::read_cache(dir, provider_label)?;
+    list.models
+        .iter()
+        .find(|m| m.id == model_id)
+        .and_then(|m| m.context_length)
+}
+
+fn encode_hex_bytes(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
 /// Executes `Effect::Model` requests on `spawn_blocking` under `model_timeout_ms`, records
 /// every call (model, purpose, tokens incl. cached, latency, outcome) and updates daily budget.
 #[derive(Clone)]
@@ -806,6 +920,9 @@ pub struct GatewayModelExecutor {
     /// Conversation place of each prepared request, so model-wait cues (`working_cue` ->
     /// adapter `chat.typing`) know where the user is waiting.
     wait_places: Arc<Mutex<std::collections::HashMap<u64, monoagens_protocol::PlaceId>>>,
+    render_cfg: Arc<RwLock<RenderRuntimeConfig>>,
+    router: Option<crate::waist2::BodyRouter>,
+    last_wake_stats: Arc<Mutex<Option<LastWakeContextStats>>>,
 }
 
 impl GatewayModelExecutor {
@@ -849,7 +966,40 @@ impl GatewayModelExecutor {
             turns: TurnRegistry::default(),
             preview: crate::preview::PreviewHub::default(),
             wait_places: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            render_cfg: Arc::new(RwLock::new(RenderRuntimeConfig::from_config(config))),
+            router: None,
+            last_wake_stats: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Attaches the live [`crate::waist2::BodyRouter`] so prompt rendering resolves data-driven
+    /// place labels and connected bodies without hardcoded platform tables.
+    pub(crate) fn attach_router(&mut self, router: crate::waist2::BodyRouter) {
+        self.router = Some(router);
+    }
+
+    /// Hot-reloads non-secret prompt-rendering metadata (timezone, person names, roles, plugin labels).
+    pub(crate) fn reload_render_config(&self, config: &GatewayConfig) {
+        *self.render_cfg.write_unpoisoned("render cfg lock") =
+            RenderRuntimeConfig::from_config(config);
+    }
+
+    /// Shared handle to live render config (also consumed by `/status`).
+    pub(crate) fn render_cfg_handle(&self) -> Arc<RwLock<RenderRuntimeConfig>> {
+        Arc::clone(&self.render_cfg)
+    }
+
+    /// Returns the most recent reasoning wake's context stats (for `/context`).
+    #[must_use]
+    pub fn last_wake_context_stats(&self) -> Option<LastWakeContextStats> {
+        self.last_wake_stats
+            .lock_unpoisoned("last wake stats lock")
+            .clone()
+    }
+
+    /// Shared handle to last-wake context stats (exposed on [`crate::GatewayHandle`] and `/context`).
+    pub(crate) fn last_wake_stats_handle(&self) -> Arc<Mutex<Option<LastWakeContextStats>>> {
+        Arc::clone(&self.last_wake_stats)
     }
 
     /// Attaches a usage persistence channel so completed/failed calls emit [`PersistedModelUsage`].
@@ -895,7 +1045,245 @@ impl GatewayModelExecutor {
                 &format!("failed to populate ContextPlan payloads for {request_id}: {err}"),
             );
         }
-        let model_name = self.live.snapshot().route(purpose).model.clone();
+        let route_snap = self.live.snapshot();
+        let route = route_snap.route(purpose);
+        let model_name = route.model.clone();
+        let provider_label = route.label.clone();
+
+        // Populate data-driven RenderExtras strictly within VisibleScope (Δ_NI = 0).
+        let rcfg = self.render_cfg.read_unpoisoned("render cfg lock").clone();
+        if !rcfg.soul_timezone.trim().is_empty() {
+            extras.timezone = Some(rcfg.soul_timezone.clone());
+        }
+
+        // 1. Place labels strictly for PlaceIds already present in `plan`.
+        if let Some(router) = &self.router {
+            let mut plan_places: BTreeSet<PlaceId> = BTreeSet::new();
+            if let Some(p) = &plan.place {
+                plan_places.insert(p.clone());
+            }
+            if let Some(p) = plan
+                .visible_scope
+                .as_ref()
+                .and_then(|s| s.target_place.as_ref())
+            {
+                plan_places.insert(p.clone());
+            }
+            if let Some(p) = plan
+                .sections
+                .self_guide_snapshot
+                .as_ref()
+                .and_then(|g| g.visible_scope_summary.target_place.as_ref())
+            {
+                plan_places.insert(p.clone());
+            }
+            for seg in plan
+                .sections
+                .working_set
+                .iter()
+                .chain(plan.sections.recalled.iter())
+                .chain(plan.sections.place_tail.iter())
+                .chain(plan.sections.coalesced_triggers.iter())
+                .chain(plan.sections.trigger.iter())
+                .chain(
+                    plan.sections
+                        .task
+                        .iter()
+                        .flat_map(monoagens_core::ModelTask::segments),
+                )
+            {
+                if let Some(p) = &seg.place {
+                    plan_places.insert(p.clone());
+                }
+            }
+            let body_display_names = router.body_display_names();
+            for place in plan_places {
+                if let Some(bid) = router.body_of_place_or_prefix(&place) {
+                    let label = resolve_body_display_label(
+                        &bid,
+                        &body_display_names,
+                        &rcfg.plugin_display_names,
+                    );
+                    if !label.is_empty() {
+                        extras.place_labels.insert(place, label);
+                    }
+                }
+            }
+        }
+
+        // 2. Actor display names & RoleDefinition.{label, context} strictly within `plan` (Δ_NI = 0).
+        let mut visible_actors: BTreeSet<ActorId> = BTreeSet::new();
+        if let Some(scope) = &plan.visible_scope {
+            for member in &scope.audience.members {
+                visible_actors.insert(member.clone());
+            }
+        }
+        for card in &plan.sections.source_cards {
+            visible_actors.insert(card.actor_id.clone());
+        }
+        for seg in plan
+            .sections
+            .working_set
+            .iter()
+            .chain(plan.sections.recalled.iter())
+            .chain(plan.sections.place_tail.iter())
+            .chain(plan.sections.coalesced_triggers.iter())
+            .chain(plan.sections.trigger.iter())
+            .chain(
+                plan.sections
+                    .task
+                    .iter()
+                    .flat_map(monoagens_core::ModelTask::segments),
+            )
+        {
+            visible_actors.insert(seg.origin_actor.actor_id().clone());
+        }
+
+        let owner_actor = rcfg.owner_actor_id();
+        for actor_id in &visible_actors {
+            let person = rcfg.persons.iter().find(|p| &p.actor_id == actor_id);
+            let is_owner = actor_id == &owner_actor || person.is_some_and(|p| p.is_owner);
+            let display_name = person.and_then(|p| p.name.clone());
+
+            let (role_label, role_context) = if let Some(rbac) = &rcfg.rbac {
+                let defs = rbac.effective_roles(actor_id);
+                let label = defs
+                    .first()
+                    .map(|d| d.label.clone().unwrap_or_else(|| d.name.clone()))
+                    .or_else(|| is_owner.then(|| "owner".to_owned()));
+                let contexts: Vec<String> = defs
+                    .iter()
+                    .filter_map(|d| d.context.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                let ctx_str = (!contexts.is_empty()).then(|| contexts.join("; "));
+                (label, ctx_str)
+            } else if is_owner {
+                (Some("owner".to_owned()), None)
+            } else if let Some(p) = person
+                && !p.roles.is_empty()
+            {
+                (Some(p.roles.join(", ")), None)
+            } else {
+                (None, None)
+            };
+
+            if display_name.is_some()
+                || role_label.is_some()
+                || role_context.is_some()
+                || is_owner
+            {
+                extras.actor_labels.insert(
+                    actor_id.clone(),
+                    ActorRenderMeta {
+                        display_name,
+                        role_label,
+                        role_context,
+                        is_owner,
+                    },
+                );
+            }
+        }
+
+        // 3. RBAC-scoped RuntimeRenderSnapshot (owner-only topology & budget omitted for non-owners).
+        let caller_actor = plan
+            .sections
+            .trigger
+            .as_ref()
+            .map(|s| s.origin_actor.actor_id())
+            .or_else(|| {
+                plan.sections
+                    .coalesced_triggers
+                    .last()
+                    .map(|s| s.origin_actor.actor_id())
+            });
+        let caller_is_owner = caller_actor.is_some_and(|a| a == &owner_actor);
+        let caller_role = if caller_is_owner {
+            "owner".to_owned()
+        } else if let Some(caller) = caller_actor {
+            let registered = rcfg.persons.iter().any(|p| &p.actor_id == caller);
+            rcfg.rbac
+                .as_ref()
+                .and_then(|r| r.effective_roles(caller).first().map(|d| d.name.clone()))
+                .unwrap_or_else(|| {
+                    if registered {
+                        "member".to_owned()
+                    } else {
+                        "guest".to_owned()
+                    }
+                })
+        } else {
+            "system".to_owned()
+        };
+
+        let mut rt_snap = RuntimeRenderSnapshot {
+            soul_name: Some(rcfg.soul_name.clone()),
+            soul_language: Some(rcfg.soul_language.clone()),
+            caller_role: Some(caller_role),
+            caller_is_owner,
+            ..RuntimeRenderSnapshot::default()
+        };
+
+        if caller_is_owner {
+            rt_snap.provider_id = Some(provider_label.clone());
+            rt_snap.model_id = Some(model_name.clone());
+            rt_snap.model_context_window = lookup_cached_model_context_window(
+                rcfg.model_cache_dir.as_deref(),
+                &provider_label,
+                &model_name,
+            );
+            rt_snap.reasoning_effort = plan.compute_tier.map(|tier| {
+                match crate::runtime::map_compute_tier_to_reasoning_effort(tier) {
+                    monoagens_reason::ReasoningEffort::Low => "low".to_owned(),
+                    monoagens_reason::ReasoningEffort::Medium => "medium".to_owned(),
+                    monoagens_reason::ReasoningEffort::High => "high".to_owned(),
+                    monoagens_reason::ReasoningEffort::Max => "max".to_owned(),
+                }
+            });
+            let (used, limit) = self.budget.snapshot(self.clock.now());
+            rt_snap.daily_tokens_used = Some(used);
+            rt_snap.daily_token_limit = Some(limit);
+            if let Some(router) = &self.router {
+                let body_display_names = router.body_display_names();
+                let mut labels: BTreeSet<String> = BTreeSet::new();
+                for bid in router.connected_bodies() {
+                    let label = resolve_body_display_label(
+                        &bid,
+                        &body_display_names,
+                        &rcfg.plugin_display_names,
+                    );
+                    if !label.is_empty() {
+                        labels.insert(label);
+                    }
+                }
+                rt_snap.connected_bodies = labels.into_iter().collect();
+            }
+        }
+        extras.runtime = Some(rt_snap);
+
+        if purpose == ModelPurpose::Reason {
+            let stats = LastWakeContextStats {
+                timestamp_ms: self.clock.now().as_millis(),
+                place: plan.place.clone().or_else(|| {
+                    plan.visible_scope
+                        .as_ref()
+                        .and_then(|s| s.target_place.clone())
+                }),
+                bytes_used: plan.sections.total_estimated_bytes,
+                bytes_budget: plan.sections.budget_bytes,
+                recalled_count: plan.sections.recalled.len(),
+                dropped_count: plan.dropped_items.len(),
+                static_prefix_digest_hex: encode_hex_bytes(&plan.static_prefix_digest),
+                model_id: model_name.clone(),
+                provider_id: provider_label,
+            };
+            *self
+                .last_wake_stats
+                .lock_unpoisoned("last wake stats lock") = Some(stats);
+        }
+
         let mut req =
             build_model_request_from_plan(plan, &extras, request_id, purpose, &model_name);
         req.timeout_ms = self.timeout_ms;

@@ -1407,3 +1407,229 @@ fn open_wait_expertise_jitter_spreads_multibot_chorus_while_preserving_human_onl
         })
     )));
 }
+
+#[test]
+fn short_anaphoric_trigger_blends_recent_thread_embeddings_without_audience_leak() {
+    let mut core = Core::open(
+        MemStore::new(),
+        CoreConfig {
+            max_recalled_memories: 8,
+            ..CoreConfig::default()
+        },
+        None,
+    )
+    .unwrap();
+    let mut doors = NoopDoors;
+    let tag = tag_v1();
+
+    // 1. Original fact declared at cli:terminal with topic embedding [1, 0, 0].
+    let mut p_orig = make_percept("per_owner", "cli:terminal", &["per_owner", "soul"], 1_000);
+    p_orig.payload = OpaquePayload::from_bytes(b"kopi favoritku kopi tubruk".as_slice());
+    p_orig.addressees = vec![ActorId::new("soul")];
+    p_orig.embeddings = vec![make_emb(tag.clone(), [1.0, 0.0, 0.0])];
+    let _ = core
+        .step(Input::Percept(Box::new(p_orig)), Time::from_millis(1_000), &mut doors)
+        .unwrap();
+    let orig_id = core
+        .store()
+        .read_in_order(None, 50)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.kind == EventKind::Percept)
+        .expect("original percept")
+        .id;
+
+    // 2. Prior turn in Telegram DM mentions the topic ([1, 0, 0]).
+    let mut p_prev = make_percept("per_owner", "tg:dm:42", &["per_owner", "soul"], 5_000);
+    p_prev.payload = OpaquePayload::from_bytes(b"kopi tubruk?".as_slice());
+    p_prev.addressees = vec![ActorId::new("soul")];
+    p_prev.embeddings = vec![make_emb(tag.clone(), [1.0, 0.0, 0.0])];
+    let _ = core
+        .step(Input::Percept(Box::new(p_prev)), Time::from_millis(5_000), &mut doors)
+        .unwrap();
+
+    // 3. Short follow-up trigger (<= 64 bytes) with orthogonal embedding [0, 1, 0].
+    //    Without thread blending, cosine to orig_id ([1,0,0]) would be 0.0.
+    let mut p_short = make_percept("per_owner", "tg:dm:42", &["per_owner", "soul"], 8_000);
+    p_short.payload = OpaquePayload::from_bytes(b"dimana aku ngomong itu?".as_slice());
+    p_short.addressees = vec![ActorId::new("soul")];
+    p_short.embeddings = vec![make_emb(tag.clone(), [0.0, 1.0, 0.0])];
+    let effects = core
+        .step(Input::Percept(Box::new(p_short)), Time::from_millis(8_000), &mut doors)
+        .unwrap();
+    let plan = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Model { plan, .. } => Some(plan),
+            _ => None,
+        })
+        .expect("short follow-up wakes model");
+    let recalled_orig = plan
+        .sections
+        .recalled
+        .iter()
+        .find(|s| s.event_id == Some(orig_id))
+        .expect("blended short trigger must recall antecedent cli:terminal fact");
+    assert_eq!(recalled_orig.place, Some(PlaceId::new("cli:terminal")));
+
+    // 4. Guest in the same place (different audience) must NEVER see owner's memory (Delta_NI = 0).
+    let mut p_guest = make_percept("guest_1", "tg:dm:42", &["guest_1", "soul"], 9_000);
+    p_guest.payload = OpaquePayload::from_bytes(b"dimana itu?".as_slice());
+    p_guest.addressees = vec![ActorId::new("soul")];
+    p_guest.embeddings = vec![make_emb(tag, [0.0, 1.0, 0.0])];
+    let guest_effects = core
+        .step(Input::Percept(Box::new(p_guest)), Time::from_millis(9_000), &mut doors)
+        .unwrap();
+    if let Some(guest_plan) = guest_effects.iter().find_map(|e| match e {
+        Effect::Model { plan, .. } => Some(plan),
+        _ => None,
+    }) {
+        assert!(
+            !guest_plan.items.contains(&orig_id),
+            "out-of-scope guest must never recall owner's private memory"
+        );
+    }
+}
+
+#[test]
+fn explicit_memory_recall_act_honors_model_authored_json_query_within_visible_scope() {
+    let mut core = Core::open(
+        MemStore::new(),
+        CoreConfig {
+            max_recalled_memories: 8,
+            ..CoreConfig::default()
+        },
+        None,
+    )
+    .unwrap();
+    let mut doors = NoopDoors;
+
+    // 1. Owner declares fact in cli:terminal (ts=1_000) and another fact in wa:dm:1 (ts=2_000).
+    let mut p_cli = make_percept("per_owner", "cli:terminal", &["per_owner", "soul"], 1_000);
+    p_cli.payload = OpaquePayload::from_bytes(b"kopi favoritku kopi tubruk".as_slice());
+    p_cli.addressees = vec![ActorId::new("soul")];
+    let _ = core
+        .step(Input::Percept(Box::new(p_cli)), Time::from_millis(1_000), &mut doors)
+        .unwrap();
+    let cli_id = core
+        .store()
+        .read_in_order(None, 50)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.kind == EventKind::Percept && r.place == PlaceId::new("cli:terminal"))
+        .unwrap()
+        .id;
+
+    let mut p_wa = make_percept("per_owner", "wa:dm:1", &["per_owner", "soul"], 2_000);
+    p_wa.payload = OpaquePayload::from_bytes(b"kopi tubruk ?".as_slice());
+    p_wa.addressees = vec![ActorId::new("soul")];
+    let _ = core
+        .step(Input::Percept(Box::new(p_wa)), Time::from_millis(2_000), &mut doors)
+        .unwrap();
+
+    // 2. Owner triggers turn on tg:dm:42 with unrelated words.
+    let mut p_tg = make_percept("per_owner", "tg:dm:42", &["per_owner", "soul"], 5_000);
+    p_tg.payload = OpaquePayload::from_bytes(b"dimana aku ngomong itu?".as_slice());
+    p_tg.addressees = vec![ActorId::new("soul")];
+    let tg_effects = core
+        .step(Input::Percept(Box::new(p_tg)), Time::from_millis(5_000), &mut doors)
+        .unwrap();
+    let tg_req_id = tg_effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Model { plan, .. } => plan.trigger_event_id,
+            _ => None,
+        })
+        .expect("tg turn wakes model");
+
+    // 3. Model emits explicit memory.recall with JSON payload filtering query + place="cli:terminal".
+    let recall_effects = core
+        .step(
+            Input::ModelResult {
+                request_id: tg_req_id,
+                acts: vec![ThoughtAct::Act {
+                    capability_id: CapabilityId::new("memory.recall"),
+                    places: vec![PlaceId::new("tg:dm:42")],
+                    people: vec![ActorId::new("per_owner")],
+                    payload: OpaquePayload::from_bytes(
+                        br#"{"query":"kopi tubruk","place":"cli:terminal","limit":4}"#.as_slice(),
+                    ),
+                    motivation: 4,
+                    confidence_0_20: 16,
+                    used_ids: vec![],
+                    expected: None,
+                    domain: None,
+                }],
+            },
+            Time::from_millis(5_500),
+            &mut doors,
+        )
+        .unwrap();
+    let recall_plan = recall_effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Model { plan, .. } => Some(plan),
+            _ => None,
+        })
+        .expect("explicit memory.recall emits follow-up ContextPlan");
+    assert!(
+        recall_plan
+            .sections
+            .recalled
+            .iter()
+            .any(|s| s.event_id == Some(cli_id) && s.place == Some(PlaceId::new("cli:terminal"))),
+        "model-authored memory.recall must return cli:terminal fact with origin place"
+    );
+    assert!(
+        recall_plan
+            .sections
+            .recalled
+            .iter()
+            .all(|s| s.place == Some(PlaceId::new("cli:terminal"))),
+        "place filter must exclude wa:dm:1 entries"
+    );
+
+    // 4. Guest invoking explicit memory.recall for "kopi tubruk" must see ZERO owner memories (Delta_NI = 0).
+    let mut p_guest = make_percept("guest_9", "tg:dm:9", &["guest_9", "soul"], 6_000);
+    p_guest.payload = OpaquePayload::from_bytes(b"cari kopi tubruk".as_slice());
+    p_guest.addressees = vec![ActorId::new("soul")];
+    let g_eff = core
+        .step(Input::Percept(Box::new(p_guest)), Time::from_millis(6_000), &mut doors)
+        .unwrap();
+    let g_req_id = g_eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Model { plan, .. } => plan.trigger_event_id,
+            _ => None,
+        })
+        .expect("guest turn wakes");
+    let g_recall = core
+        .step(
+            Input::ModelResult {
+                request_id: g_req_id,
+                acts: vec![ThoughtAct::Act {
+                    capability_id: CapabilityId::new("memory.recall"),
+                    places: vec![PlaceId::new("tg:dm:9")],
+                    people: vec![ActorId::new("guest_9")],
+                    payload: OpaquePayload::from_bytes(br#"{"query":"kopi tubruk"}"#.as_slice()),
+                    motivation: 4,
+                    confidence_0_20: 14,
+                    used_ids: vec![],
+                    expected: None,
+                    domain: None,
+                }],
+            },
+            Time::from_millis(6_500),
+            &mut doors,
+        )
+        .unwrap();
+    if let Some(g_plan) = g_recall.iter().find_map(|e| match e {
+        Effect::Model { plan, .. } => Some(plan),
+        _ => None,
+    }) {
+        assert!(
+            !g_plan.items.contains(&cli_id),
+            "guest explicit memory.recall must never leak owner's memory"
+        );
+    }
+}

@@ -91,9 +91,10 @@ pub use prequeue::{
     ToolRagQueryResult, build_embedder_from_config, build_embedder_from_config_async,
 };
 pub use provider::{
-    CANCELLED_BY_OWNER, DailyBudgetTracker, conversation_id_for, GatewayModelExecutor, LiveModel, ModelRoutes,
-    ProviderInitError, TurnRegistry, UsageCounts, UsageRow, build_model_routes, build_model_routes_async,
-    build_provider_from_config, build_provider_from_config_async, purpose_from_name, purpose_name,
+    CANCELLED_BY_OWNER, DailyBudgetTracker, GatewayModelExecutor, LastWakeContextStats, LiveModel,
+    ModelRoutes, ProviderInitError, TurnRegistry, UsageCounts, UsageRow, build_model_routes,
+    build_model_routes_async, build_provider_from_config, build_provider_from_config_async,
+    conversation_id_for, purpose_from_name, purpose_name,
 };
 pub use runlog::{
     LogBuffer, LogEntry, LogLevel as RunLogLevel, RunLog, RotatingLogFile,

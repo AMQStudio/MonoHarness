@@ -59,10 +59,11 @@ pub(super) fn wake_reasoning_for_event_with_extra<S: Store>(
     let scope =
         core.state()
             .visible_scope_for(trigger.audience.clone(), Some(trigger.place.clone()), now);
-    let query_embeddings = match &trigger.detail {
+    let mut query_embeddings = match &trigger.detail {
         Some(EventDetail::PerceptMeta { embeddings, .. }) => embeddings.clone(),
         _ => Vec::new(),
     };
+    blend_short_trigger_thread_embeddings(core.state(), trigger, &scope, now, &mut query_embeddings);
     let mut wake_people: Vec<ActorId> = vec![trigger.actor.clone()];
     for m in &trigger.audience.members {
         if m != &core.state().soul_actor_id && !wake_people.contains(m) {
@@ -497,6 +498,179 @@ fn assemble_full_context_plan<S: Store>(
     Ok(plan)
 }
 
+#[derive(Debug, Default)]
+struct ParsedRecallActPayload {
+    query: Option<String>,
+    after_ms: Option<u64>,
+    before_ms: Option<u64>,
+    place: Option<PlaceId>,
+    limit: Option<usize>,
+}
+
+fn extract_json_str_field(json: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let mut rest = json;
+    while let Some(pos) = rest.find(&needle) {
+        let after_key = rest[pos + needle.len()..].trim_start();
+        let Some(after_colon) = after_key.strip_prefix(':') else {
+            rest = &rest[pos + needle.len()..];
+            continue;
+        };
+        let after_colon = after_colon.trim_start();
+        let mut chars = after_colon.strip_prefix('"').map(str::chars)?;
+        let mut out = String::new();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '\\' => {
+                    if let Some(esc) = chars.next() {
+                        match esc {
+                            '"' => out.push('"'),
+                            '\\' => out.push('\\'),
+                            'n' => out.push('\n'),
+                            'r' => out.push('\r'),
+                            't' => out.push('\t'),
+                            other => out.push(other),
+                        }
+                    }
+                }
+                '"' => {
+                    let trimmed = out.trim();
+                    return (!trimmed.is_empty()).then(|| trimmed.to_owned());
+                }
+                other => out.push(other),
+            }
+        }
+        return None;
+    }
+    None
+}
+
+fn extract_json_u64_field(json: &str, key: &str) -> Option<u64> {
+    let needle = format!("\"{key}\"");
+    let mut rest = json;
+    while let Some(pos) = rest.find(&needle) {
+        let after_key = rest[pos + needle.len()..].trim_start();
+        let Some(after_colon) = after_key.strip_prefix(':') else {
+            rest = &rest[pos + needle.len()..];
+            continue;
+        };
+        let digits: String = after_colon
+            .trim_start()
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        if !digits.is_empty() {
+            return digits.parse::<u64>().ok();
+        }
+        return None;
+    }
+    None
+}
+
+fn parse_memory_recall_payload(payload: &[u8]) -> ParsedRecallActPayload {
+    let Ok(raw) = std::str::from_utf8(payload) else {
+        return ParsedRecallActPayload::default();
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return ParsedRecallActPayload::default();
+    }
+    if trimmed.starts_with('{') && trimmed.ends_with('}') {
+        let query = extract_json_str_field(trimmed, "query");
+        let after_ms = extract_json_u64_field(trimmed, "after_ms");
+        let before_ms = extract_json_u64_field(trimmed, "before_ms");
+        let place = extract_json_str_field(trimmed, "place").map(PlaceId::new);
+        let limit = extract_json_u64_field(trimmed, "limit")
+            .and_then(|v| usize::try_from(v).ok());
+        if query.is_some()
+            || after_ms.is_some()
+            || before_ms.is_some()
+            || place.is_some()
+            || limit.is_some()
+        {
+            return ParsedRecallActPayload {
+                query,
+                after_ms,
+                before_ms,
+                place,
+                limit,
+            };
+        }
+    }
+    ParsedRecallActPayload {
+        query: Some(trimmed.to_owned()),
+        ..ParsedRecallActPayload::default()
+    }
+}
+
+/// Language-agnostic structural embedding blend for short triggers (`<= 64` bytes): incorporates
+/// decayed embeddings from up to 2 recent visible `place_history` turns strictly post-`VisibleScope`.
+fn blend_short_trigger_thread_embeddings(
+    state: &CoreState,
+    trigger: &EventRecord,
+    scope: &VisibleScope,
+    now: Time,
+    query_embeddings: &mut Vec<TaggedEmbedding>,
+) {
+    const SHORT_TRIGGER_MAX_BYTES: usize = 64;
+    const DECAY_WEIGHTS: [f32; 2] = [0.60, 0.35];
+
+    if trigger.payload.len() > SHORT_TRIGGER_MAX_BYTES {
+        return;
+    }
+    let Some(history) = state.place_history.get(&trigger.place) else {
+        return;
+    };
+
+    let base_embs = query_embeddings.clone();
+    let mut blended_count = 0_usize;
+    for hist_entry in history.iter().rev() {
+        if hist_entry.event_id == trigger.id {
+            continue;
+        }
+        let Some(mem) = state.memory_entries.get(&hist_entry.event_id) else {
+            continue;
+        };
+        if mem.erased || mem.embeddings.is_empty() {
+            continue;
+        }
+        if !scope.allows(&mem.audience, Some(mem.event_id), now) {
+            continue;
+        }
+        let weight = DECAY_WEIGHTS[blended_count];
+        for prev_emb in &mem.embeddings {
+            if let Some(base) = base_embs
+                .iter()
+                .find(|b| b.tag == prev_emb.tag && b.values.len() == prev_emb.values.len())
+            {
+                let mut combined: Vec<f32> = base
+                    .values
+                    .iter()
+                    .zip(prev_emb.values.iter())
+                    .map(|(&a, &b)| a + weight * b)
+                    .collect();
+                let norm_sq: f64 = combined.iter().map(|&v| f64::from(v) * f64::from(v)).sum();
+                if norm_sq > 0.0 && norm_sq.is_finite() {
+                    let inv = (1.0 / norm_sq.sqrt()) as f32;
+                    for v in &mut combined {
+                        *v *= inv;
+                    }
+                    query_embeddings.push(TaggedEmbedding {
+                        tag: base.tag.clone(),
+                        values: combined,
+                    });
+                }
+            } else if base_embs.is_empty() {
+                query_embeddings.push(prev_emb.clone());
+            }
+        }
+        blended_count += 1;
+        if blended_count >= DECAY_WEIGHTS.len() {
+            break;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn execute_memory_recall_act<S: Store>(
     core: &mut Core<S>,
@@ -511,7 +685,19 @@ pub(super) fn execute_memory_recall_act<S: Store>(
     let scope =
         core.state()
             .visible_scope_for(action.audience.clone(), Some(primary_place.clone()), now);
-    let query_embeddings = if let Some(qid) = query_event_id {
+    let parsed = parse_memory_recall_payload(action.payload.as_bytes());
+    let time_range = match (parsed.after_ms, parsed.before_ms) {
+        (None, None) => None,
+        (a, b) => Some((
+            Time::from_millis(a.unwrap_or(0)),
+            Time::from_millis(b.unwrap_or(u64::MAX)),
+        )),
+    };
+    let has_explicit = parsed.query.is_some() || parsed.place.is_some() || time_range.is_some();
+
+    let query_embeddings = if has_explicit {
+        Vec::new()
+    } else if let Some(qid) = query_event_id {
         core.state()
             .memory_entries
             .get(&qid)
@@ -521,13 +707,24 @@ pub(super) fn execute_memory_recall_act<S: Store>(
         Vec::new()
     };
 
+    let max_cap = core.config().max_recalled_memories.max(1);
     let mut query = RecallQuery::new(scope.clone());
-    query.query_event_id = query_event_id;
+    query.query_event_id = if has_explicit { None } else { query_event_id };
+    query.query_text = parsed.query;
+    query.place_filter = parsed.place.clone();
+    query.time_range_filter = time_range;
+    if has_explicit {
+        query.recollection_constraint = Some(crate::recall::RecollectionConstraint {
+            people: people.to_vec(),
+            place: parsed.place,
+            time_range,
+        });
+    }
     query.partition_tag = query_embeddings.first().map(|e| e.tag.clone());
     query.query_embeddings = query_embeddings;
     query.wake_place = Some(primary_place.clone());
     query.wake_people = people.to_vec();
-    query.limit = core.config().max_recalled_memories.max(1);
+    query.limit = parsed.limit.unwrap_or(max_cap).clamp(1, max_cap);
     query.record_uses = true;
 
     let recall = run_recall_with_model(

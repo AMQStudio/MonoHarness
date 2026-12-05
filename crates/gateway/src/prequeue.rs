@@ -794,16 +794,19 @@ fn enrich_percept_with_embedder(
     let mut degraded_reason: Option<String> = None;
     let mut embedded_tag: Option<EmbeddingTag> = None;
 
-    // 1. Primary document (`t_d`) embedding from text payload or attached media handle.
+    // 1. Primary document (`t_d`) embedding from clean text payload (unwrapping generic chat
+    //    JSON envelopes so wrapper keys never pollute semantic vectors) or attached media handle.
     let text_opt = if !percept.payload.is_empty() {
-        std::str::from_utf8(percept.payload.as_bytes()).ok()
+        std::str::from_utf8(percept.payload.as_bytes())
+            .ok()
+            .map(|_| monoagens_store::text::extract_indexable_text(percept.payload.as_bytes()))
     } else {
         None
     };
 
-    if let Some(text) = text_opt {
+    if let Some(ref text) = text_opt {
         if !text.trim().is_empty() {
-            match embedder.embed(&EmbedInput::document(text)) {
+            match embedder.embed(&EmbedInput::document(text.as_str())) {
                 Ok(Some(te)) => {
                     embedded_tag = Some(te.tag.clone());
                     push_unique_tagged_embedding(&mut percept.embeddings, te);
@@ -868,8 +871,8 @@ fn enrich_percept_with_embedder(
 
     // 2. Frozen A-14 `dialogue_act_gap` scoring (`t_clf`, falling back to neutral prior on None/error).
     if let Some(head) = info_gap {
-        if let Some(text) = text_opt {
-            let eval = head.score_with_embedder(text, embedder);
+        if let Some(ref text) = text_opt {
+            let eval = head.score_with_embedder(text.as_str(), embedder);
             percept.dialogue_act_gap = Some(eval.score as f32);
             if !eval.used_vector
                 && let Some(reason) = &eval.fallback_reason
@@ -954,4 +957,69 @@ fn asymmetric_q_to_d_cosine(query: &TaggedEmbedding, doc: &TaggedEmbedding) -> O
         return None;
     }
     Some((dot / denom).clamp(-1.0, 1.0) as f32)
+}
+
+#[cfg(test)]
+mod envelope_embed_tests {
+    use super::*;
+    use monoagens_protocol::{ActorId, Audience, OpaquePayload, PlaceId};
+    use monoagens_reason::{EmbedError, EmbedInput, Embedder};
+
+    struct CapturingEmbedder {
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Embedder for CapturingEmbedder {
+        fn backend_name(&self) -> &str {
+            "capturing-test"
+        }
+
+        fn model_ver(&self) -> Option<&str> {
+            Some("test-embed")
+        }
+
+        fn dim_d(&self) -> Option<u32> {
+            Some(4)
+        }
+
+        fn max_context_tokens(&self) -> Option<usize> {
+            Some(512)
+        }
+
+        fn supported_modalities(&self) -> &'static [monoagens_reason::EmbedModality] {
+            &[monoagens_reason::EmbedModality::Text]
+        }
+
+        fn tag_for(&self, _task: TaskPrefix) -> Option<EmbeddingTag> {
+            None
+        }
+
+        fn embed(&self, input: &EmbedInput<'_>) -> Result<Option<TaggedEmbedding>, EmbedError> {
+            if let monoagens_reason::EmbedContent::Text(s) = input.content {
+                self.seen.lock_unpoisoned("seen").push(s.to_owned());
+            }
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn prequeue_embedder_receives_unwrapped_chat_text_without_json_keys() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let emb = CapturingEmbedder {
+            seen: Arc::clone(&seen),
+        };
+        let secrets = monoagens_reason::ProviderSecrets::default();
+        let diag = DiagnosticSink::new(&secrets);
+        let mut percept = Percept::minimal(
+            ActorId::new("per_owner"),
+            PlaceId::new("wa:dm:1"),
+            Audience::new([ActorId::new("per_owner"), ActorId::new("soul")]),
+            Time::from_millis(1000),
+            OpaquePayload::from_bytes(
+                br#"{"type":"text","message_id":"M1","text":"kopi tubruk Bandung"}"#,
+            ),
+        );
+        let _ = enrich_percept_with_embedder(&emb, None, None, &diag, Time::from_millis(1000), &mut percept);
+        assert_eq!(seen.lock_unpoisoned("seen").as_slice(), ["kopi tubruk Bandung"]);
+    }
 }

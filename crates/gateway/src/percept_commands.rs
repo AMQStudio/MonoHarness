@@ -19,6 +19,21 @@ pub struct CommandContext {
     /// Actors of `[[person]]` entries (everyone else is a guest).
     pub registered: BTreeSet<ActorId>,
     pub guest_access: bool,
+    pub soul_name: String,
+    pub soul_language: String,
+    pub soul_timezone: String,
+}
+
+/// Live runtime snapshot supplied for zero-LLM `/status` and `/context` replies.
+#[derive(Debug, Clone, Default)]
+pub struct CommandRuntimeSnapshot {
+    pub provider_id: String,
+    pub model_id: String,
+    pub model_context_window: Option<u64>,
+    pub daily_tokens_used: u64,
+    pub daily_token_limit: u64,
+    pub connected_bodies: Vec<String>,
+    pub last_wake: Option<crate::provider::LastWakeContextStats>,
 }
 
 impl CommandContext {
@@ -35,6 +50,9 @@ impl CommandContext {
             rbac: cfg.rbac.clone(),
             registered: cfg.persons.iter().map(|p| p.actor_id.clone()).collect(),
             guest_access: cfg.valve.guest_access,
+            soul_name: cfg.soul.name.clone(),
+            soul_language: cfg.soul.language.clone(),
+            soul_timezone: cfg.soul.timezone.clone(),
         }
     }
 
@@ -123,6 +141,62 @@ fn link_text(ctx: &CommandContext, actor: &ActorId) -> String {
     }
 }
 
+fn status_text(
+    ctx: &CommandContext,
+    actor: &ActorId,
+    runtime: Option<&CommandRuntimeSnapshot>,
+) -> String {
+    let is_owner = ctx.owner.as_ref() == Some(actor);
+    let soul_name = if ctx.soul_name.trim().is_empty() {
+        "MonoAgens"
+    } else {
+        ctx.soul_name.as_str()
+    };
+    let lang = if ctx.soul_language.trim().is_empty() {
+        crate::notices::DEFAULT_SOUL_LANGUAGE
+    } else {
+        ctx.soul_language.as_str()
+    };
+    if is_owner {
+        let rt = runtime.cloned().unwrap_or_default();
+        crate::notices::render_owner_status(
+            lang,
+            soul_name,
+            &rt.provider_id,
+            &rt.model_id,
+            rt.model_context_window,
+            rt.daily_tokens_used,
+            rt.daily_token_limit,
+            &ctx.soul_timezone,
+            &rt.connected_bodies,
+        )
+    } else {
+        let registered = ctx.is_registered(actor);
+        let role = ctx
+            .rbac
+            .as_ref()
+            .and_then(|r| r.effective_roles(actor).first().map(|d| d.name.clone()))
+            .unwrap_or_else(|| {
+                if registered {
+                    "member".to_owned()
+                } else {
+                    "guest".to_owned()
+                }
+            });
+        crate::notices::render_non_owner_status(lang, soul_name, &role)
+    }
+}
+
+fn context_text(ctx: &CommandContext, runtime: Option<&CommandRuntimeSnapshot>) -> String {
+    let lang = if ctx.soul_language.trim().is_empty() {
+        crate::notices::DEFAULT_SOUL_LANGUAGE
+    } else {
+        ctx.soul_language.as_str()
+    };
+    let stats = runtime.and_then(|rt| rt.last_wake.as_ref());
+    crate::notices::render_owner_context(lang, stats)
+}
+
 /// Handles `text` as a slash command from `percept.actor`. `Some(reply)` means the gateway
 /// answers and the message never reaches the core; `None` leaves the message to the normal flow
 /// (not a command, an unknown command or one a plugin owns).
@@ -146,7 +220,7 @@ pub fn answer(
         ctx.rbac.as_ref(),
         capabilities,
     )?;
-    format_outcome(ctx, percept, text, outcome)
+    format_outcome(ctx, percept, text, outcome, None)
 }
 
 /// Descriptor-aware variant of [`answer`] that filters `identity_changing` capabilities from
@@ -158,6 +232,19 @@ pub fn answer_with_descriptors(
     percept: &Percept,
     text: &str,
     capabilities: &[CapabilityDescriptor],
+) -> Option<String> {
+    answer_with_runtime(registry, ctx, percept, text, capabilities, None)
+}
+
+/// Runtime-telemetry-aware variant powering zero-LLM `/status` and owner-only `/context`.
+#[must_use]
+pub fn answer_with_runtime(
+    registry: &CommandRegistry,
+    ctx: &CommandContext,
+    percept: &Percept,
+    text: &str,
+    capabilities: &[CapabilityDescriptor],
+    runtime: Option<&CommandRuntimeSnapshot>,
 ) -> Option<String> {
     if !text.trim_start().starts_with('/') {
         return None;
@@ -171,7 +258,7 @@ pub fn answer_with_descriptors(
         ctx.rbac.as_ref(),
         capabilities,
     )?;
-    format_outcome(ctx, percept, text, outcome)
+    format_outcome(ctx, percept, text, outcome, runtime)
 }
 
 fn format_outcome(
@@ -179,11 +266,14 @@ fn format_outcome(
     percept: &Percept,
     text: &str,
     outcome: CommandOutcome,
+    runtime: Option<&CommandRuntimeSnapshot>,
 ) -> Option<String> {
     match outcome {
         CommandOutcome::Handled { reply_text } => Some(match command_name(text).as_str() {
             "whoami" => whoami(ctx, &percept.actor, &percept.place),
             "link" => link_text(ctx, &percept.actor),
+            "status" => status_text(ctx, &percept.actor, runtime),
+            "context" => context_text(ctx, runtime),
             _ => reply_text,
         }),
         CommandOutcome::Denied { reason } => Some(reason),

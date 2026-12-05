@@ -94,6 +94,22 @@ impl CommandRegistry {
                 base_tier: Some(RoleTier::Admin),
                 owner_plugin: None,
             },
+            CommandSpec {
+                name: "status".to_owned(),
+                summary: "Show runtime status (RBAC-scoped)".to_owned(),
+                usage: Some("/status".to_owned()),
+                permission: "command.status".to_owned(),
+                base_tier: Some(RoleTier::Guest),
+                owner_plugin: None,
+            },
+            CommandSpec {
+                name: "context".to_owned(),
+                summary: "Inspect last wake context budget and cache digest (owner only)".to_owned(),
+                usage: Some("/context".to_owned()),
+                permission: "command.context".to_owned(),
+                base_tier: None,
+                owner_plugin: None,
+            },
         ] {
             reg.commands.insert(spec.name.clone(), spec);
         }

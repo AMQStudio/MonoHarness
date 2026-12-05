@@ -369,6 +369,7 @@ pub struct BodyRouter {
     settlement: ActionSettlementTracker,
     commands: Arc<Mutex<CommandRegistry>>,
     command_ctx: Arc<RwLock<CommandContext>>,
+    command_runtime: Arc<Mutex<Option<CommandRuntimeHandles>>>,
     ingress: IngressQueue,
     seams: GatewaySeams,
     diagnostics: DiagnosticSink,
@@ -382,6 +383,14 @@ pub struct BodyRouter {
     hook_timeout_ms: u64,
     working_cue_ms: u64,
     progress_note_ms: u64,
+}
+
+#[derive(Clone)]
+pub(crate) struct CommandRuntimeHandles {
+    pub live_model: crate::provider::LiveModel,
+    pub budget: crate::provider::DailyBudgetTracker,
+    pub render_cfg: Arc<RwLock<crate::provider::RenderRuntimeConfig>>,
+    pub last_wake_stats: Arc<Mutex<Option<crate::provider::LastWakeContextStats>>>,
 }
 
 #[derive(Default)]
@@ -415,6 +424,7 @@ impl BodyRouter {
             settlement: ActionSettlementTracker::new(),
             commands: Arc::new(Mutex::new(CommandRegistry::new())),
             command_ctx: Arc::new(RwLock::new(CommandContext::default())),
+            command_runtime: Arc::new(Mutex::new(None)),
             ingress,
             seams,
             diagnostics,
@@ -440,6 +450,56 @@ impl BodyRouter {
     /// Replaces the facts adapter slash commands are answered from.
     pub fn set_command_context(&self, ctx: CommandContext) {
         *self.command_ctx.write_unpoisoned("command ctx lock") = ctx;
+    }
+
+    /// Attaches live runtime handles so zero-LLM `/status` and `/context` commands report
+    /// accurate model, budget, connected-body, and last-wake context telemetry.
+    pub(crate) fn set_command_runtime(&self, handles: CommandRuntimeHandles) {
+        *self.command_runtime.lock_unpoisoned("command runtime lock") = Some(handles);
+    }
+
+    fn build_command_runtime_snapshot(&self) -> Option<percept_commands::CommandRuntimeSnapshot> {
+        let handles = self
+            .command_runtime
+            .lock_unpoisoned("command runtime lock")
+            .clone()?;
+        let rcfg = handles
+            .render_cfg
+            .read_unpoisoned("render cfg lock")
+            .clone();
+        let provider_id = handles.live_model.label_for(monoagens_core::ModelPurpose::Reason);
+        let (_, model_id) = handles.live_model.route_for(monoagens_core::ModelPurpose::Reason);
+        let model_context_window = crate::provider::lookup_cached_model_context_window(
+            rcfg.model_cache_dir.as_deref(),
+            &provider_id,
+            &model_id,
+        );
+        let (daily_tokens_used, daily_token_limit) = handles.budget.snapshot(self.clock.now());
+        let body_display_names = self.body_display_names();
+        let mut labels: BTreeSet<String> = BTreeSet::new();
+        for bid in self.connected_bodies() {
+            let label = crate::provider::resolve_body_display_label(
+                &bid,
+                &body_display_names,
+                &rcfg.plugin_display_names,
+            );
+            if !label.is_empty() {
+                labels.insert(label);
+            }
+        }
+        let last_wake = handles
+            .last_wake_stats
+            .lock_unpoisoned("last wake stats lock")
+            .clone();
+        Some(percept_commands::CommandRuntimeSnapshot {
+            provider_id,
+            model_id,
+            model_context_window,
+            daily_tokens_used,
+            daily_token_limit,
+            connected_bodies: labels.into_iter().collect(),
+            last_wake,
+        })
     }
 
     /// Applies an edited configuration live: `[[person]]` account mappings (identity) and the
@@ -686,6 +746,31 @@ impl BodyRouter {
             .place_to_body
             .get(place)
             .cloned()
+    }
+
+    /// Resolves the body owning `place` directly, or—if that exact place has not yet been seen
+    /// since restart—by unambiguous `<scheme>:` prefix owned by a single connected body.
+    ///
+    /// Strictly data-driven from live connected bodies' registered places (zero hardcoded platform tables).
+    #[must_use]
+    pub fn body_of_place_or_prefix(&self, place: &PlaceId) -> Option<BodyId> {
+        let st = self.inner.lock_unpoisoned("router lock");
+        if let Some(body) = st.place_to_body.get(place) {
+            return Some(body.clone());
+        }
+        let colon = place.as_str().find(':')?;
+        let prefix = &place.as_str()[..=colon];
+        let mut matched: Option<&BodyId> = None;
+        for (known_place, owner) in &st.place_to_body {
+            if known_place.as_str().starts_with(prefix) {
+                match matched {
+                    None => matched = Some(owner),
+                    Some(prev) if prev == owner => {}
+                    Some(_) => return None,
+                }
+            }
+        }
+        matched.cloned()
     }
 
     /// Returns declared `display_name` metadata (`_meta.display_name` from `body/discover`)
@@ -1246,15 +1331,17 @@ impl BodyRouter {
             if cmd_percept.actor.as_str().starts_with("guest_") {
                 cmd_percept.actor = raw_actor.clone();
             }
+            let rt_snap = self.build_command_runtime_snapshot();
             let reply = {
                 let ctx = self.command_ctx.read_unpoisoned("command ctx lock");
                 let registry = self.commands.lock_unpoisoned("commands lock");
-                percept_commands::answer_with_descriptors(
+                percept_commands::answer_with_runtime(
                     &registry,
                     &ctx,
                     &cmd_percept,
                     &text,
                     &capabilities,
+                    rt_snap.as_ref(),
                 )
             };
             if let Some(reply) = reply {

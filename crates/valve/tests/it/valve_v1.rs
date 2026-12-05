@@ -343,6 +343,7 @@ fn line2_enforces_visible_scope_and_validates_logged_owner_declass_token() {
                         slot: ContextSlotKind::Recalled,
                         segment_kind: TrustSegmentKind::Trusted,
                         event_id: Some(id),
+                        place: None,
                         origin_actor: OriginActor::new(owner.clone()),
                         taint: Taint::Trusted,
                         timestamp_ms: Some(t_ms(500_000)),

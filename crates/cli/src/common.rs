@@ -209,8 +209,28 @@ where
         t_now: SystemClock::new().now(),
         ..ValveSnapshot::default()
     };
+    let tz = loaded.config.soul.timezone.trim();
     snapshot.known_actors.insert(owner_actor.clone());
+    if !tz.is_empty() {
+        snapshot
+            .recipient_timezones
+            .insert(owner_actor.clone(), tz.to_owned());
+    }
+    for person in &loaded.config.persons {
+        snapshot.known_actors.insert(person.actor_id.clone());
+        if !tz.is_empty() {
+            snapshot
+                .recipient_timezones
+                .insert(person.actor_id.clone(), tz.to_owned());
+        }
+    }
     for actor in params.known_actors {
+        if !tz.is_empty() {
+            snapshot
+                .recipient_timezones
+                .entry(actor.clone())
+                .or_insert_with(|| tz.to_owned());
+        }
         snapshot.known_actors.insert(actor);
     }
 

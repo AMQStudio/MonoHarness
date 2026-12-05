@@ -199,6 +199,17 @@ pub trait Store {
         self.candidates_by_text(query_event_id, limit)
     }
 
+    /// Returns candidate event ids matching an explicit query string (used by model-authored
+    /// `memory.recall` acts, strictly filtered by `VisibleScope` in Core).
+    fn candidates_by_query_text(
+        &self,
+        _query_text: &str,
+        _exclude_event_id: Option<EventId>,
+        _limit: usize,
+    ) -> Result<Vec<EventId>, StoreError> {
+        Ok(Vec::new())
+    }
+
     /// Indexes a tagged embedding vector for `event_id` (e.g. consolidated gist centroids).
     fn index_vector(
         &mut self,

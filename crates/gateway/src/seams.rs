@@ -387,17 +387,26 @@ impl DoorController for ValveDoorController {
         let snap = self.valve.snapshot_mut();
         for gone in std::mem::take(&mut self.config_persons) {
             snap.known_actors.remove(&gone);
+            snap.recipient_timezones.remove(&gone);
         }
+        let tz = config.soul.timezone.trim();
         for person in &config.persons {
             snap.known_actors.insert(person.actor_id.clone());
             self.config_persons.insert(person.actor_id.clone());
+            if !tz.is_empty() {
+                snap.recipient_timezones
+                    .insert(person.actor_id.clone(), tz.to_owned());
+            }
             if person.is_owner {
                 snap.owner_actor_id = Some(person.actor_id.clone());
                 snap.known_actors.insert(person.actor_id.clone());
             }
         }
         if let Some(owner) = snap.owner_actor_id.clone() {
-            snap.known_actors.insert(owner);
+            snap.known_actors.insert(owner.clone());
+            if !tz.is_empty() {
+                snap.recipient_timezones.insert(owner, tz.to_owned());
+            }
         }
         true
     }

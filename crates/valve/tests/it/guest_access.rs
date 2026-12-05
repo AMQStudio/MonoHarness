@@ -321,6 +321,7 @@ fn context_door_strips_unauthorized_and_identity_changing_tools_for_member_and_b
         slot: ContextSlotKind::Trigger,
         segment_kind: TrustSegmentKind::UntrustedQuoted,
         event_id: Some(EventId::new(10)),
+        place: None,
         origin_actor: OriginActor::new(ActorId::new("per_family")),
         taint: Taint::Untrusted,
         timestamp_ms: Some(Time::from_millis(1_000_000)),

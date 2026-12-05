@@ -259,6 +259,7 @@ impl Default for ModelConfig {
 pub struct SoulConfig {
     pub name: String,
     pub language: String,
+    pub timezone: String,
     pub seed: u64,
     pub core_config: Option<PathBuf>,
     pub model_path: Option<PathBuf>,
@@ -271,6 +272,7 @@ impl Default for SoulConfig {
         Self {
             name: "MonoAgens".to_owned(),
             language: crate::notices::DEFAULT_SOUL_LANGUAGE.to_owned(),
+            timezone: "UTC".to_owned(),
             seed: 1,
             core_config: None,
             model_path: None,
@@ -310,6 +312,7 @@ pub struct PersonAccountConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersonMappingConfig {
     pub actor_id: ActorId,
+    pub name: Option<String>,
     pub is_owner: bool,
     pub accounts: Vec<PersonAccountConfig>,
     pub roles: Vec<String>,
@@ -1030,6 +1033,17 @@ fn parse_config_document(doc: &DocumentMut) -> Result<GatewayConfig, ConfigError
             })?;
             cfg.soul.language = normalized.to_owned();
         }
+        if let Some(tz) = get_opt_str(soul_tbl, "timezone", "soul.timezone")? {
+            let tz_trim = tz.trim();
+            if tz_trim.is_empty() || jiff::tz::TimeZone::get(tz_trim).is_err() {
+                return Err(ConfigError::InvalidValue {
+                    key: "soul.timezone".to_owned(),
+                    value: tz,
+                    expected: "valid IANA timezone name (e.g. 'UTC', 'Asia/Jakarta')",
+                });
+            }
+            cfg.soul.timezone = tz_trim.to_owned();
+        }
         if let Some(seed_i64) = get_opt_i64(soul_tbl, "seed", "soul.seed")? {
             cfg.soul.seed = u64::try_from(seed_i64).map_err(|_| ConfigError::OutOfRange {
                 key: "soul.seed",
@@ -1342,5 +1356,48 @@ fn get_opt_table<'a>(
                 key: key.to_owned(),
                 expected: "table",
             }),
+    }
+}
+
+#[cfg(test)]
+mod timezone_and_person_name_tests {
+    use super::*;
+
+    #[test]
+    fn soul_timezone_defaults_validates_and_parses_person_name() {
+        let def = parse_config_str("version = 1\n", Path::new("m.toml"), Path::new("s.toml"))
+            .expect("default config");
+        assert_eq!(def.soul.timezone, "UTC");
+
+        let ok = parse_config_str(
+            r#"
+version = 1
+[soul]
+timezone = "Asia/Jakarta"
+
+[[person]]
+actor_id = "per_owner"
+name = "Muqsith"
+owner = true
+roles = ["owner"]
+"#,
+            Path::new("m.toml"),
+            Path::new("s.toml"),
+        )
+        .expect("valid timezone and person name");
+        assert_eq!(ok.soul.timezone, "Asia/Jakarta");
+        assert_eq!(ok.persons.len(), 1);
+        assert_eq!(ok.persons[0].name.as_deref(), Some("Muqsith"));
+
+        let err = parse_config_str(
+            "version = 1\n[soul]\ntimezone = \"Mars/Olympus\"\n",
+            Path::new("m.toml"),
+            Path::new("s.toml"),
+        )
+        .expect_err("invalid timezone must fail");
+        match err {
+            ConfigError::InvalidValue { key, .. } => assert_eq!(key, "soul.timezone"),
+            other => panic!("expected InvalidValue on soul.timezone, got {other:?}"),
+        }
     }
 }

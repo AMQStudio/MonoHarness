@@ -360,7 +360,10 @@ sleep 2"#;
 fn command_registry_help_and_execution_filter_by_rbac_without_llm() {
     let mut reg = CommandRegistry::new();
     let builtin_names: Vec<&str> = reg.all_commands().iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(builtin_names, vec!["help", "link", "roles", "whoami"]);
+    assert_eq!(
+        builtin_names,
+        vec!["context", "help", "link", "roles", "status", "whoami"]
+    );
     assert!(reg.get("approve").is_none());
     assert!(reg.get("deny").is_none());
     assert!(reg.get("/approve").is_none());
@@ -371,10 +374,10 @@ fn command_registry_help_and_execution_filter_by_rbac_without_llm() {
         &tg_body,
         vec![
             CommandSpec {
-                name: "status".to_owned(),
-                summary: "Check adapter status".to_owned(),
-                usage: Some("/status".to_owned()),
-                permission: "tg.status".to_owned(),
+                name: "ping".to_owned(),
+                summary: "Check adapter ping".to_owned(),
+                usage: Some("/ping".to_owned()),
+                permission: "tg.ping".to_owned(),
                 base_tier: Some(RoleTier::Guest),
                 owner_plugin: None,
             },
@@ -431,6 +434,8 @@ roles = ["guest"]
     assert!(guest_help.contains("/help"));
     assert!(guest_help.contains("/whoami"));
     assert!(guest_help.contains("/status"));
+    assert!(guest_help.contains("/ping"));
+    assert!(!guest_help.contains("/context"));
     assert!(!guest_help.contains("/roles"));
     assert!(!guest_help.contains("/approve"));
     assert!(!guest_help.contains("/deny"));
@@ -443,9 +448,11 @@ roles = ["guest"]
     assert!(owner_help.contains("/help"));
     assert!(owner_help.contains("/whoami"));
     assert!(owner_help.contains("/roles"));
+    assert!(owner_help.contains("/context"));
     assert!(!owner_help.contains("/approve"));
     assert!(!owner_help.contains("/deny"));
     assert!(owner_help.contains("/status"));
+    assert!(owner_help.contains("/ping"));
     assert!(owner_help.contains("/admin_reset"));
 
     // Guest and owner can both run /whoami.
@@ -479,12 +486,12 @@ roles = ["guest"]
     );
 
     // Permitted plugin command returns ForwardToPlugin; admin-only plugin command is denied for guest.
-    let fwd = reg.try_handle_slash_command("/status verbose", &guest, &owner, None, Some(rbac), &caps);
+    let fwd = reg.try_handle_slash_command("/ping verbose", &guest, &owner, None, Some(rbac), &caps);
     assert_eq!(
         fwd,
         Some(CommandOutcome::ForwardToPlugin {
             body_id: tg_body.clone(),
-            command: "status".to_owned(),
+            command: "ping".to_owned(),
             args: "verbose".to_owned(),
         })
     );
@@ -502,9 +509,11 @@ roles = ["guest"]
         })
     );
 
-    // Disconnecting plugin unregisters only its commands.
+    // Disconnecting plugin unregisters only its commands; built-ins stay registered.
     reg.unregister_plugin_commands(&tg_body);
-    assert!(reg.get("status").is_none());
+    assert!(reg.get("ping").is_none());
+    assert!(reg.get("status").is_some());
+    assert!(reg.get("context").is_some());
     assert!(reg.get("help").is_some());
 }
 

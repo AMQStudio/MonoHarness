@@ -1019,6 +1019,13 @@ pub fn build_settings_rows_with(
                 V::Select(cfg.soul.language.clone()),
             ),
             row(
+                "soul.timezone",
+                "Soul Identity",
+                &friendly_setting("soul.timezone", "Soul Timezone").format_inline(),
+                "IANA timezone for prompt local times and Valve quiet hours (e.g. UTC, Asia/Jakarta)",
+                V::Text(cfg.soul.timezone.clone()),
+            ),
+            row(
                 "soul.seed",
                 "Soul Identity",
                 &friendly_setting("soul.seed", "Deterministic Seed").format_inline(),

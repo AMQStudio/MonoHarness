@@ -90,6 +90,7 @@ impl SegmentedStore {
             &config.shards_dir(),
             vec_index.as_mut(),
         )?;
+        let _ = text::backfill_json_envelope_hot_fts(&mut conn)?;
 
         Ok(Self {
             config,
@@ -466,15 +467,28 @@ impl Store for SegmentedStore {
         let Some(query_record) = self.get(query_event_id)? else {
             return Err(StoreError::NotFound(query_event_id));
         };
-        let Some(fts_query) = text::build_fts5_match_query(query_record.payload.as_bytes()) else {
+        let query_text = text::extract_indexable_text(query_record.payload.as_bytes());
+        self.candidates_by_query_text(&query_text, Some(query_event_id), limit)
+    }
+
+    fn candidates_by_query_text(
+        &self,
+        query_text: &str,
+        exclude_event_id: Option<EventId>,
+        limit: usize,
+    ) -> Result<Vec<EventId>, StoreError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let Some(fts_query) = text::build_fts5_match_query_str(query_text) else {
             return Ok(Vec::new());
         };
+        let exclude = exclude_event_id.unwrap_or(EventId::new(0));
 
         let (existing_shards, mut scored) = {
             let conn = self.hot_conn.lock().expect("hot_conn mutex poisoned");
             let existing_shards = shards::list_shards(&conn)?;
-            let hot_hits =
-                text::query_fts_table(&conn, "hot_fts", &fts_query, query_event_id, limit)?;
+            let hot_hits = text::query_fts_table(&conn, "hot_fts", &fts_query, exclude, limit)?;
             (existing_shards, hot_hits)
         };
 
@@ -482,7 +496,7 @@ impl Store for SegmentedStore {
         for shard in &existing_shards {
             let shard_conn = open_readonly_shard(&shard.path(&shards_dir))?;
             let shard_hits =
-                text::query_fts_table(&shard_conn, "shard_fts", &fts_query, query_event_id, limit)?;
+                text::query_fts_table(&shard_conn, "shard_fts", &fts_query, exclude, limit)?;
             scored.extend(shard_hits);
         }
 

@@ -161,6 +161,7 @@ fn sample_plan(with_guide: bool, with_valve: Option<ValveSelfSnapshot>) -> Conte
             slot: ContextSlotKind::WorkingSet,
             segment_kind: TrustSegmentKind::Trusted,
             event_id: Some(EventId::new(20)),
+            place: None,
             origin_actor: OriginActor::new(ActorId::new("soul")),
             taint: Taint::Trusted,
             timestamp_ms: Some(t(1_700_000_100_000)),
@@ -178,6 +179,7 @@ fn sample_plan(with_guide: bool, with_valve: Option<ValveSelfSnapshot>) -> Conte
             slot: ContextSlotKind::Recalled,
             segment_kind: TrustSegmentKind::UntrustedQuoted,
             event_id: Some(EventId::new(7)),
+            place: Some(PlaceId::new("room:main")),
             origin_actor: OriginActor::new(ActorId::new("alice")),
             taint: Taint::Provisional,
             timestamp_ms: Some(t(1_699_900_000_000)),
@@ -198,6 +200,7 @@ fn sample_plan(with_guide: bool, with_valve: Option<ValveSelfSnapshot>) -> Conte
             slot: ContextSlotKind::PlaceTail,
             segment_kind: TrustSegmentKind::UntrustedQuoted,
             event_id: Some(EventId::new(25)),
+            place: None,
             origin_actor: OriginActor::new(ActorId::new("alice")),
             taint: Taint::Untrusted,
             timestamp_ms: Some(t(1_700_000_200_000)),
@@ -217,6 +220,7 @@ fn sample_plan(with_guide: bool, with_valve: Option<ValveSelfSnapshot>) -> Conte
             slot: ContextSlotKind::Trigger,
             segment_kind: TrustSegmentKind::UntrustedQuoted,
             event_id: Some(EventId::new(30)),
+            place: None,
             origin_actor: OriginActor::new(ActorId::new("alice")),
             taint: Taint::Untrusted,
             timestamp_ms: Some(t(1_700_000_600_000)),
@@ -444,6 +448,7 @@ fn spotlighting_maps_all_segment_kinds_and_prevents_anchor_delimiter_escape() {
         slot: ContextSlotKind::WorkingSet,
         segment_kind: TrustSegmentKind::System,
         event_id: Some(EventId::new(101)),
+        place: None,
         origin_actor: OriginActor::new(ActorId::new("core")),
         taint: Taint::Trusted,
         timestamp_ms: Some(t(1_700_000_000_000)),
@@ -653,10 +658,21 @@ fn disabled_valve_rules_disappear_immediately_on_next_render() {
     };
     let s1 = render_self_guide(&guide, Some(&active_valve));
     assert!(s1.contains("valve: mode=enforce"));
-    assert!(s1.contains("quiet_hours=active"));
-    assert!(s1.contains("pending_approval=1"));
-    assert!(s1.contains("daily_cap_remaining=25"));
-    assert!(s1.contains("taint_gating=active"));
+    // Volatile per-wake fields must NOT appear in static [SELF_GUIDE] (they live in dynamic [RUNTIME]).
+    assert!(!s1.contains("quiet_hours=active"));
+    assert!(!s1.contains("pending_approval=1"));
+    assert!(!s1.contains("daily_cap_remaining=25"));
+    assert!(!s1.contains("taint_gating=active"));
+
+    // Volatile flags appear in dynamic [RUNTIME] when rendering the full ContextPlan.
+    let plan_active = sample_plan(true, Some(active_valve.clone()));
+    let r_active = render_context_plan(&plan_active);
+    assert!(r_active.dynamic_context.contains("[RUNTIME]"));
+    assert!(r_active.dynamic_context.contains("quiet_hours=active"));
+    assert!(r_active.dynamic_context.contains("pending_approval=1"));
+    assert!(r_active.dynamic_context.contains("daily_cap_remaining=25"));
+    assert!(r_active.dynamic_context.contains("taint_gating=active"));
+    assert!(r_active.dynamic_context.contains("tags=digest_v1"));
 
     // Turn off quiet_hours and taint_gating and clear pending approvals
     let partial_valve = ValveSelfSnapshot {
@@ -668,11 +684,16 @@ fn disabled_valve_rules_disappear_immediately_on_next_render() {
         opaque_tags: Vec::new(),
     };
     let s2 = render_self_guide(&guide, Some(&partial_valve));
-    assert!(s2.contains("valve: mode=enforce"));
-    assert!(!s2.contains("quiet_hours"));
-    assert!(!s2.contains("taint_gating"));
-    assert!(!s2.contains("pending_approval"));
-    assert!(!s2.contains("daily_cap_remaining"));
+    assert_eq!(
+        s1, s2,
+        "static [SELF_GUIDE] must stay byte-identical when only volatile valve flags change"
+    );
+    let r_partial = render_context_plan(&sample_plan(true, Some(partial_valve)));
+    assert!(!r_partial.dynamic_context.contains("valve_live:"));
+    assert!(!r_partial.dynamic_context.contains("quiet_hours"));
+    assert!(!r_partial.dynamic_context.contains("taint_gating"));
+    assert!(!r_partial.dynamic_context.contains("pending_approval"));
+    assert!(!r_partial.dynamic_context.contains("daily_cap_remaining"));
 
     // Turn Valve mode to "off" -> entire valve line disappears
     let off_valve = ValveSelfSnapshot {
@@ -1336,6 +1357,7 @@ fn classify_and_consolidate_tasks_render_their_question_material_and_labels() {
         slot: ContextSlotKind::Task,
         segment_kind: TrustSegmentKind::UntrustedQuoted,
         event_id: Some(EventId::new(id)),
+        place: None,
         origin_actor: OriginActor::new(ActorId::new("alice")),
         taint: Taint::Untrusted,
         timestamp_ms: Some(t(1_700_000_000_000 + id)),
@@ -1405,6 +1427,7 @@ fn recalled_renders_chronologically_and_skips_place_tail_duplicates() {
         slot,
         segment_kind: TrustSegmentKind::UntrustedQuoted,
         event_id: Some(EventId::new(id)),
+        place: None,
         origin_actor: OriginActor::new(ActorId::new("alice")),
         taint: Taint::Provisional,
         timestamp_ms: Some(t(ts_ms)),
@@ -1550,6 +1573,7 @@ fn render_unwraps_whatsapp_and_telegram_text_envelopes_while_preserving_media_js
         slot: ContextSlotKind::PlaceTail,
         segment_kind: TrustSegmentKind::UntrustedQuoted,
         event_id: Some(eid),
+        place: None,
         origin_actor: OriginActor::new(ActorId::new("tester")),
         taint: Taint::Untrusted,
         timestamp_ms: Some(t(1_700_000_000_000)),
@@ -1585,4 +1609,244 @@ fn render_unwraps_whatsapp_and_telegram_text_envelopes_while_preserving_media_js
         extras.event_payloads[&media_id].contains("\"type\":\"media\""),
         "non-text media envelope must remain structured JSON"
     );
+}
+
+#[test]
+fn recalled_wa_segment_in_tg_turn_preserves_place_provenance_timezone_and_anchor_hygiene() {
+    use monoagens_reason::{ActorRenderMeta, RuntimeRenderSnapshot, format_local_datetime};
+
+    // 2026-12-05T03:42:17.000Z = 1_796_442_137_000 ms -> 2026-12-05 10:42:17 WIB (+07:00, Saturday)
+    let now_utc = t(1_796_442_137_000);
+    let formatted_local =
+        format_local_datetime(now_utc, "Asia/Jakarta").expect("valid Asia/Jakarta timezone");
+    assert!(
+        formatted_local.contains("2026-12-05 10:42:17")
+            && formatted_local.contains("Asia/Jakarta")
+            && formatted_local.contains("+07:00")
+            && formatted_local.contains("Saturday"),
+        "unexpected local datetime formatting: {formatted_local}"
+    );
+    assert!(format_local_datetime(now_utc, "Mars/Olympus").is_none());
+
+    let mut plan = sample_plan(true, None);
+    plan.place = Some(PlaceId::new("tg:dm:456"));
+    plan.sections.now_ms = now_utc;
+    if let Some(seg) = plan.sections.recalled.first_mut() {
+        seg.place = Some(PlaceId::new("wa:dm:123"));
+        seg.origin_actor = OriginActor::new(ActorId::new("per_owner"));
+        seg.timestamp_ms = Some(now_utc);
+    }
+    if let Some(trig) = plan.sections.trigger.as_mut() {
+        trig.place = Some(PlaceId::new("tg:dm:456"));
+        trig.origin_actor = OriginActor::new(ActorId::new("per_owner"));
+        trig.timestamp_ms = Some(now_utc);
+    }
+
+    // Default RenderExtras stays backward-compatible and still prints place=.
+    let default_rendered = render_context_plan(&plan);
+    assert!(default_rendered.dynamic_context.contains("place=wa:dm:123"));
+    assert!(default_rendered.dynamic_context.contains("place=tg:dm:456"));
+    assert!(!default_rendered.dynamic_context.contains("local_now:"));
+
+    // Enriched RenderExtras renders channel labels, actor name, local timezone, and anchor hygiene.
+    let mut extras = RenderExtras {
+        timezone: Some("Asia/Jakarta".to_owned()),
+        runtime: Some(RuntimeRenderSnapshot {
+            soul_name: Some("Mono".to_owned()),
+            soul_language: Some("id".to_owned()),
+            caller_role: Some("owner".to_owned()),
+            caller_is_owner: true,
+            model_id: Some("deepseek-chat".to_owned()),
+            provider_id: Some("openai_compat".to_owned()),
+            model_context_window: Some(128_000),
+            reasoning_effort: Some("medium".to_owned()),
+            daily_tokens_used: Some(12_345),
+            daily_token_limit: Some(500_000),
+            connected_bodies: vec!["Telegram".to_owned(), "WhatsApp".to_owned()],
+            degraded_capabilities: Vec::new(),
+        }),
+        ..RenderExtras::default()
+    };
+    extras
+        .place_labels
+        .insert(PlaceId::new("wa:dm:123"), "WhatsApp".to_owned());
+    extras
+        .place_labels
+        .insert(PlaceId::new("tg:dm:456"), "Telegram".to_owned());
+    extras.actor_labels.insert(
+        ActorId::new("per_owner"),
+        ActorRenderMeta {
+            display_name: Some("Muqsith".to_owned()),
+            role_label: Some("Owner".to_owned()),
+            role_context: Some("System owner".to_owned()),
+            is_owner: true,
+        },
+    );
+
+    let rendered = render_context_plan_with(&plan, &extras);
+    assert!(
+        rendered
+            .dynamic_context
+            .contains("by=per_owner (Muqsith) place=wa:dm:123 [WhatsApp]"),
+        "recalled WA segment must preserve WA place provenance + label:\n{}",
+        rendered.dynamic_context
+    );
+    assert!(
+        rendered
+            .dynamic_context
+            .contains("by=per_owner (Muqsith) place=tg:dm:456 [Telegram]"),
+        "trigger TG segment must preserve TG place provenance + label"
+    );
+    assert!(
+        rendered
+            .dynamic_context
+            .contains("local_now: 2026-12-05 10:42:17"),
+        "[TEMPORAL] must render Asia/Jakarta local wall-clock:\n{}",
+        rendered.dynamic_context
+    );
+    assert!(
+        rendered.dynamic_context.contains("(2026-12-05 10:42 "),
+        "segment time must include local wall-clock alongside UTC"
+    );
+    assert!(
+        rendered
+            .dynamic_context
+            .contains("model: provider=openai_compat id=deepseek-chat ctx_window=128000 effort=medium"),
+        "owner [RUNTIME] must render model/ctx_window/effort:\n{}",
+        rendered.dynamic_context
+    );
+    assert!(
+        rendered
+            .static_prefix
+            .contains("use natural channel names and local times rather than opaque internal IDs")
+            && rendered
+                .static_prefix
+                .contains("earliest declarative user segment's place and time"),
+        "[ANCHOR] must include output-hygiene and provenance-calibration guidance"
+    );
+}
+
+#[test]
+fn static_prefix_and_digest_stay_byte_identical_across_places_budgets_and_non_owner_redaction() {
+    use monoagens_core::DroppedContextItem;
+    use monoagens_reason::RuntimeRenderSnapshot;
+
+    let mut plan_a = sample_plan(
+        true,
+        Some(ValveSelfSnapshot {
+            valve_mode: "enforce".to_owned(),
+            quiet_hours_active: false,
+            pending_approval_count: 0,
+            daily_cap_remaining: Some(8),
+            taint_gating_active: false,
+            opaque_tags: Vec::new(),
+        }),
+    );
+    plan_a.place = Some(PlaceId::new("wa:dm:1"));
+    if let Some(g) = plan_a.sections.self_guide_snapshot.as_mut() {
+        g.visible_scope_summary.audience_count = 2;
+        g.visible_scope_summary.target_place = Some(PlaceId::new("wa:dm:1"));
+        g.visible_scope_summary.active_declass_tokens = 0;
+    }
+    plan_a.sections.total_estimated_bytes = 2_400;
+    plan_a.sections.budget_bytes = 12_000;
+    plan_a.sections.self_card.degraded_capabilities = vec![CapabilityId::new("web.search")];
+    plan_a.refresh_static_prefix_digest();
+
+    let mut plan_b = sample_plan(
+        true,
+        Some(ValveSelfSnapshot {
+            valve_mode: "enforce".to_owned(),
+            quiet_hours_active: true,
+            pending_approval_count: 3,
+            daily_cap_remaining: Some(2),
+            taint_gating_active: true,
+            opaque_tags: vec!["quiet_v1".to_owned()],
+        }),
+    );
+    plan_b.place = Some(PlaceId::new("tg:dm:2"));
+    if let Some(g) = plan_b.sections.self_guide_snapshot.as_mut() {
+        g.visible_scope_summary.audience_count = 5;
+        g.visible_scope_summary.target_place = Some(PlaceId::new("tg:dm:2"));
+        g.visible_scope_summary.active_declass_tokens = 2;
+    }
+    plan_b.sections.total_estimated_bytes = 11_900;
+    plan_b.sections.budget_bytes = 12_000;
+    plan_b.dropped_items.push(DroppedContextItem {
+        slot: ContextSlotKind::Recalled,
+        event_id: Some(EventId::new(999)),
+        estimated_bytes: 300,
+        reason: "budget".to_owned(),
+    });
+    plan_b.sections.self_card.degraded_capabilities = vec![CapabilityId::new("web.search")];
+    plan_b.refresh_static_prefix_digest();
+
+    // Static prefix & digest MUST stay byte-identical across place/budget/valve-flag changes.
+    assert_eq!(
+        plan_a.static_prefix_digest, plan_b.static_prefix_digest,
+        "static_prefix_digest must not change on volatile per-wake changes"
+    );
+
+    let owner_extras = RenderExtras {
+        runtime: Some(RuntimeRenderSnapshot {
+            soul_name: Some("Mono".to_owned()),
+            soul_language: Some("id".to_owned()),
+            caller_role: Some("owner".to_owned()),
+            caller_is_owner: true,
+            model_id: Some("gpt-5.4".to_owned()),
+            provider_id: Some("openai".to_owned()),
+            model_context_window: Some(200_000),
+            reasoning_effort: Some("high".to_owned()),
+            daily_tokens_used: Some(1_000),
+            daily_token_limit: Some(500_000),
+            connected_bodies: vec!["Telegram".to_owned(), "WhatsApp".to_owned()],
+            degraded_capabilities: Vec::new(),
+        }),
+        ..RenderExtras::default()
+    };
+
+    let guest_extras = RenderExtras {
+        runtime: Some(RuntimeRenderSnapshot {
+            soul_name: Some("Mono".to_owned()),
+            soul_language: Some("id".to_owned()),
+            caller_role: Some("guest".to_owned()),
+            caller_is_owner: false,
+            // Even if populated on struct, renderer MUST redact owner-only fields for non-owners.
+            model_id: Some("gpt-5.4".to_owned()),
+            provider_id: Some("openai".to_owned()),
+            model_context_window: Some(200_000),
+            reasoning_effort: Some("high".to_owned()),
+            daily_tokens_used: Some(1_000),
+            daily_token_limit: Some(500_000),
+            connected_bodies: vec!["Telegram".to_owned(), "WhatsApp".to_owned()],
+            degraded_capabilities: vec!["internal.cap".to_owned()],
+        }),
+        ..RenderExtras::default()
+    };
+
+    let r_a = render_context_plan_with(&plan_a, &owner_extras);
+    let r_b = render_context_plan_with(&plan_b, &guest_extras);
+
+    assert_eq!(
+        r_a.static_prefix, r_b.static_prefix,
+        "static_prefix must be byte-identical across places, budgets, and callers"
+    );
+    assert_eq!(r_a.static_prefix_digest, r_b.static_prefix_digest);
+
+    // Owner wake sees budget, model, connected_bodies, and degraded_capabilities in [RUNTIME].
+    assert!(r_a.dynamic_context.contains("scope: audience=2 place=wa:dm:1"));
+    assert!(r_a.dynamic_context.contains("context: bytes=2400/12000 dropped=0"));
+    assert!(r_a.dynamic_context.contains("daily_budget: tokens=1000/500000"));
+    assert!(r_a.dynamic_context.contains("connected_bodies: [Telegram, WhatsApp]"));
+    assert!(r_a.dynamic_context.contains("degraded_capabilities: [web.search]"));
+
+    // Guest wake sees non-sensitive scope/context/runtime but MUST redact owner topology & budget.
+    assert!(r_b.dynamic_context.contains("scope: audience=5 place=tg:dm:2 declass=2"));
+    assert!(r_b.dynamic_context.contains("context: bytes=11900/12000 dropped=1"));
+    assert!(r_b.dynamic_context.contains("caller_role=guest caller_owner=false"));
+    assert!(!r_b.dynamic_context.contains("gpt-5.4"));
+    assert!(!r_b.dynamic_context.contains("daily_budget:"));
+    assert!(!r_b.dynamic_context.contains("connected_bodies:"));
+    assert!(!r_b.dynamic_context.contains("degraded_capabilities:"));
+    assert!(!r_b.dynamic_context.contains("internal.cap"));
 }

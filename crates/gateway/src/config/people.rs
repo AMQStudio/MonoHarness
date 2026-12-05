@@ -133,9 +133,13 @@ pub(super) fn parse_identity_and_people_sections(
                     });
                 }
             }
+            let name = get_opt_str(tbl, "name", &format!("{prefix}.name"))?
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
             let roles = get_opt_str_array(tbl, "roles", &format!("{prefix}.roles"))?;
             cfg.persons.push(PersonMappingConfig {
                 actor_id: ActorId::new(actor_raw),
+                name,
                 is_owner,
                 accounts,
                 roles,

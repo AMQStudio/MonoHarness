@@ -135,6 +135,8 @@ pub struct ContextSegment {
     pub slot: ContextSlotKind,
     pub segment_kind: TrustSegmentKind,
     pub event_id: Option<EventId>,
+    #[serde(default)]
+    pub place: Option<PlaceId>,
     pub origin_actor: OriginActor,
     pub taint: Taint,
     pub timestamp_ms: Option<Time>,
@@ -640,6 +642,7 @@ pub fn self_guide_template_table() -> [SelfGuideTemplateEntry; 4] {
 /// wording and the accepted labels never come from Core prose.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "task", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum ModelTask {
     /// Does the trigger show that the condition (by its own wording) is now met?
     ConditionMet { condition: String },
@@ -809,27 +812,16 @@ pub fn compute_static_prefix_digest(
         } else {
             buf.push(0);
         }
-        buf.extend_from_slice(&(guide.visible_scope_summary.audience_count as u32).to_le_bytes());
-        if let Some(place) = &guide.visible_scope_summary.target_place {
-            buf.push(1);
-            push_str(&mut buf, place.as_str());
-        } else {
-            buf.push(0);
+        if let Some(valve) = valve_snapshot {
+            let mode = valve.valve_mode.trim();
+            if !mode.is_empty()
+                && !mode.eq_ignore_ascii_case("off")
+                && !mode.eq_ignore_ascii_case("disabled")
+            {
+                buf.push(1);
+                push_str(&mut buf, mode);
+            }
         }
-        buf.extend_from_slice(
-            &(guide.visible_scope_summary.active_declass_tokens as u32).to_le_bytes(),
-        );
-        buf.push(u8::from(guide.auto_recall_state.active));
-        buf.push(guide.auto_recall_state.attempt);
-        buf.push(guide.auto_recall_state.max_attempts);
-    }
-
-    if let Some(valve) = valve_snapshot {
-        buf.push(1);
-        push_str(&mut buf, &valve.valve_mode);
-        buf.push(u8::from(valve.quiet_hours_active));
-        buf.extend_from_slice(&(valve.pending_approval_count as u32).to_le_bytes());
-        buf.push(u8::from(valve.taint_gating_active));
     }
 
     blake3::hash(&buf)
@@ -867,6 +859,7 @@ pub fn segment_from_event(
         slot,
         segment_kind: seg_kind,
         event_id: Some(rec.id),
+        place: Some(rec.place.clone()),
         origin_actor: rec.origin_actor.clone(),
         taint: rec.taint,
         timestamp_ms: Some(rec.timestamp_ms),
@@ -890,6 +883,7 @@ pub fn segment_from_recalled(item: &RecalledItem, soul_id: &ActorId) -> ContextS
         slot: ContextSlotKind::Recalled,
         segment_kind: seg_kind,
         event_id: Some(item.event_id),
+        place: Some(item.place.clone()),
         origin_actor: item.origin_actor.clone(),
         taint: item.taint,
         timestamp_ms: Some(item.timestamp_ms),
@@ -1342,5 +1336,58 @@ mod tests {
             !unflagged_entry.is_static_core,
             "Core must not pin by literal 'chat.speak' string when pin_static_core=false"
         );
+    }
+
+    #[test]
+    fn segments_from_event_and_recalled_carry_origin_place() {
+        let soul = ActorId::new("soul");
+        let rec = crate::event::EventRecord::new_root(
+            crate::event::EventKind::Percept,
+            Time::from_millis(1000),
+            ActorId::new("per_owner"),
+            PlaceId::new("wa:dm:123"),
+            Audience::new([ActorId::new("per_owner"), soul.clone()]),
+            monoagens_protocol::OriginActor::new(ActorId::new("per_owner")),
+            monoagens_protocol::Taint::Trusted,
+            crate::event::NumericFeatures::default(),
+            monoagens_protocol::OpaquePayload::from_bytes(b"kopi tubruk"),
+            Vec::new(),
+            None,
+        );
+        let seg = segment_from_event(
+            ContextSlotKind::Trigger,
+            &rec,
+            &soul,
+            Some(MemoryBasis::Observed),
+            false,
+            "trigger",
+        );
+        assert_eq!(seg.place, Some(PlaceId::new("wa:dm:123")));
+
+        let recalled = RecalledItem {
+            event_id: EventId::new(6),
+            place: PlaceId::new("cli:terminal"),
+            actor: ActorId::new("per_owner"),
+            origin_actor: monoagens_protocol::OriginActor::new(ActorId::new("per_owner")),
+            taint: monoagens_protocol::Taint::Trusted,
+            audience: Audience::new([ActorId::new("per_owner"), soul.clone()]),
+            timestamp_ms: Time::from_millis(500),
+            basis: MemoryBasis::Observed,
+            recollected: false,
+            is_current: true,
+            superseded_by: None,
+            source_ids: vec![EventId::new(6)],
+            attachments: Vec::new(),
+            base_level_b: 0.5,
+            cosine: 0.9,
+            importance: 0.5,
+            map_score: 0.0,
+            total_score: 0.7,
+            familiarity: 0.6,
+            context_match: crate::recall::ContextMatchTag::FamiliarOnly,
+            neural_relevance: None,
+        };
+        let rec_seg = segment_from_recalled(&recalled, &soul);
+        assert_eq!(rec_seg.place, Some(PlaceId::new("cli:terminal")));
     }
 }

@@ -65,6 +65,129 @@ pub fn render_notice(language: &str, kind: GatewayNoticeKind) -> &'static str {
     }
 }
 
+/// Renders the zero-LLM `/status` reply for an owner in `en` or `id`.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn render_owner_status(
+    language: &str,
+    soul_name: &str,
+    provider_id: &str,
+    model_id: &str,
+    model_context_window: Option<u64>,
+    daily_tokens_used: u64,
+    daily_token_limit: u64,
+    timezone: &str,
+    connected_bodies: &[String],
+) -> String {
+    let lang = normalize_soul_language(language).unwrap_or(DEFAULT_SOUL_LANGUAGE);
+    let model_line = if provider_id.is_empty() && model_id.is_empty() {
+        "n/a".to_owned()
+    } else if provider_id.is_empty() {
+        model_id.to_owned()
+    } else {
+        format!("{provider_id}/{model_id}")
+    };
+    let ctx_suffix = match (lang, model_context_window) {
+        ("id", Some(w)) => format!(" (konteks: {w} token)"),
+        (_, Some(w)) => format!(" (ctx: {w} tokens)"),
+        (_, None) => String::new(),
+    };
+    let tz = if timezone.trim().is_empty() {
+        "UTC"
+    } else {
+        timezone.trim()
+    };
+    match lang {
+        "id" => {
+            let bodies = if connected_bodies.is_empty() {
+                "tidak ada".to_owned()
+            } else {
+                connected_bodies.join(", ")
+            };
+            format!(
+                "Status: {soul_name}\n\
+                 Model: {model_line}{ctx_suffix}\n\
+                 Anggaran harian: {daily_tokens_used}/{daily_token_limit} token\n\
+                 Zona waktu: {tz}\n\
+                 Plugin/adapter aktif: {bodies}"
+            )
+        }
+        _ => {
+            let bodies = if connected_bodies.is_empty() {
+                "none".to_owned()
+            } else {
+                connected_bodies.join(", ")
+            };
+            format!(
+                "Status: {soul_name}\n\
+                 Model: {model_line}{ctx_suffix}\n\
+                 Daily budget: {daily_tokens_used}/{daily_token_limit} tokens\n\
+                 Timezone: {tz}\n\
+                 Connected bodies: {bodies}"
+            )
+        }
+    }
+}
+
+/// Renders the zero-LLM `/status` reply for a non-owner (`guest`/`member`) in `en` or `id`,
+/// strictly omitting owner-only topology, model, and budget details.
+#[must_use]
+pub fn render_non_owner_status(language: &str, soul_name: &str, role: &str) -> String {
+    let lang = normalize_soul_language(language).unwrap_or(DEFAULT_SOUL_LANGUAGE);
+    match lang {
+        "id" => format!("Status: {soul_name} (aktif)\nPeran: {role}\nBahasa: {lang}"),
+        _ => format!("Status: {soul_name} (online)\nRole: {role}\nLanguage: {lang}"),
+    }
+}
+
+/// Renders the zero-LLM owner-only `/context` reply in `en` or `id`.
+#[must_use]
+pub fn render_owner_context(
+    language: &str,
+    stats: Option<&crate::provider::LastWakeContextStats>,
+) -> String {
+    let lang = normalize_soul_language(language).unwrap_or(DEFAULT_SOUL_LANGUAGE);
+    let Some(s) = stats else {
+        return match lang {
+            "id" => "Belum ada wake penalaran yang berjalan pada sesi ini.".to_owned(),
+            _ => "No reasoning wake has run yet in this session.".to_owned(),
+        };
+    };
+    let place = s
+        .place
+        .as_ref()
+        .map_or("none", monoagens_protocol::PlaceId::as_str);
+    let digest_short = &s.static_prefix_digest_hex[..s.static_prefix_digest_hex.len().min(16)];
+    match lang {
+        "id" => format!(
+            "Konteks wake terakhir ({}/{}):\n\
+             Tempat: {place}\n\
+             Anggaran konteks: {}/{} byte\n\
+             Memori dipanggil: {} | Dibuang: {}\n\
+             Digest prefix statis: {digest_short}",
+            s.provider_id,
+            s.model_id,
+            s.bytes_used,
+            s.bytes_budget,
+            s.recalled_count,
+            s.dropped_count,
+        ),
+        _ => format!(
+            "Last wake context ({}/{}):\n\
+             Place: {place}\n\
+             Context budget: {}/{} bytes\n\
+             Recalled: {} | Dropped: {}\n\
+             Static prefix digest: {digest_short}",
+            s.provider_id,
+            s.model_id,
+            s.bytes_used,
+            s.bytes_budget,
+            s.recalled_count,
+            s.dropped_count,
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

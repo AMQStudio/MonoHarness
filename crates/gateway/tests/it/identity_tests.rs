@@ -282,6 +282,7 @@ fn owner_escalation_guard_refuses_unconfirmed_link_and_never_elevates_linked_acc
     let mut cfg = GatewayConfig::default();
     cfg.persons.push(PersonMappingConfig {
         actor_id: ActorId::new("per_owner"),
+        name: None,
         is_owner: true,
         accounts: vec![PersonAccountConfig {
             body_id: BodyId::new("body-cli"),
@@ -336,6 +337,7 @@ async fn gateway_waist2_percept_emit_resolves_canonical_kappa_actors() {
     cfg.model.provider = monoagens_gateway::ModelProviderKind::Scripted;
     cfg.persons.push(PersonMappingConfig {
         actor_id: ActorId::new("per_owner"),
+        name: None,
         is_owner: true,
         accounts: vec![PersonAccountConfig {
             body_id: BodyId::new("body-matrix"),
@@ -606,6 +608,7 @@ async fn linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from
     cfg.runtime.burst_debounce_ms = 0;
     cfg.persons = vec![PersonMappingConfig {
         actor_id: ActorId::new("per_owner"),
+        name: None,
         is_owner: true,
         roles: vec!["owner".to_owned()],
         accounts: vec![
@@ -746,5 +749,460 @@ async fn linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from
 
     wa_task.abort();
     tg_task.abort();
+    rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_commands() {
+    use monoagens_protocol::{
+        ActionExecuteParams, ActionExecuteResult, CapabilityDescriptor, CapabilityFlags,
+        CapabilityId, CapabilitySchemaHash, OriginActor, Taint,
+    };
+    use monoagens_reason::{
+        ModelCallFailure, ModelCallSuccess, ModelProvider, ModelRequest, ScriptedReply, TokenUsage,
+    };
+    use monoagens_valve::{RbacConfig, RoleDefinition, RoleTier};
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    struct CapturingProvider {
+        prompts: Arc<Mutex<Vec<String>>>,
+    }
+    impl ModelProvider for CapturingProvider {
+        fn provider_name(&self) -> &str {
+            "capturing-awareness"
+        }
+        fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
+            let joined = format!("{:?}", request.messages);
+            self.prompts.lock().unwrap().push(joined);
+            let raw = json!({
+                "protocol_version": { "major": 1, "minor": 0 },
+                "acts": [{
+                    "act": "think",
+                    "thought": "noted",
+                    "motivation": 4,
+                    "confidence_0_20": 18,
+                    "used_ids": [],
+                    "importance": 0.5,
+                    "basis": "observed",
+                    "value": null,
+                    "cost": null,
+                    "domain": null
+                }]
+            })
+            .to_string();
+            let inner = ScriptedModelProvider::from_replies([ScriptedReply::RawText {
+                text: raw,
+                usage: TokenUsage {
+                    input_tokens: 100,
+                    output_tokens: 20,
+                    cached_tokens: None,
+                    reasoning_tokens: None,
+                    total_tokens: 120,
+                },
+                latency_ms: 1,
+            }]);
+            inner.invoke(request)
+        }
+    }
+
+    async fn spawn_custom_body(
+        handle: &monoagens_gateway::GatewayHandle,
+        body_id: &str,
+        display_name: &str,
+        place: &str,
+    ) -> (
+        tokio::sync::mpsc::UnboundedSender<String>,
+        Arc<Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let (gw_stream, body_stream) = tokio::io::duplex(64 * 1024);
+        let (gw_read, gw_write) = tokio::io::split(gw_stream);
+        let (body_read, mut body_write) = tokio::io::split(body_stream);
+        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let replies = Arc::new(Mutex::new(Vec::<String>::new()));
+        let replies_clone = Arc::clone(&replies);
+        let bid = body_id.to_owned();
+        let dname = display_name.to_owned();
+        let pl = place.to_owned();
+        let task = tokio::spawn(async move {
+            let mut reader = TokioBufReader::new(body_read);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                tokio::select! {
+                    biased;
+                    maybe_out = cmd_rx.recv() => {
+                        if let Some(s) = maybe_out {
+                            let _ = body_write.write_all(s.as_bytes()).await;
+                            let _ = body_write.write_all(b"\n").await;
+                            let _ = body_write.flush().await;
+                        }
+                    }
+                    res = reader.read_line(&mut line) => {
+                        let Ok(n) = res else { break; };
+                        if n == 0 { break; }
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() { continue; }
+                        let val: Value = serde_json::from_str(trimmed).unwrap();
+                        if val.get("method").is_none() { continue; }
+                        let req: Waist2Request<Value> = serde_json::from_value(val).unwrap();
+                        match req.method {
+                            Waist2Method::BodyDiscover => {
+                                let _p: BodyDiscoverParams = serde_json::from_value(req.params).unwrap();
+                                let cap = CapabilityDescriptor {
+                                    id: CapabilityId::new("chat.speak"),
+                                    description: "Send message".to_owned(),
+                                    capability_schema_hash: CapabilitySchemaHash::new("h-chat"),
+                                    places: vec![PlaceId::new(&pl)],
+                                    flags: CapabilityFlags {
+                                        communicative: true,
+                                        ..CapabilityFlags::default()
+                                    },
+                                    typical_latency_ms: 50,
+                                    sensed_effect: None,
+                                };
+                                let result_val = serde_json::json!({
+                                    "body_id": bid,
+                                    "protocol_version": CURRENT_PROTOCOL_VERSION,
+                                    "capabilities": [cap],
+                                    "places": [pl],
+                                    "_meta": {
+                                        "display_name": dname
+                                    }
+                                });
+                                let resp = serde_json::to_string(&Waist2Response::ok(req.id, result_val)).unwrap();
+                                let _ = body_write.write_all(resp.as_bytes()).await;
+                                let _ = body_write.write_all(b"\n").await;
+                                let _ = body_write.flush().await;
+                            }
+                            Waist2Method::ActionExecute => {
+                                let p: ActionExecuteParams = serde_json::from_value(req.params).unwrap();
+                                let text = String::from_utf8_lossy(p.payload.as_bytes()).into_owned();
+                                replies_clone.lock().unwrap().push(text);
+                                let resp = serde_json::to_string(&Waist2Response::ok(
+                                    req.id,
+                                    ActionExecuteResult {
+                                        accepted: true,
+                                        receipt: None,
+                                    },
+                                ))
+                                .unwrap();
+                                let _ = body_write.write_all(resp.as_bytes()).await;
+                                let _ = body_write.write_all(b"\n").await;
+                                let _ = body_write.flush().await;
+                            }
+                            Waist2Method::BodyShutdown => {
+                                let resp = serde_json::to_string(&Waist2Response::ok(
+                                    req.id,
+                                    monoagens_protocol::BodyShutdownResult { accepted: true },
+                                ))
+                                .unwrap();
+                                let _ = body_write.write_all(resp.as_bytes()).await;
+                                let _ = body_write.write_all(b"\n").await;
+                                let _ = body_write.flush().await;
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        });
+        handle
+            .connect_ndjson_body(gw_read, gw_write, Some(BodyId::new(body_id)))
+            .await
+            .expect("connect custom body");
+        (cmd_tx, replies, task)
+    }
+
+    let tmp = TempDir::new().expect("temp dir");
+    let cache_dir = tmp.path().join("cache").join("models");
+    std::fs::create_dir_all(&cache_dir).expect("create model cache dir");
+    let cached_models = serde_json::json!({
+        "models": [
+            {
+                "id": "gpt-4o-mini",
+                "display_name": "GPT-4o Mini",
+                "context_length": 128000
+            }
+        ],
+        "fetched_at_ms": 1700000000000u64,
+        "stale": false
+    });
+    std::fs::write(
+        cache_dir.join("scripted.json"),
+        serde_json::to_string(&cached_models).unwrap(),
+    )
+    .expect("write model cache");
+
+    let mut cfg = GatewayConfig {
+        data_dir: Some(tmp.path().to_path_buf()),
+        ..GatewayConfig::default()
+    };
+    cfg.soul.name = "Mono".to_owned();
+    cfg.soul.language = "id".to_owned();
+    cfg.soul.timezone = "Asia/Jakarta".to_owned();
+    cfg.model.provider = monoagens_gateway::ModelProviderKind::Scripted;
+    cfg.model.model = "gpt-4o-mini".to_owned();
+    cfg.runtime.burst_debounce_ms = 0;
+    cfg.persons = vec![PersonMappingConfig {
+        actor_id: ActorId::new("per_owner"),
+        name: Some("Muqsith".to_owned()),
+        is_owner: true,
+        roles: vec!["owner".to_owned()],
+        accounts: vec![
+            PersonAccountConfig {
+                body_id: BodyId::new("body-matrix"),
+                account_id: "@owner:matrix.org".to_owned(),
+            },
+            PersonAccountConfig {
+                body_id: BodyId::new("body-chat"),
+                account_id: "chat:user:42".to_owned(),
+            },
+        ],
+    }];
+    let mut rbac = RbacConfig::default();
+    rbac.roles.insert(
+        "owner".to_owned(),
+        RoleDefinition {
+            name: "owner".to_owned(),
+            base: RoleTier::Admin,
+            allow: vec!["*".to_owned()],
+            deny: Vec::new(),
+            approval: None,
+            label: Some("System Owner".to_owned()),
+            context: Some("Primary operator".to_owned()),
+            settings: BTreeMap::new(),
+        },
+    );
+    rbac.actor_roles
+        .insert(ActorId::new("per_owner"), vec!["owner".to_owned()]);
+    cfg.rbac = Some(rbac);
+
+    let prompts = Arc::new(Mutex::new(Vec::<String>::new()));
+    let provider = Arc::new(CapturingProvider {
+        prompts: Arc::clone(&prompts),
+    });
+    let secrets = ProviderSecrets::default();
+    let clock = Arc::new(VirtualClock::new(Time::from_millis(1_796_442_137_000)));
+    let resolver = Arc::new(IdentityResolver::from_gateway_config(&cfg, None).expect("resolver"));
+    let seams = GatewaySeams {
+        identity: Some(resolver as Arc<dyn IdentitySeam>),
+        ..Default::default()
+    };
+
+    let rt = GatewayRuntime::start(
+        cfg,
+        &secrets,
+        || Ok(monoagens_core::MemStore::new()),
+        monoagens_core::CoreConfig::default(),
+        monoagens_core::NoopDoors,
+        GatewayOptions {
+            clock: clock.clone(),
+            provider: Some(provider),
+            diagnostics: DiagnosticSink::new(&secrets),
+            cues: CueRecorder::new(),
+            seams,
+        },
+    )
+    .await
+    .expect("start gateway");
+    let handle = rt.handle();
+
+    let (mx_tx, _mx_replies, mx_task) =
+        spawn_custom_body(&handle, "body-matrix", "Matrix", "mx:dm:1").await;
+    let (ch_tx, ch_replies, ch_task) =
+        spawn_custom_body(&handle, "body-chat", "Chat", "ch:dm:2").await;
+
+    // 1. Owner records a fact on custom adapter body-matrix (mx:dm:1).
+    let mut mx_p = Percept::minimal(
+        ActorId::new("@owner:matrix.org"),
+        PlaceId::new("mx:dm:1"),
+        Audience::new([ActorId::new("@owner:matrix.org"), ActorId::new("soul")]),
+        Time::from_millis(1_796_442_137_010),
+        OpaquePayload::from_bytes(b"minuman favoritku kopi tubruk gula aren"),
+    );
+    mx_p.taint = Taint::Trusted;
+    mx_p.addressees = vec![ActorId::new("soul")];
+    let mx_req = Waist2Request::new(
+        Some(monoagens_protocol::RpcId::Int(10)),
+        Waist2Method::PerceptEmit,
+        PerceptEmitParams::from_percept(Waist2Headers::new("mx-fact-1"), mx_p),
+    );
+    mx_tx.send(serde_json::to_string(&mx_req).unwrap()).unwrap();
+    for _ in 0..100 {
+        if !prompts.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert_eq!(prompts.lock().unwrap().len(), 1);
+
+    // 2. Owner asks on body-chat (ch:dm:2): recalled segment MUST carry place=mx:dm:1 [Matrix],
+    //    actor name Muqsith, role context, Asia/Jakarta local time, and cached ctx_window=128000.
+    let mut ch_p = Percept::minimal(
+        ActorId::new("chat:user:42"),
+        PlaceId::new("ch:dm:2"),
+        Audience::new([ActorId::new("chat:user:42"), ActorId::new("soul")]),
+        Time::from_millis(1_796_442_140_000),
+        OpaquePayload::from_bytes(b"minuman favoritku kopi apa?"),
+    );
+    ch_p.taint = Taint::Trusted;
+    ch_p.addressees = vec![ActorId::new("soul")];
+    let ch_req = Waist2Request::new(
+        Some(monoagens_protocol::RpcId::Int(11)),
+        Waist2Method::PerceptEmit,
+        PerceptEmitParams::from_percept(Waist2Headers::new("ch-ask-1"), ch_p),
+    );
+    ch_tx.send(serde_json::to_string(&ch_req).unwrap()).unwrap();
+    for _ in 0..100 {
+        if prompts.lock().unwrap().len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert_eq!(prompts.lock().unwrap().len(), 2);
+    let owner_prompt = prompts.lock().unwrap()[1].clone();
+    assert!(
+        owner_prompt.contains("place=mx:dm:1 [Matrix]"),
+        "recalled segment must carry data-driven custom adapter label [Matrix]:\n{owner_prompt}"
+    );
+    assert!(
+        owner_prompt.contains("by=per_owner (Muqsith)"),
+        "owner wake must render configured person name:\n{owner_prompt}"
+    );
+    assert!(
+        owner_prompt.contains("role=System Owner owner=true context=Primary operator"),
+        "owner wake must render RoleDefinition label & context:\n{owner_prompt}"
+    );
+    assert!(
+        owner_prompt.contains("local_now:") && owner_prompt.contains("Asia/Jakarta"),
+        "owner wake must render Asia/Jakarta local wall-clock:\n{owner_prompt}"
+    );
+    assert!(
+        owner_prompt.contains("ctx_window=128000"),
+        "owner [RUNTIME] must surface cached ModelInfo.context_length:\n{owner_prompt}"
+    );
+    assert!(
+        owner_prompt.contains("connected_bodies: [Chat, Matrix]"),
+        "owner [RUNTIME] must surface connected bodies:\n{owner_prompt}"
+    );
+    assert!(owner_prompt.contains("daily_budget:"));
+
+    let last_stats = handle
+        .last_wake_context_stats()
+        .expect("last_wake_context_stats populated after reasoning wake");
+    assert!(last_stats.bytes_budget > 0);
+    assert!(last_stats.bytes_used > 0);
+    assert_eq!(last_stats.static_prefix_digest_hex.len(), 64);
+
+    // 3. Unregistered guest DM wake: MUST NOT leak owner's name, role context, or owner topology.
+    let mut guest_p = Percept::minimal(
+        ActorId::new("chat:user:999"),
+        PlaceId::new("ch:dm:999"),
+        Audience::new([ActorId::new("chat:user:999"), ActorId::new("soul")]),
+        Time::from_millis(1_796_442_150_000),
+        OpaquePayload::from_bytes(b"halo siapa pemilikmu?"),
+    );
+    guest_p.taint = Taint::Trusted;
+    guest_p.addressees = vec![ActorId::new("soul")];
+    let guest_req = Waist2Request::new(
+        Some(monoagens_protocol::RpcId::Int(12)),
+        Waist2Method::PerceptEmit,
+        PerceptEmitParams::from_percept(Waist2Headers::new("ch-guest-1"), guest_p),
+    );
+    ch_tx
+        .send(serde_json::to_string(&guest_req).unwrap())
+        .unwrap();
+    for _ in 0..100 {
+        if prompts.lock().unwrap().len() >= 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert_eq!(prompts.lock().unwrap().len(), 3);
+    let guest_prompt = prompts.lock().unwrap()[2].clone();
+    assert!(!guest_prompt.contains("Muqsith"), "guest prompt leaked owner name");
+    assert!(!guest_prompt.contains("Primary operator"), "guest prompt leaked owner role context");
+    assert!(!guest_prompt.contains("daily_budget:"), "guest prompt leaked daily budget");
+    assert!(!guest_prompt.contains("connected_bodies:"), "guest prompt leaked connected bodies");
+    assert!(!guest_prompt.contains("ctx_window="), "guest prompt leaked owner model info");
+    assert!(!guest_prompt.contains("Matrix"), "guest prompt leaked uninvolved body name");
+
+    // 4. Zero-LLM /status and /context slash commands (owner allowed; guest scoped/refused).
+    let prompts_before_cmds = prompts.lock().unwrap().len();
+    let send_slash = |rpc_id: i64, header_id: &str, actor: &str, place: &str, cmd: &str| {
+        let mut p = Percept::minimal(
+            ActorId::new(actor),
+            PlaceId::new(place),
+            Audience::new([ActorId::new(actor), ActorId::new("soul")]),
+            Time::from_millis(1_796_442_160_000),
+            OpaquePayload::from_bytes(cmd.as_bytes()),
+        );
+        p.origin_actor = Some(OriginActor::new(ActorId::new(actor)));
+        let req = Waist2Request::new(
+            Some(monoagens_protocol::RpcId::Int(rpc_id)),
+            Waist2Method::PerceptEmit,
+            PerceptEmitParams::from_percept(Waist2Headers::new(header_id), p),
+        );
+        ch_tx.send(serde_json::to_string(&req).unwrap()).unwrap();
+    };
+
+    send_slash(20, "cmd-owner-status", "chat:user:42", "ch:dm:2", "/status");
+    send_slash(21, "cmd-owner-context", "chat:user:42", "ch:dm:2", "/context");
+    send_slash(22, "cmd-guest-status", "chat:user:999", "ch:dm:999", "/status");
+    send_slash(23, "cmd-guest-context", "chat:user:999", "ch:dm:999", "/context");
+
+    for _ in 0..100 {
+        if ch_replies.lock().unwrap().len() >= 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    let replies = ch_replies.lock().unwrap().clone();
+    assert_eq!(replies.len(), 4, "all 4 slash commands must receive direct replies: {replies:?}");
+    assert_eq!(
+        prompts.lock().unwrap().len(),
+        prompts_before_cmds,
+        "slash commands /status and /context MUST execute with zero LLM calls"
+    );
+
+    let owner_status = &replies[0];
+    assert!(
+        owner_status.contains("Status: Mono")
+            && owner_status.contains("konteks: 128000")
+            && owner_status.contains("Asia/Jakarta")
+            && owner_status.contains("Anggaran harian:")
+            && owner_status.contains("Matrix"),
+        "unexpected owner /status reply:\n{owner_status}"
+    );
+    let owner_context = &replies[1];
+    assert!(
+        owner_context.contains("Konteks wake terakhir")
+            && owner_context.contains("Anggaran konteks:")
+            && owner_context.contains("Digest prefix statis:"),
+        "unexpected owner /context reply:\n{owner_context}"
+    );
+    let guest_status = &replies[2];
+    assert!(
+        guest_status.contains("Status: Mono (aktif)")
+            && guest_status.contains("Peran: guest")
+            && !guest_status.contains("Anggaran harian:")
+            && !guest_status.contains("Matrix")
+            && !guest_status.contains("128000"),
+        "guest /status leaked owner telemetry:\n{guest_status}"
+    );
+    let guest_context = &replies[3];
+    assert!(
+        !guest_context.contains("Konteks wake terakhir")
+            && !guest_context.contains("Anggaran konteks:")
+            && !guest_context.contains("Digest prefix statis:"),
+        "guest /context must be refused via RBAC without leaking context stats:\n{guest_context}"
+    );
+
+    mx_task.abort();
+    ch_task.abort();
     rt.shutdown().await;
 }

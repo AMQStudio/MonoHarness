@@ -519,6 +519,7 @@ pub const EDITOR_COVERAGE: &[(&str, &str)] = &[
     ("plugins.<id>.dependencies", "plugin detail"),
     ("plugins.<id>.optional_dependencies", "plugin detail"),
     ("person.owner", "people editor (/people)"),
+    ("person.name", "people editor (/people)"),
     ("person.accounts", "people editor (/people)"),
     ("person.body_id", "people editor (/people)"),
     ("person.account_id", "people editor (/people)"),

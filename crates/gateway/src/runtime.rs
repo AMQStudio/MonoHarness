@@ -34,8 +34,8 @@ use crate::plugins::{
 };
 use crate::prequeue::{PreQueueService, build_embedder_from_config_async};
 use crate::provider::{
-    DailyBudgetTracker, GatewayModelExecutor, LiveModel, PersistedModelUsage, TurnRegistry,
-    build_model_routes_async, purpose_from_name,
+    DailyBudgetTracker, GatewayModelExecutor, LastWakeContextStats, LiveModel, PersistedModelUsage,
+    TurnRegistry, build_model_routes_async, purpose_from_name,
 };
 use crate::seams::{DoorController, GatewaySeams};
 use crate::waist2::{BodyRouter, BodyRpcError};
@@ -319,6 +319,7 @@ pub struct GatewayHandle {
     turns: TurnRegistry,
     live_model: LiveModel,
     preview: crate::preview::PreviewHub,
+    last_wake_stats: Arc<Mutex<Option<LastWakeContextStats>>>,
 }
 
 impl GatewayHandle {
@@ -563,6 +564,14 @@ impl GatewayHandle {
         &self.router
     }
 
+    /// Returns the most recent reasoning wake's context budget & cache telemetry (for `/context`).
+    #[must_use]
+    pub fn last_wake_context_stats(&self) -> Option<LastWakeContextStats> {
+        self.last_wake_stats
+            .lock_unpoisoned("last wake stats lock")
+            .clone()
+    }
+
     /// Returns the [`DiagnosticSink`].
     #[must_use]
     pub fn diagnostics(&self) -> &DiagnosticSink {
@@ -773,7 +782,7 @@ impl GatewayRuntime {
 
         let (usage_tx, usage_rx) = mpsc::channel(DEFAULT_BOUNDED_QUEUE_CAP);
         let budget = DailyBudgetTracker::new(options.clock.now(), config.model.daily_token_budget);
-        let model_exec = GatewayModelExecutor::with_routes(
+        let mut model_exec = GatewayModelExecutor::with_routes(
             routes,
             &config,
             budget.clone(),
@@ -786,6 +795,7 @@ impl GatewayRuntime {
         let turns = model_exec.turns().clone();
         let live_model = model_exec.live_model().clone();
         let preview = model_exec.preview().clone();
+        let last_wake_stats = model_exec.last_wake_stats_handle();
         let seams_for_handle = options.seams.clone();
         let pre_queue_for_owner = options.seams.pre_queue_service.clone();
         let ingress = IngressQueue::new();
@@ -800,10 +810,17 @@ impl GatewayRuntime {
             config.runtime.working_cue_ms,
             config.runtime.progress_note_ms,
         );
+        model_exec.attach_router(router.clone());
 
         let (control_tx, control_rx) = mpsc::channel(DEFAULT_BOUNDED_QUEUE_CAP);
         router.set_control_tx(control_tx.clone());
         router.set_command_context(crate::percept_commands::CommandContext::from_config(&config));
+        router.set_command_runtime(crate::waist2::CommandRuntimeHandles {
+            live_model: live_model.clone(),
+            budget: budget.clone(),
+            render_cfg: model_exec.render_cfg_handle(),
+            last_wake_stats: Arc::clone(&last_wake_stats),
+        });
         let (ready_tx, ready_rx) = oneshot::channel();
         let ownership_stats = OwnershipStats::default();
 
@@ -860,6 +877,7 @@ impl GatewayRuntime {
             turns,
             live_model,
             preview,
+            last_wake_stats,
         };
 
         Ok(Self {
@@ -1530,6 +1548,8 @@ fn handle_control_command<S: Store, D: DoorController>(
         }
         ControlCommand::ReloadValve { config, reply } => {
             let applied = ctx.doors.reload_valve(&config);
+            ctx.model_exec.reload_render_config(&config);
+            ctx.router.apply_config(&config);
             let _ = reply.send(applied);
             false
         }

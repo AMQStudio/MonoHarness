@@ -65,6 +65,15 @@ pub struct RecallQuery {
     /// Temporal visibility mode controlling whether superseded memories are returned (`RD-Forget`).
     #[serde(default)]
     pub time_mode: RecallTimeMode,
+    /// Optional explicit text query (e.g. from model-authored `memory.recall` acts).
+    #[serde(default)]
+    pub query_text: Option<String>,
+    /// Optional post-`VisibleScope` origin place filter.
+    #[serde(default)]
+    pub place_filter: Option<PlaceId>,
+    /// Optional post-`VisibleScope` inclusive timestamp window `(after_ms, before_ms)`.
+    #[serde(default)]
+    pub time_range_filter: Option<(Time, Time)>,
 }
 
 impl RecallQuery {
@@ -87,6 +96,9 @@ impl RecallQuery {
             record_uses: false,
             hop_budget_override: None,
             time_mode: RecallTimeMode::IncludeSuperseded,
+            query_text: None,
+            place_filter: None,
+            time_range_filter: None,
         }
     }
 
@@ -263,8 +275,29 @@ pub fn run_recall_with_model<S: Store>(
         }
     }
 
-    // 2. Text candidates (top-20, partitioned by active_tag where the store reports it).
-    if let Some(q_id) = query.query_event_id {
+    // 2. Text candidates (top-20, partitioned by active_tag where the store reports it,
+    //    plus explicit model-authored text queries when provided).
+    let mut explicit_text_hits: BTreeSet<EventId> = BTreeSet::new();
+    let explicit_query_str = query
+        .query_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            if query.seed_concepts.is_empty() {
+                None
+            } else {
+                Some(query.seed_concepts.join(" "))
+            }
+        });
+    if let Some(ref q_text) = explicit_query_str {
+        let text_hits = store.candidates_by_query_text(q_text, query.query_event_id, text_limit)?;
+        for eid in text_hits {
+            candidate_ids.insert(eid);
+            explicit_text_hits.insert(eid);
+        }
+    } else if let Some(q_id) = query.query_event_id {
         let text_hits = store.candidates_by_text_partitioned(q_id, active_tag, text_limit)?;
         for eid in text_hits {
             if eid != q_id {
@@ -318,16 +351,25 @@ pub fn run_recall_with_model<S: Store>(
             }
         } else if query.query_embeddings.is_empty()
             && query.query_event_id.is_none()
+            && explicit_query_str.is_none()
             && candidate_ids.is_empty()
         {
             let cap = vec_limit.max(query.limit.max(1));
             let mut scored_fallback: Vec<(EventId, f64)> = vis
                 .iter()
                 .filter_map(|eid| {
-                    state
-                        .memory_entries
-                        .get(eid)
-                        .map(|e| (*eid, e.activation.base_level(now_ms, DEFAULT_PETROV_D)))
+                    let e = state.memory_entries.get(eid)?;
+                    if let Some(ref pf) = query.place_filter
+                        && &e.place != pf
+                    {
+                        return None;
+                    }
+                    if let Some((after, before)) = query.time_range_filter
+                        && (e.timestamp_ms < after || e.timestamp_ms > before)
+                    {
+                        return None;
+                    }
+                    Some((*eid, e.activation.base_level(now_ms, DEFAULT_PETROV_D)))
                 })
                 .collect();
             let cmp_fb = |a: &(EventId, f64), b: &(EventId, f64)| {
@@ -362,6 +404,16 @@ pub fn run_recall_with_model<S: Store>(
         if query.time_mode == RecallTimeMode::CurrentOnly && entry.superseded_by.is_some() {
             continue;
         }
+        if let Some(ref pf) = query.place_filter
+            && &entry.place != pf
+        {
+            continue;
+        }
+        if let Some((after, before)) = query.time_range_filter
+            && (entry.timestamp_ms < after || entry.timestamp_ms > before)
+        {
+            continue;
+        }
         visible_entries.push(entry);
     }
 
@@ -385,6 +437,9 @@ pub fn run_recall_with_model<S: Store>(
                     best_cos = Some(best_cos.map_or(sim, |prev| prev.max(sim)));
                 }
             }
+        }
+        if best_cos.is_none() && explicit_text_hits.contains(&entry.event_id) {
+            best_cos = Some(0.75);
         }
         let cos_val = best_cos.unwrap_or(0.0);
 

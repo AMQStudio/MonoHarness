@@ -16,3 +16,10 @@ TBD - created by archiving change guest-access-and-people-editor. Update Purpose
 #### Scenario: Promote a guest
 - **WHEN** the owner picks a guest from recent senders and creates a person with role `family`
 - **THEN** that sender's next message is attested with role `family`, not `guest`.
+
+### Requirement: Optional Person Display Name and Role Context Within `VisibleScope`
+`[[person]]` entries in `monoagens.toml` SHALL accept an optional `name` string (registered in `CONFIG_KEYS` and covered by TUI settings tests). Gateway SHALL project each person's optional `name` and their `RoleDefinition` `label`/`context` into prompt rendering strictly for actors already present in the current wake's `VisibleScope` (`Δ_NI = 0`).
+
+#### Scenario: Owner's configured name and role appear in their own wake but never leak to guests
+- **WHEN** `[[person]]` configures `actor_id = "per_owner"`, `owner = true`, `name = "Muqsith"`
+- **THEN** an owner wake renders `per_owner` with human label `Muqsith` (and role `owner`), while an unregistered guest DM wake contains zero occurrences of `"Muqsith"` in its rendered prompt

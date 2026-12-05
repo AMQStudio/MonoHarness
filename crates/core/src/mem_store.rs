@@ -277,6 +277,36 @@ impl Store for MemStore {
         self.candidates_by_text_partitioned(query_event_id, None, limit)
     }
 
+    fn candidates_by_query_text(
+        &self,
+        query_text: &str,
+        exclude_event_id: Option<EventId>,
+        limit: usize,
+    ) -> Result<Vec<EventId>, StoreError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let query_tokens = ascii_byte_tokens(query_text.as_bytes());
+        if query_tokens.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut scored: Vec<(EventId, usize)> = Vec::new();
+        for (&seq, raw) in &self.raw_logs {
+            let record = self.decode_at(seq, raw)?;
+            if exclude_event_id == Some(record.id) {
+                continue;
+            }
+            let cand_tokens = ascii_byte_tokens(record.payload.as_bytes());
+            let overlap = query_tokens.intersection(&cand_tokens).count();
+            if overlap > 0 {
+                scored.push((record.id, overlap));
+            }
+        }
+        scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        scored.truncate(limit);
+        Ok(scored.into_iter().map(|(id, _)| id).collect())
+    }
+
     fn candidates_by_text_partitioned(
         &self,
         query_event_id: EventId,
