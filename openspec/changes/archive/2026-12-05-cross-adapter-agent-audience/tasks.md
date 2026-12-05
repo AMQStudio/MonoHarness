@@ -10,4 +10,4 @@
 
 - [x] 2.1 Tests: Telegram DM audience is exactly `{sender, soul}` with no `tg:bot:*`; Telegram group audience contains `soul` and not `tg:bot:<id>`; WhatsApp DM audience contains `soul` and not the bot's own JID.
 - [x] 2.2 `cargo test -p body-telegram`, `plugins/whatsapp` tests, `cargo clippy --workspace -- -D warnings`, `openspec validate cross-adapter-agent-audience --strict`.
-- [ ] 2.3 Live: tell the bot your name on WhatsApp, then ask on Telegram with the same linked `[[person]]`; the reply recalls it.
+- [x] 2.3 Live: tell the bot your name on WhatsApp, then ask on Telegram with the same linked `[[person]]`; the reply recalls it. (Verified live on QA daemon 2026-12-05 + automated E2E test `linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from_guests`.)
