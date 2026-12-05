@@ -152,6 +152,31 @@ pub(super) fn handle_model_result_input<S: Store>(
         _ => false,
     });
 
+    // When a batch mixes non-communicative tool acts with communicative acts, run tool acts
+    // first so communicative acts are withheld ONLY if a tool act was actually dispatched
+    // (avoiding silent hangs when every tool act in the batch is Held or Refused by Valve).
+    let acts = if batch_has_tool_act {
+        let mut ordered = Vec::with_capacity(acts.len());
+        let mut deferred_comm = Vec::new();
+        for act in acts {
+            let is_comm_act = matches!(
+                &act,
+                ThoughtAct::Act { capability_id, .. }
+                    if is_communicative_capability(core.state(), capability_id)
+            );
+            if is_comm_act {
+                deferred_comm.push(act);
+            } else {
+                ordered.push(act);
+            }
+        }
+        ordered.extend(deferred_comm);
+        ordered
+    } else {
+        acts
+    };
+
+    let mut batch_dispatched_tool_act = false;
     let mut effects = Vec::new();
     for act in acts {
         match act {
@@ -1152,7 +1177,10 @@ pub(super) fn handle_model_result_input<S: Store>(
                 }
 
                 // Guard 4b: Mixed tool + communicative batch gating (D.6)
-                if batch_has_tool_act
+                // Only withhold premature speech when a non-communicative tool act in this batch
+                // was actually dispatched and awaits a receipt; if all tool acts were Held/Refused,
+                // allow the communicative act so the user is not left in silence.
+                if batch_dispatched_tool_act
                     && is_communicative_capability(core.state(), &capability_id)
                 {
                     record_withheld(
@@ -1404,6 +1432,7 @@ pub(super) fn handle_model_result_input<S: Store>(
                     continue;
                 }
 
+                let is_non_comm_tool = !is_communicative_capability(core.state(), &capability_id);
                 let mut dispatched = dispatch_action_and_open_predictions(
                     core,
                     &stored_thought,
@@ -1416,6 +1445,9 @@ pub(super) fn handle_model_result_input<S: Store>(
                     now,
                     doors,
                 )?;
+                if is_non_comm_tool && !dispatched.is_empty() {
+                    batch_dispatched_tool_act = true;
+                }
                 effects.append(&mut dispatched);
             }
         }

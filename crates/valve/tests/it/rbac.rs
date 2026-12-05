@@ -655,3 +655,126 @@ fn non_owner_default_deny_enforces_allow_lists_permission_bases_and_owner_overri
         );
     }
 }
+
+#[test]
+fn rbac_allow_bypasses_spurious_taint_and_r2_holds_and_taint_resets_per_turn() {
+    let mut snap = base_rbac_snapshot();
+    let owner = ActorId::new("owner:alice");
+    let teammate = ActorId::new("person:bob");
+    snap.known_actors.insert(owner.clone());
+    snap.place_presences.push(AttestedPlacePresence {
+        actor: owner.clone(),
+        place: PlaceId::new("room:main"),
+        attested_at: t_ms(990_000),
+    });
+    snap.register_capability(CapabilityDescriptor {
+        id: CapabilityId::new("workspace.write"),
+        description: "Write sandbox file".to_owned(),
+        capability_schema_hash: CapabilitySchemaHash::new("h-ws-write"),
+        places: vec![PlaceId::new("room:main")],
+        flags: CapabilityFlags {
+            communicative: false,
+            identity_changing: false,
+            irreversible: false,
+            ..CapabilityFlags::default()
+        },
+        typical_latency_ms: 10,
+        sensed_effect: None,
+    });
+    snap.register_capability(CapabilityDescriptor {
+        id: CapabilityId::new("workspace.run"),
+        description: "Run sandbox command".to_owned(),
+        capability_schema_hash: CapabilitySchemaHash::new("h-ws-run"),
+        places: vec![PlaceId::new("room:main")],
+        flags: CapabilityFlags {
+            communicative: false,
+            identity_changing: false,
+            irreversible: true,
+            ..CapabilityFlags::default()
+        },
+        typical_latency_ms: 500,
+        sensed_effect: None,
+    });
+
+    let mut rbac = RbacConfig::default();
+    rbac.roles.insert(
+        "member_yolo".to_owned(),
+        RoleDefinition {
+            name: "member_yolo".to_owned(),
+            base: RoleTier::Member,
+            allow: vec!["workspace.*".to_owned(), "chat.*".to_owned()],
+            deny: Vec::new(),
+            approval: Some(ApprovalMode::Yolo),
+            label: None,
+            context: None,
+            settings: BTreeMap::new(),
+        },
+    );
+    rbac.actor_roles
+        .insert(teammate.clone(), vec!["member_yolo".to_owned()]);
+
+    let cfg = ValveConfig {
+        rbac: Some(rbac),
+        ..ValveConfig::default()
+    };
+    let mut valve = Valve::with_default_policies(cfg, snap).expect("valve");
+
+    // 1. Untrusted external-adapter percept from owner -> RBAC Allow executes workspace.write & workspace.run cleanly.
+    let mut untrusted_percept = monoagens_protocol::Percept::minimal(
+        owner.clone(),
+        PlaceId::new("room:main"),
+        Audience::new([owner.clone()]),
+        t_ms(1_000_005),
+        OpaquePayload::from_bytes(b"buatkan dokumen"),
+    );
+    untrusted_percept.taint = Taint::Untrusted;
+    assert_eq!(valve.inbound(&mut untrusted_percept), DoorDecision::Allow);
+    assert_eq!(valve.effective_turn_taint(), Taint::Untrusted);
+
+    let mut owner_write = make_action(
+        "owner-ws-write",
+        owner.as_str(),
+        "workspace.write",
+        "room:main",
+        &[owner.as_str()],
+    );
+    owner_write.taint = Taint::Untrusted;
+    assert_eq!(valve.action(&mut owner_write), DoorDecision::Allow);
+
+    let mut owner_run = make_action(
+        "owner-ws-run",
+        owner.as_str(),
+        "workspace.run",
+        "room:main",
+        &[owner.as_str()],
+    );
+    owner_run.taint = Taint::Untrusted;
+    assert_eq!(valve.action(&mut owner_run), DoorDecision::Allow);
+
+    // 2. Registered member with RBAC Allow + Yolo also runs autonomously without stalling on owner.
+    let mut member_write = make_action(
+        "member-ws-write",
+        teammate.as_str(),
+        "workspace.write",
+        "room:main",
+        &[teammate.as_str()],
+    );
+    member_write.taint = Taint::Untrusted;
+    assert_eq!(valve.action(&mut member_write), DoorDecision::Allow);
+
+    // 3. Subsequent clean Trusted turn resets context_turn_taint back to Trusted (no sticky taint leak).
+    let mut clean_plan = ContextPlan {
+        place: Some(PlaceId::new("room:main")),
+        visible_scope: Some(VisibleScope::new(
+            Audience::new([owner]),
+            Some(PlaceId::new("room:main")),
+        )),
+        ..ContextPlan::default()
+    };
+    assert_eq!(valve.context(&mut clean_plan), DoorDecision::Allow);
+    assert_eq!(
+        valve.effective_turn_taint(),
+        Taint::Trusted,
+        "clean Trusted ContextPlan must not inherit stale Untrusted taint from earlier turns"
+    );
+}

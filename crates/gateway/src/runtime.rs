@@ -1425,6 +1425,36 @@ fn persist_door_approval_events<S: Store, D: DoorController>(
 ) {
     let events = ctx.doors.take_pending_approval_events();
     for ev in events {
+        let held_prompt = serde_json::from_slice::<monoagens_valve::ApprovalLogRecord>(
+            ev.payload.as_bytes(),
+        )
+        .ok()
+        .and_then(|rec| match rec {
+            monoagens_valve::ApprovalLogRecord::Held { pending, .. } => {
+                let prompt_place = ctx
+                    .model_exec
+                    .last_wake_context_stats()
+                    .and_then(|s| s.place)
+                    .or_else(|| pending.places.first().cloned())
+                    .unwrap_or_else(|| ev.place.clone());
+                let req = crate::waist2::ApprovalPromptRequest {
+                    action_id: pending.action_id.clone(),
+                    h_act: pending.h_act.clone(),
+                    state_epoch: pending.state_epoch,
+                    capability_id: pending.capability_id.clone(),
+                    target_places: pending.places.clone(),
+                    summary: format!(
+                        "Approve {} ({})",
+                        pending.capability_id.as_str(),
+                        pending.action_id.as_str()
+                    ),
+                    expires_at_ms: pending.expires_at_ms,
+                };
+                Some((prompt_place, ev.audience.clone(), req))
+            }
+            _ => None,
+        });
+
         if let Err(err) = core.store_mut().append(ev) {
             ctx.diagnostics.log(
                 ctx.clock.now(),
@@ -1432,6 +1462,29 @@ fn persist_door_approval_events<S: Store, D: DoorController>(
                 "gateway.approval",
                 &format!("failed to persist approval event: {err}"),
             );
+            continue;
+        }
+
+        if let Some((prompt_place, audience, req)) = held_prompt {
+            let router = ctx.router.clone();
+            let diagnostics = ctx.diagnostics.clone();
+            let clock = Arc::clone(&ctx.clock);
+            tokio::spawn(async move {
+                if let Err(err) = router
+                    .dispatch_approval_prompt(&prompt_place, audience, &req)
+                    .await
+                {
+                    diagnostics.log(
+                        clock.now(),
+                        LogLevel::Warn,
+                        "gateway.approval",
+                        &format!(
+                            "failed to dispatch approval.prompt for {}: {err}",
+                            req.action_id
+                        ),
+                    );
+                }
+            });
         }
     }
 }

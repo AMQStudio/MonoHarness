@@ -1324,21 +1324,17 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
         }
     }
 
-    // 5. Degraded capabilities (from CoreSelfCard + optional runtime; owner-only when runtime marks non-owner)
-    if allow_owner_topology {
+    // 5. Live degraded capabilities (strictly from Gateway runtime status, never historical
+    // CoreSelfCard error counts so past one-off failures never cause permanent self-censorship;
+    // owner-only when runtime marks non-owner).
+    if allow_owner_topology
+        && let Some(rt) = &extras.runtime
+    {
         let mut degraded: BTreeSet<String> = BTreeSet::new();
-        for cap in &sections.self_card.degraded_capabilities {
-            let clean = sanitize_single_line(cap.as_str());
+        for cap in &rt.degraded_capabilities {
+            let clean = sanitize_single_line(cap);
             if !clean.is_empty() {
                 degraded.insert(clean);
-            }
-        }
-        if let Some(rt) = &extras.runtime {
-            for cap in &rt.degraded_capabilities {
-                let clean = sanitize_single_line(cap);
-                if !clean.is_empty() {
-                    degraded.insert(clean);
-                }
             }
         }
         if !degraded.is_empty() {

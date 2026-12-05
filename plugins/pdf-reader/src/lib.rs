@@ -10,6 +10,7 @@ pub mod rag;
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -44,10 +45,17 @@ pub const DEFAULT_BODY_ID: &str = "plugin-pdf-reader";
 /// Default declared capability place owned by `plugin-pdf-reader`.
 pub const DEFAULT_PLACE_ID: &str = "cap:pdf-reader";
 
+/// Resolves Gateway `blob_ref` handles into verified PDF bytes (via Waist-2 `blob/get`).
+pub trait PdfBlobResolver: Send + Sync {
+    fn fetch_blob(&self, blob_ref: &str) -> Result<Vec<u8>, String>;
+}
+
 #[derive(Debug, Deserialize)]
 struct PdfIndexArgs {
     #[serde(default)]
     path: Option<String>,
+    #[serde(default)]
+    blob_ref: Option<String>,
     #[serde(default)]
     bytes_base64: Option<String>,
     #[serde(default)]
@@ -87,6 +95,7 @@ pub struct PdfReaderBody {
     thresholds: HonestCueThresholds,
     held_actions: HashSet<ActionId>,
     clock_now_ms: u64,
+    blob_resolver: Option<Arc<dyn PdfBlobResolver>>,
 }
 
 impl PdfReaderBody {
@@ -102,7 +111,15 @@ impl PdfReaderBody {
             thresholds: HonestCueThresholds::default(),
             held_actions: HashSet::new(),
             clock_now_ms: 0,
+            blob_resolver: None,
         }
+    }
+
+    /// Attaches a [`PdfBlobResolver`] so `pdf.index` can resolve Gateway `blob_ref` handles.
+    #[must_use]
+    pub fn with_blob_resolver(mut self, resolver: Arc<dyn PdfBlobResolver>) -> Self {
+        self.blob_resolver = Some(resolver);
+        self
     }
 
     /// Initializes [`PdfReaderBody`] from `MONOAGENS_PLUGIN_CONFIG`, `MONOAGENS_EMBED_ENDPOINT`,
@@ -142,7 +159,7 @@ impl PdfReaderBody {
         let mut caps = vec![
             CapabilityDescriptor {
                 id: CapabilityId::new("pdf.index"),
-                description: "Parse a PDF per page, build overlapping RAG chunks, and return compact document metadata. Payload JSON: {\"path\"?: string, \"bytes_base64\"?: string, \"doc_id\"?: string, \"title\"?: string}".to_owned(),
+                description: "Parse a PDF per page, build overlapping RAG chunks, and return compact document metadata. Payload JSON: {\"path\"?: string, \"blob_ref\"?: string, \"bytes_base64\"?: string, \"doc_id\"?: string, \"title\"?: string}".to_owned(),
                 places: vec![self.place.clone()],
                 flags: CapabilityFlags {
                     communicative: false,
@@ -158,6 +175,7 @@ impl PdfReaderBody {
                         "type": "object",
                         "properties": {
                             "path": { "type": "string" },
+                            "blob_ref": { "type": "string" },
                             "bytes_base64": { "type": "string" },
                             "doc_id": { "type": "string" },
                             "title": { "type": "string" }
@@ -274,28 +292,44 @@ impl PdfReaderBody {
 
         let (bytes, source) = match (
             args.path.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            args.blob_ref
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
             args.bytes_base64
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty()),
         ) {
-            (Some(path), _) => {
+            (Some(path), _, _) => {
                 let data = fs::read(path).map_err(|e| {
                     ("ERR_PDF_IO", format!("failed to read PDF file '{path}': {e}"))
                 })?;
                 (data, path.to_owned())
             }
-            (None, Some(b64)) => {
+            (None, Some(bref), _) => {
+                let resolver = self.blob_resolver.as_ref().ok_or_else(|| {
+                    (
+                        "ERR_BLOB_RESOLVER_UNAVAILABLE",
+                        format!("cannot resolve blob_ref '{bref}' without a Gateway blob/get bridge"),
+                    )
+                })?;
+                let data = resolver.fetch_blob(bref).map_err(|e| {
+                    ("ERR_PDF_BLOB_GET", format!("failed to fetch blob '{bref}': {e}"))
+                })?;
+                (data, bref.to_owned())
+            }
+            (None, None, Some(b64)) => {
                 let compact: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
                 let data = BASE64_STANDARD.decode(compact).map_err(|e| {
                     ("ERR_INVALID_ARGS", format!("invalid base64 PDF payload: {e}"))
                 })?;
                 (data, "bytes_base64".to_owned())
             }
-            (None, None) => {
+            (None, None, None) => {
                 return Err((
                     "ERR_INVALID_ARGS",
-                    "pdf.index requires either 'path' or 'bytes_base64'".to_owned(),
+                    "pdf.index requires one of 'path', 'blob_ref', or 'bytes_base64'".to_owned(),
                 ));
             }
         };

@@ -619,3 +619,58 @@ fn runtime_handles_idempotency_and_unknown_capability() {
         Waist2ErrorCode::UnknownCapability.code()
     );
 }
+
+#[test]
+fn pdf_index_resolves_blob_ref_via_blob_resolver() {
+    use plugin_pdf_reader::PdfBlobResolver;
+    use std::sync::Arc;
+
+    struct StaticBlobResolver {
+        expected_ref: String,
+        bytes: Vec<u8>,
+    }
+
+    impl PdfBlobResolver for StaticBlobResolver {
+        fn fetch_blob(&self, blob_ref: &str) -> Result<Vec<u8>, String> {
+            if blob_ref == self.expected_ref {
+                Ok(self.bytes.clone())
+            } else {
+                Err(format!("unknown blob_ref: {blob_ref}"))
+            }
+        }
+    }
+
+    let pdf_bytes = build_real_pdf(
+        Some("Epistemic Authority"),
+        &[
+            "Reconstructing Epistemic Authority in Agentic AI",
+            "Page two discusses provenance and memory verification.",
+        ],
+    );
+    let resolver = Arc::new(StaticBlobResolver {
+        expected_ref: "blob://per_owner/abcdef123456".to_owned(),
+        bytes: pdf_bytes,
+    });
+    let mut body = PdfReaderBody::new(PdfReaderConfig::default(), None).with_blob_resolver(resolver);
+    let out = exec_cap(
+        &mut body,
+        50,
+        "pdf.index",
+        json!({
+            "blob_ref": "blob://per_owner/abcdef123456",
+            "doc_id": "epistemic",
+            "title": "Epistemic Authority"
+        }),
+    );
+    assert_eq!(out["doc_id"], "epistemic");
+    assert_eq!(out["page_count"], 2);
+
+    let page = exec_cap(
+        &mut body,
+        51,
+        "pdf.read_page",
+        json!({ "doc_id": "epistemic", "start_page": 1, "end_page": 2 }),
+    );
+    let pages_text = serde_json::to_string(&page).unwrap();
+    assert!(pages_text.contains("Reconstructing Epistemic Authority"));
+}

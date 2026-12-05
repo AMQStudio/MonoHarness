@@ -769,9 +769,9 @@ impl Valve {
             );
         }
 
-        // Propagate monotonic taint from admitted inbound percept across the 3-door boundary.
-        let prev = self.effective_turn_taint();
-        self.context_turn_taint = Some(combine_taint(prev, percept.taint));
+        // Propagate per-turn taint from admitted inbound percept across the 3-door boundary
+        // without leaking stale taint permanently from earlier turns.
+        self.context_turn_taint = Some(combine_taint(self.snapshot.turn_taint, percept.taint));
 
         (DoorDecision::Allow, None, "valve.inbound.allow".to_owned())
     }
@@ -780,8 +780,9 @@ impl Valve {
         &mut self,
         plan: &mut ContextPlan,
     ) -> (DoorDecision, Option<ValveReasonTag>, String) {
-        // Compute turn taint `tau_turn` across context items and update live snapshot.
-        let computed_taint = evaluate_context_turn_taint(self.effective_turn_taint(), plan);
+        // Compute turn taint `tau_turn` strictly from snapshot + this wake's ContextPlan
+        // (never compounding stale taint from prior turns).
+        let computed_taint = evaluate_context_turn_taint(self.snapshot.turn_taint, plan);
         self.context_turn_taint = Some(computed_taint);
 
         // Always populate live typed ValveSelfSnapshot so [SELF_GUIDE] stays synchronized.
@@ -1121,7 +1122,10 @@ impl Valve {
             );
         }
 
-        if matches!(taint_check, Some(TaintActionCheck::RequireApproval)) {
+        let rbac_explicitly_allowed = matches!(rbac_decision, Some(RbacDecision::Allow));
+
+        if !rbac_explicitly_allowed && matches!(taint_check, Some(TaintActionCheck::RequireApproval))
+        {
             if self.config.is_rule_active(ValveRuleToggle::PendingApproval) {
                 let (dec, tag) = self.approvals.try_hold(
                     action,
@@ -1149,8 +1153,9 @@ impl Valve {
         }
 
         let requires_rbac_hold = matches!(rbac_decision, Some(RbacDecision::Hold { .. }));
+        let requires_tier_hold = !rbac_explicitly_allowed && tier >= RiskTier::R2;
         if self.config.is_rule_active(ValveRuleToggle::PendingApproval)
-            && (tier >= RiskTier::R2 || requires_rbac_hold)
+            && (requires_tier_hold || requires_rbac_hold)
         {
             if has_valid_grant {
                 self.approvals.consume_grant(&computed_h_act);

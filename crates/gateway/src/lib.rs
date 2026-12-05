@@ -38,7 +38,7 @@ pub use admin::{ADMIN_SOCKET_FILENAME, AdminClient, AdminServer, admin_socket_pa
 pub use attachments::{
     AttachmentCustodyError, AttachmentMasterKey, AttachmentStore, DEFAULT_CUSTODY_TTL_MS,
     GatewayAttachmentBridge, HardForgetAttachmentReport, STAGING_TTL_MS,
-    ScopedAttachmentBlobReader, sha256_hex,
+    ScopedAttachmentBlobReader, open_attachment_seam, sha256_hex,
 };
 pub use capabilities::{CAPABILITY_CACHE_FILENAME, CapabilityCache, friendly_capability_label};
 pub use clock::{Clock, ClockTimeout, SystemClock, VirtualClock, run_with_clock_timeout};

@@ -1092,7 +1092,13 @@ account_id = "tg:user:123"
             serde_json::from_value(owner_resp.result.unwrap()).expect("res");
         assert!(parsed_res.applied);
 
-        let wallet_exec = ep_prompt.executed_rx.recv().await.expect("wallet exec");
+        let wallet_exec = loop {
+            let exec = ep_prompt.executed_rx.recv().await.expect("wallet exec");
+            if exec.capability_id == CapabilityId::new(CAPABILITY_APPROVAL_PROMPT) {
+                continue;
+            }
+            break exec;
+        };
         assert_eq!(wallet_exec.action_id, action_id);
         assert_eq!(wallet_exec.capability_id, CapabilityId::new("wallet.pay"));
 

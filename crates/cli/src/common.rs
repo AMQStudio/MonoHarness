@@ -265,6 +265,12 @@ where
     let clock = Arc::new(SystemClock::new());
     let diagnostics = DiagnosticSink::new(&loaded.secrets);
     let cues = CueRecorder::new();
+    let attachments = monoagens_gateway::open_attachment_seam(
+        &store_dir,
+        Some(&loaded.paths.secrets_path),
+        clock.clone(),
+    )
+    .map_err(|e| format!("attachment store startup failed: {e}"))?;
 
     let runtime = GatewayRuntime::start_segmented_with_configured_core(
         cfg.clone(),
@@ -276,7 +282,10 @@ where
             provider: params.provider_override,
             diagnostics,
             cues: cues.clone(),
-            seams: GatewaySeams::default(),
+            seams: GatewaySeams {
+                attachments: Some(attachments),
+                ..GatewaySeams::default()
+            },
         },
     )
     .await

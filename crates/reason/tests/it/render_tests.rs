@@ -1663,7 +1663,7 @@ fn recalled_wa_segment_in_tg_turn_preserves_place_provenance_timezone_and_anchor
             daily_tokens_used: Some(12_345),
             daily_token_limit: Some(500_000),
             connected_bodies: vec!["Telegram".to_owned(), "WhatsApp".to_owned()],
-            degraded_capabilities: Vec::new(),
+            degraded_capabilities: vec!["live.offline_cap".to_owned()],
         }),
         ..RenderExtras::default()
     };
@@ -1800,7 +1800,7 @@ fn static_prefix_and_digest_stay_byte_identical_across_places_budgets_and_non_ow
             daily_tokens_used: Some(1_000),
             daily_token_limit: Some(500_000),
             connected_bodies: vec!["Telegram".to_owned(), "WhatsApp".to_owned()],
-            degraded_capabilities: Vec::new(),
+            degraded_capabilities: vec!["live.offline_cap".to_owned()],
         }),
         ..RenderExtras::default()
     };
@@ -1833,12 +1833,17 @@ fn static_prefix_and_digest_stay_byte_identical_across_places_budgets_and_non_ow
     );
     assert_eq!(r_a.static_prefix_digest, r_b.static_prefix_digest);
 
-    // Owner wake sees budget, model, connected_bodies, and degraded_capabilities in [RUNTIME].
+    // Owner wake sees budget, model, connected_bodies, and live degraded_capabilities in [RUNTIME],
+    // while historical CoreSelfCard.degraded_capabilities (web.search) does NOT trigger self-censorship.
     assert!(r_a.dynamic_context.contains("scope: audience=2 place=wa:dm:1"));
     assert!(r_a.dynamic_context.contains("context: bytes=2400/12000 dropped=0"));
     assert!(r_a.dynamic_context.contains("daily_budget: tokens=1000/500000"));
     assert!(r_a.dynamic_context.contains("connected_bodies: [Telegram, WhatsApp]"));
-    assert!(r_a.dynamic_context.contains("degraded_capabilities: [web.search]"));
+    assert!(r_a.dynamic_context.contains("degraded_capabilities: [live.offline_cap]"));
+    assert!(
+        !r_a.dynamic_context.contains("degraded_capabilities: [web.search]"),
+        "historical CoreSelfCard.degraded_capabilities must not label live tools offline"
+    );
 
     // Guest wake sees non-sensitive scope/context/runtime but MUST redact owner topology & budget.
     assert!(r_b.dynamic_context.contains("scope: audience=5 place=tg:dm:2 declass=2"));

@@ -1618,6 +1618,12 @@ async fn host_gateway(
 
     let clock = Arc::new(SystemClock::new());
     let diagnostics = DiagnosticSink::new(&loaded.secrets);
+    let attachments = monoagens_gateway::open_attachment_seam(
+        &store_dir,
+        Some(&loaded.paths.secrets_path),
+        clock.clone(),
+    )
+    .map_err(|e| format!("attachment store startup failed: {e}"))?;
     let runtime = GatewayRuntime::start_segmented_with_configured_core(
         cfg.clone(),
         &loaded.secrets,
@@ -1628,7 +1634,10 @@ async fn host_gateway(
             provider: provider_override,
             diagnostics,
             cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
+            seams: GatewaySeams {
+                attachments: Some(attachments),
+                ..GatewaySeams::default()
+            },
         },
     )
     .await

@@ -1276,6 +1276,70 @@ impl GatewayAttachmentBridge {
     }
 }
 
+/// Opens a persistent [`AttachmentStore`] under `data_dir` and wraps it in a
+/// [`GatewayAttachmentBridge`] ready for [`crate::seams::GatewaySeams::attachments`].
+///
+/// Key resolution order (never logged):
+/// 1. `attachment_master_key` in `secrets_path` or `MONOAGENS_ATTACHMENT_MASTER_KEY` env var.
+/// 2. Existing `<data_dir>/attachments/.master.key` (mode `0600`).
+/// 3. Freshly generated OS-CSPRNG 256-bit key persisted atomically to `.master.key` (mode `0600`).
+pub fn open_attachment_seam(
+    data_dir: &Path,
+    secrets_path: Option<&Path>,
+    clock: Arc<dyn Clock>,
+) -> Result<Arc<Mutex<dyn AttachmentCustodySeam>>, AttachmentCustodyError> {
+    let from_secrets = crate::secrets::load_attachment_secrets(secrets_path, |k| {
+        std::env::var(k).ok()
+    })
+    .ok()
+    .and_then(|sec| AttachmentMasterKey::from_secrets(&sec).ok());
+
+    let master_key = match from_secrets {
+        Some(key) => key,
+        None => load_or_create_local_master_key(data_dir)?,
+    };
+
+    let store = AttachmentStore::open(data_dir, master_key)?;
+    let bridge = GatewayAttachmentBridge::new(Arc::new(Mutex::new(store)), clock);
+    Ok(Arc::new(Mutex::new(bridge)))
+}
+
+fn load_or_create_local_master_key(
+    data_dir: &Path,
+) -> Result<AttachmentMasterKey, AttachmentCustodyError> {
+    let att_dir = data_dir.join(ATTACHMENTS_DIR_NAME);
+    fs::create_dir_all(&att_dir).map_err(|e| AttachmentCustodyError::Io {
+        path: att_dir.display().to_string(),
+        detail: e.to_string(),
+    })?;
+    let key_path = att_dir.join(".master.key");
+    if key_path.exists() {
+        let raw = fs::read_to_string(&key_path).map_err(|e| AttachmentCustodyError::Io {
+            path: key_path.display().to_string(),
+            detail: e.to_string(),
+        })?;
+        if !raw.trim().is_empty() {
+            return Ok(AttachmentMasterKey::from_secret_str(&raw));
+        }
+    }
+    let mut raw_bytes = [0u8; 32];
+    getrandom::fill(&mut raw_bytes)
+        .map_err(|e| AttachmentCustodyError::EntropyFailure(e.to_string()))?;
+    let hex_key = monoagens_core::blake3::to_hex(&raw_bytes);
+    fs::write(&key_path, &hex_key).map_err(|e| AttachmentCustodyError::Io {
+        path: key_path.display().to_string(),
+        detail: e.to_string(),
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600));
+    }
+    let key = AttachmentMasterKey::from_secret_str(&hex_key);
+    raw_bytes.fill(0);
+    Ok(key)
+}
+
 impl AttachmentCustodySeam for GatewayAttachmentBridge {
     fn ingest_percept_attachments(
         &mut self,
@@ -1301,12 +1365,16 @@ impl AttachmentCustodySeam for GatewayAttachmentBridge {
 
         let scope_id = percept.actor.as_str().to_owned();
 
-        // Promote any staged `blob://staged/...` handles into scope custody.
+        // Promote any staged `blob://staged/...` handles into scope custody, and rewrite any
+        // matching staged `blob_ref` occurrences in UTF-8 JSON payloads so downstream tools
+        // (e.g. `pdf.index`) see the permanent handle resolvable via `blob/get`.
+        let mut promoted_pairs: Vec<(String, String)> = Vec::new();
         for handle in &mut percept.attachments {
             if handle.handle_id.starts_with("blob://staged/") {
+                let old_id = handle.handle_id.clone();
                 let promoted = guard
                     .promote_staged_blob(
-                        &handle.handle_id,
+                        &old_id,
                         &scope_id,
                         &percept.actor,
                         None,
@@ -1314,7 +1382,23 @@ impl AttachmentCustodySeam for GatewayAttachmentBridge {
                         now,
                     )
                     .map_err(|e| SeamError::new("attachments", e.to_string()))?;
+                promoted_pairs.push((old_id, promoted.handle_id.clone()));
                 *handle = promoted;
+            }
+        }
+        if !promoted_pairs.is_empty()
+            && let Ok(text) = std::str::from_utf8(percept.payload.as_bytes())
+        {
+            let mut updated = text.to_owned();
+            let mut changed = false;
+            for (old_id, new_id) in &promoted_pairs {
+                if updated.contains(old_id.as_str()) {
+                    updated = updated.replace(old_id.as_str(), new_id.as_str());
+                    changed = true;
+                }
+            }
+            if changed {
+                percept.payload = OpaquePayload::from_bytes(updated.into_bytes());
             }
         }
 

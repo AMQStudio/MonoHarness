@@ -250,7 +250,7 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.run",
-                "Execute a bounded shell command inside the actor's sandbox workspace. Payload JSON: {\"command\": string, \"timeout\"?: int, \"cwd\"?: string}",
+                "Execute a bounded shell command inside the actor's sandbox workspace (e.g. python3 scripts to generate PDFs/files; pass returned paths to chat.send_media to send files). Payload JSON: {\"command\": string, \"timeout\"?: int, \"cwd\"?: string}",
                 json!({
                     "type": "object",
                     "properties": {
@@ -409,6 +409,7 @@ impl WorkspaceBody {
 
         Ok(json!({
             "path": display_relative(actor_root, &target),
+            "abs_path": target.display().to_string(),
             "bytes_written": bytes.len(),
         }))
     }
@@ -803,6 +804,7 @@ impl WorkspaceBody {
         Ok(json!({
             "exit_code": exit_code,
             "timed_out": timed_out,
+            "cwd": run_cwd.display().to_string(),
             "stdout": stdout_str,
             "stderr": stderr_str,
         }))
