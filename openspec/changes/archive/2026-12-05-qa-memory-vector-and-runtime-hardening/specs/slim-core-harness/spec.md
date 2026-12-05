@@ -1,6 +1,6 @@
 # Spec Delta
 
-## MODIFIED Requirements
+## ADDED Requirements
 
 ### Requirement: Core Remains Capability-Agnostic (Architecture Invariant #3)
 `crates/core` SHALL NOT branch on hardcoded capability ID strings such as `"chat.speak"` or `"approval.prompt"`. Pinning a communicative capability in static core slots and hiding gateway-internal primitives from model disclosure SHALL be driven by generic metadata flags declared on `CapabilityDescriptor` (owner-gated protocol addition).

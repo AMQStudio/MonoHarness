@@ -26,3 +26,50 @@ A stop or restart requested by the owner or by `config.apply` SHALL be logged on
 #### Scenario: Restart from the plugin page
 - **WHEN** the owner presses Restart for `whatsapp`
 - **THEN** the log has one "stopping" and one "starting" info entry and no error entry for that plugin.
+
+### Requirement: Transient Model Errors Retry With Exponential Backoff and Jitter Across All Dialects
+Both the OpenAI-compatible provider (`openai_chat`) and the Gemini native provider (`generate_content_api`) SHALL retry transient failures (`HTTP 408`, `HTTP 429`, `HTTP 500..=599`, and pre-stream transport errors) up to a configurable `max_retries` (default `>= 2` in gateway production runtime) using exponential backoff with jitter, honoring `Retry-After` headers and remaining `model_timeout_ms`. Non-transient client errors (`HTTP 400`, `401`, `403`, `404`, `422`) SHALL NOT be retried.
+
+#### Scenario: One-shot HTTP 503 or 429 recovers on retry
+- **WHEN** the upstream model endpoint returns `HTTP 503` or `HTTP 429` once and succeeds on the next request
+- **THEN** the provider waits a jittered backoff delay, retries automatically, and returns a successful response without emitting a user-visible failure notice
+
+#### Scenario: HTTP 400 fails immediately without retry
+- **WHEN** the upstream model endpoint returns `HTTP 400`
+- **THEN** the provider issues exactly 1 HTTP request and returns an `InvalidOutput` / client error immediately
+
+### Requirement: Per-Place Burst Serialization and Multi-Bubble Batching Prevent Parallel Wakes
+The runtime SHALL record every percept immediately (record-first) and batch rapid same-`(place, audience)` messages chronologically inside `[TRIGGER]` (`coalesced_triggers` + `trigger`) without launching parallel wakes or burying buffered bubbles in `[RECALLED]`. External chat adapter places SHALL apply a configurable sliding pre-wake debounce (`runtime.burst_debounce_ms`, default `2500` ms, capped by `runtime.burst_max_wait_ms`, default `8000` ms), while local CLI/TUI places and `0` fire immediately.
+
+#### Scenario: Rapid 3-bubble chat burst batches into one wake with all 3 bubbles in `[TRIGGER]`
+- **WHEN** 3 messages arrive for the same external DM `place` within the sliding `burst_debounce_ms` window while idle
+- **THEN** all 3 percepts are recorded immediately in order, a single model call runs once the silence window or `burst_max_wait_ms` cap elapses, and `[TRIGGER]` contains all 3 messages chronologically so all 3 are addressed without stale context
+
+#### Scenario: Messages arriving during an in-flight wake batch into one follow-up wake
+- **WHEN** 2 additional messages arrive for the same `(place, audience)` while an earlier wake is still waiting on the model
+- **THEN** both percepts are recorded immediately, no parallel wake runs concurrently, and once the first wake settles a single follow-up wake runs with both buffered messages rendered chronologically inside `[TRIGGER]`
+
+#### Scenario: Local CLI places and different places or audiences never debounce or coalesce together
+- **WHEN** a percept arrives on a local `cli:` place or concurrent percepts arrive on distinct places or audiences
+- **THEN** local places fire with `0 ms` debounce delay and distinct places or audiences run independently without cross-batching
+
+### Requirement: Receipt Delivery Never Fails Silently and Plugin Idempotency Cache Is Bounded
+Gateway Waist-2 receipt and body-state submission SHALL NOT discard queue submission errors with `let _ =`. The plugin kit persisted idempotency cache (`waist2_body_state.json`) SHALL enforce bounded size and TTL eviction and log persistence failures.
+
+#### Scenario: Persisted idempotency cache stays bounded over long uptime
+- **WHEN** a plugin processes more than `max_entries` unique `idempotency_key` actions
+- **THEN** expired and oldest entries are evicted so `waist2_body_state.json` remains bounded in size while recent keys remain idempotent across restarts
+
+### Requirement: Daily Token Budget Persists Across Process Restarts and Meters All Calls
+`DailyBudgetTracker` SHALL initialize its current-day consumption from persisted store usage events on startup rather than resetting to zero per process, and usage accounting SHALL include failed schema-repair attempts and auxiliary classification/title calls.
+
+#### Scenario: Restarting `monoagens serve` preserves daily token consumption
+- **WHEN** `monoagens serve` consumes `N` tokens, restarts on the same UTC day, and handles another turn
+- **THEN** the budget tracker starts at `N` (not `0`) and enforces `daily_token_budget` across the restart
+
+### Requirement: Remote Embedder Endpoint Works Without Local Model Path and Pre-Warms
+Configuring `[embed]` with `endpoint_url` (or `MONOAGENS_EMBED_ENDPOINT`) SHALL NOT require `embed.model_path` to be set. The local `embeddinggemma2_sidecar.py` helper SHALL perform a warmup inference before printing its ready line so the first user turn does not hit the 15 s cold-start timeout.
+
+#### Scenario: `endpoint_url` alone boots cleanly
+- **WHEN** `monoagens.toml` configures `embed.backend = "embeddinggemma2_http"` and `embed.endpoint_url = "http://127.0.0.1:35627/embed"` without `embed.model_path`
+- **THEN** gateway startup succeeds without failing on missing `model_path`

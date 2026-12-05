@@ -12,14 +12,14 @@
 
 ## 3. Localized Notices, Env Secret Trimming & Line-2 `removed_ids`
 
-- [ ] 3.1 Add optional `[soul] language` config field (`"en"` | `"id"`) and localized notice templates in `crates/gateway`.
+- [ ] 3.1 Add optional `[soul] language` config field (`"en"` | `"id"`) in `crates/gateway/src/config.rs`, register it in `config_keys.rs` and `crates/tui/src/settings_fields.rs` (+ `settings.rs`), and add localized notice templates in `crates/gateway`.
 - [ ] 3.2 Trim `\r`/`\n`/whitespace from environment-loaded secrets in the config/secret loader, with a unit test covering CRLF keys.
-- [ ] 3.3 Record opaque `removed_ids: Vec<EventId>` on Line-2 `DoorVerdict` events (backward-compatible binary codec version) and add a privacy-audit test verifying zero stripped payload leakage.
+- [ ] 3.3 Record sorted opaque `removed_ids: Vec<EventId>` on Line-2 `DoorVerdict` events (preserving backward-compatible `MGEV` decoding of older records) and add a privacy-audit test verifying zero stripped payload leakage.
 
 ## 4. WhatsApp Live `wa:system` Refusal & Guest Pseudonymization
 
-- [ ] 4.1 Refuse `chat.speak` targeting `wa:system` in `plugins/whatsapp` live mode while preserving conformance harness compatibility.
-- [ ] 4.2 Deterministically pseudonymize unmapped WhatsApp guest IDs (`guest_<hex>`) before recording `events.actor`, with unit tests verifying determinism and non-collision with `per_<hex>`.
+- [ ] 4.1 Refuse non-probe `chat.speak` targeting `wa:system` in `plugins/whatsapp` live mode (`ERR_INVALID_PLACE`) while preserving `is_delivery_probe` and `--offline` / conformance harness compatibility.
+- [ ] 4.2 Deterministically pseudonymize unmapped WhatsApp guest IDs (`guest_<hex16>`, domain-separated from `per_<hex32>`) before recording `events.actor`, persist a local gateway reverse-lookup map (`guest_<hex16> -> (body_id, raw_account_id)`) so `people.recent` / TUI `/people` promote and `/whoami` continue working, and add unit/integration tests covering determinism, non-collision, restart replay, and `/people` reverse-lookup.
 
 ## 5. Verification
 
