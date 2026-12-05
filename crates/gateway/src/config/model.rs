@@ -267,7 +267,7 @@ fn parse_model_section(
                     .map_err(|_| ConfigError::InvalidValue {
                         key: "model.reasoning_effort".to_owned(),
                         value: effort_raw,
-                        expected: "auto | low | medium | high | max",
+                        expected: "auto | off | minimal | low | medium | high | xhigh | max",
                     })?;
                 cfg.model.reasoning_effort = Some(parsed);
             }

@@ -204,20 +204,50 @@ impl TuiAppState {
         });
     }
 
-    /// Opens an interactive selector for `[model].reasoning_effort` (`/effort`).
+    /// Returns the explicit reasoning effort levels supported by the currently active model,
+    /// discovered live from the provider's `/models` metadata and the cached `models.dev` registry.
+    #[must_use]
+    pub fn active_model_supported_efforts(&self) -> Vec<monoagens_reason::ReasoningEffort> {
+        let model_id = &self.gateway_cfg.model.model;
+        let provider = self.gateway_cfg.model.catalog_provider.as_deref();
+        let row = self.catalog.model_row(provider, model_id);
+        let reg_meta = self
+            .catalog
+            .effort_registry
+            .as_ref()
+            .and_then(|reg| monoagens_reason::lookup_in_registry(reg, provider, model_id));
+
+        let advertised: Option<&[String]> = row
+            .and_then(|r| r.supported_efforts.as_deref())
+            .filter(|s| !s.is_empty())
+            .or_else(|| reg_meta.map(|m| m.efforts.as_slice()).filter(|s| !s.is_empty()));
+        let supports_reasoning = row
+            .and_then(|r| r.supports_reasoning)
+            .or_else(|| reg_meta.map(|m| m.supports_reasoning));
+
+        monoagens_reason::supported_efforts_for_model(advertised, supports_reasoning)
+    }
+
+    /// Opens an interactive selector for `[model].reasoning_effort` (`/effort`), showing only the
+    /// effort levels actually supported by the active model.
     pub fn open_effort_palette(&mut self) {
         let current = self
             .gateway_cfg
             .model
             .reasoning_effort
             .map_or("auto", monoagens_reason::ReasoningEffort::as_str);
-        let choices = [
-            ("auto", "Follow Core / provider default"),
-            ("low", "Fastest, minimal reasoning tokens"),
-            ("medium", "Balanced speed and reasoning depth"),
-            ("high", "Deep reasoning for complex tasks"),
-            ("max", "Maximum reasoning budget"),
-        ];
+        let supported = self.active_model_supported_efforts();
+        let mut choices: Vec<(&'static str, &'static str)> = vec![(
+            "auto",
+            if supported.is_empty() {
+                "Default (active model does not support reasoning effort)"
+            } else {
+                "Follow Core / provider default"
+            },
+        )];
+        for eff in supported {
+            choices.push((eff.as_str(), eff.description()));
+        }
         let mut sel = 0usize;
         let items: Vec<PaletteItem> = choices
             .iter()
@@ -239,7 +269,12 @@ impl TuiAppState {
                 }
             })
             .collect();
-        let mut palette = Palette::new(items).with_title("Reasoning effort");
+        let title = if self.gateway_cfg.model.model.trim().is_empty() {
+            "Reasoning effort".to_owned()
+        } else {
+            format!("Reasoning effort ({})", self.gateway_cfg.model.model.trim())
+        };
+        let mut palette = Palette::new(items).with_title(title);
         palette.sel = sel;
         palette.view_rows =
             (20u16.min(self.last_viewport.height)).saturating_sub(4).max(1) as usize;
@@ -252,18 +287,35 @@ impl TuiAppState {
         });
     }
 
-    /// Parses and applies `[model].reasoning_effort` (`auto|low|medium|high|max`).
+    /// Parses and applies `[model].reasoning_effort` validated against the active model's
+    /// supported effort levels.
     pub(crate) fn apply_reasoning_effort_str(&mut self, raw: &str) -> Vec<AppAction> {
         use monoagens_reason::ReasoningEffort;
         let arg = raw.trim().to_ascii_lowercase();
-        let next_val: Option<ReasoningEffort> = if arg == "auto" || arg == "default" || arg == "off"
-        {
+        let supported = self.active_model_supported_efforts();
+        let allowed_hint = || {
+            let mut names = vec!["auto"];
+            names.extend(supported.iter().map(|e| e.as_str()));
+            names.join(", ")
+        };
+        let next_val: Option<ReasoningEffort> = if arg == "auto" || arg == "default" {
             None
         } else {
             match arg.parse::<ReasoningEffort>() {
-                Ok(v) => Some(v),
+                Ok(v) if supported.contains(&v) => Some(v),
+                Ok(_) => {
+                    let model = self.gateway_cfg.model.model.trim();
+                    self.set_toast(
+                        format!(
+                            "Effort '{arg}' is not supported by '{model}' (supported: {})",
+                            allowed_hint()
+                        ),
+                        true,
+                    );
+                    return Vec::new();
+                }
                 Err(_) => {
-                    self.set_toast("Usage: /effort [auto|low|medium|high|max]", true);
+                    self.set_toast(format!("Usage: /effort [{}]", allowed_hint()), true);
                     return Vec::new();
                 }
             }

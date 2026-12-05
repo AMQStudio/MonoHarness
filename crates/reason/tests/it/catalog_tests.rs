@@ -80,3 +80,73 @@ fn endpoint_derivation_and_override() {
         "https://generativelanguage.googleapis.com/v1beta/models"
     );
 }
+
+#[test]
+fn models_dev_registry_auto_discovers_exact_and_consensus_efforts() {
+    use monoagens_reason::{
+        ReasoningEffort, lookup_in_registry, parse_models_dev_registry,
+        supported_efforts_for_model,
+    };
+
+    let sample = r#"{
+        "powerspring": {
+            "models": {
+                "gemma-4-26b-a4b": {
+                    "reasoning": true,
+                    "reasoning_options": [{"type": "effort", "values": ["none", "high"]}]
+                },
+                "glm-5.3-flash": {
+                    "reasoning": true,
+                    "reasoning_options": [{"type": "effort", "values": ["low", "high"]}]
+                }
+            }
+        },
+        "provider_a": {
+            "models": {
+                "deepseek-v4.1-flash-1017": {
+                    "reasoning": true,
+                    "reasoning_options": [{"type": "effort", "values": ["none", "low", "high", "max"]}]
+                },
+                "plain-chat-model": {
+                    "reasoning": false
+                }
+            }
+        },
+        "provider_b": {
+            "models": {
+                "deepseek-ai/deepseek-v4.1-flash-1017": {
+                    "reasoning": true,
+                    "reasoning_options": [{"type": "toggle"}, {"type": "effort", "values": ["low", "high", "max"]}]
+                }
+            }
+        }
+    }"#;
+
+    let reg = parse_models_dev_registry(sample, 1_000).expect("parse registry");
+
+    // Custom provider (e.g. palepale) not in models.dev resolves consensus efforts by model id!
+    let ds = lookup_in_registry(&reg, Some("palepale"), "deepseek-v4.1-flash-1017")
+        .expect("deepseek consensus");
+    assert_eq!(
+        supported_efforts_for_model(Some(&ds.efforts), Some(ds.supports_reasoning)),
+        vec![
+            ReasoningEffort::Off,
+            ReasoningEffort::Low,
+            ReasoningEffort::High,
+            ReasoningEffort::Max,
+        ]
+    );
+
+    // Exact provider match for off + high only (no medium/xhigh/max!).
+    let gemma = lookup_in_registry(&reg, Some("powerspring"), "gemma-4-26b-a4b")
+        .expect("gemma exact");
+    assert_eq!(
+        supported_efforts_for_model(Some(&gemma.efforts), Some(gemma.supports_reasoning)),
+        vec![ReasoningEffort::Off, ReasoningEffort::High]
+    );
+
+    // Non-reasoning model resolves empty list!
+    let plain = lookup_in_registry(&reg, Some("provider_a"), "plain-chat-model")
+        .expect("plain model");
+    assert!(supported_efforts_for_model(Some(&plain.efforts), Some(plain.supports_reasoning)).is_empty());
+}

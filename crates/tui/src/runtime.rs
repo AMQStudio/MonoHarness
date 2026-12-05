@@ -409,6 +409,21 @@ async fn connect_gateway(
     inputs: &mut BootInputs<'_>,
     follower: &mut LogFollower,
 ) -> Option<Arc<dyn GatewayClient>> {
+    // Load cached `models.dev` effort registry immediately (0 ms) and refresh in background (24h TTL).
+    let effort_cache_dir = state.paths.data_dir.join("cache").join("models");
+    if state.catalog.effort_registry.is_none() {
+        state.catalog.effort_registry =
+            monoagens_reason::read_effort_registry_cache(&effort_cache_dir);
+    }
+    let tx_eff = inputs.tx.clone();
+    tokio::task::spawn_blocking(move || {
+        if let Some(reg) = monoagens_reason::refresh_effort_registry_if_stale(&effort_cache_dir) {
+            let _ = tx_eff.send(RuntimeEvent::Catalog(
+                crate::catalog_ui::CatalogEvent::EffortRegistry(reg),
+            ));
+        }
+    });
+
     match boot_gateway(inputs.loaded, inputs.options, inputs.provider_override.clone(), inputs.tx.clone()).await {
         Ok(client) => {
             state.gateway_offline = false;

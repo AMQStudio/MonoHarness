@@ -913,7 +913,18 @@ impl TuiAppState {
                     providers: &providers,
                     config_raw: self.config_snapshot_toml.as_ref(),
                 };
-                if let Some((opts, cur)) = select_spec_from_schema(&self.config_schema, &id, &ctx) {
+                if let Some((mut opts, cur)) =
+                    select_spec_from_schema(&self.config_schema, &id, &ctx)
+                {
+                    if id == "model.reasoning_effort" {
+                        let supported = self.active_model_supported_efforts();
+                        opts.retain(|o| {
+                            o.value == "auto"
+                                || o.value
+                                    .parse::<monoagens_reason::ReasoningEffort>()
+                                    .is_ok_and(|e| supported.contains(&e))
+                        });
+                    }
                     self.settings.selector = Some(crate::selector::Selector::new(
                         &id,
                         &row.label,

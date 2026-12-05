@@ -462,6 +462,8 @@ fn model_picker_and_log_support_row_click_wheel_and_scrollbar_drag() {
                     context_length: Some(128_000),
                     price_in_per_mtok: None,
                     price_out_per_mtok: None,
+                    supported_efforts: None,
+                    supports_reasoning: None,
                 })
                 .collect(),
             ..ModelsEntry::default()

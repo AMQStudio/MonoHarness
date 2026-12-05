@@ -129,6 +129,8 @@ pub enum CatalogEvent {
         result: Result<(), String>,
     },
     Usage(Result<Value, String>),
+    /// Auto-discovered `models.dev` reasoning-effort registry loaded/refreshed in background.
+    EffortRegistry(monoagens_reason::EffortRegistry),
 }
 
 /// Which overlay is showing.
@@ -177,6 +179,8 @@ pub struct ModelRow {
     pub context_length: Option<u64>,
     pub price_in_per_mtok: Option<f64>,
     pub price_out_per_mtok: Option<f64>,
+    pub supported_efforts: Option<Vec<String>>,
+    pub supports_reasoning: Option<bool>,
 }
 
 /// The model list of one provider as last seen.
@@ -197,6 +201,7 @@ pub struct CatalogUi {
     pub providers: Vec<ProviderRow>,
     pub providers_loaded: bool,
     pub models: BTreeMap<String, ModelsEntry>,
+    pub effort_registry: Option<monoagens_reason::EffortRegistry>,
     pub current_provider: Option<String>,
     pub current_model: String,
     pub picker: ModelPicker,
@@ -229,6 +234,20 @@ impl CatalogUi {
     #[must_use]
     pub fn provider(&self, id: &str) -> Option<&ProviderRow> {
         self.providers.iter().find(|p| p.id == id)
+    }
+
+    /// Discovered model metadata for `(provider, model_id)`, if loaded.
+    #[must_use]
+    pub fn model_row(&self, provider: Option<&str>, model_id: &str) -> Option<&ModelRow> {
+        if let Some(p) = provider
+            && let Some(entry) = self.models.get(p)
+            && let Some(row) = entry.models.iter().find(|m| m.id == model_id)
+        {
+            return Some(row);
+        }
+        self.models
+            .values()
+            .find_map(|entry| entry.models.iter().find(|m| m.id == model_id))
     }
 
     /// Display label of provider `id` (the id itself until the list is loaded).
@@ -430,6 +449,9 @@ impl CatalogUi {
             }
             CatalogEvent::CustomAdded { name, result } => self.on_custom_added(&name, result),
             CatalogEvent::Usage(res) => self.usage.on_loaded(res),
+            CatalogEvent::EffortRegistry(reg) => {
+                self.effort_registry = Some(reg);
+            }
         }
         None
     }
@@ -502,6 +524,13 @@ pub fn parse_models(v: &Value) -> Vec<ModelRow> {
                         context_length: m.get("context_length").and_then(Value::as_u64),
                         price_in_per_mtok: m.get("price_in_per_mtok").and_then(Value::as_f64),
                         price_out_per_mtok: m.get("price_out_per_mtok").and_then(Value::as_f64),
+                        supported_efforts: m.get("supported_efforts").and_then(Value::as_array).map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        }),
+                        supports_reasoning: m.get("supports_reasoning").and_then(Value::as_bool),
                     })
                 })
                 .collect()

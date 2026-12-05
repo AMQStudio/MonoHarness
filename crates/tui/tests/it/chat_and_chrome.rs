@@ -583,11 +583,16 @@ fn effort_slash_command_default_rbac_roles_rbac_subtab_clicks_and_clean_settings
         state.ux.palette.is_some(),
         "bare /effort should open interactive Reasoning effort selector"
     );
-    assert_eq!(
-        state.ux.palette.as_ref().map(|p| p.title.as_str()),
-        Some("Reasoning effort")
+    assert!(
+        state
+            .ux
+            .palette
+            .as_ref()
+            .is_some_and(|p| p.title.starts_with("Reasoning effort")),
+        "expected Reasoning effort title"
     );
-    // Move down from `auto` to `low` and press Enter to select it.
+    // Move down from `auto` to the first supported level and press Enter to select it.
+    let expected_first = state.active_model_supported_efforts()[0];
     let _ = state.handle_key_event(crossterm::event::KeyEvent::new(
         KeyCode::Down,
         KeyModifiers::NONE,
@@ -597,10 +602,7 @@ fn effort_slash_command_default_rbac_roles_rbac_subtab_clicks_and_clean_settings
         KeyModifiers::NONE,
     ));
     assert!(state.ux.palette.is_none());
-    assert_eq!(
-        state.gateway_cfg.model.reasoning_effort,
-        Some(monoagens_reason::ReasoningEffort::Low)
-    );
+    assert_eq!(state.gateway_cfg.model.reasoning_effort, Some(expected_first));
     state.gateway_offline = false;
 
     // 2. Fresh RBAC (`gateway_cfg.rbac == None`) seeds owner/admin/guest roles automatically.

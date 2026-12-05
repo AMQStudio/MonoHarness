@@ -25,21 +25,50 @@ use crate::secrets::{SecretString, redact_secrets};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReasoningEffort {
+    Off,
+    Minimal,
     Low,
     Medium,
     High,
+    XHigh,
     Max,
 }
 
 impl ReasoningEffort {
-    /// Canonical lowercase wire value for OpenAI-compatible `reasoning_effort`.
+    /// Canonical lowercase config/UI value (`off|minimal|low|medium|high|xhigh|max`).
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Off => "off",
+            Self::Minimal => "minimal",
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
+            Self::XHigh => "xhigh",
             Self::Max => "max",
+        }
+    }
+
+    /// Wire value sent in OpenAI-compatible `reasoning_effort` (`"none"` for `Off`).
+    #[must_use]
+    pub const fn wire_str(self) -> &'static str {
+        match self {
+            Self::Off => "none",
+            other => other.as_str(),
+        }
+    }
+
+    /// Short human description for interactive selectors.
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Off => "Disable reasoning / thinking",
+            Self::Minimal => "Minimal reasoning tokens",
+            Self::Low => "Fastest, light reasoning",
+            Self::Medium => "Balanced speed and reasoning depth",
+            Self::High => "Deep reasoning for complex tasks",
+            Self::XHigh => "Extra-high reasoning depth",
+            Self::Max => "Maximum reasoning budget",
         }
     }
 }
@@ -55,15 +84,50 @@ impl FromStr for ReasoningEffort {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" => Ok(Self::Off),
+            "minimal" => Ok(Self::Minimal),
             "low" => Ok(Self::Low),
             "medium" => Ok(Self::Medium),
             "high" => Ok(Self::High),
+            "xhigh" | "x-high" | "extra_high" => Ok(Self::XHigh),
             "max" => Ok(Self::Max),
             other => Err(format!(
-                "invalid reasoning effort '{other}' (expected low|medium|high|max)"
+                "invalid reasoning effort '{other}' (expected off|minimal|low|medium|high|xhigh|max)"
             )),
         }
     }
+}
+
+/// Returns the explicit [`ReasoningEffort`] levels supported by a model (excluding `"auto"`),
+/// driven strictly by live discovery metadata (provider `/models` or the cached `models.dev`
+/// registry) with zero hardcoded model tables.
+///
+/// Priority:
+/// 1. Explicit `advertised_efforts` discovered from `/models` or the live registry (parsed & deduped).
+/// 2. Explicit `supports_reasoning == Some(false)` -> empty (`[]`).
+/// 3. Conservative fallback `[Low, Medium, High]` when offline / unadvertised (never guessing `xhigh` or `max`).
+#[must_use]
+pub fn supported_efforts_for_model(
+    advertised_efforts: Option<&[String]>,
+    supports_reasoning: Option<bool>,
+) -> Vec<ReasoningEffort> {
+    if let Some(list) = advertised_efforts {
+        let mut out = Vec::new();
+        for raw in list {
+            if let Ok(eff) = raw.parse::<ReasoningEffort>()
+                && !out.contains(&eff)
+            {
+                out.push(eff);
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    if supports_reasoning == Some(false) {
+        return Vec::new();
+    }
+    vec![ReasoningEffort::Low, ReasoningEffort::Medium, ReasoningEffort::High]
 }
 
 /// Protocol headers that extra headers must never override (`model-providers` spec).
@@ -612,7 +676,7 @@ impl OpenAiModelProvider {
                 obj.insert("temperature".to_owned(), json!(temp));
             }
             if let Some(effort) = request.reasoning_effort.or(self.config.reasoning_effort) {
-                obj.insert("reasoning_effort".to_owned(), json!(effort.as_str()));
+                obj.insert("reasoning_effort".to_owned(), json!(effort.wire_str()));
             }
         }
 
@@ -1416,5 +1480,22 @@ mod tests {
         assert_eq!(req_count.load(Ordering::SeqCst), 5);
 
         let _ = srv.join();
+    }
+
+    #[test]
+    fn supported_efforts_respects_advertised_api_metadata_and_fallback() {
+        // Explicit discovered efforts win (e.g., off/high/max only).
+        let custom = vec!["off".to_owned(), "high".to_owned(), "max".to_owned()];
+        assert_eq!(
+            supported_efforts_for_model(Some(&custom), Some(true)),
+            vec![ReasoningEffort::Off, ReasoningEffort::High, ReasoningEffort::Max]
+        );
+        // Explicit supports_reasoning = false returns empty.
+        assert!(supported_efforts_for_model(None, Some(false)).is_empty());
+        // Unknown / offline model gets conservative standard subset (never guesses xhigh/max).
+        assert_eq!(
+            supported_efforts_for_model(None, None),
+            vec![ReasoningEffort::Low, ReasoningEffort::Medium, ReasoningEffort::High]
+        );
     }
 }

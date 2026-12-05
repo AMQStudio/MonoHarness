@@ -22,13 +22,16 @@ pub mod scripted;
 pub(crate) mod sse;
 
 pub use catalog::{CatalogEntry, Dialect, DiscoveryMode};
-pub use discovery::{DiscoveryError, ModelInfo, ModelList};
+pub use discovery::{
+    DiscoveryError, EffortRegistry, ModelEffortMeta, ModelInfo, ModelList, lookup_in_registry,
+    parse_models_dev_registry, read_effort_registry_cache, refresh_effort_registry_if_stale,
+};
 pub use generate_content::{GenerateContentModelConfig, GenerateContentModelProvider};
 pub use messages::{MessagesModelConfig, MessagesModelProvider};
 pub use openai::{
     DEFAULT_OUTPUT_LIMIT_PARAM, ExtraHeaderValue, OpenAiModelConfig, OpenAiModelProvider,
     OutputLimitProfile, PRODUCT_DEFAULT_MAX_OUTPUT_TOKENS, ReasoningEffort, UsageFieldPaths,
-    validate_extra_header_name,
+    supported_efforts_for_model, validate_extra_header_name,
 };
 pub use scripted::{ScriptedModelProvider, ScriptedReply};
 

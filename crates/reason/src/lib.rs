@@ -29,13 +29,15 @@ pub use embed::{
 };
 pub use info_gap_clf::{InfoGapClassifier, InfoGapError, InfoGapEvaluation};
 pub use model::{
-    CallOutcome, DEFAULT_OUTPUT_LIMIT_PARAM, ExtraHeaderValue, GenerateContentModelConfig,
-    GenerateContentModelProvider, MessagePart, MessageRole, MessagesModelConfig,
-    MessagesModelProvider, ModelCallFailure, ModelCallRecord, ModelCallSuccess, ModelMessage,
-    ModelOutput, ModelProvider, ModelRequest, OpenAiModelConfig, OpenAiModelProvider,
-    OutputFormatFailureRecord, OutputLimitProfile, PRODUCT_DEFAULT_MAX_OUTPUT_TOKENS,
-    ProviderFailureClass, ReasoningEffort, ResponseSchemaMode, ScriptedModelProvider,
-    ScriptedReply, TokenUsage, UsageFieldPaths, validate_extra_header_name,
+    CallOutcome, DEFAULT_OUTPUT_LIMIT_PARAM, EffortRegistry, ExtraHeaderValue,
+    GenerateContentModelConfig, GenerateContentModelProvider, MessagePart, MessageRole,
+    MessagesModelConfig, MessagesModelProvider, ModelCallFailure, ModelCallRecord,
+    ModelCallSuccess, ModelEffortMeta, ModelMessage, ModelOutput, ModelProvider, ModelRequest,
+    OpenAiModelConfig, OpenAiModelProvider, OutputFormatFailureRecord, OutputLimitProfile,
+    PRODUCT_DEFAULT_MAX_OUTPUT_TOKENS, ProviderFailureClass, ReasoningEffort, ResponseSchemaMode,
+    ScriptedModelProvider, ScriptedReply, TokenUsage, UsageFieldPaths, lookup_in_registry,
+    parse_models_dev_registry, read_effort_registry_cache, refresh_effort_registry_if_stale,
+    supported_efforts_for_model, validate_extra_header_name,
 };
 pub use parse::{
     DecodedRubric, FailedWake, MotivationLevel, ParseOptions, ParsedModelActs,
