@@ -25,7 +25,7 @@ The following names, marks, and visual assets are the exclusive property of **Ab
 Without prior written permission, you **may**:
 
 - Reference **Mono**, **MonoAgens**, or **MonoHarness** in plain text to accurately describe compatibility, attribution, or origin (e.g., *"Powered by MonoHarness"* or *"Plugin compatible with MonoAgens Waist-2"*).
-- Link directly to the official repository (`https://github.com/AMQStudio/MonoAgens`).
+- Link directly to the official repository (`https://github.com/AMQStudio/MonoHarness`).
 - Display the unmodified official logos solely in news articles, reviews, or educational content directly discussing the official Mono / MonoHarness project, provided all brand integrity rules below are respected.
 
 ## Prohibited Use
@@ -45,4 +45,4 @@ Without prior written permission from **Abdul Muqsith (AMQStudio)**, you **may N
 
 ## Permission Requests
 
-For licensing, partnership, press, or brand usage inquiries, please contact **Abdul Muqsith (AMQStudio)** via the official repository (`https://github.com/AMQStudio/MonoAgens`).
+For licensing, partnership, press, or brand usage inquiries, please contact **Abdul Muqsith (AMQStudio)** via the official repository (`https://github.com/AMQStudio/MonoHarness`).

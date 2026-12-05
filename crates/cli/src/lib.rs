@@ -64,6 +64,21 @@ pub enum Commands {
     Pair(PairArgs),
     /// Manage secrets in `secrets.toml` (`list`, `set`, `unset`) without printing secret values.
     Secret(SecretArgs),
+    /// Check for or install the latest MonoHarness release (`mono update`).
+    Update(UpdateArgs),
+}
+
+#[derive(Debug, Default, Args)]
+pub struct UpdateArgs {
+    /// Only check whether a newer release is available without installing.
+    #[arg(long)]
+    pub check: bool,
+    /// Install a specific release tag (e.g. `v0.1.0`).
+    #[arg(long)]
+    pub version: Option<String>,
+    /// Build directly from GitHub `main` using Cargo instead of downloading a prebuilt release.
+    #[arg(long)]
+    pub from_source: bool,
 }
 
 #[derive(Debug, Default, Args)]
@@ -479,6 +494,7 @@ pub fn execute_cli(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> CliOut
         Some(Commands::Secret(args)) => {
             commands::secret::cmd_secret(config_opt, json_mode, args, out)
         }
+        Some(Commands::Update(args)) => commands::update::cmd_update(json_mode, args, out, err),
     };
 
     match res {
