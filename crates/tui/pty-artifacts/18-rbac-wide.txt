@@ -1,0 +1,30 @@
+ + Mono  •                   │                                                                    spinner smoke turn
+ ────────────────────────────│
+ » CHA╭──────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ › Spi│Settings                                                                                                  │
+      │ ◐ Appearance   Ψ Soul & Brain   ¤ Model   ◆ Valve   # RBAC   ¬ Providers   + Plugins   ≡ Runtime         │
+ ¤ PLU│                                                                                                          │
+   (no│    ╭───────────────────────────────────────────────────────────────────────────────────────────────╮     │
+      │    │RBAC Access Control — editing role: owner · You: owner                                         │     │
+      │    │ Roles & Matrix [3]   Actors   Places & Bases                                                  │     │
+      │    │ROLES                      █│Owner is a tier role (base: owner). Approval: off — actions run wi│     │
+      │    │Tier templates             █│Core Agent                                                       █│     │
+      │    │   guest (guest) [fb]      █│  [✓] All in Core Agent (1/1)                                    █│     │
+      │    │   admin (admin)           █│  [✓] Allow Conversation (agent.converse) [R0]                   ││     │
+      │    │  *owner (owner)           ││System Concierge                                                 ││     │
+      │    │Custom roles               ││  [✓] All in System Concierge (8/8)                              ││     │
+      │    │  + New role               ││  [✓] Inspect Settings (system.config_inspect) [R1]              ││     │
+      │    │DOMAINS                    ││  [✓] Change Settings (system.config_set) [R3]                   ││     │
+      │    │  ● Core Agent [1/1]       ││  [✓] Interactive User Prompt (system.interaction_request) [R3]  ││     │
+      │    │  ● System Concierge [8/8] ││  [✓] Manage People & Links (system.people_manage) [R3]          ││     │
+      │    │───────────────────────────────────────────────────────────────────────────────────────────────│     │
+      │    │Inspector: role 'owner'                                                                        │     │
+      │    │owner — pick a domain, then Space toggles a capability.                                        │     │
+      │    │[Space Toggle] [+ New role] [Base] [Approval] [/ Filter] [Del Delete role] [Esc Close]         │     │
+      │    ╰───────────────────────────────────────────────────────────────────────────────────────────────╯     │
+      │                                                                                                          │
+      │                                                                                                          │
+      │←/→ tab  Space toggle  Tab pane  Esc close                                                                │──────
+      ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+                             │──────────────────────────────────────────────────────────────────────────────────────────
+                             │ esc clear · enter send · shift+enter newline · / commands · ctrl+k palette · ctrl+b/ctrl…

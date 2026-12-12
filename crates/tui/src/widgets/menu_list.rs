@@ -1,11 +1,11 @@
 //! Generic key-stabilized selectable menu list with dynamic viewport sizing,
 //! heading skipping, 2-step confirmation, hit-testing, and vertical scrollbar.
 
+use crate::width::truncate_to_width;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use crate::width::truncate_to_width;
 use unicode_width::UnicodeWidthStr;
 
 use crate::core::hitmap::{HitMap, HitTarget, ScrollId};
@@ -53,11 +53,10 @@ impl<T> MenuSelection<T> {
     /// Replaces items while keeping `selected_key` if still present and selectable;
     /// otherwise falls back to the first selectable item and clamps `offset`.
     pub fn update_items(&mut self, items: Vec<MenuItem<T>>) {
-        let preserved = self.selected_key.as_ref().is_some_and(|key| {
-            items
-                .iter()
-                .any(|item| item.selectable && &item.key == key)
-        });
+        let preserved = self
+            .selected_key
+            .as_ref()
+            .is_some_and(|key| items.iter().any(|item| item.selectable && &item.key == key));
         if !preserved {
             self.selected_key = items
                 .iter()
@@ -136,8 +135,7 @@ impl<T> MenuSelection<T> {
             self.pending_confirm = None;
         }
         self.selected_key = Some(item.key.clone());
-        self.offset =
-            scroll_offset_for_row(idx, self.offset, self.viewport_rows, self.items.len());
+        self.offset = scroll_offset_for_row(idx, self.offset, self.viewport_rows, self.items.len());
         true
     }
 
@@ -288,9 +286,7 @@ pub fn render_menu_list<T>(
             state.viewport_rows,
             state.offset,
             hitmap,
-            Style::default()
-                .fg(palette.separator)
-                .bg(palette.modal_bg),
+            Style::default().fg(palette.separator).bg(palette.modal_bg),
             Style::default().fg(palette.accent).bg(palette.modal_bg),
         );
     }
@@ -330,10 +326,8 @@ fn build_row_line<'a>(
                 }
                 spans.push(Span::styled(sec_text, sec_style));
             } else {
-                let label_text = truncate_to_width(
-                    label,
-                    full_label_w.min(body_cols.saturating_sub(2)),
-                );
+                let label_text =
+                    truncate_to_width(label, full_label_w.min(body_cols.saturating_sub(2)));
                 let label_w = display_width(&label_text);
                 let rem = body_cols.saturating_sub(label_w);
                 spans.push(Span::styled(label_text, label_style));

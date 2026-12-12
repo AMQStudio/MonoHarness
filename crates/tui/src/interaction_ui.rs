@@ -241,12 +241,15 @@ impl ActiveInteractionCard {
                 InteractionKind::SecretInput { key, .. } => {
                     format!("Enter {key} (saved masked to secrets.toml, never sent to LLM)")
                 }
-                InteractionKind::QrOrCode { .. } => "Scan QR or enter pairing code on your device".to_owned(),
-                InteractionKind::OAuthLink { .. } => "Open the authorization URL below to continue".to_owned(),
-                InteractionKind::Form { fields } => fields
-                    .first()
-                    .map(|f| f.label.clone())
-                    .unwrap_or_default(),
+                InteractionKind::QrOrCode { .. } => {
+                    "Scan QR or enter pairing code on your device".to_owned()
+                }
+                InteractionKind::OAuthLink { .. } => {
+                    "Open the authorization URL below to continue".to_owned()
+                }
+                InteractionKind::Form { fields } => {
+                    fields.first().map(|f| f.label.clone()).unwrap_or_default()
+                }
                 InteractionKind::LiveStatus { message, .. } => message.clone(),
             }
         } else {
@@ -278,7 +281,10 @@ impl ActiveInteractionCard {
                     Span::styled("▎ ", bar_style),
                     Span::styled("Secret: ", Style::default().fg(palette.accent)),
                     Span::styled(
-                        format!("{}▏", truncate_line(&display, text_budget.saturating_sub(10))),
+                        format!(
+                            "{}▏",
+                            truncate_line(&display, text_budget.saturating_sub(10))
+                        ),
                         Style::default().fg(palette.fg),
                     ),
                 ]);
@@ -401,7 +407,13 @@ impl ActiveInteractionCard {
                                 Style::default().fg(palette.accent),
                             ),
                             Span::styled(
-                                format!("{}▏", truncate_line(self.input.as_str(), text_budget.saturating_sub(12))),
+                                format!(
+                                    "{}▏",
+                                    truncate_line(
+                                        self.input.as_str(),
+                                        text_budget.saturating_sub(12)
+                                    )
+                                ),
                                 Style::default().fg(palette.fg),
                             ),
                         ]);
@@ -469,7 +481,10 @@ impl ActiveInteractionCard {
                     } else {
                         Line::from(vec![
                             Span::styled("▎ ", bar_style),
-                            Span::styled("In progress… · Esc cancel", Style::default().fg(palette.dim)),
+                            Span::styled(
+                                "In progress… · Esc cancel",
+                                Style::default().fg(palette.dim),
+                            ),
                         ])
                     };
                     buf.set_line(area.x + 1, area.y + 3, &footer, max_w);

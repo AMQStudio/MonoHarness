@@ -246,11 +246,17 @@ impl TuiAppState {
     /// `plugins`, and `hints.actors`.
     pub fn sync_rbac_view(&mut self) {
         let rbac_cfg = self.current_rbac_config();
+        let current_actor = self.lab_session.current_actor.clone();
+        let current_role = rbac_cfg
+            .effective_roles(&current_actor)
+            .first()
+            .map(|r| r.name.clone());
         self.settings.rbac.sync_from_config(
             &rbac_cfg,
             self.settings.capabilities_json.as_ref(),
             &self.plugins,
             &self.settings.hints.actors,
+            current_role,
         );
     }
 
@@ -283,6 +289,9 @@ impl TuiAppState {
     /// Opens `/settings` on `tab`, syncing the RBAC view and requesting live snapshots when connected.
     pub fn open_settings_at(&mut self, tab: SettingsTab) -> Vec<AppAction> {
         self.settings.open_tab(tab);
+        if tab == SettingsTab::Rbac {
+            self.settings.rbac.selection_initialized = false;
+        }
         self.sync_rbac_view();
         let mut acts = Vec::new();
         if !self.gateway_link.is_empty() {
@@ -308,6 +317,9 @@ impl TuiAppState {
         self.settings.tab = tab;
         self.settings.close_subviews();
         self.reset_list_position();
+        if tab == SettingsTab::Rbac {
+            self.settings.rbac.selection_initialized = false;
+        }
         self.sync_rbac_view();
         let mut acts = Vec::new();
         if !self.gateway_link.is_empty() {
@@ -1128,7 +1140,10 @@ impl TuiAppState {
                 apply_bool("cedar_abac", &mut self.gateway_cfg.valve.cedar_abac);
                 apply_bool("line2_scope", &mut self.gateway_cfg.valve.line2_scope);
                 apply_bool("taint_blocking", &mut self.gateway_cfg.valve.taint_blocking);
-                apply_bool("pending_approval", &mut self.gateway_cfg.valve.pending_approval);
+                apply_bool(
+                    "pending_approval",
+                    &mut self.gateway_cfg.valve.pending_approval,
+                );
                 apply_bool("budget_guard", &mut self.gateway_cfg.valve.budget_guard);
                 apply_bool("chain_brake", &mut self.gateway_cfg.valve.chain_brake);
                 apply_bool("quiet_hours", &mut self.gateway_cfg.valve.quiet_hours);
@@ -1155,7 +1170,8 @@ impl TuiAppState {
                         self.refresh_secrets_summary();
                         self.sync_rbac_view();
                     }
-                    let msg = crate::settings_runtime::format_apply_ok_toast(&ok, &restart_required);
+                    let msg =
+                        crate::settings_runtime::format_apply_ok_toast(&ok, &restart_required);
                     if !msg.is_empty() {
                         self.set_toast(msg, false);
                     }
@@ -1778,7 +1794,8 @@ impl TuiAppState {
             );
         } else if is_new_rbac {
             let rbac_cfg = self.current_rbac_config();
-            let rbac_area = if self.is_tab_locked_offline(SettingsTab::Rbac) && areas.main.height >= 3
+            let rbac_area = if self.is_tab_locked_offline(SettingsTab::Rbac)
+                && areas.main.height >= 3
             {
                 let banner =
                     " Gateway offline (read-only) — configure a provider in Providers or /setup";
@@ -1998,9 +2015,7 @@ impl TuiAppState {
         } else {
             0
         };
-        let preview_h = if self.settings.tab == SettingsTab::Appearance
-            && opt_area.height >= 12
-        {
+        let preview_h = if self.settings.tab == SettingsTab::Appearance && opt_area.height >= 12 {
             4u16
         } else {
             0
@@ -2070,13 +2085,12 @@ impl TuiAppState {
             let right_w = val_cols
                 .clamp(6, (row_cols / 3).max(6))
                 .min(row_cols.saturating_sub(10));
-            let adv_badge = if row.tier == SettingTier::Advanced
-                && !row.label.contains("[Experimental]")
-            {
-                "[Advanced]"
-            } else {
-                ""
-            };
+            let adv_badge =
+                if row.tier == SettingTier::Advanced && !row.label.contains("[Experimental]") {
+                    "[Advanced]"
+                } else {
+                    ""
+                };
             let mode_badge = match row.apply_mode {
                 Some(ApplyMode::RestartRequired) => "[Restart]",
                 _ => "",
@@ -2237,9 +2251,7 @@ impl TuiAppState {
                 opt_area.x + 1,
                 py + 2,
                 trunc("● Assistant response", max_w),
-                Style::default()
-                    .fg(palette.fg)
-                    .bg(palette.modal_bg),
+                Style::default().fg(palette.fg).bg(palette.modal_bg),
             );
         }
     }

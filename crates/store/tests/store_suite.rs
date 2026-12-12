@@ -1238,3 +1238,49 @@ fn e2e_segmented_store_recall_respects_vector_top_k_at_1000_memories() {
         "SegmentedStore recall must bound vector candidates to recall_vector_top_k=40 across 1,000 visible memories"
     );
 }
+
+#[test]
+fn inventory_counts_match_forget_matching_rules_across_hot_and_shards() {
+    let dir = TempDir::new().unwrap();
+    let cfg = StoreConfig::new(dir.path());
+    let mut store = SegmentedStore::open(cfg.clone()).unwrap();
+
+    store
+        .append(make_percept_record("alice", "dm", 1_000, b"a1"))
+        .unwrap();
+    store
+        .append(make_percept_record("bob", "public", 2_000, b"b1"))
+        .unwrap();
+    let _shard = store
+        .seal_through_seq(LogSeq::new(2), Time::from_millis(2_500))
+        .unwrap()
+        .unwrap();
+    store
+        .append(make_percept_record("alice", "dm", 3_000, b"a2"))
+        .unwrap();
+
+    let alice = [ActorId::new("alice")];
+    let bob = [ActorId::new("bob")];
+    assert_eq!(store.inventory_actor_events(&alice).unwrap(), 2, "alice: 1 sealed + 1 hot");
+    assert_eq!(store.inventory_actor_events(&bob).unwrap(), 1, "bob: 1 sealed");
+    assert_eq!(
+        store.inventory_total_events().unwrap(),
+        3,
+        "total excludes protected config-loaded priors"
+    );
+
+    let actors = store.list_actors().unwrap();
+    assert!(actors.contains(&ActorId::new("alice")), "{actors:?}");
+    assert!(actors.contains(&ActorId::new("bob")), "{actors:?}");
+
+    // Inventory agrees with what hard_forget then erases for alice.
+    let report = store
+        .hard_forget(&ForgetSelector::actors(
+            [ActorId::new("alice")],
+            Time::from_millis(5_000),
+        ))
+        .unwrap();
+    assert_eq!(report.erased_event_ids.len(), 2);
+    assert_eq!(store.inventory_actor_events(&alice).unwrap(), 0);
+    assert_eq!(store.inventory_actor_events(&bob).unwrap(), 1, "bob survives alice purge");
+}

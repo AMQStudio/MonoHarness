@@ -18,10 +18,9 @@ use monoharness_gateway::{
 };
 use monoharness_protocol::{
     ActionExecuteParams, ActionExecuteResult, ActorId, Audience, BodyDiscoverParams,
-    BodyDiscoverResult, BodyId, BodyShutdownResult, CURRENT_PROTOCOL_VERSION,
-    CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash, OpaquePayload,
-    Percept, PlaceId, Receipt, ReceiptOutcome, TerminationReason, Time, Waist2Method,
-    Waist2Request, Waist2Response,
+    BodyDiscoverResult, BodyId, BodyShutdownResult, CURRENT_PROTOCOL_VERSION, CapabilityDescriptor,
+    CapabilityFlags, CapabilityId, CapabilitySchemaHash, OpaquePayload, Percept, PlaceId, Receipt,
+    ReceiptOutcome, TerminationReason, Time, Waist2Method, Waist2Request, Waist2Response,
 };
 use monoharness_reason::{ProviderSecrets, ScriptedModelProvider};
 use monoharness_valve::{
@@ -179,7 +178,13 @@ async fn guest_commands_are_answered_without_the_model_and_halo_is_refused() {
         "no model call may happen for a guest without agent.converse"
     );
     // The two commands never reached the core: only `halo` is a recorded percept.
-    assert_eq!(events.iter().filter(|e| e.kind == EventKind::Percept).count(), 1);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.kind == EventKind::Percept)
+            .count(),
+        1
+    );
 
     rt.shutdown().await;
     let executed = body_task.await.expect("body task");
@@ -189,20 +194,33 @@ async fn guest_commands_are_answered_without_the_model_and_halo_is_refused() {
         3,
         "one reply per command plus concise refusal notice for blocked guest DM: {texts:?}"
     );
-    let whoami = texts.iter().find(|t| t.contains("account:")).expect("whoami reply");
+    let whoami = texts
+        .iter()
+        .find(|t| t.contains("account:"))
+        .expect("whoami reply");
     assert!(whoami.contains(SENDER), "{whoami}");
     assert!(whoami.contains("role: guest"), "{whoami}");
     assert!(whoami.contains("use the agent: no"), "{whoami}");
-    let help = texts.iter().find(|t| t.contains("Available commands")).expect("help reply");
+    let help = texts
+        .iter()
+        .find(|t| t.contains("Available commands"))
+        .expect("help reply");
     assert!(help.contains("/whoami") && help.contains("/help"), "{help}");
-    assert!(!help.contains("/roles"), "guests must not see admin commands: {help}");
+    assert!(
+        !help.contains("/roles"),
+        "guests must not see admin commands: {help}"
+    );
     assert!(
         texts
             .iter()
             .any(|t| t.contains("not permitted") || t.contains("Guest access")),
         "blocked guest DM should receive a concise access notice: {texts:?}"
     );
-    assert!(executed.iter().all(|e| e.capability_id.as_str() == "chat.speak"));
+    assert!(
+        executed
+            .iter()
+            .all(|e| e.capability_id.as_str() == "chat.speak")
+    );
 }
 
 #[tokio::test]
@@ -249,12 +267,27 @@ async fn guest_facts_are_rebuilt_from_events_after_a_restart() {
     let mut restarted = controller(&rbac).await;
     assert!(restarted.valve().snapshot().guest_actors.is_empty());
     restarted.replay_from_store_events(&events);
-    assert!(restarted.valve().snapshot().guest_actors.contains(&expected_guest));
-    assert!(!restarted.valve().snapshot().guest_actors.contains(&ActorId::new(SENDER)));
+    assert!(
+        restarted
+            .valve()
+            .snapshot()
+            .guest_actors
+            .contains(&expected_guest)
+    );
+    assert!(
+        !restarted
+            .valve()
+            .snapshot()
+            .guest_actors
+            .contains(&ActorId::new(SENDER))
+    );
     let mut p = percept("halo again");
     p.actor = expected_guest.clone();
     p.audience = Audience::new([expected_guest, ActorId::new("soul")]);
-    assert_eq!(restarted.inbound(&mut p), monoharness_core::DoorDecision::Allow);
+    assert_eq!(
+        restarted.inbound(&mut p),
+        monoharness_core::DoorDecision::Allow
+    );
 }
 
 #[tokio::test]
@@ -540,7 +573,14 @@ async fn guest_dm_with_28_capabilities_and_no_embed_model_wakes_and_delivers_rep
     .expect("start gateway");
     let handle = rt.handle();
 
-    let mut caps = vec![make_cap("chat.speak", "Send chat messages", &[PLACE], true, false, false)];
+    let mut caps = vec![make_cap(
+        "chat.speak",
+        "Send chat messages",
+        &[PLACE],
+        true,
+        false,
+        false,
+    )];
     for i in 0..27 {
         caps.push(make_cap(
             &format!("mcp.tools.op_{i:02}"),
@@ -553,8 +593,7 @@ async fn guest_dm_with_28_capabilities_and_no_embed_model_wakes_and_delivers_rep
     }
     assert_eq!(caps.len(), 28);
 
-    let (body_task, ctrl, _) =
-        spawn_mock_body_with_caps(&handle, "body-whatsapp", &[PLACE], caps);
+    let (body_task, ctrl, _) = spawn_mock_body_with_caps(&handle, "body-whatsapp", &[PLACE], caps);
     let tx = ctrl.wait_connected().await;
 
     let dm = percept("testtt");
@@ -588,8 +627,22 @@ async fn multi_body_guest_help_deduplicates_and_excludes_workspace_and_identity_
         "body-whatsapp",
         &[PLACE],
         vec![
-            make_cap("chat.speak", "Send WhatsApp messages", &[PLACE], true, false, false),
-            make_cap("approval.prompt", "Prompt for approval", &[PLACE], true, false, false),
+            make_cap(
+                "chat.speak",
+                "Send WhatsApp messages",
+                &[PLACE],
+                true,
+                false,
+                false,
+            ),
+            make_cap(
+                "approval.prompt",
+                "Prompt for approval",
+                &[PLACE],
+                true,
+                false,
+                false,
+            ),
         ],
     );
     let (tg_task, tg_ctrl, _) = spawn_mock_body_with_caps(
@@ -597,8 +650,22 @@ async fn multi_body_guest_help_deduplicates_and_excludes_workspace_and_identity_
         "body-telegram",
         &["tg:dm:1"],
         vec![
-            make_cap("chat.speak", "Send Telegram messages", &["tg:dm:1"], true, false, false),
-            make_cap("approval.prompt", "Prompt for approval", &["tg:dm:1"], true, false, false),
+            make_cap(
+                "chat.speak",
+                "Send Telegram messages",
+                &["tg:dm:1"],
+                true,
+                false,
+                false,
+            ),
+            make_cap(
+                "approval.prompt",
+                "Prompt for approval",
+                &["tg:dm:1"],
+                true,
+                false,
+                false,
+            ),
         ],
     );
     let (ws_task, ws_ctrl, _) = spawn_mock_body_with_caps(
@@ -606,8 +673,22 @@ async fn multi_body_guest_help_deduplicates_and_excludes_workspace_and_identity_
         "body-workspace",
         &["ws:local"],
         vec![
-            make_cap("workspace.read", "Read files", &["ws:local"], false, false, false),
-            make_cap("workspace.write", "Write files", &["ws:local"], false, false, true),
+            make_cap(
+                "workspace.read",
+                "Read files",
+                &["ws:local"],
+                false,
+                false,
+                false,
+            ),
+            make_cap(
+                "workspace.write",
+                "Write files",
+                &["ws:local"],
+                false,
+                false,
+                true,
+            ),
             make_cap(
                 "identity.change_mode",
                 "Change identity mode",
@@ -704,8 +785,22 @@ async fn capabilities_list_returns_core_connected_and_stopped_cached_plugins() {
     cache.update_plugin(
         "telegram",
         vec![
-            make_cap("chat.speak", "Send Telegram messages", &["tg:1"], true, false, false),
-            make_cap("chat.send_media", "Send media", &["tg:1"], true, false, false),
+            make_cap(
+                "chat.speak",
+                "Send Telegram messages",
+                &["tg:1"],
+                true,
+                false,
+                false,
+            ),
+            make_cap(
+                "chat.send_media",
+                "Send media",
+                &["tg:1"],
+                true,
+                false,
+                false,
+            ),
         ],
     );
     cache.save(dir.path());
@@ -764,8 +859,22 @@ async fn capabilities_list_returns_core_connected_and_stopped_cached_plugins() {
         "whatsapp",
         &[PLACE],
         vec![
-            make_cap("chat.speak", "Send WhatsApp messages", &[PLACE], true, false, false),
-            make_cap("approval.prompt", "Prompt for approval", &[PLACE], true, false, false),
+            make_cap(
+                "chat.speak",
+                "Send WhatsApp messages",
+                &[PLACE],
+                true,
+                false,
+                false,
+            ),
+            make_cap(
+                "approval.prompt",
+                "Prompt for approval",
+                &[PLACE],
+                true,
+                false,
+                false,
+            ),
         ],
     );
     let (extra_task, extra_ctrl, _) = spawn_mock_body_with_caps(
@@ -773,7 +882,14 @@ async fn capabilities_list_returns_core_connected_and_stopped_cached_plugins() {
         "body-extra",
         &["extra:1"],
         vec![
-            make_cap("custom.foo_bar", "Custom action", &["extra:1"], false, false, false),
+            make_cap(
+                "custom.foo_bar",
+                "Custom action",
+                &["extra:1"],
+                false,
+                false,
+                false,
+            ),
             make_cap(
                 "identity.change_mode",
                 "Change identity mode",
@@ -787,7 +903,12 @@ async fn capabilities_list_returns_core_connected_and_stopped_cached_plugins() {
     let _wa_tx = wa_ctrl.wait_connected().await;
     let _extra_tx = extra_ctrl.wait_connected().await;
 
-    let owner = test_owner(handle.clone(), cfg.clone(), dir.path(), cfg.effective_plugins());
+    let owner = test_owner(
+        handle.clone(),
+        cfg.clone(),
+        dir.path(),
+        cfg.effective_plugins(),
+    );
     let listed = owner.capabilities_list();
     let groups = listed["groups"].as_array().expect("groups array");
 
@@ -797,11 +918,17 @@ async fn capabilities_list_returns_core_connected_and_stopped_cached_plugins() {
     assert_eq!(groups[0]["running"], true);
     assert!(groups[0]["body_id"].is_null());
     assert_eq!(groups[0]["capabilities"][0]["id"], "agent.converse");
-    assert_eq!(groups[0]["capabilities"][0]["display_name"], "Allow Conversation");
+    assert_eq!(
+        groups[0]["capabilities"][0]["display_name"],
+        "Allow Conversation"
+    );
     assert_eq!(groups[0]["capabilities"][0]["risk_tier"], "R0");
     assert_eq!(groups[0]["capabilities"][0]["owner_only"], false);
 
-    let wa = groups.iter().find(|g| g["id"] == "whatsapp").expect("whatsapp group");
+    let wa = groups
+        .iter()
+        .find(|g| g["id"] == "whatsapp")
+        .expect("whatsapp group");
     assert_eq!(wa["label"], "WhatsApp");
     assert_eq!(wa["running"], true);
     assert_eq!(wa["body_id"], "whatsapp");
@@ -814,7 +941,10 @@ async fn capabilities_list_returns_core_connected_and_stopped_cached_plugins() {
     assert_eq!(approval["owner_only"], true);
     assert_eq!(approval["risk_tier"], "R0");
 
-    let tg = groups.iter().find(|g| g["id"] == "telegram").expect("telegram group");
+    let tg = groups
+        .iter()
+        .find(|g| g["id"] == "telegram")
+        .expect("telegram group");
     assert_eq!(tg["label"], "Telegram");
     assert_eq!(tg["running"], false);
     assert!(tg["body_id"].is_null());
@@ -843,11 +973,22 @@ async fn capabilities_list_returns_core_connected_and_stopped_cached_plugins() {
     assert_eq!(set_mode["risk_tier"], "R3");
     assert_eq!(set_mode["owner_only"], true);
 
-    let flat = listed["capabilities"].as_array().expect("flat capabilities");
+    let flat = listed["capabilities"]
+        .as_array()
+        .expect("flat capabilities");
     let chat_speak_count = flat.iter().filter(|c| c["id"] == "chat.speak").count();
-    assert_eq!(chat_speak_count, 1, "flat capabilities must be deduplicated: {flat:?}");
-    assert!(flat.iter().any(|c| c["id"] == "agent.converse" && c["plugin_id"] == "core"));
-    assert!(flat.iter().any(|c| c["id"] == "chat.send_media" && c["plugin_id"] == "telegram"));
+    assert_eq!(
+        chat_speak_count, 1,
+        "flat capabilities must be deduplicated: {flat:?}"
+    );
+    assert!(
+        flat.iter()
+            .any(|c| c["id"] == "agent.converse" && c["plugin_id"] == "core")
+    );
+    assert!(
+        flat.iter()
+            .any(|c| c["id"] == "chat.send_media" && c["plugin_id"] == "telegram")
+    );
 
     // Live body capabilities were persisted to capability_cache.json.
     let disk_cache = CapabilityCache::load(dir.path());
@@ -920,10 +1061,12 @@ model = "mock"
     let server = AdminServer::start(&_lock, dir.path(), Arc::clone(&owner))
         .await
         .expect("admin server");
-    let mut client = AdminClient::connect(dir.path()).await.expect("admin client");
+    let mut client = AdminClient::connect(dir.path())
+        .await
+        .expect("admin client");
 
     // Initially guest does not see chat.speak in /help.
-    let before_help = owner.command_run("/help", Some(SENDER), Some(PLACE));
+    let before_help = owner.command_run("/help", Some(SENDER), Some(PLACE)).await;
     assert!(
         !before_help["reply_text"]
             .as_str()
@@ -961,7 +1104,7 @@ model = "mock"
     assert!(!dir.path().join("monoharness.toml.bak").exists());
     assert_eq!(owner.config_snapshot().valve.mode, "partial");
 
-    let after_help = owner.command_run("/help", Some(SENDER), Some(PLACE));
+    let after_help = owner.command_run("/help", Some(SENDER), Some(PLACE)).await;
     assert!(
         after_help["reply_text"]
             .as_str()
@@ -1093,7 +1236,9 @@ async fn whoami_reports_no_when_guest_access_is_false_and_skewed_timestamp_is_no
         "whoami must accurately reflect guest_access = false: {whoami}"
     );
     assert!(
-        texts.iter().any(|t| t.contains("Guest access is currently disabled")),
+        texts
+            .iter()
+            .any(|t| t.contains("Guest access is currently disabled")),
         "refused guest DM must receive a concise notice: {texts:?}"
     );
 }
@@ -1456,7 +1601,9 @@ async fn people_recent_reverse_resolves_pseudonymized_whatsapp_guest() {
     let server = AdminServer::start(&_lock, dir.path(), Arc::clone(&owner))
         .await
         .expect("admin server");
-    let mut client = AdminClient::connect(dir.path()).await.expect("admin client");
+    let mut client = AdminClient::connect(dir.path())
+        .await
+        .expect("admin client");
 
     let recent = client
         .call("people.recent", json!({}))
@@ -1464,9 +1611,8 @@ async fn people_recent_reverse_resolves_pseudonymized_whatsapp_guest() {
         .expect("people.recent");
     let rows = recent["recent"].as_array().expect("recent array");
     assert!(
-        rows.iter().any(|r| {
-            r["body_id"] == "body-whatsapp" && r["account_id"] == SENDER
-        }),
+        rows.iter()
+            .any(|r| { r["body_id"] == "body-whatsapp" && r["account_id"] == SENDER }),
         "people.recent must reverse-resolve guest_<hex16> to raw WA account for /people promote: {recent}"
     );
 
@@ -1686,17 +1832,23 @@ async fn owner_wake_gets_enriched_runtime_card_while_guest_wake_stays_isolated_a
         !guest_runtime_block.contains("tz=Asia/Jakarta"),
         "{guest_runtime_block}"
     );
-    assert!(!guest_runtime_block.contains("plugins:"), "{guest_runtime_block}");
     assert!(
-        !guest_prompt.contains("telegram=stopped"),
-        "{guest_prompt}"
+        !guest_runtime_block.contains("plugins:"),
+        "{guest_runtime_block}"
     );
-    assert!(!guest_runtime_block.contains("valve:"), "{guest_runtime_block}");
+    assert!(!guest_prompt.contains("telegram=stopped"), "{guest_prompt}");
+    assert!(
+        !guest_runtime_block.contains("valve:"),
+        "{guest_runtime_block}"
+    );
     assert!(
         !guest_runtime_block.contains("guest_access="),
         "{guest_runtime_block}"
     );
-    assert!(!guest_runtime_block.contains("rbac:"), "{guest_runtime_block}");
+    assert!(
+        !guest_runtime_block.contains("rbac:"),
+        "{guest_runtime_block}"
+    );
     assert!(
         !guest_runtime_block.contains("fallback_role="),
         "{guest_runtime_block}"

@@ -46,7 +46,11 @@ pub fn help_entries(screen: &str, keymap: &KeyMap) -> Vec<(String, String)> {
         .iter()
         .filter(|d| screens.contains(&d.screen))
         .map(|d| {
-            let key = if d.rebindable { KeyMap::pretty(&keymap.key_of(d.id)) } else { KeyMap::pretty(d.default_key) };
+            let key = if d.rebindable {
+                KeyMap::pretty(&keymap.key_of(d.id))
+            } else {
+                KeyMap::pretty(d.default_key)
+            };
             (key, d.description.to_owned())
         })
         .collect()
@@ -86,7 +90,11 @@ impl TuiAppState {
 
     /// Opens the help overlay.
     pub fn open_help(&mut self) {
-        self.ux.help = Some(HelpState { screen: self.help_screen().to_owned(), sel: 0, off: 0 });
+        self.ux.help = Some(HelpState {
+            screen: self.help_screen().to_owned(),
+            sel: 0,
+            off: 0,
+        });
         self.overlays.raise_or_push(OverlayEntry {
             id: OverlayId::Help,
             blocks_chat: true,
@@ -143,7 +151,10 @@ impl TuiAppState {
                 kind: "set ",
                 label: format!("{} > {}", tab.label(), row.label),
                 detail,
-                target: PaletteTarget::Setting { tab, id: row.id.clone() },
+                target: PaletteTarget::Setting {
+                    tab,
+                    id: row.id.clone(),
+                },
             });
         }
         for chat in &self.chats.chats {
@@ -155,7 +166,9 @@ impl TuiAppState {
             });
         }
         let mut palette = Palette::new(items);
-        palette.view_rows = (20u16.min(self.last_viewport.height)).saturating_sub(4).max(1) as usize;
+        palette.view_rows = (20u16.min(self.last_viewport.height))
+            .saturating_sub(4)
+            .max(1) as usize;
         self.ux.palette = Some(palette);
         self.overlays.raise_or_push(OverlayEntry {
             id: OverlayId::Palette,
@@ -167,10 +180,16 @@ impl TuiAppState {
 
     /// Opens the fuzzy palette scoped exclusively to local chats (`/chats`, `/resume`).
     pub fn open_chats_palette(&mut self) {
-        let items: Vec<PaletteItem> = crate::chat_search::visible_chats(
+        let fired_latest: std::collections::BTreeMap<String, u64> = self
+            .fired_promises_by_chat()
+            .iter()
+            .map(|(chat_id, (_, latest))| (chat_id.clone(), *latest))
+            .collect();
+        let items: Vec<PaletteItem> = crate::chat_search::visible_chats_ordered(
             &self.chats,
             &self.timelines,
             None,
+            &fired_latest,
         )
         .into_iter()
         .map(|chat| {
@@ -193,8 +212,9 @@ impl TuiAppState {
         })
         .collect();
         let mut palette = Palette::new(items).with_title("Chats");
-        palette.view_rows =
-            (20u16.min(self.last_viewport.height)).saturating_sub(4).max(1) as usize;
+        palette.view_rows = (20u16.min(self.last_viewport.height))
+            .saturating_sub(4)
+            .max(1) as usize;
         self.ux.palette = Some(palette);
         self.overlays.raise_or_push(OverlayEntry {
             id: OverlayId::Palette,
@@ -220,7 +240,11 @@ impl TuiAppState {
         let advertised: Option<&[String]> = row
             .and_then(|r| r.supported_efforts.as_deref())
             .filter(|s| !s.is_empty())
-            .or_else(|| reg_meta.map(|m| m.efforts.as_slice()).filter(|s| !s.is_empty()));
+            .or_else(|| {
+                reg_meta
+                    .map(|m| m.efforts.as_slice())
+                    .filter(|s| !s.is_empty())
+            });
         let supports_reasoning = row
             .and_then(|r| r.supports_reasoning)
             .or_else(|| reg_meta.map(|m| m.supports_reasoning));
@@ -276,8 +300,9 @@ impl TuiAppState {
         };
         let mut palette = Palette::new(items).with_title(title);
         palette.sel = sel;
-        palette.view_rows =
-            (20u16.min(self.last_viewport.height)).saturating_sub(4).max(1) as usize;
+        palette.view_rows = (20u16.min(self.last_viewport.height))
+            .saturating_sub(4)
+            .max(1) as usize;
         self.ux.palette = Some(palette);
         self.overlays.raise_or_push(OverlayEntry {
             id: OverlayId::Palette,
@@ -378,7 +403,9 @@ impl TuiAppState {
                 let before = h.sel;
                 let mut close = false;
                 match key.code {
-                    KeyCode::Esc | KeyCode::Enter | KeyCode::Char('?' | 'q') | KeyCode::F(1) => close = true,
+                    KeyCode::Esc | KeyCode::Enter | KeyCode::Char('?' | 'q') | KeyCode::F(1) => {
+                        close = true
+                    }
                     KeyCode::Up => h.sel = h.sel.saturating_sub(1),
                     KeyCode::Down => h.sel = (h.sel + 1).min(n.saturating_sub(1)),
                     KeyCode::PageUp => h.sel = h.sel.saturating_sub(visible.max(1)),
@@ -442,9 +469,16 @@ impl TuiAppState {
     }
 
     /// Mouse on the overlays of this module and the settings sub-views. `None` = not handled.
-    pub(crate) fn ux_mouse(&mut self, mouse: MouseEvent, hit: &HitRegions) -> Option<Vec<AppAction>> {
+    pub(crate) fn ux_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        hit: &HitRegions,
+    ) -> Option<Vec<AppAction>> {
         let inside = |r: Rect| {
-            mouse.column >= r.x && mouse.column < r.x + r.width && mouse.row >= r.y && mouse.row < r.y + r.height
+            mouse.column >= r.x
+                && mouse.column < r.x + r.width
+                && mouse.row >= r.y
+                && mouse.row < r.y + r.height
         };
         let wheel = match mouse.kind {
             MouseEventKind::ScrollUp => Some(-1isize),
@@ -474,7 +508,10 @@ impl TuiAppState {
                         h.sel = (h.sel as isize + d * 3).clamp(0, (total - 1) as isize) as usize;
                         h.off = scroll_offset_for_row(h.sel, h.off, visible, total);
                     }
-                } else if left && let Some(i) = clicked_row() && total > 0 {
+                } else if left
+                    && let Some(i) = clicked_row()
+                    && total > 0
+                {
                     h.sel = i.min(total - 1);
                     h.off = scroll_offset_for_row(h.sel, h.off, visible, total);
                 }
@@ -515,7 +552,9 @@ impl TuiAppState {
         }
         if let Some(ed) = &mut self.settings.items {
             if let Some(d) = wheel {
-                ed.sel = (ed.sel as isize + d * 3).clamp(0, ed.items.len().saturating_sub(1) as isize) as usize;
+                ed.sel = (ed.sel as isize + d * 3)
+                    .clamp(0, ed.items.len().saturating_sub(1) as isize)
+                    as usize;
                 ed.off = crate::render::scroll_window(ed.sel, ed.off, ed.view_rows, ed.items.len());
             } else if left && let Some(i) = clicked_row() {
                 ed.sel = i;
@@ -536,19 +575,35 @@ pub fn render_help_overlay(
     hit: &mut HitRegions,
 ) {
     render_dimmed_backdrop(buf, area, palette);
-    hit.hitmap.record(area, HitTarget::Backdrop(OverlayId::Help));
+    hit.hitmap
+        .record(area, HitTarget::Backdrop(OverlayId::Help));
     let bx = centered(78.min(area.width), 24.min(area.height), area);
-    let inner = boxed(bx, buf, &format!("Keys: {} (Esc closes)", h.screen), palette);
-    hit.hitmap.record(bx, HitTarget::OverlayBody(OverlayId::Help));
+    let inner = boxed(
+        bx,
+        buf,
+        &format!("Keys: {} (Esc closes)", h.screen),
+        palette,
+    );
+    hit.hitmap
+        .record(bx, HitTarget::OverlayBody(OverlayId::Help));
     if inner.height < 2 || inner.width < 4 {
         return;
     }
     let entries = help_entries(&h.screen, &state.ux.keymap);
     let rows: Vec<ListRow> = entries
         .iter()
-        .map(|(k, d)| ListRow { left: k.clone(), right: d.clone(), dim: false })
+        .map(|(k, d)| ListRow {
+            left: k.clone(),
+            right: d.clone(),
+            dim: false,
+        })
         .collect();
-    let list = Rect::new(inner.x, inner.y, inner.width, inner.height.saturating_sub(1));
+    let list = Rect::new(
+        inner.x,
+        inner.y,
+        inner.width,
+        inner.height.saturating_sub(1),
+    );
     let mut hits = Vec::new();
     let sel = h.sel.min(rows.len().saturating_sub(1));
     let off = render_list(list, buf, &rows, sel, h.off, palette, &mut hits);
@@ -577,13 +632,22 @@ pub fn render_help_overlay(
     buf.set_string(
         inner.x + 1,
         inner.y + inner.height - 1,
-        trunc("Rebind keys in /settings > Appearance > Key bindings (keybindings.toml)", inner.width.saturating_sub(2) as usize),
+        trunc(
+            "Rebind keys in /settings > Appearance > Key bindings (keybindings.toml)",
+            inner.width.saturating_sub(2) as usize,
+        ),
         Style::default().fg(palette.dim).bg(palette.modal_bg),
     );
 }
 
 /// Draws the help overlay and the palette.
-pub fn render_ux_overlays(area: Rect, buf: &mut Buffer, state: &TuiAppState, palette: &ThemePalette, hit: &mut HitRegions) {
+pub fn render_ux_overlays(
+    area: Rect,
+    buf: &mut Buffer,
+    state: &TuiAppState,
+    palette: &ThemePalette,
+    hit: &mut HitRegions,
+) {
     if let Some(h) = &state.ux.help {
         render_help_overlay(area, buf, h, state, palette, hit);
     }

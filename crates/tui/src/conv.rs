@@ -31,7 +31,7 @@ use crate::core::overlay::OverlayId;
 use crate::core::theme::render_dimmed_backdrop;
 use crate::draft_preview::DraftState;
 use crate::message_actions::{self, TurnSummary, WhyOverlay};
-use crate::notify::{NotifyMode, Notifier};
+use crate::notify::{Notifier, NotifyMode};
 use crate::state::{AppAction, ChatTimelineItem, HitRegions, TuiAppState};
 use crate::theme::ThemePalette;
 use crate::widgets::scrollbar::render_vertical_scrollbar;
@@ -111,11 +111,15 @@ pub enum ConvAction {
     /// Esc twice: `turn.cancel`.
     CancelTurn,
     /// Ctrl+G: edit `draft` in `$VISUAL` / `$EDITOR`.
-    OpenEditor { draft: String },
+    OpenEditor {
+        draft: String,
+    },
     /// Fetch the trace of a finished turn for its what-happened block.
     FetchTrace(TraceRequest),
     /// Fetch the valve explanation of an event for `/why`.
-    FetchExplain { event_id: u64 },
+    FetchExplain {
+        event_id: u64,
+    },
     /// Subscribe to / unsubscribe from the owner-only draft preview.
     PreviewSubscribe,
     PreviewUnsubscribe(u64),
@@ -127,8 +131,14 @@ pub enum ConvEvent {
     Preview(PreviewEvent),
     PreviewSubscribed(Result<u64, String>),
     PreviewUnsubscribed,
-    Trace { request: TraceRequest, result: Result<Vec<Value>, String> },
-    Explain { event_id: u64, result: Result<Value, String> },
+    Trace {
+        request: TraceRequest,
+        result: Result<Vec<Value>, String>,
+    },
+    Explain {
+        event_id: u64,
+        result: Result<Value, String>,
+    },
     EditorDone(Result<String, String>),
     Cancelled(Result<bool, String>),
 }
@@ -191,10 +201,14 @@ impl TuiAppState {
                 self.conv.cleared_draft = Some(self.composer.text.clone());
             }
             KeyCode::F(5) => return Some(self.conv_retry()),
-            KeyCode::Char('r') | KeyCode::Char('R') if key.modifiers.contains(KeyModifiers::ALT) => {
+            KeyCode::Char('r') | KeyCode::Char('R')
+                if key.modifiers.contains(KeyModifiers::ALT) =>
+            {
                 return Some(self.conv_retry());
             }
-            KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) && self.config_error.is_none() => {
+            KeyCode::Char('r')
+                if key.modifiers.contains(KeyModifiers::CONTROL) && self.config_error.is_none() =>
+            {
                 self.conv_start_history_search();
                 return Some(Vec::new());
             }
@@ -285,7 +299,9 @@ impl TuiAppState {
         let Some(why) = &mut self.conv.why else {
             return;
         };
-        let h = (why.lines.len() as u16 + 4).min(viewport_height.saturating_sub(2)).max(5);
+        let h = (why.lines.len() as u16 + 4)
+            .min(viewport_height.saturating_sub(2))
+            .max(5);
         let rows = (h as usize).saturating_sub(3).max(1);
         let max_scroll = why.lines.len().saturating_sub(rows);
         why.scroll = why.scroll.saturating_add_signed(delta).min(max_scroll);
@@ -338,7 +354,10 @@ impl TuiAppState {
                     }
                 }
                 KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    self.conv.chat_filter.get_or_insert_with(String::new).push(c);
+                    self.conv
+                        .chat_filter
+                        .get_or_insert_with(String::new)
+                        .push(c);
                 }
                 _ => {}
             }
@@ -456,7 +475,9 @@ impl TuiAppState {
     }
 
     fn conv_show_history_match(&mut self) {
-        let Some(s) = &self.conv.history_search else { return };
+        let Some(s) = &self.conv.history_search else {
+            return;
+        };
         if let Some(text) = s.preview(&self.composer.history) {
             let text = text.to_owned();
             self.composer.cursor = text.len();
@@ -556,7 +577,9 @@ impl TuiAppState {
     }
 
     fn conv_selection_key(&mut self, key: KeyEvent) -> Option<Vec<AppAction>> {
-        if key.modifiers.contains(KeyModifiers::CONTROL) || key.modifiers.contains(KeyModifiers::ALT) {
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            || key.modifiers.contains(KeyModifiers::ALT)
+        {
             return None;
         }
         match key.code {
@@ -596,7 +619,10 @@ impl TuiAppState {
             return;
         }
         let found = hit.message_rows.iter().find(|(r, _)| {
-            x >= r.x && x < r.x.saturating_add(r.width) && y >= r.y && y < r.y.saturating_add(r.height)
+            x >= r.x
+                && x < r.x.saturating_add(r.width)
+                && y >= r.y
+                && y < r.y.saturating_add(r.height)
         });
         if let Some((_, idx)) = found {
             self.conv.selected = Some(*idx);
@@ -715,7 +741,7 @@ impl TuiAppState {
 
     // ----- chats ------------------------------------------------------------------------------
 
-    fn conv_delete_chat(&mut self, id: &str) {
+    pub(crate) fn conv_delete_chat(&mut self, id: &str) {
         let active = self.chats.active_chat_id.clone();
         self.conv.summaries.retain(|(c, _), _| c != id);
         if self.chats.delete_chat(id) {
@@ -766,7 +792,14 @@ impl TuiAppState {
                         chat.pinned = !chat.pinned;
                         let pinned = chat.pinned;
                         self.persist_chats();
-                        self.set_toast(if pinned { "Pinned chat" } else { "Unpinned chat" }, false);
+                        self.set_toast(
+                            if pinned {
+                                "Pinned chat"
+                            } else {
+                                "Unpinned chat"
+                            },
+                            false,
+                        );
                     }
                     "search" => {
                         let q = arg.trim();
@@ -815,7 +848,11 @@ impl TuiAppState {
                         self.set_toast(
                             format!(
                                 "Live draft preview: {} (/preview on | off)",
-                                if self.prefs.conv.live_draft_preview { "on" } else { "off" }
+                                if self.prefs.conv.live_draft_preview {
+                                    "on"
+                                } else {
+                                    "off"
+                                }
                             ),
                             false,
                         );
@@ -826,7 +863,11 @@ impl TuiAppState {
                 self.set_toast(
                     format!(
                         "Live draft preview {}",
-                        if self.prefs.conv.live_draft_preview { "on" } else { "off" }
+                        if self.prefs.conv.live_draft_preview {
+                            "on"
+                        } else {
+                            "off"
+                        }
                     ),
                     false,
                 );
@@ -864,7 +905,10 @@ impl TuiAppState {
                 let busy = self.is_busy();
                 self.conv.preview.update(request_id, text, busy);
             }
-            ConvEvent::Preview(PreviewEvent::End { request_id, outcome }) => {
+            ConvEvent::Preview(PreviewEvent::End {
+                request_id,
+                outcome,
+            }) => {
                 self.conv
                     .preview
                     .end(request_id, matches!(outcome, PreviewEnd::Completed));
@@ -885,7 +929,9 @@ impl TuiAppState {
                 let key = (request.chat_id.clone(), request.item_idx);
                 let expanded = self.conv.summaries.get(&key).is_some_and(|s| s.expanded);
                 let summary = match result {
-                    Ok(rows) => TurnSummary::from_rows(request.turn, request.root_event, &rows, expanded),
+                    Ok(rows) => {
+                        TurnSummary::from_rows(request.turn, request.root_event, &rows, expanded)
+                    }
                     Err(e) => TurnSummary {
                         turn: request.turn,
                         root_event: request.root_event,
@@ -940,7 +986,7 @@ pub async fn run_action(
     match action {
         ConvAction::CancelTurn => {
             let Some(c) = client.clone() else {
-                state.set_toast("The gateway is not running", true);
+                state.set_toast(state.strings().mono_not_running.as_str(), true);
                 return false;
             };
             let tx = tx.clone();
@@ -979,7 +1025,7 @@ pub async fn run_action(
             let Some(c) = client.clone() else {
                 state.conv_event(ConvEvent::Explain {
                     event_id,
-                    result: Err("the gateway is not running".to_owned()),
+                    result: Err(state.strings().mono_not_running.to_owned()),
                 });
                 return false;
             };
@@ -997,7 +1043,10 @@ pub async fn run_action(
             if let Some(c) = client.clone() {
                 let tx2 = tx.clone();
                 tokio::spawn(async move {
-                    let r = c.preview_subscribe(tx2.clone()).await.map_err(|e| e.message);
+                    let r = c
+                        .preview_subscribe(tx2.clone())
+                        .await
+                        .map_err(|e| e.message);
                     let _ = tx2.send(RuntimeEvent::Conv(ConvEvent::PreviewSubscribed(r)));
                 });
             }
@@ -1032,9 +1081,17 @@ fn spawn_trace(
     let tx = tx.clone();
     tokio::spawn(async move {
         let result = c
-            .gov_call("events.trace".to_owned(), json!({ "trace": root.to_string() }))
+            .gov_call(
+                "events.trace".to_owned(),
+                json!({ "trace": root.to_string() }),
+            )
             .await
-            .map(|v| v.get("events").and_then(Value::as_array).cloned().unwrap_or_default())
+            .map(|v| {
+                v.get("events")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default()
+            })
             .map_err(|e| e.message);
         let _ = tx.send(RuntimeEvent::Conv(ConvEvent::Trace { request, result }));
     });
@@ -1059,7 +1116,10 @@ pub fn pump(
                 let tx2 = tx.clone();
                 if let Some(c) = c {
                     tokio::spawn(async move {
-                        let r = c.preview_subscribe(tx2.clone()).await.map_err(|e| e.message);
+                        let r = c
+                            .preview_subscribe(tx2.clone())
+                            .await
+                            .map_err(|e| e.message);
                         let _ = tx2.send(RuntimeEvent::Conv(ConvEvent::PreviewSubscribed(r)));
                     });
                 }
@@ -1091,7 +1151,12 @@ pub fn pump(
 // ---------------------------------------------------------------------------------------------
 
 /// Marks the lines of timeline item `idx` as selected.
-pub fn mark_selected(lines: &mut [Line<'static>], state: &TuiAppState, idx: usize, palette: &ThemePalette) {
+pub fn mark_selected(
+    lines: &mut [Line<'static>],
+    state: &TuiAppState,
+    idx: usize,
+    palette: &ThemePalette,
+) {
     if state.conv.selected != Some(idx) {
         return;
     }
@@ -1106,7 +1171,12 @@ pub fn mark_selected(lines: &mut [Line<'static>], state: &TuiAppState, idx: usiz
 
 /// The what-happened lines that belong under timeline item `idx` (empty when none).
 #[must_use]
-pub fn summary_lines(state: &TuiAppState, idx: usize, width: usize, palette: &ThemePalette) -> Vec<Line<'static>> {
+pub fn summary_lines(
+    state: &TuiAppState,
+    idx: usize,
+    width: usize,
+    palette: &ThemePalette,
+) -> Vec<Line<'static>> {
     let key = (state.chats.active_chat_id.clone(), idx);
     let Some(s) = state.conv.summaries.get(&key) else {
         return Vec::new();
@@ -1122,7 +1192,13 @@ pub fn summary_lines(state: &TuiAppState, idx: usize, width: usize, palette: &Th
 }
 
 /// Draws the one-line prompts at the bottom of the chat feed and the `/why` overlay.
-pub fn render_overlays(area: Rect, feed: Rect, buf: &mut Buffer, state: &TuiAppState, palette: &ThemePalette) {
+pub fn render_overlays(
+    area: Rect,
+    feed: Rect,
+    buf: &mut Buffer,
+    state: &TuiAppState,
+    palette: &ThemePalette,
+) {
     let mut hit = HitRegions::default();
     render_overlays_with_hit(area, feed, buf, state, palette, &mut hit);
 }
@@ -1150,7 +1226,11 @@ pub fn render_overlays_with_hit(
         Some(format!(
             "(reverse-i-search) `{}`{}  Ctrl+R older, Enter accept, Esc cancel",
             s.query,
-            if s.matched(&state.composer.history).is_none() { " (no match)" } else { "" }
+            if s.matched(&state.composer.history).is_none() {
+                " (no match)"
+            } else {
+                ""
+            }
         ))
     } else if c.chat_search_input {
         Some(format!(
@@ -1170,20 +1250,34 @@ pub fn render_overlays_with_hit(
     {
         let y = feed.y + feed.height - 1;
         let style = Style::default().fg(palette.accent).bg(palette.status_bg);
-        buf.set_string(feed.x + 1, y, pad(&p, feed.width.saturating_sub(2) as usize), style);
+        buf.set_string(
+            feed.x + 1,
+            y,
+            pad(&p, feed.width.saturating_sub(2) as usize),
+            style,
+        );
     }
     if let Some(why) = &c.why
         && area.width >= 30
         && area.height >= 7
     {
         render_dimmed_backdrop(buf, area, palette);
-        hit.hitmap.record(area, HitTarget::Backdrop(OverlayId::ConvModal));
+        hit.hitmap
+            .record(area, HitTarget::Backdrop(OverlayId::ConvModal));
         let w = area.width.saturating_sub(6).min(120);
-        let h = (why.lines.len() as u16 + 4).min(area.height.saturating_sub(2)).max(5);
-        let rect = Rect::new(area.x + (area.width - w) / 2, area.y + (area.height - h) / 2, w, h);
+        let h = (why.lines.len() as u16 + 4)
+            .min(area.height.saturating_sub(2))
+            .max(5);
+        let rect = Rect::new(
+            area.x + (area.width - w) / 2,
+            area.y + (area.height - h) / 2,
+            w,
+            h,
+        );
         Clear.render(rect, buf);
         message_actions::render_why(area, buf, why, palette);
-        hit.hitmap.record(rect, HitTarget::OverlayBody(OverlayId::ConvModal));
+        hit.hitmap
+            .record(rect, HitTarget::OverlayBody(OverlayId::ConvModal));
         let rows = (rect.height as usize).saturating_sub(3);
         if why.lines.len() > rows && rect.width > 2 && rows > 0 {
             let scroll = why.scroll.min(why.lines.len().saturating_sub(rows));

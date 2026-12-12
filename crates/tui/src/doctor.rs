@@ -9,9 +9,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use monoharness_gateway::{
-    BodyTransportConfig, EmbedBackendKind, GatewayConfig,
-    ModelProviderKind, ResolvedPaths, load_config_file,
-    read_data_dir_lock_pid,
+    BodyTransportConfig, EmbedBackendKind, GatewayConfig, ModelProviderKind, ResolvedPaths,
+    load_config_file, read_data_dir_lock_pid,
 };
 
 /// Outcome of one check.
@@ -35,6 +34,8 @@ pub enum DoctorStatus {
 /// What `/doctor` needs to know about this process.
 #[derive(Debug, Clone)]
 pub struct DoctorInput {
+    /// Localized status strings for lock details.
+    pub strings: &'static crate::locale::UiStrings,
     pub paths: ResolvedPaths,
     /// `hosting` or `attached` (how this TUI reaches the gateway), `none` before boot.
     pub link: String,
@@ -79,7 +80,11 @@ pub fn run_doctor(input: &DoctorInput) -> Vec<DoctorCheck> {
     out.extend(check_plugins(cfg.as_ref()));
     out.push(check_embedder(cfg.as_ref()));
     out.push(check_data_dir(&input.paths.data_dir));
-    out.push(check_lock(&input.paths.data_dir, &input.link));
+    out.push(check_lock(
+        &input.paths.data_dir,
+        &input.link,
+        input.strings,
+    ));
     out
 }
 
@@ -88,7 +93,12 @@ fn check_secrets(path: &Path, provider: Option<ModelProviderKind>) -> DoctorChec
         Ok(meta) => {
             let mode = meta.permissions().mode() & 0o777;
             if mode == 0o600 {
-                check("secrets", DoctorStatus::Pass, format!("{} (mode 0600)", path.display()), "")
+                check(
+                    "secrets",
+                    DoctorStatus::Pass,
+                    format!("{} (mode 0600)", path.display()),
+                    "",
+                )
             } else {
                 check(
                     "secrets",
@@ -115,10 +125,20 @@ fn check_secrets(path: &Path, provider: Option<ModelProviderKind>) -> DoctorChec
 
 fn check_provider(cfg: Option<&monoharness_gateway::GatewayConfig>) -> DoctorCheck {
     let Some(cfg) = cfg else {
-        return check("provider", DoctorStatus::Skipped, "configuration is invalid", "");
+        return check(
+            "provider",
+            DoctorStatus::Skipped,
+            "configuration is invalid",
+            "",
+        );
     };
     if cfg.model.provider == ModelProviderKind::Scripted {
-        return check("provider", DoctorStatus::Skipped, "scripted provider (no network)", "");
+        return check(
+            "provider",
+            DoctorStatus::Skipped,
+            "scripted provider (no network)",
+            "",
+        );
     }
     let entry = cfg
         .model
@@ -142,11 +162,19 @@ fn check_provider(cfg: Option<&monoharness_gateway::GatewayConfig>) -> DoctorChe
             "check the provider base URL in /provider",
         );
     };
-    let addr = (host.as_str(), port).to_socket_addrs().ok().and_then(|mut a| a.next());
-    let reachable = addr
-        .is_some_and(|a| TcpStream::connect_timeout(&a, Duration::from_secs(3)).is_ok());
+    let addr = (host.as_str(), port)
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut a| a.next());
+    let reachable =
+        addr.is_some_and(|a| TcpStream::connect_timeout(&a, Duration::from_secs(3)).is_ok());
     if reachable {
-        check("provider", DoctorStatus::Pass, format!("{host}:{port} is reachable"), "")
+        check(
+            "provider",
+            DoctorStatus::Pass,
+            format!("{host}:{port} is reachable"),
+            "",
+        )
     } else {
         check(
             "provider",
@@ -162,7 +190,11 @@ fn host_port(endpoint: &str) -> Option<(String, u16)> {
     let (scheme, rest) = endpoint.split_once("://")?;
     let authority = rest.split(['/', '?', '#']).next()?;
     let authority = authority.rsplit('@').next()?;
-    let default_port = if scheme.eq_ignore_ascii_case("https") { 443 } else { 80 };
+    let default_port = if scheme.eq_ignore_ascii_case("https") {
+        443
+    } else {
+        80
+    };
     let (host, port) = match authority.rsplit_once(':') {
         Some((h, p)) if p.parse::<u16>().is_ok() => (h, p.parse().ok()?),
         _ => (authority, default_port),
@@ -184,11 +216,25 @@ fn resolve_command(command: &str) -> Option<PathBuf> {
 
 fn check_plugins(cfg: Option<&GatewayConfig>) -> Vec<DoctorCheck> {
     let Some(cfg) = cfg else {
-        return vec![check("plugins", DoctorStatus::Skipped, "configuration is invalid", "")];
+        return vec![check(
+            "plugins",
+            DoctorStatus::Skipped,
+            "configuration is invalid",
+            "",
+        )];
     };
-    let enabled: Vec<_> = cfg.effective_plugins().into_iter().filter(|p| p.enabled).collect();
+    let enabled: Vec<_> = cfg
+        .effective_plugins()
+        .into_iter()
+        .filter(|p| p.enabled)
+        .collect();
     if enabled.is_empty() {
-        return vec![check("plugins", DoctorStatus::Pass, "no enabled plugins", "")];
+        return vec![check(
+            "plugins",
+            DoctorStatus::Pass,
+            "no enabled plugins",
+            "",
+        )];
     }
     enabled
         .into_iter()
@@ -200,7 +246,12 @@ fn check_plugins(cfg: Option<&GatewayConfig>) -> Vec<DoctorCheck> {
                         let exec = std::fs::metadata(&path)
                             .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
                         if exec {
-                            check(&name, DoctorStatus::Pass, format!("{} is executable", path.display()), "")
+                            check(
+                                &name,
+                                DoctorStatus::Pass,
+                                format!("{} is executable", path.display()),
+                                "",
+                            )
                         } else {
                             check(
                                 &name,
@@ -219,7 +270,12 @@ fn check_plugins(cfg: Option<&GatewayConfig>) -> Vec<DoctorCheck> {
                 },
                 BodyTransportConfig::UnixSocket { path } => {
                     if path.exists() {
-                        check(&name, DoctorStatus::Pass, format!("socket {} exists", path.display()), "")
+                        check(
+                            &name,
+                            DoctorStatus::Pass,
+                            format!("socket {} exists", path.display()),
+                            "",
+                        )
                     } else {
                         check(
                             &name,
@@ -236,19 +292,32 @@ fn check_plugins(cfg: Option<&GatewayConfig>) -> Vec<DoctorCheck> {
 
 fn check_embedder(cfg: Option<&GatewayConfig>) -> DoctorCheck {
     let Some(cfg) = cfg else {
-        return check("embedder", DoctorStatus::Skipped, "configuration is invalid", "");
-    };
-    match cfg.embed.backend {
-        EmbedBackendKind::None | EmbedBackendKind::Hash | EmbedBackendKind::OpenAiCompatible => check(
+        return check(
             "embedder",
             DoctorStatus::Skipped,
-            format!("backend '{}' needs no local files", cfg.embed.backend.as_str()),
+            "configuration is invalid",
             "",
-        ),
+        );
+    };
+    match cfg.embed.backend {
+        EmbedBackendKind::None | EmbedBackendKind::Hash | EmbedBackendKind::OpenAiCompatible => {
+            check(
+                "embedder",
+                DoctorStatus::Skipped,
+                format!(
+                    "backend '{}' needs no local files",
+                    cfg.embed.backend.as_str()
+                ),
+                "",
+            )
+        }
         _ => match &cfg.embed.model_path {
-            Some(p) if p.exists() => {
-                check("embedder", DoctorStatus::Pass, format!("{} exists", p.display()), "")
-            }
+            Some(p) if p.exists() => check(
+                "embedder",
+                DoctorStatus::Pass,
+                format!("{} exists", p.display()),
+                "",
+            ),
             Some(p) => check(
                 "embedder",
                 DoctorStatus::Fail,
@@ -271,7 +340,12 @@ fn check_data_dir(dir: &Path) -> DoctorCheck {
         .and_then(|()| std::fs::write(&probe, b"ok"))
         .and_then(|()| std::fs::remove_file(&probe));
     match res {
-        Ok(()) => check("data dir", DoctorStatus::Pass, format!("{} is writable", dir.display()), ""),
+        Ok(()) => check(
+            "data dir",
+            DoctorStatus::Pass,
+            format!("{} is writable", dir.display()),
+            "",
+        ),
         Err(e) => check(
             "data dir",
             DoctorStatus::Fail,
@@ -281,23 +355,26 @@ fn check_data_dir(dir: &Path) -> DoctorCheck {
     }
 }
 
-fn check_lock(data_dir: &Path, link: &str) -> DoctorCheck {
+fn check_lock(data_dir: &Path, link: &str, strings: &crate::locale::UiStrings) -> DoctorCheck {
     let pid = read_data_dir_lock_pid(data_dir);
     let me = std::process::id();
     match (pid, link) {
         (Some(p), "hosting") if p == me => {
-            check("lock", DoctorStatus::Pass, format!("this TUI hosts the gateway (pid {p})"), "")
+            check("lock", DoctorStatus::Pass, strings.doctor_hosts(p), "")
         }
-        (Some(p), "attached") => {
-            check("lock", DoctorStatus::Pass, format!("attached to the gateway hosted by pid {p}"), "")
-        }
+        (Some(p), "attached") => check("lock", DoctorStatus::Pass, strings.doctor_attached(p), ""),
         (Some(p), _) => check(
             "lock",
             DoctorStatus::Pass,
-            format!("gateway lock last taken by pid {p} (link: {link})"),
+            strings.doctor_lock_last(p, link),
             "",
         ),
-        (None, _) => check("lock", DoctorStatus::Pass, "no gateway lock holder recorded", ""),
+        (None, _) => check(
+            "lock",
+            DoctorStatus::Pass,
+            strings.doctor_no_lock_holder.clone(),
+            "",
+        ),
     }
 }
 

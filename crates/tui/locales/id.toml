@@ -1,0 +1,13 @@
+# Indonesian UI strings for Mono status text.
+# Keys are flat and must stay in parity with en.toml.
+mono_not_running = "Mono tidak berjalan"
+connection_lost = "koneksi ke Mono terputus"
+doctor_no_lock_holder = "tidak ada proses Mono lain yang tercatat"
+gateway_offline_setup = "Mono tidak aktif — atur provider di Setup Wizard"
+cannot_reach_owner = "tidak bisa terhubung ke Mono di '{path}': {error}"
+boot_hint_key = "Perbaiki '{key}' di /settings, lalu /retry (Ctrl+R) untuk mengaktifkan Mono."
+boot_hint_plain = "Perbaiki konfigurasinya di /settings, lalu /retry (Ctrl+R) untuk mengaktifkan Mono."
+attached_notice = "Terhubung ke Mono yang sedang berjalan (oleh {who}). Menutup layar ini tidak mematikannya."
+doctor_hosts = "layar ini menjalankan Mono (pid {pid})"
+doctor_attached = "terhubung ke Mono yang dijalankan pid {pid}"
+doctor_lock_last = "kunci Mono terakhir dipegang pid {pid} (link: {link})"

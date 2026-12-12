@@ -1793,3 +1793,238 @@ exit 0
 
     h.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plugin_manage_auto_registers_unregistered_preset_on_setup_and_enable() {
+    let cfg = GatewayConfig {
+        rbac: Some(build_rbac_with_guest_and_admin(&[])),
+        ..Default::default()
+    };
+    let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
+    let configured = |h: &ConciergeHarness| {
+        h.owner
+            .config_snapshot()
+            .effective_plugins()
+            .into_iter()
+            .find(|p| p.id == "workspace")
+    };
+    assert!(configured(&h).is_none(), "workspace starts unregistered");
+
+    async fn run_approved_turn(
+        h: &ConciergeHarness,
+        prompt: &str,
+        payload: Value,
+    ) -> (ReceiptOutcome, Option<String>, Value) {
+        let before = h
+            .owner
+            .handle()
+            .read_events()
+            .await
+            .expect("events")
+            .iter()
+            .filter(|e| e.kind == EventKind::Receipt)
+            .count();
+        h.provider.when_prompt_emit_act(
+            prompt,
+            CAP_PLUGIN_MANAGE,
+            CONCIERGE_PLACE_ID,
+            &[OWNER_ID],
+            &payload,
+        );
+        h.submit_percept(OWNER_ID, OWNER_PLACE, Taint::Trusted, prompt)
+            .await;
+        // Identity-changing acts usually Held first; tolerate direct completion.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let events = h.wait_for_receipt_count(before + 1).await;
+            let new_receipts: Vec<_> = events
+                .iter()
+                .filter(|e| e.kind == EventKind::Receipt)
+                .skip(before)
+                .collect();
+            if let Some(last) = new_receipts.last() {
+                let Some(EventDetail::Receipt { outcome, .. }) = &last.detail else {
+                    panic!("expected receipt detail");
+                };
+                if *outcome != ReceiptOutcome::Held {
+                    let (code, plug_json) = parse_receipt_payload(last.payload.as_bytes());
+                    return (*outcome, code, plug_json);
+                }
+            }
+            let pending = h.owner.approvals_pending().await.expect("pending");
+            if pending.is_empty() {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "timed out waiting for approval or final receipt"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                continue;
+            }
+            let _ = h.approve_latest_pending().await;
+            let events = h.wait_for_receipt_count(before + 2).await;
+            let ev = events
+                .iter()
+                .rfind(|e| e.kind == EventKind::Receipt)
+                .expect("receipt");
+            let (code, plug_json) = parse_receipt_payload(ev.payload.as_bytes());
+            let Some(EventDetail::Receipt { outcome, .. }) = &ev.detail else {
+                panic!("expected receipt detail");
+            };
+            return (*outcome, code, plug_json);
+        }
+    }
+
+    // setup on an unregistered built-in preset auto-registers, then proceeds.
+    let (outcome, code, plug_json) = run_approved_turn(
+        &h,
+        "setup workspace plugin",
+        json!({ "action": "setup", "plugin_id": "workspace" }),
+    )
+    .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{code:?} {plug_json}");
+    assert!(configured(&h).is_some(), "setup auto-registered workspace");
+
+    // Unregister again, then enable must also auto-sequence.
+    let (outcome, code, plug_json) = run_approved_turn(
+        &h,
+        "unregister workspace plugin",
+        json!({ "action": "unregister", "plugin_id": "workspace" }),
+    )
+    .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{code:?} {plug_json}");
+    assert!(configured(&h).is_none(), "workspace unregistered again");
+
+    let (outcome, code, plug_json) = run_approved_turn(
+        &h,
+        "enable workspace plugin",
+        json!({ "action": "enable", "plugin_id": "workspace" }),
+    )
+    .await;
+    assert_ne!(code.as_deref(), Some("UNKNOWN_PLUGIN"), "{outcome:?} {plug_json}");
+    let after = configured(&h).expect("enable auto-registered workspace");
+    assert!(after.enabled, "auto-registered preset is enabled: {plug_json}");
+
+    // A custom (non-preset) id keeps today's refusal, now carrying its
+    // reason code on the receipt event for card surfacing.
+    let (outcome, code, plug_json) = run_approved_turn(
+        &h,
+        "enable nope custom plugin",
+        json!({ "action": "enable", "plugin_id": "nope-custom" }),
+    )
+    .await;
+    assert_eq!(outcome, ReceiptOutcome::Refused, "{code:?} {plug_json}");
+    assert_eq!(code.as_deref(), Some("UNKNOWN_PLUGIN"));
+    let events = h.owner.handle().read_events().await.expect("events");
+    let ev = events
+        .iter()
+        .rfind(|e| e.kind == EventKind::Receipt)
+        .expect("receipt");
+    let Some(EventDetail::Receipt { reason_code, .. }) = &ev.detail else {
+        panic!("expected receipt detail");
+    };
+    assert_eq!(reason_code.as_deref(), Some("UNKNOWN_PLUGIN"));
+
+    h.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn memory_inventory_and_forget_scopes_are_server_resolved_and_confirmed() {
+    let owner_person = PersonMappingConfig {
+        actor_id: ActorId::new(OWNER_ID),
+        name: Some("Owner".to_owned()),
+        is_owner: true,
+        accounts: vec![PersonAccountConfig {
+            body_id: BodyId::new("cli"),
+            account_id: "owner-cli".to_owned(),
+        }],
+        roles: Vec::new(),
+    };
+    let alice_person = PersonMappingConfig {
+        actor_id: ActorId::new("per_alice"),
+        name: Some("Alice".to_owned()),
+        is_owner: false,
+        accounts: Vec::new(),
+        roles: Vec::new(),
+    };
+    let cfg = GatewayConfig {
+        persons: vec![owner_person, alice_person],
+        rbac: Some(build_rbac_with_guest_and_admin(&[])),
+        ..Default::default()
+    };
+    let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
+
+    h.submit_percept("per_alice", OWNER_PLACE, Taint::Trusted, "alice secret memo")
+        .await;
+    h.submit_percept(OWNER_ID, OWNER_PLACE, Taint::Trusted, "owner memo")
+        .await;
+    let _ = h
+        .wait_for_events(|events| {
+            events
+                .iter()
+                .filter(|e| e.kind == EventKind::Percept)
+                .count()
+                >= 2
+        })
+        .await;
+
+    // Inventory resolves the person scope server-side.
+    let inv = monoharness_gateway::governance::governance_call(
+        &h.owner,
+        "memory.inventory",
+        &json!({ "scope": "person", "person_id": "per_alice" }),
+    )
+    .await
+    .expect("alice inventory");
+    assert_eq!(inv["scope"], "person");
+    assert!(inv["events"].as_u64().unwrap_or(0) >= 1, "alice events inventoried: {inv}");
+    assert!(inv["actors"].as_u64().unwrap_or(0) >= 1, "{inv}");
+
+    // Wrong confirmation is refused before anything is erased.
+    let wrong = monoharness_gateway::governance::governance_call(
+        &h.owner,
+        "memory.forget",
+        &json!({ "scope": "person", "person_id": "per_alice", "confirmation": "RESET" }),
+    )
+    .await;
+    assert!(wrong.is_err(), "wrong confirmation must refuse: {wrong:?}");
+    let inv2 = monoharness_gateway::governance::governance_call(
+        &h.owner,
+        "memory.inventory",
+        &json!({ "scope": "person", "person_id": "per_alice" }),
+    )
+    .await
+    .expect("alice inventory after refused forget");
+    assert_eq!(inv2["events"], inv["events"], "refused forget erased nothing");
+
+    // Correct typed name purges exactly Alice's linked actors.
+    let done = monoharness_gateway::governance::governance_call(
+        &h.owner,
+        "memory.forget",
+        &json!({ "scope": "person", "person_id": "per_alice", "confirmation": "Alice" }),
+    )
+    .await
+    .expect("alice forget");
+    assert_eq!(done["ok"], true, "{done}");
+    assert!(done["erased_events"].as_u64().unwrap_or(0) >= 1, "{done}");
+
+    let inv3 = monoharness_gateway::governance::governance_call(
+        &h.owner,
+        "memory.inventory",
+        &json!({ "scope": "person", "person_id": "per_alice" }),
+    )
+    .await
+    .expect("alice inventory after forget");
+    assert_eq!(inv3["events"], 0, "alice memory gone: {inv3}");
+
+    // Owner (Your Data resolution source) data survives Alice's purge.
+    let yours = monoharness_gateway::governance::governance_call(
+        &h.owner,
+        "memory.inventory",
+        &json!({ "scope": "yours" }),
+    )
+    .await
+    .expect("yours inventory");
+    assert!(yours["events"].as_u64().unwrap_or(0) >= 1, "owner events survive: {yours}");
+
+    h.shutdown().await;
+}

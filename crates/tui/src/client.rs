@@ -35,7 +35,8 @@ use monoharness_protocol::{
 use monoharness_reason::{LocalEmbedSidecar, ModelProvider, ProviderSecrets};
 use serde_json::{Value, json};
 use tokio::io::{
-    AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader as TokioBufReader,
+    AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt,
+    BufReader as TokioBufReader,
 };
 use tokio::net::UnixStream;
 use tokio::net::unix::OwnedWriteHalf;
@@ -69,9 +70,18 @@ pub enum RuntimeEvent {
         action_id: Option<String>,
     },
     ApprovalPrompt(PendingApprovalCard),
-    TurnError { turn: u64, error: String },
-    TurnFinished { turn: u64, effects_spawned: usize },
-    PluginState { id: String, state: PluginUiState },
+    TurnError {
+        turn: u64,
+        error: String,
+    },
+    TurnFinished {
+        turn: u64,
+        effects_spawned: usize,
+    },
+    PluginState {
+        id: String,
+        state: PluginUiState,
+    },
     ChatTitleReady {
         chat_id: String,
         title: String,
@@ -88,6 +98,8 @@ pub enum RuntimeEvent {
     OwnerGone,
     /// Result of a `/model`, `/provider` or `/usage` request.
     Catalog(crate::catalog_ui::CatalogEvent),
+    /// Result of a `/reset` modal gateway call.
+    Reset(crate::reset_modal::ResetEvent),
     /// Result of a governance / observability admin call (`crate::views`).
     Gov(crate::views::GovResponse),
     /// Conversation features: draft preview, trace/explain results, editor, cancel.
@@ -96,6 +108,8 @@ pub enum RuntimeEvent {
     Settings(crate::settings_runtime::SettingsEvent),
     /// Active & recent surface-agnostic interactions from Gateway (`interactions.list`).
     Interactions(Vec<monoharness_gateway::InteractionSession>),
+    /// Result of a `promises.list` poll (active promise expectations).
+    Promises(Vec<monoharness_gateway::PromiseListItem>),
 }
 
 /// Page of the owner's event log.
@@ -116,7 +130,11 @@ pub struct EventsPage {
 pub enum CommandReply {
     Handled(String),
     Denied(String),
-    Forward { body_id: String, command: String, args: String },
+    Forward {
+        body_id: String,
+        command: String,
+        args: String,
+    },
     Unknown,
 }
 
@@ -156,7 +174,9 @@ pub trait GatewayClient: Send + Sync {
     /// `config.reload`: reloads `monoharness.toml`, RBAC, plugins, and provider live without writing.
     fn config_reload(&self) -> Fut<'_, ClientResult<Value>> {
         Box::pin(async move {
-            Err(ClientError::server("config.reload: not supported by this client"))
+            Err(ClientError::server(
+                "config.reload: not supported by this client",
+            ))
         })
     }
     /// `providers.list`: catalog providers with key state (never key material).
@@ -164,7 +184,11 @@ pub trait GatewayClient: Send + Sync {
     /// `models.discover`: the cached list (`refresh = false`, instant) or a fresh one.
     fn models_discover(&self, provider: String, refresh: bool) -> Fut<'_, ClientResult<Value>>;
     /// `providers.test`: connection test with `api_key` (or the stored key); saves nothing.
-    fn providers_test(&self, provider: String, api_key: Option<String>) -> Fut<'_, ClientResult<Value>>;
+    fn providers_test(
+        &self,
+        provider: String,
+        api_key: Option<String>,
+    ) -> Fut<'_, ClientResult<Value>>;
     /// `secrets.set`: stores a provider key in `secrets.toml` (write-only).
     fn secrets_set(&self, provider: String, api_key: String) -> Fut<'_, ClientResult<Value>>;
     /// `usage.get`: tokens per purpose today, budget left and cost when priced.
@@ -190,10 +214,17 @@ pub trait GatewayClient: Send + Sync {
     /// `secrets.set` for a plugin `[env]` secret (`section = "env"`) or a top-level secret
     /// (`section = "top"`: `model_api_key`, `model_endpoint`, `embed_api_key`); `None` removes it.
     /// Write-only: the value is never echoed back.
-    fn secrets_set_named(&self, section: String, name: String, value: Option<String>) -> Fut<'_, ClientResult<Value>> {
+    fn secrets_set_named(
+        &self,
+        section: String,
+        name: String,
+        value: Option<String>,
+    ) -> Fut<'_, ClientResult<Value>> {
         Box::pin(async move {
             let _ = (section, name, value);
-            Err(ClientError::server("secrets.set: not supported by this client"))
+            Err(ClientError::server(
+                "secrets.set: not supported by this client",
+            ))
         })
     }
     /// Governance and observability admin methods (`approvals.list`, `people.list`, `links.*`,
@@ -202,15 +233,22 @@ pub trait GatewayClient: Send + Sync {
     fn gov_call(&self, method: String, params: Value) -> Fut<'_, ClientResult<Value>> {
         Box::pin(async move {
             let _ = params;
-            Err(ClientError::server(format!("{method}: not supported by this client")))
+            Err(ClientError::server(format!(
+                "{method}: not supported by this client"
+            )))
         })
     }
     /// Subscribes the TUI to the owner-only draft preview of its own turns (`preview.subscribe`);
     /// drafts arrive as `RuntimeEvent::Conv(ConvEvent::Preview(..))`. Returns the subscription id.
-    fn preview_subscribe(&self, tx: mpsc::UnboundedSender<RuntimeEvent>) -> Fut<'_, ClientResult<u64>> {
+    fn preview_subscribe(
+        &self,
+        tx: mpsc::UnboundedSender<RuntimeEvent>,
+    ) -> Fut<'_, ClientResult<u64>> {
         Box::pin(async move {
             let _ = tx;
-            Err(ClientError::server("preview.subscribe: not supported by this client"))
+            Err(ClientError::server(
+                "preview.subscribe: not supported by this client",
+            ))
         })
     }
     /// Ends a draft preview subscription.
@@ -228,21 +266,27 @@ pub trait GatewayClient: Send + Sync {
         })
     }
     /// Lists active and recent surface-agnostic interactions (`interactions.list`).
-    fn interactions_list(&self) -> Fut<'_, ClientResult<Vec<monoharness_gateway::InteractionSession>>> {
+    fn interactions_list(
+        &self,
+    ) -> Fut<'_, ClientResult<Vec<monoharness_gateway::InteractionSession>>> {
         Box::pin(async move { Ok(Vec::new()) })
     }
     /// Submits a user response to an open interaction (`interactions.submit`).
     fn interactions_submit(&self, params: Value) -> Fut<'_, ClientResult<Value>> {
         Box::pin(async move {
             let _ = params;
-            Err(ClientError::server("interactions.submit: not supported by this client"))
+            Err(ClientError::server(
+                "interactions.submit: not supported by this client",
+            ))
         })
     }
     /// Cancels an active interaction (`interactions.cancel`).
     fn interactions_cancel(&self, id: String) -> Fut<'_, ClientResult<Value>> {
         Box::pin(async move {
             let _ = id;
-            Err(ClientError::server("interactions.cancel: not supported by this client"))
+            Err(ClientError::server(
+                "interactions.cancel: not supported by this client",
+            ))
         })
     }
 }
@@ -252,13 +296,23 @@ pub trait GatewayClient: Send + Sync {
 // ---------------------------------------------------------------------------------------------
 
 fn decode_events_page(v: &Value) -> ClientResult<EventsPage> {
-    let events: Vec<EventRecord> = serde_json::from_value(v.get("events").cloned().unwrap_or(json!([])))
-        .map_err(|e| ClientError::server(format!("bad events payload: {e}")))?;
+    let events: Vec<EventRecord> =
+        serde_json::from_value(v.get("events").cloned().unwrap_or(json!([])))
+            .map_err(|e| ClientError::server(format!("bad events payload: {e}")))?;
     Ok(EventsPage {
-        total: v.get("total").and_then(Value::as_u64).map_or(0, |n| n as usize),
+        total: v
+            .get("total")
+            .and_then(Value::as_u64)
+            .map_or(0, |n| n as usize),
         events,
-        budget_used: v.pointer("/budget/used").and_then(Value::as_u64).unwrap_or(0),
-        budget_limit: v.pointer("/budget/limit").and_then(Value::as_u64).unwrap_or(0),
+        budget_used: v
+            .pointer("/budget/used")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        budget_limit: v
+            .pointer("/budget/limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
         cost_usd: v.pointer("/budget/cost_usd").and_then(Value::as_f64),
     })
 }
@@ -289,7 +343,12 @@ fn decode_plugins(v: &Value) -> ClientResult<Vec<PluginInfo>> {
 }
 
 fn decode_command_reply(v: &Value) -> CommandReply {
-    let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let s = |k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
     match v.get("outcome").and_then(Value::as_str) {
         Some("handled") => CommandReply::Handled(s("reply_text")),
         Some("denied") => CommandReply::Denied(s("reason")),
@@ -310,7 +369,9 @@ pub fn plugin_ui_state(state: PluginState, reason: Option<&str>, retrying: bool)
         PluginState::Starting => PluginUiState::Starting,
         PluginState::Running => PluginUiState::Running,
         PluginState::RunningElsewhere => PluginUiState::RunningElsewhere,
-        PluginState::NeedsSetup => PluginUiState::NeedsSetup(reason.unwrap_or("needs setup").to_owned()),
+        PluginState::NeedsSetup => {
+            PluginUiState::NeedsSetup(reason.unwrap_or("needs setup").to_owned())
+        }
         PluginState::Failed => {
             let r = reason.unwrap_or("failed");
             PluginUiState::Failed(if retrying {
@@ -332,7 +393,11 @@ fn plugin_event(ev: &PluginStateEvent) -> RuntimeEvent {
 /// Initial sidebar states for [`PluginInfo`] rows.
 #[must_use]
 pub fn plugin_info_state(info: &PluginInfo) -> PluginUiState {
-    plugin_ui_state(info.state, info.reason.as_deref(), info.retry_at_ms.is_some())
+    plugin_ui_state(
+        info.state,
+        info.reason.as_deref(),
+        info.retry_at_ms.is_some(),
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -393,7 +458,9 @@ fn tui_body_capabilities() -> Vec<CapabilityDescriptor> {
             places: place(),
             flags: chat_flags,
             typical_latency_ms: 0,
-            capability_schema_hash: monoharness_protocol::CapabilitySchemaHash::new("tui-chat-speak"),
+            capability_schema_hash: monoharness_protocol::CapabilitySchemaHash::new(
+                "tui-chat-speak",
+            ),
             sensed_effect: None,
         },
         CapabilityDescriptor {
@@ -782,8 +849,16 @@ impl GatewayClient for InProcessClient {
         Box::pin(async move { self.owner.models_discover(&provider, refresh).await })
     }
 
-    fn providers_test(&self, provider: String, api_key: Option<String>) -> Fut<'_, ClientResult<Value>> {
-        Box::pin(async move { self.owner.providers_test(&provider, api_key.as_deref()).await })
+    fn providers_test(
+        &self,
+        provider: String,
+        api_key: Option<String>,
+    ) -> Fut<'_, ClientResult<Value>> {
+        Box::pin(async move {
+            self.owner
+                .providers_test(&provider, api_key.as_deref())
+                .await
+        })
     }
 
     fn secrets_set(&self, provider: String, api_key: String) -> Fut<'_, ClientResult<Value>> {
@@ -794,8 +869,16 @@ impl GatewayClient for InProcessClient {
         Box::pin(async move { Ok(self.owner.usage_get()) })
     }
 
-    fn secrets_set_named(&self, section: String, name: String, value: Option<String>) -> Fut<'_, ClientResult<Value>> {
-        Box::pin(async move { self.owner.secrets_set_named(&section, &name, value.as_deref()) })
+    fn secrets_set_named(
+        &self,
+        section: String,
+        name: String,
+        value: Option<String>,
+    ) -> Fut<'_, ClientResult<Value>> {
+        Box::pin(async move {
+            self.owner
+                .secrets_set_named(&section, &name, value.as_deref())
+        })
     }
 
     fn plugins_list(&self) -> Fut<'_, ClientResult<Vec<PluginInfo>>> {
@@ -817,7 +900,9 @@ impl GatewayClient for InProcessClient {
     fn submit_turn(&self, percept: Percept) -> Fut<'_, ClientResult<usize>> {
         Box::pin(async move {
             let v = self.owner.turn_submit_percept(percept).await?;
-            Ok(v.get("effects_spawned").and_then(Value::as_u64).map_or(0, |n| n as usize))
+            Ok(v.get("effects_spawned")
+                .and_then(Value::as_u64)
+                .map_or(0, |n| n as usize))
         })
     }
 
@@ -840,7 +925,9 @@ impl GatewayClient for InProcessClient {
         Box::pin(async move { self.owner.approvals_resolve(params).await.map(|_| ()) })
     }
 
-    fn interactions_list(&self) -> Fut<'_, ClientResult<Vec<monoharness_gateway::InteractionSession>>> {
+    fn interactions_list(
+        &self,
+    ) -> Fut<'_, ClientResult<Vec<monoharness_gateway::InteractionSession>>> {
         Box::pin(async move { Ok(self.owner.interactions().list()) })
     }
 
@@ -863,11 +950,12 @@ impl GatewayClient for InProcessClient {
         place: Option<String>,
     ) -> Fut<'_, ClientResult<CommandReply>> {
         Box::pin(async move {
-            Ok(decode_command_reply(&self.owner.command_run(
-                &raw,
-                actor.as_deref(),
-                place.as_deref(),
-            )))
+            Ok(decode_command_reply(
+                &self
+                    .owner
+                    .command_run(&raw, actor.as_deref(), place.as_deref())
+                    .await,
+            ))
         })
     }
 
@@ -888,18 +976,27 @@ impl GatewayClient for InProcessClient {
         })
     }
 
-    fn preview_subscribe(&self, tx: mpsc::UnboundedSender<RuntimeEvent>) -> Fut<'_, ClientResult<u64>> {
+    fn preview_subscribe(
+        &self,
+        tx: mpsc::UnboundedSender<RuntimeEvent>,
+    ) -> Fut<'_, ClientResult<u64>> {
         Box::pin(async move {
             let mut sub = self.handle.preview().subscribe();
             let id = sub.id();
             let task = tokio::spawn(async move {
                 while let Some(ev) = sub.recv().await {
-                    if tx.send(RuntimeEvent::Conv(crate::conv::ConvEvent::Preview(ev))).is_err() {
+                    if tx
+                        .send(RuntimeEvent::Conv(crate::conv::ConvEvent::Preview(ev)))
+                        .is_err()
+                    {
                         break;
                     }
                 }
             });
-            self.preview_tasks.lock().expect("preview tasks lock").insert(id, task);
+            self.preview_tasks
+                .lock()
+                .expect("preview tasks lock")
+                .insert(id, task);
             Ok(id)
         })
     }
@@ -907,7 +1004,12 @@ impl GatewayClient for InProcessClient {
     fn preview_unsubscribe(&self, id: u64) -> Fut<'_, ClientResult<()>> {
         Box::pin(async move {
             // Aborting the forwarder drops the subscription, which removes it from the hub.
-            if let Some(t) = self.preview_tasks.lock().expect("preview tasks lock").remove(&id) {
+            if let Some(t) = self
+                .preview_tasks
+                .lock()
+                .expect("preview tasks lock")
+                .remove(&id)
+            {
                 t.abort();
             }
             self.handle.preview().unsubscribe(id);
@@ -974,9 +1076,10 @@ impl SocketClient {
         tx: mpsc::UnboundedSender<RuntimeEvent>,
     ) -> Result<Self, String> {
         let path = admin_socket_path(data_dir);
-        let stream = UnixStream::connect(&path)
-            .await
-            .map_err(|e| format!("cannot reach the gateway owner at '{}': {e}", path.display()))?;
+        let stream = UnixStream::connect(&path).await.map_err(|e| {
+            crate::locale::strings(crate::locale::UiLocale::En)
+                .cannot_reach_owner(&path.display().to_string(), &e.to_string())
+        })?;
         let (rd, wr) = stream.into_split();
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
         let clock = Arc::new(SystemClock::new());
@@ -997,7 +1100,11 @@ impl SocketClient {
             let mut line = String::new();
             loop {
                 line.clear();
-                match (&mut reader).take(4 * 1024 * 1024).read_line(&mut line).await {
+                match (&mut reader)
+                    .take(4 * 1024 * 1024)
+                    .read_line(&mut line)
+                    .await
+                {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {}
                 }
@@ -1079,9 +1186,18 @@ impl SocketClient {
         };
 
         // Subscriptions: the response arrives first; entries stream afterwards.
-        client.call("logs.subscribe", json!({ "backlog": 500 })).await.map_err(|e| e.to_string())?;
-        client.call("plugins.subscribe", json!({})).await.map_err(|e| e.to_string())?;
-        client.call("cues.subscribe", json!({})).await.map_err(|e| e.to_string())?;
+        client
+            .call("logs.subscribe", json!({ "backlog": 500 }))
+            .await
+            .map_err(|e| e.to_string())?;
+        client
+            .call("plugins.subscribe", json!({}))
+            .await
+            .map_err(|e| e.to_string())?;
+        client
+            .call("cues.subscribe", json!({}))
+            .await
+            .map_err(|e| e.to_string())?;
 
         // Attach the chat body on its own connection.
         let chat_error = match Self::attach_body(&path, tx, clock_dyn).await {
@@ -1091,7 +1207,10 @@ impl SocketClient {
             }
             Err(e) => Some(e),
         };
-        Ok(Self { chat_error, ..client })
+        Ok(Self {
+            chat_error,
+            ..client
+        })
     }
 
     async fn attach_body(
@@ -1116,7 +1235,8 @@ impl SocketClient {
             .read_line(&mut line)
             .await
             .map_err(|e| format!("body attach: {e}"))?;
-        let v: Value = serde_json::from_str(line.trim()).map_err(|e| format!("body attach: {e}"))?;
+        let v: Value =
+            serde_json::from_str(line.trim()).map_err(|e| format!("body attach: {e}"))?;
         if let Some(err) = v.get("error") {
             return Err(err
                 .get("message")
@@ -1163,7 +1283,9 @@ impl SocketClient {
         {
             let mut w = self.writer.lock().await;
             let io = |e: std::io::Error| ClientError::server(format!("admin io: {e}"));
-            w.write_all(format!("{req}\n").as_bytes()).await.map_err(io)?;
+            w.write_all(format!("{req}\n").as_bytes())
+                .await
+                .map_err(io)?;
             w.flush().await.map_err(io)?;
         }
         rx.await
@@ -1236,22 +1358,35 @@ impl GatewayClient for SocketClient {
 
     fn models_discover(&self, provider: String, refresh: bool) -> Fut<'_, ClientResult<Value>> {
         Box::pin(async move {
-            self.call("models.discover", json!({ "provider": provider, "refresh": refresh }))
-                .await
+            self.call(
+                "models.discover",
+                json!({ "provider": provider, "refresh": refresh }),
+            )
+            .await
         })
     }
 
-    fn providers_test(&self, provider: String, api_key: Option<String>) -> Fut<'_, ClientResult<Value>> {
+    fn providers_test(
+        &self,
+        provider: String,
+        api_key: Option<String>,
+    ) -> Fut<'_, ClientResult<Value>> {
         Box::pin(async move {
-            self.call("providers.test", json!({ "provider": provider, "api_key": api_key }))
-                .await
+            self.call(
+                "providers.test",
+                json!({ "provider": provider, "api_key": api_key }),
+            )
+            .await
         })
     }
 
     fn secrets_set(&self, provider: String, api_key: String) -> Fut<'_, ClientResult<Value>> {
         Box::pin(async move {
-            self.call("secrets.set", json!({ "provider": provider, "api_key": api_key }))
-                .await
+            self.call(
+                "secrets.set",
+                json!({ "provider": provider, "api_key": api_key }),
+            )
+            .await
         })
     }
 
@@ -1259,7 +1394,12 @@ impl GatewayClient for SocketClient {
         Box::pin(async move { self.call("usage.get", json!({})).await })
     }
 
-    fn secrets_set_named(&self, section: String, name: String, value: Option<String>) -> Fut<'_, ClientResult<Value>> {
+    fn secrets_set_named(
+        &self,
+        section: String,
+        name: String,
+        value: Option<String>,
+    ) -> Fut<'_, ClientResult<Value>> {
         Box::pin(async move {
             let params = if section == "env" {
                 json!({ "env": name, "value": value })
@@ -1275,16 +1415,26 @@ impl GatewayClient for SocketClient {
     }
 
     fn plugins_start(&self, id: String) -> Fut<'_, ClientResult<()>> {
-        Box::pin(async move { self.call("plugins.start", json!({ "id": id })).await.map(|_| ()) })
+        Box::pin(async move {
+            self.call("plugins.start", json!({ "id": id }))
+                .await
+                .map(|_| ())
+        })
     }
 
     fn plugins_stop(&self, id: String) -> Fut<'_, ClientResult<()>> {
-        Box::pin(async move { self.call("plugins.stop", json!({ "id": id })).await.map(|_| ()) })
+        Box::pin(async move {
+            self.call("plugins.stop", json!({ "id": id }))
+                .await
+                .map(|_| ())
+        })
     }
 
     fn plugins_restart(&self, id: String) -> Fut<'_, ClientResult<()>> {
         Box::pin(async move {
-            self.call("plugins.restart", json!({ "id": id })).await.map(|_| ())
+            self.call("plugins.restart", json!({ "id": id }))
+                .await
+                .map(|_| ())
         })
     }
 
@@ -1294,7 +1444,9 @@ impl GatewayClient for SocketClient {
             let p = serde_json::to_value(&percept)
                 .map_err(|e| ClientError::server(format!("failed to encode percept: {e}")))?;
             let v = self.call("turn.submit", json!({ "percept": p })).await?;
-            Ok(v.get("effects_spawned").and_then(Value::as_u64).map_or(0, |n| n as usize))
+            Ok(v.get("effects_spawned")
+                .and_then(Value::as_u64)
+                .map_or(0, |n| n as usize))
         })
     }
 
@@ -1323,7 +1475,9 @@ impl GatewayClient for SocketClient {
         })
     }
 
-    fn interactions_list(&self) -> Fut<'_, ClientResult<Vec<monoharness_gateway::InteractionSession>>> {
+    fn interactions_list(
+        &self,
+    ) -> Fut<'_, ClientResult<Vec<monoharness_gateway::InteractionSession>>> {
         Box::pin(async move {
             let v = self.call("interactions.list", json!({})).await?;
             let list: Vec<monoharness_gateway::InteractionSession> = v
@@ -1356,7 +1510,10 @@ impl GatewayClient for SocketClient {
         Box::pin(async move {
             Ok(decode_command_reply(
                 &self
-                    .call("commands.run", json!({ "text": raw, "actor": actor, "place": place }))
+                    .call(
+                        "commands.run",
+                        json!({ "text": raw, "actor": actor, "place": place }),
+                    )
                     .await?,
             ))
         })
@@ -1366,7 +1523,10 @@ impl GatewayClient for SocketClient {
         Box::pin(async move { self.call(&method, params).await })
     }
 
-    fn preview_subscribe(&self, tx: mpsc::UnboundedSender<RuntimeEvent>) -> Fut<'_, ClientResult<u64>> {
+    fn preview_subscribe(
+        &self,
+        tx: mpsc::UnboundedSender<RuntimeEvent>,
+    ) -> Fut<'_, ClientResult<u64>> {
         Box::pin(async move {
             // Drafts arrive on this connection as `preview.event` notifications (see the reader).
             let _ = tx;
@@ -1379,7 +1539,9 @@ impl GatewayClient for SocketClient {
 
     fn preview_unsubscribe(&self, id: u64) -> Fut<'_, ClientResult<()>> {
         Box::pin(async move {
-            self.call("preview.unsubscribe", json!({ "subscription": id })).await.map(|_| ())
+            self.call("preview.unsubscribe", json!({ "subscription": id }))
+                .await
+                .map(|_| ())
         })
     }
 
@@ -1407,19 +1569,17 @@ mod tui_body_tests {
                 action_id: monoharness_protocol::ActionId::new("act-web-1"),
                 capability_id: CapabilityId::new("web.search"),
                 places: vec![PlaceId::new(TUI_PLACE)],
-                audience: monoharness_protocol::Audience::new([monoharness_protocol::ActorId::new(
-                    "owner",
-                )]),
-                payload: monoharness_protocol::OpaquePayload::from_bytes(
-                    br#"{"query":"bitcoin"}"#,
-                ),
+                audience: monoharness_protocol::Audience::new([
+                    monoharness_protocol::ActorId::new("owner"),
+                ]),
+                payload: monoharness_protocol::OpaquePayload::from_bytes(br#"{"query":"bitcoin"}"#),
                 timeout_ms: Some(1_000),
                 h_act: None,
             },
         );
         let line = serde_json::to_string(&req).expect("req json");
-        let resp_line = handle_tui_waist2_line(&line, &tx, Time::from_millis(1_000))
-            .expect("response line");
+        let resp_line =
+            handle_tui_waist2_line(&line, &tx, Time::from_millis(1_000)).expect("response line");
         let resp: monoharness_protocol::Waist2Response<ActionExecuteResult> =
             serde_json::from_str(&resp_line).expect("parse response");
         let res = resp.result.expect("result");
@@ -1442,18 +1602,18 @@ mod tui_body_tests {
         assert!(!fell_back);
         assert_eq!(decoded, expected);
 
-        let fallback = decode_config_schema_rpc(
-            Err(ClientError::new(-32601, "Method not found")),
-            || fell_back = true,
-        )
-        .expect("fallback on -32601");
+        let fallback =
+            decode_config_schema_rpc(Err(ClientError::new(-32601, "Method not found")), || {
+                fell_back = true
+            })
+            .expect("fallback on -32601");
         assert!(fell_back);
         assert_eq!(fallback, expected);
 
-        let other_err = decode_config_schema_rpc(
-            Err(ClientError::server("internal error")),
-            || panic!("must not fall back on non--32601 errors"),
-        );
+        let other_err =
+            decode_config_schema_rpc(Err(ClientError::server("internal error")), || {
+                panic!("must not fall back on non--32601 errors")
+            });
         assert!(other_err.is_err());
     }
 }

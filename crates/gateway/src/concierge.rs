@@ -132,7 +132,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
         ),
         make_descriptor(
             CAP_PLUGIN_MANAGE,
-            "Discover, register/install, unregister/remove, run self-described setup steps, enable, disable, start, stop, restart, or inspect any plugin (built-in preset or custom binary). JSON payload: {\"action\": \"discover|list|status|register|install|unregister|remove|setup|enable|disable|start|stop|restart\", \"plugin_id\"?: \"<id>\", \"step_id\"?: \"<step>\", \"kind\"?: \"adapter|capability\", \"command\"?: \"<bin>\", \"args\"?: [...], \"params\"?: {...}}.",
+            "Discover, register/install, unregister/remove, run self-described setup steps, enable, disable, start, stop, restart, or inspect any plugin (built-in preset or custom binary). Sequencing: setup/enable/start on an unregistered built-in preset auto-registers it first; to install a preset in one shot use action=register or install. JSON payload: {\"action\": \"discover|list|status|register|install|unregister|remove|setup|enable|disable|start|stop|restart\", \"plugin_id\"?: \"<id>\", \"step_id\"?: \"<step>\", \"kind\"?: \"adapter|capability\", \"command\"?: \"<bin>\", \"args\"?: [...], \"params\"?: {...}}.",
             true,
             150,
         ),
@@ -1195,6 +1195,43 @@ fn insert_nested(map: &mut Map<String, Value>, segments: &[String], val: Value) 
 // Task 3.4: system.plugin_manage
 // ---------------------------------------------------------------------------
 
+/// Auto-registers a built-in preset through the exact register path
+/// (preset entry shape, `config_apply`, snapshot re-read) and returns
+/// its effective config. `None` for non-presets or apply failures, so
+/// callers keep today's UNKNOWN_PLUGIN refusal for custom plugins.
+async fn auto_register_preset(
+    owner: &GatewayOwner,
+    args: &serde_json::Map<String, Value>,
+    pid: &str,
+) -> Option<crate::config::PluginConfig> {
+    let preset = crate::plugin_presets::find_plugin_preset(pid)?;
+    let cmd = crate::plugin_presets::resolve_builtin_command(&preset).0;
+    let custom_args: Option<Vec<String>> = args
+        .get("args")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+    let final_args = custom_args.unwrap_or(preset.default_args);
+    let ready_by_default = !preset.needs_pairing && preset.secret_hints.is_empty();
+    let enabled = args
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(ready_by_default);
+    let entry = json!({
+        "kind": preset.kind.as_str(),
+        "enabled": enabled,
+        "transport": "stdio",
+        "command": cmd,
+        "args": final_args,
+    });
+    let patch = json!({ "plugins": { pid: entry } });
+    owner.config_apply(&patch).await.ok()?;
+    owner
+        .config_snapshot()
+        .effective_plugins()
+        .into_iter()
+        .find(|p| p.id == pid)
+}
+
 async fn handle_plugin_manage(
     owner: &GatewayOwner,
     payload: &[u8],
@@ -1290,7 +1327,7 @@ async fn handle_plugin_manage(
                 );
             }
             let plugin_entry = if let Some(preset) = crate::plugin_presets::find_plugin_preset(pid) {
-                let cmd = crate::plugin_presets::resolve_builtin_command(&preset);
+                let cmd = crate::plugin_presets::resolve_builtin_command(&preset).0;
                 let custom_args: Option<Vec<String>> = args
                     .get("args")
                     .and_then(Value::as_array)
@@ -1439,16 +1476,25 @@ async fn handle_plugin_manage(
                     }),
                 );
             };
-            let Some(p) = configured.iter().find(|p| p.id == pid) else {
-                return refuse(
-                    "UNKNOWN_PLUGIN",
-                    json!({
-                        "code": "UNKNOWN_PLUGIN",
-                        "plugin_id": pid,
-                        "message": format!("plugin '{pid}' is not registered yet; call system.plugin_manage action='register' first"),
-                    }),
-                );
-            };
+            let mut owned_registered: Option<crate::config::PluginConfig> = None;
+            if !configured.iter().any(|p| p.id == pid) {
+                owned_registered = auto_register_preset(owner, &args, pid).await;
+                if owned_registered.is_none() {
+                    return refuse(
+                        "UNKNOWN_PLUGIN",
+                        json!({
+                            "code": "UNKNOWN_PLUGIN",
+                            "plugin_id": pid,
+                            "message": format!("plugin '{pid}' is not registered yet; call system.plugin_manage action='register' first"),
+                        }),
+                    );
+                }
+            }
+            let p = configured
+                .iter()
+                .find(|p| p.id == pid)
+                .or(owned_registered.as_ref())
+                .expect("registered or refused above");
             let env_ctx = owner.plugin_env_context();
             let readiness = crate::readiness::probe_plugin_setup(p, &env_ctx).await;
             let steps = readiness.effective_setup_steps(pid);
@@ -1648,7 +1694,15 @@ async fn handle_plugin_manage(
                     }),
                 );
             };
-            let Some(p) = configured.iter().find(|p| p.id == pid) else {
+            let mut owned_registered: Option<crate::config::PluginConfig> = None;
+            if !configured.iter().any(|p| p.id == pid) && matches!(action, "enable" | "start") {
+                owned_registered = auto_register_preset(owner, &args, pid).await;
+            }
+            let Some(p) = configured
+                .iter()
+                .find(|p| p.id == pid)
+                .or(owned_registered.as_ref())
+            else {
                 return refuse(
                     "UNKNOWN_PLUGIN",
                     json!({

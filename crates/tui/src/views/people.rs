@@ -77,13 +77,24 @@ fn words(text: &str) -> Vec<&str> {
 
 /// `links.initiate` from the typed text: with a preselected primary account the text is
 /// `secondary_body secondary_account`, otherwise all four words.
-pub fn initiate_request(primary: Option<(String, String)>, text: &str) -> Result<GovRequest, String> {
+pub fn initiate_request(
+    primary: Option<(String, String)>,
+    text: &str,
+) -> Result<GovRequest, String> {
     let w = words(text);
     let (p, s) = match (primary, w.as_slice()) {
         (Some(p), [sb, sa]) => (p, ((*sb).to_owned(), (*sa).to_owned())),
-        (None, [pb, pa, sb, sa]) => (((*pb).to_owned(), (*pa).to_owned()), ((*sb).to_owned(), (*sa).to_owned())),
+        (None, [pb, pa, sb, sa]) => (
+            ((*pb).to_owned(), (*pa).to_owned()),
+            ((*sb).to_owned(), (*sa).to_owned()),
+        ),
         (Some(_), _) => return Err("Enter: <secondary body> <secondary account>".to_owned()),
-        (None, _) => return Err("Enter: <primary body> <primary account> <secondary body> <secondary account>".to_owned()),
+        (None, _) => {
+            return Err(
+                "Enter: <primary body> <primary account> <secondary body> <secondary account>"
+                    .to_owned(),
+            );
+        }
     };
     Ok(GovRequest::new(
         GovTag::LinkInitiate,
@@ -115,7 +126,10 @@ pub fn initiate_instructions(v: &Value) -> Detail {
         format!("challenge id: {}", jstr(v, "challenge_id")),
         format!("primary actor: {}", jstr(v, "primary_actor")),
         format!("secondary actor: {}", jstr(v, "secondary_actor")),
-        format!("expires at (ms): {}", v.get("expires_at_ms").and_then(Value::as_u64).unwrap_or(0)),
+        format!(
+            "expires at (ms): {}",
+            v.get("expires_at_ms").and_then(Value::as_u64).unwrap_or(0)
+        ),
     ];
     if let Some(n) = v.get("nonce_1").and_then(Value::as_str) {
         lines.push(format!("nonce 1 (send to the primary account): {n}"));
@@ -126,14 +140,22 @@ pub fn initiate_instructions(v: &Value) -> Detail {
     lines.push(String::new());
     lines.push("Deliver each nonce out of band, then press v and enter:".to_owned());
     lines.push("  <challenge id> <nonce 1> <nonce 2> [owner]".to_owned());
-    Detail { title: "Link challenge issued".to_owned(), lines, offset: 0 }
+    Detail {
+        title: "Link challenge issued".to_owned(),
+        lines,
+        offset: 0,
+    }
 }
 
 #[must_use]
 pub fn link_result_line(v: &Value) -> String {
     match v.get("status").and_then(Value::as_str) {
         Some("linked") => format!("linked actor={}", jstr(v, "actor_id")),
-        Some("unlinked") => format!("unlinked ({}, {})", jstr(v, "body_id"), jstr(v, "account_id")),
+        Some("unlinked") => format!(
+            "unlinked ({}, {})",
+            jstr(v, "body_id"),
+            jstr(v, "account_id")
+        ),
         _ => v.to_string(),
     }
 }
@@ -153,12 +175,20 @@ impl PeopleView {
                         roles: p
                             .get("roles")
                             .and_then(Value::as_array)
-                            .map(|r| r.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect())
+                            .map(|r| {
+                                r.iter()
+                                    .filter_map(|x| x.as_str().map(str::to_owned))
+                                    .collect()
+                            })
                             .unwrap_or_default(),
                         accounts: p
                             .get("accounts")
                             .and_then(Value::as_array)
-                            .map(|r| r.iter().map(|x| (jstr(x, "body_id"), jstr(x, "account_id"))).collect())
+                            .map(|r| {
+                                r.iter()
+                                    .map(|x| (jstr(x, "body_id"), jstr(x, "account_id")))
+                                    .collect()
+                            })
                             .unwrap_or_default(),
                     })
                     .collect()
@@ -173,12 +203,18 @@ impl PeopleView {
                         body_id: jstr(l, "body_id"),
                         account_id: jstr(l, "account_id"),
                         to_actor: jstr(l, "to_actor"),
-                        owner_confirmed: l.get("owner_confirmed").and_then(Value::as_bool).unwrap_or(false),
+                        owner_confirmed: l
+                            .get("owner_confirmed")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
                     })
                     .collect()
             })
             .unwrap_or_default();
-        self.fallback_role = v.get("fallback_role").and_then(Value::as_str).map(str::to_owned);
+        self.fallback_role = v
+            .get("fallback_role")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         self.loaded = true;
         let total = self.items().len();
         self.nav.clamp(total);
@@ -234,8 +270,16 @@ impl PeopleView {
     /// Persons as listed: while no `[[person]]` is the owner the implicit owner is shown first.
     fn shown_persons(&self) -> Vec<Person> {
         let mut v = Vec::new();
-        if self.loaded && !self.persons.iter().any(|p| p.is_owner) && !self.persons.iter().any(|p| p.actor_id == IMPLICIT_OWNER) {
-            v.push(Person { actor_id: IMPLICIT_OWNER.to_owned(), is_owner: true, roles: Vec::new(), accounts: Vec::new() });
+        if self.loaded
+            && !self.persons.iter().any(|p| p.is_owner)
+            && !self.persons.iter().any(|p| p.actor_id == IMPLICIT_OWNER)
+        {
+            v.push(Person {
+                actor_id: IMPLICIT_OWNER.to_owned(),
+                is_owner: true,
+                roles: Vec::new(),
+                accounts: Vec::new(),
+            });
         }
         v.extend(self.persons.iter().cloned());
         v
@@ -244,7 +288,11 @@ impl PeopleView {
     /// The request that writes `edit`, or why it cannot be.
     pub fn edit_request(&self, edit: &PeopleEdit) -> Result<GovRequest, String> {
         let next = people_editor::apply(&self.specs(), edit)?;
-        Ok(GovRequest::new(GovTag::PeopleApply, "config.apply", &json!({ "patch": people_editor::patch(&next) })))
+        Ok(GovRequest::new(
+            GovTag::PeopleApply,
+            "config.apply",
+            &json!({ "patch": people_editor::patch(&next) }),
+        ))
     }
 
     /// Finishes a people prompt into the request that applies it.
@@ -255,22 +303,39 @@ impl PeopleView {
                 let [id, rest @ ..] = w.as_slice() else {
                     return Err("Enter: <actor id> [roles, comma separated]".to_owned());
                 };
-                PeopleEdit::Create { actor_id: (*id).to_owned(), roles: people_editor::parse_roles(&rest.join(" ")), account: None }
+                PeopleEdit::Create {
+                    actor_id: (*id).to_owned(),
+                    roles: people_editor::parse_roles(&rest.join(" ")),
+                    account: None,
+                }
             }
             PromptFor::PersonAddAccount { actor } => match w.as_slice() {
-                [b, a] => PeopleEdit::AddAccount { actor_id: actor.clone(), account: ((*b).to_owned(), (*a).to_owned()) },
+                [b, a] => PeopleEdit::AddAccount {
+                    actor_id: actor.clone(),
+                    account: ((*b).to_owned(), (*a).to_owned()),
+                },
                 _ => return Err("Enter: <body id> <account id>".to_owned()),
             },
-            PromptFor::PersonRoles { actor } => PeopleEdit::SetRoles { actor_id: actor.clone(), roles: people_editor::parse_roles(text) },
+            PromptFor::PersonRoles { actor } => PeopleEdit::SetRoles {
+                actor_id: actor.clone(),
+                roles: people_editor::parse_roles(text),
+            },
             PromptFor::PersonFromRecent { body, account } => {
                 let [id, rest @ ..] = w.as_slice() else {
                     return Err("Enter: <actor id> [roles, comma separated]".to_owned());
                 };
                 let acct = (body.clone(), account.clone());
                 if self.persons.iter().any(|p| p.actor_id == *id) || *id == IMPLICIT_OWNER {
-                    PeopleEdit::AddAccount { actor_id: (*id).to_owned(), account: acct }
+                    PeopleEdit::AddAccount {
+                        actor_id: (*id).to_owned(),
+                        account: acct,
+                    }
                 } else {
-                    PeopleEdit::Create { actor_id: (*id).to_owned(), roles: people_editor::parse_roles(&rest.join(" ")), account: Some(acct) }
+                    PeopleEdit::Create {
+                        actor_id: (*id).to_owned(),
+                        roles: people_editor::parse_roles(&rest.join(" ")),
+                        account: Some(acct),
+                    }
                 }
             }
             _ => return Err("not a people prompt".to_owned()),
@@ -282,27 +347,45 @@ impl PeopleView {
         let mut out = Vec::new();
         for p in &self.shown_persons() {
             let roles = if p.roles.is_empty() {
-                self.fallback_role.as_ref().map_or_else(|| "no role".to_owned(), |f| format!("{f} (fallback)"))
+                self.fallback_role
+                    .as_ref()
+                    .map_or_else(|| "no role".to_owned(), |f| format!("{f} (fallback)"))
             } else {
                 p.roles.join(", ")
             };
             out.push((
                 Row::new(
-                    format!("{}{}   roles: {roles}", p.actor_id, if p.is_owner { "  [owner]" } else { "" }),
+                    format!(
+                        "{}{}   roles: {roles}",
+                        p.actor_id,
+                        if p.is_owner { "  [owner]" } else { "" }
+                    ),
                     Tone::Head,
                 ),
                 Item::Person(p.actor_id.clone()),
             ));
             for (b, a) in &p.accounts {
-                out.push((Row::new(format!("    {b}  {a}"), Tone::Normal), Item::Account(p.actor_id.clone(), b.clone(), a.clone())));
+                out.push((
+                    Row::new(format!("    {b}  {a}"), Tone::Normal),
+                    Item::Account(p.actor_id.clone(), b.clone(), a.clone()),
+                ));
             }
         }
         if !self.recent.is_empty() {
-            out.push((Row::new("Recent senders (guests): Enter or a registers one", Tone::Head), Item::Other));
+            out.push((
+                Row::new(
+                    "Recent senders (guests): Enter or a registers one",
+                    Tone::Head,
+                ),
+                Item::Other,
+            ));
         }
         for (i, r) in self.recent.iter().enumerate() {
             out.push((
-                Row::new(format!("    {}  {}   ({} msg)", r.body_id, r.account_id, r.count), Tone::Warn),
+                Row::new(
+                    format!("    {}  {}   ({} msg)", r.body_id, r.account_id, r.count),
+                    Tone::Warn,
+                ),
                 Item::Recent(i),
             ));
         }
@@ -317,7 +400,11 @@ impl PeopleView {
                         l.body_id,
                         l.account_id,
                         l.to_actor,
-                        if l.owner_confirmed { "  (owner confirmed)" } else { "" }
+                        if l.owner_confirmed {
+                            "  (owner confirmed)"
+                        } else {
+                            ""
+                        }
                     ),
                     Tone::Good,
                 ),
@@ -372,14 +459,28 @@ impl PeopleView {
             return Vec::new();
         }
         let cur = items.get(self.nav.selected).map(|(_, i)| i.clone());
-        let ask = |label: String, text: String, purpose: PromptFor| Prompt { label, text, purpose };
-        let first_recent = self.recent.first().map(|r| format!("{} {}", r.body_id, r.account_id)).unwrap_or_default();
+        let ask = |label: String, text: String, purpose: PromptFor| Prompt {
+            label,
+            text,
+            purpose,
+        };
+        let first_recent = self
+            .recent
+            .first()
+            .map(|r| format!("{} {}", r.body_id, r.account_id))
+            .unwrap_or_default();
         match key.code {
             KeyCode::Char('n') => {
-                *prompt = Some(ask("new person (actor id [roles])".to_owned(), String::new(), PromptFor::PersonCreate));
+                *prompt = Some(ask(
+                    "new person (actor id [roles])".to_owned(),
+                    String::new(),
+                    PromptFor::PersonCreate,
+                ));
             }
             KeyCode::Char('a') | KeyCode::Enter => match cur.clone() {
-                Some(Item::Person(actor) | Item::Account(actor, _, _)) if key.code == KeyCode::Char('a') => {
+                Some(Item::Person(actor) | Item::Account(actor, _, _))
+                    if key.code == KeyCode::Char('a') =>
+                {
                     *prompt = Some(ask(
                         format!("add account to {actor} (body account)"),
                         first_recent,
@@ -391,7 +492,10 @@ impl PeopleView {
                         *prompt = Some(ask(
                             format!("register {} {} (actor id [roles])", r.body_id, r.account_id),
                             String::new(),
-                            PromptFor::PersonFromRecent { body: r.body_id.clone(), account: r.account_id.clone() },
+                            PromptFor::PersonFromRecent {
+                                body: r.body_id.clone(),
+                                account: r.account_id.clone(),
+                            },
                         ));
                     }
                 }
@@ -406,18 +510,31 @@ impl PeopleView {
             }
             KeyCode::Char('e') => {
                 if let Some(Item::Person(actor)) = cur.clone() {
-                    let held = self.persons.iter().find(|p| p.actor_id == actor).map(|p| p.roles.join(", ")).unwrap_or_default();
-                    *prompt = Some(ask(format!("roles of {actor} (comma separated)"), held, PromptFor::PersonRoles { actor }));
+                    let held = self
+                        .persons
+                        .iter()
+                        .find(|p| p.actor_id == actor)
+                        .map(|p| p.roles.join(", "))
+                        .unwrap_or_default();
+                    *prompt = Some(ask(
+                        format!("roles of {actor} (comma separated)"),
+                        held,
+                        PromptFor::PersonRoles { actor },
+                    ));
                 }
             }
             KeyCode::Char('d') => match cur.clone() {
                 Some(Item::Person(actor)) => {
-                    self.confirm_edit = Some((format!("Delete person {actor}?"), PeopleEdit::Delete(actor)));
+                    self.confirm_edit =
+                        Some((format!("Delete person {actor}?"), PeopleEdit::Delete(actor)));
                 }
                 Some(Item::Account(actor, b, a)) => {
                     self.confirm_edit = Some((
                         format!("Remove {b} {a} from {actor}?"),
-                        PeopleEdit::RemoveAccount { actor_id: actor, account: (b, a) },
+                        PeopleEdit::RemoveAccount {
+                            actor_id: actor,
+                            account: (b, a),
+                        },
                     ));
                 }
                 _ => {}
@@ -467,12 +584,20 @@ impl PeopleView {
         };
         ViewModel {
             title: "People & links".to_owned(),
-            header: format!("{} persons, {} active links", self.persons.len(), self.links.len()),
+            header: format!(
+                "{} persons, {} active links",
+                self.persons.len(),
+                self.links.len()
+            ),
             rows: items.into_iter().map(|(r, _)| r).collect(),
             selected: Some(self.nav.selected),
             offset: self.nav.offset,
             footer,
-            empty: if self.loaded { "No persons configured.".to_owned() } else { "Loading...".to_owned() },
+            empty: if self.loaded {
+                "No persons configured.".to_owned()
+            } else {
+                "Loading...".to_owned()
+            },
         }
     }
 }

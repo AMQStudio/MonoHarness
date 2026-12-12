@@ -8,15 +8,17 @@ use std::sync::{Arc, Mutex};
 
 use monoharness_core::{
     ContextPlan, ContextSegment, ContextSlotKind, Core, CoreConfig, CoreError, DoorDecision,
-    Effect, EventKind, EventRecord, Input, ModelPurpose, NumericFeatures, QueueClass,
-    QueueOverflow, Store, StoreError, ThreeClassQueue, enforce_context_budget, segment_from_event,
+    Effect, EventKind, EventRecord, ExpectationBook, Input, ModelPurpose, NumericFeatures,
+    QueueClass, QueueOverflow, Store, StoreError, ThreeClassQueue, enforce_context_budget,
+    segment_from_event,
 };
 use monoharness_protocol::{
-    ActorId, ApprovalResolveParams, ApprovalResolveResult, Audience, BodyId, EventId,
+    ActorId, ApprovalResolveParams, ApprovalResolveResult, Audience, BodyId, EventId, ExpectKind,
     OpaquePayload, OriginActor, PlaceId, Taint, Time, Waist2Error,
 };
 use monoharness_reason::{ModelProvider, SecretString, TokenUsage};
 use monoharness_store::{ConfigLoadError, SegmentedStore, StoreConfig};
+use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::clock::Clock;
@@ -167,7 +169,13 @@ impl IngressQueue {
                 let mut q = self.queue.lock_unpoisoned("ingress queue lock");
                 if q.class_len(class) < class.capacity() {
                     let item = opt_input.take().expect("input present before push");
-                    q.push(class, IngressEnvelope { input: item, ack: None })?;
+                    q.push(
+                        class,
+                        IngressEnvelope {
+                            input: item,
+                            ack: None,
+                        },
+                    )?;
                     drop(q);
                     self.notify.notify_one();
                     return Ok(class);
@@ -235,6 +243,49 @@ impl IngressQueue {
     }
 }
 
+/// One active promise expectation projected for clients (`promises.list`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromiseListItem {
+    /// Expectation event id as a decimal string.
+    pub id: String,
+    /// Due time (epoch ms).
+    pub due_ms: u64,
+    /// Expiry time (epoch ms).
+    pub expiry_ms: u64,
+    /// Due time reached (stored flag or `now >= due_ms`) while still active.
+    pub overdue: bool,
+    /// Core already woke this expectation at its due time.
+    pub due_woken: bool,
+    /// Places the promise is bound to (TUI chats map by `place_id`).
+    pub places: Vec<String>,
+    /// People the promise involves.
+    pub people: Vec<String>,
+    /// Expectation condition text (label source; clients truncate).
+    pub condition: String,
+}
+
+/// Projects active Promise-kind expectations from the book, sorted by due.
+#[must_use]
+pub fn promise_list_items(book: &ExpectationBook, now_ms: u64) -> Vec<PromiseListItem> {
+    let mut items: Vec<PromiseListItem> = book
+        .expectations
+        .values()
+        .filter(|r| r.kind == ExpectKind::Promise && r.is_active())
+        .map(|r| PromiseListItem {
+            id: r.expectation_id.as_u64().to_string(),
+            due_ms: r.due_ms.as_millis(),
+            expiry_ms: r.expiry_ms.as_millis(),
+            overdue: r.is_overdue || now_ms >= r.due_ms.as_millis(),
+            due_woken: r.due_woken,
+            places: r.places.iter().map(|p| p.as_str().to_owned()).collect(),
+            people: r.people.iter().map(|a| a.as_str().to_owned()).collect(),
+            condition: r.condition.clone(),
+        })
+        .collect();
+    items.sort_by_key(|i| i.due_ms);
+    items
+}
+
 pub(crate) enum ControlCommand {
     ReadEvents {
         reply: oneshot::Sender<Result<Vec<EventRecord>, GatewayError>>,
@@ -246,6 +297,21 @@ pub(crate) enum ControlCommand {
     },
     NextDue {
         reply: oneshot::Sender<Option<Time>>,
+    },
+    ListPromises {
+        reply: oneshot::Sender<Result<Vec<PromiseListItem>, GatewayError>>,
+    },
+    MemoryInventory {
+        actors: Option<Vec<ActorId>>,
+        reply: oneshot::Sender<Result<u64, GatewayError>>,
+    },
+    ListStoreActors {
+        reply: oneshot::Sender<Result<Vec<ActorId>, GatewayError>>,
+    },
+    HardForget {
+        actors: Vec<ActorId>,
+        reason: String,
+        reply: oneshot::Sender<Result<monoharness_core::HardForgetReport, GatewayError>>,
     },
     ResolveApproval {
         params: Box<ApprovalResolveParams>,
@@ -535,6 +601,56 @@ impl GatewayHandle {
         rx.await.map_err(|_| GatewayError::OwnerExited)
     }
 
+    /// Lists active promise expectations via the owner task.
+    pub async fn promises_list(&self) -> Result<Vec<PromiseListItem>, GatewayError> {
+        let (tx, rx) = oneshot::channel();
+        self.control_tx
+            .send(ControlCommand::ListPromises { reply: tx })
+            .await
+            .map_err(|_| GatewayError::OwnerExited)?;
+        rx.await.map_err(|_| GatewayError::OwnerExited)?
+    }
+
+    /// Erasable-event count for `actors` (`None` = all) via the owner task.
+    pub async fn memory_inventory(
+        &self,
+        actors: Option<Vec<ActorId>>,
+    ) -> Result<u64, GatewayError> {
+        let (tx, rx) = oneshot::channel();
+        self.control_tx
+            .send(ControlCommand::MemoryInventory { actors, reply: tx })
+            .await
+            .map_err(|_| GatewayError::OwnerExited)?;
+        rx.await.map_err(|_| GatewayError::OwnerExited)?
+    }
+
+    /// Distinct actors present in the store via the owner task.
+    pub async fn list_store_actors(&self) -> Result<Vec<ActorId>, GatewayError> {
+        let (tx, rx) = oneshot::channel();
+        self.control_tx
+            .send(ControlCommand::ListStoreActors { reply: tx })
+            .await
+            .map_err(|_| GatewayError::OwnerExited)?;
+        rx.await.map_err(|_| GatewayError::OwnerExited)?
+    }
+
+    /// Physical `hard_forget` scrub + core projection purge via the owner task.
+    pub async fn hard_forget(
+        &self,
+        actors: Vec<ActorId>,
+        reason: String,
+    ) -> Result<monoharness_core::HardForgetReport, GatewayError> {
+        let (tx, rx) = oneshot::channel();
+        self.control_tx
+            .send(ControlCommand::HardForget {
+                actors,
+                reason,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| GatewayError::OwnerExited)?;
+        rx.await.map_err(|_| GatewayError::OwnerExited)?
+    }
     /// Registers a `BodyId` as an attested out-of-band owner control channel for `approval/resolve`.
     pub fn register_out_of_band_control_body(&self, body_id: BodyId) {
         self.router.register_out_of_band_control_body(body_id);
@@ -809,12 +925,16 @@ impl GatewayRuntime {
 
         let (control_tx, control_rx) = mpsc::channel(DEFAULT_BOUNDED_QUEUE_CAP);
         router.set_control_tx(control_tx.clone());
-        router.set_command_context(crate::percept_commands::CommandContext::from_config(&config));
+        router.set_command_context(crate::percept_commands::CommandContext::from_config(
+            &config,
+        ));
+        let promises_snapshot: Arc<Mutex<Vec<PromiseListItem>>> = Arc::new(Mutex::new(Vec::new()));
         router.set_command_runtime(crate::waist2::CommandRuntimeHandles {
             live_model: live_model.clone(),
             budget: budget.clone(),
             render_cfg: model_exec.render_cfg_handle(),
             last_wake_stats: Arc::clone(&last_wake_stats),
+            promises: Arc::clone(&promises_snapshot),
         });
         let (ready_tx, ready_rx) = oneshot::channel();
         let ownership_stats = OwnershipStats::default();
@@ -834,6 +954,7 @@ impl GatewayRuntime {
             burst_debounce_ms: config.runtime.burst_debounce_ms,
             burst_max_wait_ms: config.runtime.burst_max_wait_ms,
             soul_language: config.soul.language.clone(),
+            promises_snapshot: Arc::clone(&promises_snapshot),
         };
 
         let owner_join = tokio::spawn(async move {
@@ -921,7 +1042,15 @@ impl GatewayRuntime {
         D: DoorController + 'static,
     {
         let loaded_cfg = config.load_core_config()?;
-        Self::start(config, secrets, open_store, loaded_cfg.config, doors, options).await
+        Self::start(
+            config,
+            secrets,
+            open_store,
+            loaded_cfg.config,
+            doors,
+            options,
+        )
+        .await
     }
 
     /// Convenience starter opening a durable [`SegmentedStore`] rooted at `store_dir` and
@@ -937,7 +1066,15 @@ impl GatewayRuntime {
         D: DoorController + 'static,
     {
         let loaded_cfg = config.load_core_config()?;
-        Self::start_segmented(config, secrets, store_dir, loaded_cfg.config, doors, options).await
+        Self::start_segmented(
+            config,
+            secrets,
+            store_dir,
+            loaded_cfg.config,
+            doors,
+            options,
+        )
+        .await
     }
 
     /// Returns a cloneable [`GatewayHandle`].
@@ -973,6 +1110,7 @@ struct OwnerTaskContext<D: DoorController> {
     burst_debounce_ms: u64,
     burst_max_wait_ms: u64,
     soul_language: String,
+    promises_snapshot: Arc<Mutex<Vec<PromiseListItem>>>,
 }
 
 struct IngressCloseGuard(IngressQueue);
@@ -986,10 +1124,11 @@ impl Drop for IngressCloseGuard {
 type WakeKey = (PlaceId, Vec<ActorId>);
 
 fn wake_key_for_plan(plan: &ContextPlan) -> Option<WakeKey> {
-    let place = plan
-        .place
-        .clone()
-        .or_else(|| plan.visible_scope.as_ref().and_then(|s| s.target_place.clone()))?;
+    let place = plan.place.clone().or_else(|| {
+        plan.visible_scope
+            .as_ref()
+            .and_then(|s| s.target_place.clone())
+    })?;
     let mut members: Vec<ActorId> = plan
         .visible_scope
         .as_ref()
@@ -1083,7 +1222,9 @@ impl WakeCoordinator {
             .iter()
             .filter(|(_, slot)| {
                 slot.active_request_id.is_none()
-                    && slot.debounce_deadline.is_some_and(|deadline| deadline <= now)
+                    && slot
+                        .debounce_deadline
+                        .is_some_and(|deadline| deadline <= now)
             })
             .map(|(k, _)| k.clone())
             .collect();
@@ -1387,48 +1528,50 @@ fn persist_door_approval_events<S: Store, D: DoorController>(
 ) {
     let events = ctx.doors.take_pending_approval_events();
     for ev in events {
-        let held_prompt = serde_json::from_slice::<monoharness_valve::ApprovalLogRecord>(
-            ev.payload.as_bytes(),
-        )
-        .ok()
-        .and_then(|rec| match rec {
-            monoharness_valve::ApprovalLogRecord::Held { pending, .. } => {
-                let prompt_place = ctx
-                    .model_exec
-                    .last_wake_context_stats()
-                    .and_then(|s| s.place)
-                    .or_else(|| pending.places.first().cloned())
-                    .unwrap_or_else(|| ev.place.clone());
-                let summary = pending
-                    .reason
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|r| {
-                        !r.is_empty()
-                            && *r != monoharness_valve::ValveReasonTag::PendingApproval.as_str()
-                            && *r != monoharness_valve::ValveReasonTag::TaintBlocked.as_str()
-                    })
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| {
-                        format!(
-                            "Approve {} ({})",
-                            pending.capability_id.as_str(),
-                            pending.action_id.as_str()
-                        )
-                    });
-                let req = crate::waist2::ApprovalPromptRequest {
-                    action_id: pending.action_id.clone(),
-                    h_act: pending.h_act.clone(),
-                    state_epoch: pending.state_epoch,
-                    capability_id: pending.capability_id.clone(),
-                    target_places: pending.places.clone(),
-                    summary,
-                    expires_at_ms: pending.expires_at_ms,
-                };
-                Some((prompt_place, ev.audience.clone(), req))
-            }
-            _ => None,
-        });
+        let held_prompt =
+            serde_json::from_slice::<monoharness_valve::ApprovalLogRecord>(ev.payload.as_bytes())
+                .ok()
+                .and_then(|rec| match rec {
+                    monoharness_valve::ApprovalLogRecord::Held { pending, .. } => {
+                        let prompt_place = ctx
+                            .model_exec
+                            .last_wake_context_stats()
+                            .and_then(|s| s.place)
+                            .or_else(|| pending.places.first().cloned())
+                            .unwrap_or_else(|| ev.place.clone());
+                        let summary = pending
+                            .reason
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|r| {
+                                !r.is_empty()
+                                    && *r
+                                        != monoharness_valve::ValveReasonTag::PendingApproval
+                                            .as_str()
+                                    && *r
+                                        != monoharness_valve::ValveReasonTag::TaintBlocked.as_str()
+                            })
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| {
+                                format!(
+                                    "Approve {} ({})",
+                                    pending.capability_id.as_str(),
+                                    pending.action_id.as_str()
+                                )
+                            });
+                        let req = crate::waist2::ApprovalPromptRequest {
+                            action_id: pending.action_id.clone(),
+                            h_act: pending.h_act.clone(),
+                            state_epoch: pending.state_epoch,
+                            capability_id: pending.capability_id.clone(),
+                            target_places: pending.places.clone(),
+                            summary,
+                            expires_at_ms: pending.expires_at_ms,
+                        };
+                        Some((prompt_place, ev.audience.clone(), req))
+                    }
+                    _ => None,
+                });
 
         if let Err(err) = core.store_mut().append(ev) {
             ctx.diagnostics.log(
@@ -1488,7 +1631,52 @@ fn handle_control_command<S: Store, D: DoorController>(
             false
         }
         ControlCommand::NextDue { reply } => {
+            let now_ms = ctx.clock.now().as_millis();
+            *ctx.promises_snapshot
+                .lock_unpoisoned("promises snapshot lock") =
+                promise_list_items(&core.state().expectation_book, now_ms);
             let _ = reply.send(core.next_due());
+            false
+        }
+        ControlCommand::ListPromises { reply } => {
+            let now_ms = ctx.clock.now().as_millis();
+            let items = promise_list_items(&core.state().expectation_book, now_ms);
+            *ctx.promises_snapshot
+                .lock_unpoisoned("promises snapshot lock") = items.clone();
+            let _ = reply.send(Ok(items));
+            false
+        }
+        ControlCommand::MemoryInventory { actors, reply } => {
+            let res = core
+                .store()
+                .inventory_events(actors.as_deref())
+                .map_err(GatewayError::from);
+            let _ = reply.send(res);
+            false
+        }
+        ControlCommand::ListStoreActors { reply } => {
+            let res = core.store().store_actors().map_err(GatewayError::from);
+            let _ = reply.send(res);
+            false
+        }
+        ControlCommand::HardForget {
+            actors,
+            reason,
+            reply,
+        } => {
+            // Scrub first so the tombstone event appended by the core
+            // purge below survives even for an all-actors selector.
+            let now = ctx.clock.now();
+            let res = core
+                .store_mut()
+                .hard_forget_actors(&actors, &reason, now)
+                .map_err(GatewayError::from)
+                .and_then(|report| {
+                    core.hard_forget(Vec::new(), actors.clone(), reason.clone(), now)
+                        .map_err(GatewayError::from)
+                        .map(|_| report)
+                });
+            let _ = reply.send(res);
             false
         }
         ControlCommand::ResolveApproval {
@@ -1657,8 +1845,11 @@ fn maybe_send_user_visible_fallbacks<D: DoorController>(
                         crate::notices::GatewayNoticeKind::GuestNotPermitted
                     };
                     let notice = crate::notices::render_notice(&ctx.soul_language, kind);
-                    ctx.router
-                        .spawn_direct_reply(ev.place.clone(), target_actor, notice.to_owned());
+                    ctx.router.spawn_direct_reply(
+                        ev.place.clone(),
+                        target_actor,
+                        notice.to_owned(),
+                    );
                 }
             }
             (EventKind::Failure, Some(EventDetail::Failure { detail, .. }))
@@ -1702,11 +1893,7 @@ fn maybe_send_user_visible_fallbacks<D: DoorController>(
     }
 }
 
-fn seed_budget_from_events(
-    budget: &DailyBudgetTracker,
-    events: &[EventRecord],
-    now: Time,
-) {
+fn seed_budget_from_events(budget: &DailyBudgetTracker, events: &[EventRecord], now: Time) {
     let today = now.as_millis() / 86_400_000;
     for ev in events {
         if ev.kind != EventKind::ModelCall {
@@ -1810,9 +1997,8 @@ fn dispatch_step_effects<S: Store, D: DoorController>(
                     && ctx.router.is_external_chat_place(&key.0)
                     && is_percept_trigger(core, &plan);
                 let slot = wake_coord.slots.entry(key.clone()).or_default();
-                let is_chain_continuation = finished_key
-                    .as_ref()
-                    .is_some_and(|(fin_id, fin_key)| {
+                let is_chain_continuation =
+                    finished_key.as_ref().is_some_and(|(fin_id, fin_key)| {
                         fin_key == &key && slot.active_request_id == Some(*fin_id)
                     });
                 if is_chain_continuation {
@@ -1902,7 +2088,11 @@ fn refresh_coalesced_plan<S: Store, D: DoorController>(
     let Some(place) = plan
         .place
         .as_ref()
-        .or_else(|| plan.visible_scope.as_ref().and_then(|s| s.target_place.as_ref()))
+        .or_else(|| {
+            plan.visible_scope
+                .as_ref()
+                .and_then(|s| s.target_place.as_ref())
+        })
         .cloned()
     else {
         return true;
@@ -1934,22 +2124,22 @@ fn refresh_coalesced_plan<S: Store, D: DoorController>(
         .recalled
         .retain(|s| s.event_id.is_none_or(|id| !trigger_ids.contains(&id)));
 
-    let recalled_set: std::collections::BTreeSet<EventId> =
-        plan.sections.recalled.iter().filter_map(|s| s.event_id).collect();
+    let recalled_set: std::collections::BTreeSet<EventId> = plan
+        .sections
+        .recalled
+        .iter()
+        .filter_map(|s| s.event_id)
+        .collect();
     let trigger_thread = core
         .state()
         .episode_book
         .thread_for_event(trigger_id)
         .or_else(|| {
-            core.store()
-                .get(trigger_id)
-                .ok()
-                .flatten()
-                .and_then(|t| {
-                    t.caused_by
-                        .iter()
-                        .find_map(|cid| core.state().episode_book.thread_for_event(*cid))
-                })
+            core.store().get(trigger_id).ok().flatten().and_then(|t| {
+                t.caused_by
+                    .iter()
+                    .find_map(|cid| core.state().episode_book.thread_for_event(*cid))
+            })
         });
 
     let candidates: Vec<&EventRecord> = all_records
@@ -2096,3 +2286,104 @@ fn spawn_model_effect<S: Store, D: DoorController>(
     });
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn promise_record(
+        id: u64,
+        kind: ExpectKind,
+        state: monoharness_core::ExpectationLifecycleState,
+        due_ms: u64,
+    ) -> monoharness_core::ExpectationRecord {
+        monoharness_core::ExpectationRecord {
+            expectation_id: EventId::new(id),
+            origin_event_id: EventId::new(id - 1),
+            target_event_id: EventId::new(id - 2),
+            kind,
+            state,
+            version: 1,
+            places: vec![PlaceId::new("room-1")],
+            people: vec![ActorId::new("owner")],
+            audience: Audience::new([ActorId::new("owner")]),
+            domain: None,
+            condition: "kirim laporan".to_owned(),
+            condition_embeddings: Vec::new(),
+            about_ids: Vec::new(),
+            created_at_ms: Time::from_millis(1_000),
+            updated_at_ms: Time::from_millis(1_000),
+            due_ms: Time::from_millis(due_ms),
+            expiry_ms: Time::from_millis(due_ms + 3_600_000),
+            recurrence: None,
+            promise_meta: None,
+            urgency_weight: 0.5,
+            is_overdue: false,
+            due_woken: false,
+            retry_count: 0,
+            next_retry_at_ms: None,
+            retry_action: None,
+            last_action_id: None,
+            last_capability_id: None,
+            last_h_act: None,
+            delivered_units: None,
+            termination_reason: None,
+            approval_prompt_emitted: false,
+            effect_spec: None,
+            response_spec: None,
+            monitor_spec: None,
+            goal_chain_ids: Vec::new(),
+            linked_action_ids: Vec::new(),
+            linked_expectation_id: None,
+        }
+    }
+
+    #[test]
+    fn promise_list_items_filters_kinds_states_and_sorts_by_due() {
+        use monoharness_core::ExpectationLifecycleState;
+        let mut book = ExpectationBook::new();
+        book.expectations.insert(
+            EventId::new(30),
+            promise_record(
+                30,
+                ExpectKind::Promise,
+                ExpectationLifecycleState::Open,
+                9_000,
+            ),
+        );
+        book.expectations.insert(
+            EventId::new(31),
+            promise_record(
+                31,
+                ExpectKind::Promise,
+                ExpectationLifecycleState::Open,
+                5_000,
+            ),
+        );
+        book.expectations.insert(
+            EventId::new(32),
+            promise_record(
+                32,
+                ExpectKind::Response,
+                ExpectationLifecycleState::Open,
+                1_000,
+            ),
+        );
+        book.expectations.insert(
+            EventId::new(33),
+            promise_record(
+                33,
+                ExpectKind::Promise,
+                ExpectationLifecycleState::Kept,
+                2_000,
+            ),
+        );
+        let items = promise_list_items(&book, 7_000);
+        assert_eq!(items.len(), 2, "only active promises: {items:?}");
+        assert_eq!(items[0].id, "31", "sorted by due ascending");
+        assert!(items[0].overdue, "due 5_000 <= now 7_000 is overdue");
+        assert!(!items[1].overdue, "due 9_000 > now 7_000 not overdue");
+        assert_eq!(items[0].places, vec!["room-1".to_owned()]);
+        assert_eq!(items[0].people, vec!["owner".to_owned()]);
+        assert_eq!(items[0].condition, "kirim laporan");
+    }
+}

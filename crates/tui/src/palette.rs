@@ -42,7 +42,11 @@ pub struct PaletteItem {
 /// higher); `None` when `query` is not a subsequence.
 #[must_use]
 pub fn fuzzy_score(query: &str, text: &str) -> Option<i32> {
-    let q: Vec<char> = query.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+    let q: Vec<char> = query
+        .to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
     if q.is_empty() {
         return Some(0);
     }
@@ -63,7 +67,10 @@ pub fn fuzzy_score(query: &str, text: &str) -> Option<i32> {
         prev_hit = Some(pos);
         ti = pos + 1;
     }
-    if t.iter().collect::<String>().starts_with(&q.iter().collect::<String>()) {
+    if t.iter()
+        .collect::<String>()
+        .starts_with(&q.iter().collect::<String>())
+    {
         score += 30;
     }
     Some(score)
@@ -162,7 +169,9 @@ impl Palette {
                 return self
                     .filtered()
                     .get(self.sel)
-                    .map_or(PaletteOutcome::Close, |it| PaletteOutcome::Run(it.target.clone()));
+                    .map_or(PaletteOutcome::Close, |it| {
+                        PaletteOutcome::Run(it.target.clone())
+                    });
             }
             KeyCode::Up => self.move_by(-1),
             KeyCode::Down => self.move_by(1),
@@ -196,25 +205,51 @@ impl PasteTarget for Palette {
 }
 
 /// Draws the palette.
-pub fn render_palette(area: Rect, buf: &mut Buffer, p: &Palette, theme: &ThemePalette, hit: &mut HitRegions) {
+pub fn render_palette(
+    area: Rect,
+    buf: &mut Buffer,
+    p: &Palette,
+    theme: &ThemePalette,
+    hit: &mut HitRegions,
+) {
     render_dimmed_backdrop(buf, area, theme);
-    hit.hitmap.record(area, HitTarget::Backdrop(OverlayId::Palette));
+    hit.hitmap
+        .record(area, HitTarget::Backdrop(OverlayId::Palette));
     let bx = centered(80.min(area.width), 20.min(area.height), area);
     let inner = boxed(bx, buf, &p.title, theme);
-    hit.hitmap.record(bx, HitTarget::OverlayBody(OverlayId::Palette));
+    hit.hitmap
+        .record(bx, HitTarget::OverlayBody(OverlayId::Palette));
     if inner.height < 4 {
         return;
     }
     let line = Line::from(vec![
-        Span::styled(" > ", Style::default().fg(theme.accent).bg(theme.modal_bg).add_modifier(Modifier::BOLD)),
-        Span::styled(format!("{}▏", p.query), Style::default().fg(theme.fg).bg(theme.modal_bg)),
+        Span::styled(
+            " > ",
+            Style::default()
+                .fg(theme.accent)
+                .bg(theme.modal_bg)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("{}▏", p.query),
+            Style::default().fg(theme.fg).bg(theme.modal_bg),
+        ),
     ]);
     buf.set_line(inner.x, inner.y, &line, inner.width);
-    let list = Rect::new(inner.x, inner.y + 2, inner.width, inner.height.saturating_sub(2));
+    let list = Rect::new(
+        inner.x,
+        inner.y + 2,
+        inner.width,
+        inner.height.saturating_sub(2),
+    );
     let filtered = p.filtered();
     let rows: Vec<ListRow> = filtered
         .iter()
-        .map(|it| ListRow { left: format!("{}  {}", it.kind, it.label), right: it.detail.clone(), dim: false })
+        .map(|it| ListRow {
+            left: format!("{}  {}", it.kind, it.label),
+            right: it.detail.clone(),
+            dim: false,
+        })
         .collect();
     hit.overlay_area = list;
     let mut hits = Vec::new();
@@ -241,7 +276,12 @@ pub fn render_palette(area: Rect, buf: &mut Buffer, p: &Palette, theme: &ThemePa
     hit.overlay_total = rows.len();
     hit.overlay_offset = off;
     if rows.is_empty() {
-        buf.set_string(list.x + 2, list.y, "No match", Style::default().fg(theme.dim).bg(theme.modal_bg));
+        buf.set_string(
+            list.x + 2,
+            list.y,
+            "No match",
+            Style::default().fg(theme.dim).bg(theme.modal_bg),
+        );
     }
 }
 
@@ -250,7 +290,12 @@ mod tests {
     use super::*;
 
     fn item(label: &str) -> PaletteItem {
-        PaletteItem { kind: "cmd", label: label.to_owned(), detail: String::new(), target: PaletteTarget::Command(label.to_owned()) }
+        PaletteItem {
+            kind: "cmd",
+            label: label.to_owned(),
+            detail: String::new(),
+            target: PaletteTarget::Command(label.to_owned()),
+        }
     }
 
     #[test]

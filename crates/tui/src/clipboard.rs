@@ -4,8 +4,7 @@
 use std::io::{self, Write};
 use std::process::{Command, Stdio};
 
-const B64_ALPHABET: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// Content read from the system clipboard.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,7 +92,10 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
 pub fn read_clipboard_image_or_text() -> Option<ClipboardContent> {
     let image_cmds: &[(&str, &[&str])] = &[
         ("wl-paste", &["--no-newline", "--type", "image/png"]),
-        ("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"]),
+        (
+            "xclip",
+            &["-selection", "clipboard", "-t", "image/png", "-o"],
+        ),
     ];
     for (bin, args) in image_cmds {
         if let Some(bytes) = try_read_stdout(bin, args)

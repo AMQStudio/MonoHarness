@@ -1,12 +1,12 @@
 //! Centered 2-pane overlay frame with pinned header, responsive tabs,
 //! optional inspector, and pinned 1-row contextual footer strip.
 
+use crate::width::truncate_to_width;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
-use crate::width::truncate_to_width;
 use unicode_width::UnicodeWidthStr;
 
 use crate::core::hitmap::{HitMap, HitTarget};
@@ -21,6 +21,7 @@ pub struct FooterChip {
     pub label: String,
     pub active: bool,
     pub danger: bool,
+    pub enabled: bool,
 }
 
 /// Content mode for the pinned 1-row hub footer strip.
@@ -141,10 +142,7 @@ pub fn compute_hub_areas(screen: Rect, cfg: &HubFrameConfig<'_>) -> HubFrameArea
         if cfg.inspector_height > 0 && body.height >= cfg.inspector_height.saturating_add(3) {
             let split = Layout::default()
                 .direction(Direction::Vertical)
-                .constraints([
-                    Constraint::Min(2),
-                    Constraint::Length(cfg.inspector_height),
-                ])
+                .constraints([Constraint::Min(2), Constraint::Length(cfg.inspector_height)])
                 .split(body);
             (split[0], Some(split[1]))
         } else {
@@ -287,7 +285,8 @@ fn render_footer(
                 if used_w + sep_w + item_w > max_w {
                     if idx == 0 {
                         let clipped = truncate_to_width(&pair_text, max_w);
-                        let clipped_w = u16::try_from(display_width(&clipped)).unwrap_or(area.width);
+                        let clipped_w =
+                            u16::try_from(display_width(&clipped)).unwrap_or(area.width);
                         buf.set_line(
                             cur_x,
                             area.y,
@@ -343,8 +342,18 @@ fn render_footer(
                             .min(area.width);
                         if w > 0 {
                             let style = chip_style(chip, palette);
-                            buf.set_line(cur_x, area.y, &Line::from(Span::styled(clipped, style)), w);
-                            hitmap.record(Rect::new(cur_x, area.y, w, 1), HitTarget::FooterChip(idx));
+                            buf.set_line(
+                                cur_x,
+                                area.y,
+                                &Line::from(Span::styled(clipped, style)),
+                                w,
+                            );
+                            if chip.enabled {
+                                hitmap.record(
+                                    Rect::new(cur_x, area.y, w, 1),
+                                    HitTarget::FooterChip(idx),
+                                );
+                            }
                         }
                     }
                     break;
@@ -358,7 +367,9 @@ fn render_footer(
                 let w = u16::try_from(chip_w).unwrap_or(area.width);
                 let style = chip_style(chip, palette);
                 buf.set_line(cur_x, area.y, &Line::from(Span::styled(text, style)), w);
-                hitmap.record(Rect::new(cur_x, area.y, w, 1), HitTarget::FooterChip(idx));
+                if chip.enabled {
+                    hitmap.record(Rect::new(cur_x, area.y, w, 1), HitTarget::FooterChip(idx));
+                }
                 cur_x = cur_x.saturating_add(w);
                 used_w += chip_w;
             }
@@ -395,11 +406,7 @@ fn render_footer(
             };
             let hint_w = display_width(&hint_full);
             let show_hint = !hint_full.is_empty() && rem_w >= hint_w.saturating_add(8);
-            let avail_w = if show_hint {
-                rem_w - hint_w
-            } else {
-                rem_w
-            };
+            let avail_w = if show_hint { rem_w - hint_w } else { rem_w };
 
             let (visible, cursor_col) = input.visible_slice(avail_w);
             let input_x = area.x.saturating_add(prompt_w as u16);
@@ -444,7 +451,9 @@ fn render_footer(
 }
 
 fn chip_style(chip: &FooterChip, palette: &ThemePalette) -> Style {
-    if chip.danger {
+    if !chip.enabled {
+        Style::default().fg(palette.dim).bg(palette.modal_bg)
+    } else if chip.danger {
         if chip.active {
             Style::default()
                 .fg(palette.accent_fg)
@@ -462,9 +471,7 @@ fn chip_style(chip: &FooterChip, palette: &ThemePalette) -> Style {
             .bg(palette.accent)
             .add_modifier(Modifier::BOLD)
     } else {
-        Style::default()
-            .fg(palette.fg)
-            .bg(palette.selection_bg)
+        Style::default().fg(palette.fg).bg(palette.selection_bg)
     }
 }
 
@@ -639,11 +646,13 @@ mod tests {
                 label: "Save".to_owned(),
                 active: true,
                 danger: false,
+                enabled: true,
             },
             FooterChip {
                 label: "Delete".to_owned(),
                 active: false,
                 danger: true,
+                enabled: true,
             },
         ];
         let areas = render_hub_frame(

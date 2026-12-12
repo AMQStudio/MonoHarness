@@ -1,10 +1,10 @@
 //! Responsive tab bar with progressive short-label collapse and click hit-zones.
 
+use crate::width::truncate_to_width;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use crate::width::truncate_to_width;
 use unicode_width::UnicodeWidthStr;
 
 use crate::core::hitmap::{HitMap, HitTarget};
@@ -230,7 +230,12 @@ fn draw_slice(
     let reserve_right: u16 = if right_arrow && area.width >= 4 { 1 } else { 0 };
 
     if left_arrow && cur_x + 1 < right_edge.saturating_sub(reserve_right) {
-        buf.set_line(cur_x, area.y, &Line::from(Span::styled("‹", arrow_style)), 1);
+        buf.set_line(
+            cur_x,
+            area.y,
+            &Line::from(Span::styled("‹", arrow_style)),
+            1,
+        );
         cur_x += 1;
     }
 
@@ -255,7 +260,9 @@ fn draw_slice(
 
         let raw = &labels[idx];
         let text = truncate_to_width(raw, avail);
-        let drawn_w = u16::try_from(display_width(&text)).unwrap_or(u16::MAX).min(limit_x - cur_x);
+        let drawn_w = u16::try_from(display_width(&text))
+            .unwrap_or(u16::MAX)
+            .min(limit_x - cur_x);
         if drawn_w == 0 {
             continue;
         }
@@ -273,7 +280,12 @@ fn draw_slice(
             Style::default().fg(palette.dim).bg(palette.modal_bg)
         };
 
-        buf.set_line(cur_x, area.y, &Line::from(Span::styled(text, style)), drawn_w);
+        buf.set_line(
+            cur_x,
+            area.y,
+            &Line::from(Span::styled(text, style)),
+            drawn_w,
+        );
         if item.enabled {
             hitmap.record(Rect::new(cur_x, area.y, drawn_w, 1), HitTarget::Tab(idx));
         }

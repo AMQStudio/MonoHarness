@@ -1,0 +1,6 @@
+- [x] 1.1 locale.rs: setting/locale resolution + UiStrings catalog + tests
+- [x] 1.2 prefs.language field + state.locale resolution
+- [x] 1.3 Wire sites: conv, render boot hint, runtime, doctor, client wording
+- [x] 1.4 Tests (resolve matrix, catalog completeness) + full verify
+- [x] 1.5 Commit feat(tui): UI locale auto|id|en with plain-Mono status strings
+- [x] 1.6 Amendment 13b: TOML locale files + OnceLock parse + parity/fallback tests

@@ -52,14 +52,22 @@ impl ApprovalsView {
                         places: e
                             .get("places")
                             .and_then(Value::as_array)
-                            .map(|p| p.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect())
+                            .map(|p| {
+                                p.iter()
+                                    .filter_map(|x| x.as_str().map(str::to_owned))
+                                    .collect()
+                            })
                             .unwrap_or_default(),
                         requester: jstr(e, "requester"),
                         origin: jstr(e, "origin"),
                         timestamp_ms: ju64(e, "timestamp_ms"),
                         expires_at_ms: ju64(e, "expires_at_ms"),
                         taint: jstr(e, "taint"),
-                        reason: e.get("reason_code").and_then(Value::as_str).unwrap_or("PendingApproval").to_owned(),
+                        reason: e
+                            .get("reason_code")
+                            .and_then(Value::as_str)
+                            .unwrap_or("PendingApproval")
+                            .to_owned(),
                         h_act: jstr(e, "h_act"),
                         state_epoch: ju64(e, "state_epoch"),
                     })
@@ -148,7 +156,8 @@ impl ApprovalsView {
         let Some(item) = self.items.iter().find(|i| i.action_id == id).cloned() else {
             return Vec::new();
         };
-        let h_act: HAct = serde_json::from_value(Value::String(item.h_act.clone())).unwrap_or_else(|_| HAct::new(item.h_act.clone()));
+        let h_act: HAct = serde_json::from_value(Value::String(item.h_act.clone()))
+            .unwrap_or_else(|_| HAct::new(item.h_act.clone()));
         self.items.retain(|i| i.action_id != id);
         self.nav.clamp(self.items.len());
         vec![
@@ -184,7 +193,10 @@ impl ApprovalsView {
             if self.expanded && i == self.nav.selected {
                 rows.push(Row::new(format!("    action {}", it.action_id), Tone::Dim));
                 rows.push(Row::new(
-                    format!("    taint {}  reason {}  epoch {}", it.taint, it.reason, it.state_epoch),
+                    format!(
+                        "    taint {}  reason {}  epoch {}",
+                        it.taint, it.reason, it.state_epoch
+                    ),
                     Tone::Dim,
                 ));
                 rows.push(Row::new(
@@ -199,7 +211,10 @@ impl ApprovalsView {
             }
         }
         let footer = match &self.confirm {
-            Some((a, id)) => format!(" {} {id}?  y confirm  n cancel", if *a { "Grant" } else { "Deny" }),
+            Some((a, id)) => format!(
+                " {} {id}?  y confirm  n cancel",
+                if *a { "Grant" } else { "Deny" }
+            ),
             None => " Enter detail  g grant  d deny  r refresh  Esc close".to_owned(),
         };
         ViewModel {
@@ -212,7 +227,11 @@ impl ApprovalsView {
             selected: sel,
             offset: self.nav.offset,
             footer,
-            empty: if self.loaded { "No pending approvals.".to_owned() } else { "Loading...".to_owned() },
+            empty: if self.loaded {
+                "No pending approvals.".to_owned()
+            } else {
+                "Loading...".to_owned()
+            },
         }
     }
 }
