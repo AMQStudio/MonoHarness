@@ -99,7 +99,7 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
                     }
                     ("user_memory", Value::Object(map)) => {
                         map.keys().all(|k| k == "read" || k == "write")
-                            && map.get("read").map_or(true, |v| {
+                            && map.get("read").is_none_or(|v| {
                                 v.as_array().is_some_and(|a| {
                                     a.iter().all(|c| {
                                         c.as_str().is_some_and(|s| {
@@ -108,7 +108,7 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
                                     })
                                 })
                             })
-                            && map.get("write").map_or(true, |v| v.as_bool().is_some())
+                            && map.get("write").is_none_or(|v| v.as_bool().is_some())
                     }
                     ("places", Value::Array(items)) => {
                         items.len() <= 16

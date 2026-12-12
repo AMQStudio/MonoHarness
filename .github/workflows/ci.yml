@@ -74,12 +74,14 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@cargo-deny
+
       - name: cargo-deny check
-        uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          command: check
-          log-level: error
-          arguments: ""
+        run: cargo deny check
 
       - name: Gitleaks secret scan
         run: |

@@ -14,7 +14,12 @@ db-path = "~/.cargo/advisory-dbs"
 db-urls = ["https://github.com/RustSec/advisory-db"]
 unmaintained = "workspace"
 yanked = "warn"
-ignore = []
+# chrono is flagged unmaintained (RUSTSEC-2026-0543): it is retained only for
+# Local timezone offset in the TUI; the advisory is not a known exploitable
+# vulnerability. Revisit when a maintained local-time source is available.
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono retained for TUI local timezone offset; unmaintained advisory, no known exploitable vulnerability" },
+]
 
 [licenses]
 version = 2

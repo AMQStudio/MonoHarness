@@ -2412,7 +2412,7 @@ async fn handle_control_routed<S: Store, D: DoorController>(
                         bundles,
                         ctx,
                         wake_by_soul,
-                        params,
+                        *params,
                         from_in_band_body,
                         reply,
                         &soul,
@@ -2456,12 +2456,11 @@ fn handle_resolve_approval_extra<S: Store, D: DoorController>(
     bundles: &mut std::collections::BTreeMap<String, SoulBundle<S>>,
     ctx: &mut OwnerTaskContext<D>,
     wake_by_soul: &mut std::collections::BTreeMap<String, WakeCoordinator>,
-    params: Box<ApprovalResolveParams>,
+    params: ApprovalResolveParams,
     from_in_band_body: Option<BodyId>,
     reply: oneshot::Sender<Result<ApprovalResolveResult, Waist2Error>>,
     soul_id: &str,
 ) -> bool {
-    let params = *params;
     let Some(SoulBundle::Extra(core, doors_opt, _)) = bundles.get_mut(soul_id) else {
         let _ = reply.send(Err(Waist2Error::invalid_receipt_transition(
             "approval soul bundle unavailable",
@@ -2728,7 +2727,7 @@ fn handle_control_command<S: Store, D: DoorController>(
                     }
                 }
             };
-            trace_await("control-resolve-reply", &params.action_id.as_str());
+            trace_await("control-resolve-reply", params.action_id.as_str());
             let _ = reply.send(res);
             false
         }

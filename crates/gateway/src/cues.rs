@@ -180,6 +180,36 @@ pub fn spawn_wait_cue_monitor(
     guard
 }
 
+async fn wait_until_or_cancelled(
+    clock: &dyn Clock,
+    deadline: Time,
+    done: &std::sync::atomic::AtomicBool,
+    notify: &Notify,
+) -> bool {
+    loop {
+        // Register before checking `done` (same lost-wakeup pattern as
+        // VirtualClock::sleep_until): a notify between check and poll of a
+        // fresh `notified()` future would otherwise be lost forever.
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        let _ = notified.as_mut().enable();
+        if done.load(std::sync::atomic::Ordering::SeqCst) {
+            return false;
+        }
+        tokio::select! {
+            biased;
+            _ = notified => {
+                if done.load(std::sync::atomic::Ordering::SeqCst) {
+                    return false;
+                }
+            }
+            _ = clock.sleep_until(deadline) => {
+                return !done.load(std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,36 +246,6 @@ mod tests {
                 .expect("wait_until_or_cancelled lost wakeup")
                 .expect("waiter panicked");
             assert!(!cancelled, "done-set waiter must report cancelled");
-        }
-    }
-}
-
-async fn wait_until_or_cancelled(
-    clock: &dyn Clock,
-    deadline: Time,
-    done: &std::sync::atomic::AtomicBool,
-    notify: &Notify,
-) -> bool {
-    loop {
-        // Register before checking `done` (same lost-wakeup pattern as
-        // VirtualClock::sleep_until): a notify between check and poll of a
-        // fresh `notified()` future would otherwise be lost forever.
-        let notified = notify.notified();
-        tokio::pin!(notified);
-        let _ = notified.as_mut().enable();
-        if done.load(std::sync::atomic::Ordering::SeqCst) {
-            return false;
-        }
-        tokio::select! {
-            biased;
-            _ = notified => {
-                if done.load(std::sync::atomic::Ordering::SeqCst) {
-                    return false;
-                }
-            }
-            _ = clock.sleep_until(deadline) => {
-                return !done.load(std::sync::atomic::Ordering::SeqCst);
-            }
         }
     }
 }
