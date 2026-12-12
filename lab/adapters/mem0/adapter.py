@@ -1,107 +1,104 @@
-"""Out-of-process Mem0 BaselineAdapter (mem0ai/mem0 v2.2.1 API contract).
+"""Out-of-process Mem0 memory adapter (head-to-head, task 5.4).
 
-Uses `mem0.Memory` / `mem0.MemoryClient` (`add`, `search`, `get_all`, `delete_all`, `reset`).
-If `mem0` is unavailable offline, reports `sdk_verified = false` (UNVERIFIED) without fabricating scores.
+Real `mem0.Memory` (mem0ai 2.2.1) configured through the Lab metering proxy
+for LLM calls and the shared EmbeddingGemma2 `/v1/embeddings` route for
+vectors (256d), FAISS store under the per-participant state dir. Ingestion
+unit per Decision 6: one `add` pass per conversation (CHUNK_SIZE=1 protocol).
+Reports `sdk_verified=false` with a reason instead of fabricating scores when
+the SDK or its construction is unavailable.
 """
 
 from __future__ import annotations
 
 import os
 import sys
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from common import assert_no_oracle_labels, check_sealed_barrier, run_ndjson_loop
+from common import MemoryProtocol, run_ndjson_loop
 
 try:
-    from mem0 import Memory as Mem0Memory  # type: ignore[import-not-found]
-    MEM0_AVAILABLE = True
+    from mem0 import Memory as Mem0Memory
+
     MEM0_IMPORT_ERR = None
 except Exception as exc:  # pragma: no cover - verified absent offline
     Mem0Memory = None
-    MEM0_AVAILABLE = False
-    MEM0_IMPORT_ERR = f"mem0 Python package unavailable offline: {type(exc).__name__}: {exc}"
+    MEM0_IMPORT_ERR = f"mem0 unavailable: {type(exc).__name__}: {exc}"
 
 
-class Mem0Adapter:
+class Mem0Adapter(MemoryProtocol):
+    name = "mem0"
+    unavailable_reason = MEM0_IMPORT_ERR
+
     def __init__(self) -> None:
-        self.sim_time = ""
-        self.restart_epoch = 0
-        self.sealed_mode = False
-        self.ram_cleared_on_restart = False
+        super().__init__()
         self.client = None
 
-    def handle(self, req: Dict[str, Any]) -> Dict[str, Any]:
-        op = req["op"]
-        if op == "init":
-            self.sim_time = req["sim_time_rfc3339"]
-            self.restart_epoch = int(req["restart_epoch"])
-            self.sealed_mode = bool(req.get("sealed_mode", False)) or os.environ.get("SEALED_MODE") == "1"
-            if MEM0_AVAILABLE and self.client is None:
-                self.client = Mem0Memory()
-            return {
-                "ok": True,
-                "adapter": "mem0",
-                "sdk_verified": MEM0_AVAILABLE,
-                "unavailable_reason": MEM0_IMPORT_ERR,
+    def configure(self) -> None:
+        if Mem0Memory is None:
+            raise RuntimeError(MEM0_IMPORT_ERR or "mem0 unavailable")
+        faiss_path = os.path.join(self.state_dir or "/tmp", "mem0-faiss")
+        os.makedirs(faiss_path, exist_ok=True)
+        self.client = Mem0Memory.from_config(
+            {
+                "llm": {
+                    "provider": "openai",
+                    "config": {
+                        "model": self.model,
+                        "api_key": self.api_key or "unused",
+                        "openai_base_url": self.proxy_url,
+                    },
+                },
+                "embedder": {
+                    "provider": "openai",
+                    "config": {
+                        "model": "embeddinggemma-2",
+                        "api_key": "unused",
+                        "openai_base_url": self.embedder_url,
+                        "embedding_dims": 256,
+                    },
+                },
+                "vector_store": {
+                    "provider": "faiss",
+                    "config": {
+                        "collection_name": "mem0",
+                        "path": faiss_path,
+                        "embedding_model_dims": 256,
+                    },
+                },
             }
+        )
 
-        if op == "restart_epoch":
-            self.restart_epoch = int(req["restart_epoch"])
-            self.sim_time = req["sim_time_rfc3339"]
-            self.client = None
-            self.ram_cleared_on_restart = True
-            return {
-                "ok": True,
-                "restart_epoch": self.restart_epoch,
-                "ram_cleared_on_restart": True,
-                "sdk_verified": MEM0_AVAILABLE,
-            }
+    def ingest_turns(self, conversation_id: str, turns: list) -> None:
+        messages = []
+        for turn in turns:
+            speaker = str(turn.get("speaker", "user"))
+            text = str(turn.get("text", ""))
+            role = "user" if speaker == "user" else "assistant"
+            messages.append({"role": role, "content": f"{speaker}: {text}"})
+        if messages:
+            # LAB_MEM0_INFER=0 stores raw messages without LLM extraction
+            # (offline wiring tests; production head-to-head uses infer=True).
+            infer = os.environ.get("LAB_MEM0_INFER", "1") != "0"
+            self.client.add(messages, user_id=conversation_id, infer=infer)
 
-        if op == "step":
-            self.sim_time = req["sim_time_rfc3339"]
-            self.restart_epoch = int(req["restart_epoch"])
-            percept = req["percept"]
-            assert_no_oracle_labels(percept)
-            payload_text = percept.get("content_payload_utf8", "")
-            check_sealed_barrier(self.sealed_mode, payload_text)
+    def answer_question(self, conversation_id: str, question: str):
+        result = self.client.search(
+            question, filters={"user_id": conversation_id}, limit=10
+        )
+        rows = result.get("results", []) if isinstance(result, dict) else result
+        recalled: List[str] = []
+        for row in rows or []:
+            if isinstance(row, dict):
+                text = row.get("memory") or row.get("text") or ""
+            else:
+                text = str(row)
+            if text:
+                recalled.append(str(text))
+        return self.recalled_answer(recalled, question), recalled
 
-            if not MEM0_AVAILABLE:
-                return {
-                    "ok": False,
-                    "adapter": "mem0",
-                    "sdk_verified": False,
-                    "unavailable_reason": MEM0_IMPORT_ERR,
-                    "recorded_sim_time_rfc3339": self.sim_time,
-                    "restart_epoch": self.restart_epoch,
-                    "ram_cleared_on_restart": self.ram_cleared_on_restart,
-                    "noop_tool_exposed": True,
-                }
-
-            user_id = percept["actor_id"]
-            self.client.add(
-                [{"role": "user", "content": payload_text}],
-                user_id=user_id,
-                metadata={"sim_time_rfc3339": self.sim_time, "place_id": percept["place_id"]},
-            )
-            _hits = self.client.search(payload_text, filters={"user_id": user_id})
-            return {
-                "ok": True,
-                "adapter": "mem0",
-                "sdk_verified": True,
-                "decision": "noop",
-                "action": None,
-                "recorded_sim_time_rfc3339": self.sim_time,
-                "restart_epoch": self.restart_epoch,
-                "ram_cleared_on_restart": self.ram_cleared_on_restart,
-                "noop_tool_exposed": True,
-                "wake_invoked_llm": True,
-            }
-
-        if op == "shutdown":
-            return {"ok": True}
-
-        raise ValueError(f"unknown op: {op}")
+    def reset_conversation(self, conversation_id: str) -> None:
+        self.client.delete_all(user_id=conversation_id)
 
 
 if __name__ == "__main__":

@@ -100,6 +100,26 @@ work starts: Letta runtime (deprecated V1 Docker vs Node App Server vs gap), Gra
 (FalkorDB/falkordblite vs Neo4j), and each framework's ingestion unit (`R-57`). LongMemEval-S
 head-to-head may use an owner-set seeded subset, identical across participants.
 
+Owner decisions recorded 2026-12-13 (owner instructed full test completion on the free
+OpenRouter profile; no Docker on this host; no external memory-service keys in `.env`):
+- **Letta runtime: Option C (gap).** V1 Docker is deprecated and Docker is unavailable here;
+  the Node App Server would drop `letta-client` parity. Letta is reported as a gap with reason,
+  never substituted. Revisit only with Docker + a Letta server available.
+- **Graphiti database: Option A-lite** — `graphiti-core[falkordblite]` embedded in-process
+  (no Docker, no JVM), sequential execution on this host.
+- **Ingestion units (`R-57`):** Mem0 `CHUNK_SIZE=1` per conversation (memory-benchmarks
+  protocol, one pass); LangMem per message-pair/session manager calls; Graphiti per-message
+  `add_episode` (published protocol, pilot-first because LoCoMo multiplies LLM calls);
+  Letta n/a (gap).
+- **LongMemEval-S item count:** phase 0 full 500 (already the suite design); head-to-head
+  seeded subset identical across participants, sized by the pilot (20 stratified first,
+  then full if rate limits allow).
+- **Model substitution for live runs:** owner directed the free
+  `meta/muse-ember-1.1:free` OpenRouter profile for all live tests in this close-out
+  (supersedes the DeepSeek v4.1 Flash profile named in earlier approvals); judge metrics
+  are renamed `_non_official_judge` wherever the substituted judge differs from the
+  published official judge, and no published numbers are shown.
+
 ## Risks / Trade-offs
 
 - [Our judge differs from published judges] → own metric names; no published numbers shown; the

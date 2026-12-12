@@ -538,6 +538,7 @@ fn suite_options(tmp: &TempDir, proxy_url: String, phase: MemoryPhase) -> Memory
         only_datasets: Some(vec!["locomo".to_owned()]),
         max_items_per_dataset: Some(1),
         reuse_from: Vec::new(),
+        adapter_scripts_dir: None,
     }
 }
 
@@ -1414,7 +1415,8 @@ fn registered_capability_yields_dispatched_speak_answer_and_configured_timeout()
         fn invoke(
             &self,
             request: &ModelRequest,
-        ) -> Result<ModelCallSuccess, monoharness_lab::reason_seam::model::ModelCallFailure> {
+        ) -> Result<ModelCallSuccess, monoharness_lab::reason_seam::model::ModelCallFailure>
+        {
             self.seen_timeout
                 .store(request.timeout_ms as usize, Ordering::Relaxed);
             assert_eq!(request.max_output_tokens, Some(4096));
@@ -1553,7 +1555,8 @@ fn mock_history_prompts_carry_trigger_and_capability() {
         fn invoke(
             &self,
             request: &ModelRequest,
-        ) -> Result<ModelCallSuccess, monoharness_lab::reason_seam::model::ModelCallFailure> {
+        ) -> Result<ModelCallSuccess, monoharness_lab::reason_seam::model::ModelCallFailure>
+        {
             self.seen.lock().unwrap().push(request.clone());
             let raw = if request.purpose == monoharness_core::ModelPurpose::Classify {
                 r#"{"label":"note","rationale":"mock classify","score":0.0}"#.to_owned()
@@ -1841,7 +1844,9 @@ fn render_dry_run_blocks_live_run_on_empty_trigger_or_no_capabilities() {
 
 #[test]
 fn metering_proxy_reads_headers_limits_and_usage_paths_from_config() {
-    use monoharness_lab::memory::{CallAttribution, MeteringProxy, MeteringProxyConfig, RunProfile};
+    use monoharness_lab::memory::{
+        CallAttribution, MeteringProxy, MeteringProxyConfig, RunProfile,
+    };
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
@@ -1967,6 +1972,99 @@ reasoning_tokens = "custom_usage.reasoning"
         serde_json::from_str(ledger_raw.lines().next().expect("line")).expect("parse ledger");
     assert_eq!(entry.cached_input_tokens, Some(60));
     assert_eq!(entry.reasoning_tokens, Some(10));
+}
+
+#[test]
+fn metering_proxy_embeddings_route_returns_256d_vectors() {
+    use monoharness_lab::memory::{MeteringProxy, MeteringProxyConfig, RunProfile};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    // Mock EmbeddingGemma2 sidecar: POST /embed -> {"embedding":[256 floats]}.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock sidecar");
+    let sidecar_addr = listener.local_addr().expect("addr");
+    let sidecar = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut len = 0_usize;
+            loop {
+                let mut line = String::new();
+                let n = reader.read_line(&mut line).expect("read");
+                if n == 0 || line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some(rest) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = rest.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0_u8; len];
+            if len > 0 {
+                reader.read_exact(&mut body).expect("body");
+            }
+            let req: serde_json::Value = serde_json::from_slice(&body).expect("json");
+            assert_eq!(req["dimensions"], json!(256));
+            let resp_body = json!({ "embedding": vec![0.25_f32; 256] }).to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp_body.len(),
+                resp_body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let prof = RunProfile::parse_toml_str(
+        r#"
+version = 1
+name = "embeddings-route-test"
+endpoint_url = "http://127.0.0.1:1/v1/chat/completions"
+model = "unused-model"
+reasoning_effort = "high"
+output_limit_param = "max_tokens"
+"#,
+    )
+    .expect("parse profile");
+    let mut cfg = MeteringProxyConfig::from_profile(&prof, None, dir.path().join("ledger.jsonl"))
+        .expect("cfg");
+    cfg.embedder_url = Some(format!("http://{sidecar_addr}/embed"));
+    let proxy = MeteringProxy::start(cfg).expect("start proxy");
+    let client = reqwest::blocking::Client::new();
+    let resp = client
+        .post(proxy.embeddings_url())
+        .json(&json!({"input": ["alpha", "beta"], "model": "embeddinggemma-2"}))
+        .send()
+        .expect("send embeddings");
+    assert!(resp.status().is_success(), "status={}", resp.status());
+    let body: serde_json::Value = resp.json().expect("json");
+    let data = body["data"].as_array().expect("data array");
+    assert_eq!(data.len(), 2);
+    assert_eq!(data[0]["index"], json!(0));
+    assert_eq!(data[1]["index"], json!(1));
+    assert_eq!(
+        data[0]["embedding"].as_array().expect("embedding").len(),
+        256
+    );
+    assert_eq!(
+        data[1]["embedding"].as_array().expect("embedding").len(),
+        256
+    );
+    drop(proxy);
+    sidecar.join().expect("sidecar finishes");
+
+    // Unconfigured embedder -> 503, never a fabricated vector.
+    let cfg2 = MeteringProxyConfig::from_profile(&prof, None, dir.path().join("ledger2.jsonl"))
+        .expect("cfg2");
+    let proxy2 = MeteringProxy::start(cfg2).expect("start proxy2");
+    let resp2 = client
+        .post(proxy2.embeddings_url())
+        .json(&json!({"input": "alpha"}))
+        .send()
+        .expect("send embeddings unconfigured");
+    assert_eq!(resp2.status().as_u16(), 503);
+    drop(proxy2);
 }
 
 #[test]
@@ -2128,4 +2226,261 @@ fn render_dry_run_renders_classify_with_event_and_condition_text() {
         user_prompt.contains(event_text),
         "classify prompt must contain event text: {user_prompt}"
     );
+}
+
+#[test]
+fn head_to_head_pilot_runs_participants_and_lists_gaps() {
+    use monoharness_lab::memory::{MemoryPhase, run_memory_suite};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    // Fake adapter scripts: mem0 works, langmem fails to start, graphiti and
+    // letta report unavailable — all gaps must be listed, never fabricated.
+    let adapters = tmp.path().join("adapters");
+    let write_fake = |slug: &str, body: &str| {
+        let dir = adapters.join(slug);
+        std::fs::create_dir_all(&dir).expect("adapter dir");
+        std::fs::write(dir.join("adapter.py"), body).expect("adapter script");
+    };
+    let ndjson_loop = r#"
+import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    op = req.get("op")
+    if op == "init":
+        resp = {"ok": True, "adapter": "fake", "sdk_verified": True, "unavailable_reason": None}
+    elif op == "ingest":
+        resp = {"ok": True, "ingested": len(req.get("turns", []))}
+    elif op == "answer":
+        resp = {"ok": True, "answer": "fake-memory-answer", "recalled": ["fake memory"]}
+    elif op == "reset":
+        resp = {"ok": True}
+    elif op == "shutdown":
+        print(json.dumps({"ok": True}), flush=True)
+        break
+    else:
+        resp = {"ok": False, "error": "unknown op"}
+    print(json.dumps(resp), flush=True)
+"#;
+    write_fake("mem0", ndjson_loop);
+    write_fake("langgraph_langmem", "import sys\nsys.exit(3)\n");
+    let gap_script = |adapter: &str, reason: &str| {
+        format!(
+            "import json, sys\nfor line in sys.stdin:\n    req = json.loads(line)\n    if req.get('op') == 'init':\n        print(json.dumps({{'ok': True, 'adapter': '{adapter}', 'sdk_verified': False, 'unavailable_reason': '{reason}'}}), flush=True)\n    elif req.get('op') == 'shutdown':\n        print(json.dumps({{'ok': True}}), flush=True); break\n"
+        )
+    };
+    write_fake(
+        "zep_graphiti",
+        &gap_script("zep_graphiti", "fake unavailable"),
+    );
+    write_fake("letta", &gap_script("letta", "letta gap (Option C)"));
+
+    let mut opts = suite_options(
+        &tmp,
+        "http://127.0.0.1:1/v1/chat/completions".to_owned(),
+        MemoryPhase::HeadToHeadPilot,
+    );
+    opts.run_dir = tmp.path().join("h2h-run");
+    opts.provider_endpoint = None;
+    opts.judge_endpoint = None;
+    opts.probe_provider = Some(std::sync::Arc::new(
+        monoharness_lab::reason_seam::model::ScriptedModelProvider::new(),
+    ));
+    opts.judge = Some(std::sync::Arc::new(MockJudge::new(vec![])));
+    opts.adapter_scripts_dir = Some(adapters);
+    opts.max_items_per_dataset = Some(2);
+
+    // The pilot must set LAB_PROXY_API_KEY passthrough harmlessly absent.
+    let outcome = run_memory_suite(&opts).expect("head-to-head pilot runs");
+    let report = outcome.report_md.clone().expect("report path");
+    let text = std::fs::read_to_string(&report).expect("report text");
+    assert!(
+        text.contains("| mem0 | locomo |"),
+        "mem0 scores row missing:\n{text}"
+    );
+    assert!(
+        text.contains("| monoharness | locomo |"),
+        "monoharness scores row missing:\n{text}"
+    );
+    assert!(
+        text.contains("langmem: adapter failed to start"),
+        "langmem start-failure gap missing:\n{text}"
+    );
+    assert!(
+        text.contains("zep_graphiti: fake unavailable"),
+        "graphiti gap missing:\n{text}"
+    );
+    assert!(
+        text.contains("letta: letta gap (Option C)"),
+        "letta gap missing:\n{text}"
+    );
+    assert!(
+        outcome
+            .stopped_reason
+            .as_deref()
+            .is_some_and(|s| s.contains("head-to-head pilot")),
+        "pilot stop reason expected: {outcome:?}"
+    );
+}
+
+/// §5.4 offline wiring: the REAL mem0 and langmem adapters ingest + answer
+/// end-to-end through the metering proxy (chat) and its `/v1/embeddings`
+/// route (mock sidecar), against mock upstreams — no network, no API keys.
+#[test]
+fn real_adapters_ingest_and_answer_against_mock_proxy() {
+    use monoharness_lab::baseline::{MemoryAdapterConfig, MemoryAdapterHandle, MemoryTurn};
+    use monoharness_lab::memory::{MeteringProxy, MeteringProxyConfig, RunProfile};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    fn serve_mock(
+        listener: TcpListener,
+        conns: usize,
+        responder: fn(&serde_json::Value) -> String,
+    ) {
+        std::thread::spawn(move || {
+            for _ in 0..conns {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut len = 0_usize;
+                loop {
+                    let mut line = String::new();
+                    let n = reader.read_line(&mut line).unwrap_or(0);
+                    if n == 0 || line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                    if let Some(rest) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = rest.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0_u8; len];
+                if len > 0 {
+                    let _ = reader.read_exact(&mut body);
+                }
+                let req: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                let resp_body = responder(&req);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+    }
+
+    let chat_listener = TcpListener::bind("127.0.0.1:0").expect("bind mock chat");
+    let chat_addr = chat_listener.local_addr().expect("addr");
+    serve_mock(chat_listener, 8, |_req| {
+        json!({
+            "model": "mock-model",
+            "choices": [{
+                "index": 0,
+                "finish_reason": "stop",
+                "message": { "role": "assistant", "content": "The dog is named Rex." }
+            }],
+            "usage": { "prompt_tokens": 10, "completion_tokens": 5 }
+        })
+        .to_string()
+    });
+    let embed_listener = TcpListener::bind("127.0.0.1:0").expect("bind mock embedder");
+    let embed_addr = embed_listener.local_addr().expect("addr");
+    serve_mock(embed_listener, 16, |_req| {
+        json!({ "embedding": vec![0.25_f32; 256] }).to_string()
+    });
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let prof = RunProfile::parse_toml_str(&format!(
+        r#"
+version = 1
+name = "adapter-wiring-test"
+endpoint_url = "http://{chat_addr}/v1/chat/completions"
+model = "mock-model"
+reasoning_effort = "high"
+output_limit_param = "max_tokens"
+"#
+    ))
+    .expect("parse profile");
+    let mut proxy_cfg =
+        MeteringProxyConfig::from_profile(&prof, None, tmp.path().join("ledger.jsonl"))
+            .expect("cfg");
+    proxy_cfg.embedder_url = Some(format!("http://{embed_addr}/embed"));
+    let proxy = MeteringProxy::start(proxy_cfg).expect("start proxy");
+
+    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let turns = vec![
+        MemoryTurn {
+            speaker: "user".to_owned(),
+            text: "My dog is named Rex.".to_owned(),
+            sim_time_rfc3339: "2024-01-01T00:00:00Z".to_owned(),
+        },
+        MemoryTurn {
+            speaker: "assistant".to_owned(),
+            text: "What a lovely name.".to_owned(),
+            sim_time_rfc3339: "2024-01-01T00:01:00Z".to_owned(),
+        },
+    ];
+    let mk_cfg = |participant: &str| MemoryAdapterConfig {
+        participant: participant.to_owned(),
+        sim_time_rfc3339: "2024-01-01T00:00:00Z".to_owned(),
+        sealed_mode: false,
+        proxy_url: proxy.chat_completions_url(),
+        model: "mock-model".to_owned(),
+        embedder_url: proxy.embeddings_url(),
+        state_dir: tmp.path().join(format!("state-{participant}")),
+        step_timeout: Duration::from_secs(120),
+        // Mem0 raw-store ingestion (deterministic offline; extraction LLM
+        // hop is exercised live in head-to-head).
+        extra_env: if participant == "mem0" {
+            vec![("LAB_MEM0_INFER".to_owned(), "0".to_owned())]
+        } else {
+            Vec::new()
+        },
+    };
+    let mem0_script = workspace_root.join("lab/adapters/mem0/adapter.py");
+    let mut mem0 = MemoryAdapterHandle::start(&mem0_script, &mk_cfg("mem0"), &workspace_root)
+        .expect("start real mem0 adapter");
+    assert!(
+        mem0.sdk_verified,
+        "mem0 unavailable: {:?}",
+        mem0.unavailable_reason
+    );
+    let ingested = mem0.ingest("conv1", &turns).expect("mem0 ingest");
+    assert_eq!(ingested, 2);
+    let ans = mem0
+        .answer("conv1", "What is the dog's name?", "2024-01-01T00:02:00Z")
+        .expect("mem0 answer");
+    assert!(ans.answer.contains("Rex"), "mem0 answer: {}", ans.answer);
+    assert!(!ans.recalled.is_empty(), "mem0 recalled must be non-empty");
+    mem0.reset("conv1").expect("mem0 reset");
+    let _ = mem0.shutdown();
+
+    // LangMem (LangGraph InMemoryStore) through the same proxy + embeddings route.
+    let langmem_script = workspace_root.join("lab/adapters/langgraph_langmem/adapter.py");
+    let mut langmem =
+        MemoryAdapterHandle::start(&langmem_script, &mk_cfg("langmem"), &workspace_root)
+            .expect("start real langmem adapter");
+    assert!(
+        langmem.sdk_verified,
+        "langmem unavailable: {:?}",
+        langmem.unavailable_reason
+    );
+    let ingested = langmem.ingest("conv1", &turns).expect("langmem ingest");
+    assert_eq!(ingested, 2);
+    let ans = langmem
+        .answer("conv1", "What is the dog's name?", "2024-01-01T00:02:00Z")
+        .expect("langmem answer");
+    assert!(ans.answer.contains("Rex"), "langmem answer: {}", ans.answer);
+    assert!(
+        !ans.recalled.is_empty(),
+        "langmem recalled must be non-empty"
+    );
+    langmem.reset("conv1").expect("langmem reset");
+    let _ = langmem.shutdown();
+
+    drop(proxy);
 }

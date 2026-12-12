@@ -427,6 +427,9 @@ pub struct MeteringProxyConfig {
     pub upstream_url: String,
     pub api_key: Option<SecretString>,
     pub model: String,
+    /// EmbeddingGemma2 sidecar `/embed` endpoint for the OpenAI-compatible
+    /// `/v1/embeddings` route (shared 256d embedder for framework adapters).
+    pub embedder_url: Option<String>,
     pub reasoning_effort: String,
     pub user_agent: String,
     pub ledger_path: PathBuf,
@@ -468,6 +471,7 @@ impl MeteringProxyConfig {
             upstream_url: profile.endpoint_url.clone(),
             api_key,
             model: profile.model.clone(),
+            embedder_url: None,
             reasoning_effort: profile.reasoning_effort.clone(),
             user_agent: format!("monoharness-lab/{}", env!("CARGO_PKG_VERSION")),
             ledger_path,
@@ -574,6 +578,12 @@ impl MeteringProxy {
     #[must_use]
     pub fn chat_completions_url(&self) -> String {
         format!("{}/v1/chat/completions", self.base_url())
+    }
+
+    /// OpenAI-compatible embeddings endpoint served by this proxy.
+    #[must_use]
+    pub fn embeddings_url(&self) -> String {
+        format!("{}/v1/embeddings", self.base_url())
     }
 
     /// Path of the JSONL ledger.
@@ -719,10 +729,135 @@ async fn handle_connection(mut stream: TcpStream, shared: &Shared) -> std::io::R
     if req.method == "GET" && req.path == "/health" {
         return write_http_response(&mut stream, 200, b"{\"status\":\"ok\"}").await;
     }
+    if req.method == "POST" && req.path.starts_with("/v1/embeddings") {
+        return forward_embeddings(&mut stream, shared, &req).await;
+    }
     if req.method != "POST" || !req.path.starts_with("/v1/chat/completions") {
         return write_http_response(&mut stream, 404, b"{\"error\":\"not found\"}").await;
     }
     forward_chat_completion(&mut stream, shared, &req).await
+}
+
+/// Forwards OpenAI-compatible embeddings requests to the local EmbeddingGemma2
+/// sidecar (`POST /embed`, one text at a time), returning 256d vectors in the
+/// OpenAI `{data:[{embedding,index}]}` shape. Local and free: no ledger line.
+async fn forward_embeddings(
+    stream: &mut TcpStream,
+    shared: &Shared,
+    req: &HttpRequest,
+) -> std::io::Result<()> {
+    let Some(embed_url) = shared.cfg.embedder_url.clone() else {
+        return write_http_response(
+            stream,
+            503,
+            b"{\"error\":\"embedder not configured on this proxy\"}",
+        )
+        .await;
+    };
+    let payload: serde_json::Value = match serde_json::from_slice(&req.body) {
+        Ok(v) => v,
+        Err(err) => {
+            let body = format!("{{\"error\":\"invalid request JSON: {err}\"}}");
+            return write_http_response(stream, 400, body.as_bytes()).await;
+        }
+    };
+    let texts: Vec<String> = match payload.get("input") {
+        Some(serde_json::Value::String(s)) => vec![s.clone()],
+        Some(serde_json::Value::Array(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                match item.as_str() {
+                    Some(s) => out.push(s.to_owned()),
+                    None => {
+                        return write_http_response(
+                            stream,
+                            400,
+                            b"{\"error\":\"embeddings input must be strings\"}",
+                        )
+                        .await;
+                    }
+                }
+            }
+            out
+        }
+        _ => {
+            return write_http_response(
+                stream,
+                400,
+                b"{\"error\":\"missing string or string-array 'input'\"}",
+            )
+            .await;
+        }
+    };
+    if texts.len() > 512 {
+        return write_http_response(
+            stream,
+            400,
+            b"{\"error\":\"too many embedding inputs (max 512)\"}",
+        )
+        .await;
+    }
+    let embed_endpoint = if embed_url.ends_with("/embed") {
+        embed_url
+    } else {
+        format!("{}/embed", embed_url.trim_end_matches('/'))
+    };
+    let mut data = Vec::with_capacity(texts.len());
+    for (index, text) in texts.iter().enumerate() {
+        let resp = shared
+            .client
+            .post(&embed_endpoint)
+            .header("content-type", "application/json")
+            .json(&serde_json::json!({
+                "text": text,
+                "dimensions": 256,
+                "normalize": true,
+            }))
+            .send()
+            .await;
+        match resp {
+            Ok(resp) if resp.status().is_success() => {
+                let body: serde_json::Value = match resp.json().await {
+                    Ok(v) => v,
+                    Err(err) => {
+                        let msg =
+                            format!("{{\"error\":\"sidecar embeddings response invalid: {err}\"}}");
+                        return write_http_response(stream, 502, msg.as_bytes()).await;
+                    }
+                };
+                let Some(embedding) = body.get("embedding").cloned() else {
+                    return write_http_response(
+                        stream,
+                        502,
+                        b"{\"error\":\"sidecar embeddings response missing 'embedding'\"}",
+                    )
+                    .await;
+                };
+                data.push(serde_json::json!({
+                    "object": "embedding",
+                    "index": index,
+                    "embedding": embedding,
+                }));
+            }
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                let msg = format!("{{\"error\":\"embedder sidecar returned HTTP {status}\"}}");
+                return write_http_response(stream, 502, msg.as_bytes()).await;
+            }
+            Err(err) => {
+                let msg = format!("{{\"error\":\"embedder sidecar unreachable: {err}\"}}");
+                return write_http_response(stream, 502, msg.as_bytes()).await;
+            }
+        }
+    }
+    let out = serde_json::json!({
+        "object": "list",
+        "data": data,
+        "model": "embeddinggemma-2",
+        "usage": { "prompt_tokens": 0, "total_tokens": 0 },
+    });
+    let bytes = serde_json::to_vec(&out).unwrap_or_default();
+    write_http_response(stream, 200, &bytes).await
 }
 
 /// Resolves when the client closes its side of the connection, which cancels the upstream call.

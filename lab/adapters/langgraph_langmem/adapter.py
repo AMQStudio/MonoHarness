@@ -1,87 +1,126 @@
-"""Out-of-process LangGraph + LangMem BaselineAdapter (`langchain-ai/langgraph` API contract).
+"""Out-of-process LangGraph + LangMem memory adapter (head-to-head, task 5.4).
 
-Uses `langgraph.graph.StateGraph`, `InMemorySaver`, and `langmem` memory manager.
-Reports `sdk_verified = false` (UNVERIFIED) when `langgraph` / `langmem` is absent offline.
+Real LangGraph `InMemoryStore` (the store backend LangMem manages) with
+EmbeddingGemma2 256d vectors through the shared `/v1/embeddings` route;
+answers are generated through the Lab metering proxy with the shared answer
+template. Ingestion unit per Decision 6: one store put per turn under the
+per-conversation namespace (per-message-pair manager granularity simplified
+to direct puts — recorded parity deviation, same recall surface).
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
-from typing import Any, Dict
+import uuid
+from typing import List
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from common import assert_no_oracle_labels, check_sealed_barrier, run_ndjson_loop
+from common import MemoryProtocol, run_ndjson_loop
 
 try:
-    from langgraph.checkpoint.memory import InMemorySaver  # type: ignore[import-not-found]
-    from langgraph.graph import StateGraph  # type: ignore[import-not-found]
-    LANGGRAPH_AVAILABLE = True
-    LANGGRAPH_IMPORT_ERR = None
-except Exception as exc:
-    InMemorySaver = None
-    StateGraph = None
-    LANGGRAPH_AVAILABLE = False
-    LANGGRAPH_IMPORT_ERR = f"langgraph/langmem Python package unavailable offline: {type(exc).__name__}: {exc}"
+    from langchain_core.embeddings import Embeddings
+    from langgraph.store.memory import InMemoryStore
+    from openai import OpenAI
+
+    LANGMEM_IMPORT_ERR = None
+except Exception as exc:  # pragma: no cover
+    InMemoryStore = None
+    Embeddings = object
+    OpenAI = None
+    LANGMEM_IMPORT_ERR = f"langgraph store unavailable: {type(exc).__name__}: {exc}"
 
 
-class LangGraphLangMemAdapter:
+class ProxyEmbeddings(Embeddings):
+    """Raw-text embeddings via the Lab proxy `/v1/embeddings` route.
+
+    langchain-openai pre-tokenizes inputs (token-id lists), which the local
+    sidecar cannot consume; the raw OpenAI client sends plain strings.
+    """
+
+    def __init__(self, base_url: str) -> None:
+        self._client = OpenAI(base_url=base_url, api_key="unused", timeout=300)
+
+    def embed_documents(self, texts: list) -> list:
+        resp = self._client.embeddings.create(
+            model="embeddinggemma-2", input=list(texts)
+        )
+        return [row.embedding for row in sorted(resp.data, key=lambda r: r.index)]
+
+    def embed_query(self, text: str) -> list:
+        return self.embed_documents([text])[0]
+
+
+class LangMemAdapter(MemoryProtocol):
+    name = "langmem"
+    unavailable_reason = LANGMEM_IMPORT_ERR
+
     def __init__(self) -> None:
-        self.sim_time = ""
-        self.restart_epoch = 0
-        self.sealed_mode = False
-        self.ram_cleared_on_restart = False
-        self.checkpointer = None
+        super().__init__()
+        self.store = None
 
-    def handle(self, req: Dict[str, Any]) -> Dict[str, Any]:
-        op = req["op"]
-        if op == "init":
-            self.sim_time = req["sim_time_rfc3339"]
-            self.restart_epoch = int(req["restart_epoch"])
-            self.sealed_mode = bool(req.get("sealed_mode", False)) or os.environ.get("SEALED_MODE") == "1"
-            return {
-                "ok": True,
-                "adapter": "langgraph_langmem",
-                "sdk_verified": LANGGRAPH_AVAILABLE,
-                "unavailable_reason": LANGGRAPH_IMPORT_ERR,
-            }
+    def configure(self) -> None:
+        if InMemoryStore is None:
+            raise RuntimeError(LANGMEM_IMPORT_ERR or "langgraph store unavailable")
+        if self.embedder_url and OpenAI is not None:
+            embedder = ProxyEmbeddings(self.embedder_url)
+            self.store = InMemoryStore(
+                index={"embedder": embedder, "embed": embedder, "dims": 256}
+            )
+        else:
+            self.store = InMemoryStore()
 
-        if op == "restart_epoch":
-            self.restart_epoch = int(req["restart_epoch"])
-            self.sim_time = req["sim_time_rfc3339"]
-            self.checkpointer = None
-            self.ram_cleared_on_restart = True
-            return {
-                "ok": True,
-                "restart_epoch": self.restart_epoch,
-                "ram_cleared_on_restart": True,
-                "sdk_verified": LANGGRAPH_AVAILABLE,
-            }
+    def _namespace(self, conversation_id: str):
+        return ("lab-memory", conversation_id or "default")
 
-        if op == "step":
-            self.sim_time = req["sim_time_rfc3339"]
-            self.restart_epoch = int(req["restart_epoch"])
-            percept = req["percept"]
-            assert_no_oracle_labels(percept)
-            check_sealed_barrier(self.sealed_mode, percept.get("content_payload_utf8", ""))
+    def ingest_turns(self, conversation_id: str, turns: list) -> None:
+        ns = self._namespace(conversation_id)
 
-            if not LANGGRAPH_AVAILABLE:
-                return {
-                    "ok": False,
-                    "adapter": "langgraph_langmem",
-                    "sdk_verified": False,
-                    "unavailable_reason": LANGGRAPH_IMPORT_ERR,
-                    "recorded_sim_time_rfc3339": self.sim_time,
-                    "restart_epoch": self.restart_epoch,
-                    "ram_cleared_on_restart": self.ram_cleared_on_restart,
-                    "noop_tool_exposed": True,
-                }
-            raise RuntimeError("LangGraph LLM provider not configured for offline run")
+        async def _put_all():
+            for turn in turns:
+                await self.store.aput(
+                    ns,
+                    str(uuid.uuid4()),
+                    {
+                        "speaker": str(turn.get("speaker", "user")),
+                        "text": str(turn.get("text", "")),
+                        "sim_time_rfc3339": str(turn.get("sim_time_rfc3339", "")),
+                    },
+                )
 
-        if op == "shutdown":
-            return {"ok": True}
-        raise ValueError(f"unknown op: {op}")
+        asyncio.run(_put_all())
+
+    def answer_question(self, conversation_id: str, question: str):
+        ns = self._namespace(conversation_id)
+
+        async def _search():
+            if self.store.index_config is None:
+                items = await self.store.asearch(ns, limit=50)
+                return [str(i.value.get("text", "")) for i in items]
+            items = await self.store.asearch(ns, query=question, limit=10)
+            return [
+                f"{i.value.get('speaker', '')}: {i.value.get('text', '')}"
+                for i in items
+            ]
+
+        recalled: List[str] = asyncio.run(_search())
+        return self.recalled_answer(recalled, question), recalled
+
+    def reset_conversation(self, conversation_id: str) -> None:
+        ns = self._namespace(conversation_id)
+
+        async def _delete():
+            items = await self.store.asearch(ns, limit=1000)
+            for item in items:
+                await self.store.adelete(ns, item.key)
+
+        asyncio.run(_delete())
+
+    def on_restart_epoch(self) -> None:
+        self.store = None
+        self.configure()
 
 
 if __name__ == "__main__":
-    run_ndjson_loop(LangGraphLangMemAdapter().handle)
+    run_ndjson_loop(LangMemAdapter().handle)

@@ -612,3 +612,297 @@ fn send_ndjson(
         )),
     }
 }
+
+/// One conversation turn for the memory head-to-head protocol (task 5.2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemoryTurn {
+    pub speaker: String,
+    pub text: String,
+    pub sim_time_rfc3339: String,
+}
+
+/// Answer/recalled pair returned by a memory adapter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemoryAnswer {
+    pub answer: String,
+    pub recalled: Vec<String>,
+}
+
+/// Configuration for spawning an out-of-process memory adapter.
+pub struct MemoryAdapterConfig {
+    pub participant: String,
+    pub sim_time_rfc3339: String,
+    pub sealed_mode: bool,
+    pub proxy_url: String,
+    pub model: String,
+    pub embedder_url: String,
+    pub state_dir: std::path::PathBuf,
+    pub step_timeout: Duration,
+    /// Extra child-process env pairs (values never logged).
+    pub extra_env: Vec<(String, String)>,
+}
+
+/// NDJSON client for `ingest` / `answer` / `reset` memory adapters
+/// (`lab/adapters/common.py` `MemoryProtocol`). The proxy API key is passed
+/// to the child via `LAB_PROXY_API_KEY` env only, never in payloads or logs.
+pub struct MemoryAdapterHandle {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    rx: mpsc::Receiver<Result<String, String>>,
+    err_rx: mpsc::Receiver<String>,
+    timeout: Duration,
+    pub adapter: String,
+    pub sdk_verified: bool,
+    pub unavailable_reason: Option<String>,
+}
+
+impl MemoryAdapterHandle {
+    /// Spawns `adapter_script` with the workspace adapter python and performs
+    /// the `init` handshake. A gap adapter (e.g. Letta) starts successfully
+    /// with `sdk_verified == false`; callers must not ingest/answer then.
+    pub fn start(
+        adapter_script: &Path,
+        cfg: &MemoryAdapterConfig,
+        workspace_root: &Path,
+    ) -> Result<Self, LabError> {
+        if !adapter_script.is_file() {
+            return Err(LabError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("adapter script not found: '{}'", adapter_script.display()),
+            )));
+        }
+        fs::create_dir_all(&cfg.state_dir)?;
+        let python = crate::reason_seam::embed::resolve_adapter_python(workspace_root);
+        let mut cmd = Command::new(&python);
+        cmd.arg(adapter_script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .env("PYTHONUNBUFFERED", "1");
+        if cfg.sealed_mode {
+            cmd.env("SEALED_MODE", "1");
+        }
+        if let Ok(key) = std::env::var("LAB_PROXY_API_KEY") {
+            if !key.trim().is_empty() {
+                cmd.env("LAB_PROXY_API_KEY", key);
+            }
+        }
+        for (k, v) in &cfg.extra_env {
+            cmd.env(k, v);
+        }
+        let mut child = cmd.spawn()?;
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| LabError::Protocol("missing adapter stdin".to_owned()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| LabError::Protocol("missing adapter stdout".to_owned()))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| LabError::Protocol("missing adapter stderr".to_owned()))?;
+        let (tx, rx) = mpsc::channel::<Result<String, String>>();
+        thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines() {
+                match line {
+                    Ok(l) => {
+                        if tx.send(Ok(l)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Err(e.to_string()));
+                        break;
+                    }
+                }
+            }
+        });
+        let (err_tx, err_rx) = mpsc::channel::<String>();
+        thread::spawn(move || {
+            let mut s = String::new();
+            let mut br = BufReader::new(stderr);
+            let _ = std::io::Read::read_to_string(&mut br, &mut s);
+            let _ = err_tx.send(s);
+        });
+        let init_req = serde_json::json!({
+            "op": "init",
+            "participant": cfg.participant,
+            "sim_time_rfc3339": cfg.sim_time_rfc3339,
+            "restart_epoch": 0,
+            "sealed_mode": cfg.sealed_mode,
+            "proxy_url": cfg.proxy_url,
+            "model": cfg.model,
+            "embedder_url": cfg.embedder_url,
+            "state_dir": cfg.state_dir.to_string_lossy(),
+        });
+        let init_resp = match send_ndjson(&mut stdin, &rx, &init_req, cfg.step_timeout) {
+            Ok(resp) => resp,
+            Err(err) => {
+                let tail = err_rx
+                    .recv_timeout(Duration::from_millis(200))
+                    .unwrap_or_default();
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(LabError::Protocol(format!(
+                    "adapter init failed: {err}; stderr: {}",
+                    tail.trim().chars().take(400).collect::<String>()
+                )));
+            }
+        };
+        let sdk_verified = init_resp
+            .get("sdk_verified")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let unavailable_reason = init_resp
+            .get("unavailable_reason")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let adapter = init_resp
+            .get("adapter")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(&cfg.participant)
+            .to_owned();
+        Ok(Self {
+            child,
+            stdin,
+            rx,
+            err_rx,
+            timeout: cfg.step_timeout,
+            adapter,
+            sdk_verified,
+            unavailable_reason,
+        })
+    }
+
+    fn ensure_usable(&self) -> Result<(), LabError> {
+        if self.sdk_verified {
+            Ok(())
+        } else {
+            Err(LabError::Protocol(format!(
+                "memory adapter '{}' unavailable: {}",
+                self.adapter,
+                self.unavailable_reason
+                    .clone()
+                    .unwrap_or_else(|| "sdk not verified".to_owned())
+            )))
+        }
+    }
+
+    /// Ingests all turns of one conversation (one pass per Decision 6).
+    /// Returns the ingested turn count reported by the adapter.
+    pub fn ingest(
+        &mut self,
+        conversation_id: &str,
+        turns: &[MemoryTurn],
+    ) -> Result<usize, LabError> {
+        self.ensure_usable()?;
+        let req = serde_json::json!({
+            "op": "ingest",
+            "conversation_id": conversation_id,
+            "turns": turns.iter().map(|t| serde_json::json!({
+                "speaker": t.speaker,
+                "text": t.text,
+                "sim_time_rfc3339": t.sim_time_rfc3339,
+            })).collect::<Vec<_>>(),
+        });
+        let resp = send_ndjson(&mut self.stdin, &self.rx, &req, self.timeout)?;
+        if resp.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+            return Err(LabError::Protocol(format!(
+                "memory adapter '{}' ingest refused: {}",
+                self.adapter,
+                resp.get("error")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("unknown error")
+            )));
+        }
+        Ok(resp
+            .get("ingested")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(turns.len() as u64) as usize)
+    }
+
+    /// Answers one question over the ingested conversation.
+    pub fn answer(
+        &mut self,
+        conversation_id: &str,
+        question: &str,
+        sim_time_rfc3339: &str,
+    ) -> Result<MemoryAnswer, LabError> {
+        self.ensure_usable()?;
+        let req = serde_json::json!({
+            "op": "answer",
+            "conversation_id": conversation_id,
+            "question": question,
+            "sim_time_rfc3339": sim_time_rfc3339,
+        });
+        let resp = send_ndjson(&mut self.stdin, &self.rx, &req, self.timeout)?;
+        if resp.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+            return Err(LabError::Protocol(format!(
+                "memory adapter '{}' answer refused: {}",
+                self.adapter,
+                resp.get("error")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("unknown error")
+            )));
+        }
+        let recalled = resp
+            .get("recalled")
+            .and_then(serde_json::Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(MemoryAnswer {
+            answer: resp
+                .get("answer")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            recalled,
+        })
+    }
+
+    /// Drops one conversation's stored memories (per-conversation isolation).
+    pub fn reset(&mut self, conversation_id: &str) -> Result<(), LabError> {
+        self.ensure_usable()?;
+        let req = serde_json::json!({
+            "op": "reset",
+            "conversation_id": conversation_id,
+        });
+        let resp = send_ndjson(&mut self.stdin, &self.rx, &req, self.timeout)?;
+        if resp.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+            return Err(LabError::Protocol(format!(
+                "memory adapter '{}' reset refused: {}",
+                self.adapter,
+                resp.get("error")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("unknown error")
+            )));
+        }
+        Ok(())
+    }
+
+    /// Best-effort shutdown; stderr tail is returned for diagnostics.
+    pub fn shutdown(mut self) -> String {
+        let req = serde_json::json!({ "op": "shutdown" });
+        let _ = send_ndjson(&mut self.stdin, &self.rx, &req, Duration::from_secs(5));
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.err_rx.recv().unwrap_or_default()
+    }
+}
+
+impl Drop for MemoryAdapterHandle {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
