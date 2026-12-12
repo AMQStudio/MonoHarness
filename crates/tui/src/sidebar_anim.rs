@@ -23,9 +23,9 @@ pub const MAIN_MIN_COLS: u16 = 20;
 /// Widths below this are not drawn (no 1–3 column sliver mid-animation).
 pub const MIN_DRAWN_WIDTH: u16 = 4;
 /// Full-motion transition duration.
-pub const FULL_DURATION_MS: u64 = 160;
+pub const FULL_DURATION_MS: u64 = 300;
 /// Reduced-motion transition duration.
-pub const REDUCED_DURATION_MS: u64 = 80;
+pub const REDUCED_DURATION_MS: u64 = 160;
 
 /// How the sidebar is laid out for one frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +110,7 @@ impl SidebarAnimator {
         match Self::duration_for(motion) {
             Some(duration) => self
                 .transition
-                .animate_to(target, duration, Easing::EaseOut),
+                .animate_to(target, duration, Easing::EaseInOut),
             None => self.transition.set(target),
         }
     }
