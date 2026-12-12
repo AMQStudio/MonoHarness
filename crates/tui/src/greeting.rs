@@ -266,32 +266,17 @@ pub fn hero_visible(greeting: &str, feed_width: u16, feed_height: u16) -> bool {
     !greeting.is_empty() && feed_width >= HERO_MIN_WIDTH && feed_height >= HERO_MIN_HEIGHT
 }
 
-/// Rows occupied by the hero block (glyphs + blank + greeting + chips).
-#[must_use]
-pub const fn hero_block_rows(chips_len: usize) -> usize {
-    16 + chips_len
-}
-
-/// First rendered row of the chip lines within the hero block.
-#[must_use]
-pub fn hero_chip_first_row(area_height: u16, chips_len: usize) -> usize {
-    let top_pad = usize::from(area_height).saturating_sub(hero_block_rows(chips_len)) / 2;
-    top_pad + 16
-}
-
-/// Hero lines: vertically centered symbol + greeting + concierge chips
-/// (one `[n] label` line per chip) within `area_height`.
+/// Hero lines: vertically centered symbol + greeting within `area_height`.
 #[must_use]
 pub fn hero_lines(
     greeting: &str,
-    chips: &[String],
     content_w: usize,
     area_height: u16,
     palette: &crate::theme::ThemePalette,
 ) -> Vec<ratatui::text::Line<'static>> {
     use ratatui::style::Style;
     use ratatui::text::{Line, Span};
-    let block_rows = hero_block_rows(chips.len());
+    let block_rows = 16usize;
     let top_pad = usize::from(area_height).saturating_sub(block_rows) / 2;
     let mut lines = Vec::new();
     for _ in 0..top_pad {
@@ -311,38 +296,7 @@ pub fn hero_lines(
         .add_modifier(ratatui::style::Modifier::BOLD);
     let text = format!("{}{}", " ".repeat(greet_pad), greeting);
     lines.push(Line::from(Span::styled(text, style)));
-    for (idx, label) in chips.iter().enumerate() {
-        let chip_text = format!("[{}] {}", idx + 1, label);
-        let chip_w = unicode_width::UnicodeWidthStr::width(chip_text.as_str());
-        let chip_pad = content_w.saturating_sub(chip_w) / 2;
-        lines.push(Line::from(vec![
-            Span::styled(" ".repeat(chip_pad), Style::default()),
-            Span::styled(
-                format!("[{}] ", idx + 1),
-                Style::default().fg(palette.accent),
-            ),
-            Span::styled(
-                truncate_width(label, content_w.saturating_sub(chip_pad + 3)),
-                Style::default().fg(palette.fg),
-            ),
-        ]));
-    }
     lines
-}
-
-/// Truncates `s` to at most `max_w` terminal columns.
-fn truncate_width(s: &str, max_w: usize) -> String {
-    let mut out = String::new();
-    let mut w = 0usize;
-    for ch in s.chars() {
-        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-        if w + cw > max_w {
-            break;
-        }
-        w += cw;
-        out.push(ch);
-    }
-    out
 }
 
 impl crate::state::TuiAppState {

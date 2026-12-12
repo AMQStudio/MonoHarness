@@ -2,18 +2,13 @@
 
 ## ADDED Requirements
 
-### Requirement: Arrival Concierge Chips
-On the empty-new-chat hero, up to 3 state-rule chips SHALL render below
-the greeting when `concierge_level` is not off. Chips are clickable and
-bound to keys 1/2/3 while the composer is empty and the hero is visible.
+### Requirement: No Arrival Chips
+The greeting hero SHALL NOT render proactive suggestion chips.
+Proactive serving happens mid-chat via lull hints only.
 
-#### Scenario: Offline fresh boot offers setup
+#### Scenario: Offline fresh boot shows greeting only
 - **WHEN** no provider is configured and the hero shows
-- **THEN** a "Lanjutkan setup" chip is present
-
-#### Scenario: Starter chip prefills composer
-- **WHEN** the user activates a starter chip
-- **THEN** the composer contains its text and the hero is cleared
+- **THEN** no setup/plugin/starter chips render
 
 ### Requirement: Lull Hint Budgets
 A lull hint SHALL appear only after 180s idle with no running turn in a
@@ -27,8 +22,8 @@ session; 3 ignores retire it for 30 days.
 
 ### Requirement: Concierge Level Setting
 `concierge_level: off|arrival|lulls` (default `arrival`) SHALL gate
-chips and lull hints while leaving the greeting hero untouched.
+lull hints while leaving the greeting hero untouched.
 
-#### Scenario: Off hides hints, hero remains
-- **WHEN** level is `off`
-- **THEN** no chips or lull hints render, the greeting hero still does
+#### Scenario: Off suppresses lull hints, hero remains
+- **WHEN** level is `off` and the user idles in a chat
+- **THEN** no lull hint appears

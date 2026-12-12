@@ -557,8 +557,6 @@ pub struct TuiAppState {
     pub last_activity_ms: u64,
     /// Currently showing lull hint, if any.
     pub lull_hint: Option<crate::concierge::LullHint>,
-    /// Hero cleared by a chip activation (until the next chat switch).
-    pub hero_dismissed: bool,
     pub last_decision_trace: Option<String>,
     pub daily_tokens_used: u64,
     pub daily_token_budget: u64,
@@ -692,7 +690,6 @@ impl TuiAppState {
             concierge_budgets: crate::concierge::ConciergeBudgets::default(),
             last_activity_ms: 0,
             lull_hint: None,
-            hero_dismissed: false,
             last_decision_trace: None,
             daily_tokens_used: 0,
             daily_token_budget: gateway_cfg.model.daily_token_budget.max(1),
@@ -888,7 +885,6 @@ impl TuiAppState {
         let next_id = order[next].clone();
         self.chats.active_chat_id = next_id.clone();
         self.ack_promises_for_chat(&next_id);
-        self.hero_dismissed = false;
         self.timelines.entry(next_id).or_default();
         self.auto_scroll = true;
         self.chat_scroll = usize::MAX;
@@ -1010,8 +1006,7 @@ impl TuiAppState {
     /// queued draft, no overlay, not dismissed by a chip activation).
     #[must_use]
     pub fn hero_showing(&self) -> bool {
-        !self.hero_dismissed
-            && !self.greeting.is_empty()
+        !self.greeting.is_empty()
             && !self.has_open_overlay()
             && self.turn.queued_len() == 0
             && self
@@ -1023,69 +1018,6 @@ impl TuiAppState {
                 self.last_viewport.width,
                 self.last_viewport.height,
             )
-    }
-
-    /// Arrival chips for `level` from current state (empty when off/dismissed).
-    #[must_use]
-    pub fn concierge_chips(&self) -> Vec<crate::concierge::Chip> {
-        let level = self.prefs.conv.concierge_level;
-        if !level.shows_chips() || self.hero_dismissed {
-            return Vec::new();
-        }
-        let now_ms = self.gov.now();
-        let due_today_chat = self
-            .promises
-            .iter()
-            .filter(|i| {
-                !i.overdue
-                    && crate::concierge::is_due_today(i.due_ms, now_ms, self.utc_offset_minutes)
-            })
-            .find_map(|i| self.promise_chat_id(i));
-        let any_running = self.plugins.iter().any(|p| {
-            matches!(
-                p.state,
-                PluginUiState::Running | PluginUiState::RunningElsewhere
-            )
-        });
-        crate::concierge::chips_for(
-            level,
-            self.gov.pending_count > 0,
-            self.gateway_offline && self.config_error.is_none(),
-            due_today_chat.as_deref(),
-            any_running,
-            self.greeting_seed,
-        )
-    }
-
-    /// Activates a concierge chip: routes navigation chips, prefills the
-    /// composer for starter chips, and clears the hero either way.
-    pub fn activate_chip(&mut self, chip: &crate::concierge::Chip) -> Vec<AppAction> {
-        use crate::concierge::ChipAction;
-        self.hero_dismissed = true;
-        match &chip.action {
-            ChipAction::Approvals => self.open_gov(crate::views::Panel::Approvals),
-            ChipAction::Setup => {
-                self.open_setup_wizard();
-                Vec::new()
-            }
-            ChipAction::OpenChat(chat_id) => {
-                self.chats.active_chat_id = chat_id.clone();
-                self.ack_promises_for_chat(chat_id);
-                self.timelines.entry(chat_id.clone()).or_default();
-                self.auto_scroll = true;
-                self.chat_scroll = usize::MAX;
-                self.persist_chats();
-                Vec::new()
-            }
-            ChipAction::Plugins => {
-                self.settings.open_tab(SettingsTab::Plugins);
-                Vec::new()
-            }
-            ChipAction::Prefill(text) => {
-                self.composer.insert_str(text);
-                Vec::new()
-            }
-        }
     }
 
     /// Placeholder text while a lull hint shows (replaces the default hint).
@@ -1145,8 +1077,8 @@ impl TuiAppState {
         }
     }
 
-    /// Concierge pre-handler: lull dismiss/ignore precedence, idle touch,
-    /// and chip number keys while the hero shows. `Some` = consumed.
+    /// Concierge pre-handler: lull dismiss/ignore precedence and idle
+    /// touch. `Some` = consumed.
     fn handle_concierge_key(&mut self, key: KeyEvent) -> Option<Vec<AppAction>> {
         let now_ms = self.gov.now();
         if let Some(hint) = self.lull_hint.take() {
@@ -1171,17 +1103,6 @@ impl TuiAppState {
             }
         }
         self.last_activity_ms = now_ms;
-        if self.composer.text.is_empty()
-            && self.hero_showing()
-            && let KeyCode::Char(c) = key.code
-            && ('1'..='3').contains(&c)
-        {
-            let idx = (c as usize) - ('1' as usize);
-            let chips = self.concierge_chips();
-            if let Some(chip) = chips.get(idx).cloned() {
-                return Some(self.activate_chip(&chip));
-            }
-        }
         None
     }
 
@@ -3111,22 +3032,11 @@ impl TuiAppState {
         let x = mouse.column;
         if matches!(mouse.kind, MouseEventKind::Down(_)) {
             self.last_activity_ms = self.gov.now();
-            if let Some(target) = hit.hitmap.hit_test(x, mouse.row) {
-                match target {
-                    HitTarget::ConciergeChip(idx) => {
-                        let chips = self.concierge_chips();
-                        if let Some(chip) = chips.get(*idx).cloned() {
-                            return self.activate_chip(&chip);
-                        }
-                    }
-                    HitTarget::ConciergeLullDismiss => {
-                        if let Some(hint) = self.lull_hint.take() {
-                            self.concierge_budgets.dismiss(hint.kind);
-                        }
-                        return Vec::new();
-                    }
-                    _ => {}
+            if let Some(HitTarget::ConciergeLullDismiss) = hit.hitmap.hit_test(x, mouse.row) {
+                if let Some(hint) = self.lull_hint.take() {
+                    self.concierge_budgets.dismiss(hint.kind);
                 }
+                return Vec::new();
             }
             self.lull_hint = None;
         }
@@ -3400,7 +3310,6 @@ impl TuiAppState {
                             self.selection = None;
                             self.chats.active_chat_id = chat_id.clone();
                             self.ack_promises_for_chat(chat_id);
-                            self.hero_dismissed = false;
                             self.timelines.entry(chat_id.clone()).or_default();
                             self.auto_scroll = true;
                             self.chat_scroll = usize::MAX;
