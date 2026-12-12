@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use serde_json::json;
 
-use monoagens_reason::model::catalog;
+use monoharness_reason::model::catalog;
 
 use crate::config::{install_builtin_plugin, write_or_update_gateway_config};
 use crate::core::hitmap::{HitTarget, ScrollId};
@@ -162,7 +162,7 @@ impl TuiAppState {
                     w.endpoint_field = if w.endpoint_field == 0 { 1 } else { 0 };
                 }
                 KeyCode::Tab => {
-                    use monoagens_reason::model::catalog::Dialect;
+                    use monoharness_reason::model::catalog::Dialect;
                     w.custom_dialect = match w.custom_dialect {
                         Dialect::OpenAiChat => Dialect::MessagesApi,
                         Dialect::MessagesApi => Dialect::GenerateContentApi,
@@ -433,7 +433,7 @@ impl TuiAppState {
             return;
         }
         if !self.paths.config_path.exists() {
-            let _ = monoagens_gateway::write_default_config(&self.paths.config_path, &self.gateway_cfg);
+            let _ = monoharness_gateway::write_default_config(&self.paths.config_path, &self.gateway_cfg);
         }
         let slug = resolve_custom_provider_slug(&w.custom_name, url);
         let dialect_str = match w.custom_dialect {
@@ -457,7 +457,7 @@ impl TuiAppState {
                 }
             }
         });
-        if monoagens_gateway::apply_config_patch_to_file(
+        if monoharness_gateway::apply_config_patch_to_file(
             &self.paths.config_path,
             &self.paths.secrets_path,
             &patch,
@@ -478,7 +478,7 @@ impl TuiAppState {
             return;
         };
         if !self.paths.config_path.exists() {
-            let _ = monoagens_gateway::write_default_config(&self.paths.config_path, &self.gateway_cfg);
+            let _ = monoharness_gateway::write_default_config(&self.paths.config_path, &self.gateway_cfg);
         }
         if provider == "custom" {
             let url = w.endpoint.trim().trim_end_matches('/');
@@ -488,7 +488,7 @@ impl TuiAppState {
             let slug = resolve_custom_provider_slug(&w.custom_name, url);
             let keyless = w.api_key.trim().is_empty();
             if !keyless {
-                let _ = monoagens_gateway::write_provider_key(
+                let _ = monoharness_gateway::write_provider_key(
                     &self.paths.secrets_path,
                     &slug,
                     w.api_key.trim(),
@@ -512,7 +512,7 @@ impl TuiAppState {
                     "provider_options": { "base_url": serde_json::Value::Null },
                 }
             });
-            if monoagens_gateway::apply_config_patch_to_file(
+            if monoharness_gateway::apply_config_patch_to_file(
                 &self.paths.config_path,
                 &self.paths.secrets_path,
                 &patch,
@@ -523,7 +523,7 @@ impl TuiAppState {
             }
         } else {
             if !w.api_key.trim().is_empty() {
-                let _ = monoagens_gateway::write_provider_key(
+                let _ = monoharness_gateway::write_provider_key(
                     &self.paths.secrets_path,
                     provider,
                     w.api_key.trim(),
@@ -535,7 +535,7 @@ impl TuiAppState {
                     "provider_options": { "base_url": serde_json::Value::Null },
                 }
             });
-            if monoagens_gateway::apply_config_patch_to_file(
+            if monoharness_gateway::apply_config_patch_to_file(
                 &self.paths.config_path,
                 &self.paths.secrets_path,
                 &patch,
@@ -584,13 +584,13 @@ impl TuiAppState {
         }
         self.reload_config_from_disk();
         self.overlays.remove(OverlayId::Wizard);
-        self.set_toast("Setup saved to secrets.toml (0600) & monoagens.toml", false);
+        self.set_toast("Setup saved to secrets.toml (0600) & monoharness.toml", false);
         vec![AppAction::CompleteSetupWizard]
     }
 
     fn save_wizard_provider(&mut self, w: &SetupWizardState, provider: &str) -> Result<(), String> {
         if !self.paths.config_path.exists() {
-            monoagens_gateway::write_default_config(&self.paths.config_path, &self.gateway_cfg)
+            monoharness_gateway::write_default_config(&self.paths.config_path, &self.gateway_cfg)
                 .map_err(|e| format!("failed to initialize config: {e}"))?;
         }
         if provider == "custom" {
@@ -601,7 +601,7 @@ impl TuiAppState {
             let slug = resolve_custom_provider_slug(&w.custom_name, url);
             let keyless = w.api_key.trim().is_empty();
             if !keyless {
-                monoagens_gateway::write_provider_key(&self.paths.secrets_path, &slug, w.api_key.trim())
+                monoharness_gateway::write_provider_key(&self.paths.secrets_path, &slug, w.api_key.trim())
                     .map_err(|e| format!("failed to write secrets: {e}"))?;
             }
             let dialect_str = match w.custom_dialect {
@@ -627,7 +627,7 @@ impl TuiAppState {
                     "provider_options": { "base_url": serde_json::Value::Null },
                 }
             });
-            return monoagens_gateway::apply_config_patch_to_file(
+            return monoharness_gateway::apply_config_patch_to_file(
                 &self.paths.config_path,
                 &self.paths.secrets_path,
                 &patch,
@@ -636,7 +636,7 @@ impl TuiAppState {
         }
 
         if !w.api_key.trim().is_empty() {
-            monoagens_gateway::write_provider_key(&self.paths.secrets_path, provider, w.api_key.trim())
+            monoharness_gateway::write_provider_key(&self.paths.secrets_path, provider, w.api_key.trim())
                 .map_err(|e| format!("failed to write secrets: {e}"))?;
         }
         let patch = json!({ "model": {
@@ -644,7 +644,7 @@ impl TuiAppState {
             "model": w.model.trim(),
             "provider_options": { "base_url": serde_json::Value::Null },
         }});
-        monoagens_gateway::apply_config_patch_to_file(&self.paths.config_path, &self.paths.secrets_path, &patch)
+        monoharness_gateway::apply_config_patch_to_file(&self.paths.config_path, &self.paths.secrets_path, &patch)
             .map_err(|e| e.to_string())
     }
 
@@ -713,11 +713,11 @@ pub fn render_wizard(area: Rect, buf: &mut Buffer, w: &SetupWizardState, palette
     render_dimmed_backdrop(buf, area, palette);
     hit.hitmap.record(area, HitTarget::Backdrop(OverlayId::Wizard));
     let title = match w.step {
-        WizardStep::Step1Provider => "MonoAgens Setup 1/4: Provider",
-        WizardStep::StepEndpoint => "MonoAgens Setup 2/4: Endpoint (custom provider)",
-        WizardStep::StepKey => "MonoAgens Setup 2/4: API key",
-        WizardStep::StepModel => "MonoAgens Setup 3/4: Model",
-        WizardStep::Step2Plugins => "MonoAgens Setup 4/4: Plugins",
+        WizardStep::Step1Provider => "MonoHarness Setup 1/4: Provider",
+        WizardStep::StepEndpoint => "MonoHarness Setup 2/4: Endpoint (custom provider)",
+        WizardStep::StepKey => "MonoHarness Setup 2/4: API key",
+        WizardStep::StepModel => "MonoHarness Setup 3/4: Model",
+        WizardStep::Step2Plugins => "MonoHarness Setup 4/4: Plugins",
     };
     let bx = centered(78.min(area.width), 24.min(area.height), area);
     let inner = boxed(bx, buf, title, palette);
@@ -803,7 +803,7 @@ pub fn render_wizard(area: Rect, buf: &mut Buffer, w: &SetupWizardState, palette
                 if url_active { accent } else { dim },
             );
 
-            buf.set_string(inner.x + 1, inner.y + 4, "Provider name (optional slug for monoagens.toml):", normal);
+            buf.set_string(inner.x + 1, inner.y + 4, "Provider name (optional slug for monoharness.toml):", normal);
             buf.set_string(
                 inner.x + 1,
                 inner.y + 5,

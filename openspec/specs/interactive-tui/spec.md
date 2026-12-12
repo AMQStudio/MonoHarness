@@ -7,7 +7,7 @@ TBD - created by archiving change interactive-tui. Update Purpose after archive.
 ## Requirements
 
 ### Requirement: Default Interactive Chat TUI with Borderless Aesthetics and Local `CHATS` Sidebar
-Invoking `monoagens` without a subcommand in an interactive TTY (or `monoagens tui`) SHALL launch a pure-Rust `ratatui` + `crossterm` + `tachyonfx` chat TUI defaulting to `ThemePreset::Terminal` (`Color::Reset` canvas + ANSI colors) and `SidebarMode::Closed` full-width layout, with `/` autocomplete, a discoverable `Ctrl+K` palette, `/chats`/`/resume`, `/setup`, and an optional `Ctrl+B` sidebar showing local `CHATS` and installed `PLUGINS`.
+Invoking `monoharness` without a subcommand in an interactive TTY (or `monoharness tui`) SHALL launch a pure-Rust `ratatui` + `crossterm` + `tachyonfx` chat TUI defaulting to `ThemePreset::Terminal` (`Color::Reset` canvas + ANSI colors) and `SidebarMode::Closed` full-width layout, with `/` autocomplete, a discoverable `Ctrl+K` palette, `/chats`/`/resume`, `/setup`, and an optional `Ctrl+B` sidebar showing local `CHATS` and installed `PLUGINS`.
 
 #### Scenario: Local chats render with right-aligned dark user bubbles and toggleable sidebar
 - **WHEN** the TUI renders a local 1:1 chat exchange on a wide viewport (`>= 120` columns) with default preferences and no plugins installed, and then toggles the sidebar with `Ctrl+B`
@@ -32,18 +32,18 @@ The TUI SHALL automatically name a local chat using the configured LLM on its fi
 - **THEN** the background titler assigns a concise title from the first message and updates the title after the topic shift, whereas a chat renamed via `/chat rename` remains locked and unchanged.
 
 ### Requirement: Command-Gated `/lab` Mode Without Header Mode Tabs
-The TUI SHALL NOT display header mode tabs or a `Code (Coming Soon)` placeholder; entering Lab simulation mode SHALL occur exclusively via `/lab`, while `/exit` inside Lab mode returns to normal chat without quitting the harness and `/exit` in normal chat quits MonoAgens.
+The TUI SHALL NOT display header mode tabs or a `Code (Coming Soon)` placeholder; entering Lab simulation mode SHALL occur exclusively via `/lab`, while `/exit` inside Lab mode returns to normal chat without quitting the harness and `/exit` in normal chat quits MonoHarness.
 
 #### Scenario: `/exit` leaves Lab mode first and exits the harness only from normal mode
 - **WHEN** the TUI starts in normal chat mode, enters `/lab`, invokes `/exit`, and later invokes `/exit` again
 - **THEN** `/as` and brain telemetry stay hidden initially, activate after `/lab`, deactivate after the first `/exit` without closing the TUI, and the second `/exit` quits the TUI cleanly.
 
 ### Requirement: Comprehensive 8-Tab `/settings` Overlay, Generic Plugin Config Editor, Pairing, and Setup Wizard
-The TUI SHALL provide an 8-tab 2-pane `/settings` overlay (`Appearance`, `Soul & Brain`, `Model`, `Valve`, `RBAC`, `Providers`, `Plugins`, `Runtime`) with live search, format-preserving `monoagens.toml` + `tui.toml` + `0600` masked `secrets.toml` persistence, a drill-down `Plugins` editor for `plugins/<id>.toml` and raw-mode-safe `Pair Device`, and a first-run Setup Wizard when credentials are missing.
+The TUI SHALL provide an 8-tab 2-pane `/settings` overlay (`Appearance`, `Soul & Brain`, `Model`, `Valve`, `RBAC`, `Providers`, `Plugins`, `Runtime`) with live search, format-preserving `monoharness.toml` + `tui.toml` + `0600` masked `secrets.toml` persistence, a drill-down `Plugins` editor for `plugins/<id>.toml` and raw-mode-safe `Pair Device`, and a first-run Setup Wizard when credentials are missing.
 
 #### Scenario: Settings edits persist cleanly and plugin drill-down edits `plugins/<id>.toml`
 - **WHEN** the user toggles a Valve or plugin option in `/settings` or drills into a plugin to edit its `<id>.toml`
-- **THEN** changes persist atomically via `toml_edit` (backing up `monoagens.toml`), secrets remain masked in UI/logs, and arbitrary keys in `plugins/<id>.toml` round-trip cleanly.
+- **THEN** changes persist atomically via `toml_edit` (backing up `monoharness.toml`), secrets remain masked in UI/logs, and arbitrary keys in `plugins/<id>.toml` round-trip cleanly.
 
 ### Requirement: Full Mouse Support, Bracketed Paste, and Select-to-Auto-Copy
 The TUI SHALL enable mouse capture and bracketed paste by default (toggleable in `/settings -> Appearance`), supporting wheel scrolling, left-click interaction across all panes/controls, and mouse drag-selection over chat text that highlights the selection and automatically copies it to the system clipboard on release via OSC 52 (with native clipboard fallback and `/copy`).

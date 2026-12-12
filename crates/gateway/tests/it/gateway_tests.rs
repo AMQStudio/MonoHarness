@@ -6,23 +6,23 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use monoagens_core::{
+use monoharness_core::{
     ContextPlan, CoreConfig, DoorDecision, Doors, EventDetail, EventKind, Input, MemStore,
     ModelPurpose, NoopDoors, QueueClass,
 };
-use monoagens_gateway::{
+use monoharness_gateway::{
     AsyncGatewayHook, Clock, ConfigError, CueRecorder, DiagnosticSink, DoorsAdapter, GatewayConfig,
     GatewayError, GatewayOptions, GatewayRuntime, GatewaySeams, IngressQueue, LifecycleCueKind,
     ModelProviderKind, SecretsLoadError, VirtualClock, extract_cli_config_arg, load_config_file,
     load_or_init_gateway_env, parse_config_str, resolve_paths_with, update_config_with_backup,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     Action, ActionExecuteParams, ActionExecuteResult, ActorId, Audience, BodyDiscoverParams,
     BodyDiscoverResult, BodyId, CURRENT_PROTOCOL_VERSION, CapabilityDescriptor, CapabilityFlags,
     CapabilityId, CapabilitySchemaHash, OpaquePayload, Percept, PlaceId, Receipt, ReceiptOutcome,
     TerminationReason, Time, Waist2Method, Waist2Request, Waist2Response,
 };
-use monoagens_reason::{
+use monoharness_reason::{
     CallOutcome, ModelCallFailure, ModelCallRecord, ModelCallSuccess, ModelProvider, ModelRequest,
     ProviderFailureClass, ProviderSecrets, ScriptedModelProvider, ScriptedReply,
 };
@@ -164,7 +164,7 @@ pub(crate) enum MockBodyBehavior {
 /// Spawns an in-memory Waist-2 NDJSON body over `tokio::io::duplex` implementing real JSON-RPC 2.0
 /// framing (`body/discover`, `action/execute`, optional delayed `action/receipt`).
 pub(crate) fn spawn_ndjson_mock_body(
-    handle: &monoagens_gateway::GatewayHandle,
+    handle: &monoharness_gateway::GatewayHandle,
     body_id: &str,
     place_id: &str,
     cap_id: &str,
@@ -287,7 +287,7 @@ pub(crate) fn spawn_ndjson_mock_body(
                         Waist2Method::BodyShutdown => {
                             let resp = serde_json::to_string(&Waist2Response::ok(
                                 req.id,
-                                monoagens_protocol::BodyShutdownResult { accepted: true },
+                                monoharness_protocol::BodyShutdownResult { accepted: true },
                             ))
                             .unwrap();
                             let _ = body_write.write_all(resp.as_bytes()).await;
@@ -319,7 +319,7 @@ pub(crate) fn spawn_ndjson_mock_body(
 }
 
 pub(crate) mod mpsc_tx_handle {
-    use monoagens_protocol::{
+    use monoharness_protocol::{
         ActionId, ActionReceiptParams, BodyId, CapabilityId, Percept, PerceptEmitParams, Receipt,
         RpcId, Waist2Headers, Waist2Method, Waist2Request,
     };
@@ -895,9 +895,9 @@ impl ModelProvider for BlockingModelProvider {
                 outcome: CallOutcome::Success,
                 strict_schema: true,
             },
-            output: monoagens_reason::ModelOutput::ThoughtActs(monoagens_reason::ParsedModelActs {
+            output: monoharness_reason::ModelOutput::ThoughtActs(monoharness_reason::ParsedModelActs {
                 protocol_version: CURRENT_PROTOCOL_VERSION,
-                acts: vec![monoagens_protocol::ThoughtAct::Think {
+                acts: vec![monoharness_protocol::ThoughtAct::Think {
                     thought: "Finally finished.".to_owned(),
                     motivation: 3,
                     confidence_0_20: 14,
@@ -1016,12 +1016,12 @@ async fn slow_model_call_does_not_block_percept_ingress() {
 fn config_first_run_precedence_version_range_and_inline_secret_checks() {
     let tmp = TempDir::new().expect("tempdir");
 
-    // 1. Precedence: --config > MONOAGENS_HOME > XDG_CONFIG_HOME > HOME/.config
-    let cli_arg = extract_cli_config_arg(["monoagens", "--config", "/tmp/custom.toml"])
+    // 1. Precedence: --config > MONOHARNESS_HOME > XDG_CONFIG_HOME > HOME/.config
+    let cli_arg = extract_cli_config_arg(["monoharness", "--config", "/tmp/custom.toml"])
         .expect("cli arg")
         .expect("path");
     let mut env = BTreeMap::new();
-    env.insert("MONOAGENS_HOME".to_owned(), "/tmp/mh".to_owned());
+    env.insert("MONOHARNESS_HOME".to_owned(), "/tmp/mh".to_owned());
     env.insert("XDG_CONFIG_HOME".to_owned(), "/tmp/xdg".to_owned());
     env.insert("HOME".to_owned(), "/tmp/home".to_owned());
 
@@ -1029,27 +1029,27 @@ fn config_first_run_precedence_version_range_and_inline_secret_checks() {
     assert_eq!(p_cli.config_path, Path::new("/tmp/custom.toml"));
 
     let p_mh = resolve_paths_with(None, |k| env.get(k).cloned()).unwrap();
-    assert_eq!(p_mh.config_path, Path::new("/tmp/mh/monoagens.toml"));
+    assert_eq!(p_mh.config_path, Path::new("/tmp/mh/monoharness.toml"));
 
-    env.remove("MONOAGENS_HOME");
+    env.remove("MONOHARNESS_HOME");
     let p_xdg = resolve_paths_with(None, |k| env.get(k).cloned()).unwrap();
     assert_eq!(
         p_xdg.config_path,
-        Path::new("/tmp/xdg/monoagens/monoagens.toml")
+        Path::new("/tmp/xdg/monoharness/monoharness.toml")
     );
 
     env.remove("XDG_CONFIG_HOME");
     let p_home = resolve_paths_with(None, |k| env.get(k).cloned()).unwrap();
     assert_eq!(
         p_home.config_path,
-        Path::new("/tmp/home/.config/monoagens/monoagens.toml")
+        Path::new("/tmp/home/.config/monoharness/monoharness.toml")
     );
 
     // 2. First run creates default config without secrets and ensures startup fails non-zero.
     let first_run_home = tmp.path().join("first_run");
     let mut first_env = BTreeMap::new();
     first_env.insert(
-        "MONOAGENS_HOME".to_owned(),
+        "MONOHARNESS_HOME".to_owned(),
         first_run_home.display().to_string(),
     );
     let loaded =
@@ -1066,7 +1066,7 @@ fn config_first_run_precedence_version_range_and_inline_secret_checks() {
     assert!(matches!(startup_err, ConfigError::FirstRunCreated { .. }));
 
     // 3. Unknown keys tolerated + toml_edit update creates .bak backup preserving comments/unknown keys.
-    let cfg_path = tmp.path().join("monoagens.toml");
+    let cfg_path = tmp.path().join("monoharness.toml");
     let sec_path = tmp.path().join("secrets.toml");
     std::fs::write(
         &cfg_path,
@@ -1081,7 +1081,7 @@ fn config_first_run_precedence_version_range_and_inline_secret_checks() {
         Ok(())
     })
     .expect("toml_edit update with backup");
-    assert!(tmp.path().join("monoagens.toml.bak").exists());
+    assert!(tmp.path().join("monoharness.toml.bak").exists());
     let updated_raw = std::fs::read_to_string(&cfg_path).unwrap();
     assert!(updated_raw.contains("# user comment"));
     assert!(updated_raw.contains("future_unknown_flag = true"));
@@ -1109,7 +1109,7 @@ fn config_first_run_precedence_version_range_and_inline_secret_checks() {
         "msg: {range_msg}"
     );
 
-    // 6. Inline key in monoagens.toml aborts startup and names where secrets belong.
+    // 6. Inline key in monoharness.toml aborts startup and names where secrets belong.
     let inline_err = parse_config_str(
         "version = 1\n[model]\nprovider = \"openai_compatible\"\napi_key = \"sk-canary-inline-00001\"\n",
         &cfg_path,
@@ -1131,7 +1131,7 @@ fn config_first_run_precedence_version_range_and_inline_secret_checks() {
 async fn mock_http_provider_sends_store_false_tracks_usage_and_redacts_canary_on_429_and_500() {
     let canary = "canary-secret-token-xyz-998877";
     let tmp = TempDir::new().expect("tempdir");
-    let cfg_path = tmp.path().join("monoagens.toml");
+    let cfg_path = tmp.path().join("monoharness.toml");
     let sec_path = tmp.path().join("secrets.toml");
 
     std::fs::write(
@@ -1413,7 +1413,7 @@ async fn lifecycle_cues_respect_1s_and_10s_boundaries_with_virtual_clock() {
     let recorder = CueRecorder::new();
 
     // 1. Fast path (< 1000 ms): zero cues emitted.
-    let fast_guard = monoagens_gateway::spawn_wait_cue_monitor(
+    let fast_guard = monoharness_gateway::spawn_wait_cue_monitor(
         clock.clone(),
         recorder.clone(),
         "fast-wait",
@@ -1431,7 +1431,7 @@ async fn lifecycle_cues_respect_1s_and_10s_boundaries_with_virtual_clock() {
     );
 
     // 2. Medium wait (> 1000 ms, < 10000 ms): working_cue at 1s, no progress_note.
-    let med_guard = monoagens_gateway::spawn_wait_cue_monitor(
+    let med_guard = monoharness_gateway::spawn_wait_cue_monitor(
         clock.clone(),
         recorder.clone(),
         "med-wait",
@@ -1464,7 +1464,7 @@ async fn lifecycle_cues_respect_1s_and_10s_boundaries_with_virtual_clock() {
     );
 
     // 3. Long wait (> 10000 ms): both working_cue (1s) and progress_note (10s).
-    let long_guard = monoagens_gateway::spawn_wait_cue_monitor(
+    let long_guard = monoharness_gateway::spawn_wait_cue_monitor(
         clock.clone(),
         recorder.clone(),
         "long-wait",
@@ -1504,9 +1504,9 @@ async fn lifecycle_cues_respect_1s_and_10s_boundaries_with_virtual_clock() {
 #[test]
 fn ingress_backpressure_returns_typed_queue_overflow_without_silent_drop() {
     let q = IngressQueue::new();
-    for idx in 0..monoagens_core::CLASS_A_CAPACITY {
+    for idx in 0..monoharness_core::CLASS_A_CAPACITY {
         q.try_submit(Input::CancelAction {
-            action_id: monoagens_protocol::ActionId::new(format!("act-{idx}")),
+            action_id: monoharness_protocol::ActionId::new(format!("act-{idx}")),
             termination_reason: TerminationReason::CanceledByCore,
             reason_code: None,
             detail: None,
@@ -1516,7 +1516,7 @@ fn ingress_backpressure_returns_typed_queue_overflow_without_silent_drop() {
 
     let err = q
         .try_submit(Input::CancelAction {
-            action_id: monoagens_protocol::ActionId::new("overflow-act"),
+            action_id: monoharness_protocol::ActionId::new("overflow-act"),
             termination_reason: TerminationReason::CanceledByCore,
             reason_code: None,
             detail: None,
@@ -1526,12 +1526,12 @@ fn ingress_backpressure_returns_typed_queue_overflow_without_silent_drop() {
     match err {
         GatewayError::QueueOverflow(ov) => {
             assert_eq!(ov.class, QueueClass::A);
-            assert_eq!(ov.capacity, monoagens_core::CLASS_A_CAPACITY);
-            assert_eq!(ov.current_len, monoagens_core::CLASS_A_CAPACITY);
+            assert_eq!(ov.capacity, monoharness_core::CLASS_A_CAPACITY);
+            assert_eq!(ov.current_len, monoharness_core::CLASS_A_CAPACITY);
         }
         other => panic!("expected QueueOverflow, got {other:?}"),
     }
-    assert_eq!(q.class_len(QueueClass::A), monoagens_core::CLASS_A_CAPACITY);
+    assert_eq!(q.class_len(QueueClass::A), monoharness_core::CLASS_A_CAPACITY);
 }
 
 struct HangingHook;
@@ -1637,9 +1637,9 @@ async fn soul_core_config_and_neural_model_load_with_blake3_and_reject_bad_input
         .join("../core/tests/fixtures/neural_phase1_golden.safetensors");
     let model_bytes = std::fs::read(&fixture_path).expect("read golden fixture");
     let model_blake3_hex =
-        monoagens_core::blake3::to_hex(&monoagens_core::blake3::hash(&model_bytes));
+        monoharness_core::blake3::to_hex(&monoharness_core::blake3::hash(&model_bytes));
 
-    let cfg_path = dir.path().join("monoagens.toml");
+    let cfg_path = dir.path().join("monoharness.toml");
     let secrets_path = dir.path().join("secrets.toml");
     let toml = format!(
         "version = 1\n\n[soul]\nname = \"MonoTest\"\nseed = 1\ncore_config = \"{}\"\nmodel_path = \"{}\"\nexpected_blake3 = \"{}\"\nonline_adaptation = false\n\n[model]\nprovider = \"scripted\"\nmodel = \"scripted-test\"\ndaily_token_budget = 10000\n",
@@ -1647,7 +1647,7 @@ async fn soul_core_config_and_neural_model_load_with_blake3_and_reject_bad_input
         fixture_path.display(),
         model_blake3_hex,
     );
-    let parsed_cfg = monoagens_gateway::parse_config_str(&toml, &cfg_path, &secrets_path)
+    let parsed_cfg = monoharness_gateway::parse_config_str(&toml, &cfg_path, &secrets_path)
         .expect("parse [soul] core_config");
     assert_eq!(parsed_cfg.soul.core_config, Some(valid_cfg_path));
 
@@ -1673,7 +1673,7 @@ async fn soul_core_config_and_neural_model_load_with_blake3_and_reject_bad_input
         .find(|e| e.kind == EventKind::ConfigLoaded)
         .expect("config_loaded event recorded");
     match &loaded_ev.detail {
-        Some(monoagens_core::EventDetail::ConfigLoaded { config, .. }) => {
+        Some(monoharness_core::EventDetail::ConfigLoaded { config, .. }) => {
             assert!((config.certainty_bar - 0.72).abs() < 1e-12);
             assert!(!config.online_adaptation);
         }
@@ -1802,14 +1802,14 @@ async fn soul_core_config_and_neural_model_load_with_blake3_and_reject_bad_input
 
 #[test]
 fn gateway_config_validates_protocol_headers_and_default_output_limits() {
-    let base_cfg = monoagens_gateway::parse_config_str(
+    let base_cfg = monoharness_gateway::parse_config_str(
         r#"
 version = 1
 [model]
 provider = "openai_compatible"
 model = "neutral-model"
 "#,
-        std::path::Path::new("monoagens.toml"),
+        std::path::Path::new("monoharness.toml"),
         std::path::Path::new("."),
     )
     .expect("valid default config");
@@ -1818,13 +1818,13 @@ model = "neutral-model"
     assert_eq!(base_cfg.model.output_limits.consolidate, 16_384);
     assert_eq!(base_cfg.model.output_limit_param, "max_completion_tokens");
 
-    let bad = monoagens_gateway::parse_config_str(
+    let bad = monoharness_gateway::parse_config_str(
         r#"
 version = 1
 [model.extra_headers]
 Authorization = "Bearer bad"
 "#,
-        std::path::Path::new("monoagens.toml"),
+        std::path::Path::new("monoharness.toml"),
         std::path::Path::new("."),
     )
     .expect_err("must reject protocol header");
@@ -1837,11 +1837,11 @@ Authorization = "Bearer bad"
 
 #[tokio::test]
 async fn gateway_sends_configured_headers_and_per_purpose_limits_via_mock_provider() {
-    use monoagens_core::ContextPlan;
-    use monoagens_gateway::{
+    use monoharness_core::ContextPlan;
+    use monoharness_gateway::{
         DailyBudgetTracker, GatewayModelExecutor, build_provider_from_config_async,
     };
-    use monoagens_protocol::EventId;
+    use monoharness_protocol::EventId;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
@@ -1931,9 +1931,9 @@ x-conv-id = "{{conversation_id}}"
 x-static-hdr = "secret-gw-hdr-val"
 "#
     );
-    let cfg = monoagens_gateway::parse_config_str(
+    let cfg = monoharness_gateway::parse_config_str(
         &cfg_text,
-        std::path::Path::new("monoagens.toml"),
+        std::path::Path::new("monoharness.toml"),
         std::path::Path::new("."),
     )
     .expect("valid config");
@@ -2010,9 +2010,9 @@ x-static-hdr = "secret-gw-hdr-val"
 
 #[test]
 fn end_to_end_approval_resolve_rejects_in_band_and_dispatches_attested_oob_once() {
-    use monoagens_gateway::ValveDoorController;
-    use monoagens_protocol::{ApprovalResolveParams, ApprovalResolveResult, Waist2Headers};
-    use monoagens_valve::{
+    use monoharness_gateway::ValveDoorController;
+    use monoharness_protocol::{ApprovalResolveParams, ApprovalResolveResult, Waist2Headers};
+    use monoharness_valve::{
         Valve, ValveConfig, ValveSnapshot, derive_approval_mac_key, sign_approval_resolution,
     };
 
@@ -2021,14 +2021,14 @@ fn end_to_end_approval_resolve_rejects_in_band_and_dispatches_attested_oob_once(
     let mac_key = derive_approval_mac_key(b"gw-oob-test-secret-01");
     let clock = Arc::new(VirtualClock::new(Time::from_millis(5_000_000)));
 
-    let mut snap = ValveSnapshot::new(monoagens_core::LogSeq::ZERO, clock.now());
+    let mut snap = ValveSnapshot::new(monoharness_core::LogSeq::ZERO, clock.now());
     snap.owner_actor_id = Some(owner.clone());
     snap.known_actors.insert(owner.clone());
     snap.known_actors.insert(ActorId::new("soul"));
     snap.active_context_audience = Some(Audience::new([owner.clone(), ActorId::new("soul")]));
     snap.capability_risk_metadata.insert(
         CapabilityId::new("wallet.pay"),
-        monoagens_valve::ActionRiskMetadata {
+        monoharness_valve::ActionRiskMetadata {
             is_financial_or_credential: true,
             ..Default::default()
         },
@@ -2101,7 +2101,7 @@ fn end_to_end_approval_resolve_rejects_in_band_and_dispatches_attested_oob_once(
             5_000_000,
             b"pay 50",
         );
-        p.taint = monoagens_protocol::Taint::Trusted;
+        p.taint = monoharness_protocol::Taint::Trusted;
         handle
             .submit_and_wait(Input::Percept(Box::new(p)))
             .await
@@ -2145,7 +2145,7 @@ fn end_to_end_approval_resolve_rejects_in_band_and_dispatches_attested_oob_once(
             Time::from_millis(5_001_000),
         );
         let inband_req = Waist2Request::new(
-            Some(monoagens_protocol::RpcId::Int(999)),
+            Some(monoharness_protocol::RpcId::Int(999)),
             Waist2Method::ApprovalResolve,
             ApprovalResolveParams {
                 headers: Waist2Headers::new("inband-spoof"),
@@ -2235,9 +2235,9 @@ fn end_to_end_approval_resolve_rejects_in_band_and_dispatches_attested_oob_once(
 
 #[test]
 fn waist2_attested_oob_body_approval_resolve_deny_and_restart_replay() {
-    use monoagens_gateway::ValveDoorController;
-    use monoagens_protocol::{ApprovalResolveParams, Waist2Headers};
-    use monoagens_valve::{
+    use monoharness_gateway::ValveDoorController;
+    use monoharness_protocol::{ApprovalResolveParams, Waist2Headers};
+    use monoharness_valve::{
         Valve, ValveConfig, ValveSnapshot, derive_approval_mac_key, sign_approval_resolution,
     };
 
@@ -2245,14 +2245,14 @@ fn waist2_attested_oob_body_approval_resolve_deny_and_restart_replay() {
     let mac_key = derive_approval_mac_key(b"gw-oob-deny-secret");
     let clock = Arc::new(VirtualClock::new(Time::from_millis(6_000_000)));
 
-    let mut snap = ValveSnapshot::new(monoagens_core::LogSeq::ZERO, clock.now());
+    let mut snap = ValveSnapshot::new(monoharness_core::LogSeq::ZERO, clock.now());
     snap.owner_actor_id = Some(owner.clone());
     snap.known_actors.insert(owner.clone());
     snap.known_actors.insert(ActorId::new("soul"));
     snap.active_context_audience = Some(Audience::new([owner.clone(), ActorId::new("soul")]));
     snap.capability_risk_metadata.insert(
         CapabilityId::new("wallet.pay"),
-        monoagens_valve::ActionRiskMetadata {
+        monoharness_valve::ActionRiskMetadata {
             is_financial_or_credential: true,
             ..Default::default()
         },
@@ -2327,7 +2327,7 @@ fn waist2_attested_oob_body_approval_resolve_deny_and_restart_replay() {
             6_000_000,
             b"pay 99",
         );
-        p.taint = monoagens_protocol::Taint::Trusted;
+        p.taint = monoharness_protocol::Taint::Trusted;
         handle
             .submit_and_wait(Input::Percept(Box::new(p)))
             .await
@@ -2360,7 +2360,7 @@ fn waist2_attested_oob_body_approval_resolve_deny_and_restart_replay() {
         let deny_sig =
             sign_approval_resolution(&mac_key, &action_id, &h_act, 0, false, deny_ts);
         let deny_req = Waist2Request::new(
-            Some(monoagens_protocol::RpcId::Int(55)),
+            Some(monoharness_protocol::RpcId::Int(55)),
             Waist2Method::ApprovalResolve,
             ApprovalResolveParams {
                 headers: Waist2Headers::new("oob-deny-1"),
@@ -2399,7 +2399,7 @@ fn waist2_attested_oob_body_approval_resolve_deny_and_restart_replay() {
     assert!(executed.is_empty(), "denied action must never dispatch");
 
     // Verify persisted events replay cleanly in a fresh Valve after restart
-    let mut replayed_snap = ValveSnapshot::new(monoagens_core::LogSeq::ZERO, Time::from_millis(6_002_000));
+    let mut replayed_snap = ValveSnapshot::new(monoharness_core::LogSeq::ZERO, Time::from_millis(6_002_000));
     replayed_snap.owner_actor_id = Some(owner);
     let mut replayed_valve =
         Valve::with_default_policies(ValveConfig::default(), replayed_snap).expect("v");
@@ -2410,11 +2410,11 @@ fn waist2_attested_oob_body_approval_resolve_deny_and_restart_replay() {
 
 #[test]
 fn schema_repair_retry_recovers_wrong_act_kind_once_and_stops_after_two_failures() {
-    use monoagens_gateway::{
+    use monoharness_gateway::{
         CueRecorder, DailyBudgetTracker, DiagnosticSink, GatewayModelExecutor, VirtualClock,
     };
-    use monoagens_protocol::EventId;
-    use monoagens_reason::{MessagePart, ModelRequest, ScriptedModelProvider, ScriptedReply, TokenUsage};
+    use monoharness_protocol::EventId;
+    use monoharness_reason::{MessagePart, ModelRequest, ScriptedModelProvider, ScriptedReply, TokenUsage};
     use std::sync::{Arc, Mutex};
 
     struct CapturingScripted {
@@ -2589,11 +2589,11 @@ fn schema_repair_retry_recovers_wrong_act_kind_once_and_stops_after_two_failures
 
 #[test]
 fn schema_repair_retry_recovers_plain_text_once_and_fails_loudly_after_two_plain_text_outputs() {
-    use monoagens_gateway::{
+    use monoharness_gateway::{
         CueRecorder, DailyBudgetTracker, DiagnosticSink, GatewayModelExecutor, VirtualClock,
     };
-    use monoagens_protocol::EventId;
-    use monoagens_reason::{MessagePart, ModelRequest, TokenUsage};
+    use monoharness_protocol::EventId;
+    use monoharness_reason::{MessagePart, ModelRequest, TokenUsage};
 
     let mut cfg = default_test_config(ModelProviderKind::Scripted);
     cfg.runtime.model_timeout_ms = 10_000;
@@ -2748,7 +2748,7 @@ fn schema_repair_retry_recovers_plain_text_once_and_fails_loudly_after_two_plain
 async fn config_loaded_carries_configured_daily_token_budget() {
     let parsed_cfg = parse_config_str(
         "version = 1\n[model]\nprovider = \"scripted\"\nmodel = \"m\"\ndaily_token_budget = 2000000\n",
-        Path::new("monoagens.toml"),
+        Path::new("monoharness.toml"),
         Path::new("."),
     )
     .expect("valid config");
@@ -2775,7 +2775,7 @@ async fn config_loaded_carries_configured_daily_token_budget() {
         .find(|e| e.kind == EventKind::ConfigLoaded)
         .expect("config_loaded event recorded");
     match &loaded_ev.detail {
-        Some(monoagens_core::EventDetail::ConfigLoaded { config, .. }) => {
+        Some(monoharness_core::EventDetail::ConfigLoaded { config, .. }) => {
             assert!((config.daily_budget_limit - 2_000_000.0).abs() < 1e-6);
         }
         other => panic!("unexpected detail {other:?}"),
@@ -2785,7 +2785,7 @@ async fn config_loaded_carries_configured_daily_token_budget() {
 
 #[test]
 fn runtime_model_max_retries_defaults_to_two_and_wires_to_both_dialects() {
-    use monoagens_gateway::{build_provider_from_config, parse_config_str};
+    use monoharness_gateway::{build_provider_from_config, parse_config_str};
 
     let def_cfg = GatewayConfig::default();
     assert_eq!(def_cfg.runtime.model_max_retries, 2);
@@ -2793,7 +2793,7 @@ fn runtime_model_max_retries_defaults_to_two_and_wires_to_both_dialects() {
     // Explicit 0 is allowed for deterministic fault tests.
     let zero_cfg = parse_config_str(
         "version = 1\n[runtime]\nmodel_max_retries = 0\n",
-        Path::new("monoagens.toml"),
+        Path::new("monoharness.toml"),
         Path::new("secrets.toml"),
     )
     .expect("model_max_retries = 0 must parse");
@@ -2803,7 +2803,7 @@ fn runtime_model_max_retries_defaults_to_two_and_wires_to_both_dialects() {
     assert!(
         parse_config_str(
             "version = 1\n[runtime]\nmodel_max_retries = -1\n",
-            Path::new("monoagens.toml"),
+            Path::new("monoharness.toml"),
             Path::new("secrets.toml"),
         )
         .is_err()
@@ -2867,7 +2867,7 @@ fn runtime_model_max_retries_defaults_to_two_and_wires_to_both_dialects() {
     let oa_cfg = parse_config_str(&oa_toml, Path::new("m.toml"), Path::new("s.toml")).unwrap();
     assert_eq!(oa_cfg.runtime.model_max_retries, 2);
     let oa_provider = build_provider_from_config(&oa_cfg, &ProviderSecrets::default()).unwrap();
-    let req = ModelRequest::text(monoagens_protocol::EventId::new(1), ModelPurpose::Reason, "m", "sys", "usr");
+    let req = ModelRequest::text(monoharness_protocol::EventId::new(1), ModelPurpose::Reason, "m", "sys", "usr");
     oa_provider.invoke(&req).expect("gateway default retries 503 on openai_chat");
     oa_srv.join().unwrap();
     assert_eq!(oa_hits.load(std::sync::atomic::Ordering::SeqCst), 2);

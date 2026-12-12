@@ -1,10 +1,10 @@
 //! Schema-driven typed field editors for `/settings`: enum options, numeric ranges, path rules,
 //! optionality, and `config.apply` / `tui.toml` patch generation backed directly by
-//! [`monoagens_gateway::ConfigSchema`] and [`crate::config::tui_settings_schema`].
+//! [`monoharness_gateway::ConfigSchema`] and [`crate::config::tui_settings_schema`].
 
 use std::path::Path;
 
-use monoagens_gateway::{
+use monoharness_gateway::{
     ConfigSchema, ExcludedSetting, GatewayConfig, SettingDescriptor, SettingKind, config_schema,
 };
 use serde_json::{Map, Value, json};
@@ -84,7 +84,7 @@ pub fn valve_toggle_description(key: &str) -> String {
     } else {
         format!("valve.{key}")
     };
-    monoagens_gateway::find_setting(&canonical)
+    monoharness_gateway::find_setting(&canonical)
         .map(|d| d.description)
         .unwrap_or_default()
 }
@@ -108,12 +108,12 @@ pub fn toml_value_at_key<'a>(root: &'a toml::Value, key: &str) -> Option<&'a tom
 fn current_enum_value(id: &str, desc: &SettingDescriptor, ctx: &SelectCtx<'_>) -> String {
     if let Some(sub) = id.strip_prefix("tui.")
         && let Ok(tree) = serde_json::to_value(ctx.prefs)
-        && let Some(s) = monoagens_gateway::json_value_at_key(&tree, sub).and_then(Value::as_str)
+        && let Some(s) = monoharness_gateway::json_value_at_key(&tree, sub).and_then(Value::as_str)
     {
         return s.to_owned();
     }
     if let Some(s) =
-        monoagens_gateway::json_value_at_key(&ctx.cfg.to_json_tree(), id).and_then(Value::as_str)
+        monoharness_gateway::json_value_at_key(&ctx.cfg.to_json_tree(), id).and_then(Value::as_str)
     {
         return s.to_owned();
     }
@@ -426,7 +426,7 @@ pub fn schema_exclusions(schema: &ConfigSchema) -> &[ExcludedSetting] {
 mod tests {
     use super::*;
     use crate::theme::ThemePreset;
-    use monoagens_gateway::{ApplyMode, EnumOption, SettingTier};
+    use monoharness_gateway::{ApplyMode, EnumOption, SettingTier};
 
     #[test]
     fn config_patch_shapes() {

@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 use serde_json::{Value, json};
 use unicode_width::UnicodeWidthStr;
 
-use monoagens_gateway::{ApplyMode, BodyTransportConfig, PluginKind, SettingTier};
+use monoharness_gateway::{ApplyMode, BodyTransportConfig, PluginKind, SettingTier};
 
 use crate::config::{
     DynamicTomlDoc, DynamicTomlValue, config_dir_from_path, discover_builtin_binary,

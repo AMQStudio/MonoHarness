@@ -1,10 +1,10 @@
 # Research — Master Formula & Mechanism Index
 
-Every formula, safety mechanism, kernel principle, and protocol contract behind MonoAgens' **Core**, **Valve**, and **Gateway**: what each symbol means, its verified literature source, and where full ablation derivations live. [`ARCHITECTURE.md`](ARCHITECTURE.md) states *what* the architecture guarantees (strict invariants owned by the repository owner); this index summarizes *how* and *why* each subsystem operates so both human reviewers and coding agents stay synchronized.
+Every formula, safety mechanism, kernel principle, and protocol contract behind MonoHarness' **Core**, **Valve**, and **Gateway**: what each symbol means, its verified literature source, and where full ablation derivations live. [`ARCHITECTURE.md`](ARCHITECTURE.md) states *what* the architecture guarantees (strict invariants owned by the repository owner); this index summarizes *how* and *why* each subsystem operates so both human reviewers and coding agents stay synchronized.
 
 - **Full Research Compendia:** [`2026-11-15-run-1.md`](research/findings/2026-11-15-run-1.md) (`R-01`–`R-40` initial baseline + `R-28` citation audit) · [`2026-11-16-run-2.md`](research/findings/2026-11-16-run-2.md) (`A-01`–`A-16` spec audit & open-note resolutions + `R-29`–`R-50` full stack) · [`run-2-notes/`](research/findings/run-2-notes) (`15` detailed technical reports).
-- **Active OpenSpec Changes:** [`core-and-lab`](openspec/changes/core-and-lab/design.md) (`22` Brain Map functions) · [`waist-valve-and-bodies`](openspec/changes/waist-valve-and-bodies/design.md) (`monoagens.body.v1`, Cedar Valve, Gateway, Conformance TCK).
-- **Source Tags:** `[PR]` peer-reviewed · `[PP]` preprint · `[IND]` industry specification, crate, standard, or regulation. Parameters in `code font` are calibratable prior defaults; **start values** sit in bounded ranges tuned deterministically in `monoagens-lab`.
+- **Active OpenSpec Changes:** [`core-and-lab`](openspec/changes/core-and-lab/design.md) (`22` Brain Map functions) · [`waist-valve-and-bodies`](openspec/changes/waist-valve-and-bodies/design.md) (`monoharness.body.v1`, Cedar Valve, Gateway, Conformance TCK).
+- **Source Tags:** `[PR]` peer-reviewed · `[PP]` preprint · `[IND]` industry specification, crate, standard, or regulation. Parameters in `code font` are calibratable prior defaults; **start values** sit in bounded ranges tuned deterministically in `monoharness-lab`.
 
 ---
 
@@ -28,7 +28,7 @@ We model **resource-rational cognitive functions** [Lieder & Griffiths 2020, `[P
 > | `§7`, `§8`, `§18` | `§7` | Beta credence, bounded learning (`w_k`), ToM perception ledger & 4-pillar `self_card` |
 > | `§12`, `§21` | `§8` | Snapshot-isolated sleep, `{open, provisional, sealed}`, `[0,1]` EM-LLM boundaries, Hungarian clusters, skills |
 > | `§9`–`§11` | `§9` | Cache prefix ordering (`~88%` replay hit), Absolute Lines 1 & 2, Cedar Valve, `H_act`, taint, identity anchor |
-> | `R-36`–`R-50` | `§10`–`§11` | Cross-body identity, attachments, `monoagens.body.v1`, quiet hours/digests, honest delivery, TCK & open lab calibration |
+> | `R-36`–`R-50` | `§10`–`§11` | Cross-body identity, attachments, `monoharness.body.v1`, quiet hours/digests, honest delivery, TCK & open lab calibration |
 
 ---
 
@@ -148,9 +148,9 @@ Throughout this index, $\sigma(x) = \frac{1}{1 + e^{-x}}$. Every signal computes
 
 1. **Cross-Body Identity (`R-44`):** Each `(body_id, platform_account_id)` hashes deterministically via length-prefixed `κ(b, a)` to isolated `per_<blake3>` IDs (`T_μ = +∞`, zero heuristic merging [Fellegi & Sunter 1969, `[PR]`]); cross-body linking executes only via owner config or append-only bilateral dual-nonce challenges (`actor_linked`).
 2. **Attachment Store & Blind Multimodal/Speech Pipeline (`R-37`):** Gateway computes scope-keyed `blake3::keyed_hash` (`v1.8.7`) and embeds text/image/`audio_voice` uniformly into `256d` via **`EmbeddingGemma 2`**; Body runs `Silero VAD` / `WebRTC VAD`, causal `RAPT`/`YIN` normalization (no `openSMILE`), `Pyannote`, and `VAP`, sustaining **$< 50\text{ ms}$** TTS barge-in mute mapped to Option A `Receipt` (`Full-Duplex-Bench-v2`, `arXiv:2510.07838`).
-3. **Waist-2 Protocol (`monoagens.body.v1`, `R-45`, `R-50`):** Stateless JSON-RPC 2.0 ($\le 12$ methods, OpenRPC `1.4.1` + JSON Schema `2020-12`, explicit `idempotency_key`, 3-class queue `256/512/256`). All `22` Brain Map functions (encompassing `~40` internal sub-rules & parameters across `R-01`–`R-50`) sit strictly behind Waist 1 while Gateway bridge plugins wrap **MCP `2026-07-28`**, **A2A `v1.0.1`**, and **ROS 2**.
+3. **Waist-2 Protocol (`monoharness.body.v1`, `R-45`, `R-50`):** Stateless JSON-RPC 2.0 ($\le 12$ methods, OpenRPC `1.4.1` + JSON Schema `2020-12`, explicit `idempotency_key`, 3-class queue `256/512/256`). All `22` Brain Map functions (encompassing `~40` internal sub-rules & parameters across `R-01`–`R-50`) sit strictly behind Waist 1 while Gateway bridge plugins wrap **MCP `2026-07-28`**, **A2A `v1.0.1`**, and **ROS 2**.
 4. **Valve Quiet Hours, Daily Caps & Honest Delivery (`R-46`, `R-47`):** Valve enforces recipient-local quiet hours (`22:00–07:00`), proactive cap `C_daily`, emergency overrides, and **`3×/day` batched digests** returning explicit `held` receipts (`R-46`). Gateway emits honest in-flight lifecycle cues (`1 s` `working_cue`, `10 s` `progress_note`) with zero fake delays (`d_art = 0 ms`, EU AI Act Art. 50 `[IND]`), while Chat Bodies track `pid_1..pid_M` chunks per `Receipt` (`R-47`).
-5. **Benchmarks, NI Power & TCK Rollout (`§26` legacy, `A-02`, `A-16`, `R-39`, `R-50`):** Every one of the **22 Brain Map rows** carries explicit ablation metrics in `monoagens-lab` (`A-02` [Park et al. 2023, `[PR]`]), evaluated via `BaselineAdapter` against **`Arm F`, `ReAct`, `Mem0` (`arXiv:2504.19413`), `Letta/MemGPT`, `LangGraph+LangMem`, `Zep/Graphiti`, and `Hermes`** on convex Pareto (accuracy vs $E_{\text{tok}}$ cost/latency vs safety risk) fronts across 5 domains (`R-39` [Kapoor et al. 2025 `TMLR`, `[PR]`]) alongside `proptest` invariants and `criterion` / `R-40` long-log microbenchmarks, powered at **$S \ge 354\text{--}471$** scenarios for paired non-inferiority (`A-16`), and validated externally by a public black-box **`monoagens-conformance` TCK** across interleaved Phases 0–3 (`R-50`). *(Implementation tracks target the latest stable toolchains/dependencies resolved in lockfiles and verified via Context7 MCP docs rather than freezing historical Nov 2026 patch pins.)*
+5. **Benchmarks, NI Power & TCK Rollout (`§26` legacy, `A-02`, `A-16`, `R-39`, `R-50`):** Every one of the **22 Brain Map rows** carries explicit ablation metrics in `monoharness-lab` (`A-02` [Park et al. 2023, `[PR]`]), evaluated via `BaselineAdapter` against **`Arm F`, `ReAct`, `Mem0` (`arXiv:2504.19413`), `Letta/MemGPT`, `LangGraph+LangMem`, `Zep/Graphiti`, and `Hermes`** on convex Pareto (accuracy vs $E_{\text{tok}}$ cost/latency vs safety risk) fronts across 5 domains (`R-39` [Kapoor et al. 2025 `TMLR`, `[PR]`]) alongside `proptest` invariants and `criterion` / `R-40` long-log microbenchmarks, powered at **$S \ge 354\text{--}471$** scenarios for paired non-inferiority (`A-16`), and validated externally by a public black-box **`monoharness-conformance` TCK** across interleaved Phases 0–3 (`R-50`). *(Implementation tracks target the latest stable toolchains/dependencies resolved in lockfiles and verified via Context7 MCP docs rather than freezing historical Nov 2026 patch pins.)*
 
 ---
 
@@ -162,9 +162,9 @@ All architectural contracts and equations above are settled for Phases 0–3; re
 |---|---|---|
 | `EmbeddingGemma 2` ARM/CPU `int4`/`int8` latency & `MultiLexNorm`/`IndoCollex` `256d` vs `512d` (`A-15`, `R-37`) | Gateway & Lab | Profile quantized runtime on target devices; sweep Indonesian/code-switched dev/val sets |
 | Indonesian `VAP` (`τ_barge`, `θ_turn_end`) & ergonomic limits (`B_hr` `R-42`, `C_daily` `R-46`, `L_soft`/`d_gap` `R-47`) | Gateway, Valve & UX | Bounded defaults (`6/h`, `8/d`, `0 ms` delay) refined via Lab & controlled user trials |
-| Paired `S >= 354–471` Non-Inferiority vs full-transcript `Arm T` & 5-domain Pareto scorecard (`A-16`, `R-39`) | `monoagens-lab` | Run deterministic scripted suites first, then owner-approved live baseline comparison |
+| Paired `S >= 354–471` Non-Inferiority vs full-transcript `Arm T` & 5-domain Pareto scorecard (`A-16`, `R-39`) | `monoharness-lab` | Run deterministic scripted suites first, then owner-approved live baseline comparison |
 | Post-`hard_forget` weight policy (`Two-Epoch Replay` freeze vs full rollback-replay, `R-34`) | Store & Bounded Learning | Evaluate drift sensitivity in Lab replay suites; snapshot-freeze default stays reversible |
-| Brain Map row pruning (`A-02`, `R-01`) | `monoagens-lab` | Any of the 22 rows showing zero effect beyond seed variance across 5+ seeds is flagged for owner removal |
+| Brain Map row pruning (`A-02`, `R-01`) | `monoharness-lab` | Any of the 22 rows showing zero effect beyond seed variance across 5+ seeds is flagged for owner removal |
 
 ---
 

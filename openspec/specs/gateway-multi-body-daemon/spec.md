@@ -28,11 +28,11 @@ TBD - created by archiving change gateway-multi-body-daemon. Update Purpose afte
 - **WHEN** `GatewayHandle::connect_configured_bodies` is called with an invalid stdio binary path followed by a valid Unix socket body
 - **THEN** the returned outcomes contain `Err` for the invalid entry and `Ok(body_id)` for the valid sibling, a `Warn` diagnostic is recorded on `"gateway.body"`, and the valid body remains connected and operational
 
-### Requirement: Long-lived monoagens serve daemon and modular CLI commands
-The CLI SHALL organize subcommand handlers under `crates/cli/src/commands/` and SHALL provide a `monoagens serve` subcommand that starts `GatewayRuntime`, connects all configured `[[bodies]]` via `GatewayHandle::connect_configured_bodies`, runs until `SIGINT`/`SIGTERM`, and shuts down cleanly.
+### Requirement: Long-lived monoharness serve daemon and modular CLI commands
+The CLI SHALL organize subcommand handlers under `crates/cli/src/commands/` and SHALL provide a `monoharness serve` subcommand that starts `GatewayRuntime`, connects all configured `[[bodies]]` via `GatewayHandle::connect_configured_bodies`, runs until `SIGINT`/`SIGTERM`, and shuts down cleanly.
 
-#### Scenario: monoagens serve runs configured bodies until shutdown
-- **WHEN** `monoagens serve` starts with a valid configuration containing `[[bodies]]`
+#### Scenario: monoharness serve runs configured bodies until shutdown
+- **WHEN** `monoharness serve` starts with a valid configuration containing `[[bodies]]`
 - **THEN** it connects configured bodies with crash isolation, keeps the Gateway runtime alive to process percepts and actions, and triggers `GatewayRuntime::shutdown` upon termination signal
 
 ### Requirement: Bidirectional Waist-2 NDJSON client support across SDKs
@@ -50,12 +50,12 @@ Gateway outbound, control, usage, telemetry/UI fan-out, and adapter stdio pipeli
 - **THEN** the bounded outbound channel reaches capacity, fails/drops non-blockingly via `try_send`, and emits a structured warning/error diagnostic without growing heap memory without bound or deadlocking the reader loop
 
 ### Requirement: Configured Soul Timezone Feeds Prompt Rendering and Valve Quiet Hours
-`monoagens.toml` SHALL support an optional `[soul].timezone` IANA timezone string (defaulting to `"UTC"` and validated on load). Gateway SHALL pass this timezone deterministically into prompt rendering and into Valve quiet-hours evaluation rather than falling back to `"UTC"` when configured.
+`monoharness.toml` SHALL support an optional `[soul].timezone` IANA timezone string (defaulting to `"UTC"` and validated on load). Gateway SHALL pass this timezone deterministically into prompt rendering and into Valve quiet-hours evaluation rather than falling back to `"UTC"` when configured.
 
 #### Scenario: Valid and invalid `[soul].timezone` handling
-- **WHEN** `monoagens.toml` sets `[soul].timezone = "Asia/Jakarta"`
+- **WHEN** `monoharness.toml` sets `[soul].timezone = "Asia/Jakarta"`
 - **THEN** config loading succeeds, Valve quiet hours evaluate in `Asia/Jakarta`, and rendered prompts display `Asia/Jakarta` local times
-- **WHEN** `monoagens.toml` sets `[soul].timezone = "Mars/Olympus"`
+- **WHEN** `monoharness.toml` sets `[soul].timezone = "Mars/Olympus"`
 - **THEN** config loading fails with a clear invalid-value error on `soul.timezone`
 
 ### Requirement: Platform-Agnostic Data-Driven Place Labels and RBAC-Scoped Runtime Telemetry
@@ -85,9 +85,9 @@ Gateway SHALL provide deterministic, zero-LLM `/status` (RBAC-scoped: owners see
 - **THEN** Gateway refuses the command via RBAC with zero LLM calls and leaks no owner runtime telemetry
 
 ### Requirement: Gateway Serve and TUI Wire Attachment Custody (`blob/put` and `blob/get`)
-`monoagens serve` and the interactive TUI runtime SHALL initialize `AttachmentStore` under `<data_dir>/attachments` and wire `GatewayAttachmentBridge` into `GatewaySeams.attachments` so messaging adapters can upload and retrieve attachments over Waist-2 `blob/put` and `blob/get`.
+`monoharness serve` and the interactive TUI runtime SHALL initialize `AttachmentStore` under `<data_dir>/attachments` and wire `GatewayAttachmentBridge` into `GatewaySeams.attachments` so messaging adapters can upload and retrieve attachments over Waist-2 `blob/put` and `blob/get`.
 
-#### Scenario: Adapter uploads a 440 KB PDF via `blob/put` on `monoagens serve`
+#### Scenario: Adapter uploads a 440 KB PDF via `blob/put` on `monoharness serve`
 - **WHEN** a connected messaging adapter invokes Waist-2 `blob/put` with a PDF exceeding the 256 KiB inline limit
 - **THEN** Gateway stages the blob with SHA-256 verification and returns a valid `blob_ref` instead of rejecting with `"blob/put capability is not wired"`
 
@@ -106,12 +106,12 @@ Gateway SHALL provide deterministic, zero-LLM `/status` (RBAC-scoped: owners see
 The built-in plugin preset registry SHALL NOT contain a `cli` preset or a `body-cli` binary entry. Plugin listing/install surfaces (CLI `plugin list` and TUI plugin settings) SHALL NOT offer `body-cli`.
 
 #### Scenario: Preset listing excludes cli/body-cli
-- **WHEN** the operator lists built-in presets through `monoagens plugin list` or the preset registry API
+- **WHEN** the operator lists built-in presets through `monoharness plugin list` or the preset registry API
 - **THEN** no preset with id `cli` and no preset whose binary is `body-cli` is present, and all remaining production and experimental presets are still listed
 
 ### Requirement: Persisted body and place naming survives chat retirement
-Retiring `body-cli` and `monoagens chat` SHALL NOT rename or invalidate persisted identifiers: stored `BodyId` values (including historical `"body-cli"`), `cli:terminal` / `cli:chat:*` place ids, and recorded event kinds/details SHALL remain readable by `monoagens log`, `monoagens replay`, and `export-learning` over existing data directories.
+Retiring `body-cli` and `monoharness chat` SHALL NOT rename or invalidate persisted identifiers: stored `BodyId` values (including historical `"body-cli"`), `cli:terminal` / `cli:chat:*` place ids, and recorded event kinds/details SHALL remain readable by `monoharness log`, `monoharness replay`, and `export-learning` over existing data directories.
 
 #### Scenario: Archive replay over a log containing body-cli events succeeds
-- **WHEN** `monoagens replay` runs against a data directory whose recorded events reference `BodyId` `"body-cli"` or place `cli:terminal`
+- **WHEN** `monoharness replay` runs against a data directory whose recorded events reference `BodyId` `"body-cli"` or place `cli:terminal`
 - **THEN** replay completes without unknown-body or unknown-place errors caused by the retirement

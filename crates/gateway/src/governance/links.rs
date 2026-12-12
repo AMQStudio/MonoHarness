@@ -1,17 +1,17 @@
-//! People and account links: the JSON shapes `monoagens link --json` prints, produced here so
+//! People and account links: the JSON shapes `monoharness link --json` prints, produced here so
 //! the CLI and the admin methods (`people.list`, `links.*`) cannot drift apart.
 
-use monoagens_protocol::BodyId;
+use monoharness_protocol::BodyId;
 use serde_json::{Value, json};
 
 use crate::config::GatewayConfig;
 use crate::identity::{IdentityError, IdentityResolver};
-use monoagens_protocol::Time;
+use monoharness_protocol::Time;
 
 /// File inside the data dir holding the identity link events.
 pub const IDENTITY_LOG_FILENAME: &str = "identity_events.jsonl";
 
-/// Builds the resolver exactly as `monoagens link` does (state lives in the jsonl log).
+/// Builds the resolver exactly as `monoharness link` does (state lives in the jsonl log).
 ///
 /// # Errors
 /// Returns the resolver initialisation error text.

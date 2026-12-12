@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, Audience, BodyId, BodyState, BodyStatus, CapabilityDescriptor, CapabilityFlags,
     CapabilityId, CapabilitySchemaHash, EventId, OpaquePayload, Percept, PlaceId, Receipt,
     ReceiptOutcome, TaggedEmbedding, Time,
@@ -46,7 +46,7 @@ impl Doors for TckRecordingDoors {
         DoorDecision::Allow
     }
 
-    fn action(&mut self, _action: &mut monoagens_protocol::Action) -> DoorDecision {
+    fn action(&mut self, _action: &mut monoharness_protocol::Action) -> DoorDecision {
         DoorDecision::Allow
     }
 }
@@ -180,11 +180,11 @@ impl TckHarness {
         action_id: &str,
         capability_id: &str,
         outcome: ReceiptOutcome,
-        termination_reason: Option<monoagens_protocol::TerminationReason>,
+        termination_reason: Option<monoharness_protocol::TerminationReason>,
         ts_ms: u64,
     ) -> Result<Vec<Effect>, CoreError> {
         let receipt = Receipt {
-            action_id: monoagens_protocol::ActionId::new(action_id),
+            action_id: monoharness_protocol::ActionId::new(action_id),
             capability_id: CapabilityId::new(capability_id),
             outcome,
             reason_code: None,

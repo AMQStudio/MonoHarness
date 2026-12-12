@@ -42,7 +42,7 @@ explicit valid `DeclassToken`).
 The action door SHALL classify actions into tiers `R_0`..`R_3`, placing unapproved `R_2` or tainted
 actions into non-retrying `PendingApproval` (`max_retry_on_held = 0`) under sliding caps
 (`max_prompts_per_hour`, `max_pending_queue`, `dedup_cooldown_s`), and binding approvals to
-`H_act = BLAKE3("monoagens.act.v1" || canonical_json(...))` and `state_epoch`.
+`H_act = BLAKE3("monoharness.act.v1" || canonical_json(...))` and `state_epoch`.
 
 #### Scenario: Post-approval parameter edit or epoch drift fails closed
 - **WHEN** an approved `PendingApproval` resumes after any field in `canonical_json`, `state_epoch`, or `approval_ttl_s` shifts

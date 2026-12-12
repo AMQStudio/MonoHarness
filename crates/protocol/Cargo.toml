@@ -1,5 +1,5 @@
 [package]
-name = "monoagens-protocol"
+name = "monoharness-protocol"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -18,7 +18,7 @@ jsonschema = "0.61"
 serde_json = { workspace = true }
 
 [[bin]]
-name = "monoagens-openrpc-gen"
+name = "monoharness-openrpc-gen"
 path = "src/bin/gen_openrpc.rs"
 required-features = ["schema"]
 

@@ -1,11 +1,11 @@
 use std::collections::BTreeSet;
 
-use monoagens_core::{
+use monoharness_core::{
     CLASS_A_CAPACITY, CLASS_B_CAPACITY, CLASS_C_CAPACITY, ContextPlan, Core, CoreConfig, CoreError,
     DoorDecision, Doors, Effect, EventFormatError, EventKind, EventRecord, EventRecordV1, Input,
     LogSeq, MemStore, NoopDoors, NumericFeatures, QueueClass, QueueOverflow, Store, StoreError,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     Action, ActorFacts, ActorId, Audience, BodyId, BodyState, BodyStatus, CapabilityId, EventId,
     OpaquePayload, OriginActor, Percept, PlaceId, ProtocolVersion, Receipt, ReceiptOutcome, Taint,
     TerminationReason, ThoughtAct, Time,
@@ -572,7 +572,7 @@ fn config_validation_and_neutral_neural_fallback_work_cleanly() {
         max_wait_ms: 0.0,
         ..default_cfg.clone()
     };
-    assert!(matches!(bad_cfg.validate(), Err(monoagens_core::ConfigError::OutOfRange { .. })));
+    assert!(matches!(bad_cfg.validate(), Err(monoharness_core::ConfigError::OutOfRange { .. })));
 
     let open_err = Core::open(MemStore::new(), bad_cfg, None).expect_err("invalid config must fail");
     assert!(matches!(open_err, CoreError::Config(_)));

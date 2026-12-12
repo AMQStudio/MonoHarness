@@ -6,11 +6,11 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
-use monoagens_core::{
+use monoharness_core::{
     ContextPlan, Core, CoreConfig, Effect, EventKind, EventRecord, Input, MemStore, ModelPurpose,
     NeuralModel, ReplayMode, ReplayReport, Store, blake3, replay_log,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     Action, ActionExecuteParams, ActionExecuteResult, ActionId, ActionReceiptParams, ActorId,
     BodyId, CURRENT_PROTOCOL_VERSION, ConsolidateOutput, EventId, PerceptEmitParams, PlaceId,
     Receipt, ReceiptOutcome, RpcId, TerminationReason, ThoughtAct, Time, Waist2Headers,
@@ -133,7 +133,7 @@ pub fn load_neural_model_from_path(
 }
 
 /// Executes `scenario` deterministically against `Core` over `store` using virtual time and
-/// canonical `monoagens.body.v1` JSON-RPC framing for all `TestBody` communication.
+/// canonical `monoharness.body.v1` JSON-RPC framing for all `TestBody` communication.
 pub fn run_scenario<S: Store>(
     store: S,
     config: CoreConfig,
@@ -167,7 +167,7 @@ pub fn run_scenario_with_model<S: Store>(
     seed: u64,
 ) -> Result<SimOutput, LabError> {
     let wall_start = Instant::now();
-    let loaded_effective = monoagens_store::LoadedCoreConfig::from_config(config)?;
+    let loaded_effective = monoharness_store::LoadedCoreConfig::from_config(config)?;
     let config_format_version = u32::from(loaded_effective.config.format_version);
     let config_digest = loaded_effective.digest;
     let online_adaptation = loaded_effective.config.online_adaptation;
@@ -654,7 +654,7 @@ pub fn run_scenario_with_model<S: Store>(
         metrics,
         cost_by_purpose: purpose_cost_vec,
         history_reasoning_mode: None,
-        monoagens_mode: Some(crate::record::MONOAGENS_MODE_OFFLINE.to_owned()),
+        monoharness_mode: Some(crate::record::MONOHARNESS_MODE_OFFLINE.to_owned()),
         dataset_provenance: None,
     };
 
@@ -968,7 +968,7 @@ fn dispatch_action_over_waist2(
     let req_line =
         serde_json::to_string(&exec_req).map_err(|e| LabError::Serialization(e.to_string()))?;
     let resp_line = body.handle_json_rpc(&req_line);
-    let resp: monoagens_protocol::Waist2Response<ActionExecuteResult> =
+    let resp: monoharness_protocol::Waist2Response<ActionExecuteResult> =
         serde_json::from_str(&resp_line).map_err(|e| LabError::Serialization(e.to_string()))?;
 
     if let Some(err) = resp.error {

@@ -2,17 +2,17 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-use monoagens_lab::datasets::{
+use monoharness_lab::datasets::{
     CoreApplicability, DatasetAvailability, LicenseStatus, ManifestEntryKind, SourceKind,
     check_registry_manifest_consistency, load_and_validate_manifest, parse_manifest_strict,
     save_manifest_to_path,
 };
-use monoagens_lab::standard_benchmark_registry;
+use monoharness_lab::standard_benchmark_registry;
 use serde_json::Value;
 use tempfile::TempDir;
 
 fn lab_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_monoagens-lab")
+    env!("CARGO_BIN_EXE_monoharness-lab")
 }
 
 fn workspace_root() -> PathBuf {
@@ -108,16 +108,16 @@ fn manifest_skeleton_parses_strictly_and_matches_registry() {
     for uid in ["pis", "proact", "mpbench"] {
         assert_eq!(
             manifest.get(uid).unwrap().availability,
-            monoagens_lab::datasets::DatasetAvailability::Unavailable
+            monoharness_lab::datasets::DatasetAvailability::Unavailable
         );
     }
     for eid in ["multilexnorm", "indocollex"] {
         let e = manifest.get(eid).unwrap();
         assert_eq!(
             e.core_applicability,
-            monoagens_lab::datasets::CoreApplicability::NotMappable
+            monoharness_lab::datasets::CoreApplicability::NotMappable
         );
-        assert_eq!(e.lane, monoagens_lab::datasets::DatasetLane::EmbedderProbe);
+        assert_eq!(e.lane, monoharness_lab::datasets::DatasetLane::EmbedderProbe);
     }
 }
 
@@ -405,8 +405,8 @@ fn cli_commands_fail_naming_datasets_init_when_local_manifest_absent() {
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.contains("monoagens-lab datasets init"),
-            "command {:?} stderr must mention `monoagens-lab datasets init`, got: {stderr}",
+            stderr.contains("monoharness-lab datasets init"),
+            "command {:?} stderr must mention `monoharness-lab datasets init`, got: {stderr}",
             args
         );
     }

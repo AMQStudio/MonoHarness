@@ -1,14 +1,14 @@
-//! Scripted `TestBody` wired strictly through the canonical `monoagens.body.v1` JSON-RPC codec.
+//! Scripted `TestBody` wired strictly through the canonical `monoharness.body.v1` JSON-RPC codec.
 //!
 //! Zero parallel in-memory structs and zero direct calls into `Core`. Every RPC crosses
-//! `Waist2Request` / `Waist2Response` JSON serialization using `monoagens_protocol` types.
+//! `Waist2Request` / `Waist2Response` JSON serialization using `monoharness_protocol` types.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActionCancelParams, ActionCancelResult, ActionExecuteParams, ActionExecuteResult, ActionId,
     ActionReceiptParams, ActionReceiptResult, ApprovalResolveParams, ApprovalResolveResult,
     BlobGetParams, BlobGetResult, BlobPutParams, BlobPutResult, BodyDiscoverParams,
@@ -68,7 +68,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
-/// Deterministic scripted body communicating strictly over `monoagens.body.v1` JSON-RPC 2.0.
+/// Deterministic scripted body communicating strictly over `monoharness.body.v1` JSON-RPC 2.0.
 #[derive(Debug, Clone)]
 pub struct TestBody {
     body_id: BodyId,

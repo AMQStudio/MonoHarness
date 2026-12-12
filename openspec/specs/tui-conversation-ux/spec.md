@@ -43,7 +43,7 @@ The user SHALL be able to select a message by keys or mouse and copy it, quote i
 
 #### Scenario: Why
 - **WHEN** the user selects a reply and presses `w`
-- **THEN** an overlay shows the same explanation content as `monoagens log --explain` for that event.
+- **THEN** an overlay shows the same explanation content as `monoharness log --explain` for that event.
 
 ### Requirement: Notify When Unfocused
 When the terminal is unfocused and a reply or approval prompt arrives, the TUI SHALL ring the bell, emit OSC 9 and OSC 777 notifications and set a title badge until focus returns, according to the setting `off`, `bell`, `desktop` or `both`.

@@ -1,6 +1,6 @@
-//! Sans-IO cognitive core for MonoAgens.
+//! Sans-IO cognitive core for MonoHarness.
 //!
-//! `monoagens-core` depends strictly on `monoagens-protocol`, `serde`, and `safetensors`,
+//! `monoharness-core` depends strictly on `monoharness-protocol`, `serde`, and `safetensors`,
 //! performing no filesystem, network, clock, or process IO directly.
 
 #![forbid(unsafe_code)]
@@ -8,7 +8,7 @@
 use core::fmt;
 use std::sync::Arc;
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     Action, ActionId, ActorFacts, ActorId, Audience, BodyState, ClassificationVerdict,
     DeclassToken, DomainId, EventId, OpaquePayload, OriginActor, OwnerSigned, Percept, PlaceId,
     PromiseMeta, ProtocolError, Receipt, TaggedEmbedding, Taint, TerminationReason, ThoughtAct,
@@ -412,7 +412,7 @@ impl<S: Store> Core<S> {
         expected_reply_embeddings: Vec<TaggedEmbedding>,
     ) {
         for exp in self.state.expectation_book.expectations.values_mut() {
-            if exp.kind == monoagens_protocol::ExpectKind::Response
+            if exp.kind == monoharness_protocol::ExpectKind::Response
                 && exp.is_active()
                 && let Some(spec) = &mut exp.response_spec
                 && spec.action_id.as_ref() == Some(action_id)
@@ -469,7 +469,7 @@ impl<S: Store> Core<S> {
                 ActorId::new("core"),
                 place,
                 query.visible_scope.audience.clone(),
-                monoagens_protocol::OriginActor::new(self.state.soul_actor_id.clone()),
+                monoharness_protocol::OriginActor::new(self.state.soul_actor_id.clone()),
                 Taint::Trusted,
                 NumericFeatures::default(),
                 OpaquePayload::default(),
@@ -512,7 +512,7 @@ impl<S: Store> Core<S> {
             signed_token.signer.clone(),
             place,
             aud,
-            monoagens_protocol::OriginActor::new(signed_token.signer.clone()),
+            monoharness_protocol::OriginActor::new(signed_token.signer.clone()),
             Taint::Trusted,
             NumericFeatures::default(),
             OpaquePayload::default(),
@@ -890,7 +890,7 @@ impl<S: Store> Core<S> {
     pub fn monitor_procedure_outcome(
         &mut self,
         procedure_id: EventId,
-        outcome: monoagens_protocol::ReceiptOutcome,
+        outcome: monoharness_protocol::ReceiptOutcome,
         termination_reason: Option<TerminationReason>,
         now: Time,
     ) -> ProcedureMonitorOutcome {

@@ -6,18 +6,18 @@ use core::fmt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use monoagens_core::neural::{ComputeTier, NeuralModel};
-use monoagens_core::{
+use monoharness_core::neural::{ComputeTier, NeuralModel};
+use monoharness_core::{
     ContextPlan, ContextSegment, ContextSlotKind, Core, CoreConfig, CoreError, DoorDecision,
     Effect, EventKind, EventRecord, Input, ModelPurpose, NumericFeatures, QueueClass,
     QueueOverflow, Store, StoreError, ThreeClassQueue, enforce_context_budget, segment_from_event,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, ApprovalResolveParams, ApprovalResolveResult, Audience, BodyId, EventId,
     OpaquePayload, OriginActor, PlaceId, Taint, Time, Waist2Error,
 };
-use monoagens_reason::{InfoGapClassifier, ModelProvider, ReasoningEffort, SecretString, TokenUsage};
-use monoagens_store::{ConfigLoadError, SegmentedStore, StoreConfig};
+use monoharness_reason::{InfoGapClassifier, ModelProvider, ReasoningEffort, SecretString, TokenUsage};
+use monoharness_store::{ConfigLoadError, SegmentedStore, StoreConfig};
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::clock::Clock;
@@ -244,7 +244,7 @@ pub(crate) enum ControlCommand {
     },
     /// Events strictly after `after` (cursor read; O(new events)).
     ReadEventsAfter {
-        after: monoagens_protocol::EventId,
+        after: monoharness_protocol::EventId,
         reply: oneshot::Sender<Result<Vec<EventRecord>, GatewayError>>,
     },
     NextDue {
@@ -518,7 +518,7 @@ impl GatewayHandle {
     /// Reads the events recorded strictly after `after` via the owner task (cursor read).
     pub async fn read_events_after(
         &self,
-        after: monoagens_protocol::EventId,
+        after: monoharness_protocol::EventId,
     ) -> Result<Vec<EventRecord>, GatewayError> {
         let (tx, rx) = oneshot::channel();
         self.control_tx
@@ -667,7 +667,7 @@ impl GatewayHandle {
     pub async fn rebuild_model(
         &self,
         config: &GatewayConfig,
-        secrets: &monoagens_reason::ProviderSecrets,
+        secrets: &monoharness_reason::ProviderSecrets,
     ) -> Result<(), crate::provider::ProviderInitError> {
         let routes = build_model_routes_async(config, secrets, None).await?;
         self.live_model.replace(routes);
@@ -730,7 +730,7 @@ impl GatewayRuntime {
     /// Starts the Gateway with one dedicated Core owner task that calls `Core::open` and `Core::step`.
     pub async fn start<S, F, D>(
         config: GatewayConfig,
-        secrets: &monoagens_reason::ProviderSecrets,
+        secrets: &monoharness_reason::ProviderSecrets,
         open_store: F,
         core_config: CoreConfig,
         doors: D,
@@ -901,7 +901,7 @@ impl GatewayRuntime {
     /// Convenience starter opening a durable [`SegmentedStore`] rooted at `store_dir`.
     pub async fn start_segmented<D>(
         config: GatewayConfig,
-        secrets: &monoagens_reason::ProviderSecrets,
+        secrets: &monoharness_reason::ProviderSecrets,
         store_dir: std::path::PathBuf,
         core_config: CoreConfig,
         doors: D,
@@ -925,7 +925,7 @@ impl GatewayRuntime {
     /// failing startup on invalid config, missing `.safetensors`, or `BLAKE3` mismatch.
     pub async fn start_with_configured_core<S, F, D>(
         config: GatewayConfig,
-        secrets: &monoagens_reason::ProviderSecrets,
+        secrets: &monoharness_reason::ProviderSecrets,
         open_store: F,
         doors: D,
         options: GatewayOptions,
@@ -943,7 +943,7 @@ impl GatewayRuntime {
     /// loading `[soul] core_config` + optional `.safetensors` weights at the edge.
     pub async fn start_segmented_with_configured_core<D>(
         config: GatewayConfig,
-        secrets: &monoagens_reason::ProviderSecrets,
+        secrets: &monoharness_reason::ProviderSecrets,
         store_dir: std::path::PathBuf,
         doors: D,
         options: GatewayOptions,
@@ -1254,7 +1254,7 @@ async fn run_core_owner_task<S, F, D>(
     let sleep_not_before = startup_at.saturating_add_ms(core.config().sleep_idle_ms);
     let mut last_fired_due: Option<Time> = None;
     let mut guest_notice_cooldown: std::collections::HashMap<
-        (monoagens_protocol::PlaceId, monoagens_protocol::ActorId),
+        (monoharness_protocol::PlaceId, monoharness_protocol::ActorId),
         Time,
     > = std::collections::HashMap::new();
 
@@ -1436,12 +1436,12 @@ fn persist_door_approval_events<S: Store, D: DoorController>(
 ) {
     let events = ctx.doors.take_pending_approval_events();
     for ev in events {
-        let held_prompt = serde_json::from_slice::<monoagens_valve::ApprovalLogRecord>(
+        let held_prompt = serde_json::from_slice::<monoharness_valve::ApprovalLogRecord>(
             ev.payload.as_bytes(),
         )
         .ok()
         .and_then(|rec| match rec {
-            monoagens_valve::ApprovalLogRecord::Held { pending, .. } => {
+            monoharness_valve::ApprovalLogRecord::Held { pending, .. } => {
                 let prompt_place = ctx
                     .model_exec
                     .last_wake_context_stats()
@@ -1454,8 +1454,8 @@ fn persist_door_approval_events<S: Store, D: DoorController>(
                     .map(str::trim)
                     .filter(|r| {
                         !r.is_empty()
-                            && *r != monoagens_valve::ValveReasonTag::PendingApproval.as_str()
-                            && *r != monoagens_valve::ValveReasonTag::TaintBlocked.as_str()
+                            && *r != monoharness_valve::ValveReasonTag::PendingApproval.as_str()
+                            && *r != monoharness_valve::ValveReasonTag::TaintBlocked.as_str()
                     })
                     .map(str::to_owned)
                     .unwrap_or_else(|| {
@@ -1660,12 +1660,12 @@ fn maybe_send_user_visible_fallbacks<D: DoorController>(
     effects: &[Effect],
     now: Time,
     guest_cooldown: &mut std::collections::HashMap<
-        (monoagens_protocol::PlaceId, monoagens_protocol::ActorId),
+        (monoharness_protocol::PlaceId, monoharness_protocol::ActorId),
         Time,
     >,
 ) {
-    use monoagens_core::{DoorKind, EventDetail, EventKind};
-    use monoagens_protocol::ReceiptOutcome;
+    use monoharness_core::{DoorKind, EventDetail, EventKind};
+    use monoharness_protocol::ReceiptOutcome;
 
     if new_events.is_empty() {
         return;
@@ -1677,7 +1677,7 @@ fn maybe_send_user_visible_fallbacks<D: DoorController>(
             Effect::Dispatch(a) if a.capability_id.as_str() == "chat.speak"
         )
     });
-    let mut notified_places: std::collections::BTreeSet<monoagens_protocol::PlaceId> =
+    let mut notified_places: std::collections::BTreeSet<monoharness_protocol::PlaceId> =
         std::collections::BTreeSet::new();
 
     for ev in new_events {
@@ -2180,10 +2180,10 @@ mod tests {
 
     #[test]
     fn info_gap_head_converts_cleanly_to_reason_classifier_and_core_head() {
-        let head = monoagens_core::neural::InfoGapHeadWeights {
+        let head = monoharness_core::neural::InfoGapHeadWeights {
             w_gap: vec![0.5, -0.25, 0.1],
             b_gap: -0.4,
-            expected_tag: Some(monoagens_protocol::EmbeddingTag {
+            expected_tag: Some(monoharness_protocol::EmbeddingTag {
                 embed_model_ver: "egemma2-256".to_owned(),
                 dim_d: 3,
                 prompt_regime_id: "t_clf".to_owned(),

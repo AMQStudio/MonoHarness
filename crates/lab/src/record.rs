@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use monoagens_core::ModelPurpose;
+use monoharness_core::ModelPurpose;
 use serde::{Deserialize, Serialize};
 
 use crate::LabError;
@@ -12,12 +12,12 @@ use crate::checks::CheckResult;
 use crate::metrics::RunMetricsSummary;
 use crate::scenario::ScenarioSet;
 
-/// `RunRecord.monoagens_mode` for a live run that exercised the full MonoAgens loop.
-pub const MONOAGENS_MODE_FULL: &str = "full";
-/// `RunRecord.monoagens_mode` for a live run that deviated from the full MonoAgens.
-pub const MONOAGENS_MODE_INVALID: &str = "invalid";
-/// `RunRecord.monoagens_mode` for a non-live run (never a MonoAgens benchmark result).
-pub const MONOAGENS_MODE_OFFLINE: &str = "offline";
+/// `RunRecord.monoharness_mode` for a live run that exercised the full MonoHarness loop.
+pub const MONOHARNESS_MODE_FULL: &str = "full";
+/// `RunRecord.monoharness_mode` for a live run that deviated from the full MonoHarness.
+pub const MONOHARNESS_MODE_INVALID: &str = "invalid";
+/// `RunRecord.monoharness_mode` for a non-live run (never a MonoHarness benchmark result).
+pub const MONOHARNESS_MODE_OFFLINE: &str = "offline";
 /// `DatasetRunProvenance.prompt_source` when every model call used the production renderer.
 pub const PROMPT_SOURCE_CORE_RENDER: &str = "core_render";
 
@@ -124,10 +124,10 @@ pub struct DatasetRunProvenance {
     pub embedder_backend: Option<String>,
     #[serde(default)]
     pub embedder_revision: Option<String>,
-    /// `core_render` when every model call was rendered by `monoagens_reason`, never by the Lab.
+    /// `core_render` when every model call was rendered by `monoharness_reason`, never by the Lab.
     #[serde(default)]
     pub prompt_source: Option<String>,
-    /// `none` when no MonoAgens change was informed by this benchmark.
+    /// `none` when no MonoHarness change was informed by this benchmark.
     #[serde(default)]
     pub development_exposure: Option<String>,
     /// Ledger-derived ingest/answer/judge usage for a memory-suite run.
@@ -172,19 +172,19 @@ pub struct RunRecord {
     pub cost_by_purpose: Vec<PurposeCost>,
     #[serde(default)]
     pub history_reasoning_mode: Option<String>,
-    /// `full` only when the run exercised the complete MonoAgens loop (`Design 8`).
+    /// `full` only when the run exercised the complete MonoHarness loop (`Design 8`).
     #[serde(default)]
-    pub monoagens_mode: Option<String>,
+    pub monoharness_mode: Option<String>,
     #[serde(default)]
     pub dataset_provenance: Option<DatasetRunProvenance>,
 }
 
 impl RunRecord {
-    /// Returns `true` only for a live run that exercised the full MonoAgens: production prompt
-    /// rendering, live history, and `monoagens_mode = "full"`.
+    /// Returns `true` only for a live run that exercised the full MonoHarness: production prompt
+    /// rendering, live history, and `monoharness_mode = "full"`.
     #[must_use]
-    pub fn is_full_monoagens(&self) -> bool {
-        self.monoagens_mode.as_deref() == Some(MONOAGENS_MODE_FULL)
+    pub fn is_full_monoharness(&self) -> bool {
+        self.monoharness_mode.as_deref() == Some(MONOHARNESS_MODE_FULL)
             && self.history_reasoning_mode.as_deref() != Some("scripted_silent")
             && self
                 .dataset_provenance

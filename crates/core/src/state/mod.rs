@@ -12,7 +12,7 @@ mod apply_sleep;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActionId, ActorId, Audience, BodyId, BodyStatus, CapabilityDescriptor, CapabilityId,
     ChannelId, DeclassToken, DomainId, EventId, ExpectKind, HAct, OpaquePayload, OwnerSigned,
     PlaceId, Percept, Receipt, ReceiptOutcome, Taint, TerminationReason, Time, VisibleScope,
@@ -828,7 +828,7 @@ impl CoreState {
     }
 }
 
-pub(crate) fn encode_actor_facts_from_msg(facts: &monoagens_protocol::ActorFacts) -> Vec<u8> {
+pub(crate) fn encode_actor_facts_from_msg(facts: &monoharness_protocol::ActorFacts) -> Vec<u8> {
     snapshot::encode_actor_facts_from_msg(facts)
 }
 
@@ -876,7 +876,7 @@ fn merge_capability_descriptor(
 mod wave_c_track1_tests {
     use std::sync::Arc;
 
-    use monoagens_protocol::{
+    use monoharness_protocol::{
         ActionId, ActorId, Audience, CapabilityId, EventId, OpaquePayload, OriginActor, Percept,
         PlaceId, Taint, Time,
     };

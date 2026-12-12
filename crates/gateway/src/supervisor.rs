@@ -1,4 +1,4 @@
-//! Plugin supervision shared by `monoagens serve` and a TUI hosting the gateway.
+//! Plugin supervision shared by `monoharness serve` and a TUI hosting the gateway.
 //!
 //! The supervisor owns every plugin child process: it autostarts `enabled = true` plugins in
 //! dependency order, pipes stderr into the runtime log (`plugin:<id>`) and a last-20-lines
@@ -16,7 +16,7 @@ use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use monoagens_protocol::BodyId;
+use monoharness_protocol::BodyId;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
@@ -650,7 +650,7 @@ async fn supervise(
                     inner.set_state(
                         &id,
                         PluginState::RunningElsewhere,
-                        Some("running in another MonoAgens".to_owned()),
+                        Some("running in another MonoHarness".to_owned()),
                         None,
                         None,
                         None,
@@ -747,7 +747,7 @@ async fn fail_and_backoff(
             inner.set_state(id, PluginState::Stopped, None, None, None, None);
             false
         }
-        () = inner.clock.sleep_until(monoagens_protocol::Time::from_millis(deadline)) => true,
+        () = inner.clock.sleep_until(monoharness_protocol::Time::from_millis(deadline)) => true,
     }
 }
 

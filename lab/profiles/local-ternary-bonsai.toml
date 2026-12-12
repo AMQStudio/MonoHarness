@@ -1,0 +1,21 @@
+version = 1
+name = "local-ternary-bonsai"
+endpoint_url = "http://127.0.0.1:18080/v1/chat/completions"
+model = "/mnt/d/Model/Ternary-Bonsai-2-9B-PQ2_0-MTP-Q8_0.gguf"
+output_limit_param = "max_tokens"
+
+[output_limits]
+classify = 1024
+reason = 8192
+consolidate = 8192
+
+[usage_paths]
+input_tokens = "prompt_tokens"
+uncached_input_tokens = "prompt_tokens"
+output_tokens = "completion_tokens"
+cached_tokens = "prompt_tokens_details.cached_tokens"
+
+[pricing]
+uncached_input_per_m = 0.0
+cached_input_per_m = 0.0
+output_per_m = 0.0

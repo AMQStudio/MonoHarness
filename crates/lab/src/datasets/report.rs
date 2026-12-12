@@ -23,7 +23,7 @@ use crate::datasets::runner::{ItemOutcomeSummary, PreflightEstimate};
 use crate::pareto::{
     ScorecardRow, ScorecardStatus, compute_convex_pareto, scorecard_rows_to_pareto_input,
 };
-use crate::record::{MONOAGENS_MODE_OFFLINE, RunRecord};
+use crate::record::{MONOHARNESS_MODE_OFFLINE, RunRecord};
 use crate::scenario::ensure_not_sealed_path;
 
 /// Configuration for [`generate_benchmark_report`].
@@ -110,17 +110,17 @@ pub fn generate_benchmark_report(opts: &ReportOptions) -> Result<GeneratedReport
     let mut invalid_ids: BTreeSet<String> = BTreeSet::new();
     for run in loaded_runs {
         let rec = &run.record;
-        let offline = rec.monoagens_mode.as_deref() == Some(MONOAGENS_MODE_OFFLINE);
-        if !rec.is_full_monoagens() && !offline {
+        let offline = rec.monoharness_mode.as_deref() == Some(MONOHARNESS_MODE_OFFLINE);
+        if !rec.is_full_monoharness() && !offline {
             invalid_ids.insert(rec.scenario_id.clone());
         } else {
             by_ds.insert(rec.scenario_id.clone(), run);
         }
     }
-    // Any record that is neither a full MonoAgens live run nor an explicit offline run is
-    // excluded from the MonoAgens results and flagged in every table (`Design 8`).
+    // Any record that is neither a full MonoHarness live run nor an explicit offline run is
+    // excluded from the MonoHarness results and flagged in every table (`Design 8`).
     let invalid_banner =
-        (!invalid_ids.is_empty()).then(|| "invalid: not full MonoAgens".to_owned());
+        (!invalid_ids.is_empty()).then(|| "invalid: not full MonoHarness".to_owned());
     let banner_label = match (opts.label.as_deref(), invalid_banner.as_deref()) {
         (Some(l), Some(b)) => Some(format!("{l}; {b}")),
         (Some(l), None) => Some(l.to_owned()),
@@ -211,7 +211,7 @@ pub fn generate_benchmark_report(opts: &ReportOptions) -> Result<GeneratedReport
         }
 
         if invalid_ids.contains(&spec.id) {
-            let reason = "invalid: not full MonoAgens".to_owned();
+            let reason = "invalid: not full MonoHarness".to_owned();
             scorecard_rows.push(ScorecardRow {
                 dataset_id: spec.id.clone(),
                 domain: spec.domain,
@@ -590,7 +590,7 @@ fn summarize_costs(rec: &RunRecord) -> (u64, u64, u64, u64, f64) {
         tok_in = tok_in.saturating_add(pc.tokens_in);
         tok_out = tok_out.saturating_add(pc.tokens_out);
         cost_usd += pc.cost_usd;
-        if pc.purpose != monoagens_core::ModelPurpose::Classify {
+        if pc.purpose != monoharness_core::ModelPurpose::Classify {
             model_calls += pc.calls;
         }
     }
@@ -966,7 +966,7 @@ fn generate_charts(
 ) -> Result<Vec<String>, LabError> {
     let ws_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let script = ws_root.join("lab/adapters/eval_helpers/render_charts.py");
-    let py = monoagens_reason::resolve_adapter_python(&ws_root);
+    let py = monoharness_reason::resolve_adapter_python(&ws_root);
 
     if !skip_python && script.is_file() {
         let payload = serde_json::json!({
@@ -1019,7 +1019,7 @@ fn generate_charts(
         }
     }
     if !bars.is_empty() {
-        let svg = render_simple_bar_svg("MonoAgens Benchmark Primary Metrics", &bars);
+        let svg = render_simple_bar_svg("MonoHarness Benchmark Primary Metrics", &bars);
         fs::write(charts_dir.join("overall_metrics.svg"), svg)?;
         svg_files.push("charts/overall_metrics.svg".to_owned());
     }
@@ -1079,7 +1079,7 @@ struct ReproInfo {
     embedder_revision: String,
     seeds: String,
     history_reasoning_mode: String,
-    monoagens_mode: String,
+    monoharness_mode: String,
     lab_version: String,
     started_at: String,
     finished_at: String,
@@ -1116,7 +1116,7 @@ fn build_repro_info(
     let mut emb_revs = BTreeSet::new();
     let mut seeds = BTreeSet::new();
     let mut hist_modes = BTreeSet::new();
-    let mut monoagens_modes = BTreeSet::new();
+    let mut monoharness_modes = BTreeSet::new();
     let mut lab_vers = BTreeSet::new();
     let mut starts = BTreeSet::new();
     let mut finishes = BTreeSet::new();
@@ -1133,8 +1133,8 @@ fn build_repro_info(
         if let Some(hm) = &r.history_reasoning_mode {
             hist_modes.insert(hm.clone());
         }
-        if let Some(mm) = &r.monoagens_mode {
-            monoagens_modes.insert(mm.clone());
+        if let Some(mm) = &r.monoharness_mode {
+            monoharness_modes.insert(mm.clone());
         }
         if let Some(p) = &r.dataset_provenance {
             manifest_digests.insert(p.manifest_digest.clone());
@@ -1206,7 +1206,7 @@ fn build_repro_info(
         embedder_revision: join_or(emb_revs, "unspecified"),
         seeds: join_or(seeds, "1"),
         history_reasoning_mode: join_or(hist_modes, "scripted_silent"),
-        monoagens_mode: join_or(monoagens_modes, "absent"),
+        monoharness_mode: join_or(monoharness_modes, "absent"),
         lab_version: join_or(lab_vers, env!("CARGO_PKG_VERSION")),
         started_at: starts
             .into_iter()
@@ -1236,7 +1236,7 @@ fn render_markdown_report(
     appendix: Option<&str>,
 ) -> String {
     let mut md = String::new();
-    md.push_str("# MonoAgens Lab Benchmark Report\n\n");
+    md.push_str("# MonoHarness Lab Benchmark Report\n\n");
     if let Some(l) = label {
         let _ = writeln!(md, "> **{l}**\n");
     }
@@ -1312,7 +1312,7 @@ fn render_markdown_report(
         "| History reasoning mode | `{}` |",
         repro.history_reasoning_mode
     );
-    let _ = writeln!(md, "| MonoAgens mode | `{}` |", repro.monoagens_mode);
+    let _ = writeln!(md, "| MonoHarness mode | `{}` |", repro.monoharness_mode);
     let _ = writeln!(md, "| Seeds | `{}` |", repro.seeds);
     let _ = writeln!(
         md,
@@ -1546,7 +1546,7 @@ fn render_html_report(
 ) -> Result<String, LabError> {
     let mut html = String::new();
     html.push_str("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">");
-    html.push_str("<title>MonoAgens Lab Benchmark Report</title>");
+    html.push_str("<title>MonoHarness Lab Benchmark Report</title>");
     html.push_str("<style>");
     html.push_str("body{font-family:system-ui,-apple-system,sans-serif;max-width:1280px;margin:2rem auto;padding:0 1.5rem;color:#0f172a;background:#f8fafc;line-height:1.5}");
     html.push_str("h1,h2,h3{color:#0f172a}table{border-collapse:collapse;width:100%;margin:1rem 0;background:#fff;font-size:0.9rem}");
@@ -1555,7 +1555,7 @@ fn render_html_report(
     html.push_str("img.chart{max-width:100%;height:auto;border:1px solid #e2e8f0;border-radius:6px;background:#fff;margin:0.75rem 0}");
     html.push_str("code{background:#f1f5f9;padding:0.1rem 0.3rem;border-radius:4px}");
     html.push_str("</style></head><body>");
-    html.push_str("<h1>MonoAgens Lab Benchmark Report</h1>");
+    html.push_str("<h1>MonoHarness Lab Benchmark Report</h1>");
 
     let run_cnt = scorecard_rows
         .iter()
@@ -1616,7 +1616,7 @@ fn render_html_report(
             "History reasoning mode",
             repro.history_reasoning_mode.clone(),
         ),
-        ("MonoAgens mode", repro.monoagens_mode.clone()),
+        ("MonoHarness mode", repro.monoharness_mode.clone()),
         ("Seeds", repro.seeds.clone()),
         (
             "Start / End UTC",
@@ -1938,7 +1938,7 @@ pub fn generate_conversation_samples(
     collect_transcript_jsonl_files(run_dir, &mut raw_tx_dirs)?;
 
     let mut md = String::new();
-    md.push_str("# MonoAgens Lab — Conversation Samples Digest\n\n");
+    md.push_str("# MonoHarness Lab — Conversation Samples Digest\n\n");
     let _ = writeln!(
         md,
         "- **Run directory:** `{}`\n- **Samples per dataset:** up to `{}` (PASS + FAIL balanced)\n",
@@ -2019,7 +2019,7 @@ fn render_conversation_samples_from_runs(
     samples_per_dataset: usize,
 ) -> String {
     let mut md = String::new();
-    md.push_str("# MonoAgens Lab — Conversation Samples Digest\n\n");
+    md.push_str("# MonoHarness Lab — Conversation Samples Digest\n\n");
     let _ = writeln!(
         md,
         "- **Datasets covered:** {}\n- **Samples per dataset:** up to `{}` (PASS + FAIL balanced)\n",

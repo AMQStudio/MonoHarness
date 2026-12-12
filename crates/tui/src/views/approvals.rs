@@ -2,7 +2,7 @@
 //! the same `AppAction::ResolveApproval` path as the inline card.
 
 use crossterm::event::{KeyCode, KeyEvent};
-use monoagens_protocol::{ActionId, HAct};
+use monoharness_protocol::{ActionId, HAct};
 use serde_json::{Value, json};
 
 use super::{GovRequest, GovTag, Nav, Row, Tone, ViewModel, age_label, jstr, ju64};

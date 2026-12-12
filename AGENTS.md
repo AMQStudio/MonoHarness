@@ -20,7 +20,7 @@ refactors.
 
 ## Commands
 
-- One test: `cargo test -p monoagens-core <test_name>`
+- One test: `cargo test -p monoharness-core <test_name>`
 - Lint: `cargo clippy --workspace -- -D warnings`
 
 ## Dependencies & Documentation

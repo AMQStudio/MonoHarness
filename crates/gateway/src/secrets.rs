@@ -4,7 +4,7 @@ use core::fmt;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use monoagens_reason::{
+use monoharness_reason::{
     ConfigSourceKind, ENV_MODEL_API_KEY, ENV_OPENAI_API_KEY, ProviderSecrets, SecretError,
     SecretString, validate_no_secrets_in_str,
 };
@@ -47,7 +47,7 @@ impl fmt::Display for SecretsLoadError {
                     f,
                     "inline secret found in config file '{config_path}' at '{field}'; \
                      secrets belong in {secrets_hint} or environment variables \
-                     (such as {ENV_MODEL_API_KEY}, {ENV_OPENAI_API_KEY}), never in monoagens.toml, \
+                     (such as {ENV_MODEL_API_KEY}, {ENV_OPENAI_API_KEY}), never in monoharness.toml, \
                      soul, or scenario files"
                 )
             }
@@ -65,12 +65,12 @@ impl From<SecretError> for SecretsLoadError {
 }
 
 /// Canonical environment variable for attachment AEAD master key material.
-pub const ENV_ATTACHMENT_MASTER_KEY: &str = "MONOAGENS_ATTACHMENT_MASTER_KEY";
+pub const ENV_ATTACHMENT_MASTER_KEY: &str = "MONOHARNESS_ATTACHMENT_MASTER_KEY";
 
 /// Canonical environment variable for out-of-band `I-HITL` approval attestation secret (`C-5`).
-pub const ENV_APPROVAL_ATTESTATION_KEY: &str = "MONOAGENS_APPROVAL_ATTESTATION_KEY";
+pub const ENV_APPROVAL_ATTESTATION_KEY: &str = "MONOHARNESS_APPROVAL_ATTESTATION_KEY";
 
-/// Canonical forbidden key names that must never appear with values inside `monoagens.toml`.
+/// Canonical forbidden key names that must never appear with values inside `monoharness.toml`.
 #[must_use]
 pub fn is_forbidden_secret_key(key: &str) -> bool {
     let norm = key.trim().to_ascii_lowercase();
@@ -93,13 +93,13 @@ pub fn is_forbidden_secret_key(key: &str) -> bool {
             | "private_key"
             | "authorization"
             | "password"
-            | "monoagens_model_api_key"
-            | "monoagens_embed_api_key"
+            | "monoharness_model_api_key"
+            | "monoharness_embed_api_key"
             | "attachment_master_key"
-            | "monoagens_attachment_master_key"
+            | "monoharness_attachment_master_key"
             | "attestation_key"
             | "approval_attestation_key"
-            | "monoagens_approval_attestation_key"
+            | "monoharness_approval_attestation_key"
             | "master_key"
             | "aead_key"
             | "encryption_key"
@@ -117,7 +117,7 @@ fn looks_like_secret_literal(val: &str) -> bool {
     false
 }
 
-/// Recursively verifies that a parsed `monoagens.toml` [`DocumentMut`] contains zero inline secrets.
+/// Recursively verifies that a parsed `monoharness.toml` [`DocumentMut`] contains zero inline secrets.
 pub fn validate_no_inline_secrets_in_toml(
     doc: &DocumentMut,
     config_path: &Path,
@@ -358,7 +358,7 @@ pub fn parse_plugin_env_secrets_str(
 }
 
 /// Secret key material for AEAD-at-rest attachment custody (`4.4`), loaded exclusively
-/// from `secrets.toml` or environment variables (never from `monoagens.toml` or source code).
+/// from `secrets.toml` or environment variables (never from `monoharness.toml` or source code).
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct AttachmentSecrets {
     pub master_key: Option<SecretString>,
@@ -376,7 +376,7 @@ impl fmt::Debug for AttachmentSecrets {
 }
 
 /// Secret key material for out-of-band `I-HITL` approval MAC verification (`C-5`), loaded
-/// exclusively from `secrets.toml` or environment variables (never from `monoagens.toml` or Core).
+/// exclusively from `secrets.toml` or environment variables (never from `monoharness.toml` or Core).
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct ApprovalSecrets {
     pub attestation_key: Option<SecretString>,
@@ -402,7 +402,7 @@ pub struct GatewaySecrets {
 }
 
 /// Loads [`AttachmentSecrets`] from `secrets.toml` (`[attachments].master_key`,
-/// `attachment_master_key`, or `MONOAGENS_ATTACHMENT_MASTER_KEY`) and environment variables,
+/// `attachment_master_key`, or `MONOHARNESS_ATTACHMENT_MASTER_KEY`) and environment variables,
 /// with environment variables taking precedence.
 pub fn load_attachment_secrets<F>(
     secrets_path: Option<&Path>,
@@ -433,7 +433,7 @@ where
 }
 
 /// Loads [`ApprovalSecrets`] from `secrets.toml` (`[approvals].attestation_key`,
-/// `approval_attestation_key`, or `MONOAGENS_APPROVAL_ATTESTATION_KEY`) and environment variables,
+/// `approval_attestation_key`, or `MONOHARNESS_APPROVAL_ATTESTATION_KEY`) and environment variables,
 /// with environment variables taking precedence.
 pub fn load_approval_secrets<F>(
     secrets_path: Option<&Path>,
@@ -464,12 +464,12 @@ where
 }
 
 /// Derives the 32-byte keyed BLAKE3-MAC approval attestation key from [`ApprovalSecrets`],
-/// falling back to [`monoagens_valve::default_test_approval_mac_key`] when unconfigured.
+/// falling back to [`monoharness_valve::default_test_approval_mac_key`] when unconfigured.
 #[must_use]
 pub fn resolve_approval_mac_key(secrets: &ApprovalSecrets) -> [u8; 32] {
     match &secrets.attestation_key {
-        Some(secret) => monoagens_valve::derive_approval_mac_key(secret.expose().as_bytes()),
-        None => monoagens_valve::default_test_approval_mac_key(),
+        Some(secret) => monoharness_valve::derive_approval_mac_key(secret.expose().as_bytes()),
+        None => monoharness_valve::default_test_approval_mac_key(),
     }
 }
 
@@ -712,10 +712,10 @@ where
     let mut out = BTreeMap::new();
 
     // Top-level embed_api_key
-    let embed_presence = if env_present("MONOAGENS_EMBED_API_KEY") {
+    let embed_presence = if env_present("MONOHARNESS_EMBED_API_KEY") {
         SecretPresence::from_source("env")
     } else if file_keys.contains("embed_api_key")
-        || file_keys.contains("MONOAGENS_EMBED_API_KEY")
+        || file_keys.contains("MONOHARNESS_EMBED_API_KEY")
         || file_keys.contains("embed.api_key")
     {
         SecretPresence::from_source("secrets_file")
@@ -755,7 +755,7 @@ where
     out.insert("attestation_key".to_owned(), attest_presence);
 
     // Catalog provider API keys
-    for entry in monoagens_reason::model::catalog::entries() {
+    for entry in monoharness_reason::model::catalog::entries() {
         let key = format!("providers.{}.api_key", entry.id);
         let in_env = entry.api_key_env.iter().any(|e| env_present(e));
         let presence = if in_env {
@@ -835,16 +835,16 @@ fn collect_non_empty_toml_keys(
 #[cfg(test)]
 mod crlf_tests {
     use super::*;
-    use monoagens_reason::model::catalog::{Dialect, custom_entry};
+    use monoharness_reason::model::catalog::{Dialect, custom_entry};
 
     #[test]
     fn env_secrets_trim_crlf_and_ascii_whitespace() {
         let env = |name: &str| -> Option<String> {
             match name {
                 "TEST_PROVIDER_API_KEY" => Some("prov-secret-123\r\n".to_owned()),
-                "MONOAGENS_MODEL_API_KEY" => Some("  sk-model-456\r".to_owned()),
-                "MONOAGENS_ATTACHMENT_MASTER_KEY" => Some("attach-key-789\r\n".to_owned()),
-                "MONOAGENS_APPROVAL_ATTESTATION_KEY" => Some("\tapprove-key-000\r\n".to_owned()),
+                "MONOHARNESS_MODEL_API_KEY" => Some("  sk-model-456\r".to_owned()),
+                "MONOHARNESS_ATTACHMENT_MASTER_KEY" => Some("attach-key-789\r\n".to_owned()),
+                "MONOHARNESS_APPROVAL_ATTESTATION_KEY" => Some("\tapprove-key-000\r\n".to_owned()),
                 _ => None,
             }
         };

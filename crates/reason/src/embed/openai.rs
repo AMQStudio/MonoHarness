@@ -3,7 +3,7 @@
 use core::fmt;
 use std::time::Duration;
 
-use monoagens_protocol::{EmbeddingTag, TaggedEmbedding};
+use monoharness_protocol::{EmbeddingTag, TaggedEmbedding};
 use reqwest::blocking::Client;
 use serde::Deserialize;
 use serde_json::json;

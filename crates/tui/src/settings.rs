@@ -1,10 +1,10 @@
-//! 8-tab 2-pane `/settings` overlay model driven by [`monoagens_gateway::ConfigSchema`] and
+//! 8-tab 2-pane `/settings` overlay model driven by [`monoharness_gateway::ConfigSchema`] and
 //! [`crate::config::tui_settings_schema`], plugin drill-down state, and first-run Setup Wizard.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 
-use monoagens_gateway::{
+use monoharness_gateway::{
     ApplyMode, ConfigSchema, GatewayConfig, PluginKind, PluginTier, ResolvedPaths,
     SettingDescriptor, SettingKind, SettingTier, config_schema,
 };
@@ -135,7 +135,7 @@ pub enum PluginUiState {
     Stopping,
     Stopped,
     Failed(String),
-    /// Another MonoAgens process holds the plugin lock; nothing is spawned here.
+    /// Another MonoHarness process holds the plugin lock; nothing is spawned here.
     RunningElsewhere,
     /// The adapter cannot start yet; the text is what it needs (`needs pairing`,
     /// `needs TELEGRAM_BOT_TOKEN`).
@@ -152,7 +152,7 @@ impl PluginUiState {
             Self::Stopping => "stopping",
             Self::Stopped => "stopped",
             Self::Failed(_) => "failed",
-            Self::RunningElsewhere => "running in another MonoAgens",
+            Self::RunningElsewhere => "running in another MonoHarness",
             Self::NeedsSetup(what) => what,
         }
     }
@@ -568,7 +568,7 @@ pub struct SetupWizardState {
     /// Optional slug/name for `[providers.custom.<name>]` (auto-derived from URL host if blank).
     pub custom_name: String,
     /// Wire dialect for custom provider (`openai_chat`, `messages_api`, `generate_content_api`).
-    pub custom_dialect: monoagens_reason::model::catalog::Dialect,
+    pub custom_dialect: monoharness_reason::model::catalog::Dialect,
     /// Active input field inside `WizardStep::StepEndpoint` (`0` = URL, `1` = provider name).
     pub endpoint_field: usize,
     pub api_key: String,
@@ -600,7 +600,7 @@ impl SetupWizardState {
     #[must_use]
     pub fn new(cfg: &GatewayConfig, endpoint: Option<&str>, plugin_ids: Vec<String>) -> Self {
         let len = plugin_ids.len();
-        let mut providers: Vec<WizardProvider> = monoagens_reason::model::catalog::entries()
+        let mut providers: Vec<WizardProvider> = monoharness_reason::model::catalog::entries()
             .iter()
             .map(|e| WizardProvider {
                 id: e.id.clone(),
@@ -629,7 +629,7 @@ impl SetupWizardState {
                 .map(str::to_owned)
                 .unwrap_or_default(),
             custom_name: String::new(),
-            custom_dialect: monoagens_reason::model::catalog::Dialect::OpenAiChat,
+            custom_dialect: monoharness_reason::model::catalog::Dialect::OpenAiChat,
             endpoint_field: 0,
             api_key: String::new(),
             model: cfg.model.model.clone(),
@@ -936,7 +936,7 @@ fn value_from_json(
 fn read_tui_setting_value(desc: &SettingDescriptor, prefs: &TuiPreferences) -> SettingValueKind {
     if let Some(sub) = desc.key.strip_prefix("tui.")
         && let Ok(tree) = serde_json::to_value(prefs)
-        && let Some(val) = monoagens_gateway::json_value_at_key(&tree, sub)
+        && let Some(val) = monoharness_gateway::json_value_at_key(&tree, sub)
     {
         return value_from_json(desc, val, "(unset)", true);
     }
@@ -976,7 +976,7 @@ fn read_gateway_setting_value(
         return V::MaskedSecret { is_set };
     }
     if desc.key.starts_with("model.purposes.") && desc.key.ends_with(".provider") {
-        let cur = monoagens_gateway::json_value_at_key(cfg_tree, &desc.key)
+        let cur = monoharness_gateway::json_value_at_key(cfg_tree, &desc.key)
             .and_then(JsonValue::as_str)
             .unwrap_or("(main provider)");
         return V::Select(cur.to_owned());
@@ -993,7 +993,7 @@ fn read_gateway_setting_value(
         k if k.starts_with("model.purposes.") && k.ends_with(".model") => "(main model)",
         _ => "(unset)",
     };
-    if let Some(val) = monoagens_gateway::json_value_at_key(cfg_tree, &desc.key) {
+    if let Some(val) = monoharness_gateway::json_value_at_key(cfg_tree, &desc.key) {
         return value_from_json(desc, val, unset, false);
     }
     fallback_value_from_toml_or_default(desc, ctx.config_raw)
@@ -1319,7 +1319,7 @@ fn build_tab_rows_unfiltered(tab: SettingsTab, ctx: &RowsCtx<'_>) -> Vec<Setting
                 make_row(
                     "paths.config",
                     "Resolved Paths",
-                    friendly_setting("monoagens.toml", "Config File Path").format_inline(),
+                    friendly_setting("monoharness.toml", "Config File Path").format_inline(),
                     "Active config path",
                     V::ReadOnly(ctx.paths.config_path.display().to_string()),
                     SettingTier::Primary,

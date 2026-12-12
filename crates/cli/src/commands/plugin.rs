@@ -2,7 +2,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use monoagens_gateway::{
+use monoharness_gateway::{
     BodyTransportConfig, ConfigError, GatewayConfig, LocalizedCopy, OfficialCatalogEntry,
     PluginConfig, PluginKind, all_plugin_presets, discover_builtin_binary, find_plugin_preset,
     known_plugin_preset_ids, load_plugin_env_secrets, official_catalog, resolve_builtin_command,
@@ -676,7 +676,7 @@ pub(crate) fn cmd_pair(config_path: Option<&Path>, args: PairArgs) -> Result<u8,
         discover_builtin_binary(&preset)
             .ok_or_else(|| {
                 format!(
-                    "built-in binary '{}' for plugin '{plugin_id}' was not found; build it or install with `monoagens plugin install {plugin_id} --command <path>`",
+                    "built-in binary '{}' for plugin '{plugin_id}' was not found; build it or install with `monoharness plugin install {plugin_id} --command <path>`",
                     preset.binary
                 )
             })?
@@ -684,7 +684,7 @@ pub(crate) fn cmd_pair(config_path: Option<&Path>, args: PairArgs) -> Result<u8,
             .to_string()
     } else {
         return Err(format!(
-            "plugin '{plugin_id}' is not configured in monoagens.toml and is not a built-in preset"
+            "plugin '{plugin_id}' is not configured in monoharness.toml and is not a built-in preset"
         ));
     };
 
@@ -714,9 +714,9 @@ pub(crate) fn cmd_pair(config_path: Option<&Path>, args: PairArgs) -> Result<u8,
     if !args.extra_args.is_empty() {
         cmd.args(&args.extra_args);
     }
-    cmd.env("MONOAGENS_PLUGIN_CONFIG", &plugin_config);
-    cmd.env("MONOAGENS_PLUGIN_STATE_DIR", &state_dir);
-    cmd.env("MONOAGENS_BODY_STATE_DIR", &state_dir);
+    cmd.env("MONOHARNESS_PLUGIN_CONFIG", &plugin_config);
+    cmd.env("MONOHARNESS_PLUGIN_STATE_DIR", &state_dir);
+    cmd.env("MONOHARNESS_BODY_STATE_DIR", &state_dir);
     for (key, secret) in &plugin_env {
         let value = secret.expose();
         if !value.is_empty() && std::env::var_os(key).is_none() {

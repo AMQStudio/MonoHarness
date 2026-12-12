@@ -1,7 +1,7 @@
 # hitl-governance Specification
 
 ## Purpose
-Defines decoupled, out-of-band inalienable human-in-the-loop (`I-HITL`) approval resolution, event-sourced approval and digest restart persistence, anti-approval-fatigue quota partitioning, structural `Verify-Before-Abstain` over-abstention defense, and replannable digest reconsideration for MonoAgens.
+Defines decoupled, out-of-band inalienable human-in-the-loop (`I-HITL`) approval resolution, event-sourced approval and digest restart persistence, anti-approval-fatigue quota partitioning, structural `Verify-Before-Abstain` over-abstention defense, and replannable digest reconsideration for MonoHarness.
 
 ## Requirements
 
@@ -21,11 +21,11 @@ The Gateway, Valve, and CLI SHALL wire Waist-2 `approval/resolve` end-to-end thr
 - **THEN** Valve rejects execution as `stale_or_mismatched_approval` without dispatching the action
 
 ### Requirement: Event-sourced persistence of ApprovalManager and DigestQueue across restarts
-The Gateway and Valve SHALL project `ApprovalManager` pending items, grants, denials, prompt timestamps, and `DigestQueue` scheduled items from append-only events so restart and CLI inspection (`monoagens approvals list/grant/deny`) reconstruct exact `state_epoch` and pending state deterministically.
+The Gateway and Valve SHALL project `ApprovalManager` pending items, grants, denials, prompt timestamps, and `DigestQueue` scheduled items from append-only events so restart and CLI inspection (`monoharness approvals list/grant/deny`) reconstruct exact `state_epoch` and pending state deterministically.
 
 #### Scenario: Pending approval survives restart with exact state_epoch
 - **WHEN** an `R2` action is held as `PendingApproval`, the process restarts, and state is replayed from the event log
-- **THEN** `ApprovalManager` restores the pending item with its exact `h_act`, `state_epoch`, and expiry timestamp, and CLI `monoagens approvals list` renders a structured 3-line impact card with the real `state_epoch`
+- **THEN** `ApprovalManager` restores the pending item with its exact `h_act`, `state_epoch`, and expiry timestamp, and CLI `monoharness approvals list` renders a structured 3-line impact card with the real `state_epoch`
 
 ### Requirement: Anti-approval-fatigue quota partitioning and telemetry
 The Valve SHALL keep `R0` and `R1` actions strictly prompt-free, partition the sliding hourly approval budget (`MAX_PROMPTS_PER_HOUR = 6`) so at least `2` slots are reserved for `Taint::Trusted` owner-originated chains while capping untrusted escalations separately (`<= 2/h`), and emit approval latency and rubber-stamp telemetry.

@@ -1,6 +1,6 @@
 //! Deterministic offline `hash` embedder using keyed BLAKE3 projection.
 
-use monoagens_protocol::{EmbeddingTag, TaggedEmbedding};
+use monoharness_protocol::{EmbeddingTag, TaggedEmbedding};
 
 use crate::embed::{
     EmbedContent, EmbedError, EmbedInput, EmbedModality, Embedder, TaskPrefix, l2_normalize,
@@ -76,7 +76,7 @@ impl Embedder for HashEmbedder {
 
     fn embed(&self, input: &EmbedInput<'_>) -> Result<Option<TaggedEmbedding>, EmbedError> {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"monoagens.hash_embed.v1");
+        hasher.update(b"monoharness.hash_embed.v1");
         hasher.update(self.model_ver.as_bytes());
         hasher.update(&self.dim_d.to_le_bytes());
         hasher.update(input.task.regime_id().as_bytes());

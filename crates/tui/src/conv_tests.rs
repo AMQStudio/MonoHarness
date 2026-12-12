@@ -7,10 +7,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-use monoagens_core::{DoorKind, EventDetail, EventKind, EventRecord, NumericFeatures};
-use monoagens_gateway::{GatewayConfig, LoadedGatewayEnv, ResolvedPaths};
-use monoagens_protocol::{ActorId, Audience, OpaquePayload, OriginActor, PlaceId, Taint, Time};
-use monoagens_reason::{
+use monoharness_core::{DoorKind, EventDetail, EventKind, EventRecord, NumericFeatures};
+use monoharness_gateway::{GatewayConfig, LoadedGatewayEnv, ResolvedPaths};
+use monoharness_protocol::{ActorId, Audience, OpaquePayload, OriginActor, PlaceId, Taint, Time};
+use monoharness_reason::{
     ModelCallFailure, ModelCallSuccess, ModelProvider, ModelRequest, ProviderSecrets,
     ScriptedModelProvider, ScriptedReply,
 };
@@ -40,7 +40,7 @@ fn paths_in(dir: &tempfile::TempDir) -> ResolvedPaths {
     std::fs::create_dir_all(&cfg_dir).unwrap();
     std::fs::create_dir_all(&data_dir).unwrap();
     ResolvedPaths {
-        config_path: cfg_dir.join("monoagens.toml"),
+        config_path: cfg_dir.join("monoharness.toml"),
         secrets_path: cfg_dir.join("secrets.toml"),
         data_dir,
     }
@@ -440,11 +440,11 @@ fn reply_while_unfocused_notifies_per_setting_and_focus_returns_clean() {
     reply_in_state(&mut state, "Halo from Mono\nsecond line");
     let out = String::from_utf8(state.conv.notify.take_output()).unwrap();
     assert!(out.contains('\u{7}'), "bell");
-    assert!(out.contains("\x1b]9;MonoAgens: Halo from Mono\x1b\\"), "osc 9: {out:?}");
-    assert!(out.contains("\x1b]777;notify;MonoAgens;Halo from Mono\x1b\\"), "osc 777: {out:?}");
-    assert!(out.contains("(1) MonoAgens"), "title badge");
+    assert!(out.contains("\x1b]9;MonoHarness: Halo from Mono\x1b\\"), "osc 9: {out:?}");
+    assert!(out.contains("\x1b]777;notify;MonoHarness;Halo from Mono\x1b\\"), "osc 777: {out:?}");
+    assert!(out.contains("(1) MonoHarness"), "title badge");
     state.handle_terminal_event(Event::FocusGained, &HitRegions::default(), Rect::new(0, 0, 100, 30));
-    assert!(String::from_utf8(state.conv.notify.take_output()).unwrap().contains("\x1b]2;MonoAgens\x1b\\"));
+    assert!(String::from_utf8(state.conv.notify.take_output()).unwrap().contains("\x1b]2;MonoHarness\x1b\\"));
 
     // Setting off: nothing is written while unfocused.
     state.prefs.conv.notifications = NotifyMode::Off;
@@ -579,7 +579,7 @@ async fn host(provider: Arc<dyn ModelProvider>) -> Hosted {
     let dir = target_tmp();
     let paths = paths_in(&dir);
     let mut config = GatewayConfig::default();
-    config.model.provider = monoagens_gateway::ModelProviderKind::Scripted;
+    config.model.provider = monoharness_gateway::ModelProviderKind::Scripted;
     config.runtime.model_timeout_ms = 20_000;
     let loaded = LoadedGatewayEnv {
         config: config.clone(),
@@ -619,7 +619,7 @@ fn submit(h: &mut Hosted, text: &str) {
     let c = Arc::clone(&h.client);
     let tx = h.tx.clone();
     let mut percept = build_tui_percept(&h.state, &c.owner_actor(), &text, &[], c.now());
-    percept.correlation_id = Some(monoagens_protocol::CorrelationId::new(format!("{TURN_CORRELATION_PREFIX}{turn}")));
+    percept.correlation_id = Some(monoharness_protocol::CorrelationId::new(format!("{TURN_CORRELATION_PREFIX}{turn}")));
     tokio::spawn(async move {
         match c.submit_turn(percept).await {
             Ok(n) => {

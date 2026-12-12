@@ -1,5 +1,5 @@
 [package]
-name = "monoagens-valve"
+name = "monoharness-valve"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,8 +12,8 @@ blake3 = { workspace = true }
 cedar-policy = "4.14.1"
 cedar-policy-symcc = "0.8.1"
 jiff = "0.2.46"
-monoagens-core = { workspace = true }
-monoagens-protocol = { workspace = true }
+monoharness-core = { workspace = true }
+monoharness-protocol = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { version = "1.54", features = ["rt"] }

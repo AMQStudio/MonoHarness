@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The twelve stateless JSON-RPC 2.0 methods defining Waist 2 (`monoagens.body.v1`).",
+  "description": "The twelve stateless JSON-RPC 2.0 methods defining Waist 2 (`monoharness.body.v1`).",
   "enum": [
     "body/discover",
     "body/heartbeat",

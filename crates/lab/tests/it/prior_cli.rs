@@ -2,23 +2,23 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-use monoagens_core::{CoreConfig, CoreState, LogSeq, MemStore, SnapshotCheckpoint, Store, blake3};
-use monoagens_lab::{
+use monoharness_core::{CoreConfig, CoreState, LogSeq, MemStore, SnapshotCheckpoint, Store, blake3};
+use monoharness_lab::{
     EventAnnotation, RunRecord, Scenario, ScenarioAnnotations, ScenarioSet, ScriptedEvent,
     ScriptedEventKind, TestBodySpec, WarrantedReply, compute_neural_calibration_metrics,
     load_neural_model_from_path, load_scenarios_from_set, run_ablation_compare, run_scenario,
     run_scenario_with_model,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, Audience, BodyId, CapabilityDescriptor, CapabilityFlags, CapabilityId,
     CapabilitySchemaHash, OpaquePayload, Percept, PlaceId, Time,
 };
-use monoagens_store::{compute_config_digest, default_loaded_core_config};
+use monoharness_store::{compute_config_digest, default_loaded_core_config};
 use serde_json::Value;
 use tempfile::TempDir;
 
 fn lab_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_monoagens-lab")
+    env!("CARGO_BIN_EXE_monoharness-lab")
 }
 
 fn workspace_root() -> PathBuf {

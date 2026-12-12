@@ -9,10 +9,10 @@ use ratatui::text::{Line, Span};
 use serde_json::Value;
 use unicode_width::UnicodeWidthStr;
 
-use monoagens_gateway::{
+use monoharness_gateway::{
     ApplyMode, ConfigError, SettingKind, SettingTier, load_config_file, parse_config_str,
 };
-use monoagens_valve::rbac::RbacConfig;
+use monoharness_valve::rbac::RbacConfig;
 
 use crate::config::{DynamicTomlValue, parse_dynamic_input};
 use crate::core::hitmap::{HitMap, HitTarget, ScrollId};
@@ -235,7 +235,7 @@ impl TuiAppState {
         };
         if cfg.actor_roles.is_empty() && cfg.roles.contains_key("owner") {
             cfg.actor_roles.insert(
-                monoagens_protocol::ActorId::new("per_owner"),
+                monoharness_protocol::ActorId::new("per_owner"),
                 vec!["owner".to_owned()],
             );
         }
@@ -921,7 +921,7 @@ impl TuiAppState {
                         opts.retain(|o| {
                             o.value == "auto"
                                 || o.value
-                                    .parse::<monoagens_reason::ReasoningEffort>()
+                                    .parse::<monoharness_reason::ReasoningEffort>()
                                     .is_ok_and(|e| supported.contains(&e))
                         });
                     }
@@ -1021,7 +1021,7 @@ impl TuiAppState {
     /// running (first run, config error).
     pub fn submit_patch(&mut self, patch: Value, ok: String) -> Vec<AppAction> {
         if self.gateway_link.is_empty() {
-            match monoagens_gateway::apply_config_patch_to_file(
+            match monoharness_gateway::apply_config_patch_to_file(
                 &self.paths.config_path,
                 &self.paths.secrets_path,
                 &patch,
@@ -1071,7 +1071,7 @@ impl TuiAppState {
         })]
     }
 
-    /// Re-reads `monoagens.toml` / `secrets.toml` into the state after a write.
+    /// Re-reads `monoharness.toml` / `secrets.toml` into the state after a write.
     pub fn reload_config_from_disk(&mut self) {
         self.config_snapshot_toml = std::fs::read_to_string(&self.paths.config_path)
             .ok()
@@ -2254,9 +2254,9 @@ fn split_friendly_paren(text: &str) -> Option<(&str, &str)> {
 }
 
 /// Default RBAC template shown in `/settings -> RBAC` before `[roles.*]` has been written to
-/// `monoagens.toml`, so owners immediately see and can customize `owner`, `admin`, and `guest`.
+/// `monoharness.toml`, so owners immediately see and can customize `owner`, `admin`, and `guest`.
 fn default_seeded_rbac_config() -> RbacConfig {
-    use monoagens_valve::{ApprovalMode, RoleDefinition, RoleTier};
+    use monoharness_valve::{ApprovalMode, RoleDefinition, RoleTier};
     let mut roles = std::collections::BTreeMap::new();
     roles.insert(
         "owner".to_owned(),
@@ -2299,7 +2299,7 @@ fn default_seeded_rbac_config() -> RbacConfig {
     );
     let mut actor_roles = std::collections::BTreeMap::new();
     actor_roles.insert(
-        monoagens_protocol::ActorId::new("per_owner"),
+        monoharness_protocol::ActorId::new("per_owner"),
         vec!["owner".to_owned()],
     );
     RbacConfig {

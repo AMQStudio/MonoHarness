@@ -1,16 +1,16 @@
 use std::io::Write;
 use std::path::Path;
 
-use monoagens_core::{EventKind, EventRecord, Store};
-use monoagens_gateway::{
+use monoharness_core::{EventKind, EventRecord, Store};
+use monoharness_gateway::{
     Clock, DoorController, SystemClock, ValveDoorController, load_approval_secrets,
     resolve_approval_mac_key,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActionId, ActorId, ApprovalResolveParams, Audience,
     OpaquePayload, OriginActor, PlaceId, ReceiptOutcome, Taint, Waist2Headers,
 };
-use monoagens_valve::{Valve, ValveConfig, ValveSnapshot};
+use monoharness_valve::{Valve, ValveConfig, ValveSnapshot};
 use serde_json::json;
 
 use crate::common::{
@@ -18,8 +18,8 @@ use crate::common::{
 };
 use crate::{ApprovalsArgs, ApprovalsSubcommand};
 
-pub use monoagens_gateway::governance::canonical_h_act_details;
-use monoagens_gateway::governance::pending_approvals;
+pub use monoharness_gateway::governance::canonical_h_act_details;
+use monoharness_gateway::governance::pending_approvals;
 
 #[allow(clippy::too_many_arguments)]
 fn resolve_cli_approval(
@@ -104,10 +104,10 @@ fn resolve_cli_approval(
             Audience::new([params.resolver.clone()]),
             OriginActor::new(params.resolver.clone()),
             Taint::Trusted,
-            monoagens_core::NumericFeatures::default(),
+            monoharness_core::NumericFeatures::default(),
             OpaquePayload::default(),
             Vec::new(),
-            Some(monoagens_core::EventDetail::Receipt {
+            Some(monoharness_core::EventDetail::Receipt {
                 action_id: receipt.action_id,
                 capability_id: receipt.capability_id,
                 outcome: ReceiptOutcome::Refused,

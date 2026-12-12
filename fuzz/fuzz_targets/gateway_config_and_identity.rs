@@ -4,9 +4,9 @@ use std::path::Path;
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
-use monoagens_gateway::config::parse_config_str;
-use monoagens_gateway::identity::{canonical_kappa, derive_per_actor_id};
-use monoagens_protocol::BodyId;
+use monoharness_gateway::config::parse_config_str;
+use monoharness_gateway::identity::{canonical_kappa, derive_per_actor_id};
+use monoharness_protocol::BodyId;
 
 #[derive(Debug, Arbitrary)]
 struct IdentityPair {
@@ -32,7 +32,7 @@ fuzz_target!(|input: IdentityPair| {
     // 3. Arbitrary TOML passed to `parse_config_str` must never panic.
     let _ = parse_config_str(
         &input.raw_toml,
-        Path::new("monoagens.toml"),
+        Path::new("monoharness.toml"),
         Path::new("secrets.toml"),
     );
 });

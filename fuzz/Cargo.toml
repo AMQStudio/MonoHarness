@@ -1,5 +1,5 @@
 [package]
-name = "monoagens-fuzz"
+name = "monoharness-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2024"
@@ -10,9 +10,9 @@ cargo-fuzz = true
 [dependencies]
 arbitrary = { version = "1", features = ["derive"] }
 libfuzzer-sys = "0.4"
-monoagens-gateway = { path = "../crates/gateway" }
-monoagens-protocol = { path = "../crates/protocol" }
-monoagens-valve = { path = "../crates/valve" }
+monoharness-gateway = { path = "../crates/gateway" }
+monoharness-protocol = { path = "../crates/protocol" }
+monoharness-valve = { path = "../crates/valve" }
 serde_json = "1"
 
 [workspace]

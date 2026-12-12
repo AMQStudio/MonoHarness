@@ -4,13 +4,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use monoagens_core::{CoreConfig, EventDetail, MemStore, NoopDoors};
-use monoagens_gateway::{
+use monoharness_core::{CoreConfig, EventDetail, MemStore, NoopDoors};
+use monoharness_gateway::{
     CueRecorder, DiagnosticSink, GatewayConfig, GatewayOptions, GatewayRuntime, GatewaySeams,
     ModelProviderKind, VirtualClock,
 };
-use monoagens_protocol::{ActorId, Audience, OpaquePayload, Percept, PlaceId, ReceiptOutcome, Time};
-use monoagens_reason::{ProviderSecrets, ScriptedModelProvider, ScriptedReply};
+use monoharness_protocol::{ActorId, Audience, OpaquePayload, Percept, PlaceId, ReceiptOutcome, Time};
+use monoharness_reason::{ProviderSecrets, ScriptedModelProvider, ScriptedReply};
 use serde_json::json;
 
 use crate::gateway_tests::{MockBodyBehavior, mpsc_tx_handle, spawn_ndjson_mock_body};
@@ -135,7 +135,7 @@ async fn a_refused_action_does_not_make_the_next_receipt_a_duplicate() {
 #[test]
 fn legacy_provider_migration_is_reported_on_the_first_start_only() {
     let dir = tempfile::TempDir::new().expect("tempdir");
-    let cfg_path = dir.path().join("monoagens.toml");
+    let cfg_path = dir.path().join("monoharness.toml");
     std::fs::write(
         &cfg_path,
         "version = 1\n[model]\nprovider = \"openai_compatible\"\nmodel = \"m\"\n",
@@ -147,13 +147,13 @@ fn legacy_provider_migration_is_reported_on_the_first_start_only() {
     )
     .expect("write secrets");
 
-    let first = monoagens_gateway::load_or_init_gateway_env(Some(&cfg_path), |_| None).expect("first start");
+    let first = monoharness_gateway::load_or_init_gateway_env(Some(&cfg_path), |_| None).expect("first start");
     let migration = first.migration.as_ref().expect("migrated on the first start");
     let notice = migration.notice(&first.paths);
     assert!(notice.contains(&migration.provider), "{notice}");
-    assert!(notice.contains("monoagens.toml.bak"), "{notice}");
+    assert!(notice.contains("monoharness.toml.bak"), "{notice}");
     assert!(notice.contains("secrets.toml.bak"), "{notice}");
 
-    let second = monoagens_gateway::load_or_init_gateway_env(Some(&cfg_path), |_| None).expect("second start");
+    let second = monoharness_gateway::load_or_init_gateway_env(Some(&cfg_path), |_| None).expect("second start");
     assert!(second.migration.is_none(), "the notice must not repeat");
 }

@@ -10,17 +10,17 @@ use std::sync::{
 };
 use std::thread;
 
-use monoagens_lab::datasets::{
+use monoharness_lab::datasets::{
     CONVERTER_CACHE_FILE, ChecksumsRecorded, ConvertedCacheMetadata, FetchEndpointOverrides,
     LicenseStatus, ManifestFile, PinEndpointOverrides, PinnedSha256, PinnedSize, SourceKind,
     fetch_datasets, load_and_validate_manifest, pin_datasets, save_manifest_to_path,
     verify_datasets,
 };
-use monoagens_lab::{sha256_hex, standard_benchmark_registry};
+use monoharness_lab::{sha256_hex, standard_benchmark_registry};
 use tempfile::TempDir;
 
 fn lab_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_monoagens-lab")
+    env!("CARGO_BIN_EXE_monoharness-lab")
 }
 
 fn workspace_root() -> PathBuf {
@@ -561,8 +561,8 @@ fn non_network_commands_never_open_connections_under_deny_all_proxy() {
         .env("HTTP_PROXY", "http://127.0.0.1:1")
         .env("HTTPS_PROXY", "http://127.0.0.1:1")
         .env("ALL_PROXY", "http://127.0.0.1:1")
-        .env("MONOAGENS_GITHUB_API_BASE", &srv.base_url)
-        .env("MONOAGENS_HF_API_BASE", &srv.base_url)
+        .env("MONOHARNESS_GITHUB_API_BASE", &srv.base_url)
+        .env("MONOHARNESS_HF_API_BASE", &srv.base_url)
         .output()
         .unwrap();
     assert!(
@@ -585,8 +585,8 @@ fn non_network_commands_never_open_connections_under_deny_all_proxy() {
         .env("HTTP_PROXY", "http://127.0.0.1:1")
         .env("HTTPS_PROXY", "http://127.0.0.1:1")
         .env("ALL_PROXY", "http://127.0.0.1:1")
-        .env("MONOAGENS_GITHUB_API_BASE", &srv.base_url)
-        .env("MONOAGENS_HF_API_BASE", &srv.base_url)
+        .env("MONOHARNESS_GITHUB_API_BASE", &srv.base_url)
+        .env("MONOHARNESS_HF_API_BASE", &srv.base_url)
         .output()
         .unwrap();
     assert!(
@@ -609,8 +609,8 @@ fn non_network_commands_never_open_connections_under_deny_all_proxy() {
         .env("HTTP_PROXY", "http://127.0.0.1:1")
         .env("HTTPS_PROXY", "http://127.0.0.1:1")
         .env("ALL_PROXY", "http://127.0.0.1:1")
-        .env("MONOAGENS_GITHUB_API_BASE", &srv.base_url)
-        .env("MONOAGENS_HF_API_BASE", &srv.base_url)
+        .env("MONOHARNESS_GITHUB_API_BASE", &srv.base_url)
+        .env("MONOHARNESS_HF_API_BASE", &srv.base_url)
         .output()
         .unwrap();
     // Exits 1 (unverified), NOT crash, and zero network connections opened.
@@ -770,10 +770,10 @@ fn bare_pin_skips_unavailable_and_explicit_unavailable_still_fails() {
     // `pis`/`proact`/`mpbench` cleanly against a single loopback mock route.
     for entry in &mut manifest.datasets {
         if entry.id != "locomo"
-            && entry.availability != monoagens_lab::datasets::DatasetAvailability::Unavailable
+            && entry.availability != monoharness_lab::datasets::DatasetAvailability::Unavailable
         {
             for src in &mut entry.sources {
-                src.kind = monoagens_lab::datasets::SourceKind::Url;
+                src.kind = monoharness_lab::datasets::SourceKind::Url;
                 src.revision = "pinned-url".to_owned();
             }
         }

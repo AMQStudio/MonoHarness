@@ -1,4 +1,4 @@
-//! `monoagens` CLI library implementing `tui`, `serve`, `log`, `replay`, `approvals`,
+//! `monoharness` CLI library implementing `tui`, `serve`, `log`, `replay`, `approvals`,
 //! `link`, `conformance`, `inspector`, `plugin`, `pair`, `secret`, `update`, and
 //! `export-learning` against `gateway`, `valve`, and `conformance`.
 
@@ -11,16 +11,16 @@ use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use monoagens_conformance::ConformanceLevel;
+use monoharness_conformance::ConformanceLevel;
 
 pub use commands::approvals::canonical_h_act_details;
 pub use commands::serve::{ServeBodyReport, ServeStartupReport, run_serve_with_provider};
 
-/// Top-level `monoagens` CLI arguments.
+/// Top-level `monoharness` CLI arguments.
 #[derive(Debug, Parser)]
-#[command(name = "monoagens", version, about = "MonoAgens CLI")]
+#[command(name = "monoharness", version, about = "MonoHarness CLI")]
 pub struct Cli {
-    /// Override path to `monoagens.toml`.
+    /// Override path to `monoharness.toml`.
     #[arg(long, global = true)]
     pub config: Option<PathBuf>,
 
@@ -34,7 +34,7 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Launch the interactive terminal chat TUI (also the default when running `monoagens` in a TTY).
+    /// Launch the interactive terminal chat TUI (also the default when running `monoharness` in a TTY).
     Tui(TuiArgs),
     /// Run a long-lived Gateway daemon connected to configured plugins (`[plugins.<id>]` / `[[bodies]]`).
     Serve(ServeArgs),
@@ -46,15 +46,15 @@ pub enum Commands {
     Approvals(ApprovalsArgs),
     /// Manage canonical `κ(b, a)` cross-body identity links and bilateral challenges.
     Link(LinkArgs),
-    /// Run black-box Waist-1/Waist-2 conformance suites (`monoagens-conformance`).
+    /// Run black-box Waist-1/Waist-2 conformance suites (`monoharness-conformance`).
     Conformance(ConformanceArgs),
     /// Inspect `traceparent` traces and active Cedar Valve policy rules/toggles.
     Inspector(InspectorArgs),
     /// Deterministically replay state offline and export learned tables to canonical Markdown.
     ExportLearning(ExportLearningArgs),
-    /// Manage plugins in `monoagens.toml` (`list`, `install`, `enable`, `disable`, `remove`).
+    /// Manage plugins in `monoharness.toml` (`list`, `install`, `enable`, `disable`, `remove`).
     Plugin(PluginArgs),
-    /// Run interactive pairing for a plugin (e.g. `monoagens pair whatsapp`).
+    /// Run interactive pairing for a plugin (e.g. `monoharness pair whatsapp`).
     Pair(PairArgs),
     /// Manage secrets in `secrets.toml` (`list`, `set`, `unset`) without printing secret values.
     Secret(SecretArgs),
@@ -305,7 +305,7 @@ pub struct PluginArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum PluginSubcommand {
-    /// List configured plugins in `monoagens.toml` and discovered built-in plugins.
+    /// List configured plugins in `monoharness.toml` and discovered built-in plugins.
     List,
     /// Show the versioned official plugin catalog (read-only; no downloads or installs).
     Catalog {
@@ -315,7 +315,7 @@ pub enum PluginSubcommand {
         /// Official catalog entry id (omit to list all entries).
         id: Option<String>,
     },
-    /// Install one or more built-in or custom plugins into `monoagens.toml`.
+    /// Install one or more built-in or custom plugins into `monoharness.toml`.
     Install {
         /// Plugin id(s) to install (e.g. `telegram whatsapp web-search` or a custom id with `--command`/`--socket`).
         #[arg(required = true)]
@@ -339,11 +339,11 @@ pub enum PluginSubcommand {
         #[arg(long)]
         socket: Option<PathBuf>,
     },
-    /// Enable a configured `[plugins.<id>]` entry in `monoagens.toml`.
+    /// Enable a configured `[plugins.<id>]` entry in `monoharness.toml`.
     Enable { id: String },
-    /// Disable a configured `[plugins.<id>]` entry in `monoagens.toml`.
+    /// Disable a configured `[plugins.<id>]` entry in `monoharness.toml`.
     Disable { id: String },
-    /// Remove a configured `[plugins.<id>]` entry from `monoagens.toml`.
+    /// Remove a configured `[plugins.<id>]` entry from `monoharness.toml`.
     Remove { id: String },
 }
 
@@ -405,7 +405,7 @@ pub struct CliOutcome {
     pub exit_code: u8,
 }
 
-/// Returns `true` when `cli` invokes the interactive TUI (bare `monoagens` or `monoagens tui`).
+/// Returns `true` when `cli` invokes the interactive TUI (bare `monoharness` or `monoharness tui`).
 pub fn is_tui_invocation(cli: &Cli) -> bool {
     cli.command.is_none() || matches!(cli.command, Some(Commands::Tui(_)))
 }
@@ -418,9 +418,9 @@ pub fn execute_cli(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> CliOut
     let res = match cli.command {
         None => {
             if json_mode || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
-                Err("interactive TUI requires a TTY (without --json); pass a subcommand such as 'monoagens serve', or 'monoagens --help'".to_owned())
+                Err("interactive TUI requires a TTY (without --json); pass a subcommand such as 'monoharness serve', or 'monoharness --help'".to_owned())
             } else {
-                monoagens_tui::run_tui(monoagens_tui::TuiLaunchOptions {
+                monoharness_tui::run_tui(monoharness_tui::TuiLaunchOptions {
                     config_path: config_opt.map(Path::to_path_buf),
                     data_dir: None,
                     model_override: None,
@@ -433,7 +433,7 @@ pub fn execute_cli(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> CliOut
             if json_mode {
                 Err("--json is not supported with interactive TUI".to_owned())
             } else {
-                monoagens_tui::run_tui(monoagens_tui::TuiLaunchOptions {
+                monoharness_tui::run_tui(monoharness_tui::TuiLaunchOptions {
                     config_path: config_opt.map(Path::to_path_buf),
                     data_dir: args.data_dir,
                     model_override: args.model,

@@ -2,18 +2,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use monoagens_core::{
+use monoharness_core::{
     CLASS_A_CAPACITY, CoreConfig, EventKind, Input, MemStore, ModelPurpose, NoopDoors,
 };
-use monoagens_gateway::{
+use monoharness_gateway::{
     BodyRouter, Clock, CueRecorder, DiagnosticSink, GatewayConfig, GatewayError, GatewayOptions,
     GatewayRuntime, GatewaySeams, IngressQueue, LogLevel, ModelProviderKind, VirtualClock,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     Action, ActionId, ActorId, Audience, CURRENT_PROTOCOL_VERSION, CapabilityId, EventId,
     OpaquePayload, OriginActor, Percept, PlaceId, ReceiptOutcome, Taint, Time,
 };
-use monoagens_reason::{
+use monoharness_reason::{
     MessagePart, ModelCallFailure, ModelCallSuccess, ModelProvider, ModelRequest,
     ProviderSecrets, ScriptedModelProvider, ScriptedReply, TokenUsage,
 };
@@ -334,7 +334,7 @@ async fn burst_on_same_place_records_all_percepts_and_serializes_coalesced_follo
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn external_chat_sliding_debounce_batches_three_bubbles_into_one_wake_and_cli_fires_immediately()
 {
-    use monoagens_protocol::{
+    use monoharness_protocol::{
         BodyDiscoverResult, BodyId, CapabilityDescriptor, CapabilityFlags, CapabilitySchemaHash,
         PerceptEmitParams, RpcId, Waist2Headers, Waist2Method, Waist2Request, Waist2Response,
     };
@@ -643,7 +643,7 @@ async fn receipt_submission_retries_on_backpressure_and_logs_error_on_shutdown()
     // 1. Bounded retry succeeds when queue drains transiently.
     let queue = IngressQueue::new();
     for i in 0..CLASS_A_CAPACITY {
-        let receipt = monoagens_protocol::Receipt {
+        let receipt = monoharness_protocol::Receipt {
             action_id: ActionId::new(format!("fill-{i}")),
             capability_id: CapabilityId::new("chat.speak"),
             outcome: ReceiptOutcome::Done,
@@ -664,7 +664,7 @@ async fn receipt_submission_retries_on_backpressure_and_logs_error_on_shutdown()
         let _ = q_drain.try_pop();
     });
 
-    let retry_receipt = monoagens_protocol::Receipt {
+    let retry_receipt = monoharness_protocol::Receipt {
         action_id: ActionId::new("retry-ok"),
         capability_id: CapabilityId::new("chat.speak"),
         outcome: ReceiptOutcome::Done,
@@ -947,12 +947,12 @@ async fn daily_budget_persists_across_restart_including_repair_attempt_and_class
 
 #[tokio::test]
 async fn soul_language_id_emits_indonesian_failure_notice_on_external_chat() {
-    use monoagens_protocol::{
+    use monoharness_protocol::{
         ActionExecuteParams, ActionExecuteResult, BodyDiscoverResult, BodyId, CapabilityDescriptor,
         CapabilityFlags, CapabilityId, CapabilitySchemaHash, PerceptEmitParams, PlaceId, Receipt,
         ReceiptOutcome, RpcId, Waist2Headers, Waist2Method, Waist2Request, Waist2Response,
     };
-    use monoagens_reason::ProviderFailureClass;
+    use monoharness_reason::ProviderFailureClass;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     let mut cfg = GatewayConfig::default();
@@ -966,7 +966,7 @@ async fn soul_language_id_emits_indonesian_failure_notice_on_external_chat() {
     let rt = GatewayRuntime::start(
         cfg,
         &ProviderSecrets::default(),
-        || Ok(monoagens_core::MemStore::new()),
+        || Ok(monoharness_core::MemStore::new()),
         CoreConfig::default(),
         NoopDoors,
         GatewayOptions {
@@ -1096,7 +1096,7 @@ async fn soul_language_id_emits_indonesian_failure_notice_on_external_chat() {
 
 #[tokio::test]
 async fn bounded_cues_and_preview_channels_saturate_non_blockingly_without_deadlock() {
-    use monoagens_gateway::{
+    use monoharness_gateway::{
         DEFAULT_BOUNDED_QUEUE_CAP, LifecycleCueEvent, LifecycleCueKind, PreviewEnd, PreviewEvent,
         PreviewHub,
     };
@@ -1170,7 +1170,7 @@ async fn bounded_cues_and_preview_channels_saturate_non_blockingly_without_deadl
 
 #[test]
 fn gateway_sync_util_recovers_poisoned_locks_without_panicking() {
-    use monoagens_gateway::{lock_unpoisoned, read_unpoisoned, write_unpoisoned};
+    use monoharness_gateway::{lock_unpoisoned, read_unpoisoned, write_unpoisoned};
     use std::sync::{Arc, Mutex, RwLock};
 
     let mutex = Arc::new(Mutex::new(vec![1_u32]));

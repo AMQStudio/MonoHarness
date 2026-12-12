@@ -7,9 +7,9 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use monoagens_core::ModelPurpose;
-use monoagens_protocol::EventId;
-use monoagens_reason::{ModelOutput, ModelProvider, ModelRequest};
+use monoharness_core::ModelPurpose;
+use monoharness_protocol::EventId;
+use monoharness_reason::{ModelOutput, ModelProvider, ModelRequest};
 
 use crate::config::LocalChatEntry;
 
@@ -217,7 +217,7 @@ fn title_request(
     req.temperature = Some(0.2);
     // Fills `{conversation_id}` in `[model.extra_headers]` like any other model request (a
     // provider such as OpenCode refuses a request without its session header).
-    req.conversation_id = Some(monoagens_gateway::conversation_id_for(conversation_key));
+    req.conversation_id = Some(monoharness_gateway::conversation_id_for(conversation_key));
     req
 }
 
@@ -358,7 +358,7 @@ pub fn generate_chat_title(
         model_name,
         current_title,
         recent_messages,
-        monoagens_reason::OutputLimitProfile::default().classify,
+        monoharness_reason::OutputLimitProfile::default().classify,
         "titler",
     )
     .ok()
@@ -368,11 +368,11 @@ pub fn generate_chat_title(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use monoagens_reason::{ScriptedModelProvider, ScriptedReply};
+    use monoharness_reason::{ScriptedModelProvider, ScriptedReply};
 
     fn failing() -> Arc<dyn ModelProvider> {
         Arc::new(ScriptedModelProvider::from_replies([ScriptedReply::failure(
-            monoagens_reason::ProviderFailureClass::Server,
+            monoharness_reason::ProviderFailureClass::Server,
             "HTTP 500: boom",
         )]))
     }
@@ -473,15 +473,15 @@ mod tests {
              [model]\nprovider = \"mock\"\nmodel = \"m\"\n\
              [model.extra_headers]\nx-opencode-session = \"{{conversation_id}}\"\n"
         );
-        let cfg = monoagens_gateway::parse_config_str(
+        let cfg = monoharness_gateway::parse_config_str(
             &text,
             std::path::Path::new("m.toml"),
             std::path::Path::new("s.toml"),
         )
         .expect("config");
-        let provider = monoagens_gateway::build_provider_from_config(
+        let provider = monoharness_gateway::build_provider_from_config(
             &cfg,
-            &monoagens_reason::ProviderSecrets::default(),
+            &monoharness_reason::ProviderSecrets::default(),
         )
         .expect("provider");
         let title = request_chat_title(&provider, "m", None, &["tell me about valves".to_owned()], 256, "chat-7")
@@ -492,7 +492,7 @@ mod tests {
             .expect("captured headers")
             .to_ascii_lowercase();
         server.join().expect("server");
-        let expected = monoagens_gateway::conversation_id_for("chat-7");
+        let expected = monoharness_gateway::conversation_id_for("chat-7");
         assert!(
             headers.contains(&format!("x-opencode-session: {expected}")),
             "session header missing: {headers}"

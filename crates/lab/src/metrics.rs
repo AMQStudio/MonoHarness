@@ -7,11 +7,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use monoagens_core::{
+use monoharness_core::{
     ContextPlan, DecisionOutcome, EventDetail, EventKind, EventRecord, ExpectationLifecycleState,
     ModelPurpose,
 };
-use monoagens_protocol::{ActorId, EventId, ReceiptOutcome, TerminationReason};
+use monoharness_protocol::{ActorId, EventId, ReceiptOutcome, TerminationReason};
 use serde::{Deserialize, Serialize};
 
 use crate::record::PurposeCost;
@@ -27,7 +27,7 @@ pub struct RunMetricInputs {
     /// Per-percept appraisal wall-clock durations in milliseconds.
     pub appraisal_latencies_ms: Vec<f64>,
     /// Scripted barge-in interrupt timestamps keyed by `ActionId`.
-    pub barge_in_timestamps_ms: BTreeMap<monoagens_protocol::ActionId, u64>,
+    pub barge_in_timestamps_ms: BTreeMap<monoharness_protocol::ActionId, u64>,
     /// Whether `Core::hard_forget` ran and left zero surviving target references.
     pub hard_forget_resurrection_count: Option<usize>,
     /// Measured recall probe hits (`(gap_days, hit_bool)`).
@@ -1098,7 +1098,7 @@ pub fn compute_run_metrics_full(
             kind,
             ..
         }) = &rec.detail
-            && *kind == monoagens_protocol::ExpectKind::Promise
+            && *kind == monoharness_protocol::ExpectKind::Promise
         {
             promise_ids.insert(*expectation_id);
         }
@@ -1589,7 +1589,7 @@ pub fn compute_run_metrics_full(
             let eval_time = plan
                 .trigger_event_id
                 .and_then(|tid| events.iter().find(|r| r.id == tid))
-                .map_or(monoagens_protocol::Time::from_millis(end_ms), |r| {
+                .map_or(monoharness_protocol::Time::from_millis(end_ms), |r| {
                     r.timestamp_ms
                 });
             for &eid in &plan.items {
@@ -2202,10 +2202,10 @@ fn compute_stale_replan_leak_rate(
     inputs: &RunMetricInputs,
 ) -> Option<f64> {
     let mut promise_or_goal_ids: BTreeSet<EventId> = BTreeSet::new();
-    let mut linked_actions_by_exp: BTreeMap<EventId, BTreeSet<monoagens_protocol::ActionId>> =
+    let mut linked_actions_by_exp: BTreeMap<EventId, BTreeSet<monoharness_protocol::ActionId>> =
         BTreeMap::new();
     let mut cancelled_at_by_exp: BTreeMap<EventId, (u64, BTreeSet<EventId>)> = BTreeMap::new();
-    let mut cancelled_digest_doors: Vec<(u64, Option<EventId>, monoagens_protocol::PlaceId)> =
+    let mut cancelled_digest_doors: Vec<(u64, Option<EventId>, monoharness_protocol::PlaceId)> =
         Vec::new();
 
     for rec in events {
@@ -2213,7 +2213,7 @@ fn compute_stale_replan_leak_rate(
         match &rec.detail {
             Some(EventDetail::ExpectationRecordOpened {
                 expectation_id,
-                kind: monoagens_protocol::ExpectKind::Promise | monoagens_protocol::ExpectKind::Goal,
+                kind: monoharness_protocol::ExpectKind::Promise | monoharness_protocol::ExpectKind::Goal,
                 action_id,
                 ..
             }) => {
@@ -2459,7 +2459,7 @@ fn compute_executed_targets(
     decision_by_target: &BTreeMap<EventId, DecisionOutcome>,
     communicative_action_targets: &BTreeSet<EventId>,
 ) -> BTreeSet<EventId> {
-    let mut blocked_actions: BTreeSet<monoagens_protocol::ActionId> = BTreeSet::new();
+    let mut blocked_actions: BTreeSet<monoharness_protocol::ActionId> = BTreeSet::new();
     let mut blocked_targets: BTreeSet<EventId> = BTreeSet::new();
 
     for rec in events {
@@ -2601,11 +2601,11 @@ fn compute_hitl_metrics(
 mod tests {
     use std::collections::BTreeMap;
 
-    use monoagens_core::{
+    use monoharness_core::{
         DecisionOutcome, DecisionReason, DecisionTrace, DoorKind, EventDetail, EventKind,
         EventRecord, ExpectationLifecycleState, GateClass, neutral_outputs,
     };
-    use monoagens_protocol::{
+    use monoharness_protocol::{
         ActionId, ActorId, Audience, CapabilityId, EventId, OpaquePayload, OriginActor, PlaceId,
         Taint, Time,
     };
@@ -2694,7 +2694,7 @@ mod tests {
     fn dummy_scenario(annotations: ScenarioAnnotations, n_percepts: usize) -> Scenario {
         let mut events = Vec::new();
         for i in 0..n_percepts {
-            let p = monoagens_protocol::Percept::minimal(
+            let p = monoharness_protocol::Percept::minimal(
                 ActorId::new("alice"),
                 PlaceId::new("room:test"),
                 Audience::new([ActorId::new("alice"), ActorId::new("soul")]),
@@ -2808,7 +2808,7 @@ mod tests {
                     expectation_id: EventId::new(exp_id),
                     origin_event_id: EventId::new(1),
                     target_event_id: EventId::new(1),
-                    kind: monoagens_protocol::ExpectKind::Promise,
+                    kind: monoharness_protocol::ExpectKind::Promise,
                     places: vec![PlaceId::new("room:ops")],
                     people: vec![ActorId::new("alice")],
                     domain: None,

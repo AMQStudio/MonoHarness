@@ -1,12 +1,12 @@
-use monoagens_core::neural::{AdaptFeedback, GateArm};
-use monoagens_core::{
+use monoharness_core::neural::{AdaptFeedback, GateArm};
+use monoharness_core::{
     CapabilityCatalogEntry, Core, CoreConfig, CoreSelfCard, Doors, EventDetail, EventKind,
     EventRecord, ExtractProcedureParams, FailureEpisodeRecord, Input, MemStore,
     ProcedureLifecycleState, ProcedureMonitorOutcome, ReplayMode, SkillBook, Store,
     SuccessEpisodeRecord, ToolSelectionBudget, compute_procedure_schema_hash,
     select_tools_for_context,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActionId, ActorId, Audience, BodyId, BodyState, BodyStatus, CapabilityDescriptor,
     CapabilityFlags, CapabilityId, CapabilitySchemaHash, ChannelId, DomainId, EventId, ExpectKind,
     OpaquePayload, OriginActor, OwnerSigned, Percept, PlaceId, PromiseMeta, Receipt,
@@ -15,21 +15,21 @@ use monoagens_protocol::{
 
 #[derive(Default)]
 struct RecordingContextDoors {
-    plans: Vec<monoagens_core::ContextPlan>,
+    plans: Vec<monoharness_core::ContextPlan>,
 }
 
 impl Doors for RecordingContextDoors {
-    fn inbound(&mut self, _percept: &mut Percept) -> monoagens_core::DoorDecision {
-        monoagens_core::DoorDecision::Allow
+    fn inbound(&mut self, _percept: &mut Percept) -> monoharness_core::DoorDecision {
+        monoharness_core::DoorDecision::Allow
     }
 
-    fn context(&mut self, plan: &mut monoagens_core::ContextPlan) -> monoagens_core::DoorDecision {
+    fn context(&mut self, plan: &mut monoharness_core::ContextPlan) -> monoharness_core::DoorDecision {
         self.plans.push(plan.clone());
-        monoagens_core::DoorDecision::Allow
+        monoharness_core::DoorDecision::Allow
     }
 
-    fn action(&mut self, _action: &mut monoagens_protocol::Action) -> monoagens_core::DoorDecision {
-        monoagens_core::DoorDecision::Allow
+    fn action(&mut self, _action: &mut monoharness_protocol::Action) -> monoharness_core::DoorDecision {
+        monoharness_core::DoorDecision::Allow
     }
 }
 
@@ -621,10 +621,10 @@ fn neutral_fallback_single_loop_runs_and_replays_cleanly() {
 #[cfg(feature = "tck-hooks")]
 #[test]
 fn tck_hooks_feature_builds_and_verifies_neutral_fallback_and_erasure() {
-    use monoagens_core::tck_hooks::{
+    use monoharness_core::tck_hooks::{
         TckHarness, run_neutral_fallback_probe, verify_hard_forget_erasure,
     };
-    use monoagens_protocol::{EmbeddingTag, TaggedEmbedding};
+    use monoharness_protocol::{EmbeddingTag, TaggedEmbedding};
 
     let cfg = CoreConfig::default();
     let report = run_neutral_fallback_probe(&cfg).expect("neutral probe");

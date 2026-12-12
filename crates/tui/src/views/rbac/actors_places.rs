@@ -3,8 +3,8 @@
 use std::collections::BTreeSet;
 
 use crossterm::event::{KeyCode, KeyEvent};
-use monoagens_protocol::{ActorId, PlaceId};
-use monoagens_valve::rbac::{RbacConfig, RoleTier};
+use monoharness_protocol::{ActorId, PlaceId};
+use monoharness_valve::rbac::{RbacConfig, RoleTier};
 use serde_json::{Value, json};
 
 use crate::core::input::TextInput;

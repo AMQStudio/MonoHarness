@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     Action, ActionId, ActorId, Audience, CURRENT_PROTOCOL_VERSION, CapabilityId, ConsolidateOutput, DomainId, EventId, ExpectKind, OpaquePayload, OriginActor,
     PlaceId, Taint, ThoughtAct, Time,
 };
@@ -613,7 +613,7 @@ pub(super) fn handle_model_result_input<S: Store>(
                         continue;
                     }
 
-                    let gist_embeddings: Vec<monoagens_protocol::TaggedEmbedding> =
+                    let gist_embeddings: Vec<monoharness_protocol::TaggedEmbedding> =
                         matched_ep_id
                             .and_then(|ep_id| {
                                 core.state().episode_book.episodes.get(&ep_id)

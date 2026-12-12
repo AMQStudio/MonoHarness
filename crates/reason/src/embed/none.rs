@@ -1,6 +1,6 @@
 //! Neutral `none` embedder returning no vector while keeping the cognitive loop alive.
 
-use monoagens_protocol::{EmbeddingTag, TaggedEmbedding};
+use monoharness_protocol::{EmbeddingTag, TaggedEmbedding};
 
 use crate::embed::{EmbedError, EmbedInput, EmbedModality, Embedder, TaskPrefix};
 

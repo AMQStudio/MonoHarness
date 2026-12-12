@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     Action, ActorId, Audience, CURRENT_PROTOCOL_VERSION, CapabilityId, ChannelId, EventId,
     ExpectKind, OpaquePayload, OriginActor, PlaceId, ReceiptOutcome, TaggedEmbedding, Taint,
     TerminationReason, Time, VisibleScope,
@@ -2266,7 +2266,7 @@ mod tests {
     use super::*;
     use crate::config::CoreConfig;
     use crate::consolidation::EpisodeAdmitParams;
-    use monoagens_protocol::EmbeddingTag;
+    use monoharness_protocol::EmbeddingTag;
 
     fn dummy_rec(id: u64, ts_ms: u64, actor: &str) -> EventRecord {
         let mut r = EventRecord::new_root(

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use monoagens_protocol::EmbeddingTag;
+use monoharness_protocol::EmbeddingTag;
 use safetensors::{Dtype, SafeTensors};
 use serde::{Deserialize, Serialize};
 

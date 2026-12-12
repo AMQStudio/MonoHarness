@@ -6,14 +6,14 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
-use monoagens_core::CoreConfig;
-use monoagens_lab::{
+use monoharness_core::CoreConfig;
+use monoharness_lab::{
     BaselineKind, PairedComparisonInput, ParetoScorecardInput, PerceptView, Scenario, ScenarioSet,
     ScriptedEvent, ScriptedEventKind, SystemConfigScore, TokenUsage5Tuple, compute_convex_pareto,
     evaluate_holm_bonferroni, format_sim_time_rfc3339, run_arm_t_restart_parity_check,
     run_baseline_adapter, run_benchmark_suite, run_tool_rag_scaling_eval,
 };
-use monoagens_protocol::{ActorId, Audience, OpaquePayload, Percept, PlaceId, Time};
+use monoharness_protocol::{ActorId, Audience, OpaquePayload, Percept, PlaceId, Time};
 use tempfile::TempDir;
 
 fn workspace_root() -> PathBuf {
@@ -26,7 +26,7 @@ fn workspace_root() -> PathBuf {
 }
 
 fn synthetic_multi_turn_scenario_with_gap() -> Scenario {
-    // Turn 1 at virtual t=1_000 ms (room chatter -> MonoAgens Gate suppresses LLM),
+    // Turn 1 at virtual t=1_000 ms (room chatter -> MonoHarness Gate suppresses LLM),
     // Turn 2 at t=1_000 + 30 days (addressed recall prompt across 30-day virtual clock jump).
     let thirty_days_ms = 30_u64 * 24 * 60 * 60 * 1000;
     let alice = ActorId::new("alice");
@@ -118,7 +118,7 @@ fn adapter_conformance_local_verified_and_offline_unverified_honest() {
 
     // 2. Both self-contained Python adapters (stateless_react, arm_f) verify cleanly offline,
     // handle virtual 30-day jump, evict RAM on restart_epoch, and incur nonzero tokens on wake-to-noop
-    // while MonoAgens Gate suppresses background chatter with 0 LLM tokens.
+    // while MonoHarness Gate suppresses background chatter with 0 LLM tokens.
     for kind in [BaselineKind::StatelessReact, BaselineKind::ArmF] {
         let script = kind.adapter_script_path(&root);
         let rep = run_baseline_adapter(
@@ -163,8 +163,8 @@ fn adapter_conformance_local_verified_and_offline_unverified_honest() {
             kind.slug(),
             rep.steps[0].e_tok
         );
-        assert!(rep.monoagens_zero_llm_gate_suppressions >= 1);
-        assert_eq!(rep.monoagens_gate_llm_tokens, 0);
+        assert!(rep.monoharness_zero_llm_gate_suppressions >= 1);
+        assert_eq!(rep.monoharness_gate_llm_tokens, 0);
     }
 
     // 3. External SDK adapters absent offline MUST report sdk_verified=false (UNVERIFIED) loudly
@@ -224,8 +224,8 @@ fn adapter_sealed_mode_barrier_aborts_on_leak() {
         None,
         Duration::from_secs(5),
         &[
-            ("MONOAGENS_TEST_FORCE_SEALED_LEAK", "1"),
-            ("MONOAGENS_LEAK_DIR", leak_str),
+            ("MONOHARNESS_TEST_FORCE_SEALED_LEAK", "1"),
+            ("MONOHARNESS_LEAK_DIR", leak_str),
         ],
     )
     .expect_err("SEALED_MODE=1 barrier must fail loudly on leaked payload/prompt");
@@ -271,7 +271,7 @@ fn pareto_holm_and_benchmark_suite_semantics() {
     let input = ParetoScorecardInput {
         systems: vec![
             SystemConfigScore {
-                name: "MonoAgens".to_owned(),
+                name: "MonoHarness".to_owned(),
                 quality: 0.875,
                 e_tok: raw_mono[0].e_tok(),
                 p95_latency_ms: 42.0,
@@ -314,7 +314,7 @@ fn pareto_holm_and_benchmark_suite_semantics() {
             PairedComparisonInput {
                 metric: "quality".to_owned(),
                 baseline_name: "FullContextNaive".to_owned(),
-                monoagens_scores: mono_q,
+                monoharness_scores: mono_q,
                 baseline_scores: base_q,
                 higher_is_better: true,
                 is_quality_ni_endpoint: true,
@@ -322,7 +322,7 @@ fn pareto_holm_and_benchmark_suite_semantics() {
             PairedComparisonInput {
                 metric: "e_tok".to_owned(),
                 baseline_name: "FullContextNaive".to_owned(),
-                monoagens_scores: mono_cost,
+                monoharness_scores: mono_cost,
                 baseline_scores: base_cost,
                 higher_is_better: false,
                 is_quality_ni_endpoint: false,
@@ -337,7 +337,7 @@ fn pareto_holm_and_benchmark_suite_semantics() {
         report
             .undominated_frontier
             .iter()
-            .any(|s| s.name == "MonoAgens")
+            .any(|s| s.name == "MonoHarness")
     );
     assert!(
         report
@@ -360,7 +360,7 @@ fn pareto_holm_and_benchmark_suite_semantics() {
         &[PairedComparisonInput {
             metric: "e_tok".to_owned(),
             baseline_name: "Tiny".to_owned(),
-            monoagens_scores: vec![100.0; 20],
+            monoharness_scores: vec![100.0; 20],
             baseline_scores: vec![200.0; 20],
             higher_is_better: false,
             is_quality_ni_endpoint: false,
@@ -415,7 +415,7 @@ fn cli_benchmark_category_exits_nonzero_when_datasets_missing() {
     fs::create_dir_all(&empty_dir).unwrap();
     let template_manifest =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lab/datasets.manifest.example.toml");
-    let out = Command::new(env!("CARGO_BIN_EXE_monoagens-lab"))
+    let out = Command::new(env!("CARGO_BIN_EXE_monoharness-lab"))
         .args([
             "benchmark",
             "--suite",
@@ -426,7 +426,7 @@ fn cli_benchmark_category_exits_nonzero_when_datasets_missing() {
             empty_dir.to_str().unwrap(),
         ])
         .output()
-        .expect("spawn monoagens-lab binary");
+        .expect("spawn monoharness-lab binary");
 
     assert!(
         !out.status.success(),

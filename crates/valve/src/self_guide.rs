@@ -1,8 +1,8 @@
 //! Structural provenance framing and deterministic `Verify-Before-Abstain` rules
 //! for Valve's `[SELF_GUIDE]` Context Door (`arXiv:2611.14864`, zero word lists).
 
-use monoagens_core::{ContextPlan, ContextSegment, TrustSegmentKind, ValveSelfSnapshot};
-use monoagens_protocol::{ActorId, Taint};
+use monoharness_core::{ContextPlan, ContextSegment, TrustSegmentKind, ValveSelfSnapshot};
+use monoharness_protocol::{ActorId, Taint};
 
 /// Opaque tag emitted in `ValveSelfSnapshot` when `Verify-Before-Abstain` framing is active.
 pub const VERIFY_BEFORE_ABSTAIN_TAG: &str = "verify_before_abstain";

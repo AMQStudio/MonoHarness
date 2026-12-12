@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, Audience, CatchupPolicy, ExpectKind, OpaquePayload, OriginActor, PlaceId, Taint,
     TerminationReason, Time,
 };

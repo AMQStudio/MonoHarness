@@ -5,8 +5,8 @@
 
 use std::collections::BTreeSet;
 
-use monoagens_core::{ContextPlan, DoorDecision};
-use monoagens_protocol::{Action, EventId, Percept};
+use monoharness_core::{ContextPlan, DoorDecision};
+use monoharness_protocol::{Action, EventId, Percept};
 
 use crate::config::ValveConfig;
 use crate::reason_tags::ValveReasonTag;

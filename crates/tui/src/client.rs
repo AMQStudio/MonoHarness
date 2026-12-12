@@ -3,7 +3,7 @@
 //!
 //! * [`InProcessClient`]: this TUI won the data-dir lock and hosts the gateway. It calls the
 //!   [`GatewayOwner`] directly and also serves the admin socket so another TUI can attach.
-//! * [`SocketClient`]: the lock is held by `monoagens serve` (or another TUI); every call goes
+//! * [`SocketClient`]: the lock is held by `monoharness serve` (or another TUI); every call goes
 //!   over `<data_dir>/gateway.sock`, and the chat body (`body-tui`) is attached through the same
 //!   socket with `body.attach`.
 //!
@@ -18,21 +18,21 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use monoagens_core::EventRecord;
-use monoagens_gateway::{
+use monoharness_core::EventRecord;
+use monoharness_gateway::{
     AdminError, AdminServer, ApprovalPromptRequest, CAPABILITY_APPROVAL_PROMPT, Clock, CommandSpec,
     ConfigSchema, DataDirLock, DiagnosticSink, GatewayHandle, GatewayOwner, GatewayRuntime,
     LifecycleCueEvent, LogEntry, PluginInfo, PluginState, PluginStateEvent, PreviewEvent, RunLog,
     RunLogLevel, SystemClock, admin_socket_path,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActionExecuteParams, ActionExecuteResult, ActorId, ApprovalResolveParams, BodyDiscoverParams,
     BodyDiscoverResult, BodyHeartbeatResult, BodyId, BodyShutdownResult, CURRENT_PROTOCOL_VERSION,
     CapabilityDescriptor, CapabilityFlags, CapabilityId, Percept, PlaceId, Receipt, ReceiptOutcome,
     RpcId, TerminationReason, Time, Waist2Error, Waist2Method, Waist2Request, Waist2Response,
     sort_capabilities,
 };
-use monoagens_reason::{LocalEmbedSidecar, ModelProvider, ProviderSecrets};
+use monoharness_reason::{LocalEmbedSidecar, ModelProvider, ProviderSecrets};
 use serde_json::{Value, json};
 use tokio::io::{
     AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader as TokioBufReader,
@@ -95,7 +95,7 @@ pub enum RuntimeEvent {
     /// Result of a settings write, plugin action or pairing line (`crate::settings_runtime`).
     Settings(crate::settings_runtime::SettingsEvent),
     /// Active & recent surface-agnostic interactions from Gateway (`interactions.list`).
-    Interactions(Vec<monoagens_gateway::InteractionSession>),
+    Interactions(Vec<monoharness_gateway::InteractionSession>),
 }
 
 /// Page of the owner's event log.
@@ -150,10 +150,10 @@ pub trait GatewayClient: Send + Sync {
     fn config_get(&self) -> Fut<'_, ClientResult<Value>>;
     /// `config.schema`: declarative configuration schema registry.
     fn config_schema(&self) -> Fut<'_, ClientResult<ConfigSchema>> {
-        Box::pin(async move { Ok(monoagens_gateway::config_schema()) })
+        Box::pin(async move { Ok(monoharness_gateway::config_schema()) })
     }
     fn config_apply(&self, patch: Value) -> Fut<'_, ClientResult<Value>>;
-    /// `config.reload`: reloads `monoagens.toml`, RBAC, plugins, and provider live without writing.
+    /// `config.reload`: reloads `monoharness.toml`, RBAC, plugins, and provider live without writing.
     fn config_reload(&self) -> Fut<'_, ClientResult<Value>> {
         Box::pin(async move {
             Err(ClientError::server("config.reload: not supported by this client"))
@@ -228,7 +228,7 @@ pub trait GatewayClient: Send + Sync {
         })
     }
     /// Lists active and recent surface-agnostic interactions (`interactions.list`).
-    fn interactions_list(&self) -> Fut<'_, ClientResult<Vec<monoagens_gateway::InteractionSession>>> {
+    fn interactions_list(&self) -> Fut<'_, ClientResult<Vec<monoharness_gateway::InteractionSession>>> {
         Box::pin(async move { Ok(Vec::new()) })
     }
     /// Submits a user response to an open interaction (`interactions.submit`).
@@ -277,7 +277,7 @@ fn decode_config_schema_rpc(
             .map_err(|e| ClientError::server(format!("bad config.schema payload: {e}"))),
         Err(err) if err.code == -32601 => {
             on_fallback();
-            Ok(monoagens_gateway::config_schema())
+            Ok(monoharness_gateway::config_schema())
         }
         Err(err) => Err(err),
     }
@@ -393,7 +393,7 @@ fn tui_body_capabilities() -> Vec<CapabilityDescriptor> {
             places: place(),
             flags: chat_flags,
             typical_latency_ms: 0,
-            capability_schema_hash: monoagens_protocol::CapabilitySchemaHash::new("tui-chat-speak"),
+            capability_schema_hash: monoharness_protocol::CapabilitySchemaHash::new("tui-chat-speak"),
             sensed_effect: None,
         },
         CapabilityDescriptor {
@@ -402,7 +402,7 @@ fn tui_body_capabilities() -> Vec<CapabilityDescriptor> {
             places: place(),
             flags: approval_flags,
             typical_latency_ms: 0,
-            capability_schema_hash: monoagens_protocol::CapabilitySchemaHash::new(
+            capability_schema_hash: monoharness_protocol::CapabilitySchemaHash::new(
                 "tui-approval-prompt",
             ),
             sensed_effect: None,
@@ -840,7 +840,7 @@ impl GatewayClient for InProcessClient {
         Box::pin(async move { self.owner.approvals_resolve(params).await.map(|_| ()) })
     }
 
-    fn interactions_list(&self) -> Fut<'_, ClientResult<Vec<monoagens_gateway::InteractionSession>>> {
+    fn interactions_list(&self) -> Fut<'_, ClientResult<Vec<monoharness_gateway::InteractionSession>>> {
         Box::pin(async move { Ok(self.owner.interactions().list()) })
     }
 
@@ -884,7 +884,7 @@ impl GatewayClient for InProcessClient {
                 let report = self.owner.config_apply(&patch).await?;
                 return Ok(json!({ "ok": true, "reloaded": report }));
             }
-            monoagens_gateway::governance::governance_call(&self.owner, &method, &params).await
+            monoharness_gateway::governance::governance_call(&self.owner, &method, &params).await
         })
     }
 
@@ -1323,10 +1323,10 @@ impl GatewayClient for SocketClient {
         })
     }
 
-    fn interactions_list(&self) -> Fut<'_, ClientResult<Vec<monoagens_gateway::InteractionSession>>> {
+    fn interactions_list(&self) -> Fut<'_, ClientResult<Vec<monoharness_gateway::InteractionSession>>> {
         Box::pin(async move {
             let v = self.call("interactions.list", json!({})).await?;
-            let list: Vec<monoagens_gateway::InteractionSession> = v
+            let list: Vec<monoharness_gateway::InteractionSession> = v
                 .get("interactions")
                 .cloned()
                 .and_then(|arr| serde_json::from_value(arr).ok())
@@ -1400,17 +1400,17 @@ mod tui_body_tests {
     fn tui_body_refuses_unknown_capability_instead_of_faking_done() {
         let (tx, _rx) = mpsc::unbounded_channel();
         let req = Waist2Request::new(
-            Some(monoagens_protocol::RpcId::Int(1)),
+            Some(monoharness_protocol::RpcId::Int(1)),
             Waist2Method::ActionExecute,
             ActionExecuteParams {
-                headers: monoagens_protocol::Waist2Headers::new("exec-1"),
-                action_id: monoagens_protocol::ActionId::new("act-web-1"),
+                headers: monoharness_protocol::Waist2Headers::new("exec-1"),
+                action_id: monoharness_protocol::ActionId::new("act-web-1"),
                 capability_id: CapabilityId::new("web.search"),
                 places: vec![PlaceId::new(TUI_PLACE)],
-                audience: monoagens_protocol::Audience::new([monoagens_protocol::ActorId::new(
+                audience: monoharness_protocol::Audience::new([monoharness_protocol::ActorId::new(
                     "owner",
                 )]),
-                payload: monoagens_protocol::OpaquePayload::from_bytes(
+                payload: monoharness_protocol::OpaquePayload::from_bytes(
                     br#"{"query":"bitcoin"}"#,
                 ),
                 timeout_ms: Some(1_000),
@@ -1420,7 +1420,7 @@ mod tui_body_tests {
         let line = serde_json::to_string(&req).expect("req json");
         let resp_line = handle_tui_waist2_line(&line, &tx, Time::from_millis(1_000))
             .expect("response line");
-        let resp: monoagens_protocol::Waist2Response<ActionExecuteResult> =
+        let resp: monoharness_protocol::Waist2Response<ActionExecuteResult> =
             serde_json::from_str(&resp_line).expect("parse response");
         let res = resp.result.expect("result");
         assert!(!res.accepted);
@@ -1434,7 +1434,7 @@ mod tui_body_tests {
 
     #[test]
     fn config_schema_rpc_decodes_json_and_falls_back_on_method_not_found() {
-        let expected = monoagens_gateway::config_schema();
+        let expected = monoharness_gateway::config_schema();
         let encoded = serde_json::to_value(&expected).expect("serialize schema");
         let mut fell_back = false;
         let decoded = decode_config_schema_rpc(Ok(encoded), || fell_back = true)

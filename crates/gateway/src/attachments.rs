@@ -12,12 +12,12 @@ use std::sync::{Arc, Mutex};
 
 use chacha20poly1305::aead::{Aead, Generate, Key, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, AttachmentHandle, BlobGetParams, BlobGetResult, BlobPutParams, BlobPutResult, BodyId,
     EventId, MAX_INLINE_ATTACHMENT_BYTES, MetaValue, ModalitySlot, OpaquePayload, Percept, Time,
     Waist2Error,
 };
-use monoagens_reason::{AttachmentBlobStore, AttachmentError, EMBEDDING_GEMMA_2_VER};
+use monoharness_reason::{AttachmentBlobStore, AttachmentError, EMBEDDING_GEMMA_2_VER};
 use rusqlite::{Connection, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
@@ -38,7 +38,7 @@ const AEAD_FILE_MAGIC: &[u8; 5] = b"MAGA1";
 const AEAD_NONCE_LEN: usize = 24;
 const AEAD_TAG_LEN: usize = 16;
 const SCOPE_META_KEY: &str = "scope_id";
-const NAMESPACED_SCOPE_META_KEY: &str = "monoagens.scope_id";
+const NAMESPACED_SCOPE_META_KEY: &str = "monoharness.scope_id";
 
 /// Errors returned by the Gateway attachment custody store.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,7 +78,7 @@ impl fmt::Display for AttachmentCustodyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingMasterKey => f.write_str(
-                "attachment AEAD master key missing; configure [attachments].master_key in secrets.toml or MONOAGENS_ATTACHMENT_MASTER_KEY",
+                "attachment AEAD master key missing; configure [attachments].master_key in secrets.toml or MONOHARNESS_ATTACHMENT_MASTER_KEY",
             ),
             Self::EntropyFailure(detail) => write!(f, "CSPRNG error: {detail}"),
             Self::Io { path, detail } => write!(f, "attachment I/O error at '{path}': {detail}"),
@@ -142,7 +142,7 @@ impl AttachmentMasterKey {
         {
             return Self(decoded);
         }
-        let derived = blake3::derive_key("monoagens.attachments.master.v1", trimmed.as_bytes());
+        let derived = blake3::derive_key("monoharness.attachments.master.v1", trimmed.as_bytes());
         Self(derived)
     }
 
@@ -156,19 +156,19 @@ impl AttachmentMasterKey {
 
     /// Derives a scope-specific 32-byte salt for `blake3::keyed_hash`.
     fn scope_salt(&self, scope_id: &str) -> [u8; 32] {
-        derive_scoped_subkey(&self.0, b"monoagens.attachments.scope_salt.v1", scope_id)
+        derive_scoped_subkey(&self.0, b"monoharness.attachments.scope_salt.v1", scope_id)
     }
 
     /// Derives a scope-specific 32-byte `XChaCha20Poly1305` key.
     fn scope_aead_key(&self, scope_id: &str) -> [u8; 32] {
-        derive_scoped_subkey(&self.0, b"monoagens.attachments.aead_key.v1", scope_id)
+        derive_scoped_subkey(&self.0, b"monoharness.attachments.aead_key.v1", scope_id)
     }
 
     /// Derives the staging AEAD key.
     fn staging_aead_key(&self) -> [u8; 32] {
         derive_scoped_subkey(
             &self.0,
-            b"monoagens.attachments.staging_aead.v1",
+            b"monoharness.attachments.staging_aead.v1",
             "_staging",
         )
     }
@@ -1197,7 +1197,7 @@ impl AttachmentStore {
     }
 }
 
-/// Scoped read-only adapter implementing [`monoagens_reason::AttachmentBlobStore`]
+/// Scoped read-only adapter implementing [`monoharness_reason::AttachmentBlobStore`]
 /// so `crates/reason` resolves authorized [`AttachmentHandle`]s strictly within one tenant scope.
 #[derive(Clone, Debug)]
 pub struct ScopedAttachmentBlobReader {
@@ -1280,7 +1280,7 @@ impl GatewayAttachmentBridge {
 /// [`GatewayAttachmentBridge`] ready for [`crate::seams::GatewaySeams::attachments`].
 ///
 /// Key resolution order (never logged):
-/// 1. `attachment_master_key` in `secrets_path` or `MONOAGENS_ATTACHMENT_MASTER_KEY` env var.
+/// 1. `attachment_master_key` in `secrets_path` or `MONOHARNESS_ATTACHMENT_MASTER_KEY` env var.
 /// 2. Existing `<data_dir>/attachments/.master.key` (mode `0600`).
 /// 3. Freshly generated OS-CSPRNG 256-bit key persisted atomically to `.master.key` (mode `0600`).
 pub fn open_attachment_seam(
@@ -1325,7 +1325,7 @@ fn load_or_create_local_master_key(
     let mut raw_bytes = [0u8; 32];
     getrandom::fill(&mut raw_bytes)
         .map_err(|e| AttachmentCustodyError::EntropyFailure(e.to_string()))?;
-    let hex_key = monoagens_core::blake3::to_hex(&raw_bytes);
+    let hex_key = monoharness_core::blake3::to_hex(&raw_bytes);
     fs::write(&key_path, &hex_key).map_err(|e| AttachmentCustodyError::Io {
         path: key_path.display().to_string(),
         detail: e.to_string(),
@@ -1502,7 +1502,7 @@ fn build_custody_aad(scope_id: &str, blob_hex: &str) -> Vec<u8> {
     let sb = scope_id.as_bytes();
     let hb = blob_hex.as_bytes();
     let mut aad = Vec::with_capacity(32 + sb.len() + hb.len());
-    aad.extend_from_slice(b"monoagens.attachment.v1");
+    aad.extend_from_slice(b"monoharness.attachment.v1");
     aad.extend_from_slice(&u32::try_from(sb.len()).unwrap_or(u32::MAX).to_le_bytes());
     aad.extend_from_slice(sb);
     aad.extend_from_slice(&u32::try_from(hb.len()).unwrap_or(u32::MAX).to_le_bytes());
@@ -1513,7 +1513,7 @@ fn build_custody_aad(scope_id: &str, blob_hex: &str) -> Vec<u8> {
 fn build_staging_aad(scope_id: Option<&str>, blob_ref: &str, sha256_hex: &str) -> Vec<u8> {
     let sc = scope_id.unwrap_or("");
     let mut aad = Vec::with_capacity(48 + sc.len() + blob_ref.len() + sha256_hex.len());
-    aad.extend_from_slice(b"monoagens.staging.v1");
+    aad.extend_from_slice(b"monoharness.staging.v1");
     aad.extend_from_slice(&(sc.len() as u32).to_le_bytes());
     aad.extend_from_slice(sc.as_bytes());
     aad.extend_from_slice(&(blob_ref.len() as u32).to_le_bytes());

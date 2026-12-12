@@ -10,17 +10,17 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use monoagens_core::{
+use monoharness_core::{
     ContextPlan, CoreConfig, MemStore, ModelPurpose, NoopDoors,
 };
-use monoagens_gateway::{
+use monoharness_gateway::{
     AdminClient, AdminServer, CueRecorder, DailyBudgetTracker, DiagnosticSink, GatewayConfig,
     GatewayModelExecutor, GatewayOptions, GatewayOwner, GatewayRuntime, GatewaySeams, OwnerMode,
     OwnerParams, PluginEnvContext, PluginSupervisor, RestartPolicy, RunLog, SystemClock,
     acquire_data_dir_lock, build_model_routes, parse_config_str,
 };
-use monoagens_protocol::{ActorId, Audience, OpaquePayload, Percept, PlaceId, Time};
-use monoagens_reason::{ProviderSecrets, SecretString};
+use monoharness_protocol::{ActorId, Audience, OpaquePayload, Percept, PlaceId, Time};
+use monoharness_reason::{ProviderSecrets, SecretString};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -101,7 +101,7 @@ fn config_text(base: &str, model: &str, extra: &str) -> String {
 }
 
 fn parse(text: &str) -> GatewayConfig {
-    parse_config_str(text, Path::new("monoagens.toml"), Path::new(".")).expect("config")
+    parse_config_str(text, Path::new("monoharness.toml"), Path::new(".")).expect("config")
 }
 
 fn percept(text: &str) -> Percept {
@@ -135,7 +135,7 @@ struct Env {
 
 async fn boot(text: &str) -> Env {
     let dir = test_dir();
-    let config_path = dir.path().join("monoagens.toml");
+    let config_path = dir.path().join("monoharness.toml");
     std::fs::write(&config_path, text).unwrap();
     let cfg = parse(text);
     let secrets = ProviderSecrets::default();
@@ -208,7 +208,7 @@ async fn config_apply_switches_the_model_for_the_next_request() {
     let handle = env.owner.handle().clone();
 
     handle
-        .submit_and_wait(monoagens_core::Input::Percept(Box::new(percept("first"))))
+        .submit_and_wait(monoharness_core::Input::Percept(Box::new(percept("first"))))
         .await
         .expect("first turn");
     wait_until("first model request", || !models_seen(&seen).is_empty()).await;
@@ -225,7 +225,7 @@ async fn config_apply_switches_the_model_for_the_next_request() {
     assert!(env.log.snapshot().iter().any(|e| e.source == "provider" && e.message.contains("model-two")));
 
     handle
-        .submit_and_wait(monoagens_core::Input::Percept(Box::new(percept("second"))))
+        .submit_and_wait(monoharness_core::Input::Percept(Box::new(percept("second"))))
         .await
         .expect("second turn");
     wait_until("second model request", || models_seen(&seen).len() > before).await;
@@ -439,7 +439,7 @@ fn purpose_config_rejects_unknown_purpose_and_missing_model() {
         "version = 1\n[model.purposes.classify]\nmodel = \"x\"\nprovider = \"nope\"\n",
     ] {
         assert!(
-            parse_config_str(bad, Path::new("monoagens.toml"), Path::new(".")).is_err(),
+            parse_config_str(bad, Path::new("monoharness.toml"), Path::new(".")).is_err(),
             "{bad}"
         );
     }
@@ -455,7 +455,7 @@ async fn usage_counts_per_purpose_and_cost_follows_known_prices() {
 
     // No price known: cost hidden (null), usage still counted.
     handle
-        .submit_and_wait(monoagens_core::Input::Percept(Box::new(percept("hello"))))
+        .submit_and_wait(monoharness_core::Input::Percept(Box::new(percept("hello"))))
         .await
         .expect("turn");
     wait_until("model call", || !models_seen(&seen).is_empty()).await;
@@ -495,7 +495,7 @@ async fn price_from_discovery_cache_is_used() {
     let r = env.owner.models_discover("ollama", true).await.expect("discover");
     assert!((r["models"][0]["price_in_per_mtok"].as_f64().unwrap() - 2.0).abs() < 1e-9);
     handle
-        .submit_and_wait(monoagens_core::Input::Percept(Box::new(percept("hello"))))
+        .submit_and_wait(monoharness_core::Input::Percept(Box::new(percept("hello"))))
         .await
         .expect("turn");
     wait_until("usage recorded", || {
@@ -521,14 +521,14 @@ async fn rate_limited_turn_records_failure_with_message_and_a_provider_log_entry
     let env = boot(&config_text(&base, "alpha", "")).await;
     let handle = env.owner.handle().clone();
     handle
-        .submit_and_wait(monoagens_core::Input::Percept(Box::new(percept("hello"))))
+        .submit_and_wait(monoharness_core::Input::Percept(Box::new(percept("hello"))))
         .await
         .expect("turn");
     let mut detail = None;
     for _ in 0..300 {
         let events = handle.read_events().await.unwrap();
         detail = events.iter().find_map(|e| match &e.detail {
-            Some(monoagens_core::EventDetail::Failure { detail, .. }) => Some(detail.clone()),
+            Some(monoharness_core::EventDetail::Failure { detail, .. }) => Some(detail.clone()),
             _ => None,
         });
         if detail.is_some() {

@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use hnsw_rs::prelude::{DistCosine, FilterT, Hnsw};
-use monoagens_core::{ActivationTrace, StoreError};
-use monoagens_protocol::{EmbeddingTag, EventId, Time};
+use monoharness_core::{ActivationTrace, StoreError};
+use monoharness_protocol::{EmbeddingTag, EventId, Time};
 #[cfg(feature = "usearch")]
 use usearch::{Index, IndexOptions, MetricKind, ScalarKind};
 

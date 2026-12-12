@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use monoagens_core::StoreError;
+use monoharness_core::StoreError;
 use rusqlite::{Connection, OpenFlags};
 
 /// Filename of the active WAL-mode SQLite database inside the store root directory.

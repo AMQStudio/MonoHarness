@@ -1,15 +1,15 @@
 //! Persistent TUI preferences (`tui.toml`), local chat store (`tui_chats.json`),
-//! format-preserving `monoagens.toml` edits (with `.bak`), `0600` `secrets.toml` writes,
+//! format-preserving `monoharness.toml` edits (with `.bak`), `0600` `secrets.toml` writes,
 //! built-in plugin preset discovery, and generic dynamic `plugins/<id>.toml` editor.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use monoagens_gateway::{
+use monoharness_gateway::{
     ApplyMode, BodyTransportConfig, ConfigError, GatewayConfig, PluginConfig, SettingDescriptor,
     default_config_document, update_config_with_backup, write_default_config,
 };
-pub use monoagens_gateway::{
+pub use monoharness_gateway::{
     PluginPreset, PluginTier, all_plugin_presets, discover_builtin_binary,
     discover_builtin_binary_by_id, find_plugin_preset, resolve_builtin_command,
 };
@@ -206,7 +206,7 @@ const fn default_autocomplete_limit() -> usize {
     10
 }
 
-/// TUI-only preferences persisted in `<config_dir>/tui.toml` so `monoagens.toml` stays lean.
+/// TUI-only preferences persisted in `<config_dir>/tui.toml` so `monoharness.toml` stays lean.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TuiPreferences {
     /// # Theme
@@ -319,7 +319,7 @@ impl Default for TuiPreferences {
 }
 
 impl TuiPreferences {
-    /// Resolves `<config_dir>/tui.toml` alongside `monoagens.toml`.
+    /// Resolves `<config_dir>/tui.toml` alongside `monoharness.toml`.
     #[must_use]
     pub fn path_for_config(config_path: &Path) -> PathBuf {
         let dir = config_path
@@ -636,8 +636,8 @@ fn slugify(raw: &str) -> String {
     }
 }
 
-/// Ensures `monoagens.toml` exists on disk, then applies `updater` using `toml_edit` with `.bak`.
-pub fn mutate_monoagens_toml<F>(
+/// Ensures `monoharness.toml` exists on disk, then applies `updater` using `toml_edit` with `.bak`.
+pub fn mutate_monoharness_toml<F>(
     config_path: &Path,
     secrets_path: &Path,
     updater: F,
@@ -651,8 +651,8 @@ where
     update_config_with_backup(config_path, secrets_path, updater).map_err(|e| e.to_string())
 }
 
-/// Sets or clears a field at `key_path` (e.g. `["valve", "mode"]`) in `monoagens.toml` via `toml_edit` + `.bak`.
-pub fn save_monoagens_toml_field(
+/// Sets or clears a field at `key_path` (e.g. `["valve", "mode"]`) in `monoharness.toml` via `toml_edit` + `.bak`.
+pub fn save_monoharness_toml_field(
     config_path: &Path,
     secrets_path: &Path,
     key_path: &[&str],
@@ -661,7 +661,7 @@ pub fn save_monoagens_toml_field(
     if key_path.is_empty() {
         return Err("empty key path".to_owned());
     }
-    mutate_monoagens_toml(config_path, secrets_path, |doc| {
+    mutate_monoharness_toml(config_path, secrets_path, |doc| {
         if key_path.len() == 1 {
             match new_item {
                 Some(item) => {
@@ -1123,15 +1123,15 @@ pub fn parse_dynamic_input(raw: &str, hint: Option<&DynamicTomlValue>) -> Dynami
 pub fn tui_settings_schema() -> Vec<SettingDescriptor> {
     let schema = schemars::schema_for!(TuiPreferences);
     let defaults = serde_json::to_value(TuiPreferences::default()).unwrap_or_default();
-    monoagens_gateway::descriptors_from_json_schema(
+    monoharness_gateway::descriptors_from_json_schema(
         &schema,
         &defaults,
-        &monoagens_gateway::SchemaWalkOptions {
+        &monoharness_gateway::SchemaWalkOptions {
             key_prefix: Some("tui".to_owned()),
             default_section: Some("appearance".to_owned()),
             default_apply_mode: ApplyMode::Live,
             compute_security_sensitive: false,
-            ..monoagens_gateway::SchemaWalkOptions::default()
+            ..monoharness_gateway::SchemaWalkOptions::default()
         },
     )
 }
@@ -1174,7 +1174,7 @@ fn build_plugin_table(spec: &PluginConfig) -> Table {
     tbl
 }
 
-/// Installs a built-in plugin preset into `[plugins.<id>]` in `monoagens.toml` (with `.bak`).
+/// Installs a built-in plugin preset into `[plugins.<id>]` in `monoharness.toml` (with `.bak`).
 pub fn install_builtin_plugin(
     config_path: &Path,
     secrets_path: &Path,
@@ -1196,7 +1196,7 @@ pub fn install_builtin_plugin(
         optional_dependencies: preset.optional_dependencies,
     };
     let spec_clone = spec.clone();
-    mutate_monoagens_toml(config_path, secrets_path, |doc| {
+    mutate_monoharness_toml(config_path, secrets_path, |doc| {
         let plugins_item = doc.entry("plugins").or_insert_with(|| {
             let mut t = Table::new();
             t.set_implicit(true);
@@ -1214,7 +1214,7 @@ pub fn install_builtin_plugin(
     Ok(spec)
 }
 
-/// Sets `enabled = true/false` on `[plugins.<id>]` in `monoagens.toml` (with `.bak`).
+/// Sets `enabled = true/false` on `[plugins.<id>]` in `monoharness.toml` (with `.bak`).
 pub fn set_plugin_enabled(
     config_path: &Path,
     secrets_path: &Path,
@@ -1222,7 +1222,7 @@ pub fn set_plugin_enabled(
     enabled: bool,
 ) -> Result<(), String> {
     let id = plugin_id.to_owned();
-    mutate_monoagens_toml(config_path, secrets_path, |doc| {
+    mutate_monoharness_toml(config_path, secrets_path, |doc| {
         let plugins_tbl = doc
             .get_mut("plugins")
             .and_then(Item::as_table_mut)
@@ -1240,14 +1240,14 @@ pub fn set_plugin_enabled(
     })
 }
 
-/// Removes `[plugins.<id>]` from `monoagens.toml` (with `.bak`).
+/// Removes `[plugins.<id>]` from `monoharness.toml` (with `.bak`).
 pub fn remove_plugin_from_config(
     config_path: &Path,
     secrets_path: &Path,
     plugin_id: &str,
 ) -> Result<(), String> {
     let id = plugin_id.to_owned();
-    mutate_monoagens_toml(config_path, secrets_path, |doc| {
+    mutate_monoharness_toml(config_path, secrets_path, |doc| {
         if let Some(plugins_tbl) = doc.get_mut("plugins").and_then(Item::as_table_mut) {
             plugins_tbl.remove(&id);
             if plugins_tbl.is_empty() {
@@ -1258,7 +1258,7 @@ pub fn remove_plugin_from_config(
     })
 }
 
-/// Resolves config directory containing `monoagens.toml`.
+/// Resolves config directory containing `monoharness.toml`.
 #[must_use]
 pub fn config_dir_from_path(config_path: &Path) -> PathBuf {
     config_path
@@ -1291,8 +1291,8 @@ mod schema_tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn merged_schema_covers_monoagens_secrets_and_tui_toml_keys() {
-        let gw_schema = monoagens_gateway::config_schema();
+    fn merged_schema_covers_monoharness_secrets_and_tui_toml_keys() {
+        let gw_schema = monoharness_gateway::config_schema();
         let tui_schema = tui_settings_schema();
 
         // TUI schema must cover every key serialized by TuiPreferences::default().
@@ -1329,9 +1329,9 @@ mod schema_tests {
             all_schema_keys.insert(excl.key.clone());
         }
 
-        for key in monoagens_gateway::config_keys::CONFIG_KEYS
+        for key in monoharness_gateway::config_keys::CONFIG_KEYS
             .iter()
-            .chain(monoagens_gateway::config_keys::SECRET_KEYS.iter())
+            .chain(monoharness_gateway::config_keys::SECRET_KEYS.iter())
         {
             let expanded: Vec<String> = if key.contains("<purpose>") {
                 ["reason", "classify", "consolidate"]

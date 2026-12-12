@@ -26,10 +26,10 @@ use crate::scenario::ensure_not_sealed_path;
 use crate::{LabError, sha256_hex};
 
 /// Extraction marker file written atomically into `lab/datasets/<relative_dir>/` after fetch.
-pub const EXTRACTION_MARKER_FILE: &str = ".monoagens_extracted.json";
+pub const EXTRACTION_MARKER_FILE: &str = ".monoharness_extracted.json";
 
 /// Converted cache metadata file checked against `entry.converter_version` during verification.
-pub const CONVERTER_CACHE_FILE: &str = ".monoagens_converted_cache.json";
+pub const CONVERTER_CACHE_FILE: &str = ".monoharness_converted_cache.json";
 
 /// Optional API base overrides for `datasets pin` (used by loopback mock tests).
 #[derive(Debug, Clone)]
@@ -43,11 +43,11 @@ pub struct PinEndpointOverrides {
 impl Default for PinEndpointOverrides {
     fn default() -> Self {
         Self {
-            github_api_base: std::env::var("MONOAGENS_GITHUB_API_BASE")
+            github_api_base: std::env::var("MONOHARNESS_GITHUB_API_BASE")
                 .unwrap_or_else(|_| "https://api.github.com".to_owned()),
-            hf_api_base: std::env::var("MONOAGENS_HF_API_BASE")
+            hf_api_base: std::env::var("MONOHARNESS_HF_API_BASE")
                 .unwrap_or_else(|_| "https://huggingface.co".to_owned()),
-            bitbucket_api_base: std::env::var("MONOAGENS_BITBUCKET_API_BASE")
+            bitbucket_api_base: std::env::var("MONOHARNESS_BITBUCKET_API_BASE")
                 .unwrap_or_else(|_| "https://api.bitbucket.org".to_owned()),
             timeout_secs: 30,
         }
@@ -66,11 +66,11 @@ pub struct FetchEndpointOverrides {
 impl Default for FetchEndpointOverrides {
     fn default() -> Self {
         Self {
-            github_raw_base: std::env::var("MONOAGENS_GITHUB_RAW_BASE")
+            github_raw_base: std::env::var("MONOHARNESS_GITHUB_RAW_BASE")
                 .unwrap_or_else(|_| "https://raw.githubusercontent.com".to_owned()),
-            hf_raw_base: std::env::var("MONOAGENS_HF_RAW_BASE")
+            hf_raw_base: std::env::var("MONOHARNESS_HF_RAW_BASE")
                 .unwrap_or_else(|_| "https://huggingface.co".to_owned()),
-            fetch_date: std::env::var("MONOAGENS_FETCH_DATE").ok(),
+            fetch_date: std::env::var("MONOHARNESS_FETCH_DATE").ok(),
             timeout_secs: 1800,
         }
     }
@@ -179,7 +179,7 @@ pub fn pin_datasets(
     let client = Client::builder()
         .connect_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(overrides.timeout_secs.max(1)))
-        .user_agent("monoagens-lab/0.1")
+        .user_agent("monoharness-lab/0.1")
         .build()
         .map_err(|e| LabError::Protocol(format!("failed to build HTTP client: {e}")))?;
 
@@ -334,7 +334,7 @@ pub fn fetch_datasets(
     let client = Client::builder()
         .connect_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(overrides.timeout_secs.max(1)))
-        .user_agent("monoagens-lab/0.1")
+        .user_agent("monoharness-lab/0.1")
         .build()
         .map_err(|e| LabError::Protocol(format!("failed to build HTTP client: {e}")))?;
 
@@ -369,7 +369,7 @@ pub fn fetch_datasets(
                         .all(|f| !f.sha256.is_pending() && !f.size.is_pending()));
             if already_has_checksums {
                 return Err(LabError::Protocol(format!(
-                    "refusing --record-checksums for dataset '{}': manifest already holds checksums (use `monoagens-lab datasets verify {}` instead)",
+                    "refusing --record-checksums for dataset '{}': manifest already holds checksums (use `monoharness-lab datasets verify {}` instead)",
                     entry.id, entry.id
                 )));
             }
@@ -579,7 +579,7 @@ pub fn verify_manifest_entry(
     let dataset_dir = datasets_dir.join(&entry.relative_dir);
     if !dataset_dir.is_dir() {
         failures.push(format!(
-            "dataset directory missing: '{}' (run `monoagens-lab datasets fetch {}`)",
+            "dataset directory missing: '{}' (run `monoharness-lab datasets fetch {}`)",
             dataset_dir.display(),
             entry.id
         ));

@@ -9,24 +9,24 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use monoagens_lab::datasets::framework::{
+use monoharness_lab::datasets::framework::{
     ExternalItem, GoldBook, GoldEntry, HistoryMode, JudgeExecutionConfig,
 };
-use monoagens_lab::datasets::make_text_percept;
-use monoagens_lab::memory::judge::JudgeRunner;
-use monoagens_lab::memory::{
+use monoharness_lab::datasets::make_text_percept;
+use monoharness_lab::memory::judge::JudgeRunner;
+use monoharness_lab::memory::{
     CallAttribution, DatasetArtifact, LOCOMO_ANSWER_FORMAT_V1, LONGMEMEVAL_ANSWER_FORMAT_V1,
     MemoryItemScore, MemoryPhase, MemoryRunFile, MemorySuiteOptions, MeteringProxy,
     MeteringProxyConfig, ScoreContext, generate_memory_report, list_cost_usd, locomo_judge_prompt,
     longmemeval_judge_prompt, parse_locomo_verdict, parse_longmemeval_verdict, parse_usage,
     score_locomo, score_longmemeval, select_pilot_locomo_ids, select_pilot_longmemeval_ids,
 };
-use monoagens_lab::record::{
+use monoharness_lab::record::{
     DatasetRunProvenance, MemoryUsageTotals, MetricScoreInterval, PROMPT_SOURCE_CORE_RENDER,
     PurposeCost, RunRecord, UsageBreakdown,
 };
-use monoagens_lab::{LabError, RunMetricsSummary, ScenarioSet};
-use monoagens_protocol::{ActorId, Audience, PlaceId, VisibleScope};
+use monoharness_lab::{LabError, RunMetricsSummary, ScenarioSet};
+use monoharness_protocol::{ActorId, Audience, PlaceId, VisibleScope};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -243,7 +243,7 @@ fn metering_proxy_sets_wire_headers_parses_usage_and_never_writes_secrets() {
     let tmp = TempDir::new().unwrap();
     let ledger = tmp.path().join("ledger.jsonl");
     let key = "sk-test-SECRET-KEY";
-    let prof = monoagens_lab::memory::RunProfile::parse_toml_str(&format!(
+    let prof = monoharness_lab::memory::RunProfile::parse_toml_str(&format!(
         r#"
 version = 1
 name = "neutral-test-profile"
@@ -279,16 +279,16 @@ output_per_m = 0.60
     .unwrap();
     let mut config = MeteringProxyConfig::from_profile(
         &prof,
-        Some(monoagens_reason::secrets::SecretString::new(key)),
+        Some(monoharness_reason::secrets::SecretString::new(key)),
         ledger.clone(),
     )
     .unwrap();
-    config.user_agent = "monoagens-lab-test/1.0".to_owned();
+    config.user_agent = "monoharness-lab-test/1.0".to_owned();
     config.max_retries = 1;
     let proxy = MeteringProxy::start(config).unwrap();
     let client = reqwest::blocking::Client::new();
     for (conversation, requested_effort) in [("conv-a", "low"), ("conv-b", "max")] {
-        let attribution = CallAttribution::new("monoagens", "locomo", conversation, "answer");
+        let attribution = CallAttribution::new("monoharness", "locomo", conversation, "answer");
         let mut req = client
             .post(proxy.chat_completions_url())
             .header("content-type", "application/json")
@@ -316,7 +316,7 @@ output_per_m = 0.60
             req.body.get("reasoning_effort").and_then(|v| v.as_str()),
             Some("high")
         );
-        assert_eq!(req.header("user-agent"), Some("monoagens-lab-test/1.0"));
+        assert_eq!(req.header("user-agent"), Some("monoharness-lab-test/1.0"));
         assert!(req.header("x-test-session").unwrap().starts_with("conv_"));
         assert_eq!(
             req.header("authorization"),
@@ -336,7 +336,7 @@ output_per_m = 0.60
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
     assert_eq!(lines.len(), 2);
-    assert_eq!(lines[0]["participant"], "monoagens");
+    assert_eq!(lines[0]["participant"], "monoharness");
     assert_eq!(lines[0]["dataset"], "locomo");
     assert_eq!(lines[0]["conversation"], "conv-a");
     assert_eq!(lines[0]["phase"], "answer");
@@ -351,7 +351,7 @@ output_per_m = 0.60
     assert_eq!(lines[0]["finish_reason"], "length");
 
     // Secret scan: the API key, Authorization value and the session value never hit disk.
-    let session = monoagens_lab::memory::conversation_id_for_attribution("monoagens", "conv-a");
+    let session = monoharness_lab::memory::conversation_id_for_attribution("monoharness", "conv-a");
     for entry in walk(tmp.path()) {
         let text = fs::read_to_string(&entry).unwrap_or_default();
         assert!(
@@ -384,7 +384,7 @@ fn proxy_aborts_upstream_when_client_gives_up() {
         )
     });
     let tmp = TempDir::new().unwrap();
-    let prof = monoagens_lab::memory::RunProfile::parse_toml_str(&format!(
+    let prof = monoharness_lab::memory::RunProfile::parse_toml_str(&format!(
         r#"
 version = 1
 name = "neutral-test-profile"
@@ -397,7 +397,7 @@ reasoning_effort = "high"
     .unwrap();
     let mut cfg = MeteringProxyConfig::from_profile(
         &prof,
-        Some(monoagens_reason::secrets::SecretString::new("sk-test")),
+        Some(monoharness_reason::secrets::SecretString::new("sk-test")),
         tmp.path().join("ledger.jsonl"),
     )
     .unwrap();
@@ -410,7 +410,7 @@ reasoning_effort = "high"
     let result = client
         .post(proxy.chat_completions_url())
         .header("content-type", "application/json")
-        .header("x-lab-participant", "monoagens")
+        .header("x-lab-participant", "monoharness")
         .header("x-lab-dataset", "locomo")
         .header("x-lab-conversation", "conv-a")
         .header("x-lab-phase", "answer")
@@ -439,12 +439,12 @@ fn proxy_usage_parser_and_cost_match_list_price() {
             "opencode": {"tokens": {"input": 1200, "output": 300, "reasoning": 120, "cache_read": 8000}}
         }
     });
-    let prof = monoagens_lab::memory::RunProfile::load_from_path(
+    let prof = monoharness_lab::memory::RunProfile::load_from_path(
         &workspace_root().join("lab/profiles/deepseek-v4.1-flash-high.toml"),
     )
     .unwrap();
     let usage =
-        monoagens_lab::memory::parse_usage_with_paths(&response, 1.0, &prof.usage_paths).unwrap();
+        monoharness_lab::memory::parse_usage_with_paths(&response, 1.0, &prof.usage_paths).unwrap();
     assert_eq!(usage.uncached_input_tokens, 1200);
     assert_eq!(usage.cached_input_tokens, Some(8000));
     assert_eq!(usage.output_tokens, 300);
@@ -482,7 +482,7 @@ fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
 }
 
 // ---------------------------------------------------------------------------
-// Task 1.2 — MonoAgens and judge through the proxy; ledger totals equal the record
+// Task 1.2 — MonoHarness and judge through the proxy; ledger totals equal the record
 // ---------------------------------------------------------------------------
 
 fn workspace_root() -> std::path::PathBuf {
@@ -493,8 +493,8 @@ fn workspace_root() -> std::path::PathBuf {
         .to_path_buf()
 }
 
-fn neutral_test_profile(upstream_url: &str) -> monoagens_lab::memory::RunProfile {
-    monoagens_lab::memory::RunProfile::parse_toml_str(&format!(
+fn neutral_test_profile(upstream_url: &str) -> monoharness_lab::memory::RunProfile {
+    monoharness_lab::memory::RunProfile::parse_toml_str(&format!(
         r#"
 version = 1
 name = "neutral-test-profile"
@@ -520,7 +520,7 @@ fn suite_options(tmp: &TempDir, proxy_url: String, phase: MemoryPhase) -> Memory
         datasets_dir: workspace_root().join("lab/datasets"),
         manifest_path: Some(workspace_root().join("lab/datasets.manifest.toml")),
         run_dir: tmp.path().join("run"),
-        core_config: monoagens_store::load_core_config_or_default(None)
+        core_config: monoharness_store::load_core_config_or_default(None)
             .unwrap()
             .config,
         seed: 1,
@@ -548,14 +548,14 @@ fn ledger_totals_equal_run_record_totals() {
     let prof = neutral_test_profile(&upstream.url());
     let mut cfg = MeteringProxyConfig::from_profile(
         &prof,
-        Some(monoagens_reason::secrets::SecretString::new("sk-test")),
+        Some(monoharness_reason::secrets::SecretString::new("sk-test")),
         tmp.path().join("run/ledger.jsonl"),
     )
     .unwrap();
     cfg.max_retries = 1;
     let proxy = MeteringProxy::start(cfg).unwrap();
     let opts = suite_options(&tmp, proxy.chat_completions_url(), MemoryPhase::Pilot);
-    let outcome = monoagens_lab::memory::run_memory_suite(&opts).unwrap();
+    let outcome = monoharness_lab::memory::run_memory_suite(&opts).unwrap();
     assert_eq!(outcome.datasets.len(), 1);
     let record: RunRecord = serde_json::from_str(
         &fs::read_to_string(
@@ -579,7 +579,7 @@ fn ledger_totals_equal_run_record_totals() {
     let phase = |p: &str| -> Vec<&serde_json::Value> {
         entries
             .iter()
-            .filter(|e| e["participant"] == "monoagens" && e["phase"] == p)
+            .filter(|e| e["participant"] == "monoharness" && e["phase"] == p)
             .collect()
     };
     assert_eq!(usage.ingest.calls as usize, phase("ingest").len());
@@ -608,31 +608,31 @@ fn rerun_resumes_without_repeating_completed_conversations() {
     let prof = neutral_test_profile(&upstream.url());
     let mut cfg = MeteringProxyConfig::from_profile(
         &prof,
-        Some(monoagens_reason::secrets::SecretString::new("sk-test")),
+        Some(monoharness_reason::secrets::SecretString::new("sk-test")),
         tmp.path().join("run/ledger.jsonl"),
     )
     .unwrap();
     cfg.max_retries = 1;
     let proxy = MeteringProxy::start(cfg).unwrap();
     let opts = suite_options(&tmp, proxy.chat_completions_url(), MemoryPhase::Pilot);
-    let first = monoagens_lab::memory::run_memory_suite(&opts).unwrap();
+    let first = monoharness_lab::memory::run_memory_suite(&opts).unwrap();
     let item_id = first.datasets[0].n_items;
     assert!(item_id > 0);
-    let monoagens_lines = |entries: &[serde_json::Value]| {
+    let monoharness_lines = |entries: &[serde_json::Value]| {
         entries
             .iter()
-            .filter(|e| e["participant"] == "monoagens")
+            .filter(|e| e["participant"] == "monoharness")
             .count()
     };
-    let lines_first = monoagens_lines(
+    let lines_first = monoharness_lines(
         &fs::read_to_string(proxy.ledger_path())
             .unwrap()
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect::<Vec<_>>(),
     );
-    let _second = monoagens_lab::memory::run_memory_suite(&opts).unwrap();
-    let lines_second = monoagens_lines(
+    let _second = monoharness_lab::memory::run_memory_suite(&opts).unwrap();
+    let lines_second = monoharness_lines(
         &fs::read_to_string(proxy.ledger_path())
             .unwrap()
             .lines()
@@ -676,8 +676,8 @@ fn rerun_resumes_without_repeating_completed_conversations() {
             .join(format!("{chosen}.json")),
     )
     .unwrap();
-    let _third = monoagens_lab::memory::run_memory_suite(&opts).unwrap();
-    let lines_third = monoagens_lines(
+    let _third = monoharness_lab::memory::run_memory_suite(&opts).unwrap();
+    let lines_third = monoharness_lines(
         &fs::read_to_string(proxy.ledger_path())
             .unwrap()
             .lines()
@@ -782,8 +782,8 @@ fn gold_entry(cat: &str, gold: &str) -> GoldEntry {
     }
 }
 
-fn prediction(answer: Option<&str>) -> monoagens_lab::datasets::ExternalPrediction {
-    monoagens_lab::datasets::ExternalPrediction {
+fn prediction(answer: Option<&str>) -> monoharness_lab::datasets::ExternalPrediction {
+    monoharness_lab::datasets::ExternalPrediction {
         item_id: "item".to_owned(),
         probe_id: "q".to_owned(),
         cluster_id: "cluster".to_owned(),
@@ -1069,7 +1069,7 @@ fn synthetic_item(id: &str, qtype: &str, is_abs: bool) -> ExternalItem {
             "h",
         )],
         checkpoint_group: None,
-        probes: vec![monoagens_lab::datasets::ExternalProbe {
+        probes: vec![monoharness_lab::datasets::ExternalProbe {
             probe_id: "q".to_owned(),
             percept: make_text_percept("user", "p", aud.members.iter().cloned(), 2, "q"),
             isolated_checkpoint: true,
@@ -1247,14 +1247,14 @@ fn fixture_record() -> RunRecord {
             detailed: None,
         },
         cost_by_purpose: vec![PurposeCost {
-            purpose: monoagens_core::ModelPurpose::Reason,
+            purpose: monoharness_core::ModelPurpose::Reason,
             calls: 7,
             tokens_in: 1300,
             tokens_out: 400,
             cost_usd: 0.25,
         }],
         history_reasoning_mode: Some("live".to_owned()),
-        monoagens_mode: Some("full".to_owned()),
+        monoharness_mode: Some("full".to_owned()),
         dataset_provenance: Some(DatasetRunProvenance {
             dataset_id: "locomo".to_owned(),
             pinned_revision: "rev".to_owned(),
@@ -1396,12 +1396,12 @@ fn memory_report_tables_come_from_run_records() {
 
 #[test]
 fn registered_capability_yields_dispatched_speak_answer_and_configured_timeout() {
-    use monoagens_lab::datasets::framework::execute_external_item_with_embedder;
-    use monoagens_lab::reason_seam::model::{
+    use monoharness_lab::datasets::framework::execute_external_item_with_embedder;
+    use monoharness_lab::reason_seam::model::{
         CallOutcome, MessagePart, ModelCallRecord, ModelCallSuccess, ModelOutput, ModelProvider,
         ModelRequest, TokenUsage,
     };
-    use monoagens_protocol::{
+    use monoharness_protocol::{
         CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash,
     };
 
@@ -1416,7 +1416,7 @@ fn registered_capability_yields_dispatched_speak_answer_and_configured_timeout()
         fn invoke(
             &self,
             request: &ModelRequest,
-        ) -> Result<ModelCallSuccess, monoagens_lab::reason_seam::model::ModelCallFailure> {
+        ) -> Result<ModelCallSuccess, monoharness_lab::reason_seam::model::ModelCallFailure> {
             self.seen_timeout
                 .store(request.timeout_ms as usize, Ordering::Relaxed);
             assert_eq!(request.max_output_tokens, Some(4096));
@@ -1435,7 +1435,7 @@ fn registered_capability_yields_dispatched_speak_answer_and_configured_timeout()
             }
             let raw = r#"{"acts":[{"act":"act","capability_id":"a.speak","places":["p"],"people":["soul"],"payload":[52,52,49,55],"motivation":5,"confidence_0_20":19,"used_ids":[]}]}"#.to_owned();
             let output = ModelOutput::ThoughtActs(
-                monoagens_lab::reason_seam::parse_thought_output(&raw).expect("strict batch"),
+                monoharness_lab::reason_seam::parse_thought_output(&raw).expect("strict batch"),
             );
             Ok(ModelCallSuccess {
                 record: ModelCallRecord {
@@ -1464,7 +1464,7 @@ fn registered_capability_yields_dispatched_speak_answer_and_configured_timeout()
     let user = ActorId::new("user");
     let place = PlaceId::new("p");
     let aud = Audience::new([user.clone(), soul.clone()]);
-    let probe = monoagens_lab::datasets::ExternalProbe {
+    let probe = monoharness_lab::datasets::ExternalProbe {
         probe_id: "q".to_owned(),
         percept: make_text_percept(
             "user",
@@ -1510,10 +1510,10 @@ fn registered_capability_yields_dispatched_speak_answer_and_configured_timeout()
         seen_timeout: Arc::new(AtomicUsize::new(0)),
         seen_capability: Arc::new(AtomicUsize::new(0)),
     };
-    let cfg = monoagens_store::load_core_config_or_default(None)
+    let cfg = monoharness_store::load_core_config_or_default(None)
         .unwrap()
         .config;
-    let mut guard = monoagens_lab::CostGuard::default();
+    let mut guard = monoharness_lab::CostGuard::default();
     let exec = execute_external_item_with_embedder(
         &item,
         &cfg,
@@ -1536,12 +1536,12 @@ fn registered_capability_yields_dispatched_speak_answer_and_configured_timeout()
 
 #[test]
 fn mock_history_prompts_carry_trigger_and_capability() {
-    use monoagens_lab::datasets::framework::execute_external_item_with_embedder;
-    use monoagens_lab::reason_seam::model::{
+    use monoharness_lab::datasets::framework::execute_external_item_with_embedder;
+    use monoharness_lab::reason_seam::model::{
         CallOutcome, MessagePart, ModelCallRecord, ModelCallSuccess, ModelOutput, ModelProvider,
         ModelRequest, TokenUsage,
     };
-    use monoagens_protocol::{
+    use monoharness_protocol::{
         CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash,
     };
 
@@ -1555,20 +1555,20 @@ fn mock_history_prompts_carry_trigger_and_capability() {
         fn invoke(
             &self,
             request: &ModelRequest,
-        ) -> Result<ModelCallSuccess, monoagens_lab::reason_seam::model::ModelCallFailure> {
+        ) -> Result<ModelCallSuccess, monoharness_lab::reason_seam::model::ModelCallFailure> {
             self.seen.lock().unwrap().push(request.clone());
-            let raw = if request.purpose == monoagens_core::ModelPurpose::Classify {
+            let raw = if request.purpose == monoharness_core::ModelPurpose::Classify {
                 r#"{"label":"note","rationale":"mock classify","score":0.0}"#.to_owned()
             } else {
                 r#"{"acts":[{"act":"think","thought":"mock reason","motivation":1,"confidence_0_20":10,"used_ids":[]}]}"#.to_owned()
             };
-            let output = if request.purpose == monoagens_core::ModelPurpose::Classify {
+            let output = if request.purpose == monoharness_core::ModelPurpose::Classify {
                 ModelOutput::Verdict(
-                    monoagens_lab::reason_seam::parse_classification_verdict(&raw).unwrap(),
+                    monoharness_lab::reason_seam::parse_classification_verdict(&raw).unwrap(),
                 )
             } else {
                 ModelOutput::ThoughtActs(
-                    monoagens_lab::reason_seam::parse_thought_output(&raw).unwrap(),
+                    monoharness_lab::reason_seam::parse_thought_output(&raw).unwrap(),
                 )
             };
             let usage = Some(TokenUsage {
@@ -1616,7 +1616,7 @@ fn mock_history_prompts_carry_trigger_and_capability() {
                 })
                 .collect(),
             checkpoint_group: None,
-            probes: vec![monoagens_lab::datasets::ExternalProbe {
+            probes: vec![monoharness_lab::datasets::ExternalProbe {
                 probe_id: "q".to_owned(),
                 percept: make_text_percept(
                     "user",
@@ -1647,14 +1647,14 @@ fn mock_history_prompts_carry_trigger_and_capability() {
         }
     }
 
-    let cfg = monoagens_store::load_core_config_or_default(None)
+    let cfg = monoharness_store::load_core_config_or_default(None)
         .unwrap()
         .config;
     for dataset in ["locomo", "longmemeval"] {
         let provider = RecordingProvider {
             seen: Mutex::new(Vec::new()),
         };
-        let mut guard = monoagens_lab::CostGuard::default();
+        let mut guard = monoharness_lab::CostGuard::default();
         let exec = execute_external_item_with_embedder(
             &item(dataset),
             &cfg,
@@ -1692,11 +1692,11 @@ fn mock_history_prompts_carry_trigger_and_capability() {
         }
         let classify = seen
             .iter()
-            .find(|r| r.purpose == monoagens_core::ModelPurpose::Classify)
+            .find(|r| r.purpose == monoharness_core::ModelPurpose::Classify)
             .map(text);
         let reason = seen
             .iter()
-            .find(|r| r.purpose == monoagens_core::ModelPurpose::Reason)
+            .find(|r| r.purpose == monoharness_core::ModelPurpose::Reason)
             .map(text);
         eprintln!(
             "{dataset} calls={} classify={}",
@@ -1735,7 +1735,7 @@ fn mock_history_prompts_carry_trigger_and_capability() {
 
 #[test]
 fn benchmark_model_profile_loads_from_toml_and_live_without_profile_refuses() {
-    use monoagens_lab::memory::RunProfile;
+    use monoharness_lab::memory::RunProfile;
 
     let prof = RunProfile::load_from_path(
         &workspace_root().join("lab/profiles/deepseek-v4.1-flash-high.toml"),
@@ -1749,7 +1749,7 @@ fn benchmark_model_profile_loads_from_toml_and_live_without_profile_refuses() {
     let tmp = TempDir::new().unwrap();
     let mut opts = suite_options(&tmp, "http://127.0.0.1:1".to_owned(), MemoryPhase::Pilot);
     opts.profile = None;
-    let err = monoagens_lab::memory::run_memory_suite(&opts)
+    let err = monoharness_lab::memory::run_memory_suite(&opts)
         .expect_err("live run without profile must refuse");
     assert!(
         err.to_string().contains("--profile"),
@@ -1759,8 +1759,8 @@ fn benchmark_model_profile_loads_from_toml_and_live_without_profile_refuses() {
 
 #[test]
 fn render_dry_run_blocks_live_run_on_empty_trigger_or_no_capabilities() {
-    use monoagens_lab::memory::{run_render_dry_run_gate, validate_rendered_dry_run_request};
-    use monoagens_protocol::{
+    use monoharness_lab::memory::{run_render_dry_run_gate, validate_rendered_dry_run_request};
+    use monoharness_protocol::{
         CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash,
     };
 
@@ -1802,7 +1802,7 @@ fn render_dry_run_blocks_live_run_on_empty_trigger_or_no_capabilities() {
             "Remember the code is 9912.",
         )],
         checkpoint_group: None,
-        probes: vec![monoagens_lab::datasets::ExternalProbe {
+        probes: vec![monoharness_lab::datasets::ExternalProbe {
             probe_id: "q1".to_owned(),
             percept: make_text_percept(
                 "user",
@@ -1832,7 +1832,7 @@ fn render_dry_run_blocks_live_run_on_empty_trigger_or_no_capabilities() {
         }],
     };
     let dir = tempfile::tempdir().expect("tempdir");
-    let cfg = monoagens_store::load_core_config_or_default(None)
+    let cfg = monoharness_store::load_core_config_or_default(None)
         .unwrap()
         .config;
     let written = run_render_dry_run_gate(&[("locomo".to_owned(), &item)], dir.path(), &cfg, 1)
@@ -1843,7 +1843,7 @@ fn render_dry_run_blocks_live_run_on_empty_trigger_or_no_capabilities() {
 
 #[test]
 fn metering_proxy_reads_headers_limits_and_usage_paths_from_config() {
-    use monoagens_lab::memory::{CallAttribution, MeteringProxy, MeteringProxyConfig, RunProfile};
+    use monoharness_lab::memory::{CallAttribution, MeteringProxy, MeteringProxyConfig, RunProfile};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
@@ -1931,7 +1931,7 @@ reasoning_tokens = "custom_usage.reasoning"
     let client = reqwest::blocking::Client::new();
     let mut headers = reqwest::header::HeaderMap::new();
     for (k, v) in (CallAttribution {
-        participant: "monoagens".to_owned(),
+        participant: "monoharness".to_owned(),
         dataset: "locomo".to_owned(),
         conversation: "conv-1".to_owned(),
         phase: "answer".to_owned(),
@@ -1965,7 +1965,7 @@ reasoning_tokens = "custom_usage.reasoning"
     assert_eq!(body["max_output_tokens"], json!(777));
 
     let ledger_raw = fs::read_to_string(&ledger_path).expect("ledger");
-    let entry: monoagens_lab::memory::LedgerEntry =
+    let entry: monoharness_lab::memory::LedgerEntry =
         serde_json::from_str(ledger_raw.lines().next().expect("line")).expect("parse ledger");
     assert_eq!(entry.cached_input_tokens, Some(60));
     assert_eq!(entry.reasoning_tokens, Some(10));
@@ -1973,7 +1973,7 @@ reasoning_tokens = "custom_usage.reasoning"
 
 #[test]
 fn standalone_render_dry_run_makes_no_network_calls_and_writes_summary_and_jsonl() {
-    use monoagens_lab::reason_seam::{Embedder, ScriptedEmbedder};
+    use monoharness_lab::reason_seam::{Embedder, ScriptedEmbedder};
     use std::net::TcpListener;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -2006,7 +2006,7 @@ fn standalone_render_dry_run_makes_no_network_calls_and_writes_summary_and_jsonl
     opts.judge_endpoint = None;
     opts.embedder = Some(Arc::new(embedder) as Arc<dyn Embedder>);
 
-    let outcome = monoagens_lab::memory::run_memory_suite(&opts).expect("dry run succeeds");
+    let outcome = monoharness_lab::memory::run_memory_suite(&opts).expect("dry run succeeds");
     stop.store(true, Ordering::SeqCst);
     monitor.join().expect("monitor");
 
@@ -2026,9 +2026,9 @@ fn standalone_render_dry_run_makes_no_network_calls_and_writes_summary_and_jsonl
 
 #[test]
 fn render_dry_run_renders_classify_with_event_and_condition_text() {
-    use monoagens_lab::memory::run_render_dry_run_gate_with_embedder;
-    use monoagens_lab::reason_seam::ScriptedEmbedder;
-    use monoagens_protocol::{
+    use monoharness_lab::memory::run_render_dry_run_gate_with_embedder;
+    use monoharness_lab::reason_seam::ScriptedEmbedder;
+    use monoharness_protocol::{
         CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash,
     };
 
@@ -2065,7 +2065,7 @@ fn render_dry_run_renders_classify_with_event_and_condition_text() {
         strata_key: "test".to_owned(),
         history,
         checkpoint_group: None,
-        probes: vec![monoagens_lab::datasets::ExternalProbe {
+        probes: vec![monoharness_lab::datasets::ExternalProbe {
             probe_id: "q1".to_owned(),
             percept: make_text_percept(
                 "user",
@@ -2096,7 +2096,7 @@ fn render_dry_run_renders_classify_with_event_and_condition_text() {
     };
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let cfg = monoagens_store::load_core_config_or_default(None)
+    let cfg = monoharness_store::load_core_config_or_default(None)
         .unwrap()
         .config;
     let written = run_render_dry_run_gate_with_embedder(

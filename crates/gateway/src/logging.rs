@@ -3,8 +3,8 @@
 use crate::sync_util::UnpoisonedMutexExt;
 use std::sync::{Arc, Mutex};
 
-use monoagens_protocol::Time;
-use monoagens_reason::{ModelCallRecord, ProviderSecrets, SecretString, redact_secrets};
+use monoharness_protocol::Time;
+use monoharness_reason::{ModelCallRecord, ProviderSecrets, SecretString, redact_secrets};
 use serde::{Deserialize, Serialize};
 
 /// Severity level for Gateway diagnostic entries.

@@ -3,7 +3,7 @@
 //! TUI can call them directly, so an attached and a local client behave the same.
 //!
 //! Admin methods never bypass a door: `turn.submit` enters through the same inbound path as
-//! any body (`Input::Percept`), and `config.apply` only edits `monoagens.toml` and reloads.
+//! any body (`Input::Percept`), and `config.apply` only edits `monoharness.toml` and reloads.
 
 use crate::sync_util::UnpoisonedMutexExt;
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,11 +11,11 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use monoagens_core::{Input, ModelPurpose};
-use monoagens_reason::model::catalog::{self, CatalogEntry};
-use monoagens_reason::model::discovery;
-use monoagens_reason::{ProviderSecrets, SecretString};
-use monoagens_protocol::{
+use monoharness_core::{Input, ModelPurpose};
+use monoharness_reason::model::catalog::{self, CatalogEntry};
+use monoharness_reason::model::discovery;
+use monoharness_reason::{ProviderSecrets, SecretString};
+use monoharness_protocol::{
     ActorId, ApprovalResolveParams, Audience, BodyId, CapabilityDescriptor, CapabilityFlags,
     ChannelId, OpaquePayload, Percept, PlaceId, Taint,
 };
@@ -150,7 +150,7 @@ pub struct GatewayOwner {
 #[derive(Default)]
 struct ApprovalsCache {
     /// Id of the last event folded into `entries` (`None` before the first poll).
-    last_id: Option<monoagens_protocol::EventId>,
+    last_id: Option<monoharness_protocol::EventId>,
     entries: Vec<crate::governance::PendingApprovalEntry>,
 }
 
@@ -365,7 +365,7 @@ impl GatewayOwner {
     pub async fn approvals_pending(
         &self,
     ) -> Result<Vec<crate::governance::PendingApprovalEntry>, AdminError> {
-        use monoagens_core::EventKind;
+        use monoharness_core::EventKind;
         use std::sync::atomic::Ordering;
         let mut cache = self.approvals.lock().await;
         let mut stale = cache.last_id.is_none();
@@ -1107,7 +1107,7 @@ impl GatewayOwner {
         Ok(json!({ "path": self.config_path.display().to_string(), "toml": raw }))
     }
 
-    /// `config.apply`: merges the JSON `patch` into `monoagens.toml` with `toml_edit` (a `.bak`
+    /// `config.apply`: merges the JSON `patch` into `monoharness.toml` with `toml_edit` (a `.bak`
     /// copy is written first, comments are preserved, `null` removes a key) and reloads only
     /// what changed: valve and live soul metadata (in the Core owner task), plugins (restart
     /// changed ones), and live model provider routes, while reporting any non-live changed keys
@@ -1145,7 +1145,7 @@ impl GatewayOwner {
             .await
     }
 
-    /// `config.reload`: re-reads `monoagens.toml` and `secrets.toml` from disk, validates
+    /// `config.reload`: re-reads `monoharness.toml` and `secrets.toml` from disk, validates
     /// fail-closed (never writing `.bak` or mutating live config/provider on error), and
     /// hot-reloads Valve/RBAC/Persons, [`PluginSupervisor`], and [`LiveModel`].
     pub async fn config_reload(&self) -> Result<ReloadReport, AdminError> {
@@ -1488,7 +1488,7 @@ fn write_secrets_doc_private(path: &std::path::Path, doc: &toml_edit::DocumentMu
     std::fs::rename(&tmp, path)
 }
 
-/// Applies a JSON merge `patch` to `monoagens.toml` on disk exactly like `config.apply` does
+/// Applies a JSON merge `patch` to `monoharness.toml` on disk exactly like `config.apply` does
 /// (`.bak` written first, comments preserved, `null` removes a key, validated before the write)
 /// but without reloading a running gateway. Used by a TUI that has no gateway yet.
 pub fn apply_config_patch_to_file(
@@ -1668,17 +1668,17 @@ fn collect_group_capabilities(
 }
 
 fn capability_risk_tier(flags: CapabilityFlags) -> &'static str {
-    match monoagens_valve::approvals::classify_action_risk(
+    match monoharness_valve::approvals::classify_action_risk(
         flags,
         false,
         false,
         Taint::Trusted,
         Default::default(),
     ) {
-        monoagens_valve::approvals::RiskTier::R0 => "R0",
-        monoagens_valve::approvals::RiskTier::R1 => "R1",
-        monoagens_valve::approvals::RiskTier::R2 => "R2",
-        monoagens_valve::approvals::RiskTier::R3 => "R3",
+        monoharness_valve::approvals::RiskTier::R0 => "R0",
+        monoharness_valve::approvals::RiskTier::R1 => "R1",
+        monoharness_valve::approvals::RiskTier::R2 => "R2",
+        monoharness_valve::approvals::RiskTier::R3 => "R3",
     }
 }
 

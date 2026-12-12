@@ -1871,7 +1871,7 @@
         "type": "object"
       },
       "Waist2Method": {
-        "description": "The twelve stateless JSON-RPC 2.0 methods defining Waist 2 (`monoagens.body.v1`).",
+        "description": "The twelve stateless JSON-RPC 2.0 methods defining Waist 2 (`monoharness.body.v1`).",
         "enum": [
           "body/discover",
           "body/heartbeat",
@@ -1891,11 +1891,11 @@
     }
   },
   "info": {
-    "description": "Waist 2 stateless JSON-RPC 2.0 wire contract for MonoAgens bodies.",
+    "description": "Waist 2 stateless JSON-RPC 2.0 wire contract for MonoHarness bodies.",
     "license": {
       "name": "Apache-2.0"
     },
-    "title": "monoagens.body.v1",
+    "title": "monoharness.body.v1",
     "version": "1.0.0"
   },
   "methods": [

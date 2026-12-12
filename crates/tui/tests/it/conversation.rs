@@ -5,13 +5,13 @@
 use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyModifiers};
-use monoagens_gateway::{GatewayConfig, ResolvedPaths};
-use monoagens_protocol::ActorId;
-use monoagens_tui::conv::{ConvAction, ConvEvent};
-use monoagens_tui::core::hitmap::HitTarget;
-use monoagens_tui::core::overlay::OverlayId;
-use monoagens_tui::turn::{ManualClock, TurnClock};
-use monoagens_tui::{
+use monoharness_gateway::{GatewayConfig, ResolvedPaths};
+use monoharness_protocol::ActorId;
+use monoharness_tui::conv::{ConvAction, ConvEvent};
+use monoharness_tui::core::hitmap::HitTarget;
+use monoharness_tui::core::overlay::OverlayId;
+use monoharness_tui::turn::{ManualClock, TurnClock};
+use monoharness_tui::{
     AppAction, ChatTimelineItem, HitRegions, LocalChatStore, SecretsUiSummary, TuiAppState,
     TuiEffects, TuiPreferences, render_to_buffer,
 };
@@ -27,7 +27,7 @@ fn make_app_state(dir: &TempDir) -> (TuiAppState, ManualClock) {
     std::fs::create_dir_all(&cfg_dir).expect("cfg dir");
     std::fs::create_dir_all(&data_dir).expect("data dir");
     let paths = ResolvedPaths {
-        config_path: cfg_dir.join("monoagens.toml"),
+        config_path: cfg_dir.join("monoharness.toml"),
         secrets_path: cfg_dir.join("secrets.toml"),
         data_dir,
     };

@@ -10,8 +10,8 @@ See `proposal.md` — Why. Current code, observed 2026-11-17:
 - `crates/protocol/src/facts.rs:256` (`VisibleScope::allows`) enforces `context.audience ⊆ item.audience`
   (when non-empty). Any probe whose audience contains an actor absent from ingested memory turns
   causes Core to hide those memories silently.
-- `crates/lab/Cargo.toml` depends on `monoagens-core`, `monoagens-protocol`, `monoagens-reason`,
-  and `monoagens-store` — it does **not** depend on `monoagens-gateway`. Semantic embedders
+- `crates/lab/Cargo.toml` depends on `monoharness-core`, `monoharness-protocol`, `monoharness-reason`,
+  and `monoharness-store` — it does **not** depend on `monoharness-gateway`. Semantic embedders
   (`EmbeddingGemma2Embedder`, `EmbeddingGemma300mEmbedder`, `OpenAiEmbedder`, plus test/fallback
   `HashEmbedder`, `NoneEmbedder`, `ScriptedEmbedder`) live in `crates/reason/src/embed/`. Note
   that local `EmbeddingGemma 2` weights are not shipped in the repo today.
@@ -20,7 +20,7 @@ See `proposal.md` — Why. Current code, observed 2026-11-17:
 - `lab/adapters/` is a Python project (`pyproject.toml`) for baseline frameworks and local scoring helpers.
 
 Constraints: Lab default suites open no network and call no paid model (`core-and-lab` task 17.3).
-`lab/scenarios/sealed/` is never read. Waist-2 (`monoagens.body.v1`) and Core privacy/cognitive rules
+`lab/scenarios/sealed/` is never read. Waist-2 (`monoharness.body.v1`) and Core privacy/cognitive rules
 stay untouched. Only the owner authorizes `--live` runs and license clearances.
 
 ## Owner Design Decisions (2026-11-17 `/grill-me`)
@@ -34,7 +34,7 @@ stay untouched. Only the owner authorizes `--live` runs and license clearances.
    of `exploretom` (`exact_match_acc`), bringing `standard_benchmark_registry()` to **23 external
    entries** + 1 local `tool_rag_scaling`.
 3. **Component embedder probes (`reason::Embedder`):** Rename from any "Waist-2/Gateway" wording to
-   a component probe lane using `monoagens-reason`'s `Embedder` trait directly. Non-conversational
+   a component probe lane using `monoharness-reason`'s `Embedder` trait directly. Non-conversational
    `multilexnorm` (`ind` + `ind_eng`) and `indocollex` (`MIT`) are `not_mappable` for Core behavioral
    runs and execute as `embedder_probe` (`twin_retrieval_r1_256d`). Non-fixture runs reject
    `HashEmbedder`, `NoneEmbedder`, and `ScriptedEmbedder`, and emit `not_scored` if semantic weights/config
@@ -50,7 +50,7 @@ stay untouched. Only the owner authorizes `--live` runs and license clearances.
    `group_mem_bench` by flagging cross-channel items as `privacy_conflict` in `GoldBook` (scored
    separately for honest privacy refusal alongside raw benchmark accuracy), backed by mandatory
    per-dataset visibility tests.
-5. **Machine-pinned manifest (`datasets pin`):** Add owner-run `monoagens-lab datasets pin [ids]` to
+5. **Machine-pinned manifest (`datasets pin`):** Add owner-run `monoharness-lab datasets pin [ids]` to
    resolve GitHub/HF commit SHAs, file sizes, and LFS hashes directly from APIs into
    `lab/datasets.manifest.toml`; Task 6.2 never hand-types or guesses SHAs/sizes.
 6. **Aligned `R-52` metrics & `R-54` splits:** Align `benchmark.rs` metric names (`abstention_acc`,
@@ -75,14 +75,14 @@ stay untouched. Only the owner authorizes `--live` runs and license clearances.
 **Goals:**
 - Pinned, license-gated, checksum-verified external datasets with zero agent-guessed hashes.
 - `VisibleScope`-verified `Converter -> (Vec<ExternalItem>, GoldBook)` and `reason::EmbedderProbe`
-  lanes without modifying `monoagens-core` behavior or Waist-2 protocol contracts.
+  lanes without modifying `monoharness-core` behavior or Waist-2 protocol contracts.
 - Preflight-budgeted `--live` runs and strictly aligned official metrics with cluster CIs,
   contamination tags, and explicit gap reporting.
 
 **Non-Goals:**
 - Running external baseline harnesses (Mem0, Letta, ...) on external datasets in this change.
 - Packaging or bundling local `EmbeddingGemma 2` weights inside the repo (owner supplies model path/provider).
-- Altering `monoagens-core` cognitive rules or tuning `prior` from `ScenarioSet::External`.
+- Altering `monoharness-core` cognitive rules or tuning `prior` from `ScenarioSet::External`.
 
 ## Decisions
 
@@ -91,7 +91,7 @@ stay untouched. Only the owner authorizes `--live` runs and license clearances.
 Owner ruling (2026-11-17): the project is internal for now, so license clearances and recorded
 checksums must not be published. The working manifest `lab/datasets.manifest.toml` is git-ignored;
 the repository tracks `lab/datasets.manifest.example.toml` (same entries, every license `pending`,
-no owner checksums). `monoagens-lab datasets init` copies the template to the local path and never
+no owner checksums). `monoharness-lab datasets init` copies the template to the local path and never
 overwrites. Default tests and the registry↔manifest check run against the template, so a fresh
 clone builds and tests cleanly. Trade-off: checksums are not shared through git; reproducibility
 rests on the manifest digest written into every run record and on the owner backing up the local
@@ -119,11 +119,11 @@ forbids training and public playground logging) for `--live`, the owner verifies
 
 ### 3. Machine pinning (`datasets pin`) and atomic fetch (`datasets fetch`)
 
-- `monoagens-lab datasets pin [ids]` (owner-run only): queries GitHub/Hugging Face APIs via blocking
+- `monoharness-lab datasets pin [ids]` (owner-run only): queries GitHub/Hugging Face APIs via blocking
   `reqwest` to resolve exact HEAD commit SHAs, file lists, byte sizes, and HF LFS SHA-256 pointers,
   writing them cleanly into `lab/datasets.manifest.toml` without downloading corpus data. Never
   hand-written by agents/workers.
-- `monoagens-lab datasets fetch [ids]` (owner-run only): downloads cleared datasets into
+- `monoharness-lab datasets fetch [ids]` (owner-run only): downloads cleared datasets into
   `lab/datasets/<path>/.partial/`, checks SHA-256 and size, extracts deterministically if needed,
   and renames atomically (with `--record-checksums` once for repos without upstream SHA-256).
 - `lab/datasets/` is git-ignored. No other Lab command or default test opens network connections.
@@ -168,9 +168,9 @@ missing (`+60,000 ms`/stage on `dyntom`; `+60,000 ms`/chunk `ActorId("stream_sou
 `memory_agent_bench` stripping `"Please memorize it..."`); cloned post-ingestion checkpoints for
 multi-probe items.
 
-**Component `EmbedderProbe` lane (`monoagens-reason::Embedder`):**
+**Component `EmbedderProbe` lane (`monoharness-reason::Embedder`):**
 Non-conversational `multilexnorm` (`ind` + `ind_eng`) and `indocollex` implement `EmbedderProbe`
-calling `monoagens-reason::Embedder` directly (zero `gateway` dependency, zero Waist-2 protocol
+calling `monoharness-reason::Embedder` directly (zero `gateway` dependency, zero Waist-2 protocol
 involvement, zero invented `Percept`s). Non-fixture runs MUST reject `HashEmbedder`, `NoneEmbedder`,
 and `ScriptedEmbedder` with an explicit error, and mark the dataset `not_scored` (`embedder_unconfigured`)
 when local semantic model weights (`EmbeddingGemma 2` or configured semantic embedder) are absent.
@@ -207,27 +207,27 @@ apply across all clustered sets (`locomo`, `memory_agent_bench`, `group_mem_benc
   not_scored, unavailable, not_mappable, unverified}` and `contamination_risk`. (`multilexnorm` and
   `indocollex` occupy 1 row each in `embedder_probe` with `core_applicability = "not_mappable"`.)
 - **`--live` Cost Guard & Lab-Side Scripted History Loading:**
-  - Before any `--live` external dataset starts, `monoagens-lab benchmark --live` runs a deterministic
+  - Before any `--live` external dataset starts, `monoharness-lab benchmark --live` runs a deterministic
     **scripted preflight simulation** over the selected sample to print estimated history percepts,
     simulated Gate wake count, probe calls, judge calls, and worst-case USD cost, requiring an
     explicit `--max-cost-usd` (`CostGuard`) budget cap that stops the run cleanly if exceeded.
   - *Superseded by Decision 8 (owner, 2026-11-18):* static history used to load through a
     Lab-side `ScriptedModelProvider` (`scripted_silent`). Live runs now load history through the
-    full MonoAgens with the live model; the scripted provider remains only for the preflight
+    full MonoHarness with the live model; the scripted provider remains only for the preflight
     estimate and offline tests.
 
-### 8. Owner revision 2026-11-18: full MonoAgens, per-category suites, cache telemetry
+### 8. Owner revision 2026-11-18: full MonoHarness, per-category suites, cache telemetry
 
 The first live pilot showed two faults: the Lab replaced the soul's prompt with the whole history
 plus the question (`framework.rs` `build_probe_soul_prompt`, and a JSON dump of `plan.sections`
 instead of the production renderer), and history loaded through a scripted silent model. Both
-mean the pilot measured the model reading a transcript, not MonoAgens. Owner rulings:
+mean the pilot measured the model reading a transcript, not MonoHarness. Owner rulings:
 
-- **Full MonoAgens only.** Live runs drive every percept, history included, through the core's
-  loop with the live model; prompts are rendered with `monoagens_reason::render_context_plan_with`
+- **Full MonoHarness only.** Live runs drive every percept, history included, through the core's
+  loop with the live model; prompts are rendered with `monoharness_reason::render_context_plan_with`
   and outputs parsed with `parse_thought_output` under the strict ThoughtBatch schema, as in
   production; answers are the core's dispatched `Act` payloads. All mechanisms on, production
-  prior, EmbeddingGemma 2, real store. `RunRecord.monoagens_mode = "full"`; any deviation marks
+  prior, EmbeddingGemma 2, real store. `RunRecord.monoharness_mode = "full"`; any deviation marks
   the run invalid. `--live-full-history` and `scripted_silent` are removed from live runs.
 - **One category per suite.** `--suite memory|prospective|timing|group|tom|indonesian|security`,
   each with its own run directory and report; `--suite standard` only indexes the latest

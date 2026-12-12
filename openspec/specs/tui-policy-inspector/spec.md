@@ -14,10 +14,10 @@ TBD - created by archiving change tui-governance-observability. Update Purpose a
 - **THEN** `policy.get` returns that toggle as off and `/policy` lists it as off and offers no edit key.
 
 ### Requirement: Matches the CLI Inspector
-The content of `/policy` SHALL be produced from the same `PolicyReport` data as `monoagens inspector`, including all 8 `[valve]` rule toggle states.
+The content of `/policy` SHALL be produced from the same `PolicyReport` data as `monoharness inspector`, including all 8 `[valve]` rule toggle states.
 
 #### Scenario: Same rules as the CLI
-- **WHEN** both `/policy` and `monoagens inspector` are run against the same configuration and data directory
+- **WHEN** both `/policy` and `monoharness inspector` are run against the same configuration and data directory
 - **THEN** the set of Cedar rule identifiers and all 8 Valve rule toggle states listed are identical.
 
 ### Requirement: Rule Source Text

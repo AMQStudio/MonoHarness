@@ -7,10 +7,10 @@ TBD - created by archiving change tui-foundation. Update Purpose after archive.
 ## Requirements
 
 ### Requirement: One Gateway per Data Directory
-MonoAgens SHALL hold an exclusive lock `<data_dir>/gateway.lock` for the life of any process that hosts a gateway, and a process that cannot take the lock SHALL NOT boot a second gateway on that data directory.
+MonoHarness SHALL hold an exclusive lock `<data_dir>/gateway.lock` for the life of any process that hosts a gateway, and a process that cannot take the lock SHALL NOT boot a second gateway on that data directory.
 
 #### Scenario: Second host is refused or attaches
-- **WHEN** `monoagens serve` is running on a data directory and a second `monoagens serve` starts on the same directory
+- **WHEN** `monoharness serve` is running on a data directory and a second `monoharness serve` starts on the same directory
 - **THEN** the second process exits non-zero with a message naming the holder's pid, and the first process keeps running with one queue consumer.
 
 #### Scenario: Lock is released on exit
@@ -39,10 +39,10 @@ The admin socket SHALL implement `status`, `config.get`, `config.apply`, `plugin
 - **THEN** a `.bak` of the previous file exists, the file contains the new value with unrelated comments preserved, and the next turn runs under the new valve setting without a restart.
 
 ### Requirement: One Client Interface with Two Implementations
-The TUI SHALL reach the gateway only through a `GatewayClient` trait with an in-process implementation (the TUI hosts the gateway and also serves the socket) and a socket implementation (attached to `monoagens serve` or another TUI).
+The TUI SHALL reach the gateway only through a `GatewayClient` trait with an in-process implementation (the TUI hosts the gateway and also serves the socket) and a socket implementation (attached to `monoharness serve` or another TUI).
 
 #### Scenario: Attach to a running serve
-- **WHEN** `monoagens serve` is running and the user starts the TUI on the same data directory
+- **WHEN** `monoharness serve` is running and the user starts the TUI on the same data directory
 - **THEN** the TUI attaches without booting a gateway, shows the daemon's plugins and state, and a message sent in the TUI is answered with its `chat.speak` delivered to the attached TUI.
 
 ### Requirement: Detaching Leaves the Daemon Running
@@ -57,4 +57,4 @@ Closing an attached TUI SHALL close only its connection; the daemon and its plug
 
 #### Scenario: Cancel a slow scripted model call
 - **WHEN** a turn is waiting on a scripted provider that delays its answer and `turn.cancel` is called
-- **THEN** the turn ends within 1 s, the event log contains a model failure with reason `cancelled_by_owner`, `monoagens replay` of that log reproduces identical decisions, and a second `turn.cancel` returns `cancelled: false`.
+- **THEN** the turn ends within 1 s, the event log contains a model failure with reason `cancelled_by_owner`, `monoharness replay` of that log reproduces identical decisions, and a second `turn.cancel` returns `cancelled: false`.

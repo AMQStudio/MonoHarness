@@ -10,7 +10,7 @@ use cedar_policy::{
     PolicySet, Request, RestrictedExpression, Schema, ValidationMode, Validator,
 };
 use cedar_policy_symcc::{CedarSymCompiler, CompiledPolicySet, solver::LocalSolver};
-use monoagens_protocol::{ActorId, CapabilityFlags, CapabilityId, PlaceId};
+use monoharness_protocol::{ActorId, CapabilityFlags, CapabilityId, PlaceId};
 use serde::{Deserialize, Serialize};
 
 use crate::roles::AttestedRoles;

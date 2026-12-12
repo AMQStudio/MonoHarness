@@ -1,8 +1,8 @@
-//! `monoagens-gateway`: single-owner async Tokio runtime bridging Waist-2 bodies,
+//! `monoharness-gateway`: single-owner async Tokio runtime bridging Waist-2 bodies,
 //! versioned configuration, isolated secrets, stateless model providers, canonical
 //! `κ(b, a)` identity linking, scope-keyed `BLAKE3` attachment custody, pre-queue
 //! `EmbeddingGemma 2` + `Tool RAG` indexing, and honest `R-47` lifecycle cues into
-//! synchronous [`monoagens_core::Core`].
+//! synchronous [`monoharness_core::Core`].
 
 #![forbid(unsafe_code)]
 

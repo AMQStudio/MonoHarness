@@ -1,4 +1,4 @@
-//! Standalone black-box Waist-1 / Waist-2 conformance TCK runner (`monoagens-conformance`).
+//! Standalone black-box Waist-1 / Waist-2 conformance TCK runner (`monoharness-conformance`).
 //!
 //! Executes Body TCK checks (`B-MUST-01..07`, `B-SHOULD-01..03`, `B-MAY-01`) over real
 //! NDJSON `stdio` JSON-RPC 2.0 against a spawned child body without in-memory shortcuts,
@@ -14,7 +14,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActionExecuteParams, ActionExecuteResult, ActionId, ActionReceiptParams, ActionReceiptResult,
     ActorId, ApprovalResolveParams, ApprovalResolveResult, Audience, BlobGetParams, BlobGetResult,
     BlobPutParams, BlobPutResult, BodyDiscoverParams, BodyDiscoverResult, BodyHeartbeatParams,
@@ -184,7 +184,7 @@ impl ChildRpcSession {
             c
         };
 
-        cmd.env("MONOAGENS_BODY_STATE_DIR", state_dir)
+        cmd.env("MONOHARNESS_BODY_STATE_DIR", state_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -487,7 +487,7 @@ fn check_result(
     }
 }
 
-fn is_method_not_found(err: &monoagens_protocol::Waist2Error) -> bool {
+fn is_method_not_found(err: &monoharness_protocol::Waist2Error) -> bool {
     err.code == METHOD_NOT_FOUND_CODE
 }
 
@@ -1907,7 +1907,7 @@ fn run_b_should_02(session: &mut ChildRpcSession, probe: &ProbeTarget) -> Confor
 
     let mut headers = Waist2Headers::new("tck-b-should-02-timing");
     headers.meta.insert(
-        "org.monoagens.delivery_probe".to_owned(),
+        "org.monoharness.delivery_probe".to_owned(),
         MetaValue::Bool(true),
     );
     let params = ActionExecuteParams {
@@ -2247,7 +2247,7 @@ impl CoreProbeSession {
             c
         };
 
-        cmd.env("MONOAGENS_CORE_STATE_DIR", state_dir)
+        cmd.env("MONOHARNESS_CORE_STATE_DIR", state_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

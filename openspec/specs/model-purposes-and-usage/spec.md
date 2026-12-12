@@ -7,7 +7,7 @@ TBD - created by archiving change model-provider-catalog. Update Purpose after a
 ## Requirements
 
 ### Requirement: Optional Model per Purpose
-When `[model.purposes.<purpose>]` names a provider and model, MonoAgens SHALL use it for calls of that purpose and the `[model]` pair for all others; the setting SHALL be absent by default.
+When `[model.purposes.<purpose>]` names a provider and model, MonoHarness SHALL use it for calls of that purpose and the `[model]` pair for all others; the setting SHALL be absent by default.
 
 #### Scenario: Classify uses a small model
 - **WHEN** `[model.purposes.classify]` sets model `small` and the soul makes a classify call and a reasoning call

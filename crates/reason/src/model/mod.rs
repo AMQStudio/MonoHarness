@@ -3,8 +3,8 @@
 
 use core::fmt;
 
-use monoagens_core::{Input, ModelPurpose};
-use monoagens_protocol::{ClassificationVerdict, EventId};
+use monoharness_core::{Input, ModelPurpose};
+use monoharness_protocol::{ClassificationVerdict, EventId};
 use serde::{Deserialize, Serialize};
 
 use crate::attachments::ResolvedAttachment;

@@ -5,7 +5,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use monoagens_protocol::Time;
+use monoharness_protocol::Time;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 struct QueueEntry<T> {

@@ -4,14 +4,14 @@
 use std::hint::black_box;
 
 use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
-use monoagens_core::{
+use monoharness_core::{
     Core, CoreConfig, EventKind, EventRecord, LogSeq, MemStore, NumericFeatures,
     SnapshotCheckpoint, Store, StoreError,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, Audience, EmbeddingTag, EventId, OpaquePayload, OriginActor, PlaceId, Taint, Time,
 };
-use monoagens_store::{
+use monoharness_store::{
     BruteForceFlatIndex, HnswRsVectorIndex, IdBitmap, UsearchQuantization, UsearchVectorIndex,
     VectorIndex,
 };

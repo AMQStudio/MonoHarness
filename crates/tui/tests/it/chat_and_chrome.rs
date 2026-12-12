@@ -5,15 +5,15 @@
 use std::path::PathBuf;
 
 use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use monoagens_gateway::{
+use monoharness_gateway::{
     GatewayConfig, InteractionKind, InteractionSession, InteractionState, PluginKind,
     ResolvedPaths, load_config_file, parse_config_str,
 };
-use monoagens_protocol::ActorId;
-use monoagens_tui::core::hitmap::HitTarget;
-use monoagens_tui::conv::{LastTurn, TurnStatus};
-use monoagens_tui::turn::ManualClock;
-use monoagens_tui::{
+use monoharness_protocol::ActorId;
+use monoharness_tui::core::hitmap::HitTarget;
+use monoharness_tui::conv::{LastTurn, TurnStatus};
+use monoharness_tui::turn::ManualClock;
+use monoharness_tui::{
     AppAction, ChatTimelineItem, HitRegions, IconMode, LocalChatStore, MessageLayout, MotionMode,
     PendingAttachmentKind, PluginUiEntry, PluginUiState, SecretsUiSummary, ShimmerMode,
     SidebarMode, ThemePreset, TuiAppState, TuiEffects, TuiPreferences, parse_image_dimensions,
@@ -31,7 +31,7 @@ fn make_state(dir: &TempDir) -> (TuiAppState, ManualClock) {
     std::fs::create_dir_all(&cfg_dir).expect("config dir");
     std::fs::create_dir_all(&data_dir).expect("data dir");
     let paths = ResolvedPaths {
-        config_path: cfg_dir.join("monoagens.toml"),
+        config_path: cfg_dir.join("monoharness.toml"),
         secrets_path: cfg_dir.join("secrets.toml"),
         data_dir,
     };
@@ -79,7 +79,7 @@ fn slash_menu_scrolls_to_last_command_supports_wheel_and_click_and_lists_reload_
     assert_eq!(reload.usage, "/reload");
     assert_eq!(
         reload.description,
-        "Reload monoagens.toml, RBAC, plugins, and provider live"
+        "Reload monoharness.toml, RBAC, plugins, and provider live"
     );
 
     type_str(&mut state, "/");
@@ -198,7 +198,7 @@ fn viewport_responsiveness_narrow_short_tiny_and_clean_chrome_glyphs() {
     state.plugins.push(PluginUiEntry {
         id: "whatsapp".into(),
         kind: PluginKind::Adapter,
-        tier: monoagens_gateway::PluginTier::Production,
+        tier: monoharness_gateway::PluginTier::Production,
         enabled: true,
         installed: true,
         state: PluginUiState::Running,
@@ -342,7 +342,7 @@ fn terminal_theme_default_honest_empty_sidebar_chats_picker_and_offline_mode() {
     // 1. Default theme is Terminal (Color::Reset canvas) and sidebar starts Closed.
     assert_eq!(state.prefs.theme, ThemePreset::Terminal);
     assert_eq!(state.prefs.sidebar, SidebarMode::Closed);
-    let pal = monoagens_tui::ThemePalette::for_preset_with_no_color(ThemePreset::Terminal, false);
+    let pal = monoharness_tui::ThemePalette::for_preset_with_no_color(ThemePreset::Terminal, false);
     assert_eq!(pal.bg, ratatui::style::Color::Reset);
     assert_eq!(pal.fg, ratatui::style::Color::Reset);
     assert_eq!(pal.modal_bg, ratatui::style::Color::Reset);
@@ -537,8 +537,8 @@ fn setup_wizard_supports_unlisted_custom_provider_endpoint_and_saves_named_custo
     );
     assert!(state.wizard.is_none());
 
-    // Verify `[providers.custom.palepale]` & `[model]` written to monoagens.toml, key to secrets.toml.
-    let cfg_disk = std::fs::read_to_string(&state.paths.config_path).expect("read monoagens.toml");
+    // Verify `[providers.custom.palepale]` & `[model]` written to monoharness.toml, key to secrets.toml.
+    let cfg_disk = std::fs::read_to_string(&state.paths.config_path).expect("read monoharness.toml");
     assert!(
         cfg_disk.contains("[providers.custom.palepale]"),
         "expected named custom provider table: {cfg_disk}"
@@ -561,8 +561,8 @@ fn setup_wizard_supports_unlisted_custom_provider_endpoint_and_saves_named_custo
 
 #[test]
 fn effort_slash_command_default_rbac_roles_rbac_subtab_clicks_and_clean_settings_rail() {
-    use monoagens_tui::views::rbac::RbacSubTab;
-    use monoagens_tui::{SettingsTab, ThemePalette};
+    use monoharness_tui::views::rbac::RbacSubTab;
+    use monoharness_tui::{SettingsTab, ThemePalette};
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
 
@@ -574,7 +574,7 @@ fn effort_slash_command_default_rbac_roles_rbac_subtab_clicks_and_clean_settings
     let _ = state.execute_slash_command("/effort high");
     assert_eq!(
         state.gateway_cfg.model.reasoning_effort,
-        Some(monoagens_reason::ReasoningEffort::High)
+        Some(monoharness_reason::ReasoningEffort::High)
     );
     let _ = state.execute_slash_command("/effort auto");
     assert_eq!(state.gateway_cfg.model.reasoning_effort, None);

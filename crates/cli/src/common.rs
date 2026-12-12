@@ -2,19 +2,19 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use monoagens_gateway::{
+use monoharness_gateway::{
     Clock, CueRecorder, DiagnosticSink, DoorController, EmbedBackendKind, GatewayConfig,
     GatewayOptions, GatewayRuntime, GatewaySeams, LoadedGatewayEnv, ResolvedPaths, SystemClock,
     ValveDoorController, load_approval_secrets, load_or_init_gateway_env,
     resolve_approval_mac_key, resolve_paths,
 };
-use monoagens_protocol::ActorId;
-use monoagens_reason::{LocalEmbedSidecar, ModelProvider};
-use monoagens_store::{SegmentedStore, StoreConfig};
-use monoagens_valve::Valve;
+use monoharness_protocol::ActorId;
+use monoharness_reason::{LocalEmbedSidecar, ModelProvider};
+use monoharness_store::{SegmentedStore, StoreConfig};
+use monoharness_valve::Valve;
 use serde::Serialize;
 
-pub(crate) use monoagens_gateway::governance::{
+pub(crate) use monoharness_gateway::governance::{
     build_valve_config, build_valve_snapshot, owner_actor_from_cfg,
 };
 
@@ -24,7 +24,7 @@ pub(crate) fn load_paths(
     let paths = resolve_paths(config_path).map_err(|e| e.to_string())?;
     let cfg = if paths.config_path.exists() {
         Some(
-            monoagens_gateway::load_config_file(&paths.config_path, &paths.secrets_path)
+            monoharness_gateway::load_config_file(&paths.config_path, &paths.secrets_path)
                 .map_err(|e| e.to_string())?,
         )
     } else {
@@ -112,7 +112,7 @@ pub(crate) fn maybe_start_embed_sidecar(
         .endpoint_url
         .as_deref()
         .is_some_and(|s| !s.trim().is_empty())
-        || std::env::var("MONOAGENS_EMBED_ENDPOINT").is_ok_and(|s| !s.trim().is_empty())
+        || std::env::var("MONOHARNESS_EMBED_ENDPOINT").is_ok_and(|s| !s.trim().is_empty())
     {
         return Ok(None);
     }
@@ -247,7 +247,7 @@ where
 
     let clock = Arc::new(SystemClock::new());
     let diagnostics = DiagnosticSink::new(&loaded.secrets);
-    let attachments = monoagens_gateway::open_attachment_seam(
+    let attachments = monoharness_gateway::open_attachment_seam(
         &store_dir,
         Some(&loaded.paths.secrets_path),
         clock.clone(),

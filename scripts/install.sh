@@ -69,8 +69,8 @@ detect_target() {
 
 link_aliases() {
   local bin_dir="$1"
-  ln -sf "${bin_dir}/monoagens" "${bin_dir}/mono"
-  ln -sf "${bin_dir}/monoagens" "${bin_dir}/monoharness"
+  ln -sf "${bin_dir}/monoharness" "${bin_dir}/mono"
+  ln -sf "${bin_dir}/monoharness" "${bin_dir}/monoharness"
 }
 
 # Returns 0 only when SHA256SUMS.txt has a well-formed entry for the asset and
@@ -141,13 +141,13 @@ install_prebuilt() {
 
   tar -xzf "${tmpdir}/${asset}" -C "$tmpdir"
   local bin_path
-  bin_path="$(find "$tmpdir" -maxdepth 3 -type f -name 'monoagens' | head -n 1 || true)"
+  bin_path="$(find "$tmpdir" -maxdepth 3 -type f -name 'monoharness' | head -n 1 || true)"
   [[ -n "$bin_path" ]] || return 1
 
   mkdir -p "$INSTALL_DIR"
-  install -m 755 "$bin_path" "${INSTALL_DIR}/monoagens"
+  install -m 755 "$bin_path" "${INSTALL_DIR}/monoharness"
   link_aliases "$INSTALL_DIR"
-  info "Installed MonoHarness ${tag} to ${INSTALL_DIR} (mono, monoharness, monoagens)."
+  info "Installed MonoHarness ${tag} to ${INSTALL_DIR} (mono, monoharness, monoharness)."
   return 0
 }
 
@@ -171,12 +171,12 @@ install_from_source() {
     git clone --depth 1 "https://github.com/${REPO}.git" "$SRC_DIR"
   fi
 
-  info "Building release binary (monoagens-cli)..."
-  cargo build --release --manifest-path "${SRC_DIR}/Cargo.toml" -p monoagens-cli
+  info "Building release binary (monoharness-cli)..."
+  cargo build --release --manifest-path "${SRC_DIR}/Cargo.toml" -p monoharness-cli
   mkdir -p "$INSTALL_DIR"
-  install -m 755 "${SRC_DIR}/target/release/monoagens" "${INSTALL_DIR}/monoagens"
+  install -m 755 "${SRC_DIR}/target/release/monoharness" "${INSTALL_DIR}/monoharness"
   link_aliases "$INSTALL_DIR"
-  info "Built & installed MonoHarness from source to ${INSTALL_DIR} (mono, monoharness, monoagens)."
+  info "Built & installed MonoHarness from source to ${INSTALL_DIR} (mono, monoharness, monoharness)."
 }
 
 main() {

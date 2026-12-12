@@ -2,8 +2,8 @@
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
-use monoagens_protocol::{ActorId, Audience, PlaceId, Taint, Time, VisibleScope};
-use monoagens_valve::RbacConfig;
+use monoharness_protocol::{ActorId, Audience, PlaceId, Taint, Time, VisibleScope};
+use monoharness_valve::RbacConfig;
 
 #[derive(Debug, Arbitrary)]
 struct RbacInput {

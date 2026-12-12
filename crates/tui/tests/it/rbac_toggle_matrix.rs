@@ -5,23 +5,23 @@
 //! `Custom patterns` inline `TextInput` paste isolation, and attached-mode config sync.
 
 use crossterm::event::{KeyCode, KeyModifiers};
-use monoagens_gateway::{ResolvedPaths, load_config_file, parse_config_str};
-use monoagens_protocol::ActorId;
-use monoagens_tui::core::hitmap::{HitMap, HitTarget};
-use monoagens_tui::core::overlay::WidgetOutcome;
-use monoagens_tui::core::theme::{ThemePalette, ThemePreset};
-use monoagens_tui::settings_runtime::SettingsEvent;
-use monoagens_tui::views::rbac::catalog::{CapabilityCatalog, CapabilityEntry, CapabilityFlagsInfo};
-use monoagens_tui::views::rbac::matrix::{
+use monoharness_gateway::{ResolvedPaths, load_config_file, parse_config_str};
+use monoharness_protocol::ActorId;
+use monoharness_tui::core::hitmap::{HitMap, HitTarget};
+use monoharness_tui::core::overlay::WidgetOutcome;
+use monoharness_tui::core::theme::{ThemePalette, ThemePreset};
+use monoharness_tui::settings_runtime::SettingsEvent;
+use monoharness_tui::views::rbac::catalog::{CapabilityCatalog, CapabilityEntry, CapabilityFlagsInfo};
+use monoharness_tui::views::rbac::matrix::{
     CUSTOM_DOMAIN_ID, apply_rbac_patch_to_toml, capability_state, evaluate_inspector, group_state,
     toggle_capability_patch_with_catalog, toggle_group_patch_with_catalog,
 };
-use monoagens_tui::views::rbac::{RbacAction, RbacPaneFocus, RbacViewState, ToggleState};
-use monoagens_tui::{
+use monoharness_tui::views::rbac::{RbacAction, RbacPaneFocus, RbacViewState, ToggleState};
+use monoharness_tui::{
     LocalChatStore, PluginUiEntry, PluginUiState, SecretsUiSummary, SettingsTab, TuiAppState,
     TuiPreferences,
 };
-use monoagens_valve::rbac::{RbacConfig, RoleDefinition};
+use monoharness_valve::rbac::{RbacConfig, RoleDefinition};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -134,10 +134,10 @@ fn parse_rbac_from_toml(toml_src: &str) -> RbacConfig {
     let dir = TempDir::new().expect("tempdir");
     let cfg = parse_config_str(
         toml_src,
-        &dir.path().join("monoagens.toml"),
+        &dir.path().join("monoharness.toml"),
         &dir.path().join("secrets.toml"),
     )
-    .expect("valid monoagens.toml");
+    .expect("valid monoharness.toml");
     cfg.rbac.expect("parsed rbac section")
 }
 
@@ -352,7 +352,7 @@ fn attached_mode_settings_syncs_rbac_from_config_get_and_capabilities_list() {
     std::fs::create_dir_all(&cfg_dir).unwrap();
     std::fs::create_dir_all(&data_dir).unwrap();
     let paths = ResolvedPaths {
-        config_path: cfg_dir.join("monoagens.toml"),
+        config_path: cfg_dir.join("monoharness.toml"),
         secrets_path: cfg_dir.join("secrets.toml"),
         data_dir,
     };
@@ -369,8 +369,8 @@ fn attached_mode_settings_syncs_rbac_from_config_get_and_capabilities_list() {
     );
     state.plugins = vec![PluginUiEntry {
         id: "whatsapp".into(),
-        kind: monoagens_gateway::PluginKind::Adapter,
-        tier: monoagens_gateway::PluginTier::Production,
+        kind: monoharness_gateway::PluginKind::Adapter,
+        tier: monoharness_gateway::PluginTier::Production,
         enabled: true,
         installed: true,
         state: PluginUiState::Running,
@@ -427,11 +427,11 @@ deny = []
 
 #[test]
 fn role_delete_refuses_referenced_roles_and_full_rbac_toml_roundtrips() {
-    use monoagens_tui::views::rbac::matrix::role_reference_reason;
-    use monoagens_valve::rbac::{ApprovalMode, RoleTier};
+    use monoharness_tui::views::rbac::matrix::role_reference_reason;
+    use monoharness_valve::rbac::{ApprovalMode, RoleTier};
 
     let dir = TempDir::new().expect("temp dir");
-    let full = monoagens_gateway::parse_config_str(
+    let full = monoharness_gateway::parse_config_str(
         r#"version = 1
 [roles]
 fallback = "guest-plus"
@@ -451,7 +451,7 @@ deny = []
 actor_id = "per_a"
 roles = ["family"]
 "#,
-        &dir.path().join("monoagens.toml"),
+        &dir.path().join("monoharness.toml"),
         &dir.path().join("secrets.toml"),
     )
     .expect("parse full rbac");

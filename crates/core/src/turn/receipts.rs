@@ -1,7 +1,7 @@
 //! Receipt and action-cancellation turn execution and expectation reconciliation.
 
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActionId, ActorId, Audience, ExpectKind, OpaquePayload, OriginActor,
     PlaceId, ReceiptOutcome, Taint, TerminationReason, Time,
 };
@@ -31,7 +31,7 @@ use super::wake::flush_deferred_dependents;
 
 pub(super) fn handle_receipt_input<S: Store>(
     core: &mut Core<S>,
-    receipt: monoagens_protocol::Receipt,
+    receipt: monoharness_protocol::Receipt,
     now: Time,
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
@@ -368,7 +368,7 @@ pub(super) fn handle_cancel_action_input<S: Store>(
         }),
     );
     append_and_apply(core, verdict)?;
-    let synth_receipt = monoagens_protocol::Receipt {
+    let synth_receipt = monoharness_protocol::Receipt {
         action_id,
         capability_id,
         outcome: ReceiptOutcome::Failed,
@@ -386,7 +386,7 @@ pub(super) fn handle_cancel_action_input<S: Store>(
 fn handle_receipt_expectations<S: Store>(
     core: &mut Core<S>,
     stored_receipt: &EventRecord,
-    receipt: &monoagens_protocol::Receipt,
+    receipt: &monoharness_protocol::Receipt,
     now: Time,
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {

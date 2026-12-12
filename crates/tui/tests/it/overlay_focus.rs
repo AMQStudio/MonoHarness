@@ -2,20 +2,20 @@
 //! `HubFrame` backdrop clearing, footer integrity at `40x12`/`80x24`, and `TabBar` hits.
 
 use crossterm::event::{KeyCode, KeyModifiers};
-use monoagens_gateway::{GatewayConfig, ResolvedPaths};
-use monoagens_protocol::ActorId;
-use monoagens_tui::core::hitmap::{HitMap, HitTarget};
-use monoagens_tui::core::overlay::{
+use monoharness_gateway::{GatewayConfig, ResolvedPaths};
+use monoharness_protocol::ActorId;
+use monoharness_tui::core::hitmap::{HitMap, HitTarget};
+use monoharness_tui::core::overlay::{
     FocusScope, OverlayEntry, OverlayId, OverlayStack, is_key_press,
 };
-use monoagens_tui::core::theme::{ChromeGlyphs, ThemePalette, ThemePreset};
-use monoagens_tui::message_actions::WhyOverlay;
-use monoagens_tui::settings::{SettingsTab, SetupWizardState, WizardStep};
-use monoagens_tui::widgets::hub_frame::{
+use monoharness_tui::core::theme::{ChromeGlyphs, ThemePalette, ThemePreset};
+use monoharness_tui::message_actions::WhyOverlay;
+use monoharness_tui::settings::{SettingsTab, SetupWizardState, WizardStep};
+use monoharness_tui::widgets::hub_frame::{
     FooterChip, FooterMode, HubFrameConfig, compute_hub_areas, render_hub_frame,
 };
-use monoagens_tui::widgets::tab_bar::{TabBar, TabItem, render_tab_bar};
-use monoagens_tui::{
+use monoharness_tui::widgets::tab_bar::{TabBar, TabItem, render_tab_bar};
+use monoharness_tui::{
     AppAction, HitRegions, IconMode, LocalChatStore, SecretsUiSummary, TuiAppState, TuiEffects,
     TuiPreferences, render_to_buffer,
 };
@@ -213,7 +213,7 @@ fn make_app_state(dir: &TempDir) -> TuiAppState {
     std::fs::create_dir_all(&cfg_dir).expect("cfg dir");
     std::fs::create_dir_all(&data_dir).expect("data dir");
     let paths = ResolvedPaths {
-        config_path: cfg_dir.join("monoagens.toml"),
+        config_path: cfg_dir.join("monoharness.toml"),
         secrets_path: cfg_dir.join("secrets.toml"),
         data_dir,
     };

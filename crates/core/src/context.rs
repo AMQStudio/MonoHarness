@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, AttachmentHandle, Audience, CapabilityDescriptor, CapabilityId, CapabilitySchemaHash,
     DomainId, EventId, ExpectKind, OpaquePayload, OriginActor, OwnerSigned, PlaceId,
     ProtocolVersion, TaggedEmbedding, Taint, Time, VisibleScope, sort_capabilities,
@@ -767,7 +767,7 @@ pub fn compute_static_prefix_digest(
     valve_snapshot: Option<&ValveSelfSnapshot>,
 ) -> [u8; 32] {
     let mut buf = Vec::with_capacity(512);
-    buf.extend_from_slice(b"monoagens.ctx.prefix.v1");
+    buf.extend_from_slice(b"monoharness.ctx.prefix.v1");
 
     match &sections.slot_0_anchor {
         Some(anchor) => {
@@ -1020,7 +1020,7 @@ pub fn enforce_context_budget(sections: &mut ContextSections) -> Vec<DroppedCont
 
 #[cfg(test)]
 mod tests {
-    use monoagens_protocol::{CapabilityFlags, CapabilityId, CapabilitySchemaHash, Time, VisibleScope};
+    use monoharness_protocol::{CapabilityFlags, CapabilityId, CapabilitySchemaHash, Time, VisibleScope};
 
     use super::*;
     use crate::consolidation::compute_procedure_schema_hash;
@@ -1261,11 +1261,11 @@ mod tests {
     #[test]
     fn core_state_body_capabilities_pins_static_core_from_flag_not_literal_id() {
         use crate::state::CoreState;
-        use monoagens_protocol::{BodyId, BodyStatus};
+        use monoharness_protocol::{BodyId, BodyStatus};
 
         let mut state = CoreState::default();
-        let body_state = monoagens_protocol::BodyState {
-            protocol_version: monoagens_protocol::CURRENT_PROTOCOL_VERSION,
+        let body_state = monoharness_protocol::BodyState {
+            protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
             body_id: BodyId::new("body-custom"),
             status: BodyStatus::Ready,
             capabilities: vec![
@@ -1308,10 +1308,10 @@ mod tests {
             ActorId::new("body-custom"),
             PlaceId::new("mx:room:1"),
             Audience::default(),
-            monoagens_protocol::OriginActor::new(ActorId::new("body-custom")),
-            monoagens_protocol::Taint::Trusted,
+            monoharness_protocol::OriginActor::new(ActorId::new("body-custom")),
+            monoharness_protocol::Taint::Trusted,
             crate::event::NumericFeatures::default(),
-            monoagens_protocol::OpaquePayload::default(),
+            monoharness_protocol::OpaquePayload::default(),
             Vec::new(),
             Some(crate::event::EventDetail::BodyCapabilities {
                 body_id: body_state.body_id,
@@ -1347,10 +1347,10 @@ mod tests {
             ActorId::new("per_owner"),
             PlaceId::new("wa:dm:123"),
             Audience::new([ActorId::new("per_owner"), soul.clone()]),
-            monoagens_protocol::OriginActor::new(ActorId::new("per_owner")),
-            monoagens_protocol::Taint::Trusted,
+            monoharness_protocol::OriginActor::new(ActorId::new("per_owner")),
+            monoharness_protocol::Taint::Trusted,
             crate::event::NumericFeatures::default(),
-            monoagens_protocol::OpaquePayload::from_bytes(b"kopi tubruk"),
+            monoharness_protocol::OpaquePayload::from_bytes(b"kopi tubruk"),
             Vec::new(),
             None,
         );
@@ -1368,8 +1368,8 @@ mod tests {
             event_id: EventId::new(6),
             place: PlaceId::new("cli:terminal"),
             actor: ActorId::new("per_owner"),
-            origin_actor: monoagens_protocol::OriginActor::new(ActorId::new("per_owner")),
-            taint: monoagens_protocol::Taint::Trusted,
+            origin_actor: monoharness_protocol::OriginActor::new(ActorId::new("per_owner")),
+            taint: monoharness_protocol::Taint::Trusted,
             audience: Audience::new([ActorId::new("per_owner"), soul.clone()]),
             timestamp_ms: Time::from_millis(500),
             basis: MemoryBasis::Observed,

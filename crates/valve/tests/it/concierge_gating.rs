@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 
-use monoagens_core::{DoorDecision, Doors};
-use monoagens_protocol::{
+use monoharness_core::{DoorDecision, Doors};
+use monoharness_protocol::{
     Action, ActionId, ActorId, ApprovalResolveParams, Audience, CapabilityDescriptor,
     CapabilityFlags, CapabilityId, OpaquePayload, OriginActor, PlaceId, Taint, Time,
 };
-use monoagens_valve::{
+use monoharness_valve::{
     ApprovalMode, RbacConfig, RoleDefinition, RoleTier, Valve, ValveConfig, ValveReasonTag,
     ValveSnapshot, compute_h_act, flatten_config_patch_keys, is_security_sensitive_config_key,
     requires_mandatory_owner_approval,
@@ -111,7 +111,7 @@ fn make_valve(with_rbac: bool, turn_taint: Taint) -> Valve {
                     ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 0,
-                capability_schema_hash: monoagens_protocol::CapabilitySchemaHash::new("h"),
+                capability_schema_hash: monoharness_protocol::CapabilitySchemaHash::new("h"),
                 sensed_effect: None,
             },
         );
@@ -127,7 +127,7 @@ fn make_valve(with_rbac: bool, turn_taint: Taint) -> Valve {
                 ..CapabilityFlags::default()
             },
             typical_latency_ms: 0,
-            capability_schema_hash: monoagens_protocol::CapabilitySchemaHash::new("h"),
+            capability_schema_hash: monoharness_protocol::CapabilitySchemaHash::new("h"),
             sensed_effect: None,
         },
     );
@@ -136,7 +136,7 @@ fn make_valve(with_rbac: bool, turn_taint: Taint) -> Valve {
 
 fn make_action(id: &str, cap: &str, actor: ActorId, taint: Taint, payload: serde_json::Value) -> Action {
     Action {
-        protocol_version: monoagens_protocol::CURRENT_PROTOCOL_VERSION,
+        protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
         action_id: ActionId::new(id),
         capability_id: CapabilityId::new(cap),
         places: vec![PlaceId::new("tui:local")],
@@ -434,7 +434,7 @@ fn security_sensitive_concierge_mutations_always_hold_as_pending_approval_and_un
     );
     valve
         .resolve_approval(&ApprovalResolveParams {
-            headers: monoagens_protocol::Waist2Headers::new("oob-1"),
+            headers: monoharness_protocol::Waist2Headers::new("oob-1"),
             action_id: target_id.clone(),
             h_act: pending.h_act.clone(),
             state_epoch: pending.state_epoch,

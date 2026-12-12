@@ -1,4 +1,4 @@
-//! `monoagens` CLI binary entrypoint.
+//! `monoharness` CLI binary entrypoint.
 
 #![forbid(unsafe_code)]
 
@@ -6,12 +6,12 @@ use std::io;
 use std::process::ExitCode;
 
 use clap::Parser;
-use monoagens_cli::{Cli, execute_cli, is_tui_invocation};
+use monoharness_cli::{Cli, execute_cli, is_tui_invocation};
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let outcome = if is_tui_invocation(&cli) {
-        // `monoagens_tui::run_tui` writes directly to `io::stdout()` (raw mode + Ratatui);
+        // `monoharness_tui::run_tui` writes directly to `io::stdout()` (raw mode + Ratatui);
         // holding `io::stdout().lock()` here would deadlock on the same thread.
         let mut stdout = io::stdout();
         let mut stderr = io::stderr();

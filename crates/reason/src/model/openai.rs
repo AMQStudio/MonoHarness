@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use monoagens_protocol::ModalitySlot;
+use monoharness_protocol::ModalitySlot;
 use reqwest::blocking::Client;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
@@ -248,21 +248,21 @@ impl Default for OutputLimitProfile {
 impl OutputLimitProfile {
     /// Returns the configured output-token limit for `purpose`.
     #[must_use]
-    pub const fn for_purpose(&self, purpose: monoagens_core::ModelPurpose) -> u32 {
+    pub const fn for_purpose(&self, purpose: monoharness_core::ModelPurpose) -> u32 {
         match purpose {
-            monoagens_core::ModelPurpose::Reason => self.reason,
-            monoagens_core::ModelPurpose::Classify => self.classify,
-            monoagens_core::ModelPurpose::Consolidate => self.consolidate,
+            monoharness_core::ModelPurpose::Reason => self.reason,
+            monoharness_core::ModelPurpose::Classify => self.classify,
+            monoharness_core::ModelPurpose::Consolidate => self.consolidate,
         }
     }
 
     /// Returns the configuration setting name for `purpose`'s limit.
     #[must_use]
-    pub const fn setting_name(purpose: monoagens_core::ModelPurpose) -> &'static str {
+    pub const fn setting_name(purpose: monoharness_core::ModelPurpose) -> &'static str {
         match purpose {
-            monoagens_core::ModelPurpose::Reason => "output_limits.reason",
-            monoagens_core::ModelPurpose::Classify => "output_limits.classify",
-            monoagens_core::ModelPurpose::Consolidate => "output_limits.consolidate",
+            monoharness_core::ModelPurpose::Reason => "output_limits.reason",
+            monoharness_core::ModelPurpose::Classify => "output_limits.classify",
+            monoharness_core::ModelPurpose::Consolidate => "output_limits.consolidate",
         }
     }
 }
@@ -385,11 +385,11 @@ pub struct OpenAiTelemetrySnapshot {
 impl OpenAiTelemetrySnapshot {
     /// Returns the number of calls that hit the output limit for `purpose`.
     #[must_use]
-    pub const fn runaways_for(&self, purpose: monoagens_core::ModelPurpose) -> u64 {
+    pub const fn runaways_for(&self, purpose: monoharness_core::ModelPurpose) -> u64 {
         match purpose {
-            monoagens_core::ModelPurpose::Reason => self.runaways_reason,
-            monoagens_core::ModelPurpose::Classify => self.runaways_classify,
-            monoagens_core::ModelPurpose::Consolidate => self.runaways_consolidate,
+            monoharness_core::ModelPurpose::Reason => self.runaways_reason,
+            monoharness_core::ModelPurpose::Classify => self.runaways_classify,
+            monoharness_core::ModelPurpose::Consolidate => self.runaways_consolidate,
         }
     }
 }
@@ -646,7 +646,7 @@ impl OpenAiModelProvider {
                         json!({
                             "type": "json_schema",
                             "json_schema": {
-                                "name": "monoagens_thought_batch",
+                                "name": "monoharness_thought_batch",
                                 "strict": true,
                                 "schema": strict_thought_batch_schema(),
                             }
@@ -659,7 +659,7 @@ impl OpenAiModelProvider {
                         json!({
                             "type": "json_schema",
                             "json_schema": {
-                                "name": "monoagens_classification_verdict",
+                                "name": "monoharness_classification_verdict",
                                 "strict": true,
                                 "schema": strict_classification_verdict_schema(),
                             }
@@ -968,13 +968,13 @@ impl OpenAiModelProvider {
                 .is_some_and(|u| u.output_tokens >= u64::from(effective_limit));
         if at_limit && let Ok(mut t) = self.telemetry.lock() {
             match request.purpose {
-                monoagens_core::ModelPurpose::Reason => {
+                monoharness_core::ModelPurpose::Reason => {
                     t.runaways_reason = t.runaways_reason.saturating_add(1);
                 }
-                monoagens_core::ModelPurpose::Classify => {
+                monoharness_core::ModelPurpose::Classify => {
                     t.runaways_classify = t.runaways_classify.saturating_add(1);
                 }
-                monoagens_core::ModelPurpose::Consolidate => {
+                monoharness_core::ModelPurpose::Consolidate => {
                     t.runaways_consolidate = t.runaways_consolidate.saturating_add(1);
                 }
             }
@@ -1175,8 +1175,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::thread;
 
-    use monoagens_core::ModelPurpose;
-    use monoagens_protocol::EventId;
+    use monoharness_core::ModelPurpose;
+    use monoharness_protocol::EventId;
 
     use super::*;
 

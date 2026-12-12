@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The `monoagens-gateway` is the host runtime bridging external bodies and Core without platform
+The `monoharness-gateway` is the host runtime bridging external bodies and Core without platform
 logic inside Core. It drives `Core::step` asynchronously over `tokio`, enforces canonical `κ(b, a)`
 identity isolation (`R-44`), manages scope-keyed `BLAKE3` attachment custody (`R-37`), runs
 pre-queue `EmbeddingGemma 2` (`256d` MRL, Apache 2.0), and reports honest in-flight lifecycle cues (`R-47`).
@@ -25,7 +25,7 @@ pending actions once without halting the loop.
 
 ### Requirement: Canonical cross-body identity hashing prevents delimiter collisions
 The gateway SHALL resolve `(body_id, account_id)` to a configured person or deterministic
-`per_<hex32(BLAKE3("monoagens.actor.v1" || κ(b, a)))>` via length-prefixed `κ(b, a) =
+`per_<hex32(BLAKE3("monoharness.actor.v1" || κ(b, a)))>` via length-prefixed `κ(b, a) =
 u32_le(|b|) || b || u32_le(|a|) || a` with `heuristic_merge_enabled = false`. Cross-body account
 linking SHALL proceed only via config or append-only bilateral challenges logged without raw
 secrets.
@@ -69,13 +69,13 @@ unavailable.
 - **THEN** the gateway updates its hybrid BM25/`256d` capability index stamped with `capability_schema_hash` so Core selects bounded `Tool RAG` subsets without shipping every full tool schema on every turn
 
 ### Requirement: Versioned config, isolated secrets, and honest lifecycle cues
-The gateway SHALL validate versioned `monoagens.toml`, reject newer config versions or inline API
+The gateway SHALL validate versioned `monoharness.toml`, reject newer config versions or inline API
 keys (`secrets.toml` / env vars only), invoke models via `scripted` or stateless (`store: false`)
 OpenAI-compatible adapters redacting keys in logs, and emit honest `R-47` `working_cue` (`1 s`)
 and `progress_note` (`10 s`) notifications.
 
 #### Scenario: Inline key halts startup and genuine waits emit honest cues
-- **WHEN** `monoagens.toml` contains an inline secret key or an action genuinely runs past `10 s`
+- **WHEN** `monoharness.toml` contains an inline secret key or an action genuinely runs past `10 s`
 - **THEN** inline secrets abort startup cleanly and genuine waits emit `working_cue` at `1 s` and `progress_note` at `10 s`
 
 ### Requirement: The gateway sends configured headers and output limits on every model call

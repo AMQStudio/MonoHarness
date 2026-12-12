@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 /// Environment variable overriding the Python interpreter used for local adapter sidecars.
-pub const ENV_ADAPTER_PYTHON: &str = "MONOAGENS_ADAPTER_PYTHON";
+pub const ENV_ADAPTER_PYTHON: &str = "MONOHARNESS_ADAPTER_PYTHON";
 
 /// Resolves the Python executable path for local adapter/sidecar processes.
 #[must_use]

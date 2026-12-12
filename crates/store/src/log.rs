@@ -3,8 +3,8 @@
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
-use monoagens_core::{EventKind, EventRecord, LogSeq, StoreError};
-use monoagens_protocol::{
+use monoharness_core::{EventKind, EventRecord, LogSeq, StoreError};
+use monoharness_protocol::{
     ActorId, Audience, EmbeddingTag, EventId, OriginActor, PlaceId, Taint, Time,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -357,7 +357,7 @@ pub fn backfill_missing_hot_vectors(
 
     let percept_code = i64::from(EventKind::Percept.code());
     let released_code = i64::from(EventKind::VectorReleased.code());
-    let mut candidates: Vec<(EventId, monoagens_protocol::TaggedEmbedding)> = Vec::new();
+    let mut candidates: Vec<(EventId, monoharness_protocol::TaggedEmbedding)> = Vec::new();
     let mut released_ids: BTreeSet<EventId> = BTreeSet::new();
     {
         let mut stmt = conn

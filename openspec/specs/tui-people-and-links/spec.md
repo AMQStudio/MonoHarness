@@ -14,11 +14,11 @@ TBD - created by archiving change tui-governance-observability. Update Purpose a
 - **THEN** `/people` shows the person with both accounts and their role.
 
 ### Requirement: Link Initiate and Verify
-`/people` SHALL initiate and verify an account link with the same behaviour as `monoagens link`, showing the instructions or code it produces.
+`/people` SHALL initiate and verify an account link with the same behaviour as `monoharness link`, showing the instructions or code it produces.
 
 #### Scenario: Initiate then verify
 - **WHEN** the user initiates a link for a person and then verifies with the code
-- **THEN** the account appears under that person and the result matches `monoagens link` on the same data.
+- **THEN** the account appears under that person and the result matches `monoharness link` on the same data.
 
 ### Requirement: Unlink With Confirmation
 Unlinking an account SHALL ask for confirmation and SHALL change nothing when declined.

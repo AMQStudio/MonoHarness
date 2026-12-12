@@ -1,5 +1,5 @@
 [package]
-name = "monoagens-core"
+name = "monoharness-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,7 +9,7 @@ default = []
 tck-hooks = []
 
 [dependencies]
-monoagens-protocol = { workspace = true }
+monoharness-protocol = { workspace = true }
 safetensors = { workspace = true }
 serde = { workspace = true }
 

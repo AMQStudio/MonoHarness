@@ -2,9 +2,9 @@
 //! returns what the blocking call returns (same text, same usage) and only asks for SSE when
 //! the caller passes a sink.
 
-use monoagens_core::ModelPurpose;
-use monoagens_protocol::EventId;
-use monoagens_reason::{
+use monoharness_core::ModelPurpose;
+use monoharness_protocol::EventId;
+use monoharness_reason::{
     GenerateContentModelConfig, GenerateContentModelProvider, MessagesModelConfig,
     MessagesModelProvider, ModelProvider, ModelRequest, OpenAiModelConfig, OpenAiModelProvider,
 };
@@ -136,7 +136,7 @@ fn messages_streamed_call_equals_blocking_call() {
 
 #[test]
 fn default_invoke_streaming_falls_back_to_blocking() {
-    use monoagens_reason::{ScriptedModelProvider, ScriptedReply};
+    use monoharness_reason::{ScriptedModelProvider, ScriptedReply};
     let p = ScriptedModelProvider::from_replies([ScriptedReply::text(OUTPUT)]);
     let mut n = 0usize;
     let out = p.invoke_streaming(&request(), &mut |_| n += 1).expect("call");

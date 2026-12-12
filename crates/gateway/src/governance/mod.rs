@@ -123,7 +123,7 @@ pub async fn governance_call(
                     .as_ref()
                     .and_then(|r| {
                         r.actor_roles
-                            .get(&monoagens_protocol::ActorId::new(actor))
+                            .get(&monoharness_protocol::ActorId::new(actor))
                             .cloned()
                     })
                     .unwrap_or_default()
@@ -164,7 +164,7 @@ pub async fn governance_call(
             let identity_seam = owner.handle().seams().identity.as_ref();
             let mut seen: std::collections::BTreeMap<(String, String), (String, u64, u64)> =
                 std::collections::BTreeMap::new();
-            for ev in events.iter().filter(|e| e.kind == monoagens_core::EventKind::Percept) {
+            for ev in events.iter().filter(|e| e.kind == monoharness_core::EventKind::Percept) {
                 let actor = ev.actor.as_str();
                 if registered.contains(actor) {
                     continue;
@@ -292,7 +292,7 @@ pub async fn governance_call(
 
 pub(crate) async fn read_events(
     owner: &GatewayOwner,
-) -> Result<Vec<monoagens_core::EventRecord>, AdminError> {
+) -> Result<Vec<monoharness_core::EventRecord>, AdminError> {
     owner
         .handle()
         .read_events()
@@ -304,7 +304,7 @@ pub(crate) async fn read_events(
 /// `source`, `kind`, `since`, `until` (epoch ms), `trace`, `cursor` (return events with a
 /// smaller `seq`), `limit` (default 200, max 1000).
 pub fn events_query(
-    events: &[monoagens_core::EventRecord],
+    events: &[monoharness_core::EventRecord],
     params: &Value,
 ) -> Result<Value, AdminError> {
     let kind = match p_str(params, "kind") {
@@ -326,14 +326,14 @@ pub fn events_query(
         .map(|t| trace_events(events, t).into_iter().map(|r| r.id).collect());
     let limit = usize::try_from(p_u64(params, "limit").unwrap_or(200).clamp(1, 1000)).unwrap_or(200);
     let cursor = p_u64(params, "cursor");
-    let matching: Vec<&monoagens_core::EventRecord> = events
+    let matching: Vec<&monoharness_core::EventRecord> = events
         .iter()
         .rev()
         .filter(|ev| filter.matches(ev))
         .filter(|ev| trace_ids.as_ref().is_none_or(|ids| ids.contains(&ev.id.as_u64())))
         .collect();
     let total = matching.len();
-    let page: Vec<&monoagens_core::EventRecord> = matching
+    let page: Vec<&monoharness_core::EventRecord> = matching
         .into_iter()
         .filter(|ev| cursor.is_none_or(|c| ev.seq.as_u64() < c))
         .take(limit + 1)
@@ -347,14 +347,14 @@ pub fn events_query(
 /// `activity.list`: `{rows:[ActivityRow], total}` oldest first (the newest `limit`), filtered by
 /// `plugin`, `place` and `outcome`.
 #[must_use]
-pub fn activity_list(events: &[monoagens_core::EventRecord], params: &Value) -> Value {
+pub fn activity_list(events: &[monoharness_core::EventRecord], params: &Value) -> Value {
     activity_list_with_router(events, params, None, &std::collections::BTreeMap::new())
 }
 
 /// `activity.list` resolved with a live [`crate::waist2::BodyRouter`] and `body_to_plugin` map.
 #[must_use]
 pub fn activity_list_with_router(
-    events: &[monoagens_core::EventRecord],
+    events: &[monoharness_core::EventRecord],
     params: &Value,
     router: Option<&crate::waist2::BodyRouter>,
     body_to_plugin: &std::collections::BTreeMap<String, String>,

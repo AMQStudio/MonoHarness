@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
-use monoagens_core::neural::NeuralModel;
-use monoagens_core::{
+use monoharness_core::neural::NeuralModel;
+use monoharness_core::{
     Core, CoreConfig, CoreState, DecisionOutcome, EventDetail, EventKind, EventRecord, Input,
     LogSeq, MemStore, NoopDoors, NumericFeatures, ReplayMode, SnapshotCheckpoint, Store, blake3,
     replay_from_checkpoint, replay_log,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, Audience, OpaquePayload, OriginActor, Percept, PlaceId, Taint, Time,
 };
 
@@ -295,8 +295,8 @@ fn snapshot_persists_place_memory_h_t_and_place_adapt_across_restart() {
     .unwrap();
     core.record_place_feedback(
         &place,
-        monoagens_core::neural::AdaptFeedback {
-            arm: monoagens_core::neural::GateArm::Go,
+        monoharness_core::neural::AdaptFeedback {
+            arm: monoharness_core::neural::GateArm::Go,
             reward: 1.0,
             is_delayed_one_sided: false,
             context_hint: [1.0, 0.5],
@@ -366,7 +366,7 @@ fn self_caused_percept_advances_h_t_without_waking_and_replays_identically() {
         )
         .unwrap();
     let trigger_id = match eff1.as_slice() {
-        [monoagens_core::Effect::Model { plan, .. }] => plan.trigger_event_id.unwrap(),
+        [monoharness_core::Effect::Model { plan, .. }] => plan.trigger_event_id.unwrap(),
         other => panic!("expected Reason wake, got {other:?}"),
     };
     let h_before_echo = core.state().place_memory.get(&place).cloned().expect("h1");
@@ -376,8 +376,8 @@ fn self_caused_percept_advances_h_t_without_waking_and_replays_identically() {
         .step(
             Input::ModelResult {
                 request_id: trigger_id,
-                acts: vec![monoagens_protocol::ThoughtAct::Act {
-                    capability_id: monoagens_protocol::CapabilityId::new("chat.speak"),
+                acts: vec![monoharness_protocol::ThoughtAct::Act {
+                    capability_id: monoharness_protocol::CapabilityId::new("chat.speak"),
                     places: vec![place.clone()],
                     people: vec![ActorId::new("per_alice")],
                     payload: OpaquePayload::from_bytes(b"hello back"),
@@ -393,7 +393,7 @@ fn self_caused_percept_advances_h_t_without_waking_and_replays_identically() {
         )
         .unwrap();
     let corr_id = match act_eff.as_slice() {
-        [monoagens_core::Effect::Dispatch(action)] => action.correlation_id.clone(),
+        [monoharness_core::Effect::Dispatch(action)] => action.correlation_id.clone(),
         other => panic!("expected Dispatch effect, got {other:?}"),
     };
 
@@ -426,8 +426,8 @@ fn self_caused_percept_advances_h_t_without_waking_and_replays_identically() {
 
 #[test]
 fn consolidated_gist_attaches_episode_centroid_and_is_recalled_by_vector_partition() {
-    use monoagens_core::RecallQuery;
-    use monoagens_protocol::{EmbeddingTag, TaggedEmbedding, VisibleScope};
+    use monoharness_core::RecallQuery;
+    use monoharness_protocol::{EmbeddingTag, TaggedEmbedding, VisibleScope};
 
     let cfg = CoreConfig {
         sleep_min_episodes: 1,
@@ -464,8 +464,8 @@ fn consolidated_gist_attaches_episode_centroid_and_is_recalled_by_vector_partiti
     let (req_id, ep_items) = sleep_eff
         .iter()
         .find_map(|e| match e {
-            monoagens_core::Effect::Model {
-                purpose: monoagens_core::ModelPurpose::Consolidate,
+            monoharness_core::Effect::Model {
+                purpose: monoharness_core::ModelPurpose::Consolidate,
                 plan,
             } => Some((plan.trigger_event_id.unwrap(), plan.items.clone())),
             _ => None,
@@ -475,8 +475,8 @@ fn consolidated_gist_attaches_episode_centroid_and_is_recalled_by_vector_partiti
     core.step(
         Input::ModelResult {
             request_id: req_id,
-            acts: vec![monoagens_protocol::ThoughtAct::Consolidate {
-                output: monoagens_protocol::ConsolidateOutput::Gist {
+            acts: vec![monoharness_protocol::ThoughtAct::Consolidate {
+                output: monoharness_protocol::ConsolidateOutput::Gist {
                     summary: "summary of topic".to_owned(),
                     about_ids: ep_items,
                     places: vec![PlaceId::new("room:gist")],
@@ -509,7 +509,7 @@ fn consolidated_gist_attaches_episode_centroid_and_is_recalled_by_vector_partiti
 
 #[test]
 fn phase2_p_verify_and_p_uncertainty_populate_context_plan_and_receipt_done_does_not_reward_go() {
-    use monoagens_core::{ContextPlan, DoorDecision, Doors};
+    use monoharness_core::{ContextPlan, DoorDecision, Doors};
 
     #[derive(Default)]
     struct CaptureDoors {
@@ -523,7 +523,7 @@ fn phase2_p_verify_and_p_uncertainty_populate_context_plan_and_receipt_done_does
             self.plans.push(plan.clone());
             DoorDecision::Allow
         }
-        fn action(&mut self, _action: &mut monoagens_protocol::Action) -> DoorDecision {
+        fn action(&mut self, _action: &mut monoharness_protocol::Action) -> DoorDecision {
             DoorDecision::Allow
         }
     }
@@ -562,7 +562,7 @@ fn phase2_p_verify_and_p_uncertainty_populate_context_plan_and_receipt_done_does
         )
         .unwrap();
     let req_id = match eff.as_slice() {
-        [monoagens_core::Effect::Model { plan, .. }] => {
+        [monoharness_core::Effect::Model { plan, .. }] => {
             assert!(plan.neural_p_verify.is_some());
             assert!(plan.neural_p_uncertainty.is_some());
             let pv = plan.neural_p_verify.unwrap();
@@ -580,8 +580,8 @@ fn phase2_p_verify_and_p_uncertainty_populate_context_plan_and_receipt_done_does
         .step(
             Input::ModelResult {
                 request_id: req_id,
-                acts: vec![monoagens_protocol::ThoughtAct::Act {
-                    capability_id: monoagens_protocol::CapabilityId::new("chat.speak"),
+                acts: vec![monoharness_protocol::ThoughtAct::Act {
+                    capability_id: monoharness_protocol::CapabilityId::new("chat.speak"),
                     places: vec![place.clone()],
                     people: vec![ActorId::new("per_alice")],
                     payload: OpaquePayload::from_bytes(b"reply"),
@@ -597,18 +597,18 @@ fn phase2_p_verify_and_p_uncertainty_populate_context_plan_and_receipt_done_does
         )
         .unwrap();
     let action_id_1 = match eff_act1.as_slice() {
-        [monoagens_core::Effect::Dispatch(a)] => a.action_id.clone(),
+        [monoharness_core::Effect::Dispatch(a)] => a.action_id.clone(),
         other => panic!("expected Dispatch 1, got {other:?}"),
     };
     core_p2
         .step(
-            Input::Receipt(monoagens_protocol::Receipt {
+            Input::Receipt(monoharness_protocol::Receipt {
                 action_id: action_id_1,
-                capability_id: monoagens_protocol::CapabilityId::new("chat.speak"),
-                outcome: monoagens_protocol::ReceiptOutcome::Done,
+                capability_id: monoharness_protocol::CapabilityId::new("chat.speak"),
+                outcome: monoharness_protocol::ReceiptOutcome::Done,
                 reason_code: None,
                 detail: None,
-                termination_reason: Some(monoagens_protocol::TerminationReason::Normal),
+                termination_reason: Some(monoharness_protocol::TerminationReason::Normal),
                 progress: Some(1.0),
                 delivered_units: Some(1),
                 h_act: None,
@@ -623,7 +623,7 @@ fn phase2_p_verify_and_p_uncertainty_populate_context_plan_and_receipt_done_does
             .state()
             .place_adapt
             .get(&place)
-            .is_none_or(|ad| ad.arm_pulls[monoagens_core::neural::GateArm::Go as usize] == 0),
+            .is_none_or(|ad| ad.arm_pulls[monoharness_core::neural::GateArm::Go as usize] == 0),
         "ReceiptOutcome::Done must not prematurely reward GateArm::Go"
     );
 
@@ -632,8 +632,8 @@ fn phase2_p_verify_and_p_uncertainty_populate_context_plan_and_receipt_done_does
         .step(
             Input::ModelResult {
                 request_id: req_id,
-                acts: vec![monoagens_protocol::ThoughtAct::Act {
-                    capability_id: monoagens_protocol::CapabilityId::new("chat.speak"),
+                acts: vec![monoharness_protocol::ThoughtAct::Act {
+                    capability_id: monoharness_protocol::CapabilityId::new("chat.speak"),
                     places: vec![place.clone()],
                     people: vec![ActorId::new("per_alice")],
                     payload: OpaquePayload::from_bytes(b"reply2"),
@@ -649,18 +649,18 @@ fn phase2_p_verify_and_p_uncertainty_populate_context_plan_and_receipt_done_does
         )
         .unwrap();
     let action_id_2 = match eff_act2.as_slice() {
-        [monoagens_core::Effect::Dispatch(a)] => a.action_id.clone(),
+        [monoharness_core::Effect::Dispatch(a)] => a.action_id.clone(),
         other => panic!("expected Dispatch 2, got {other:?}"),
     };
     core_p2
         .step(
-            Input::Receipt(monoagens_protocol::Receipt {
+            Input::Receipt(monoharness_protocol::Receipt {
                 action_id: action_id_2,
-                capability_id: monoagens_protocol::CapabilityId::new("chat.speak"),
-                outcome: monoagens_protocol::ReceiptOutcome::Failed,
+                capability_id: monoharness_protocol::CapabilityId::new("chat.speak"),
+                outcome: monoharness_protocol::ReceiptOutcome::Failed,
                 reason_code: Some("timeout".to_owned()),
                 detail: None,
-                termination_reason: Some(monoagens_protocol::TerminationReason::TimedOut),
+                termination_reason: Some(monoharness_protocol::TerminationReason::TimedOut),
                 progress: None,
                 delivered_units: None,
                 h_act: None,
@@ -678,7 +678,7 @@ fn phase2_p_verify_and_p_uncertainty_populate_context_plan_and_receipt_done_does
         .cloned()
         .expect("place_adapt populated on failure");
     assert_eq!(
-        live_adapt.arm_pulls[monoagens_core::neural::GateArm::Go as usize],
+        live_adapt.arm_pulls[monoharness_core::neural::GateArm::Go as usize],
         1
     );
     assert!(

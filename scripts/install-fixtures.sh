@@ -31,8 +31,8 @@ TAG="v1.2.3"
 ASSET="monoharness-${TAG}-${TARGET}.tar.gz"
 STAGE="$WORK/fixtures/monoharness-${TAG}-${TARGET}"
 mkdir -p "$STAGE"
-printf '#!/bin/sh\necho fixture-monoagens\n' > "$STAGE/monoagens"
-chmod +x "$STAGE/monoagens"
+printf '#!/bin/sh\necho fixture-monoharness\n' > "$STAGE/monoharness"
+chmod +x "$STAGE/monoharness"
 tar -czf "$WORK/fixtures/$ASSET" -C "$WORK/fixtures" "$(basename "$STAGE")"
 ASSET_SHA="$(sha256sum "$WORK/fixtures/$ASSET" | awk '{print $1}')"
 OTHER_SHA="$(printf 'different-content' | sha256sum | awk '{print $1}')"
@@ -84,8 +84,8 @@ while [[ $# -gt 0 ]]; do
 done
 dest="$(dirname "$manifest")/target/release"
 mkdir -p "$dest"
-printf '#!/bin/sh\necho source-monoagens\n' > "$dest/monoagens"
-chmod +x "$dest/monoagens"
+printf '#!/bin/sh\necho source-monoharness\n' > "$dest/monoharness"
+chmod +x "$dest/monoharness"
 STUB
 chmod +x "$WORK/stubbin/"*
 
@@ -108,7 +108,7 @@ run_case() {
 
 expect_installed_prebuilt() {
   local name="$1"
-  if [[ $RC -eq 0 && -x "$DIR/install/monoagens" ]] && ! grep -q '^cargo' "$DIR/log"; then
+  if [[ $RC -eq 0 && -x "$DIR/install/monoharness" ]] && ! grep -q '^cargo' "$DIR/log"; then
     ok "$name"
   else
     bad "$name (rc=$RC)"; sed 's/^/    /' "$DIR/out"
@@ -117,7 +117,7 @@ expect_installed_prebuilt() {
 
 expect_installed_source() {
   local name="$1"
-  if [[ $RC -eq 0 && -x "$DIR/install/monoagens" ]] && grep -q '^cargo' "$DIR/log"; then
+  if [[ $RC -eq 0 && -x "$DIR/install/monoharness" ]] && grep -q '^cargo' "$DIR/log"; then
     ok "$name"
   else
     bad "$name (rc=$RC)"; sed 's/^/    /' "$DIR/out"
@@ -126,7 +126,7 @@ expect_installed_source() {
 
 expect_integrity_abort() {
   local name="$1"
-  if [[ $RC -ne 0 && ! -e "$DIR/install/monoagens" ]] && ! grep -qE '^(cargo|git)' "$DIR/log" \
+  if [[ $RC -ne 0 && ! -e "$DIR/install/monoharness" ]] && ! grep -qE '^(cargo|git)' "$DIR/log" \
      && grep -q 'Integrity check failed' "$DIR/out"; then
     ok "$name"
   else

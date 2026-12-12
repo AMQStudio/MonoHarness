@@ -1,4 +1,4 @@
-//! Deterministic Cedar policy Valve (`monoagens-valve`) governing Inbound, Context,
+//! Deterministic Cedar policy Valve (`monoharness-valve`) governing Inbound, Context,
 //! Action, and memory-write doors across Waist 1.
 
 #![forbid(unsafe_code)]

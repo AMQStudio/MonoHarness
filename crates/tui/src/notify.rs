@@ -98,7 +98,7 @@ impl Default for ConvPrefs {
 }
 
 /// Window title while nothing is unread.
-pub const BASE_TITLE: &str = "MonoAgens";
+pub const BASE_TITLE: &str = "MonoHarness";
 
 /// Focus tracking and the escape sequences of one notification.
 #[derive(Debug, Clone)]
@@ -169,12 +169,12 @@ impl Notifier {
     /// A reply arrived; `text` is its full text (the first line is used).
     pub fn reply(&mut self, text: &str) {
         let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-        self.notify("MonoAgens", first);
+        self.notify("MonoHarness", first);
     }
 
     /// An approval prompt arrived.
     pub fn approval(&mut self, summary: &str) {
-        self.notify("MonoAgens: approval needed", summary);
+        self.notify("MonoHarness: approval needed", summary);
     }
 
     fn notify(&mut self, title: &str, body: &str) {
@@ -220,13 +220,13 @@ mod tests {
         n.reply("\nHalo; dunia\x1b[31m red\nsecond line");
         let s = out(&mut n);
         assert!(s.contains('\u{7}'), "bell");
-        assert!(s.contains("\x1b]9;MonoAgens: Halo dunia [31m red\x1b\\"), "osc 9 with the first line: {s:?}");
-        assert!(s.contains("\x1b]777;notify;MonoAgens;Halo dunia [31m red\x1b\\"), "osc 777: {s:?}");
-        assert!(s.contains("\x1b]2;(1) MonoAgens\x1b\\"), "title badge");
+        assert!(s.contains("\x1b]9;MonoHarness: Halo dunia [31m red\x1b\\"), "osc 9 with the first line: {s:?}");
+        assert!(s.contains("\x1b]777;notify;MonoHarness;Halo dunia [31m red\x1b\\"), "osc 777: {s:?}");
+        assert!(s.contains("\x1b]2;(1) MonoHarness\x1b\\"), "title badge");
         n.reply("again");
-        assert!(out(&mut n).contains("(2) MonoAgens"));
+        assert!(out(&mut n).contains("(2) MonoHarness"));
         n.focus_gained();
-        assert!(out(&mut n).contains("\x1b]2;MonoAgens\x1b\\"), "badge removed on focus");
+        assert!(out(&mut n).contains("\x1b]2;MonoHarness\x1b\\"), "badge removed on focus");
         assert_eq!(n.unread(), 0);
     }
 

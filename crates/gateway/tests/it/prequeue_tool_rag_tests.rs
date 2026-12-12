@@ -5,19 +5,19 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use monoagens_core::{CoreConfig, EventDetail, EventKind, MemStore, NoopDoors};
-use monoagens_gateway::{
+use monoharness_core::{CoreConfig, EventDetail, EventKind, MemStore, NoopDoors};
+use monoharness_gateway::{
     Clock, CueRecorder, DiagnosticSink, EmbedBackendKind, GatewayConfig, GatewayOptions,
     GatewayRuntime, GatewaySeams, ModelProviderKind, PreQueueService, ToolRagIndex, VirtualClock,
     build_embedder_from_config, build_embedder_from_config_async,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, Audience, BodyDiscoverParams, BodyDiscoverResult, BodyId, CURRENT_PROTOCOL_VERSION,
     CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash, OpaquePayload,
     Percept, PerceptEmitParams, PlaceId, Time, Waist2Headers, Waist2Method, Waist2Request,
     Waist2Response,
 };
-use monoagens_reason::{
+use monoharness_reason::{
     EMBEDDING_GEMMA_2_DIM, EMBEDDING_GEMMA_2_VER, EmbedError, EmbedInput, Embedder,
     EmbeddingGemma2Backend, EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder,
     InfoGapClassifier, NoneEmbedder, ProviderSecrets, ScriptedEmbedder, ScriptedModelProvider,
@@ -163,7 +163,7 @@ fn embedding_gemma2_sidecar_http_and_stdio_and_config_builder_produce_tagged_256
     let info_gap = InfoGapClassifier::from_weights(
         w_gap,
         0.0,
-        Some(monoagens_protocol::EmbeddingTag {
+        Some(monoharness_protocol::EmbeddingTag {
             embed_model_ver: EMBEDDING_GEMMA_2_VER.to_owned(),
             dim_d: EMBEDDING_GEMMA_2_DIM,
             prompt_regime_id: "t_clf".to_owned(),
@@ -247,8 +247,8 @@ async fn run_percept_through_gateway_with_embedder(
     timeout_ms: u64,
     text: &[u8],
 ) -> (
-    Vec<monoagens_core::EventRecord>,
-    Vec<monoagens_gateway::DiagnosticRecord>,
+    Vec<monoharness_core::EventRecord>,
+    Vec<monoharness_gateway::DiagnosticRecord>,
 ) {
     let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
     let secrets = ProviderSecrets::default();
@@ -341,7 +341,7 @@ async fn run_percept_through_gateway_with_embedder(
                         Waist2Method::BodyShutdown => {
                             let resp = serde_json::to_string(&Waist2Response::ok(
                                 req.id,
-                                monoagens_protocol::BodyShutdownResult { accepted: true },
+                                monoharness_protocol::BodyShutdownResult { accepted: true },
                             )).unwrap();
                             let _ = body_write.write_all(resp.as_bytes()).await;
                             let _ = body_write.write_all(b"\n").await;
@@ -369,7 +369,7 @@ async fn run_percept_through_gateway_with_embedder(
     );
     p.addressees.clear();
     let req = Waist2Request::new(
-        Some(monoagens_protocol::RpcId::Int(1)),
+        Some(monoharness_protocol::RpcId::Int(1)),
         Waist2Method::PerceptEmit,
         PerceptEmitParams::from_percept(Waist2Headers::new("p-1"), p),
     );
@@ -707,7 +707,7 @@ fn tool_rag_to_core_catalog_merges_multi_body_chat_speak_pins_static_core_and_ex
 
 #[test]
 fn embedding_gemma2_http_endpoint_url_initializes_and_embeds_without_model_path() {
-    use monoagens_gateway::parse_config_str;
+    use monoharness_gateway::parse_config_str;
     use std::path::Path;
 
     let (endpoint, hits, server_join) = spawn_mock_embed_sidecar_http(MockEmbedHttpMode::OkLoop(2));
@@ -716,7 +716,7 @@ fn embedding_gemma2_http_endpoint_url_initializes_and_embeds_without_model_path(
     let toml_cfg = format!(
         "version = 1\n[embed]\nbackend = \"embeddinggemma2_http\"\nendpoint_url = \"{endpoint}\"\n"
     );
-    let cfg = parse_config_str(&toml_cfg, Path::new("monoagens.toml"), Path::new("secrets.toml"))
+    let cfg = parse_config_str(&toml_cfg, Path::new("monoharness.toml"), Path::new("secrets.toml"))
         .expect("parse embed config without model_path");
     assert!(cfg.embed.model_path.is_none());
     let emb1 = build_embedder_from_config(&cfg, &ProviderSecrets::default())
@@ -727,10 +727,10 @@ fn embedding_gemma2_http_endpoint_url_initializes_and_embeds_without_model_path(
         .expect("embedding returned");
     assert_eq!(out1.tag.dim_d, EMBEDDING_GEMMA_2_DIM);
 
-    // 2. MONOAGENS_EMBED_ENDPOINT / secrets.embed_endpoint without embed.model_path also succeeds.
+    // 2. MONOHARNESS_EMBED_ENDPOINT / secrets.embed_endpoint without embed.model_path also succeeds.
     let cfg_env = parse_config_str(
         "version = 1\n[embed]\nbackend = \"embeddinggemma2_http\"\n",
-        Path::new("monoagens.toml"),
+        Path::new("monoharness.toml"),
         Path::new("secrets.toml"),
     )
     .expect("parse embed config for env endpoint");

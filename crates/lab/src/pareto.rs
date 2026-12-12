@@ -101,7 +101,7 @@ impl SystemConfigScore {
 pub struct PairedComparisonInput {
     pub metric: String,
     pub baseline_name: String,
-    pub monoagens_scores: Vec<f64>,
+    pub monoharness_scores: Vec<f64>,
     pub baseline_scores: Vec<f64>,
     pub higher_is_better: bool,
     #[serde(default)]
@@ -139,7 +139,7 @@ pub struct ConvexParetoReport {
     pub gaps: Vec<ScorecardRow>,
 }
 
-/// Input scorecard file schema for `monoagens-lab pareto --input <path>`.
+/// Input scorecard file schema for `monoharness-lab pareto --input <path>`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ParetoScorecardInput {
     pub systems: Vec<SystemConfigScore>,
@@ -171,7 +171,7 @@ pub fn evaluate_holm_bonferroni(
 
     let mut stats = Vec::with_capacity(comparisons.len());
     for (idx, cmp) in comparisons.iter().enumerate() {
-        let s = cmp.monoagens_scores.len().min(cmp.baseline_scores.len());
+        let s = cmp.monoharness_scores.len().min(cmp.baseline_scores.len());
         if s == 0 {
             stats.push(RawStat {
                 idx,
@@ -186,10 +186,10 @@ pub fn evaluate_holm_bonferroni(
             });
             continue;
         }
-        // Orient differences so positive `d` means MonoAgens improves over baseline.
+        // Orient differences so positive `d` means MonoHarness improves over baseline.
         let diffs: Vec<f64> = (0..s)
             .map(|i| {
-                let raw = cmp.monoagens_scores[i] - cmp.baseline_scores[i];
+                let raw = cmp.monoharness_scores[i] - cmp.baseline_scores[i];
                 if cmp.higher_is_better { raw } else { -raw }
             })
             .collect();

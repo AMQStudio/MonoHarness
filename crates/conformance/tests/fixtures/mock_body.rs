@@ -1,4 +1,4 @@
-//! Configurable Waist-2 mock body binary for `monoagens-conformance` positive & negative tests.
+//! Configurable Waist-2 mock body binary for `monoharness-conformance` positive & negative tests.
 
 #![forbid(unsafe_code)]
 
@@ -8,7 +8,7 @@ use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActionCancelParams, ActionCancelResult, ActionExecuteParams, ActionExecuteResult,
     ActionReceiptParams, ApprovalResolveParams, ApprovalResolveResult, Audience, BlobGetParams,
     BlobGetResult, BlobPutParams, BlobPutResult, BodyDiscoverParams, BodyDiscoverResult,
@@ -318,7 +318,7 @@ impl MockBodyServer {
                         receipt: params.receipt,
                     },
                 );
-                serde_json::to_value(monoagens_protocol::ActionReceiptResult { recorded: true })
+                serde_json::to_value(monoharness_protocol::ActionReceiptResult { recorded: true })
                     .map_err(|e| Waist2Error::invalid_receipt_transition(e.to_string()))
             }
             Waist2Method::ApprovalResolve => {
@@ -724,7 +724,7 @@ fn main() {
         i += 1;
     }
 
-    let state_dir = env::var_os("MONOAGENS_BODY_STATE_DIR").map(PathBuf::from);
+    let state_dir = env::var_os("MONOHARNESS_BODY_STATE_DIR").map(PathBuf::from);
     let mut server = MockBodyServer::new(mode, state_dir);
 
     let stdin = io::stdin();

@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     Action, Audience, EmbeddingTag, EventId, Percept, PlaceId, TaggedEmbedding, VisibleScope,
 };
 use serde::{Deserialize, Serialize};

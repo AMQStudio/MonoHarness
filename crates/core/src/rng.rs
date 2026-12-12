@@ -1,6 +1,6 @@
 //! Deterministic seeded PRNG derived from `(seed, event_id)` for reproducible draws.
 
-use monoagens_protocol::EventId;
+use monoharness_protocol::EventId;
 
 /// Deterministic 64-bit SplitMix64 generator seeded from `(global_seed, event_id)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,7 +72,7 @@ const fn splitmix64(mut z: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::SeededRng;
-    use monoagens_protocol::EventId;
+    use monoharness_protocol::EventId;
 
     #[test]
     fn draw_is_deterministic_per_seed_and_event_id() {

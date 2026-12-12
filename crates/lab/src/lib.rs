@@ -1,14 +1,14 @@
-//! Discrete-event virtual-time Lab harness and Waist-2 `TestBody` simulator for MonoAgens.
+//! Discrete-event virtual-time Lab harness and Waist-2 `TestBody` simulator for MonoHarness.
 
 #![forbid(unsafe_code)]
 
 use core::fmt;
 use std::io;
 
-use monoagens_core::{CoreError, StoreError};
-/// Re-export seam for `monoagens-reason` (real LLM/embedder providers land in later milestones).
-pub use monoagens_reason as reason_seam;
-use monoagens_store::ConfigLoadError;
+use monoharness_core::{CoreError, StoreError};
+/// Re-export seam for `monoharness-reason` (real LLM/embedder providers land in later milestones).
+pub use monoharness_reason as reason_seam;
+use monoharness_store::ConfigLoadError;
 
 pub mod baseline;
 pub mod benchmark;

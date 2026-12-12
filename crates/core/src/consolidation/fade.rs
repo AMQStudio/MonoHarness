@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use monoagens_protocol::{EventId, Time};
+use monoharness_protocol::{EventId, Time};
 
 use crate::config::CoreConfig;
 use crate::recall::MemoryEntry;
@@ -113,7 +113,7 @@ pub fn select_fade_candidates_guarded(
 
 #[cfg(test)]
 mod tests {
-    use monoagens_protocol::{
+    use monoharness_protocol::{
         ActorId, Audience, EmbeddingTag, OriginActor, PlaceId, TaggedEmbedding, Taint,
     };
 

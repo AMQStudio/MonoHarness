@@ -1,6 +1,6 @@
 # Architecture
 
-This document describes the architecture of MonoAgens: the parts of the program, what each one
+This document describes the architecture of MonoHarness: the parts of the program, what each one
 is responsible for, how they connect, and the lines the design holds on to. Read it once, early,
 before changing anything.
 
@@ -11,14 +11,14 @@ and may be redesigned, as long as the invariants still hold.
 
 ## Bird's eye view
 
-MonoAgens is one persistent soul that lives across apps and bodies (a chat app, a terminal, a
+MonoHarness is one persistent soul that lives across apps and bodies (a chat app, a terminal, a
 home, later a robot or a game world), and a research harness for one question: **how far can a
 harness carry a mind?**
 
 The bet: today's language models reason well, but they are a prefrontal cortex without the rest
-of the brain. MonoAgens is the rest of the brain: perception, attention, memory, expectation,
+of the brain. MonoHarness is the rest of the brain: perception, attention, memory, expectation,
 restraint and learning, built from studied brain functions rather than from scenarios. Most
-agent frameworks start from "a message arrived, run the model". MonoAgens starts from
+agent frameworks start from "a message arrived, run the model". MonoHarness starts from
 "something happened, record it, then decide whether it is worth thinking about". Staying silent
 is a decision, and it is recorded like any other.
 

@@ -92,7 +92,7 @@ Setting `ValveConfig::mode` (`Enforcing`, `Partial`, `Off`) or individual `Valve
 
 ## 6. Observed Test & Benchmark Evidence
 
-- **Integration Tests (`cargo test -p monoagens-valve`)**: `12 passed; 0 failed` (`tests/valve_v1.rs`) + `6 passed; 0 failed` (`tests/valve_v2.rs`) = **18/18 passed**.
-- **Criterion Microbenchmark (`cargo bench -p monoagens-valve --bench door_verdict -- --warm-up-time 1 --measurement-time 1`)**:
+- **Integration Tests (`cargo test -p monoharness-valve`)**: `12 passed; 0 failed` (`tests/valve_v1.rs`) + `6 passed; 0 failed` (`tests/valve_v2.rs`) = **18/18 passed**.
+- **Criterion Microbenchmark (`cargo bench -p monoharness-valve --bench door_verdict -- --warm-up-time 1 --measurement-time 1`)**:
   - Observed `door_verdict` distribution (`100` samples, `76k` iterations): `[12.814 µs, 13.096 µs, 13.454 µs]` (point estimate `13.096 µs`).
   - Note: `< 50 µs` p99 in [`openspec/changes/waist-valve-and-bodies/proposal.md`](../openspec/changes/waist-valve-and-bodies/proposal.md) is the design target; Criterion reports `[min/mean/max CI] = [12.814 µs, 13.096 µs, 13.454 µs]` on [`crates/valve/benches/door_verdict.rs`](../crates/valve/benches/door_verdict.rs).

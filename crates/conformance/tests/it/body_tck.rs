@@ -18,7 +18,7 @@ fn build_fixture(tmp: &TempDir, mode: &str) -> PathBuf {
 }
 
 fn run_conformance_cli(fixture: &Path, level: &str, report_path: &Path) -> (bool, Value, Vec<u8>) {
-    let exe = env!("CARGO_BIN_EXE_monoagens-conformance");
+    let exe = env!("CARGO_BIN_EXE_monoharness-conformance");
     let output = Command::new(exe)
         .args([
             "body",
@@ -30,7 +30,7 @@ fn run_conformance_cli(fixture: &Path, level: &str, report_path: &Path) -> (bool
             report_path.to_str().expect("utf8 report"),
         ])
         .output()
-        .expect("spawn monoagens-conformance");
+        .expect("spawn monoharness-conformance");
     let raw = fs::read(report_path).expect("read compatibility report");
     let parsed: Value = serde_json::from_slice(&raw).expect("parse compatibility report");
     (output.status.success(), parsed, raw)

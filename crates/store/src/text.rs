@@ -2,8 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use monoagens_core::StoreError;
-use monoagens_protocol::EventId;
+use monoharness_core::StoreError;
+use monoharness_protocol::EventId;
 use rusqlite::{Connection, params};
 
 use crate::schema::map_sqlite_err;
@@ -225,8 +225,8 @@ pub fn is_fts5_secure_delete_enabled(conn: &Connection, table: &str) -> Result<b
 mod tests {
     use super::*;
     use crate::{SegmentedStore, StoreConfig};
-    use monoagens_core::{EventKind, EventRecord, NumericFeatures, Store};
-    use monoagens_protocol::{ActorId, Audience, OpaquePayload, OriginActor, PlaceId, Taint, Time};
+    use monoharness_core::{EventKind, EventRecord, NumericFeatures, Store};
+    use monoharness_protocol::{ActorId, Audience, OpaquePayload, OriginActor, PlaceId, Taint, Time};
 
     #[test]
     fn chat_json_envelopes_unwrap_before_fts5_indexing_and_querying() {

@@ -52,7 +52,7 @@ fn conformance_runner_spawns_good_fixture_produces_deterministic_report_and_filt
     let may_path = tmp.path().join("may.json");
     let incomplete_path = tmp.path().join("incomplete.json");
 
-    let exe = env!("CARGO_BIN_EXE_monoagens-conformance");
+    let exe = env!("CARGO_BIN_EXE_monoharness-conformance");
 
     // Run 1 with --level must
     let out1 = Command::new(exe)
@@ -198,7 +198,7 @@ fn conformance_runner_fails_broken_body_and_missing_target() {
     let tmp = TempDir::new().expect("tempdir");
     let bad_fixture = write_executable(tmp.path(), "bad_body.sh", unsorted_caps_fixture_script());
     let bad_report = tmp.path().join("bad_report.json");
-    let exe = env!("CARGO_BIN_EXE_monoagens-conformance");
+    let exe = env!("CARGO_BIN_EXE_monoharness-conformance");
 
     // Broken body returning unsorted capabilities -> exit code 1, B-MUST-01 fail
     let bad_out = Command::new(exe)
@@ -220,7 +220,7 @@ fn conformance_runner_fails_broken_body_and_missing_target() {
     assert_eq!(parsed["checks"][0]["status"], "fail");
 
     // Missing target -> non-zero exit naming the target on stderr
-    let missing_target = "/nonexistent/monoagens-missing-body-xyz";
+    let missing_target = "/nonexistent/monoharness-missing-body-xyz";
     let missing_out = Command::new(exe)
         .args(["body", "--target", missing_target, "--level", "must"])
         .output()

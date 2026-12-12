@@ -2,7 +2,7 @@
 
 #[allow(unused_imports)]
 use core::fmt;
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, Audience, CapabilityId,
     DeclassToken, EventId, OwnerSigned, PlaceId,
     Time,

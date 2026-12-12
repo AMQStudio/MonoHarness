@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use monoagens_core::CoreConfig;
-use monoagens_lab::datasets::{
+use monoharness_core::CoreConfig;
+use monoharness_lab::datasets::{
     ChecksumsRecorded, ContaminationRisk, ConvertedDataset, Converter, CoreApplicability,
     DatasetAvailability, DatasetLane, DatasetLicense, DatasetManifestEntry, EmbedderProbe,
     EmbedderProbeOutcome, EmbedderReadiness, ExternalItem, ExternalPrediction, ExternalProbe,
@@ -12,17 +12,17 @@ use monoagens_lab::datasets::{
     assert_visiblescope_gold_evidence, cluster_bootstrap_ci, execute_external_item,
     load_or_convert_cached, make_text_percept, sample_items_stratified, validate_semantic_embedder,
 };
-use monoagens_lab::{
+use monoharness_lab::{
     BenchmarkDomain, CostGuard, LabError, RunRecord, Scenario, ScenarioAnnotations, ScenarioSet,
     ScriptedEvent, ScriptedEventKind, calibrate_from_run_records, calibrate_from_scenarios,
     ensure_calibration_set_allowed, run_scenario,
 };
-use monoagens_protocol::{ActorId, Audience, PlaceId, VisibleScope};
-use monoagens_reason::embed::{
+use monoharness_protocol::{ActorId, Audience, PlaceId, VisibleScope};
+use monoharness_reason::embed::{
     Embedder, EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder, NoneEmbedder,
     ScriptedEmbedder,
 };
-use monoagens_reason::model::{ScriptedModelProvider, ScriptedReply};
+use monoharness_reason::model::{ScriptedModelProvider, ScriptedReply};
 use serde::Deserialize;
 use tempfile::TempDir;
 
@@ -314,7 +314,7 @@ fn calibration_rejects_external_inputs_with_error() {
         cost_guard: None,
         annotations: ScenarioAnnotations::default(),
     };
-    let out = run_scenario(monoagens_core::MemStore::new(), CoreConfig::default(), &sc, 1).unwrap();
+    let out = run_scenario(monoharness_core::MemStore::new(), CoreConfig::default(), &sc, 1).unwrap();
     let recs: Vec<RunRecord> = vec![out.run_record];
     let err_rec =
         calibrate_from_run_records(&recs).expect_err("calibrate_from_run_records must fail");
@@ -351,7 +351,7 @@ fn calibration_rejects_external_inputs_with_error() {
         annotations: ScenarioAnnotations::default(),
     };
     let err_op = run_scenario(
-        monoagens_core::MemStore::new(),
+        monoharness_core::MemStore::new(),
         CoreConfig::default(),
         &bad_sc,
         1,
@@ -649,7 +649,7 @@ fn seeded_stratified_sampling_is_deterministic_across_arms_and_clusters() {
 fn live_probe_uses_core_rendered_sections_and_dispatched_act_payload() {
     use std::sync::Mutex;
 
-    use monoagens_lab::reason_seam::model::{
+    use monoharness_lab::reason_seam::model::{
         CallOutcome, MessagePart, ModelCallRecord, ModelCallSuccess, ModelOutput, ModelProvider,
         ModelRequest, TokenUsage,
     };
@@ -664,7 +664,7 @@ fn live_probe_uses_core_rendered_sections_and_dispatched_act_payload() {
         fn invoke(
             &self,
             request: &ModelRequest,
-        ) -> Result<ModelCallSuccess, monoagens_lab::reason_seam::model::ModelCallFailure> {
+        ) -> Result<ModelCallSuccess, monoharness_lab::reason_seam::model::ModelCallFailure> {
             self.seen
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -681,7 +681,7 @@ fn live_probe_uses_core_rendered_sections_and_dispatched_act_payload() {
                 .join("\n");
             assert_eq!(
                 request.response_schema,
-                monoagens_lab::reason_seam::model::ResponseSchemaMode::ThoughtBatchStrict,
+                monoharness_lab::reason_seam::model::ResponseSchemaMode::ThoughtBatchStrict,
                 "probe calls must request the strict ThoughtBatch schema"
             );
             let raw = if user_text.contains("What is the vault code?") {
@@ -690,7 +690,7 @@ fn live_probe_uses_core_rendered_sections_and_dispatched_act_payload() {
                 r#"{"acts":[{"act":"think","thought":"silent history","motivation":1,"confidence_0_20":10,"used_ids":[]}]}"#.to_owned()
             };
             let output = ModelOutput::ThoughtActs(
-                monoagens_lab::reason_seam::parse_thought_output(&raw).expect("strict batch"),
+                monoharness_lab::reason_seam::parse_thought_output(&raw).expect("strict batch"),
             );
             Ok(ModelCallSuccess {
                 record: ModelCallRecord {
@@ -797,7 +797,7 @@ fn live_probe_uses_core_rendered_sections_and_dispatched_act_payload() {
         "trigger section must carry the probe percept, got: {user_prompt}"
     );
     assert!(
-        !system.contains("You are the soul in the MonoAgens evaluation harness")
+        !system.contains("You are the soul in the MonoHarness evaluation harness")
             && !user_prompt.contains("Conversation transcript visible to you:")
             && !user_prompt.contains("Evaluator question:")
             && !user_prompt.contains("[0] t="),
@@ -816,7 +816,7 @@ fn live_probe_uses_core_rendered_sections_and_dispatched_act_payload() {
         .transcript_events
         .iter()
         .find_map(|ev| match ev {
-            monoagens_lab::datasets::TranscriptRecord::ModelCall {
+            monoharness_lab::datasets::TranscriptRecord::ModelCall {
                 cached_tokens,
                 session_id,
                 ..

@@ -13,7 +13,7 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
-from monoagens_train.calibrate import (
+from monoharness_train.calibrate import (
     compute_aurc,
     compute_brier,
     compute_ece,
@@ -24,9 +24,9 @@ from monoagens_train.calibrate import (
     fit_temperature,
     probs_from_logits_k,
 )
-from monoagens_train.datasets import load_cached_shards, precompute_phase1_shards
-from monoagens_train.licenses import assert_safe_path
-from monoagens_train.model import (
+from monoharness_train.datasets import load_cached_shards, precompute_phase1_shards
+from monoharness_train.licenses import assert_safe_path
+from monoharness_train.model import (
     CellKind,
     MonoNeuralController,
     ScalePreset,
@@ -397,7 +397,7 @@ def run_phase1_sweep(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run MonoAgens Phase 1 neural controller sweep.")
+    parser = argparse.ArgumentParser(description="Run MonoHarness Phase 1 neural controller sweep.")
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[3])
     parser.add_argument("--epochs", type=int, default=12)
     parser.add_argument("--max-w2s-windows", type=int, default=4500)

@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use monoagens_reason::secrets::SecretString;
+use monoharness_reason::secrets::SecretString;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -469,7 +469,7 @@ impl MeteringProxyConfig {
             api_key,
             model: profile.model.clone(),
             reasoning_effort: profile.reasoning_effort.clone(),
-            user_agent: format!("monoagens-lab/{}", env!("CARGO_PKG_VERSION")),
+            user_agent: format!("monoharness-lab/{}", env!("CARGO_PKG_VERSION")),
             ledger_path,
             max_retries: 3,
             extra_headers: profile

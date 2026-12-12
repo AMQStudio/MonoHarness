@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use monoagens_protocol::{ActorId, Audience, PlaceId, VisibleScope};
+use monoharness_protocol::{ActorId, Audience, PlaceId, VisibleScope};
 use serde::Deserialize;
 
 use crate::LabError;
@@ -162,7 +162,7 @@ impl Converter for FantomConverter {
         // Conversation context cache: every info set shares its conversation's short context.
         let mut conv_cache: BTreeMap<
             u64,
-            (Vec<monoagens_protocol::Percept>, Vec<GoldEvidenceRef>),
+            (Vec<monoharness_protocol::Percept>, Vec<GoldEvidenceRef>),
         > = BTreeMap::new();
 
         let mut items = Vec::new();

@@ -1,4 +1,4 @@
-//! `monoagens-conformance` CLI entrypoint.
+//! `monoharness-conformance` CLI entrypoint.
 
 #![forbid(unsafe_code)]
 
@@ -7,7 +7,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use monoagens_conformance::{
+use monoharness_conformance::{
     CompatibilityReport, ConformanceLevel, run_body_conformance, run_core_conformance,
 };
 
@@ -112,5 +112,5 @@ fn run_subcmd_target(subcmd: &str, args: &[String]) -> Result<ExitCode, String> 
 }
 
 fn usage() -> String {
-    "Usage:\n  monoagens-conformance body --target <cmd> [--target-arg <arg>...] [--level must|should|may] [--json-report <path>]\n  monoagens-conformance core --target <cmd> [--target-arg <arg>...] [--level must|should|may] [--json-report <path>]".to_owned()
+    "Usage:\n  monoharness-conformance body --target <cmd> [--target-arg <arg>...] [--level must|should|may] [--json-report <path>]\n  monoharness-conformance core --target <cmd> [--target-arg <arg>...] [--level must|should|may] [--json-report <path>]".to_owned()
 }

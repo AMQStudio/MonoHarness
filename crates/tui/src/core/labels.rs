@@ -29,20 +29,20 @@ impl fmt::Display for FriendlyLabel {
     }
 }
 
-/// Resolves a capability identifier to a [`FriendlyLabel`] via `monoagens_gateway`.
+/// Resolves a capability identifier to a [`FriendlyLabel`] via `monoharness_gateway`.
 #[must_use]
 pub fn friendly_capability(id: &str) -> FriendlyLabel {
     FriendlyLabel {
-        label: monoagens_gateway::friendly_capability_label(id),
+        label: monoharness_gateway::friendly_capability_label(id),
         id: id.to_owned(),
     }
 }
 
 /// Resolves a plugin identifier to a [`FriendlyLabel`], sourcing built-in plugin display names
-/// directly from `monoagens_gateway::plugin_presets`.
+/// directly from `monoharness_gateway::plugin_presets`.
 #[must_use]
 pub fn friendly_plugin(id: &str) -> FriendlyLabel {
-    let label = monoagens_gateway::find_plugin_preset(id)
+    let label = monoharness_gateway::find_plugin_preset(id)
         .map(|preset| preset.display_name)
         .unwrap_or_else(|| humanize_words(id));
     FriendlyLabel {
@@ -60,7 +60,7 @@ pub fn friendly_valve_toggle(key: &str) -> FriendlyLabel {
     } else {
         format!("valve.{key}")
     };
-    let label = monoagens_gateway::find_setting(&canonical)
+    let label = monoharness_gateway::find_setting(&canonical)
         .map(|desc| desc.label)
         .unwrap_or_else(|| humanize_words(key));
     FriendlyLabel {
@@ -69,9 +69,9 @@ pub fn friendly_valve_toggle(key: &str) -> FriendlyLabel {
     }
 }
 
-/// Formats a [`monoagens_gateway::SettingDescriptor`] into `Friendly Label (tech.id)`.
+/// Formats a [`monoharness_gateway::SettingDescriptor`] into `Friendly Label (tech.id)`.
 #[must_use]
-pub fn friendly_setting_descriptor(desc: &monoagens_gateway::SettingDescriptor) -> FriendlyLabel {
+pub fn friendly_setting_descriptor(desc: &monoharness_gateway::SettingDescriptor) -> FriendlyLabel {
     FriendlyLabel {
         label: desc.label.clone(),
         id: desc.key.clone(),
@@ -86,7 +86,7 @@ pub fn friendly_setting(key: &str, fallback: &str) -> FriendlyLabel {
     let label = if !trimmed.is_empty() {
         trimmed.to_owned()
     } else {
-        monoagens_gateway::find_setting(key)
+        monoharness_gateway::find_setting(key)
             .map(|desc| desc.label)
             .unwrap_or_else(|| humanize_words(key))
     };

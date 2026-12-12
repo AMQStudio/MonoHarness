@@ -1,4 +1,4 @@
-//! Hand-kept inventory of every key `monoagens.toml` can parse, used by the TUI settings
+//! Hand-kept inventory of every key `monoharness.toml` can parse, used by the TUI settings
 //! coverage test (`crates/tui/tests/settings_complete_tests.rs`): each key needs a settings
 //! row, an editor, or a documented exclusion there.
 //!
@@ -6,7 +6,7 @@
 //! which fails when a key is read by the parser but missing here. A segment in angle brackets
 //! (`<id>`) stands for a user-chosen name.
 
-/// Every dotted key of `monoagens.toml` (`[[person]]` and `[[bodies]]` entries use `person.*`
+/// Every dotted key of `monoharness.toml` (`[[person]]` and `[[bodies]]` entries use `person.*`
 /// and `bodies.*`).
 pub const CONFIG_KEYS: &[&str] = &[
     "version",
@@ -111,7 +111,7 @@ pub const CONFIG_KEYS: &[&str] = &[
     "permission_bases.<capability>",
 ];
 
-/// Keys of `secrets.toml` (never in `monoagens.toml`).
+/// Keys of `secrets.toml` (never in `monoharness.toml`).
 pub const SECRET_KEYS: &[&str] = &[
     "embed_api_key",
     "attachment_master_key",
@@ -296,7 +296,7 @@ mod tests {
         .expect("parses");
         let bases = cfg.rbac.expect("rbac").permission_bases;
         assert_eq!(bases["tool.shell"], None);
-        assert_eq!(bases["chat.speak"], Some(monoagens_valve::rbac::RoleTier::Member));
+        assert_eq!(bases["chat.speak"], Some(monoharness_valve::rbac::RoleTier::Member));
         let bad = parse_config_str(
             "version = 1\n[permission_bases]\n\"x\" = \"king\"\n",
             Path::new("m.toml"),
@@ -309,7 +309,7 @@ mod tests {
     fn valve_rule_toggles_parse_defaults_overrides_and_build_valve_config() {
         use crate::config::parse_config_str;
         use crate::{build_valve_config, build_valve_snapshot};
-        use monoagens_protocol::{ActorId, Time};
+        use monoharness_protocol::{ActorId, Time};
         use std::path::Path;
 
         let default_cfg = parse_config_str("version = 1\n", Path::new("m.toml"), Path::new("s.toml"))

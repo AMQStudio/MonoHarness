@@ -529,7 +529,7 @@ pub fn init_local_manifest_from_template(
 }
 
 /// Loads and strictly parses a manifest file, refusing any `sealed` path component.
-/// Returns a clear error naming `monoagens-lab datasets init` when the manifest file is absent.
+/// Returns a clear error naming `monoharness-lab datasets init` when the manifest file is absent.
 pub fn load_manifest_from_path(path: &Path) -> Result<DatasetsManifest, LabError> {
     ensure_not_sealed_path(path)?;
     let raw = fs::read_to_string(path).map_err(|e| {
@@ -537,7 +537,7 @@ pub fn load_manifest_from_path(path: &Path) -> Result<DatasetsManifest, LabError
             LabError::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 format!(
-                    "local dataset manifest '{}' is absent; run `monoagens-lab datasets init` to create it from `{DEFAULT_TEMPLATE_MANIFEST_PATH}`",
+                    "local dataset manifest '{}' is absent; run `monoharness-lab datasets init` to create it from `{DEFAULT_TEMPLATE_MANIFEST_PATH}`",
                     path.display()
                 ),
             ))
@@ -698,7 +698,7 @@ pub fn load_and_validate_manifest(
     Ok(manifest)
 }
 
-/// Summary row produced by `monoagens-lab datasets list [--json]`.
+/// Summary row produced by `monoharness-lab datasets list [--json]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DatasetListEntry {
     pub id: String,

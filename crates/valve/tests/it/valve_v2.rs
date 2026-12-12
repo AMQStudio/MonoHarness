@@ -1,14 +1,14 @@
 use jiff::Timestamp;
-use monoagens_core::{
+use monoharness_core::{
     ContextPlan, ContextSegment, ContextSlotKind, DoorDecision, Doors, EventDetail, EventKind,
     EventRecord, ExpectationLifecycleState, LogSeq, NumericFeatures, TrustSegmentKind,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     Action, ActionId, ActorId, ApprovalResolveParams, Audience, CapabilityDescriptor,
     CapabilityFlags, CapabilityId, CapabilitySchemaHash, DeclassToken, EventId, OpaquePayload,
     OriginActor, OwnerSigned, Percept, PlaceId, Taint, Time, VisibleScope, Waist2Headers,
 };
-use monoagens_valve::{
+use monoharness_valve::{
     APPROVAL_TTL_CHAT_S, APPROVAL_TTL_EMBODIED_S, ActionRiskMetadata, ApprovalLogRecord,
     ApprovalManager, ApprovalResolveError, AttestedPlacePresence, DigestItem, DigestQueue,
     MAX_RETRY_ON_HELD, MAX_UNTRUSTED_PROMPTS_PER_HOUR, MIN_TRUSTED_SLOTS_PER_HOUR,
@@ -854,7 +854,7 @@ fn i_hitl_keyed_blake3_mac_verification_and_out_of_band_only() {
     assert_eq!(
         String::from_utf8(preimage).unwrap(),
         format!(
-            "monoagens.approval.v1|act-mac-1|{}|7|true|{}",
+            "monoharness.approval.v1|act-mac-1|{}|7|true|{}",
             h_act.as_str(),
             now.as_millis()
         )
@@ -1078,7 +1078,7 @@ fn approval_manager_restart_replay_and_partitioned_untrusted_flood_protection() 
             OpaquePayload::from_bytes(serde_json::to_vec(&held_payload).unwrap()),
             Vec::new(),
             Some(EventDetail::DoorVerdict {
-                door: monoagens_core::DoorKind::Action,
+                door: monoharness_core::DoorKind::Action,
                 target_event_id: None,
                 rule: "valve.approval.pending".to_owned(),
                 verdict: "hold: PendingApproval".to_owned(),
@@ -1102,9 +1102,9 @@ fn approval_manager_restart_replay_and_partitioned_untrusted_flood_protection() 
 
 #[allow(non_snake_case)]
 fn PendingApprovalForRestart(
-    p: &monoagens_protocol::PendingApproval,
+    p: &monoharness_protocol::PendingApproval,
     epoch: u64,
-) -> monoagens_protocol::PendingApproval {
+) -> monoharness_protocol::PendingApproval {
     let mut cloned = p.clone();
     cloned.state_epoch = epoch;
     cloned
@@ -1176,7 +1176,7 @@ fn digest_queue_reconsider_before_send_and_restart_replay() {
         topic: Some("dinner".to_owned()),
         expectation_id: Some(EventId::new(77)),
     };
-    let queued_rec = monoagens_valve::DigestLogRecord::Queued { item: log_item };
+    let queued_rec = monoharness_valve::DigestLogRecord::Queued { item: log_item };
     let events = vec![
         EventRecord::new_root(
             EventKind::DoorVerdict,
@@ -1190,7 +1190,7 @@ fn digest_queue_reconsider_before_send_and_restart_replay() {
             OpaquePayload::from_bytes(serde_json::to_vec(&queued_rec).unwrap()),
             Vec::new(),
             Some(EventDetail::DoorVerdict {
-                door: monoagens_core::DoorKind::Action,
+                door: monoharness_core::DoorKind::Action,
                 target_event_id: None,
                 rule: "valve.quiet_hours.digest".to_owned(),
                 verdict: "hold: quiet_hours_digest".to_owned(),
@@ -1306,10 +1306,10 @@ fn self_guide_structural_provenance_and_verify_before_abstain() {
 
 #[test]
 fn peer_loop_brake_derived_from_event_log_trips_on_flat_room_and_resets_on_human_turn() {
-    use monoagens_core::{
+    use monoharness_core::{
         Core, CoreConfig, EventKind, Input, MemStore, NoopDoors, Store,
     };
-    use monoagens_protocol::{ActorFacts, CURRENT_PROTOCOL_VERSION};
+    use monoharness_protocol::{ActorFacts, CURRENT_PROTOCOL_VERSION};
 
     let mut core = Core::open(MemStore::new(), CoreConfig::default(), None).expect("open core");
     let mut noop = NoopDoors;

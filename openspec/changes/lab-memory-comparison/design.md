@@ -7,7 +7,7 @@ See `proposal.md` for why. Current state that shapes the approach:
 - `crates/lab/src/datasets/framework.rs` drives external items through the core. In live probe
   calls it replaces the core's rendered plan with `build_probe_soul_prompt` (whole history +
   question) and serializes `plan.sections` as JSON in other calls instead of using
-  `monoagens_reason::render_context_plan_with` and `parse_thought_output`. History is loaded with
+  `monoharness_reason::render_context_plan_with` and `parse_thought_output`. History is loaded with
   `ScriptedModelProvider` (`scripted_silent`). The `lab-datasets` owner revision of 2026-11-18
   (Group 11) replaces both with the production render/parse path and live history.
 - `crates/reason/src/model/openai.rs` supports `reasoning_effort`, extra headers, User-Agent,
@@ -33,7 +33,7 @@ See `proposal.md` for why. Current state that shapes the approach:
 ## Goals / Non-Goals
 
 **Goals:**
-- Phase 0: a clean, cheap baseline of the full MonoAgens on LoCoMo and LongMemEval-S.
+- Phase 0: a clean, cheap baseline of the full MonoHarness on LoCoMo and LongMemEval-S.
 - One token ledger for every LLM call, ingest and answer alike, with cached tokens.
 - Later, a fair head-to-head under the same rules.
 
@@ -42,13 +42,13 @@ See `proposal.md` for why. Current state that shapes the approach:
   gpt-4o, gpt-5).
 - Full-transcript or no-memory arms; other benchmark categories; BEAM, MemoryAgentBench, STALE or
   GroupMemBench.
-- Tuning MonoAgens on these results in this change; how the benchmarks may be used for improving
+- Tuning MonoHarness on these results in this change; how the benchmarks may be used for improving
   memory is a later owner decision.
 
 ## Decisions
 
 ### 1. One local metering proxy in front of OpenCode Go
-MonoAgens, the judge and (later) every framework send LLM calls to a Lab-local OpenAI-compatible
+MonoHarness, the judge and (later) every framework send LLM calls to a Lab-local OpenAI-compatible
 proxy that forwards to OpenCode Go. The proxy sets the model, `reasoning_effort = "high"`, the
 User-Agent and the per-(participant, conversation) `x-opencode-session`, and writes one ledger
 line per call: participant, dataset, conversation, phase, uncached input, cached read, output,
@@ -57,14 +57,14 @@ reasoning tokens, latency, list cost, allowance cost, status. It reads `usage.op
 Per `core-and-lab` Decision 21 the proxy is provider-neutral: header names, the session value (`{conversation_id}`), output limits per purpose (benchmark model profile), the output-limit parameter name and usage field paths all come from the run configuration, never from code.
 *Why:* frameworks make internal calls the Lab cannot see (Run 4: Mem0 cannot set headers;
 Graphiti's generic client does not send `reasoning_effort`); one proxy meters all identically and
-enforces parity in one place. For phase 0 the proxy is used even though MonoAgens' own provider
+enforces parity in one place. For phase 0 the proxy is used even though MonoHarness' own provider
 could set the headers, so phase 0 and head-to-head share one ledger format.
 
 ### 2. Question wording and answer-format instruction
 Each item is asked with its benchmark question plus one versioned answer-format instruction per
 benchmark, taken from the published answer prompts (LoCoMo: answer briefly and turn relative time
 references into absolute dates; LongMemEval-S: answer briefly and say so if the information is not
-available). MonoAgens receives this as the text of the question percept, addressed to it, and
+available). MonoHarness receives this as the text of the question percept, addressed to it, and
 answers through its own rendered prompt and a dispatched reply; its prompt is never replaced.
 Frameworks (later) place the same text in one shared answer template over their own recalled
 context.
@@ -106,7 +106,7 @@ head-to-head may use an owner-set seeded subset, identical across participants.
   claim made is only about systems run under the same rules.
 - [DeepSeek reasoning makes output larger than estimated] → measured in the pilot before the rest.
 - [Go allowance windows pause the run] → resumable per conversation; peak-hour warning.
-- [Full MonoAgens is slow on long histories (LongMemEval-S ~517 turns each)] → measured in the
+- [Full MonoHarness is slow on long histories (LongMemEval-S ~517 turns each)] → measured in the
   pilot; histories are independent and may run in a few parallel processes within rate limits.
 - [A framework cannot use the proxy or shared embedder (head-to-head)] → gap or recorded parity
   deviation; never silently replaced.

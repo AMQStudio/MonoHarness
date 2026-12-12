@@ -4,13 +4,13 @@
 use std::os::unix::fs::PermissionsExt;
 
 use crossterm::event::{KeyCode, KeyModifiers};
-use monoagens_gateway::{
+use monoharness_gateway::{
     GatewayConfig, LogEntry, PluginConfig, PluginKind, ResolvedPaths, RunLogLevel,
 };
-use monoagens_protocol::ActorId;
-use monoagens_tui::catalog_ui::{CatalogAction, CatalogEvent, Screen};
-use monoagens_tui::doctor::{DoctorInput, DoctorStatus, format_report, run_doctor};
-use monoagens_tui::{
+use monoharness_protocol::ActorId;
+use monoharness_tui::catalog_ui::{CatalogAction, CatalogEvent, Screen};
+use monoharness_tui::doctor::{DoctorInput, DoctorStatus, format_report, run_doctor};
+use monoharness_tui::{
     AppAction, HitRegions, LocalChatStore, SecretsUiSummary, SettingsTab, TuiAppState, TuiEffects,
     TuiPreferences, render_to_buffer,
 };
@@ -25,7 +25,7 @@ fn make_state(dir: &TempDir) -> TuiAppState {
     std::fs::create_dir_all(&cfg_dir).unwrap();
     std::fs::create_dir_all(&data_dir).unwrap();
     let paths = ResolvedPaths {
-        config_path: cfg_dir.join("monoagens.toml"),
+        config_path: cfg_dir.join("monoharness.toml"),
         secrets_path: cfg_dir.join("secrets.toml"),
         data_dir,
     };
@@ -216,7 +216,7 @@ fn log_overlay_filters_sources_follow_toggle_and_doctor_config_error() {
         display_name: None,
         enabled: false,
         kind: PluginKind::Adapter,
-        transport: monoagens_gateway::BodyTransportConfig::Stdio { command: String::new(), args: vec![] },
+        transport: monoharness_gateway::BodyTransportConfig::Stdio { command: String::new(), args: vec![] },
         dependencies: vec![],
         optional_dependencies: vec![],
     };

@@ -10,7 +10,7 @@ pub(crate) use core::{
     encode_body_status, encode_identity_payload, parse_body_status,
 };
 
-use monoagens_protocol::Time;
+use monoharness_protocol::Time;
 
 use crate::event::{BinReader, BinWriter, EventFormatError, LogSeq};
 use crate::state::CoreState;

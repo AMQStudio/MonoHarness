@@ -8,16 +8,16 @@ import torch
 from safetensors import safe_open
 
 from _helpers import resolve_data_repo_root
-from monoagens_train.datasets import (
+from monoharness_train.datasets import (
     PHASE2_DATASETS,
     PHASE3_DATASETS,
     _dyntom_lab_eval_clusters,
     build_phase2_episodes,
     build_phase3_episodes,
 )
-from monoagens_train.features import NUM_FEATURES
-from monoagens_train.licenses import require_dataset_allowed
-from monoagens_train.model import MonoNeuralController, architecture_for_scale
+from monoharness_train.features import NUM_FEATURES
+from monoharness_train.licenses import require_dataset_allowed
+from monoharness_train.model import MonoNeuralController, architecture_for_scale
 
 REPO_ROOT = resolve_data_repo_root(Path(__file__).resolve().parents[2])
 
@@ -117,7 +117,7 @@ def test_phase2_and_phase3_heads_and_warmstart_roundtrip(tmp_path: Path):
 
 
 def test_procedural_timing_shards_cover_habituation_wait_and_vectorless():
-    from monoagens_train.augment import build_procedural_timing_shards
+    from monoharness_train.augment import build_procedural_timing_shards
 
     shards = build_procedural_timing_shards(seq_len=24, n_train=64, n_cal=16, n_test=16)
     tr = shards["train"]
@@ -139,7 +139,7 @@ def test_procedural_timing_shards_cover_habituation_wait_and_vectorless():
 
 
 def test_fit_cic_threshold_is_non_vacuous_above_simplex_floor():
-    from monoagens_train.calibrate import fit_cic_threshold
+    from monoharness_train.calibrate import fit_cic_threshold
 
     rng = np.random.default_rng(123)
     n = 1000

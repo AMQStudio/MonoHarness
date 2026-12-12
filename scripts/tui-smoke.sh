@@ -5,24 +5,24 @@
 #
 # Also (tui-settings-complete): the slash menu scrolls to the last command, settings lists show a
 # scrollbar, Esc goes back one level, and a settings edit made through the Ctrl+K palette reaches the
-# daemon's monoagens.toml (with a .bak) when the TUI is attached.
+# daemon's monoharness.toml (with a .bak) when the TUI is attached.
 #
 # Checks: composer, /model picker with search, plugin autostart dot (green), `/log` shows the plugin
 # stderr line, crash -> red -> green after restart, silent-turn notice, a spoken reply, attach to
-# `monoagens serve`, the governance panels (/status, /approvals, /events, /activity, /policy)
+# `monoharness serve`, the governance panels (/status, /approvals, /events, /activity, /policy)
 # against the attached daemon, and detach leaving serve running. Conversation checks
 # (`tui-conversation`): live draft bubble from a delayed SSE stream, Esc Esc interrupt and F5 retry,
 # Ctrl+O what-happened block, /why, Ctrl+R history search, /export. Guest access
 # (`guest-access-and-people-editor`): a fake adapter's unregistered sender gets a gateway-answered
 # `/whoami` (role guest) and /people registers it as the owner's account via config.apply.
 #
-# Usage: scripts/tui-smoke.sh   (after `cargo build -p monoagens-cli`; the fake plugin is built on
-# demand with `cargo build --example fake_plugin -p monoagens-gateway`)
+# Usage: scripts/tui-smoke.sh   (after `cargo build -p monoharness-cli`; the fake plugin is built on
+# demand with `cargo build --example fake_plugin -p monoharness-gateway`)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
-BIN="${MONOAGENS_BIN:-$TARGET/debug/monoagens}"
+BIN="${MONOHARNESS_BIN:-$TARGET/debug/monoharness}"
 FAKE_PLUGIN="${FAKE_PLUGIN:-$TARGET/debug/examples/fake_plugin}"
 SESSION="${SMOKE_SESSION:-wt-c-smoke}-$$"
 HOME_DIR="$ROOT/target/tui-smoke/home-$$"
@@ -116,7 +116,7 @@ close_overlay() {
 }
 
 start_tui() {
-  local cfg="${1:-$HOME_DIR/monoagens.toml}"
+  local cfg="${1:-$HOME_DIR/monoharness.toml}"
   rm -f "$HOME_DIR/exit.code"
   tmux kill-session -t "$SESSION" 2>/dev/null || true
   tmux new-session -d -s "$SESSION" -x "$COLS" -y "$ROWS" \
@@ -133,13 +133,13 @@ quit_tui() {
   grep -qx "exit=0" "$HOME_DIR/exit.code" || fail "non-zero exit: $(cat "$HOME_DIR/exit.code")"
 }
 
-[[ -x "$BIN" ]] || { echo "missing binary: $BIN (build with cargo build -p monoagens-cli)" >&2; exit 2; }
+[[ -x "$BIN" ]] || { echo "missing binary: $BIN (build with cargo build -p monoharness-cli)" >&2; exit 2; }
 command -v tmux >/dev/null || { echo "tmux not installed" >&2; exit 2; }
 command -v python3 >/dev/null || { echo "python3 not installed (needed for the fake provider)" >&2; exit 2; }
 if [[ ! -x "$FAKE_PLUGIN" ]]; then
   echo "building the fake plugin ..."
   (cd "$ROOT" && CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}" CARGO_PROFILE_TEST_DEBUG=0 \
-    cargo build --example fake_plugin -p monoagens-gateway) >&2
+    cargo build --example fake_plugin -p monoharness-gateway) >&2
 fi
 [[ -x "$FAKE_PLUGIN" ]] || { echo "missing fake plugin: $FAKE_PLUGIN" >&2; exit 2; }
 
@@ -229,7 +229,7 @@ exec '$FAKE_PLUGIN' --body-id body-fake --stderr-lines 'hello-from-plugin|boom' 
 SH
 chmod +x "$HOME_DIR/flaky-plugin.sh"
 
-cat > "$HOME_DIR/monoagens.toml" <<TOML
+cat > "$HOME_DIR/monoharness.toml" <<TOML
 version = 1
 data_dir = "$HOME_DIR/data"
 
@@ -362,7 +362,7 @@ quit_tui
 echo "ok: clean quit (exit 0)"
 
 # 6b. /model opens the two-pane picker; search narrows the list (catalog provider, fake server)
-cat > "$HOME_DIR/monoagens-catalog.toml" <<TOML
+cat > "$HOME_DIR/monoharness-catalog.toml" <<TOML
 version = 1
 data_dir = "$HOME_DIR/data"
 
@@ -376,7 +376,7 @@ model = "fake-model"
 [model.provider_options]
 base_url = "http://127.0.0.1:$PORT/v1"
 TOML
-start_tui "$HOME_DIR/monoagens-catalog.toml"
+start_tui "$HOME_DIR/monoharness-catalog.toml"
 wait_for "enter send"
 tmux send-keys -t "$SESSION" "/model" Enter
 wait_for "Select model"
@@ -434,7 +434,7 @@ wait_for_absent "Soul & Brain" 5
 echo "ok: Esc goes back one level (selector, search, overlay)"
 quit_tui
 
-# 7. attach to `monoagens serve`, then detach: serve (and its plugin) keep running
+# 7. attach to `monoharness serve`, then detach: serve (and its plugin) keep running
 GUEST_PLUGIN="$HOME_DIR/guest-plugin.sh"
 cat > "$GUEST_PLUGIN" <<SH
 #!/bin/sh
@@ -444,7 +444,7 @@ exec '$FAKE_PLUGIN' --body-id body-guest --chat-place wa:dm:62811@s.whatsapp.net
   --record-file '$HOME_DIR/guest-replies.txt'
 SH
 chmod +x "$GUEST_PLUGIN"
-cat >> "$HOME_DIR/monoagens.toml" <<TOML
+cat >> "$HOME_DIR/monoharness.toml" <<TOML
 
 [plugins.guest]
 kind = "adapter"
@@ -454,13 +454,13 @@ command = "$GUEST_PLUGIN"
 args = []
 TOML
 SERVE_OUT="$HOME_DIR/serve.out"
-env HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR" "$BIN" --config "$HOME_DIR/monoagens.toml" serve \
+env HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR" "$BIN" --config "$HOME_DIR/monoharness.toml" serve \
   >"$SERVE_OUT" 2>"$HOME_DIR/serve.err" &
 SERVE_PID=$!
-for _ in $(seq 1 100); do grep -q "monoagens serve running" "$SERVE_OUT" 2>/dev/null && break; sleep 0.1; done
-grep -q "monoagens serve running" "$SERVE_OUT" || fail "serve did not start: $(cat "$HOME_DIR/serve.err")"
+for _ in $(seq 1 100); do grep -q "monoharness serve running" "$SERVE_OUT" 2>/dev/null && break; sleep 0.1; done
+grep -q "monoharness serve running" "$SERVE_OUT" || fail "serve did not start: $(cat "$HOME_DIR/serve.err")"
 [[ -S "$HOME_DIR/data/gateway.sock" ]] || fail "serve did not serve the admin socket"
-if env HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR" "$BIN" --config "$HOME_DIR/monoagens.toml" serve \
+if env HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR" "$BIN" --config "$HOME_DIR/monoharness.toml" serve \
      >/dev/null 2>"$HOME_DIR/serve2.err"; then fail "a second serve must be refused"; fi
 grep -q "already hosted by pid $SERVE_PID" "$HOME_DIR/serve2.err" || fail "second serve message: $(cat "$HOME_DIR/serve2.err")"
 echo "ok: second serve refused, naming pid $SERVE_PID"
@@ -504,7 +504,7 @@ grep -q "use the agent: no" "$HOME_DIR/guest-decoded.txt" || fail "whoami reply 
 echo "ok: guest /whoami answered by the gateway (role guest, agent not permitted)"
 
 # 7a2. /people: the recent guest is listed and registered as the owner's account through the
-# editor; config.apply writes [[person]] to the daemon's monoagens.toml.
+# editor; config.apply writes [[person]] to the daemon's monoharness.toml.
 tmux send-keys -t "$SESSION" "/people" Enter
 wait_for "Recent senders"
 wait_for "wa:user:62811@s.whatsapp.net"
@@ -512,9 +512,9 @@ tmux send-keys -t "$SESSION" Down Down
 tmux send-keys -t "$SESSION" Enter
 wait_for "register body-guest wa:user:62811@s.whatsapp.net"
 tmux send-keys -t "$SESSION" "per_owner" Enter
-for _ in $(seq 1 100); do grep -q "wa:user:62811@s.whatsapp.net" "$HOME_DIR/monoagens.toml" && break; sleep 0.1; done
-grep -q "wa:user:62811@s.whatsapp.net" "$HOME_DIR/monoagens.toml" || fail "/people did not write the account: $(cat "$HOME_DIR/monoagens.toml")"
-grep -q "owner = true" "$HOME_DIR/monoagens.toml" || fail "owner flag missing in [[person]]"
+for _ in $(seq 1 100); do grep -q "wa:user:62811@s.whatsapp.net" "$HOME_DIR/monoharness.toml" && break; sleep 0.1; done
+grep -q "wa:user:62811@s.whatsapp.net" "$HOME_DIR/monoharness.toml" || fail "/people did not write the account: $(cat "$HOME_DIR/monoharness.toml")"
+grep -q "owner = true" "$HOME_DIR/monoharness.toml" || fail "owner flag missing in [[person]]"
 echo "ok: /people registered the recent sender as the owner's account"
 tmux send-keys -t "$SESSION" Escape
 wait_for_absent "Recent senders" 5
@@ -549,7 +549,7 @@ wait_for "default_cedar_rule_01"
 echo "ok: /policy lists the Cedar rules"
 close_overlay "Cedar rules"
 # 7c. attached TUI: a settings edit found with the Ctrl+K palette goes through config.apply to the
-# daemon (monoagens.toml changes, .bak written)
+# daemon (monoharness.toml changes, .bak written)
 tmux send-keys -t "$SESSION" C-k
 wait_for "Command palette"
 tmux send-keys -t "$SESSION" "quiet_hours"
@@ -558,8 +558,8 @@ tmux send-keys -t "$SESSION" Enter
 wait_for "Soul & Brain"
 tmux send-keys -t "$SESSION" Enter
 wait_for "Saved valve.quiet_hours" 15
-grep -q "quiet_hours = true" "$HOME_DIR/monoagens.toml" || fail "daemon config did not change: $(cat "$HOME_DIR/monoagens.toml")"
-[[ -f "$HOME_DIR/monoagens.toml.bak" ]] || fail "no .bak next to the daemon config"
+grep -q "quiet_hours = true" "$HOME_DIR/monoharness.toml" || fail "daemon config did not change: $(cat "$HOME_DIR/monoharness.toml")"
+[[ -f "$HOME_DIR/monoharness.toml.bak" ]] || fail "no .bak next to the daemon config"
 echo "ok: attached settings edit reached the daemon config (.bak written)"
 tmux send-keys -t "$SESSION" Escape
 wait_for_absent "Soul & Brain" 5

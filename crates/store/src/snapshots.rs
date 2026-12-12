@@ -4,7 +4,7 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use monoagens_core::{LogSeq, SnapshotCheckpoint, StoreError};
+use monoharness_core::{LogSeq, SnapshotCheckpoint, StoreError};
 use serde::{Deserialize, Serialize};
 
 use crate::schema::map_io_err;

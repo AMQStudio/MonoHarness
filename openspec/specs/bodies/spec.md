@@ -1,7 +1,7 @@
 # bodies Specification
 
 ## Purpose
-Specifies canonical Waist-2 reference bodies and simulated/hardware actuators implementing `monoagens.body.v1`.
+Specifies canonical Waist-2 reference bodies and simulated/hardware actuators implementing `monoharness.body.v1`.
 
 ## Requirements
 

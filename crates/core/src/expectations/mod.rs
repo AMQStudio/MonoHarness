@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     Action, ActionId, ActorId, Audience, CURRENT_PROTOCOL_VERSION, CapabilityId, ChannelId,
     CorrelationId, DomainId, EventId, ExpectKind, HAct, OpaquePayload, OriginActor, PlaceId,
     PromiseMeta, ProtocolVersion, RecurrenceSchedule, RecurrenceSpec, ResolveOutcome,
@@ -1830,7 +1830,7 @@ mod tests {
         PlaceDistanceStats, ResponseLatencyTracker, WakeGateCalibrator,
         advance_recurrence_schedule,
     };
-    use monoagens_protocol::{ChannelId, EventId, PlaceId, RecurrenceSchedule, Time};
+    use monoharness_protocol::{ChannelId, EventId, PlaceId, RecurrenceSchedule, Time};
 
     const DEFAULT_RESPONSE_EXPIRY_QUANTILE: f64 = 0.90;
 

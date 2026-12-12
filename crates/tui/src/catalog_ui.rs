@@ -130,7 +130,7 @@ pub enum CatalogEvent {
     },
     Usage(Result<Value, String>),
     /// Auto-discovered `models.dev` reasoning-effort registry loaded/refreshed in background.
-    EffortRegistry(monoagens_reason::EffortRegistry),
+    EffortRegistry(monoharness_reason::EffortRegistry),
 }
 
 /// Which overlay is showing.
@@ -201,7 +201,7 @@ pub struct CatalogUi {
     pub providers: Vec<ProviderRow>,
     pub providers_loaded: bool,
     pub models: BTreeMap<String, ModelsEntry>,
-    pub effort_registry: Option<monoagens_reason::EffortRegistry>,
+    pub effort_registry: Option<monoharness_reason::EffortRegistry>,
     pub current_provider: Option<String>,
     pub current_model: String,
     pub picker: ModelPicker,
@@ -1012,8 +1012,8 @@ mod gateway_tests {
     use super::*;
     use crate::client::ClientKind;
     use crate::runtime::{TuiLaunchOptions, boot_gateway};
-    use monoagens_gateway::{GatewayConfig, LoadedGatewayEnv, ResolvedPaths, parse_config_str};
-    use monoagens_reason::ProviderSecrets;
+    use monoharness_gateway::{GatewayConfig, LoadedGatewayEnv, ResolvedPaths, parse_config_str};
+    use monoharness_reason::ProviderSecrets;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::os::unix::fs::PermissionsExt;
@@ -1071,7 +1071,7 @@ mod gateway_tests {
             "version = 1\n[model]\nprovider = \"ollama\"\nmodel = \"fake-a\"\n[model.provider_options]\nbase_url = \"{url}/v1\"\n"
         );
         let paths = ResolvedPaths {
-            config_path: cfg_dir.join("monoagens.toml"),
+            config_path: cfg_dir.join("monoharness.toml"),
             secrets_path: cfg_dir.join("secrets.toml"),
             data_dir: data_dir.clone(),
         };

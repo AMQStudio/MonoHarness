@@ -8,13 +8,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use monoagens_core::{CoreConfig, ModelPurpose, NeuralModel};
-use monoagens_reason::embed::Embedder;
-use monoagens_reason::model::{
+use monoharness_core::{CoreConfig, ModelPurpose, NeuralModel};
+use monoharness_reason::embed::Embedder;
+use monoharness_reason::model::{
     CallOutcome, ModelCallFailure, ModelCallRecord, ModelCallSuccess, ModelProvider, ModelRequest,
     ProviderFailureClass, ScriptedModelProvider, ScriptedReply,
 };
-use monoagens_reason::secrets::ProviderSecrets;
+use monoharness_reason::secrets::ProviderSecrets;
 use serde::{Deserialize, Serialize};
 
 use crate::LabError;
@@ -55,7 +55,7 @@ use crate::guard::CostGuard;
 use crate::metrics::RunMetricsSummary;
 use crate::pareto::{ScorecardRow, ScorecardStatus};
 use crate::record::{
-    DatasetRunProvenance, MONOAGENS_MODE_FULL, MONOAGENS_MODE_INVALID, MONOAGENS_MODE_OFFLINE,
+    DatasetRunProvenance, MONOHARNESS_MODE_FULL, MONOHARNESS_MODE_INVALID, MONOHARNESS_MODE_OFFLINE,
     MetricScoreInterval, PROMPT_SOURCE_CORE_RENDER, PurposeCost, RunRecord,
 };
 use crate::scenario::ScenarioSet;
@@ -92,28 +92,28 @@ pub fn suite_domain(suite: &str) -> Option<BenchmarkDomain> {
     }
 }
 
-/// Derives `RunRecord.monoagens_mode` from what actually ran (`Design 8`).
+/// Derives `RunRecord.monoharness_mode` from what actually ran (`Design 8`).
 ///
 /// A live run is `full` only when the provider is real, every switch is on, history was loaded
 /// through the live model, and prompts came from the production renderer. Otherwise a live run is
-/// recorded `invalid`; a non-live run is `offline` and makes no MonoAgens claim.
+/// recorded `invalid`; a non-live run is `offline` and makes no MonoHarness claim.
 #[must_use]
-pub fn derive_monoagens_mode(
+pub fn derive_monoharness_mode(
     live: bool,
     provider_is_live: bool,
     history_reasoning_mode: Option<&str>,
     prompt_source: Option<&str>,
 ) -> &'static str {
     if !live {
-        return MONOAGENS_MODE_OFFLINE;
+        return MONOHARNESS_MODE_OFFLINE;
     }
     let full = provider_is_live
         && history_reasoning_mode != Some("scripted_silent")
         && prompt_source == Some(PROMPT_SOURCE_CORE_RENDER);
     if full {
-        MONOAGENS_MODE_FULL
+        MONOHARNESS_MODE_FULL
     } else {
-        MONOAGENS_MODE_INVALID
+        MONOHARNESS_MODE_INVALID
     }
 }
 
@@ -478,7 +478,7 @@ pub fn verify_required_datasets_with_manifest(
             present.push(datasets_dir.join(&entry.relative_dir));
         } else {
             bad.push(format!(
-                "{} ({}; run `monoagens-lab datasets fetch {}`)",
+                "{} ({}; run `monoharness-lab datasets fetch {}`)",
                 entry.id,
                 v.failures.join(", "),
                 entry.id
@@ -538,7 +538,7 @@ pub fn execute_external_datasets(
         };
         if !valid {
             return Err(LabError::Protocol(
-                "refusing to start standard benchmark without a configured semantic embedder (EmbeddingGemma 2); run `monoagens-lab datasets pin embeddinggemma-2 && monoagens-lab datasets fetch --record-checksums embeddinggemma-2` or pass --embed-endpoint"
+                "refusing to start standard benchmark without a configured semantic embedder (EmbeddingGemma 2); run `monoharness-lab datasets pin embeddinggemma-2 && monoharness-lab datasets fetch --record-checksums embeddinggemma-2` or pass --embed-endpoint"
                     .to_owned(),
             ));
         }
@@ -550,7 +550,7 @@ pub fn execute_external_datasets(
 
     let manifest_raw = fs::read(manifest_path).unwrap_or_default();
     let manifest_digest = format!("sha256:{}", sha256_hex(&manifest_raw));
-    let loaded_config = monoagens_store::LoadedCoreConfig::from_config(config.clone())?;
+    let loaded_config = monoharness_store::LoadedCoreConfig::from_config(config.clone())?;
     let loaded_neural_model: Option<Arc<NeuralModel>> = match config.model_path.as_deref() {
         Some(path_str) => {
             let bytes = fs::read(path_str).map_err(|e| {
@@ -824,7 +824,7 @@ pub fn execute_external_datasets(
                         is_partial,
                         None,
                         Vec::new(),
-                        MONOAGENS_MODE_OFFLINE,
+                        MONOHARNESS_MODE_OFFLINE,
                         None,
                     );
                     if let Some(prov) = rec.dataset_provenance.as_mut() {
@@ -890,7 +890,7 @@ pub fn execute_external_datasets(
                         is_partial,
                         None,
                         Vec::new(),
-                        MONOAGENS_MODE_OFFLINE,
+                        MONOHARNESS_MODE_OFFLINE,
                         None,
                     );
                     if let Some(prov) = rec.dataset_provenance.as_mut() {
@@ -1040,9 +1040,9 @@ pub fn execute_external_datasets(
                 total_tokens_in = total_tokens_in.saturating_add(pc.tokens_in);
                 total_tokens_out = total_tokens_out.saturating_add(pc.tokens_out);
                 let key = match pc.purpose {
-                    monoagens_core::ModelPurpose::Reason => 0,
-                    monoagens_core::ModelPurpose::Classify => 1,
-                    monoagens_core::ModelPurpose::Consolidate => 2,
+                    monoharness_core::ModelPurpose::Reason => 0,
+                    monoharness_core::ModelPurpose::Classify => 1,
+                    monoharness_core::ModelPurpose::Consolidate => 2,
                 };
                 let agg = combined_costs.entry(key).or_insert(PurposeCost {
                     purpose: pc.purpose,
@@ -1148,18 +1148,18 @@ pub fn execute_external_datasets(
         }
 
         // Every model call above went through the production renderer; record that and derive
-        // whether this run actually exercised the full MonoAgens (`Design 8`).
+        // whether this run actually exercised the full MonoHarness (`Design 8`).
         let prompt_source = Some(PROMPT_SOURCE_CORE_RENDER);
         let provider_is_live = probe_provider.provider_name() != "scripted";
-        let monoagens_mode = derive_monoagens_mode(
+        let monoharness_mode = derive_monoharness_mode(
             opts.live,
             provider_is_live,
             history_mode_recorded.as_deref(),
             prompt_source,
         );
-        // A deviating live run is never a MonoAgens result: keep its metrics out of the scorecard
+        // A deviating live run is never a MonoHarness result: keep its metrics out of the scorecard
         // and the Pareto frontier by marking the row `not_scored`.
-        let invalid_run = monoagens_mode == MONOAGENS_MODE_INVALID;
+        let invalid_run = monoharness_mode == MONOHARNESS_MODE_INVALID;
         let row_status = if invalid_run || (!any_scored && any_not_scored) {
             ScorecardStatus::NotScored
         } else if is_partial || any_not_scored {
@@ -1194,7 +1194,7 @@ pub fn execute_external_datasets(
             is_partial,
             history_mode_recorded,
             combined_costs.into_values().collect(),
-            monoagens_mode,
+            monoharness_mode,
             prompt_source,
         );
         rec.metrics.percepts = total_percepts_count;
@@ -1209,7 +1209,7 @@ pub fn execute_external_datasets(
             0.0
         };
         if let Some(ref model) = loaded_neural_model {
-            rec.model_blake3 = Some(monoagens_core::blake3::to_hex(&model.blake3));
+            rec.model_blake3 = Some(monoharness_core::blake3::to_hex(&model.blake3));
         }
         rec.metrics.wall_elapsed_ms = wall_elapsed_ms;
         if let Some(prov) = rec.dataset_provenance.as_mut() {
@@ -1256,7 +1256,7 @@ pub fn execute_external_datasets(
             cost_usd,
             e_tok,
             reason: if invalid_run {
-                Some("invalid: not full MonoAgens".to_owned())
+                Some("invalid: not full MonoHarness".to_owned())
             } else if row_status == ScorecardStatus::NotScored {
                 Some("requires --live judge".to_owned())
             } else {
@@ -1465,7 +1465,7 @@ fn flatten_toml_strings(val: &toml::Value, prefix: &str, out: &mut BTreeMap<Stri
     }
 }
 
-fn loaded_config_ref(lc: &monoagens_store::LoadedCoreConfig) -> &monoagens_store::LoadedCoreConfig {
+fn loaded_config_ref(lc: &monoharness_store::LoadedCoreConfig) -> &monoharness_store::LoadedCoreConfig {
     lc
 }
 
@@ -1474,7 +1474,7 @@ fn build_external_run_record(
     dataset_id: &str,
     entry: &crate::datasets::manifest::DatasetManifestEntry,
     manifest_digest: &str,
-    loaded_config: &monoagens_store::LoadedCoreConfig,
+    loaded_config: &monoharness_store::LoadedCoreConfig,
     seed: u64,
     model_id: &str,
     embedder_id: &str,
@@ -1488,7 +1488,7 @@ fn build_external_run_record(
     partial_run: bool,
     history_reasoning_mode: Option<String>,
     cost_by_purpose: Vec<PurposeCost>,
-    monoagens_mode: &str,
+    monoharness_mode: &str,
     prompt_source: Option<&str>,
 ) -> RunRecord {
     let pinned_revision = entry
@@ -1507,7 +1507,7 @@ fn build_external_run_record(
             .config
             .expected_blake3
             .as_ref()
-            .map(monoagens_core::blake3::to_hex),
+            .map(monoharness_core::blake3::to_hex),
         online_adaptation: loaded_config.config.online_adaptation,
         open_offset: 0,
         model_id: model_id.to_owned(),
@@ -1536,7 +1536,7 @@ fn build_external_run_record(
         },
         cost_by_purpose,
         history_reasoning_mode,
-        monoagens_mode: Some(monoagens_mode.to_owned()),
+        monoharness_mode: Some(monoharness_mode.to_owned()),
         dataset_provenance: Some(DatasetRunProvenance {
             dataset_id: dataset_id.to_owned(),
             pinned_revision,
@@ -1915,8 +1915,8 @@ pub fn build_standard_index(
 
         let loaded = latest.get(&spec.id);
         let offline_ok = loaded
-            .is_some_and(|(rec, _)| rec.monoagens_mode.as_deref() == Some(MONOAGENS_MODE_OFFLINE));
-        let valid = loaded.is_some_and(|(rec, _)| rec.is_full_monoagens()) || offline_ok;
+            .is_some_and(|(rec, _)| rec.monoharness_mode.as_deref() == Some(MONOHARNESS_MODE_OFFLINE));
+        let valid = loaded.is_some_and(|(rec, _)| rec.is_full_monoharness()) || offline_ok;
 
         if excluded_by_only {
             rows.push(ScorecardRow {
@@ -1964,7 +1964,7 @@ pub fn build_standard_index(
                 metric_intervals: Vec::new(),
                 cost_usd: 0.0,
                 e_tok: 0.0,
-                reason: Some("invalid: not full MonoAgens".to_owned()),
+                reason: Some("invalid: not full MonoHarness".to_owned()),
             });
             continue;
         }

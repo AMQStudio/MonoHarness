@@ -1,4 +1,4 @@
-//! End-to-end tests of gateway ownership and startup robustness through the real `monoagens`
+//! End-to-end tests of gateway ownership and startup robustness through the real `monoharness`
 //! binary: attach/detach with `serve`, a hosting TUI that also serves the socket, bodies that are
 //! offline, plugin autostart with the supervisor, and a TUI that opens on a bad config.
 //! No paid model calls: the provider is a local fake HTTP server (or `scripted`).
@@ -21,7 +21,7 @@ fn temp_home() -> tempfile::TempDir {
 }
 
 fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_monoagens")
+    env!("CARGO_BIN_EXE_monoharness")
 }
 
 fn fake_plugin_bin() -> PathBuf {
@@ -29,7 +29,7 @@ fn fake_plugin_bin() -> PathBuf {
     let p = target.join("examples").join("fake_plugin");
     assert!(
         p.exists(),
-        "build the fake plugin first: cargo build --example fake_plugin -p monoagens-gateway ({} missing)",
+        "build the fake plugin first: cargo build --example fake_plugin -p monoharness-gateway ({} missing)",
         p.display()
     );
     p
@@ -66,7 +66,7 @@ impl Serve {
         let mut out = BufReader::new(child.stdout.take().expect("stdout"));
         let mut line = String::new();
         out.read_line(&mut line).expect("serve banner");
-        assert!(line.contains("monoagens serve running"), "banner: {line}");
+        assert!(line.contains("monoharness serve running"), "banner: {line}");
         Self { child, _stdout: out }
     }
 
@@ -140,7 +140,7 @@ fn tui_attaches_to_serve_gets_replies_and_detaching_leaves_serve_running() {
     let fake = FakeProvider::start(&["fake-model"], &speak_reply_json("pong from serve"));
     let cfg = write_fake_provider_config(home.path(), &fake.base_url(), "");
     let mut serve = Serve::start(home.path(), &cfg);
-    let sock = monoagens_gateway::admin_socket_path(&home.path().join("data"));
+    let sock = monoharness_gateway::admin_socket_path(&home.path().join("data"));
     assert!(sock.exists(), "serve must serve the admin socket");
 
     let mut tui = spawn_tui(home.path(), &cfg, 30, 110);
@@ -176,7 +176,7 @@ fn hosting_tui_serves_the_socket_and_a_second_tui_attaches_to_it() {
 
     let mut host = spawn_tui(home.path(), &cfg, 30, 110);
     host.wait_for_text("enter send", Duration::from_secs(20));
-    let sock = monoagens_gateway::admin_socket_path(&home.path().join("data"));
+    let sock = monoharness_gateway::admin_socket_path(&home.path().join("data"));
     let deadline = Instant::now() + Duration::from_secs(10);
     while !sock.exists() {
         assert!(Instant::now() < deadline, "hosting TUI must serve the admin socket");
@@ -199,7 +199,7 @@ fn hosting_tui_serves_the_socket_and_a_second_tui_attaches_to_it() {
 
 #[test]
 fn chat_speak_to_the_terminal_place_without_a_tui_gets_a_refused_receipt() {
-    use monoagens_gateway::AdminClient;
+    use monoharness_gateway::AdminClient;
     use serde_json::{Value, json};
 
     let home = temp_home();
@@ -310,7 +310,7 @@ fn plugin_autostarts_logs_stderr_and_recovers_after_a_crash() {
 
 #[test]
 fn serve_supervises_plugins_logs_to_gateway_log_and_answers_on_the_socket() {
-    use monoagens_gateway::AdminClient;
+    use monoharness_gateway::AdminClient;
     use serde_json::{Value, json};
 
     let home = temp_home();

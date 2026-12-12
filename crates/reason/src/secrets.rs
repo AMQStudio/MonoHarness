@@ -133,10 +133,10 @@ impl fmt::Display for SecretError {
 impl std::error::Error for SecretError {}
 
 /// Canonical environment variable names for model and embedding providers.
-pub const ENV_MODEL_API_KEY: &str = "MONOAGENS_MODEL_API_KEY";
-pub const ENV_MODEL_ENDPOINT: &str = "MONOAGENS_MODEL_ENDPOINT";
-pub const ENV_EMBED_API_KEY: &str = "MONOAGENS_EMBED_API_KEY";
-pub const ENV_EMBED_ENDPOINT: &str = "MONOAGENS_EMBED_ENDPOINT";
+pub const ENV_MODEL_API_KEY: &str = "MONOHARNESS_MODEL_API_KEY";
+pub const ENV_MODEL_ENDPOINT: &str = "MONOHARNESS_MODEL_ENDPOINT";
+pub const ENV_EMBED_API_KEY: &str = "MONOHARNESS_EMBED_API_KEY";
+pub const ENV_EMBED_ENDPOINT: &str = "MONOHARNESS_EMBED_ENDPOINT";
 pub const ENV_OPENAI_API_KEY: &str = "OPENAI_API_KEY";
 pub const ENV_OPENAI_BASE_URL: &str = "OPENAI_BASE_URL";
 
@@ -404,8 +404,8 @@ fn is_forbidden_secret_key_name(key: &str) -> bool {
             | "private_key"
             | "authorization"
             | "password"
-            | "monoagens_model_api_key"
-            | "monoagens_embed_api_key"
+            | "monoharness_model_api_key"
+            | "monoharness_embed_api_key"
     )
 }
 

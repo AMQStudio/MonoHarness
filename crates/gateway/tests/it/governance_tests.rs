@@ -4,31 +4,31 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use monoagens_core::{
+use monoharness_core::{
     CoreConfig, DecisionOutcome, EventDetail, EventKind, EventRecord, MemStore, NumericFeatures,
     Store,
 };
-use monoagens_gateway::governance::{
+use monoharness_gateway::governance::{
     activity_rows, pending_approvals, plugin_for_place, build_valve_config,
 };
-use monoagens_gateway::{
+use monoharness_gateway::{
     AdminClient, AdminServer, CueRecorder, DiagnosticSink, GatewayConfig, GatewayHandle,
     GatewayOptions, GatewayOwner, GatewayRuntime, GatewaySeams, ModelProviderKind, OwnerMode,
     OwnerParams, PluginEnvContext, PluginSupervisor, RestartPolicy, RunLog, SystemClock,
     DoorController, ValveDoorController, acquire_data_dir_lock, resolve_approval_mac_key,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     Action, ActionId, ActorId, ApprovalResolveParams, Audience, CapabilityId,
     OpaquePayload, OriginActor, PlaceId, ReceiptOutcome, Taint, TerminationReason, Time,
     Waist2Headers,
 };
-use monoagens_valve::{
+use monoharness_valve::{
     Valve, ValveConfig, ValveSnapshot, compute_h_act, sign_approval_resolution,
 };
 use serde_json::{Value, json};
 
 /// `AdminClient::call` that fails the test after 10 s instead of hanging.
-async fn call(c: &mut AdminClient, m: &str, p: Value) -> Result<Value, monoagens_gateway::AdminError> {
+async fn call(c: &mut AdminClient, m: &str, p: Value) -> Result<Value, monoharness_gateway::AdminError> {
     tokio::time::timeout(Duration::from_secs(10), c.call(m, p))
         .await
         .unwrap_or_else(|_| panic!("admin call '{m}' got no reply within 10s"))
@@ -67,7 +67,7 @@ fn rec(kind: EventKind, ts: u64, actor: &str, place: &str, payload: &[u8], detai
 
 fn held_action(id: &str, place: &str, ts: u64) -> Action {
     Action {
-        protocol_version: monoagens_protocol::CURRENT_PROTOCOL_VERSION,
+        protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
         action_id: ActionId::new(id),
         capability_id: CapabilityId::new("tool.write"),
         places: vec![PlaceId::new(place)],
@@ -126,7 +126,7 @@ struct Env {
     handle: GatewayHandle,
     owner: Arc<GatewayOwner>,
     _server: AdminServer,
-    _lock: monoagens_gateway::DataDirLock,
+    _lock: monoharness_gateway::DataDirLock,
     dir: TempDir,
 }
 
@@ -138,7 +138,7 @@ async fn boot(seed: impl FnOnce(&mut MemStore) + Send + 'static, with_valve: boo
     };
     cfg.model.provider = ModelProviderKind::Scripted;
     cfg.model.model = "mock".to_owned();
-    let secrets = monoagens_reason::ProviderSecrets::default();
+    let secrets = monoharness_reason::ProviderSecrets::default();
     let mac_key = resolve_approval_mac_key(&Default::default());
 
     let mut seeded = MemStore::new();
@@ -189,7 +189,7 @@ async fn boot(seed: impl FnOnce(&mut MemStore) + Send + 'static, with_valve: boo
             &secrets,
             move || Ok(seeded),
             CoreConfig::default(),
-            monoagens_core::NoopDoors,
+            monoharness_core::NoopDoors,
             options(),
         )
         .await
@@ -216,7 +216,7 @@ async fn boot(seed: impl FnOnce(&mut MemStore) + Send + 'static, with_valve: boo
         runlog: log,
         mode: OwnerMode::Serve,
         config: cfg,
-        config_path: dir.path().join("monoagens.toml"),
+        config_path: dir.path().join("monoharness.toml"),
         secrets_path: dir.path().join("secrets.toml"),
         data_dir: dir.path().to_path_buf(),
         owner_actor: ActorId::new("per_owner"),
@@ -273,9 +273,9 @@ async fn idle_approvals_polls_do_not_replay_the_event_log() {
     env.rt.shutdown().await;
 }
 
-async fn resolve(c: &mut AdminClient, entry: &Value, approved: bool) -> Result<Value, monoagens_gateway::AdminError> {
+async fn resolve(c: &mut AdminClient, entry: &Value, approved: bool) -> Result<Value, monoharness_gateway::AdminError> {
     let action_id = ActionId::new(entry["action_id"].as_str().unwrap());
-    let h_act: monoagens_protocol::HAct = serde_json::from_value(entry["h_act"].clone()).unwrap();
+    let h_act: monoharness_protocol::HAct = serde_json::from_value(entry["h_act"].clone()).unwrap();
     let epoch = entry["state_epoch"].as_u64().unwrap();
     let key = resolve_approval_mac_key(&Default::default());
     let now = Time::from_millis(now_ms());
@@ -476,7 +476,7 @@ async fn events_query_filters_pages_by_cursor_explains_and_traces() {
     let events = env.handle.read_events().await.unwrap();
     let first_percept = events.iter().find(|e| e.kind == EventKind::Percept).unwrap().id.as_u64();
     let ex = call(&mut c, "events.explain", json!({ "id": first_percept })).await.unwrap();
-    let direct = monoagens_gateway::governance::explain_decision(&events, first_percept).unwrap();
+    let direct = monoharness_gateway::governance::explain_decision(&events, first_percept).unwrap();
     assert_eq!(ex["lines"], json!(direct.text_lines()));
     assert!(call(&mut c, "events.explain", json!({ "id": 9_999_999 })).await.is_err());
 
@@ -498,7 +498,7 @@ async fn policy_get_lists_the_cli_rule_ids_and_source_text() {
         p["active_rule_names"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()).collect();
     assert_eq!(
         ids,
-        monoagens_gateway::governance::extract_cedar_rule_summaries(monoagens_valve::DEFAULT_CEDAR_POLICIES)
+        monoharness_gateway::governance::extract_cedar_rule_summaries(monoharness_valve::DEFAULT_CEDAR_POLICIES)
     );
     assert!(!ids.is_empty());
     for r in p["rules"].as_array().unwrap() {
@@ -515,12 +515,12 @@ async fn policy_get_lists_the_cli_rule_ids_and_source_text() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn config_apply_valve_rule_toggles_hot_reload_live_valve_and_policy_get() {
-    use monoagens_core::{ContextPlan, Doors};
-    use monoagens_gateway::{
+    use monoharness_core::{ContextPlan, Doors};
+    use monoharness_gateway::{
         DoorController, build_valve_config, build_valve_snapshot, parse_config_str,
     };
 
-    // 1. Cold-start path (`monoagens serve` / `chat` / TUI) uses `build_valve_config` +
+    // 1. Cold-start path (`monoharness serve` / `chat` / TUI) uses `build_valve_config` +
     //    `build_valve_snapshot` and honors configured toggles from disk.
     let cold_cfg = parse_config_str(
         "version = 1\n[valve]\nquiet_hours = true\ntaint_blocking = false\nproactive_cap = false\n",
@@ -550,10 +550,10 @@ async fn config_apply_valve_rule_toggles_hot_reload_live_valve_and_policy_get() 
     //    controller for the very next turn.
     let env = boot(|_| {}, true).await;
     std::fs::write(
-        env.dir.path().join("monoagens.toml"),
+        env.dir.path().join("monoharness.toml"),
         "version = 1\n[model]\nprovider = \"scripted\"\nmodel = \"mock\"\n",
     )
-    .expect("write initial monoagens.toml");
+    .expect("write initial monoharness.toml");
 
     let mut c = AdminClient::connect(env.dir.path()).await.unwrap();
     let before = call(&mut c, "policy.get", Value::Null).await.unwrap();
@@ -626,7 +626,7 @@ async fn config_apply_valve_rule_toggles_hot_reload_live_valve_and_policy_get() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn people_and_links_initiate_verify_unlink_and_owner_only() {
     let env = boot(|_| {}, false).await;
-    let cfg_path = env.dir.path().join("monoagens.toml");
+    let cfg_path = env.dir.path().join("monoharness.toml");
     std::fs::write(
         &cfg_path,
         r#"version = 1
@@ -646,7 +646,7 @@ accounts = [{ body_id = "body-tg", account_id = "owner@tg" }]
     )
     .unwrap();
     // The owner reads the configuration it was started with; reload it from the file.
-    let cfg = monoagens_gateway::load_config_file(&cfg_path, &env.dir.path().join("secrets.toml")).expect("cfg");
+    let cfg = monoharness_gateway::load_config_file(&cfg_path, &env.dir.path().join("secrets.toml")).expect("cfg");
     env.handle.router().apply_config(&cfg);
     let owner2 = Arc::new(GatewayOwner::new(OwnerParams {
         handle: env.handle.clone(),
@@ -668,7 +668,7 @@ accounts = [{ body_id = "body-tg", account_id = "owner@tg" }]
     }));
     let call = |m: &'static str, p: Value| {
         let o = Arc::clone(&owner2);
-        async move { monoagens_gateway::governance::governance_call(&o, m, &p).await }
+        async move { monoharness_gateway::governance::governance_call(&o, m, &p).await }
     };
 
     let people = call("people.list", Value::Null).await.unwrap();
@@ -707,9 +707,9 @@ accounts = [{ body_id = "body-tg", account_id = "owner@tg" }]
 
     // Result equals the CLI helper on the same identity log.
     let cfg = owner2.config_snapshot();
-    let resolver = monoagens_gateway::governance::links::open_resolver(&cfg, env.dir.path()).unwrap();
+    let resolver = monoharness_gateway::governance::links::open_resolver(&cfg, env.dir.path()).unwrap();
     assert_eq!(
-        monoagens_gateway::governance::links::link_list_json(&cfg, &resolver)["active_links"],
+        monoharness_gateway::governance::links::link_list_json(&cfg, &resolver)["active_links"],
         people["active_links"]
     );
 
@@ -733,11 +733,11 @@ async fn lab_replay_and_export_run_on_a_copy_and_leave_the_live_log_untouched() 
     let done = wait_job(&mut c, job).await;
     assert_eq!(done["kind"], json!("replay"));
     assert_eq!(done["state"], json!("done"), "{done}");
-    // Same report as `monoagens replay` computes on the same events.
-    let direct = monoagens_gateway::governance::replay_events(
+    // Same report as `monoharness replay` computes on the same events.
+    let direct = monoharness_gateway::governance::replay_events(
         &before,
-        monoagens_core::ReplayMode::Pinned,
-        &monoagens_gateway::governance::JobCtl::none(),
+        monoharness_core::ReplayMode::Pinned,
+        &monoharness_gateway::governance::JobCtl::none(),
     )
     .unwrap();
     assert_eq!(done["result"], serde_json::to_value(&direct).unwrap());
@@ -746,7 +746,7 @@ async fn lab_replay_and_export_run_on_a_copy_and_leave_the_live_log_untouched() 
     let done = wait_job(&mut c, job).await;
     assert_eq!(done["state"], json!("done"), "{done}");
     let out = done["result"]["out"].as_str().unwrap();
-    assert!(std::fs::read_to_string(out).unwrap().contains("MonoAgens Learned State Export"));
+    assert!(std::fs::read_to_string(out).unwrap().contains("MonoHarness Learned State Export"));
 
     let after = env.handle.read_events().await.unwrap();
     assert_eq!(before, after, "live log must be unchanged");

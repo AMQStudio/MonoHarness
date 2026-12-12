@@ -14,19 +14,19 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use monoagens_core::{
+use monoharness_core::{
     CapabilityCatalogEntry, Core, CoreConfig, DoorKind, Doors, Effect, EventDetail, Input,
     MemStore, NeuralModel, NoopDoors, Store,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, Audience, CapabilityDescriptor, CapabilityFlags, CapabilityId,
     CapabilitySchemaHash, ChannelId, EventId, OpaquePayload, OriginActor, Percept, PlaceId,
     Receipt, ReceiptOutcome, Taint, Time,
 };
-use monoagens_reason::embed::{EmbedInput, Embedder, TaskPrefix};
-use monoagens_reason::info_gap_clf::InfoGapClassifier;
-use monoagens_reason::model::{ModelOutput, ModelProvider, ScriptedModelProvider, ScriptedReply};
-use monoagens_reason::{RenderExtras, render_context_plan_with};
+use monoharness_reason::embed::{EmbedInput, Embedder, TaskPrefix};
+use monoharness_reason::info_gap_clf::InfoGapClassifier;
+use monoharness_reason::model::{ModelOutput, ModelProvider, ScriptedModelProvider, ScriptedReply};
+use monoharness_reason::{RenderExtras, render_context_plan_with};
 use serde::{Deserialize, Serialize};
 
 use crate::LabError;
@@ -680,7 +680,7 @@ fn render_indonesian_samples_md(
 ) -> String {
     let mut md = String::new();
     let passed = scenarios.iter().filter(|s| s.passed).count();
-    md.push_str("# MonoAgens E2E Smoke Indonesia — Conversation Samples\n\n");
+    md.push_str("# MonoHarness E2E Smoke Indonesia — Conversation Samples\n\n");
     let _ = writeln!(
         md,
         "- **Mode:** `{mode}`\n- **Passed:** `{passed}/{}` skenario\n",

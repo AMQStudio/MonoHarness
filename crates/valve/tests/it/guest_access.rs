@@ -3,11 +3,11 @@
 
 use std::collections::BTreeMap;
 
-use monoagens_core::{DoorDecision, Doors, EventKind, EventRecord, LogSeq, NumericFeatures};
-use monoagens_protocol::{
+use monoharness_core::{DoorDecision, Doors, EventKind, EventRecord, LogSeq, NumericFeatures};
+use monoharness_protocol::{
     ActorId, Audience, OpaquePayload, OriginActor, Percept, PlaceId, Taint, Time,
 };
-use monoagens_valve::{
+use monoharness_valve::{
     ApprovalMode, PERMISSION_AGENT_CONVERSE, RbacConfig, RbacDecision, RoleDefinition, RoleTier,
     Valve, ValveConfig, ValveSnapshot,
 };
@@ -236,7 +236,7 @@ fn agent_converse_permitted_returns_false_when_guest_access_is_disabled() {
     let owner = ActorId::new("per_owner");
     let guest = ActorId::new(WA);
     let place = PlaceId::new("wa:dm:6285111242960@s.whatsapp.net");
-    assert!(!monoagens_valve::agent_converse_permitted(
+    assert!(!monoharness_valve::agent_converse_permitted(
         Some(&cfg),
         Some(&owner),
         &guest,
@@ -244,7 +244,7 @@ fn agent_converse_permitted_returns_false_when_guest_access_is_disabled() {
         false,
         false,
     ));
-    assert!(!monoagens_valve::agent_converse_permitted(
+    assert!(!monoharness_valve::agent_converse_permitted(
         None,
         Some(&owner),
         &guest,
@@ -253,7 +253,7 @@ fn agent_converse_permitted_returns_false_when_guest_access_is_disabled() {
         false,
     ));
     // Registered person still permitted when guest_access = false.
-    assert!(monoagens_valve::agent_converse_permitted(
+    assert!(monoharness_valve::agent_converse_permitted(
         Some(&cfg),
         Some(&owner),
         &ActorId::new("per_family"),
@@ -265,8 +265,8 @@ fn agent_converse_permitted_returns_false_when_guest_access_is_disabled() {
 
 #[test]
 fn context_door_strips_unauthorized_and_identity_changing_tools_for_member_and_backfills() {
-    use monoagens_core::{ContextPlan, ContextSegment, ContextSlotKind, TrustSegmentKind};
-    use monoagens_protocol::{
+    use monoharness_core::{ContextPlan, ContextSegment, ContextSlotKind, TrustSegmentKind};
+    use monoharness_protocol::{
         CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash, EventId,
     };
 
@@ -311,7 +311,7 @@ fn context_door_strips_unauthorized_and_identity_changing_tools_for_member_and_b
 
     let mut plan = ContextPlan {
         place: Some(PlaceId::new("wa:dm:1")),
-        visible_scope: Some(monoagens_protocol::VisibleScope::new(
+        visible_scope: Some(monoharness_protocol::VisibleScope::new(
             Audience::new([ActorId::new("per_family"), ActorId::new("soul")]),
             Some(PlaceId::new("wa:dm:1")),
         )),

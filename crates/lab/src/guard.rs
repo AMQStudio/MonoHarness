@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use monoagens_core::{ContextPlan, DoorDecision, Doors};
-use monoagens_protocol::{Action, EventId, Percept};
+use monoharness_core::{ContextPlan, DoorDecision, Doors};
+use monoharness_protocol::{Action, EventId, Percept};
 use serde::{Deserialize, Serialize};
 
 use crate::scenario::CostGuardConfig;

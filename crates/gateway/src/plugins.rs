@@ -3,22 +3,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use monoagens_reason::SecretString;
+use monoharness_reason::SecretString;
 
 use crate::config::PluginConfig;
 use crate::runtime::BodyConnectOutcome;
 
 /// Environment variable pointing a spawned plugin to its own self-managed TOML config file.
-pub const ENV_PLUGIN_CONFIG: &str = "MONOAGENS_PLUGIN_CONFIG";
+pub const ENV_PLUGIN_CONFIG: &str = "MONOHARNESS_PLUGIN_CONFIG";
 
 /// Environment variable pointing a spawned plugin to its persistent state directory.
-pub const ENV_PLUGIN_STATE_DIR: &str = "MONOAGENS_PLUGIN_STATE_DIR";
+pub const ENV_PLUGIN_STATE_DIR: &str = "MONOHARNESS_PLUGIN_STATE_DIR";
 
 /// Backward-compatible environment variable for `body-kit` pointing to the plugin state directory.
-pub const ENV_BODY_STATE_DIR: &str = "MONOAGENS_BODY_STATE_DIR";
+pub const ENV_BODY_STATE_DIR: &str = "MONOHARNESS_BODY_STATE_DIR";
 
 /// Environment variable indicating whether Valve RBAC is enabled (`"1"` or `"0"`).
-pub const ENV_RBAC_ENABLED: &str = "MONOAGENS_RBAC_ENABLED";
+pub const ENV_RBAC_ENABLED: &str = "MONOHARNESS_RBAC_ENABLED";
 
 /// A plugin excluded from booting due to missing/disabled required dependencies or a cycle.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -15,7 +15,7 @@ function Write-Info($msg) { Write-Host "[MonoHarness] $msg" -ForegroundColor Cya
 function Write-Warn($msg) { Write-Host "[MonoHarness] $msg" -ForegroundColor Yellow }
 
 function Install-Aliases($binDir) {
-    $src = Join-Path $binDir "monoagens.exe"
+    $src = Join-Path $binDir "monoharness.exe"
     Copy-Item $src (Join-Path $binDir "mono.exe") -Force
     Copy-Item $src (Join-Path $binDir "monoharness.exe") -Force
 }
@@ -97,17 +97,17 @@ function Try-InstallPrebuilt {
 
         try {
             Expand-Archive -Path $zipPath -DestinationPath $tmp -Force
-            $exe = Get-ChildItem -Path $tmp -Recurse -Filter "monoagens.exe" | Select-Object -First 1
+            $exe = Get-ChildItem -Path $tmp -Recurse -Filter "monoharness.exe" | Select-Object -First 1
             if (-not $exe) { return $false }
 
             New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-            Copy-Item $exe.FullName (Join-Path $InstallDir "monoagens.exe") -Force
+            Copy-Item $exe.FullName (Join-Path $InstallDir "monoharness.exe") -Force
             Install-Aliases $InstallDir
         } catch {
             Write-Warn "Verified prebuilt archive could not be installed: $_"
             return $false
         }
-        Write-Info "Installed MonoHarness $tag to $InstallDir (mono, monoharness, monoagens)."
+        Write-Info "Installed MonoHarness $tag to $InstallDir (mono, monoharness, monoharness)."
         return $true
     } finally {
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
@@ -131,12 +131,12 @@ function Install-FromSource {
         Write-Info "Cloning https://github.com/$Repo.git into $SrcDir..."
         git clone --depth 1 "https://github.com/$Repo.git" $SrcDir
     }
-    Write-Info "Building release binary (monoagens-cli)..."
-    cargo build --release --manifest-path (Join-Path $SrcDir "Cargo.toml") -p monoagens-cli
+    Write-Info "Building release binary (monoharness-cli)..."
+    cargo build --release --manifest-path (Join-Path $SrcDir "Cargo.toml") -p monoharness-cli
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-    Copy-Item (Join-Path $SrcDir "target\release\monoagens.exe") (Join-Path $InstallDir "monoagens.exe") -Force
+    Copy-Item (Join-Path $SrcDir "target\release\monoharness.exe") (Join-Path $InstallDir "monoharness.exe") -Force
     Install-Aliases $InstallDir
-    Write-Info "Built & installed MonoHarness from source to $InstallDir (mono, monoharness, monoagens)."
+    Write-Info "Built & installed MonoHarness from source to $InstallDir (mono, monoharness, monoharness)."
 }
 
 if ($FromSource -or -not (Try-InstallPrebuilt)) {

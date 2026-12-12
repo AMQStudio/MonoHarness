@@ -1,4 +1,4 @@
-//! Waist-2 (`monoagens.body.v1`) NDJSON transport, body routing, and single-receipt
+//! Waist-2 (`monoharness.body.v1`) NDJSON transport, body routing, and single-receipt
 //! action settlement (`R-36`, `R-45`, `R-50`).
 
 use crate::sync_util::{
@@ -12,8 +12,8 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use monoagens_core::Input;
-use monoagens_protocol::{
+use monoharness_core::Input;
+use monoharness_protocol::{
     Action, ActionCancelParams, ActionCancelResult, ActionExecuteParams, ActionExecuteResult,
     ActionId, ActionReceiptParams, ActionReceiptResult, ApprovalResolveParams,
     ApprovalResolveResult, BlobGetParams, BlobPutParams, BodyDiscoverParams, BodyDiscoverResult,
@@ -46,7 +46,7 @@ pub const CAPABILITY_APPROVAL_PROMPT: &str = "approval.prompt";
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ApprovalPromptRequest {
     pub action_id: ActionId,
-    pub h_act: monoagens_protocol::HAct,
+    pub h_act: monoharness_protocol::HAct,
     pub state_epoch: u64,
     pub capability_id: CapabilityId,
     pub target_places: Vec<PlaceId>,
@@ -106,7 +106,7 @@ impl std::error::Error for BodyRpcError {}
 struct PendingActionEntry {
     body_id: BodyId,
     capability_id: CapabilityId,
-    h_act: Option<monoagens_protocol::HAct>,
+    h_act: Option<monoharness_protocol::HAct>,
     cue_guard: Option<WaitCueGuard>,
     settled_notify: Arc<Notify>,
 }
@@ -346,7 +346,7 @@ impl BodyConnection {
     /// Sends `body/shutdown` best-effort and closes the outbound channel.
     pub async fn shutdown(&self, reason: Option<String>, timeout_ms: u64, clock: &dyn Clock) {
         if self.is_alive() {
-            let params = monoagens_protocol::BodyShutdownParams {
+            let params = monoharness_protocol::BodyShutdownParams {
                 headers: Waist2Headers::new(format!(
                     "shutdown-{:016x}-{}",
                     self.run_nonce, self.body_id
@@ -354,7 +354,7 @@ impl BodyConnection {
                 body_id: self.body_id.clone(),
                 reason,
             };
-            let _: Result<monoagens_protocol::BodyShutdownResult, _> = self
+            let _: Result<monoharness_protocol::BodyShutdownResult, _> = self
                 .call(Waist2Method::BodyShutdown, params, timeout_ms, clock)
                 .await;
         }
@@ -474,8 +474,8 @@ impl BodyRouter {
             .render_cfg
             .read_unpoisoned("render cfg lock")
             .clone();
-        let provider_id = handles.live_model.label_for(monoagens_core::ModelPurpose::Reason);
-        let (_, model_id) = handles.live_model.route_for(monoagens_core::ModelPurpose::Reason);
+        let provider_id = handles.live_model.label_for(monoharness_core::ModelPurpose::Reason);
+        let (_, model_id) = handles.live_model.route_for(monoharness_core::ModelPurpose::Reason);
         let model_context_window = crate::provider::lookup_cached_model_context_window(
             rcfg.model_cache_dir.as_deref(),
             &provider_id,
@@ -545,7 +545,7 @@ impl BodyRouter {
     pub(crate) fn spawn_direct_reply(
         &self,
         place: PlaceId,
-        actor: monoagens_protocol::ActorId,
+        actor: monoharness_protocol::ActorId,
         text: String,
     ) {
         let conn = {
@@ -571,8 +571,8 @@ impl BodyRouter {
             action_id: ActionId::new(id),
             capability_id,
             places: vec![place],
-            audience: monoagens_protocol::Audience::new([actor]),
-            payload: monoagens_protocol::OpaquePayload::from_bytes(
+            audience: monoharness_protocol::Audience::new([actor]),
+            payload: monoharness_protocol::OpaquePayload::from_bytes(
                 serde_json::json!({ "text": text }).to_string().as_bytes(),
             ),
             timeout_ms: Some(self.action_timeout_ms.max(1)),
@@ -635,8 +635,8 @@ impl BodyRouter {
             action_id: ActionId::new(id),
             capability_id,
             places: vec![place],
-            audience: monoagens_protocol::Audience::new([monoagens_protocol::ActorId::new("soul")]),
-            payload: monoagens_protocol::OpaquePayload::from_bytes(
+            audience: monoharness_protocol::Audience::new([monoharness_protocol::ActorId::new("soul")]),
+            payload: monoharness_protocol::OpaquePayload::from_bytes(
                 payload_json.to_string().as_bytes(),
             ),
             timeout_ms: Some(self.hook_timeout_ms.max(1)),
@@ -858,7 +858,7 @@ impl BodyRouter {
     }
 
     /// Connects a child process speaking Waist-2 NDJSON over `stdin`/`stdout` with extra
-    /// injected environment variables (e.g. `MONOAGENS_PLUGIN_CONFIG`), runs `body/discover`
+    /// injected environment variables (e.g. `MONOHARNESS_PLUGIN_CONFIG`), runs `body/discover`
     /// under `hook_timeout_ms`, and registers it into routing and Core.
     pub async fn connect_stdio_process_with_env(
         &self,
@@ -1502,7 +1502,7 @@ impl BodyRouter {
                     && origin.actor_id() == &raw_actor
                 {
                     percept.origin_actor =
-                        Some(monoagens_protocol::OriginActor::new(resolved.clone()));
+                        Some(monoharness_protocol::OriginActor::new(resolved.clone()));
                 }
                 if percept.audience.members.remove(&raw_actor) {
                     percept.audience.members.insert(resolved);
@@ -2282,7 +2282,7 @@ impl BodyRouter {
     pub async fn dispatch_approval_prompt(
         &self,
         prompt_place: &PlaceId,
-        audience: monoagens_protocol::Audience,
+        audience: monoharness_protocol::Audience,
         req: &ApprovalPromptRequest,
     ) -> Result<bool, BodyRpcError> {
         let target_conn = {
@@ -2312,7 +2312,7 @@ impl BodyRouter {
             capability_id: CapabilityId::new(CAPABILITY_APPROVAL_PROMPT),
             places: vec![prompt_place.clone()],
             audience,
-            payload: monoagens_protocol::OpaquePayload::from_bytes(payload_bytes),
+            payload: monoharness_protocol::OpaquePayload::from_bytes(payload_bytes),
             timeout_ms: Some(timeout_ms),
             h_act: Some(req.h_act.clone()),
         };
@@ -2443,7 +2443,7 @@ fn serialize_err_response(rpc_id: Option<RpcId>, code: i32, message: &str) -> Op
 fn make_terminal_receipt(
     action_id: ActionId,
     capability_id: CapabilityId,
-    h_act: Option<monoagens_protocol::HAct>,
+    h_act: Option<monoharness_protocol::HAct>,
     outcome: ReceiptOutcome,
     reason_code: Option<String>,
     detail: String,

@@ -1,4 +1,4 @@
-// Default compiled-in MonoAgens Valve Cedar policy bundle.
+// Default compiled-in MonoHarness Valve Cedar policy bundle.
 // Absolute Line 1: only Actor::"owner" may trigger SelfModify or identity_changing capabilities.
 
 // Inbound percepts require a non-empty declared audience and an attested or known actor.

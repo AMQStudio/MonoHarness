@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActionId, ActorFacts, ActorId, AttachmentHandle, Audience, BodyId, BodyStatus,
     CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash, ChannelId,
     DeclassToken, EmbeddingTag, EventId, ModalitySlot, OpaquePayload, OriginActor,
@@ -96,7 +96,7 @@ pub(super) fn encode_core_maps(w: &mut BinWriter, state: &CoreState) {
     for (action_id, pa) in &state.pending_approvals {
         w.str(action_id.as_str());
         w.str(pa.capability_id.as_str());
-        w.opt_str(pa.h_act.as_ref().map(monoagens_protocol::HAct::as_str));
+        w.opt_str(pa.h_act.as_ref().map(monoharness_protocol::HAct::as_str));
         w.u64(pa.held_at_ms.as_millis());
     }
 
@@ -116,7 +116,7 @@ pub(super) fn encode_core_maps(w: &mut BinWriter, state: &CoreState) {
         }
         w.opt_f32(receipt.progress);
         w.opt_u64(receipt.delivered_units);
-        w.opt_str(receipt.h_act.as_ref().map(monoagens_protocol::HAct::as_str));
+        w.opt_str(receipt.h_act.as_ref().map(monoharness_protocol::HAct::as_str));
         w.u64(receipt.timestamp_ms.as_millis());
     }
 
@@ -234,7 +234,7 @@ pub(super) fn decode_core_maps(r: &mut BinReader<'_>) -> Result<DecodedCoreMaps,
     for _ in 0..pa_len {
         let action_id = ActionId::new(r.string()?);
         let capability_id = CapabilityId::new(r.string()?);
-        let h_act = r.opt_string()?.map(monoagens_protocol::HAct::new);
+        let h_act = r.opt_string()?.map(monoharness_protocol::HAct::new);
         let held_at_ms = Time::from_millis(r.u64()?);
         pending_approvals.insert(
             action_id.clone(),
@@ -266,7 +266,7 @@ pub(super) fn decode_core_maps(r: &mut BinReader<'_>) -> Result<DecodedCoreMaps,
         };
         let progress = r.opt_f32()?;
         let delivered_units = r.opt_u64()?;
-        let h_act = r.opt_string()?.map(monoagens_protocol::HAct::new);
+        let h_act = r.opt_string()?.map(monoharness_protocol::HAct::new);
         let timestamp_ms = Time::from_millis(r.u64()?);
         terminal_receipts.insert(
             action_id.clone(),

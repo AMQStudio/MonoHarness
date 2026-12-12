@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use monoagens_valve::rbac::RoleDefinition;
+use monoharness_valve::rbac::RoleDefinition;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};

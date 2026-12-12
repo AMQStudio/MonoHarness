@@ -3,12 +3,12 @@
 //!
 //! Runs strictly sans-IO (`MemStore`, zero sleeps, zero network, zero filesystem).
 
-use monoagens_core::{
+use monoharness_core::{
     Core, CoreConfig, DecisionReason, DoorDecision, Doors, Effect, EventDetail,
     ExpectationLifecycleState, Input, MemStore, ModelPurpose, NoopDoors, ReplayMode, Store,
     replay_log,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     Action, ActorId, Audience, BodyId, BodyState, BodyStatus, CapabilityDescriptor,
     CapabilityFlags, CapabilityId, CapabilitySchemaHash, CatchupPolicy, ChannelId,
     ClassificationVerdict, DomainId, EmbeddingTag, EventId, ExpectKind, HAct, OpaquePayload,
@@ -52,7 +52,7 @@ struct PromiseCall<'a> {
     now_ms: u64,
 }
 
-fn open_promise_via_model<S: monoagens_core::Store>(
+fn open_promise_via_model<S: monoharness_core::Store>(
     core: &mut Core<S>,
     args: PromiseCall<'_>,
     doors: &mut dyn Doors,
@@ -478,7 +478,7 @@ impl Doors for HoldWithHActDoors {
     fn inbound(&mut self, _percept: &mut Percept) -> DoorDecision {
         DoorDecision::Allow
     }
-    fn context(&mut self, _plan: &mut monoagens_core::ContextPlan) -> DoorDecision {
+    fn context(&mut self, _plan: &mut monoharness_core::ContextPlan) -> DoorDecision {
         DoorDecision::Allow
     }
     fn action(&mut self, action: &mut Action) -> DoorDecision {
@@ -808,7 +808,7 @@ fn promise_debt_remains_undiluted_with_ten_distant_promises() {
     );
     let mut probe_one = make_percept("per_alice", "room:1", &["per_alice", "soul"], 1_000);
     probe_one.addressees = vec![ActorId::new("soul")];
-    let debt_one = monoagens_core::neural::extract_features_from_state(
+    let debt_one = monoharness_core::neural::extract_features_from_state(
         core.state(),
         &probe_one,
         Time::from_millis(1_000),
@@ -836,7 +836,7 @@ fn promise_debt_remains_undiluted_with_ten_distant_promises() {
     }
     let mut probe_many = make_percept("per_alice", "room:1", &["per_alice", "soul"], 2_010);
     probe_many.addressees = vec![ActorId::new("soul")];
-    let debt_with_distant = monoagens_core::neural::extract_features_from_state(
+    let debt_with_distant = monoharness_core::neural::extract_features_from_state(
         core.state(),
         &probe_many,
         Time::from_millis(2_010),
@@ -1864,7 +1864,7 @@ fn classify_plans_carry_trigger_and_condition_across_silence_reask_goal_and_cond
     // The re-ask question carries the earlier message itself, not an internal condition tag.
     assert!(reask_plan.sections.commitments.is_empty());
     match &reask_plan.sections.task {
-        Some(monoagens_core::ModelTask::SilenceReask { earlier }) => {
+        Some(monoharness_core::ModelTask::SilenceReask { earlier }) => {
             assert_ne!(earlier.event_id, reask_plan.trigger_event_id);
             assert!(earlier.event_id.is_some());
         }
@@ -1872,11 +1872,11 @@ fn classify_plans_carry_trigger_and_condition_across_silence_reask_goal_and_cond
     }
     assert!(matches!(
         goal_plan.sections.task,
-        Some(monoagens_core::ModelTask::GoalProgress { ref condition }) if condition == "finish quarterly audit"
+        Some(monoharness_core::ModelTask::GoalProgress { ref condition }) if condition == "finish quarterly audit"
     ));
     assert!(matches!(
         cond_plan.sections.task,
-        Some(monoagens_core::ModelTask::ConditionMet { ref condition }) if condition == "alice confirms the delivery"
+        Some(monoharness_core::ModelTask::ConditionMet { ref condition }) if condition == "alice confirms the delivery"
     ));
 }
 

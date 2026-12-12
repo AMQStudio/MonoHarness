@@ -1,11 +1,11 @@
 use std::io::Write;
 use std::path::Path;
 
-use monoagens_gateway::governance::links::{
+use monoharness_gateway::governance::links::{
     link_initiate_json, link_list_json, link_unlink_json, link_verify_json, open_resolver,
 };
-use monoagens_gateway::{Clock, SystemClock};
-use monoagens_protocol::BodyId;
+use monoharness_gateway::{Clock, SystemClock};
+use monoharness_protocol::BodyId;
 use serde_json::json;
 
 use crate::common::{load_paths, write_json_pretty};

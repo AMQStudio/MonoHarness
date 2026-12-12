@@ -8,7 +8,7 @@
 //! Setting `online_adaptation = false` completely isolates base-model behavior:
 //! adaptation state is neither applied during inference nor mutated on feedback.
 
-use monoagens_protocol::{EventId, Taint, Time};
+use monoharness_protocol::{EventId, Taint, Time};
 use serde::{Deserialize, Serialize};
 
 use crate::neural::{GateClass, NeuralError};

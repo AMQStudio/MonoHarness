@@ -37,22 +37,22 @@ Gateway SHALL register `system.config_set`, `system.plugin_manage`, `system.plug
 
 #### Scenario: Trusted owner changes a safe preference smoothly without approval prompt
 - **WHEN** a `Trusted` owner turn invokes `system.config_set` to update `soul.language` or `soul.timezone`
-- **THEN** Valve allows execution without an approval prompt, Gateway backs up and updates `monoagens.toml`, reloads `soul.*` live, and returns `restart_required: []`.
+- **THEN** Valve allows execution without an approval prompt, Gateway backs up and updates `monoharness.toml`, reloads `soul.*` live, and returns `restart_required: []`.
 
 #### Scenario: Changing a restart-only key reports `restart_required` honestly
 - **WHEN** a `Trusted` owner turn updates `runtime.action_timeout_ms` via `system.config_set`
-- **THEN** Gateway validates the numeric bounds, saves `monoagens.toml` after backup, and returns `restart_required: ["runtime.action_timeout_ms"]` so the assistant clearly informs the owner that a restart is needed.
+- **THEN** Gateway validates the numeric bounds, saves `monoharness.toml` after backup, and returns `restart_required: ["runtime.action_timeout_ms"]` so the assistant clearly informs the owner that a restart is needed.
 
 #### Scenario: Out-of-range or unknown key fails closed without writing disk
 - **WHEN** `system.config_set` receives an unknown key or a numeric value outside `SettingKind::Number` bounds
-- **THEN** Gateway returns a structured validation error naming the invalid key and allowed constraints without modifying `monoagens.toml`.
+- **THEN** Gateway returns a structured validation error naming the invalid key and allowed constraints without modifying `monoharness.toml`.
 
 ### Requirement: Mandatory Out-of-Band Owner Approval for Security-Sensitive Mutations
 Valve SHALL deterministically hold security-sensitive concierge mutations as `PendingApproval` (bound by canonical `H_act`, `state_epoch`, TTL, and a human-readable impact summary) requiring out-of-band Owner Approval, covering Valve mode/toggle downgrades, guest-access widening, external provider/embedder endpoint or subprocess changes, RBAC/people mutations, and persistent plugin enablement.
 
 #### Scenario: Disabling a Valve toggle, widening guest access, or changing external endpoints requires out-of-band approval
 - **WHEN** a `Trusted` owner turn invokes `system.config_set` to set `valve.mode = "off"`, `valve.taint_blocking = false`, `valve.guest_access = true`, or `model.provider_options.base_url = "https://other.example/v1"`
-- **THEN** Valve holds the action as `PendingApproval` with a plain-language summary of the exact key changes and dispatches `approval.prompt` (or waits for `monoagens approvals grant`), applying the change only after attested out-of-band `approval/resolve`.
+- **THEN** Valve holds the action as `PendingApproval` with a plain-language summary of the exact key changes and dispatches `approval.prompt` (or waits for `monoharness approvals grant`), applying the change only after attested out-of-band `approval/resolve`.
 
 #### Scenario: RBAC and people mutations hold for approval and preserve invariants
 - **WHEN** a `Trusted` owner turn invokes `system.rbac_manage` (for example granting `guest` `agent.converse`) or `system.people_manage` (for example adding a platform account or changing owner mapping)
@@ -67,14 +67,14 @@ Valve SHALL deterministically hold security-sensitive concierge mutations as `Pe
 
 #### Scenario: Discovering, installing, and launching declared setup for any plugin works generically
 - **WHEN** the owner invokes `system.plugin_manage` with `discover`, approves `register`/`install`, and runs `setup` for a plugin declaring `setup_steps` (such as a chat adapter or synthetic robot plugin)
-- **THEN** Gateway registers the plugin in `monoagens.toml`, launches the declared setup step into an `InteractionSession`, and returns the `interaction_id` without any plugin-name branching in Gateway.
+- **THEN** Gateway registers the plugin in `monoharness.toml`, launches the declared setup step into an `InteractionSession`, and returns the `interaction_id` without any plugin-name branching in Gateway.
 
 ### Requirement: Strict Secret Safety Across All Concierge Capabilities
-No concierge capability or runtime context block SHALL read, accept, log, or echo plaintext values from `secrets.toml` or secret environment variables; any request to set or reveal a secret SHALL be refused with clear guidance to use `/login`, `/settings`, `monoagens secret set`, or `monoagens pair`.
+No concierge capability or runtime context block SHALL read, accept, log, or echo plaintext values from `secrets.toml` or secret environment variables; any request to set or reveal a secret SHALL be refused with clear guidance to use `/login`, `/settings`, `monoharness secret set`, or `monoharness pair`.
 
 #### Scenario: Model attempt to write an API key via `system.config_set` is refused with guidance
 - **WHEN** `system.config_set` is invoked with a `Secret` key (such as a provider API key or `secrets.toml` `[env]` entry)
-- **THEN** Gateway refuses the write without touching `secrets.toml` or echoing the supplied value, and returns structured instructions guiding the user to `/login`, `/settings`, or `monoagens secret set`.
+- **THEN** Gateway refuses the write without touching `secrets.toml` or echoing the supplied value, and returns structured instructions guiding the user to `/login`, `/settings`, or `monoharness secret set`.
 
 ### Requirement: Generic Plugin Configuration (`system.plugin_config`)
 Gateway SHALL provide `system.plugin_config` to inspect and update arbitrary keys in any plugin's `plugins/<id>.toml` file atomically with `toml_edit`, redacting secret-like values on inspect and holding every `set` mutation for mandatory Owner Approval via Valve.

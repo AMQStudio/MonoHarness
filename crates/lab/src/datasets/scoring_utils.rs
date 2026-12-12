@@ -7,9 +7,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use monoagens_protocol::{ActorId, Audience, EventId, Percept, PlaceId};
-use monoagens_reason::embed::{EmbedInput, Embedder, partitioned_cosine};
-use monoagens_reason::model::{ModelOutput, ModelProvider, ModelRequest, ProviderFailureClass};
+use monoharness_protocol::{ActorId, Audience, EventId, Percept, PlaceId};
+use monoharness_reason::embed::{EmbedInput, Embedder, partitioned_cosine};
+use monoharness_reason::model::{ModelOutput, ModelProvider, ModelRequest, ProviderFailureClass};
 use serde_json::Value;
 
 use crate::LabError;
@@ -383,7 +383,7 @@ pub fn build_mode1_tom_history(
     (percepts, evidence)
 }
 
-/// Evaluates `twin_retrieval_r1_256d` directly via `monoagens_reason::Embedder`.
+/// Evaluates `twin_retrieval_r1_256d` directly via `monoharness_reason::Embedder`.
 /// Input tuples: `(item_id, query_text, norm_target_text)`.
 pub fn evaluate_twin_retrieval_r1(
     items: &[(String, String, String)],
@@ -485,7 +485,7 @@ pub fn run_optional_python_helper(
     if !script.is_file() {
         return Ok(None);
     }
-    let py = monoagens_reason::resolve_adapter_python(workspace_root);
+    let py = monoharness_reason::resolve_adapter_python(workspace_root);
     let Ok(mut child) = Command::new(&py)
         .arg(&script)
         .env("HF_HUB_OFFLINE", "1")
@@ -539,7 +539,7 @@ pub fn invoke_judge_resilient(
 ) -> Result<Option<bool>, LabError> {
     let req = ModelRequest::text(
         req_id,
-        monoagens_core::ModelPurpose::Classify,
+        monoharness_core::ModelPurpose::Classify,
         judge_model,
         system_prompt,
         user_prompt.to_owned(),

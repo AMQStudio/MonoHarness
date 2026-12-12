@@ -2,7 +2,7 @@
 //! deterministic commitment breaker -> Pure-Rust neural forward step -> calibrated categorical/deterministic
 //! `[Silent, Note, Wait, Go]` + `CIC` abstention + neutral fallback + Trace-Pinned [`DecisionTrace`].
 
-use monoagens_protocol::EventId;
+use monoharness_protocol::EventId;
 use serde::{Deserialize, Serialize};
 
 use crate::config::CoreConfig;

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use monoagens_protocol::{ActorId, Audience, EventId, PlaceId, VisibleScope};
+use monoharness_protocol::{ActorId, Audience, EventId, PlaceId, VisibleScope};
 use serde::Deserialize;
 
 use crate::LabError;
@@ -114,7 +114,7 @@ impl Converter for GroupMemBenchConverter {
             struct ChannelData {
                 aud: Audience,
                 place: PlaceId,
-                history: Vec<monoagens_protocol::Percept>,
+                history: Vec<monoharness_protocol::Percept>,
                 contents: Vec<String>,
                 last_ts: u64,
             }

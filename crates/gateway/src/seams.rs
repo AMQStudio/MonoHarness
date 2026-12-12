@@ -9,17 +9,17 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-use monoagens_core::{
+use monoharness_core::{
     ContextPlan, DoorDecision, DoorKind, Doors, EventDetail, EventKind, EventRecord, LogSeq,
     NoopDoors, NumericFeatures,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     Action, ActionId, ActorId, ApprovalResolveParams, ApprovalResolveResult, Audience,
     BlobGetParams, BlobGetResult, BlobPutParams, BlobPutResult, BodyId, CapabilityDescriptor,
     EventId, OpaquePayload, OriginActor, Percept, PlaceId, Receipt, ReceiptOutcome, Taint,
     TerminationReason, Time, Waist2Error,
 };
-use monoagens_valve::{ApprovalLogRecord, Valve, ValveReasonTag};
+use monoharness_valve::{ApprovalLogRecord, Valve, ValveReasonTag};
 
 /// Typed error surfaced by an attached Gateway seam.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -376,7 +376,7 @@ impl Doors for ValveDoorController {
 
 impl DoorController for ValveDoorController {
     fn reload_valve(&mut self, config: &crate::config::GatewayConfig) -> bool {
-        use monoagens_valve::ValveMode;
+        use monoharness_valve::ValveMode;
         let mut next = self.valve.config().clone();
         next.mode = match config.valve.mode.as_str() {
             "partial" => ValveMode::Partial,

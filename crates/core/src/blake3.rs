@@ -1,7 +1,7 @@
 //! Pure-Rust BLAKE3-256 implementation with zero external dependencies.
 //!
 //! Used by `Core::open` and `Core::take_snapshot` to verify `blake3` snapshot
-//! checksums inside `monoagens-core` while preserving the `protocol + serde`
+//! checksums inside `monoharness-core` while preserving the `protocol + serde`
 //! dependency boundary. Output matches the official BLAKE3 specification bit-for-bit.
 
 const OUT_LEN: usize = 32;

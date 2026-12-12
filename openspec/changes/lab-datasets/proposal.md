@@ -2,7 +2,7 @@
 
 ## Why
 
-`core-and-lab` requires `monoagens-lab benchmark --suite standard` to score MonoAgens on public
+`core-and-lab` requires `monoharness-lab benchmark --suite standard` to score MonoHarness on public
 benchmarks for memory, prospective memory, timing, group chat, theory of mind, Indonesian
 register and security. None of that can run today:
 
@@ -21,18 +21,18 @@ register and security. None of that can run today:
   agent scenarios.
 
 So the Lab's benchmark claims cannot be produced, reproduced or audited. This change supplies
-what is missing: datasets that are machine-pinned and verified, honest conversion into MonoAgens
+what is missing: datasets that are machine-pinned and verified, honest conversion into MonoHarness
 percepts satisfying `VisibleScope` subset rules or `reason` embedder probes, cost-guarded `--live`
 execution, aligned registry metrics, and per-dataset scoring.
 
 ## What Changes
 
 - Add a local, git-ignored dataset manifest (`lab/datasets.manifest.toml`, created by
-  `monoagens-lab datasets init` from the committed template `lab/datasets.manifest.example.toml`,
+  `monoharness-lab datasets init` from the committed template `lab/datasets.manifest.example.toml`,
   whose licenses all stay `pending`) recording per dataset: source(s),
   pinned revision, availability, contamination risk, license and redistribution terms, license
   status, file list with SHA-256 and size, and converter/probe and scorer versions (`R-51`).
-  - Add `monoagens-lab datasets pin [ids]` (owner-run, querying GitHub/HF APIs directly) so commit
+  - Add `monoharness-lab datasets pin [ids]` (owner-run, querying GitHub/HF APIs directly) so commit
     SHAs and file sizes are never hand-typed or guessed by agents.
   - Mark unreleased datasets (`pis`, `proact`, `mpbench`) as `availability = "unavailable"` so they
     remain visible scorecard gaps without silent substitution.
@@ -53,7 +53,7 @@ execution, aligned registry metrics, and per-dataset scoring.
   compatibility (`probe.audience ⊆ evidence.audience`), verified by mandatory per-dataset visibility
   tests so privacy gates never silently hide benchmark answers.
 - Route non-conversational register/lexicon datasets (`multilexnorm` `ind` + `ind_eng`, `indocollex`)
-  to a dedicated **component embedder probe lane** using `monoagens-reason`'s `Embedder` trait
+  to a dedicated **component embedder probe lane** using `monoharness-reason`'s `Embedder` trait
   directly (requiring real semantic weights — rejecting `hash`, `none`, and `scripted` outside tests
   — and reporting `not_scored` when local `EmbeddingGemma 2` weights are not installed), while keeping
   strictly **one scorecard row per dataset**.
@@ -70,7 +70,7 @@ execution, aligned registry metrics, and per-dataset scoring.
 ### New Capabilities
 
 - `benchmark-datasets`: the dataset manifest, machine pinning (`datasets pin`), the license gate,
-  fetching outside git, checksum and version verification, and `monoagens-lab datasets` commands.
+  fetching outside git, checksum and version verification, and `monoharness-lab datasets` commands.
 - `benchmark-evaluation`: converting verified datasets into honest `VisibleScope`-compatible
   percepts and gold answers (plus `reason` embedder probes for register suites), aligned scoring
   with cluster-aware intervals, `--live` cost/judge governance, the `external` set rule, and the
@@ -85,7 +85,7 @@ embedder probes consistent across both open changes.
 ## Impact
 
 - **Code**: `crates/lab` gains modules for manifest, API pinning (`datasets pin`), multi-source
-  fetching/checksums, converters, `EmbedderProbe` (using `monoagens-reason::Embedder`, zero `gateway`
+  fetching/checksums, converters, `EmbedderProbe` (using `monoharness-reason::Embedder`, zero `gateway`
   dependency), scorers, cluster-bootstrap stats, preflight cost estimation, and the scorecard.
   `crates/lab/src/benchmark.rs` updates `standard_benchmark_registry()`,
   `verify_required_datasets_present`, and `run_benchmark_suite`; `crates/lab/src/main.rs` gains

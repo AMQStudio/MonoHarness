@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use monoagens_protocol::{CapabilityDescriptor, sort_capabilities};
+use monoharness_protocol::{CapabilityDescriptor, sort_capabilities};
 use serde::{Deserialize, Serialize};
 
 /// File name of the capability descriptor cache inside `<data_dir>`.
@@ -174,7 +174,7 @@ impl CapabilityCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use monoagens_protocol::{CapabilityFlags, CapabilityId, CapabilitySchemaHash, PlaceId};
+    use monoharness_protocol::{CapabilityFlags, CapabilityId, CapabilitySchemaHash, PlaceId};
 
     #[test]
     fn curated_and_fallback_capability_labels() {

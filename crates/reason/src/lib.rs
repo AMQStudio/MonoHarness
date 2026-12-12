@@ -1,6 +1,6 @@
 //! Model providers, `ContextPlan` + `[SELF_GUIDE]` prompt rendering, strict output parsing,
 //! embedders, secrets isolation, `A-14` dialogue-act gap classification, blind attachment
-//! resolution, and tool selection for MonoAgens (`monoagens-reason`).
+//! resolution, and tool selection for MonoHarness (`monoharness-reason`).
 
 #![forbid(unsafe_code)]
 

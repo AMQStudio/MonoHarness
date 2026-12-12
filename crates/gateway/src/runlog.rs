@@ -1,5 +1,5 @@
 //! Runtime log core: bounded in-memory ring, rotating file, secret masking and a live
-//! subscription, shared by the daemon (`monoagens serve`) and any TUI hosting the gateway.
+//! subscription, shared by the daemon (`monoharness serve`) and any TUI hosting the gateway.
 //!
 //! Secret values are never stored: every message is masked through the gateway's
 //! [`DiagnosticSink`] redaction (registered secrets plus `Bearer` / `sk-` token shapes)
@@ -379,8 +379,8 @@ fn map_component_source(component: &str) -> &'static str {
 mod tests {
     use super::*;
     use crate::clock::VirtualClock;
-    use monoagens_protocol::Time;
-    use monoagens_reason::ProviderSecrets;
+    use monoharness_protocol::Time;
+    use monoharness_reason::ProviderSecrets;
 
     /// Scratch dir under the cargo target dir (never the tmpfs `/tmp`).
     fn scratch_dir() -> tempfile::TempDir {

@@ -8,22 +8,22 @@ use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use monoagens_core::{
+use monoharness_core::{
     CapabilityCatalogEntry, Core, CoreConfig, DecisionOutcome, Effect, EventDetail, EventKind,
     Input, LogSeq, MemStore, ModelPurpose, Store,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, Audience, CURRENT_PROTOCOL_VERSION, CapabilityDescriptor, CapabilityId, EmbeddingTag,
     OpaquePayload, Percept, PerceptEmitParams, PlaceId, TaggedEmbedding, Time, VisibleScope,
     Waist2Headers, Waist2Method, Waist2Request,
 };
-use monoagens_reason::embed::{
+use monoharness_reason::embed::{
     EmbedContent, EmbedError, EmbedInput, EmbedModality, Embedder, TaskPrefix,
 };
-use monoagens_reason::model::{
+use monoharness_reason::model::{
     ModelOutput, ModelProvider, ProviderFailureClass, ScriptedModelProvider, ScriptedReply,
 };
-use monoagens_reason::{RenderExtras, render_context_plan_with};
+use monoharness_reason::{RenderExtras, render_context_plan_with};
 use serde::{Deserialize, Serialize};
 
 use crate::LabError;
@@ -386,7 +386,7 @@ pub fn assert_visiblescope_gold_evidence(
 }
 
 /// Converted dataset cache filename (payload) paired with [`CONVERTER_CACHE_FILE`].
-const CONVERTED_PAYLOAD_CACHE_FILE: &str = ".monoagens_converted_payload.json";
+const CONVERTED_PAYLOAD_CACHE_FILE: &str = ".monoharness_converted_payload.json";
 
 /// Loads a cached [`ConvertedDataset`] when `converter_version` and pinned revisions match
 /// `manifest_entry`; otherwise runs `converter.convert` and refreshes the cache atomically.
@@ -459,8 +459,8 @@ pub fn load_or_convert_cached(
             .map_or(0, |d| d.as_nanos())
     )
     .replace(|c: char| !c.is_ascii_alphanumeric() && c != '.', "_");
-    let tmp_payload = dataset_dir.join(format!(".monoagens_converted_payload.{unique}.tmp"));
-    let tmp_meta = dataset_dir.join(format!(".monoagens_converted_cache.{unique}.tmp"));
+    let tmp_payload = dataset_dir.join(format!(".monoharness_converted_payload.{unique}.tmp"));
+    let tmp_meta = dataset_dir.join(format!(".monoharness_converted_cache.{unique}.tmp"));
     fs::write(
         &tmp_payload,
         serde_json::to_vec(&converted).map_err(|e| LabError::Serialization(e.to_string()))?,
@@ -642,7 +642,7 @@ pub fn execute_external_item(
 /// probe with `embedder` before Core sees it (Gateway pre-queue role) and recording transcripts.
 ///
 /// Every model call is rendered with the production renderer
-/// ([`monoagens_reason::render_context_plan_with`] plus `populate_payloads_from_store`) and parsed
+/// ([`monoharness_reason::render_context_plan_with`] plus `populate_payloads_from_store`) and parsed
 /// as a strict ThoughtBatch; answers are the payloads of Core's dispatched `Act`s. When `live` is
 /// `true`, every history percept is loaded through Core's loop with `probe_provider`.
 #[allow(clippy::too_many_arguments)]
@@ -676,14 +676,14 @@ pub fn execute_external_item_with_embedder(
     Ok(exec)
 }
 
-/// Executes one [`ExternalItem`] against Core's unmodified loop with an optional [`monoagens_core::NeuralModel`],
-/// returning both the [`ExternalItemExecution`] and the final [`monoagens_core::CoreState`].
+/// Executes one [`ExternalItem`] against Core's unmodified loop with an optional [`monoharness_core::NeuralModel`],
+/// returning both the [`ExternalItemExecution`] and the final [`monoharness_core::CoreState`].
 #[allow(clippy::too_many_arguments)]
 pub fn execute_external_item_with_model_and_state(
     item: &ExternalItem,
     config: &CoreConfig,
     seed: u64,
-    model: Option<Arc<monoagens_core::NeuralModel>>,
+    model: Option<Arc<monoharness_core::NeuralModel>>,
     probe_provider: &dyn ModelProvider,
     probe_model_name: &str,
     live: bool,
@@ -692,7 +692,7 @@ pub fn execute_external_item_with_model_and_state(
     attribution: Option<&crate::memory::proxy::CallAttribution>,
     request_timeout_ms: Option<u64>,
     max_output_tokens: Option<u32>,
-) -> Result<(ExternalItemExecution, monoagens_core::CoreState), LabError> {
+) -> Result<(ExternalItemExecution, monoharness_core::CoreState), LabError> {
     let cfg = CoreConfig {
         seed,
         ..config.clone()
@@ -732,7 +732,7 @@ pub fn execute_external_item_with_model_and_state(
     // Production Gateway steps `Input::Tick` whenever `Core::next_due()` passes (open waits,
     // expectation expiry, silence windows, sleep consolidation). Under virtual time the Lab
     // fires the same Ticks at their due times before the next input, so the time-driven parts
-    // of MonoAgens run as they do in production.
+    // of MonoHarness run as they do in production.
     macro_rules! fire_due_ticks {
         ($until:expr, $phase_id:expr, $provider:expr, $model:expr) => {{
             let until: Time = $until;
@@ -1268,7 +1268,7 @@ fn collect_new_store_events(
     transcript_events: &mut Vec<TranscriptRecord>,
 ) -> Result<(), LabError> {
     let events = core.store().read_after_seq(*last_seq, usize::MAX)?;
-    let mut to_index: Vec<(monoagens_protocol::EventId, TaggedEmbedding)> = Vec::new();
+    let mut to_index: Vec<(monoharness_protocol::EventId, TaggedEmbedding)> = Vec::new();
     for rec in &events {
         *last_seq = Some(rec.seq);
         match (&rec.kind, &rec.detail) {
@@ -1326,7 +1326,7 @@ fn register_item_capabilities(core: &mut Core<MemStore>, item: &ExternalItem) {
     if item.capabilities.is_empty() {
         return;
     }
-    let members: Vec<monoagens_protocol::ActorId> = item
+    let members: Vec<monoharness_protocol::ActorId> = item
         .probes
         .iter()
         .flat_map(|p| p.percept.audience.members.iter().cloned())
@@ -1336,7 +1336,7 @@ fn register_item_capabilities(core: &mut Core<MemStore>, item: &ExternalItem) {
                 .flat_map(|p| p.audience.members.iter().cloned()),
         )
         .collect();
-    let audience = monoagens_protocol::Audience::new(members);
+    let audience = monoharness_protocol::Audience::new(members);
     for descriptor in &item.capabilities {
         core.register_capability_item(CapabilityCatalogEntry {
             descriptor: descriptor.clone(),
@@ -1417,7 +1417,7 @@ fn drive_model_effects(
                     wakes = wakes.saturating_add(1);
                     let request_id = plan
                         .trigger_event_id
-                        .unwrap_or(monoagens_protocol::EventId::new(0));
+                        .unwrap_or(monoharness_protocol::EventId::new(0));
                     // Production path: the Lab never authors a prompt. `RenderExtras` populates
                     // VisibleScope-authorized payloads from the real store, and the renderer
                     // produces the same prompt Gateway sends in production.
@@ -1671,7 +1671,7 @@ pub enum EmbedderProbeOutcome {
     },
 }
 
-/// Component probe trait wired directly to `monoagens_reason::Embedder` (`multilexnorm`, `indocollex`).
+/// Component probe trait wired directly to `monoharness_reason::Embedder` (`multilexnorm`, `indocollex`).
 pub trait EmbedderProbe: Send + Sync {
     fn dataset_id(&self) -> &str;
     fn probe_version(&self) -> &str;
@@ -1945,8 +1945,8 @@ pub fn make_text_percept(
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use monoagens_protocol::{CapabilityFlags, CapabilitySchemaHash, PlaceId};
-    use monoagens_reason::model::{ModelCallFailure, ModelCallSuccess, ModelRequest};
+    use monoharness_protocol::{CapabilityFlags, CapabilitySchemaHash, PlaceId};
+    use monoharness_reason::model::{ModelCallFailure, ModelCallSuccess, ModelRequest};
 
     use super::*;
 

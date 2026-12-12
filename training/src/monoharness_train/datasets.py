@@ -11,7 +11,7 @@ from typing import Any
 
 import numpy as np
 
-from monoagens_train.features import (
+from monoharness_train.features import (
     NUM_FEATURES,
     NUM_FEATURES_V2,
     NUM_FEATURES_V3,
@@ -23,7 +23,7 @@ from monoagens_train.features import (
     upgrade_x_num_to_schema,
     upgrade_x_num_v1_to_v2,
 )
-from monoagens_train.licenses import (
+from monoharness_train.licenses import (
     assert_safe_path,
     require_dataset_allowed,
     require_v22_dataset_allowed,
@@ -1535,7 +1535,7 @@ def _decode_bytes(raw: Any) -> str:
 
 
 def _load_memory_agent_bench_phase3(dataset_dir: Path, max_seq_len: int = 24) -> list[TrajectoryEpisode]:
-    payload_path = dataset_dir / ".monoagens_converted_payload.json"
+    payload_path = dataset_dir / ".monoharness_converted_payload.json"
     if not payload_path.is_file():
         raise FileNotFoundError(
             f"Missing converted MemoryAgentBench payload at {payload_path}; run Lab converter first."

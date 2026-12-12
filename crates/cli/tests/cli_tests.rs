@@ -3,33 +3,33 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use clap::Parser;
-use monoagens_cli::{
+use monoharness_cli::{
     Cli, Commands, TuiArgs, canonical_h_act_details, execute_cli, is_tui_invocation,
 };
-use monoagens_core::{
+use monoharness_core::{
     Core, CoreConfig, EventDetail, EventKind, EventRecord, Input, NoopDoors, NumericFeatures, Store,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     Action, ActionCanonicalInput, ActionId, ActorId, Audience, CapabilityId, OpaquePayload,
     OriginActor, Percept, PlaceId, ReceiptOutcome, Taint, TerminationReason, Time,
 };
-use monoagens_store::{SegmentedStore, StoreConfig};
-use monoagens_valve::{canonical_json_bytes, compute_h_act};
+use monoharness_store::{SegmentedStore, StoreConfig};
+use monoharness_valve::{canonical_json_bytes, compute_h_act};
 use serde_json::Value;
 use tempfile::TempDir;
 
-fn monoagens_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_monoagens")
+fn monoharness_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_monoharness")
 }
 
 fn body_mcp_bridge_bin() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("MONOAGENS_TEST_BODY_BIN") {
+    if let Ok(p) = std::env::var("MONOHARNESS_TEST_BODY_BIN") {
         let p = PathBuf::from(p);
         if p.is_file() {
             return Some(p);
         }
     }
-    let cli = PathBuf::from(monoagens_bin());
+    let cli = PathBuf::from(monoharness_bin());
     let exe_dir = cli.parent()?.to_path_buf();
     let beside = exe_dir.join("body-mcp-bridge");
     if beside.is_file() {
@@ -60,7 +60,7 @@ fn body_mcp_bridge_bin() -> Option<PathBuf> {
 }
 
 fn write_scripted_config(home: &std::path::Path) -> PathBuf {
-    let cfg_path = home.join("monoagens.toml");
+    let cfg_path = home.join("monoharness.toml");
     let data_dir = home.join("data");
     fs::create_dir_all(&data_dir).expect("mkdir data");
     let toml = format!(
@@ -100,7 +100,7 @@ fn seed_sample_store_with_held_action(data_dir: &std::path::Path) -> (u64, Actio
 
     // Append a held action + receipt + door_verdict for log/approvals/inspector tests.
     let action = Action {
-        protocol_version: monoagens_protocol::CURRENT_PROTOCOL_VERSION,
+        protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
         action_id: ActionId::new("act-cli-held-1"),
         capability_id: CapabilityId::new("tool.write"),
         places: vec![PlaceId::new("cli:terminal")],
@@ -139,8 +139,8 @@ fn seed_sample_store_with_held_action(data_dir: &std::path::Path) -> (u64, Actio
         OpaquePayload::default(),
         Vec::new(),
         Some(EventDetail::DoorVerdict {
-            door: monoagens_core::DoorKind::Action,
-            target_event_id: Some(monoagens_protocol::EventId::new(decision_id)),
+            door: monoharness_core::DoorKind::Action,
+            target_event_id: Some(monoharness_protocol::EventId::new(decision_id)),
             rule: "valve.action.pending_approval".to_owned(),
             verdict: "PendingApproval".to_owned(),
             removed_ids: Vec::new(),
@@ -199,21 +199,21 @@ fn cli_serve_first_run_unconfigured_bootstraps_without_secrets_and_exits_nonzero
     let tmp = TempDir::new().expect("tempdir");
     let home = tmp.path().join("home");
 
-    let out = Command::new(monoagens_bin())
-        .env("MONOAGENS_HOME", &home)
-        .env_remove("MONOAGENS_MODEL_API_KEY")
+    let out = Command::new(monoharness_bin())
+        .env("MONOHARNESS_HOME", &home)
+        .env_remove("MONOHARNESS_MODEL_API_KEY")
         .env_remove("OPENAI_API_KEY")
-        .env_remove("MONOAGENS_MODEL_ENDPOINT")
+        .env_remove("MONOHARNESS_MODEL_ENDPOINT")
         .args(["serve", "--allow-empty"])
         .output()
-        .expect("run monoagens serve");
+        .expect("run monoharness serve");
 
     assert!(
         !out.status.success(),
         "first-run unconfigured serve must exit non-zero"
     );
-    let cfg_path = home.join("monoagens.toml");
-    assert!(cfg_path.exists(), "default monoagens.toml must be written");
+    let cfg_path = home.join("monoharness.toml");
+    assert!(cfg_path.exists(), "default monoharness.toml must be written");
     let cfg_text = fs::read_to_string(&cfg_path).expect("read config");
     assert!(!cfg_text.contains("api_key"));
     assert!(!cfg_text.contains("sk-"));
@@ -221,15 +221,15 @@ fn cli_serve_first_run_unconfigured_bootstraps_without_secrets_and_exits_nonzero
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("[providers.<id>] api_key"), "stderr={stderr}");
     assert!(stderr.contains("/provider"), "stderr={stderr}");
-    assert!(stderr.contains("monoagens.toml"), "stderr={stderr}");
+    assert!(stderr.contains("monoharness.toml"), "stderr={stderr}");
 }
 
 #[test]
 fn cli_chat_subcommand_is_retired_and_rejected() {
-    let out = Command::new(monoagens_bin())
+    let out = Command::new(monoharness_bin())
         .args(["chat", "--message", "hello"])
         .output()
-        .expect("run monoagens chat");
+        .expect("run monoharness chat");
     assert!(
         !out.status.success(),
         "retired chat subcommand must exit non-zero"
@@ -246,7 +246,7 @@ fn cli_log_explain_and_filters_emit_pure_json() {
     let (decision_id, _action) = seed_sample_store_with_held_action(&data_dir);
 
     // 1. log --explain <id> --json
-    let out = Command::new(monoagens_bin())
+    let out = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -273,7 +273,7 @@ fn cli_log_explain_and_filters_emit_pure_json() {
     );
 
     // 2. log filters (--kind door_verdict --place cli:terminal --source per_alice)
-    let filt_out = Command::new(monoagens_bin())
+    let filt_out = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -302,7 +302,7 @@ fn cli_replay_offline_succeeds_and_mutated_log_reports_divergence() {
     let (_decision_id, _action) = seed_sample_store_with_held_action(&data_dir);
 
     // Clean offline replay against store (seed = 7 matches store creation above).
-    let ok_out = Command::new(monoagens_bin())
+    let ok_out = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -338,7 +338,7 @@ fn cli_replay_offline_succeeds_and_mutated_log_reports_divergence() {
     )
     .expect("write mutated");
 
-    let bad_out = Command::new(monoagens_bin())
+    let bad_out = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -366,7 +366,7 @@ fn cli_approvals_renders_3line_impact_card_real_epoch_and_wires_grant_and_deny()
     let (_decision_id, expired_action) = seed_sample_store_with_held_action(&data_dir);
 
     // 1. Human-mode `approvals list` renders structured 3-line impact card
-    let human_out = Command::new(monoagens_bin())
+    let human_out = Command::new(monoharness_bin())
         .args(["--config", cfg_path.to_str().unwrap(), "approvals", "list"])
         .output()
         .expect("approvals list human");
@@ -379,7 +379,7 @@ fn cli_approvals_renders_3line_impact_card_real_epoch_and_wires_grant_and_deny()
     assert!(lines[2].contains("h_act=blake3:") && lines[2].contains("state_epoch=0"));
 
     // 2. JSON-mode `approvals list` emits canonical H_act & real state_epoch
-    let out = Command::new(monoagens_bin())
+    let out = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -411,7 +411,7 @@ fn cli_approvals_renders_3line_impact_card_real_epoch_and_wires_grant_and_deny()
     let _ = expected_preimage;
 
     // 3. Stale 1970-timestamp held action fails closed as expired_ttl
-    let expired_grant = Command::new(monoagens_bin())
+    let expired_grant = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -435,7 +435,7 @@ fn cli_approvals_renders_3line_impact_card_real_epoch_and_wires_grant_and_deny()
         .as_millis() as u64;
     let mut store = SegmentedStore::open(StoreConfig::new(data_dir)).expect("reopen store");
     let fresh_action = Action {
-        protocol_version: monoagens_protocol::CURRENT_PROTOCOL_VERSION,
+        protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
         action_id: ActionId::new("act-cli-fresh-1"),
         capability_id: CapabilityId::new("tool.write"),
         places: vec![PlaceId::new("cli:terminal")],
@@ -494,8 +494,8 @@ fn cli_approvals_renders_3line_impact_card_real_epoch_and_wires_grant_and_deny()
         .expect("append fresh held receipt");
     drop(store);
 
-    let grant_out = Command::new(monoagens_bin())
-        .env("MONOAGENS_APPROVAL_ATTESTATION_KEY", "cli-test-secret-key")
+    let grant_out = Command::new(monoharness_bin())
+        .env("MONOHARNESS_APPROVAL_ATTESTATION_KEY", "cli-test-secret-key")
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -517,8 +517,8 @@ fn cli_approvals_renders_3line_impact_card_real_epoch_and_wires_grant_and_deny()
     assert_eq!(grant_json["out_of_band_channel"], true);
 
     // Re-running grant on already-resolved action fails closed
-    let second_grant = Command::new(monoagens_bin())
-        .env("MONOAGENS_APPROVAL_ATTESTATION_KEY", "cli-test-secret-key")
+    let second_grant = Command::new(monoharness_bin())
+        .env("MONOHARNESS_APPROVAL_ATTESTATION_KEY", "cli-test-secret-key")
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -553,7 +553,7 @@ fn cli_approvals_renders_3line_impact_card_real_epoch_and_wires_grant_and_deny()
         ))
         .expect("append hard_forget");
     let action2 = Action {
-        protocol_version: monoagens_protocol::CURRENT_PROTOCOL_VERSION,
+        protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
         action_id: ActionId::new("act-cli-held-epoch2"),
         capability_id: CapabilityId::new("fs.delete"),
         places: vec![PlaceId::new("cli:terminal")],
@@ -612,7 +612,7 @@ fn cli_approvals_renders_3line_impact_card_real_epoch_and_wires_grant_and_deny()
         .expect("append receipt2");
     drop(store);
 
-    let list_epoch2 = Command::new(monoagens_bin())
+    let list_epoch2 = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -631,8 +631,8 @@ fn cli_approvals_renders_3line_impact_card_real_epoch_and_wires_grant_and_deny()
     assert_eq!(epoch2_item["state_epoch"], 2);
     assert_eq!(epoch2_item["h_act"], h_act2.as_str());
 
-    let deny_out = Command::new(monoagens_bin())
-        .env("MONOAGENS_APPROVAL_ATTESTATION_KEY", "cli-test-secret-key")
+    let deny_out = Command::new(monoharness_bin())
+        .env("MONOHARNESS_APPROVAL_ATTESTATION_KEY", "cli-test-secret-key")
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -654,7 +654,7 @@ fn cli_approvals_renders_3line_impact_card_real_epoch_and_wires_grant_and_deny()
     assert_eq!(deny_json["state_epoch"], 2);
 
     // Denied action no longer appears in pending approvals list
-    let list_final = Command::new(monoagens_bin())
+    let list_final = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -685,7 +685,7 @@ fn cli_conformance_inspector_and_link_work_end_to_end() {
     //    PATH). Plugin sources live in standalone repos since the cutover, so
     //    absence skips this step loudly instead of failing harness-only runs.
     if let Some(body_bin) = body_mcp_bridge_bin() {
-        let conf_out = Command::new(monoagens_bin())
+        let conf_out = Command::new(monoharness_bin())
             .args([
                 "conformance",
                 "body",
@@ -709,12 +709,12 @@ fn cli_conformance_inspector_and_link_work_end_to_end() {
     } else {
         eprintln!(
             "SKIP conformance step: no body-mcp-bridge binary resolvable \
-             (set MONOAGENS_TEST_BODY_BIN or build sibling mono-mcp-bridge)"
+             (set MONOHARNESS_TEST_BODY_BIN or build sibling mono-mcp-bridge)"
         );
     }
 
     // 2. inspector prints active rules & symcc proof without secrets
-    let insp_out = Command::new(monoagens_bin())
+    let insp_out = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -733,7 +733,7 @@ fn cli_conformance_inspector_and_link_work_end_to_end() {
     assert!(!insp["active_rule_names"].as_array().unwrap().is_empty());
 
     // 3. link resolve -> initiate -> verify -> list
-    let init_out = Command::new(monoagens_bin())
+    let init_out = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -758,7 +758,7 @@ fn cli_conformance_inspector_and_link_work_end_to_end() {
     let n1 = init_json["nonce_1"].as_str().unwrap();
     let n2 = init_json["nonce_2"].as_str().unwrap();
 
-    let verify_out = Command::new(monoagens_bin())
+    let verify_out = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -778,7 +778,7 @@ fn cli_conformance_inspector_and_link_work_end_to_end() {
     let verify_json: Value = serde_json::from_slice(&verify_out.stdout).expect("JSON");
     assert_eq!(verify_json["status"], "linked");
 
-    let list_out = Command::new(monoagens_bin())
+    let list_out = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -799,8 +799,8 @@ fn cli_two_serve_sessions_record_config_loaded_and_offline_replay_succeeds() {
     let cfg_path = write_scripted_config(tmp.path());
     let data_dir = tmp.path().join("data");
 
-    // Session 1 under built-in default prior (no [soul] core_config in monoagens.toml).
-    let serve1 = Command::new(monoagens_bin())
+    // Session 1 under built-in default prior (no [soul] core_config in monoharness.toml).
+    let serve1 = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -818,7 +818,7 @@ fn cli_two_serve_sessions_record_config_loaded_and_offline_replay_succeeds() {
         String::from_utf8_lossy(&serve1.stderr)
     );
 
-    // Edit [soul] core_config in monoagens.toml to an edited config file.
+    // Edit [soul] core_config in monoharness.toml to an edited config file.
     let edited_cfg_path = tmp.path().join("edited_core_config.json");
     fs::write(
         &edited_cfg_path,
@@ -837,7 +837,7 @@ fn cli_two_serve_sessions_record_config_loaded_and_offline_replay_succeeds() {
     fs::write(&cfg_path, cfg_toml).expect("update config with edited core_config");
 
     // Session 2 under edited config.
-    let serve2 = Command::new(monoagens_bin())
+    let serve2 = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -881,11 +881,11 @@ fn cli_two_serve_sessions_record_config_loaded_and_offline_replay_succeeds() {
         other => panic!("unexpected second config detail: {other:?}"),
     }
 
-    // Run `monoagens replay` against the store and verify both sessions reproduce cleanly.
-    let replay_out = Command::new(monoagens_bin())
+    // Run `monoharness replay` against the store and verify both sessions reproduce cleanly.
+    let replay_out = Command::new(monoharness_bin())
         .args(["--config", cfg_path.to_str().unwrap(), "--json", "replay"])
         .output()
-        .expect("run monoagens replay");
+        .expect("run monoharness replay");
     assert!(
         replay_out.status.success(),
         "replay failed: {}",
@@ -901,7 +901,7 @@ fn cli_two_serve_sessions_record_config_loaded_and_offline_replay_succeeds() {
 #[test]
 fn cli_serve_fails_startup_when_soul_core_config_is_missing_or_invalid() {
     let tmp = TempDir::new().expect("tempdir");
-    let cfg_path = tmp.path().join("monoagens.toml");
+    let cfg_path = tmp.path().join("monoharness.toml");
     let data_dir = tmp.path().join("data");
     fs::create_dir_all(&data_dir).unwrap();
     let missing_cfg = tmp.path().join("nonexistent_core_config.json");
@@ -913,7 +913,7 @@ fn cli_serve_fails_startup_when_soul_core_config_is_missing_or_invalid() {
     );
     fs::write(&cfg_path, cfg_toml).unwrap();
 
-    let out = Command::new(monoagens_bin())
+    let out = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -936,8 +936,8 @@ fn cli_serve_fails_startup_when_soul_core_config_is_missing_or_invalid() {
 }
 
 fn build_export_learning_fixture_log(include_hard_forget: bool) -> Vec<EventRecord> {
-    use monoagens_core::{Core, CoreConfig, Input, MemStore, NoopDoors};
-    use monoagens_protocol::{
+    use monoharness_core::{Core, CoreConfig, Input, MemStore, NoopDoors};
+    use monoharness_protocol::{
         ActorId, Audience, ConsolidateOutput, OpaquePayload, Percept, PlaceId, Taint, ThoughtAct,
         Time,
     };
@@ -972,7 +972,7 @@ fn build_export_learning_fixture_log(include_hard_forget: bool) -> Vec<EventReco
         )
         .unwrap();
     let group_wake_id = match eff_group.as_slice() {
-        [monoagens_core::Effect::Model { plan, .. }] => plan.trigger_event_id.unwrap(),
+        [monoharness_core::Effect::Model { plan, .. }] => plan.trigger_event_id.unwrap(),
         other => panic!("expected group wake, got {other:?}"),
     };
     core.step(
@@ -988,15 +988,15 @@ fn build_export_learning_fixture_log(include_hard_forget: bool) -> Vec<EventReco
                     basis: Some("observed".to_owned()),
                     value: Some(1.0),
                     cost: Some(0.1),
-                    domain: Some(monoagens_protocol::DomainId::new("ops")),
+                    domain: Some(monoharness_protocol::DomainId::new("ops")),
                 },
                 ThoughtAct::Consolidate {
                     output: ConsolidateOutput::Lesson {
                         pattern: "group_retry_guard".to_owned(),
                         failure_signature: "sig_group".to_owned(),
-                        failure_ids: vec![group_wake_id, monoagens_protocol::EventId::new(999)],
+                        failure_ids: vec![group_wake_id, monoharness_protocol::EventId::new(999)],
                         contrastive_success_ids: vec![],
-                        domain: Some(monoagens_protocol::DomainId::new("ops")),
+                        domain: Some(monoharness_protocol::DomainId::new("ops")),
                     },
                 },
             ],
@@ -1025,7 +1025,7 @@ fn build_export_learning_fixture_log(include_hard_forget: bool) -> Vec<EventReco
         )
         .unwrap();
     let priv_wake_id = match eff_priv.as_slice() {
-        [monoagens_core::Effect::Model { plan, .. }] => plan.trigger_event_id.unwrap(),
+        [monoharness_core::Effect::Model { plan, .. }] => plan.trigger_event_id.unwrap(),
         other => panic!("expected private wake, got {other:?}"),
     };
     core.step(
@@ -1041,15 +1041,15 @@ fn build_export_learning_fixture_log(include_hard_forget: bool) -> Vec<EventReco
                     basis: Some("observed".to_owned()),
                     value: Some(1.0),
                     cost: Some(0.1),
-                    domain: Some(monoagens_protocol::DomainId::new("private_ops")),
+                    domain: Some(monoharness_protocol::DomainId::new("private_ops")),
                 },
                 ThoughtAct::Consolidate {
                     output: ConsolidateOutput::Lesson {
                         pattern: "secret_dm_lesson".to_owned(),
                         failure_signature: "sig_secret_eve".to_owned(),
-                        failure_ids: vec![priv_wake_id, monoagens_protocol::EventId::new(998)],
+                        failure_ids: vec![priv_wake_id, monoharness_protocol::EventId::new(998)],
                         contrastive_success_ids: vec![],
-                        domain: Some(monoagens_protocol::DomainId::new("private_ops")),
+                        domain: Some(monoharness_protocol::DomainId::new("private_ops")),
                     },
                 },
             ],
@@ -1062,8 +1062,8 @@ fn build_export_learning_fixture_log(include_hard_forget: bool) -> Vec<EventReco
     // Record bounded place adaptation for both group and private places.
     core.record_place_feedback(
         &PlaceId::new("room:group"),
-        monoagens_core::neural::AdaptFeedback {
-            arm: monoagens_core::neural::GateArm::Go,
+        monoharness_core::neural::AdaptFeedback {
+            arm: monoharness_core::neural::GateArm::Go,
             reward: 1.0,
             is_delayed_one_sided: false,
             context_hint: [0.5, 0.25],
@@ -1071,8 +1071,8 @@ fn build_export_learning_fixture_log(include_hard_forget: bool) -> Vec<EventReco
     );
     core.record_place_feedback(
         &PlaceId::new("dm:secret_eve"),
-        monoagens_core::neural::AdaptFeedback {
-            arm: monoagens_core::neural::GateArm::Silent,
+        monoharness_core::neural::AdaptFeedback {
+            arm: monoharness_core::neural::GateArm::Silent,
             reward: 1.0,
             is_delayed_one_sided: false,
             context_hint: [0.8, 0.2],
@@ -1096,7 +1096,7 @@ fn build_export_learning_fixture_log(include_hard_forget: bool) -> Vec<EventReco
 #[test]
 fn cli_export_learning_is_bit_identical_and_respects_privacy_and_hard_forget() {
     let tmp = TempDir::new().expect("tempdir");
-    let cfg_path = tmp.path().join("monoagens.toml");
+    let cfg_path = tmp.path().join("monoharness.toml");
     let data_dir = tmp.path().join("data");
     fs::create_dir_all(&data_dir).unwrap();
     fs::write(
@@ -1115,7 +1115,7 @@ fn cli_export_learning_is_bit_identical_and_respects_privacy_and_hard_forget() {
     // 1. Repeatability: two runs produce byte-identical Markdown and identical export_blake3.
     let out_a = tmp.path().join("export_a.md");
     let out_b = tmp.path().join("export_b.md");
-    let run_a = Command::new(monoagens_bin())
+    let run_a = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -1129,7 +1129,7 @@ fn cli_export_learning_is_bit_identical_and_respects_privacy_and_hard_forget() {
         .output()
         .expect("run export-learning A");
     assert!(run_a.status.success(), "{}", String::from_utf8_lossy(&run_a.stderr));
-    let run_b = Command::new(monoagens_bin())
+    let run_b = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -1160,7 +1160,7 @@ fn cli_export_learning_is_bit_identical_and_respects_privacy_and_hard_forget() {
     assert!(!md_default.contains("per_secret_eve"));
 
     let out_priv = tmp.path().join("export_priv.md");
-    let run_priv = Command::new(monoagens_bin())
+    let run_priv = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -1188,7 +1188,7 @@ fn cli_export_learning_is_bit_identical_and_respects_privacy_and_hard_forget() {
     )
     .unwrap();
     let out_forgotten = tmp.path().join("export_forgotten.md");
-    let run_forgotten = Command::new(monoagens_bin())
+    let run_forgotten = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -1212,7 +1212,7 @@ fn cli_export_learning_is_bit_identical_and_respects_privacy_and_hard_forget() {
 
 #[test]
 fn bare_cli_invocation_parses_as_none_and_is_tui_invocation() {
-    let cli = Cli::try_parse_from(["monoagens"]).expect("bare monoagens must parse");
+    let cli = Cli::try_parse_from(["monoharness"]).expect("bare monoharness must parse");
     assert!(cli.command.is_none());
     assert!(is_tui_invocation(&cli));
 }
@@ -1220,14 +1220,14 @@ fn bare_cli_invocation_parses_as_none_and_is_tui_invocation() {
 #[test]
 fn tui_subcommand_parses_flags_accurately() {
     let cli = Cli::try_parse_from([
-        "monoagens",
+        "monoharness",
         "tui",
         "--lab",
         "--with-plugins",
         "--data-dir",
         "/tmp/d",
     ])
-    .expect("monoagens tui flags must parse");
+    .expect("monoharness tui flags must parse");
     assert!(is_tui_invocation(&cli));
     match cli.command {
         Some(Commands::Tui(TuiArgs {
@@ -1247,7 +1247,7 @@ fn tui_subcommand_parses_flags_accurately() {
 
 #[test]
 fn bare_cli_with_json_fails_cleanly_with_helpful_error() {
-    let cli = Cli::try_parse_from(["monoagens", "--json"]).expect("parse --json");
+    let cli = Cli::try_parse_from(["monoharness", "--json"]).expect("parse --json");
     let mut out = Vec::new();
     let mut err = Vec::new();
     let outcome = execute_cli(cli, &mut out, &mut err);
@@ -1262,7 +1262,7 @@ fn bare_cli_with_json_fails_cleanly_with_helpful_error() {
 
 #[test]
 fn tui_subcommand_with_json_fails_cleanly() {
-    let cli = Cli::try_parse_from(["monoagens", "--json", "tui"]).expect("parse --json tui");
+    let cli = Cli::try_parse_from(["monoharness", "--json", "tui"]).expect("parse --json tui");
     let mut out = Vec::new();
     let mut err = Vec::new();
     let outcome = execute_cli(cli, &mut out, &mut err);
@@ -1277,9 +1277,9 @@ fn tui_subcommand_with_json_fails_cleanly() {
 
 #[test]
 fn bare_binary_non_tty_fails_cleanly_without_hanging() {
-    let out = Command::new(monoagens_bin())
+    let out = Command::new(monoharness_bin())
         .output()
-        .expect("run bare monoagens without tty");
+        .expect("run bare monoharness without tty");
     assert_eq!(out.status.code(), Some(1));
     assert!(out.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&out.stderr);

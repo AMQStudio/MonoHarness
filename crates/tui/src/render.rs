@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use monoagens_gateway::PluginKind;
+use monoharness_gateway::PluginKind;
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -35,7 +35,7 @@ pub const COMPACT_ROWS: u16 = 20;
 pub const MIN_COLS: u16 = 40;
 pub const MIN_ROWS: u16 = 10;
 
-/// Renders the full MonoAgens TUI into `frame`, updating `hit` rectangles and processing `effects`.
+/// Renders the full MonoHarness TUI into `frame`, updating `hit` rectangles and processing `effects`.
 pub fn render_app(
     frame: &mut Frame<'_>,
     state: &TuiAppState,

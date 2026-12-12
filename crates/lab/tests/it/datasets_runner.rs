@@ -3,8 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use monoagens_core::CoreConfig;
-use monoagens_lab::datasets::{
+use monoharness_core::CoreConfig;
+use monoharness_lab::datasets::{
     BenchmarkExecutionOptions, ChecksumsRecorded, ConvertedDataset, Converter, CoreApplicability,
     DatasetAvailability, DatasetHandlerRegistry, DatasetLane, DatasetManifestEntry,
     EXTRACTION_MARKER_FILE, EmbedderProbe, EmbedderProbeOutcome, EmbedderReadiness, ExternalItem,
@@ -14,13 +14,13 @@ use monoagens_lab::datasets::{
     load_and_validate_manifest, load_lab_provider_secrets, make_text_percept,
     save_manifest_to_path, validate_semantic_embedder,
 };
-use monoagens_lab::{
+use monoharness_lab::{
     BenchmarkDomain, LabError, RunRecord, ScorecardStatus, compute_convex_pareto,
     run_benchmark_suite_with_options, sha256_hex, standard_benchmark_registry,
 };
-use monoagens_protocol::{ActorId, Audience, PlaceId, VisibleScope};
-use monoagens_reason::embed::{Embedder, ScriptedEmbedder};
-use monoagens_reason::model::{
+use monoharness_protocol::{ActorId, Audience, PlaceId, VisibleScope};
+use monoharness_reason::embed::{Embedder, ScriptedEmbedder};
+use monoharness_reason::model::{
     ModelOutput, ModelProvider, ModelRequest, OpenAiModelConfig, OpenAiModelProvider,
     ScriptedModelProvider, ScriptedReply,
 };
@@ -28,7 +28,7 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 fn lab_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_monoagens-lab")
+    env!("CARGO_BIN_EXE_monoharness-lab")
 }
 
 fn workspace_root() -> PathBuf {
@@ -211,8 +211,8 @@ impl Scorer for StubScorer {
         let mut score = if predictions.is_empty() { 0.0 } else { 1.0 };
         if let Some(jp) = judge.provider {
             let req = ModelRequest::text(
-                monoagens_protocol::EventId::new(1),
-                monoagens_core::ModelPurpose::Classify,
+                monoharness_protocol::EventId::new(1),
+                monoharness_core::ModelPurpose::Classify,
                 judge.judge_model.unwrap_or("gpt-4o"),
                 "judge prompt",
                 "grade answer",
@@ -779,9 +779,9 @@ fn live_preflight_budget_cap_silent_history_and_judge_substitution_policy() {
         Some("live")
     );
     assert_eq!(
-        rep_official.run_records[0].monoagens_mode.as_deref(),
+        rep_official.run_records[0].monoharness_mode.as_deref(),
         Some("invalid"),
-        "scripted providers in a live run are never full MonoAgens"
+        "scripted providers in a live run are never full MonoHarness"
     );
     let lme_row = rep_official
         .scorecard
@@ -791,7 +791,7 @@ fn live_preflight_budget_cap_silent_history_and_judge_substitution_policy() {
     assert_eq!(lme_row.status, ScorecardStatus::NotScored);
     assert_eq!(
         lme_row.reason.as_deref(),
-        Some("invalid: not full MonoAgens")
+        Some("invalid: not full MonoHarness")
     );
     assert_eq!(
         lme_row.metrics.get("overall_acc").copied().flatten(),
@@ -1050,7 +1050,7 @@ fn capa_live_judge_uses_rust_openai_provider_secrets_cost_guard_and_substitution
             dataset_dir: &Path,
             entry: &DatasetManifestEntry,
         ) -> Result<ConvertedDataset, LabError> {
-            let mut conv = monoagens_lab::datasets::CapaConverter.convert(dataset_dir, entry)?;
+            let mut conv = monoharness_lab::datasets::CapaConverter.convert(dataset_dir, entry)?;
             let soul = ActorId::new("soul");
             for item in &mut conv.items {
                 item.history_mode = HistoryMode::StaticSilent;
@@ -1066,7 +1066,7 @@ fn capa_live_judge_uses_rust_openai_provider_secrets_cost_guard_and_substitution
         let mut h = DatasetHandlerRegistry::default();
         h.register_behavioral(
             Box::new(TestAddressedCapaConverter),
-            Box::new(monoagens_lab::datasets::CapaScorer),
+            Box::new(monoharness_lab::datasets::CapaScorer),
         );
         h
     };
@@ -1121,7 +1121,7 @@ fn capa_live_judge_uses_rust_openai_provider_secrets_cost_guard_and_substitution
         rep.run_records[0]
             .cost_by_purpose
             .iter()
-            .any(|c| c.purpose == monoagens_core::ModelPurpose::Classify && c.calls == 2)
+            .any(|c| c.purpose == monoharness_core::ModelPurpose::Classify && c.calls == 2)
     );
 
     // 2. CostGuard halts judge call cleanly when budget cap is reached mid-run.
@@ -1165,9 +1165,9 @@ fn capa_live_judge_uses_rust_openai_provider_secrets_cost_guard_and_substitution
 
 #[test]
 fn task_10_2_and_10_3_and_10_5_live_options_embedder_and_report_parity() {
-    use monoagens_lab::datasets::{ReportOptions, generate_benchmark_report};
-    use monoagens_reason::model::ReasoningEffort;
-    use monoagens_reason::secrets::SecretString;
+    use monoharness_lab::datasets::{ReportOptions, generate_benchmark_report};
+    use monoharness_reason::model::ReasoningEffort;
+    use monoharness_reason::secrets::SecretString;
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::{
@@ -1316,7 +1316,7 @@ fn task_10_2_and_10_3_and_10_5_live_options_embedder_and_report_parity() {
             dataset_dir: &Path,
             entry: &DatasetManifestEntry,
         ) -> Result<ConvertedDataset, LabError> {
-            let mut conv = monoagens_lab::datasets::CapaConverter.convert(dataset_dir, entry)?;
+            let mut conv = monoharness_lab::datasets::CapaConverter.convert(dataset_dir, entry)?;
             let soul = ActorId::new("soul");
             for item in &mut conv.items {
                 item.history_mode = HistoryMode::StaticSilent;
@@ -1330,27 +1330,27 @@ fn task_10_2_and_10_3_and_10_5_live_options_embedder_and_report_parity() {
     let mut handlers = DatasetHandlerRegistry::default();
     handlers.register_behavioral(
         Box::new(TestAddressedCapaConverter),
-        Box::new(monoagens_lab::datasets::CapaScorer),
+        Box::new(monoharness_lab::datasets::CapaScorer),
     );
 
     let mut soul_cfg = OpenAiModelConfig::new(&endpoint_url, Some(SecretString::new("k-soul")));
     soul_cfg.reasoning_effort = Some(ReasoningEffort::Medium);
     soul_cfg.extra_headers = vec![(
         "x-session-id".to_owned(),
-        monoagens_lab::reason_seam::model::ExtraHeaderValue::ConversationId,
+        monoharness_lab::reason_seam::model::ExtraHeaderValue::ConversationId,
     )];
-    soul_cfg.user_agent = Some("monoagens-lab/0.1.0".to_owned());
+    soul_cfg.user_agent = Some("monoharness-lab/0.1.0".to_owned());
     let soul_prov = OpenAiModelProvider::new(soul_cfg).unwrap();
 
     let mut judge_cfg = OpenAiModelConfig::new(&endpoint_url, Some(SecretString::new("k-judge")));
     judge_cfg.reasoning_effort = Some(ReasoningEffort::High);
     judge_cfg.extra_headers = vec![(
         "x-session-id".to_owned(),
-        monoagens_lab::reason_seam::model::ExtraHeaderValue::Literal(SecretString::new(
+        monoharness_lab::reason_seam::model::ExtraHeaderValue::Literal(SecretString::new(
             secret_session,
         )),
     )];
-    judge_cfg.user_agent = Some("monoagens-lab/0.1.0".to_owned());
+    judge_cfg.user_agent = Some("monoharness-lab/0.1.0".to_owned());
     let judge_prov = OpenAiModelProvider::new(judge_cfg).unwrap();
 
     let mut scripted_emb = ScriptedEmbedder::new("egemma2-256", 256);
@@ -1511,14 +1511,14 @@ fn task_10_2_and_10_3_and_10_5_live_options_embedder_and_report_parity() {
     let _ = rep;
 }
 
-/// Task 11.2: a live run that deviates from full MonoAgens (scripted provider/switch off) is
+/// Task 11.2: a live run that deviates from full MonoHarness (scripted provider/switch off) is
 /// recorded `invalid` and its scores are excluded from the regenerated report.
 #[test]
 fn live_deviation_is_recorded_invalid_and_excluded_from_reports() {
-    use monoagens_lab::datasets::{
-        ReportOptions, derive_monoagens_mode, generate_benchmark_report,
+    use monoharness_lab::datasets::{
+        ReportOptions, derive_monoharness_mode, generate_benchmark_report,
     };
-    use monoagens_lab::record::{MONOAGENS_MODE_INVALID, MONOAGENS_MODE_OFFLINE};
+    use monoharness_lab::record::{MONOHARNESS_MODE_INVALID, MONOHARNESS_MODE_OFFLINE};
 
     let tmp = TempDir::new().unwrap();
     let manifest_path = tmp.path().join("datasets.manifest.toml");
@@ -1575,29 +1575,29 @@ fn live_deviation_is_recorded_invalid_and_excluded_from_reports() {
     .expect("deviating live run still records an invalid record");
 
     let rec = &rep.run_records[0];
-    assert_eq!(rec.monoagens_mode.as_deref(), Some(MONOAGENS_MODE_INVALID));
+    assert_eq!(rec.monoharness_mode.as_deref(), Some(MONOHARNESS_MODE_INVALID));
     assert_eq!(rec.history_reasoning_mode.as_deref(), Some("live"));
-    assert!(!rec.is_full_monoagens());
+    assert!(!rec.is_full_monoharness());
     let row = rep
         .scorecard
         .iter()
         .find(|r| r.dataset_id == "longmemeval")
         .unwrap();
     assert_eq!(row.status, ScorecardStatus::NotScored);
-    assert_eq!(row.reason.as_deref(), Some("invalid: not full MonoAgens"));
+    assert_eq!(row.reason.as_deref(), Some("invalid: not full MonoHarness"));
 
     assert_eq!(
-        derive_monoagens_mode(true, false, Some("live"), Some("core_render")),
-        MONOAGENS_MODE_INVALID
+        derive_monoharness_mode(true, false, Some("live"), Some("core_render")),
+        MONOHARNESS_MODE_INVALID
     );
     assert_eq!(
-        derive_monoagens_mode(
+        derive_monoharness_mode(
             false,
             false,
             Some("scripted_silent"),
             Some("core_render")
         ),
-        MONOAGENS_MODE_OFFLINE
+        MONOHARNESS_MODE_OFFLINE
     );
 
     let summary = generate_benchmark_report(&ReportOptions {
@@ -1614,7 +1614,7 @@ fn live_deviation_is_recorded_invalid_and_excluded_from_reports() {
     let report_dir = PathBuf::from(&summary.report_dir);
     let md = fs::read_to_string(report_dir.join("REPORT.md")).unwrap();
     assert!(
-        md.contains("invalid: not full MonoAgens"),
+        md.contains("invalid: not full MonoHarness"),
         "invalid banner missing from report:\n{md}"
     );
     assert!(
@@ -1623,7 +1623,7 @@ fn live_deviation_is_recorded_invalid_and_excluded_from_reports() {
     );
     let status_csv = fs::read_to_string(report_dir.join("tables/status.csv")).unwrap();
     assert!(
-        status_csv.contains("invalid: not full MonoAgens"),
+        status_csv.contains("invalid: not full MonoHarness"),
         "status table must name the invalid record: {status_csv}"
     );
 }
@@ -1708,11 +1708,11 @@ fn cli_memory_suite_runs_only_memory_and_report_has_no_other_category() {
     }
 }
 
-/// Task 11.5: a regenerated report marks records without `monoagens_mode` (the 2026-11-18 pilot
+/// Task 11.5: a regenerated report marks records without `monoharness_mode` (the 2026-11-18 pilot
 /// shape) invalid and excludes their scores.
 #[test]
-fn report_marks_records_without_monoagens_mode_invalid() {
-    use monoagens_lab::datasets::{ReportOptions, generate_benchmark_report};
+fn report_marks_records_without_monoharness_mode_invalid() {
+    use monoharness_lab::datasets::{ReportOptions, generate_benchmark_report};
 
     let tmp = TempDir::new().unwrap();
     let manifest_path = tmp.path().join("datasets.manifest.toml");
@@ -1762,12 +1762,12 @@ fn report_marks_records_without_monoagens_mode_invalid() {
     )
     .expect("offline memory run");
 
-    // Recreate the legacy pilot record shape: `monoagens_mode` absent.
+    // Recreate the legacy pilot record shape: `monoharness_mode` absent.
     let rec_path = out_dir.join("longmemeval__seed-1.json");
     let raw = fs::read_to_string(&rec_path).unwrap();
     let mut value: Value = serde_json::from_str(&raw).unwrap();
-    assert!(value.get("monoagens_mode").is_some());
-    value.as_object_mut().unwrap().remove("monoagens_mode");
+    assert!(value.get("monoharness_mode").is_some());
+    value.as_object_mut().unwrap().remove("monoharness_mode");
     fs::write(&rec_path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
 
     let summary = generate_benchmark_report(&ReportOptions {
@@ -1784,23 +1784,23 @@ fn report_marks_records_without_monoagens_mode_invalid() {
     let report_dir = PathBuf::from(&summary.report_dir);
     let md = fs::read_to_string(report_dir.join("REPORT.md")).unwrap();
     assert!(
-        md.contains("invalid: not full MonoAgens"),
+        md.contains("invalid: not full MonoHarness"),
         "invalid banner missing:\n{md}"
     );
     assert!(
-        md.contains("PILOT; invalid: not full MonoAgens"),
+        md.contains("PILOT; invalid: not full MonoHarness"),
         "banner must preserve the requested label:\n{md}"
     );
     let status_csv = fs::read_to_string(report_dir.join("tables/status.csv")).unwrap();
     assert!(
-        status_csv.contains("invalid: not full MonoAgens"),
+        status_csv.contains("invalid: not full MonoHarness"),
         "status.csv must mark the legacy record invalid: {status_csv}"
     );
 }
 
 #[test]
 fn report_generates_conversation_samples_balancing_pass_and_fail() {
-    use monoagens_lab::datasets::{
+    use monoharness_lab::datasets::{
         ItemOutcomeSummary, ReportOptions, TranscriptRecord, generate_benchmark_report,
         generate_conversation_samples,
     };
@@ -1943,8 +1943,8 @@ fn report_generates_conversation_samples_balancing_pass_and_fail() {
 
 #[test]
 fn indonesian_smoke_suite_offline_verifies_silent_proactive_and_privacy() {
-    use monoagens_lab::indonesian_smoke::{IndonesianSmokeOptions, run_indonesian_smoke};
-    use monoagens_lab::reason_seam::embed::HashEmbedder;
+    use monoharness_lab::indonesian_smoke::{IndonesianSmokeOptions, run_indonesian_smoke};
+    use monoharness_lab::reason_seam::embed::HashEmbedder;
 
     let tmp = TempDir::new().unwrap();
     let out_dir = tmp.path().join("smoke-id");

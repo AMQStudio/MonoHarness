@@ -2,20 +2,20 @@
 
 ## Purpose
 
-Provides the standalone black-box conformance suite (`monoagens-conformance`) and OpenRPC SDK
+Provides the standalone black-box conformance suite (`monoharness-conformance`) and OpenRPC SDK
 generators (`< 200 LOC` Rust, TypeScript, Python) verifying any external body (`B-MUST`,
 `B-SHOULD`) and any swappable Core (`C-MUST`) against frozen Waist 1 & Waist 2 contracts (`R-50`).
 
 ## ADDED Requirements
 
 ### Requirement: Public black-box TCK decouples wire conformance from Lab ablations
-The `monoagens-conformance` runner SHALL execute strictly against public Waist-1 and Waist-2
-interfaces (`stdio`, Unix socket, or wire harness) independent of internal `monoagens-lab`
+The `monoharness-conformance` runner SHALL execute strictly against public Waist-1 and Waist-2
+interfaces (`stdio`, Unix socket, or wire harness) independent of internal `monoharness-lab`
 cognitive ablations, grading implementations across `--level must|should|may` and emitting signed
 JSON `compatibility.json` reports.
 
 #### Scenario: Reference bodies run through real Waist-2 framing without shortcuts
-- **WHEN** `monoagens-conformance body --level must` tests `TestBody`, `body-cli`, or `body-mcp-bridge`
+- **WHEN** `monoharness-conformance body --level must` tests `TestBody`, `body-cli`, or `body-mcp-bridge`
 - **THEN** every RPC executes over real NDJSON `stdio` or Unix socket RPC without internal in-memory bypass structs
 
 ### Requirement: Body TCK enforces B-MUST-01 through B-MUST-07 and B-SHOULD-01..03

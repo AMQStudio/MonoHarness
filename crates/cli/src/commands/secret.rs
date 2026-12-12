@@ -1,7 +1,7 @@
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
-use monoagens_gateway::resolve_paths;
+use monoharness_gateway::resolve_paths;
 use serde_json::json;
 use toml_edit::{DocumentMut, Item, Table, value};
 
@@ -32,7 +32,7 @@ fn read_or_init_secrets_doc(path: &Path) -> Result<DocumentMut, String> {
     }
     if raw.trim_start().starts_with('{') {
         return Err(format!(
-            "secrets file '{}' is JSON-formatted; convert it to TOML to manage keys with `monoagens secret`",
+            "secrets file '{}' is JSON-formatted; convert it to TOML to manage keys with `monoharness secret`",
             path.display()
         ));
     }

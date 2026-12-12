@@ -19,7 +19,7 @@ pub(crate) use codec_turn::{
 };
 
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, AttachmentHandle, Audience, EmbeddingTag, EventId, OpaquePayload, OriginActor,
     PlaceId, TaggedEmbedding, Taint, Time,
 };
@@ -873,7 +873,7 @@ mod tests {
         DecisionOutcome, EventDetail, EventFormatError, EventKind, EventRecord, EventRecordV1,
         ExpectationLifecycleState, LogSeq, NumericFeatures,
     };
-    use monoagens_protocol::{
+    use monoharness_protocol::{
         ActionId, ActorId, AttachmentHandle, Audience, CapabilityId, EmbeddingTag, EventId, FModal,
         HAct, ModalitySlot, OpaquePayload, OrientScore, OriginActor, PlaceId, TaggedEmbedding,
         Taint, Time,

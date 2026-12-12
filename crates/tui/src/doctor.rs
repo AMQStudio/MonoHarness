@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use monoagens_gateway::{
+use monoharness_gateway::{
     BodyTransportConfig, EmbedBackendKind, GatewayConfig,
     ModelProviderKind, ResolvedPaths, load_config_file,
     read_data_dir_lock_pid,
@@ -113,7 +113,7 @@ fn check_secrets(path: &Path, provider: Option<ModelProviderKind>) -> DoctorChec
     }
 }
 
-fn check_provider(cfg: Option<&monoagens_gateway::GatewayConfig>) -> DoctorCheck {
+fn check_provider(cfg: Option<&monoharness_gateway::GatewayConfig>) -> DoctorCheck {
     let Some(cfg) = cfg else {
         return check("provider", DoctorStatus::Skipped, "configuration is invalid", "");
     };
@@ -124,7 +124,7 @@ fn check_provider(cfg: Option<&monoagens_gateway::GatewayConfig>) -> DoctorCheck
         .model
         .catalog_provider
         .as_deref()
-        .and_then(monoagens_reason::model::catalog::find);
+        .and_then(monoharness_reason::model::catalog::find);
     let Some(entry) = entry else {
         return check(
             "provider",
@@ -276,7 +276,7 @@ fn check_data_dir(dir: &Path) -> DoctorCheck {
             "data dir",
             DoctorStatus::Fail,
             format!("{}: {e}", dir.display()),
-            "fix the directory permissions or set data_dir in monoagens.toml",
+            "fix the directory permissions or set data_dir in monoharness.toml",
         ),
     }
 }

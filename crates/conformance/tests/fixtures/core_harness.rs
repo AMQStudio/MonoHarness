@@ -1,6 +1,6 @@
 //! Deterministic black-box Core TCK fixture target (`tck-core-harness`).
 //!
-//! Communicates over NDJSON `stdio` for `monoagens-conformance core --target ...` (`C-MUST-01..04`
+//! Communicates over NDJSON `stdio` for `monoharness-conformance core --target ...` (`C-MUST-01..04`
 //! and `C-SHOULD-01..04` `20.2` invariants). Supports `--mode good` plus deliberately broken modes:
 //! `leak_scope`, `forget_resurrect`, `nondeterministic`, and `soak_nan`.
 
@@ -10,16 +10,16 @@ use std::env;
 use std::io::{self, BufRead, BufWriter, Write};
 use std::sync::Arc;
 
-use monoagens_core::neural::NeuralModel;
-use monoagens_core::tck_hooks::{TckHarness, verify_hard_forget_erasure};
-use monoagens_core::{
+use monoharness_core::neural::NeuralModel;
+use monoharness_core::tck_hooks::{TckHarness, verify_hard_forget_erasure};
+use monoharness_core::{
     Core, CoreConfig, EventDetail, EventKind, Input, NoopDoors, ReplayMode, Store,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, Audience, EmbeddingTag, OpaquePayload, Percept, PlaceId, ReceiptOutcome,
     TaggedEmbedding, Taint, TerminationReason, Time,
 };
-use monoagens_store::{SegmentedStore, StoreConfig, raw_byte_scan_dir};
+use monoharness_store::{SegmentedStore, StoreConfig, raw_byte_scan_dir};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 

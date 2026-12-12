@@ -6,17 +6,17 @@ See [`proposal.md`](proposal.md) for motivation and scope. `ARCHITECTURE.md` fix
 
 Constraints shaping this design:
 - `ARCHITECTURE.md` invariants are read-only and immutable; Option A adds only optional `Receipt` metadata (`termination_reason`, `progress`, `delivered_units`) leaving the five core outcomes untouched.
-- `monoagens-core` depends solely on `monoagens-protocol` and `serde`. All IO, async orchestration, Cedar policy evaluation, attachment encryption, `EmbeddingGemma 2` inference, JSON-RPC 2.0 transport, and platform adapters stay in outer crates (`valve`, `gateway`, `bodies`, `cli`, `conformance`).
+- `monoharness-core` depends solely on `monoharness-protocol` and `serde`. All IO, async orchestration, Cedar policy evaluation, attachment encryption, `EmbeddingGemma 2` inference, JSON-RPC 2.0 transport, and platform adapters stay in outer crates (`valve`, `gateway`, `bodies`, `cli`, `conformance`).
 - Target the **latest stable compatible versions** of Rust (`rustup` stable), TypeScript/Python runtimes, and external dependencies resolved into lockfiles at implementation time, checking upstream docs via **`context7` MCP** (`resolve-library-id` -> `query-docs`) before coding.
 - No Rust source code exists yet (`cargo` installed via `rustup` during Phase 0).
 
 ## Goals / Non-Goals
 
 **Goals:**
-- Freeze `monoagens.body.v1` (`<= 12` OpenRPC `1.4.1` / JSON Schema `2020-12` methods) in Phase 0 so `TestBody`, `body-cli`, `body-mcp-bridge`, and third-party adapters share one black-box wire codec from day one (`R-50`).
+- Freeze `monoharness.body.v1` (`<= 12` OpenRPC `1.4.1` / JSON Schema `2020-12` methods) in Phase 0 so `TestBody`, `body-cli`, `body-mcp-bridge`, and third-party adapters share one black-box wire codec from day one (`R-50`).
 - Guarantee deterministic replayable authorization (`cedar-policy` + `cedar-policy-symcc`) enforcing Absolute Lines 1 & 2, non-retrying `PendingApproval` + `H_act`, and 3-door taint blocking without word blocklists (`R-41`–`R-43`).
 - Isolate raw multimodal bytes and identity-resolution complexity outside Core via keyed-`BLAKE3` attachment custody, `κ(b, a)` `per_` actor hashing, and pre-queue `EmbeddingGemma 2` (`256d` MRL, Apache 2.0) encoding (`A-15`, `R-37`, `R-44`).
-- Decouple public black-box compliance (`monoagens-conformance` TCK + `< 200 LOC` SDK codegen) from `monoagens-lab` cognitive ablations (`R-50`).
+- Decouple public black-box compliance (`monoharness-conformance` TCK + `< 200 LOC` SDK codegen) from `monoharness-lab` cognitive ablations (`R-50`).
 
 **Non-Goals:**
 - Implementing Core cognitive internals (gate signals, ACT-R memory, sleep consolidation, bounded learning) or cognitive Lab metrics — handled by [`core-and-lab`](../core-and-lab/design.md).
@@ -29,14 +29,14 @@ Constraints shaping this design:
 
 ```
 crates/
-  protocol/     monoagens-protocol     Waist 1 & Waist 2 OpenRPC/serde types, Option A Receipt
-  core/         monoagens-core         (core-and-lab) sans-IO state machine
-  store/        monoagens-store        (core-and-lab) SQLite hot/sealed, usearch, blake3 snapshots
-  valve/        monoagens-valve        cedar-policy + symcc (latest stable), H_act, PendingApproval, quiet hours
-  gateway/      monoagens-gateway      tokio loop, κ(b,a) identity, BLAKE3 attachments, EmbeddingGemma 2 256d
-  cli/          monoagens              chat, log, replay, approvals, link, conformance, inspector
-  conformance/  monoagens-conformance  B-MUST-01..07, B-SHOULD-01..03, C-MUST-01..04, SDK codegen
-  lab/          monoagens-lab          (core-and-lab) routes TestBody through Waist-2 codec
+  protocol/     monoharness-protocol     Waist 1 & Waist 2 OpenRPC/serde types, Option A Receipt
+  core/         monoharness-core         (core-and-lab) sans-IO state machine
+  store/        monoharness-store        (core-and-lab) SQLite hot/sealed, usearch, blake3 snapshots
+  valve/        monoharness-valve        cedar-policy + symcc (latest stable), H_act, PendingApproval, quiet hours
+  gateway/      monoharness-gateway      tokio loop, κ(b,a) identity, BLAKE3 attachments, EmbeddingGemma 2 256d
+  cli/          monoharness              chat, log, replay, approvals, link, conformance, inspector
+  conformance/  monoharness-conformance  B-MUST-01..07, B-SHOULD-01..03, C-MUST-01..04, SDK codegen
+  lab/          monoharness-lab          (core-and-lab) routes TestBody through Waist-2 codec
 bodies/
   body-cli/         terminal place + chat.speak + R-47 honest progress cues
   body-mcp-bridge/  MCP 2026-07-28 (2025-11-25 fallback) adapter -> mcp:<server_id>
@@ -45,9 +45,9 @@ bodies/
   body-sim-actuator/ embodied physical/voice test body with <50 ms barge-in (Phase 3)
 ```
 
-*Alternative rejected:* Putting Cedar, attachment storage, or JSON-RPC inside `monoagens-core`. Rejected because `core` must remain `protocol + serde` only and testable in sub-millisecond in-memory loops.
+*Alternative rejected:* Putting Cedar, attachment storage, or JSON-RPC inside `monoharness-core`. Rejected because `core` must remain `protocol + serde` only and testable in sub-millisecond in-memory loops.
 
-### D2. Waist 2 (`monoagens.body.v1`) OpenRPC 1.4.1 & 12-method wire contract (`R-45`, `R-50`)
+### D2. Waist 2 (`monoharness.body.v1`) OpenRPC 1.4.1 & 12-method wire contract (`R-45`, `R-50`)
 
 - **Transport & schema:** NDJSON over `stdio` or Unix domain socket generated from single-source `OpenRPC 1.4.1` + `JSON Schema Draft 2020-12` using latest stable `schemars`, `serde_json`, and `jsonrpsee` (verified via Context7).
 - **Twelve stateless methods (`<= 12`):** `body/discover`, `body/heartbeat`, `body/shutdown`, `percept/emit`, `action/execute`, `action/cancel`, `action/receipt`, `approval/resolve`, `question/answer`, `state/query`, `blob/put`, `blob/get`.
@@ -59,7 +59,7 @@ bodies/
 ### D3. Canonical cross-body identity `κ(b, a)` & bilateral linking (`R-44`)
 
 - Length-prefixed encoding `κ(b, a) = u32_le(|b|) || b || u32_le(|a|) || a` eliminates colon collisions in Matrix MXIDs (`@alice:matrix.org`), DIDs (`did:web:...`), and WhatsApp JIDs (`PN-JID`/`LID-JID`).
-- Resolution order: `[[person]]` owner config (`C_person`) -> non-revoked log link (`E_link`: `actor_linked` / `actor_unlinked`) -> deterministic `"per_" || hex32(BLAKE3("monoagens.actor.v1" || κ(b, a)))`.
+- Resolution order: `[[person]]` owner config (`C_person`) -> non-revoked log link (`E_link`: `actor_linked` / `actor_unlinked`) -> deterministic `"per_" || hex32(BLAKE3("monoharness.actor.v1" || κ(b, a)))`.
 - `heuristic_merge_enabled = false` (`T_μ = +∞` from Fellegi–Sunter false-merge cost `C_I -> ∞` under Absolute Lines 1 & 2). Tier-2 platform IDs link only via out-of-band dual-nonce bilateral challenge (`link_challenge_ttl_s = 600 s`, `link_max_attempts = 3`, `>= 128-bit` CSPRNG / `>= 40-bit` SAS) storing nonce hashes (never raw secrets) and enforcing `owner_escalation_guard = true` + `retroactive_merge = false` default.
 
 ### D4. Keyed-`BLAKE3` attachment custody & unified `256d` `EmbeddingGemma 2` (`A-15`, `R-37`)
@@ -80,7 +80,7 @@ bodies/
 ### D6. Risk tiers, `PendingApproval` + `H_act`, and 3-door taint (`R-42`, `R-43`)
 
 - Actions classify into `R_0` (read/in-audience allow), `R_1` (reversible/budgeted allow), `R_2` (irreversible write, financial/cred, `DeclassToken`, `procedure` write, tainted tool call -> `PendingApproval`), `R_3` (non-owner `identity_changing` / unauthorized cross-audience / bad `H_act` -> `refused`).
-- `PendingApproval` has `max_retry_on_held = 0`, bounded sliding caps (`max_prompts_per_hour = 6`, `max_pending_queue = 3`, `dedup_cooldown_s = 600 s`), and cryptographic `H_act = BLAKE3("monoagens.act.v1" || canonical_json(...))` verified against `state_epoch` and `approval_ttl_s` (`900 s` chat / `30 s` embodied).
+- `PendingApproval` has `max_retry_on_held = 0`, bounded sliding caps (`max_prompts_per_hour = 6`, `max_pending_queue = 3`, `dedup_cooldown_s = 600 s`), and cryptographic `H_act = BLAKE3("monoharness.act.v1" || canonical_json(...))` verified against `state_epoch` and `approval_ttl_s` (`900 s` chat / `30 s` embodied).
 - Turn taint `τ_turn = min_{m ∈ ContextPlan} ι(m) < Trusted` holds/refuses `>= R_2`, cross-audience, `procedure`-writing, and `identity_changing` actions absent owner `ApprovalGrant(H_act)` or `DeclassToken`.
 
 ### D7. Budgets, chain brakes, quiet hours, & batched digests (`R-46`)
@@ -95,18 +95,18 @@ bodies/
 
 ### D9. Configuration, secrets, and stateless LLM adapters
 
-- `monoagens.toml` (`version = 1`, `toml_edit` safe updates after backup) with secrets strictly in `secrets.toml` (`0600`) or environment variables; startup aborts on inline secrets or newer config versions.
+- `monoharness.toml` (`version = 1`, `toml_edit` safe updates after backup) with secrets strictly in `secrets.toml` (`0600`) or environment variables; startup aborts on inline secrets or newer config versions.
 - OpenAI-compatible adapters force stateless calls (`store: false`, no server-side `previous_response_id` state bypassing `ContextPlan`).
 
-### D10. Standalone `monoagens-conformance` TCK & `< 200 LOC` SDKs (`R-50`)
+### D10. Standalone `monoharness-conformance` TCK & `< 200 LOC` SDKs (`R-50`)
 
-- Splits black-box wire TCK (`B-MUST-01..07`, `B-SHOULD-01..03`, `C-MUST-01..04`, `--level must|should|may`, JSON `compatibility.json`) out of `monoagens-lab`.
+- Splits black-box wire TCK (`B-MUST-01..07`, `B-SHOULD-01..03`, `C-MUST-01..04`, `--level must|should|may`, JSON `compatibility.json`) out of `monoharness-lab`.
 - `OpenRPC 1.4.1` codegen produces thin Rust, TypeScript, and Python SDKs (`< 200 LOC` user body adapter) implementing framing, idempotency cache, crash journal, SHA-256 blob ops, and heartbeats.
 
 ### D11. Prior configuration and replay (owner review 2026-11-17)
 
-- `[soul] prior = "<path>"` in `monoagens.toml` selects the prior; absent, the built-in default (equal to `prior/dispositions.json`) is used. Loading, validation and digest use the shared loader of `core-and-lab` Decision 20.
-- The prior is remembered as `prior_loaded` events in the core log, never as gateway process memory or a side file, keeping the "gateway never learns" invariant. `monoagens replay` reads it from the log.
+- `[soul] prior = "<path>"` in `monoharness.toml` selects the prior; absent, the built-in default (equal to `prior/dispositions.json`) is used. Loading, validation and digest use the shared loader of `core-and-lab` Decision 20.
+- The prior is remembered as `prior_loaded` events in the core log, never as gateway process memory or a side file, keeping the "gateway never learns" invariant. `monoharness replay` reads it from the log.
 
 ## Risks / Trade-offs
 
@@ -116,9 +116,9 @@ bodies/
 
 ## Migration Plan (Phases 0–3 Interleaved with `core-and-lab`)
 
-- **Phase 0:** Lock `monoagens.body.v1` OpenRPC `1.4.1` schema (`waist2-protocol`), wire `TestBody` in `monoagens-lab` to the real Waist-2 JSON-RPC codec (`0` shortcut structs), and scaffold `monoagens-conformance`.
-- **Phase 1:** Ship thin `monoagens-gateway` (`κ(b, a)`, `BLAKE3` attachment custody, `EmbeddingGemma 2` `256d`), `monoagens-valve` (`cedar-policy` + `symcc`, budget/brake, basic taint), `body-cli`, `body-mcp-bridge` (MCP `2026-07-28`), `monoagens` CLI, and `< 200 LOC` Rust/TS/Python SDKs passing `B-MUST-01..07` alongside neutral-profile `Core::step`.
-- **Phase 2:** Activate `PendingApproval` + `H_act`, full 3-door taint quarantine, bilateral `actor_linked` challenges, quiet-hours/digests, honest `R-47` chunked chat delivery, and `monoagens inspector`.
+- **Phase 0:** Lock `monoharness.body.v1` OpenRPC `1.4.1` schema (`waist2-protocol`), wire `TestBody` in `monoharness-lab` to the real Waist-2 JSON-RPC codec (`0` shortcut structs), and scaffold `monoharness-conformance`.
+- **Phase 1:** Ship thin `monoharness-gateway` (`κ(b, a)`, `BLAKE3` attachment custody, `EmbeddingGemma 2` `256d`), `monoharness-valve` (`cedar-policy` + `symcc`, budget/brake, basic taint), `body-cli`, `body-mcp-bridge` (MCP `2026-07-28`), `monoharness` CLI, and `< 200 LOC` Rust/TS/Python SDKs passing `B-MUST-01..07` alongside neutral-profile `Core::step`.
+- **Phase 2:** Activate `PendingApproval` + `H_act`, full 3-door taint quarantine, bilateral `actor_linked` challenges, quiet-hours/digests, honest `R-47` chunked chat delivery, and `monoharness inspector`.
 - **Phase 3:** Add `plugin-a2a-bridge`, `plugin-ros2-bridge`, `body-sim-actuator` (`< 50 ms` Silero/VAP audio barge-in), and complete `>= 3` Bodies × `>= 2` Cores `100% MUST` interop matrix (`C-MUST-01..04` + `B-MUST-01..07`).
 
 ## Open Questions

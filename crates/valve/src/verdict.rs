@@ -3,8 +3,8 @@
 //! Records contain canonical rule names and [`ValveReasonTag`]s without exposing
 //! internal Cedar policy ASTs or formula constants.
 
-use monoagens_core::{DoorDecision, LogSeq};
-use monoagens_protocol::{ActionId, EventId, Time};
+use monoharness_core::{DoorDecision, LogSeq};
+use monoharness_protocol::{ActionId, EventId, Time};
 use serde::{Deserialize, Serialize};
 
 use crate::reason_tags::ValveReasonTag;

@@ -1961,39 +1961,39 @@ dependencies = [
 ]
 
 [[package]]
-name = "monoagens-core"
+name = "monoharness-core"
 version = "0.1.0"
 dependencies = [
- "monoagens-protocol",
+ "monoharness-protocol",
  "safetensors",
  "serde",
 ]
 
 [[package]]
-name = "monoagens-fuzz"
+name = "monoharness-fuzz"
 version = "0.0.0"
 dependencies = [
  "arbitrary",
  "libfuzzer-sys",
- "monoagens-gateway",
- "monoagens-protocol",
- "monoagens-valve",
+ "monoharness-gateway",
+ "monoharness-protocol",
+ "monoharness-valve",
  "serde_json",
 ]
 
 [[package]]
-name = "monoagens-gateway"
+name = "monoharness-gateway"
 version = "0.1.0"
 dependencies = [
  "blake3",
  "chacha20poly1305",
  "getrandom 0.4.3",
  "jiff 0.2.46",
- "monoagens-core",
- "monoagens-protocol",
- "monoagens-reason",
- "monoagens-store",
- "monoagens-valve",
+ "monoharness-core",
+ "monoharness-protocol",
+ "monoharness-reason",
+ "monoharness-store",
+ "monoharness-valve",
  "rusqlite",
  "schemars 1.2.3",
  "serde",
@@ -2004,7 +2004,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "monoagens-protocol"
+name = "monoharness-protocol"
 version = "0.1.0"
 dependencies = [
  "schemars 1.2.3",
@@ -2013,14 +2013,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "monoagens-reason"
+name = "monoharness-reason"
 version = "0.1.0"
 dependencies = [
  "base64",
  "blake3",
  "jiff 0.2.46",
- "monoagens-core",
- "monoagens-protocol",
+ "monoharness-core",
+ "monoharness-protocol",
  "reqwest",
  "serde",
  "serde_json",
@@ -2028,13 +2028,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "monoagens-store"
+name = "monoharness-store"
 version = "0.1.0"
 dependencies = [
  "blake3",
  "hnsw_rs",
- "monoagens-core",
- "monoagens-protocol",
+ "monoharness-core",
+ "monoharness-protocol",
  "postcard",
  "rusqlite",
  "serde",
@@ -2043,15 +2043,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "monoagens-valve"
+name = "monoharness-valve"
 version = "0.1.0"
 dependencies = [
  "blake3",
  "cedar-policy",
  "cedar-policy-symcc",
  "jiff 0.2.46",
- "monoagens-core",
- "monoagens-protocol",
+ "monoharness-core",
+ "monoharness-protocol",
  "serde",
  "serde_json",
  "tokio",

@@ -41,7 +41,7 @@ use crate::waist2::{
 /// Canonical JSON Schema Draft 2020-12 metaschema URI.
 pub const JSON_SCHEMA_DRAFT_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";
 
-/// Canonical OpenRPC specification version emitted by `monoagens-openrpc-gen`.
+/// Canonical OpenRPC specification version emitted by `monoharness-openrpc-gen`.
 pub const OPENRPC_VERSION: &str = "1.4.1";
 
 /// Protocol version bounds transform: enforces `(M_msg == M_gw) && (m_msg <= m_gw)`.
@@ -438,7 +438,7 @@ fn params_descriptors_from_schema(params_schema: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// Generates the canonical OpenRPC 1.4.1 document for `monoagens.body.v1`.
+/// Generates the canonical OpenRPC 1.4.1 document for `monoharness.body.v1`.
 #[must_use]
 pub fn generate_openrpc_document() -> Value {
     let mut settings = SchemaSettings::draft2020_12();
@@ -524,9 +524,9 @@ pub fn generate_openrpc_document() -> Value {
     let mut doc = json!({
         "openrpc": OPENRPC_VERSION,
         "info": {
-            "title": "monoagens.body.v1",
+            "title": "monoharness.body.v1",
             "version": format!("{}.{}.0", CURRENT_PROTOCOL_VERSION.major, CURRENT_PROTOCOL_VERSION.minor),
-            "description": "Waist 2 stateless JSON-RPC 2.0 wire contract for MonoAgens bodies.",
+            "description": "Waist 2 stateless JSON-RPC 2.0 wire contract for MonoHarness bodies.",
             "license": {
                 "name": "Apache-2.0"
             }
@@ -550,7 +550,7 @@ pub fn write_generated_artifacts(crate_dir: &Path) -> io::Result<Vec<PathBuf>> {
 
     let mut written = Vec::new();
 
-    let openrpc_path = openrpc_dir.join("monoagens.body.v1.openrpc.json");
+    let openrpc_path = openrpc_dir.join("monoharness.body.v1.openrpc.json");
     let openrpc_doc = generate_openrpc_document();
     write_pretty_json(&openrpc_path, &openrpc_doc)?;
     written.push(openrpc_path);

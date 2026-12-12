@@ -15,13 +15,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActionCancelResult, ActionExecuteParams, ActionExecuteResult, ActionId, ActorId,
     BodyDiscoverResult, BodyId, BodyShutdownResult, CURRENT_PROTOCOL_VERSION,
     CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash, PlaceId, Receipt,
     ReceiptOutcome, StateQueryParams, StateQueryResult, StateQueryStatus, TerminationReason,
 };
-use monoagens_valve::{ApprovalMode, RoleTier, flatten_config_patch_keys};
+use monoharness_valve::{ApprovalMode, RoleTier, flatten_config_patch_keys};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::watch;
@@ -78,7 +78,7 @@ impl ConciergeBody {
 
 fn schema_hash_for(cap_id: &str, description: &str) -> CapabilitySchemaHash {
     let mut preimage = Vec::with_capacity(32 + cap_id.len() + description.len());
-    preimage.extend_from_slice(b"monoagens.concierge.cap.v1|");
+    preimage.extend_from_slice(b"monoharness.concierge.cap.v1|");
     preimage.extend_from_slice(cap_id.as_bytes());
     preimage.push(b'|');
     preimage.extend_from_slice(description.as_bytes());
@@ -126,7 +126,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
         ),
         make_descriptor(
             CAP_CONFIG_SET,
-            "Validate and apply non-secret configuration updates to monoagens.toml with backup, live reload, and honest restart_required reporting (refuses secrets). JSON payload: {\"soul.language\": \"id\"} or nested tables or {\"key\": \"...\", \"value\": ...}.",
+            "Validate and apply non-secret configuration updates to monoharness.toml with backup, live reload, and honest restart_required reporting (refuses secrets). JSON payload: {\"soul.language\": \"id\"} or nested tables or {\"key\": \"...\", \"value\": ...}.",
             true,
             150,
         ),
@@ -738,7 +738,7 @@ async fn handle_status_diagnose(owner: &GatewayOwner) -> (ReceiptOutcome, Option
     let (used, limit) = owner.handle().budget().snapshot(owner.handle().clock().now());
 
     let synthetic_guest = ActorId::new("__guest_probe__");
-    let guest_can_converse = monoagens_valve::agent_converse_permitted(
+    let guest_can_converse = monoharness_valve::agent_converse_permitted(
         cfg.rbac.as_ref(),
         Some(owner.owner_actor()),
         &synthetic_guest,
@@ -800,11 +800,11 @@ fn plugin_setup_guidance(plugin_id: &str, needs: &[String]) -> Vec<String> {
     for item in needs {
         if item == "pairing" {
             out.push(format!(
-                "Complete device pairing with `monoagens pair {plugin_id}` or open `/settings` -> Plugins -> {plugin_id}."
+                "Complete device pairing with `monoharness pair {plugin_id}` or open `/settings` -> Plugins -> {plugin_id}."
             ));
         } else if let Some(env_name) = item.strip_prefix("secret:") {
             out.push(format!(
-                "Configure the required secret with `monoagens secret set --env {env_name}` or open `/settings` -> Providers & Secrets."
+                "Configure the required secret with `monoharness secret set --env {env_name}` or open `/settings` -> Providers & Secrets."
             ));
         } else {
             out.push(format!(
@@ -855,7 +855,7 @@ fn secret_write_refusal(key: &str) -> (ReceiptOutcome, Option<String>, Value) {
             ),
             "remediation": {
                 "tui": ["Run `/login` for provider API keys", "Open `/settings` -> Providers & Secrets"],
-                "cli": ["Run `monoagens secret set --provider <id>` or `monoagens secret set --env <NAME>`"],
+                "cli": ["Run `monoharness secret set --provider <id>` or `monoharness secret set --env <NAME>`"],
             },
         }),
     )

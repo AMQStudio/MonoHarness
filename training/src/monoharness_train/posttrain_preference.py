@@ -18,9 +18,9 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
-from monoagens_train.datasets import GATE_GO, GATE_NOTE, GATE_SILENT, GATE_WAIT
-from monoagens_train.licenses import assert_safe_path
-from monoagens_train.model import LN_4, MonoNeuralController
+from monoharness_train.datasets import GATE_GO, GATE_NOTE, GATE_SILENT, GATE_WAIT
+from monoharness_train.licenses import assert_safe_path
+from monoharness_train.model import LN_4, MonoNeuralController
 
 
 @dataclass(frozen=True)

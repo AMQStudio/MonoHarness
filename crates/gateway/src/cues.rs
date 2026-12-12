@@ -8,7 +8,7 @@ use crate::sync_util::{
 };
 use std::sync::{Arc, Mutex};
 
-use monoagens_protocol::{PlaceId, Time};
+use monoharness_protocol::{PlaceId, Time};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, mpsc};
 

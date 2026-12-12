@@ -2,8 +2,8 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-use monoagens_core::{EventRecord, Store};
-use monoagens_gateway::governance::{JobCtl, export_learning};
+use monoharness_core::{EventRecord, Store};
+use monoharness_gateway::governance::{JobCtl, export_learning};
 use serde_json::json;
 
 use crate::ExportLearningArgs;

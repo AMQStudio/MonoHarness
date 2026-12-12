@@ -38,12 +38,12 @@ safetensors = "0.8.0"
 postcard = { version = "1.1", features = ["use-std"] }
 tempfile = "3.27"
 proptest = "1.12"
-monoagens-protocol = { path = "crates/protocol" }
-monoagens-core = { path = "crates/core" }
-monoagens-store = { path = "crates/store" }
-monoagens-reason = { path = "crates/reason" }
-monoagens-gateway = { path = "crates/gateway" }
-monoagens-tui = { path = "crates/tui" }
+monoharness-protocol = { path = "crates/protocol" }
+monoharness-core = { path = "crates/core" }
+monoharness-store = { path = "crates/store" }
+monoharness-reason = { path = "crates/reason" }
+monoharness-gateway = { path = "crates/gateway" }
+monoharness-tui = { path = "crates/tui" }
 
 # Keep debug artifacts small on the 14 GiB / btrfs laptop: our own crates carry
 # line tables only, dependencies carry none. `profile.test` inherits `dev`.

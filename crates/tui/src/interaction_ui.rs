@@ -1,5 +1,5 @@
 //! Inline interactive card renderer and key handler for Gateway's 5 generic
-//! [`monoagens_gateway::InteractionKind`] primitives (`SecretInput`, `QrOrCode`, `OAuthLink`,
+//! [`monoharness_gateway::InteractionKind`] primitives (`SecretInput`, `QrOrCode`, `OAuthLink`,
 //! `Form`, `LiveStatus`).
 //!
 //! Security invariant: `SecretInput` characters are rendered masked (`•`) by default (toggleable
@@ -7,7 +7,7 @@
 //! into the chat timeline or logs.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use monoagens_gateway::{InteractionKind, InteractionSession};
+use monoharness_gateway::{InteractionKind, InteractionSession};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};

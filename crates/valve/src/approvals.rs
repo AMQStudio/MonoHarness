@@ -4,8 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use monoagens_core::{DoorDecision, EventDetail, EventKind, EventRecord};
-use monoagens_protocol::{
+use monoharness_core::{DoorDecision, EventDetail, EventKind, EventRecord};
+use monoharness_protocol::{
     Action, ActionCanonicalInput, ActionId, ActorId, CapabilityFlags, HAct, PendingApproval,
     PlaceId, ReceiptOutcome, Taint, Time,
 };
@@ -33,9 +33,9 @@ pub const MAX_PENDING_QUEUE: usize = 3;
 /// Deduplication cooldown in seconds before re-prompting an identical `H_act` (`600 s`).
 pub const DEDUP_COOLDOWN_S: u64 = 600;
 
-const APPROVAL_MAC_KEY_CONTEXT: &str = "monoagens.approval.mac.key.v1";
+const APPROVAL_MAC_KEY_CONTEXT: &str = "monoharness.approval.mac.key.v1";
 const APPROVAL_SIG_PREFIX: &str = "blake3-mac:";
-const DEFAULT_TEST_APPROVAL_SECRET: &[u8] = b"monoagens.default.test.approval.attestation.key.v1";
+const DEFAULT_TEST_APPROVAL_SECRET: &[u8] = b"monoharness.default.test.approval.attestation.key.v1";
 
 /// Four deterministic action risk tiers (`R_0..R_3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -124,7 +124,7 @@ fn canonicalize_json_value(val: serde_json::Value) -> serde_json::Value {
     }
 }
 
-/// Computes canonical action digest `H_act = BLAKE3("monoagens.act.v1" || canonical_preimage)`
+/// Computes canonical action digest `H_act = BLAKE3("monoharness.act.v1" || canonical_preimage)`
 /// over `ActionCanonicalInput` (with canonicalized JSON payload and sorted/deduped `places`).
 #[must_use]
 pub fn compute_h_act(action: &Action, state_epoch: u64) -> HAct {
@@ -141,7 +141,7 @@ pub fn compute_h_act(action: &Action, state_epoch: u64) -> HAct {
 }
 
 /// Computes canonical signing preimage for out-of-band `approval/resolve` attestation (`I-HITL`):
-/// `"monoagens.approval.v1|action_id|h_act|state_epoch|approved|resolved_at_ms"`.
+/// `"monoharness.approval.v1|action_id|h_act|state_epoch|approved|resolved_at_ms"`.
 #[must_use]
 pub fn approval_signing_preimage(
     action_id: &ActionId,
@@ -151,7 +151,7 @@ pub fn approval_signing_preimage(
     resolved_at_ms: Time,
 ) -> Vec<u8> {
     format!(
-        "monoagens.approval.v1|{}|{}|{}|{}|{}",
+        "monoharness.approval.v1|{}|{}|{}|{}|{}",
         action_id.as_str(),
         h_act.as_str(),
         state_epoch,
@@ -385,7 +385,7 @@ pub fn is_concierge_mutating_capability(capability_id: &str) -> bool {
     CONCIERGE_MUTATING_CAPABILITIES.contains(&capability_id)
 }
 
-/// Deterministic, fail-closed classification of whether a `monoagens.toml` / `secrets.toml`
+/// Deterministic, fail-closed classification of whether a `monoharness.toml` / `secrets.toml`
 /// configuration key is security-sensitive and therefore requires mandatory out-of-band
 /// Owner Approval (`PendingApproval`) when modified by the agent.
 ///
@@ -672,15 +672,15 @@ pub fn requires_mandatory_owner_approval(capability_id: &str, payload: &[u8]) ->
                 }),
                 Some("register" | "install") => Some(match plugin_id {
                     Some(id) => sanitize_approval_summary(&format!(
-                        "Register plugin '{id}' in monoagens.toml (adds new capability/adapter binary)"
+                        "Register plugin '{id}' in monoharness.toml (adds new capability/adapter binary)"
                     )),
-                    None => "Register new plugin in monoagens.toml".to_owned(),
+                    None => "Register new plugin in monoharness.toml".to_owned(),
                 }),
                 Some("unregister" | "remove") => Some(match plugin_id {
                     Some(id) => sanitize_approval_summary(&format!(
-                        "Remove plugin '{id}' from monoagens.toml"
+                        "Remove plugin '{id}' from monoharness.toml"
                     )),
-                    None => "Remove plugin from monoagens.toml".to_owned(),
+                    None => "Remove plugin from monoharness.toml".to_owned(),
                 }),
                 _ => Some(
                     "Approve system.plugin_manage (unrecognized or missing action)".to_owned(),
@@ -1025,7 +1025,7 @@ impl ApprovalManager {
                     }) = &ev.detail
                     {
                         let act = Action {
-                            protocol_version: monoagens_protocol::CURRENT_PROTOCOL_VERSION,
+                            protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
                             action_id: action_id.clone(),
                             capability_id: capability_id.clone(),
                             places: vec![ev.place.clone()],
@@ -1212,10 +1212,10 @@ impl ApprovalManager {
                     }) = &ev.detail
                         && matches!(
                             to_state,
-                            monoagens_core::ExpectationLifecycleState::Approved
-                                | monoagens_core::ExpectationLifecycleState::Rejected
-                                | monoagens_core::ExpectationLifecycleState::Cancelled
-                                | monoagens_core::ExpectationLifecycleState::Expired
+                            monoharness_core::ExpectationLifecycleState::Approved
+                                | monoharness_core::ExpectationLifecycleState::Rejected
+                                | monoharness_core::ExpectationLifecycleState::Cancelled
+                                | monoharness_core::ExpectationLifecycleState::Expired
                         )
                     {
                         self.pending.remove(aid);

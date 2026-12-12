@@ -21,7 +21,7 @@ import math
 
 import numpy as np
 
-from monoagens_train.features import (
+from monoharness_train.features import (
     NUM_FEATURES,
     NUM_FEATURES_V2,
     PerceptNumericInputs,

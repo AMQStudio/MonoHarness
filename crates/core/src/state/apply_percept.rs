@@ -124,7 +124,7 @@ impl CoreState {
         visible_scope: &VisibleScope,
         addressees: &[ActorId],
         reply_to: Option<EventId>,
-        embeddings: &[monoagens_protocol::TaggedEmbedding],
+        embeddings: &[monoharness_protocol::TaggedEmbedding],
     ) -> CommitmentInputs {
         let deg_soul = percept
             .numeric_features
@@ -477,7 +477,7 @@ impl CoreState {
         trace: Option<&DecisionTrace>,
         addressees: Vec<ActorId>,
         named: Vec<ActorId>,
-        embeddings: Vec<monoagens_protocol::TaggedEmbedding>,
+        embeddings: Vec<monoharness_protocol::TaggedEmbedding>,
         reply_to: Option<EventId>,
         peer_expertise_margin: Option<f32>,
     ) {

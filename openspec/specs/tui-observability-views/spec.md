@@ -11,7 +11,7 @@ TBD - created by archiving change tui-governance-observability. Update Purpose a
 
 #### Scenario: Filter by kind and time
 - **WHEN** the user filters kind `speak` and the last hour
-- **THEN** only matching events are listed, and Enter shows the same explanation as `monoagens log --explain`.
+- **THEN** only matching events are listed, and Enter shows the same explanation as `monoharness log --explain`.
 
 ### Requirement: Trace View
 The TUI SHALL list every event of a `traceparent` in order, from input of the id or from a key on an event.
@@ -25,7 +25,7 @@ Replay and export-learning SHALL be available only in Lab mode, run as cancellab
 
 #### Scenario: Replay with progress
 - **WHEN** the user starts replay in Lab mode on a recorded log
-- **THEN** a progress bar advances, the report matches `monoagens replay`, and the live log is unchanged.
+- **THEN** a progress bar advances, the report matches `monoharness replay`, and the live log is unchanged.
 
 #### Scenario: Not offered outside Lab
 - **WHEN** the TUI is in normal chat mode
@@ -35,5 +35,5 @@ Replay and export-learning SHALL be available only in Lab mode, run as cancellab
 `/status` SHALL show gateway owner and mode, data dir, provider and model, embedder, plugins with state, queue depth and budget used and left.
 
 #### Scenario: Attached status
-- **WHEN** the TUI is attached to `monoagens serve`
+- **WHEN** the TUI is attached to `monoharness serve`
 - **THEN** `/status` shows mode `serve`, the daemon's pid and its plugin states.

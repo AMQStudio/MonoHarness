@@ -5,7 +5,7 @@
 //! or use-count updates. Rejected items return nothing: no counts, no titles,
 //! and no activation updates.
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, Audience, DeclassToken, EventId, OwnerSigned, PlaceId, Time, VisibleScope,
 };
 

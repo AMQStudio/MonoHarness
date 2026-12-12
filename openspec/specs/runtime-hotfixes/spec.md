@@ -7,7 +7,7 @@ TBD - created by archiving change adapter-and-provider-hotfixes. Update Purpose 
 ## Requirements
 
 ### Requirement: Model Changes Apply Live in a TUI-Hosted Gateway
-When the hosting TUI applies a model, provider or purpose change through `config.apply`, the gateway SHALL rebuild the affected providers before the next model request, exactly as `monoagens serve` does.
+When the hosting TUI applies a model, provider or purpose change through `config.apply`, the gateway SHALL rebuild the affected providers before the next model request, exactly as `monoharness serve` does.
 
 #### Scenario: Switch model in the hosting TUI
 - **WHEN** the owner selects another model in `/model` in a TUI that hosts the gateway
@@ -63,15 +63,15 @@ Gateway Waist-2 receipt and body-state submission SHALL NOT discard queue submis
 ### Requirement: Daily Token Budget Persists Across Process Restarts and Meters All Calls
 `DailyBudgetTracker` SHALL initialize its current-day consumption from persisted store usage events on startup rather than resetting to zero per process, and usage accounting SHALL include failed schema-repair attempts and auxiliary classification/title calls.
 
-#### Scenario: Restarting `monoagens serve` preserves daily token consumption
-- **WHEN** `monoagens serve` consumes `N` tokens, restarts on the same UTC day, and handles another turn
+#### Scenario: Restarting `monoharness serve` preserves daily token consumption
+- **WHEN** `monoharness serve` consumes `N` tokens, restarts on the same UTC day, and handles another turn
 - **THEN** the budget tracker starts at `N` (not `0`) and enforces `daily_token_budget` across the restart
 
 ### Requirement: Remote Embedder Endpoint Works Without Local Model Path and Pre-Warms
-Configuring `[embed]` with `endpoint_url` (or `MONOAGENS_EMBED_ENDPOINT`) SHALL NOT require `embed.model_path` to be set. The local `embeddinggemma2_sidecar.py` helper SHALL perform a warmup inference before printing its ready line so the first user turn does not hit the 15 s cold-start timeout.
+Configuring `[embed]` with `endpoint_url` (or `MONOHARNESS_EMBED_ENDPOINT`) SHALL NOT require `embed.model_path` to be set. The local `embeddinggemma2_sidecar.py` helper SHALL perform a warmup inference before printing its ready line so the first user turn does not hit the 15 s cold-start timeout.
 
 #### Scenario: `endpoint_url` alone boots cleanly
-- **WHEN** `monoagens.toml` configures `embed.backend = "embeddinggemma2_http"` and `embed.endpoint_url = "http://127.0.0.1:35627/embed"` without `embed.model_path`
+- **WHEN** `monoharness.toml` configures `embed.backend = "embeddinggemma2_http"` and `embed.endpoint_url = "http://127.0.0.1:35627/embed"` without `embed.model_path`
 - **THEN** gateway startup succeeds without failing on missing `model_path`
 
 ### Requirement: Gateway Notices Respect Configured Language and Env Secrets Are Trimmed
@@ -83,7 +83,7 @@ Gateway-generated user-visible notices (model failure, guest refusal, budget exh
 
 #### Scenario: CRLF environment API key does not cause HTTP 502
 - **WHEN** `GEMINI_API_KEY` or `TELEGRAM_BOT_TOKEN` in the process environment ends with `\r`
-- **THEN** MonoAgens trims the trailing `\r` before constructing HTTP headers or bot URLs
+- **THEN** MonoHarness trims the trailing `\r` before constructing HTTP headers or bot URLs
 
 ### Requirement: Line-2 Context Door Verdict Records Opaque `removed_ids`
 When the Line-2 context door strips one or more items from a `ContextPlan`, the recorded `DoorVerdict` event SHALL include the sorted opaque `EventId` list (`removed_ids`) without recording any stripped payload content.
@@ -114,7 +114,7 @@ When Core records `Input::ModelFailure` for a non-zero `request_id`, it SHALL re
 `GatewayConfig::load_core_config` SHALL synchronize `CoreConfig::daily_budget_limit` with `[model].daily_token_budget` so `EventKind::ConfigLoaded` records the configured budget limit rather than the static `100_000.0` default.
 
 #### Scenario: Custom daily_token_budget appears in ConfigLoaded event
-- **WHEN** `monoagens.toml` sets `[model].daily_token_budget = 2000000` and the Gateway boots
+- **WHEN** `monoharness.toml` sets `[model].daily_token_budget = 2000000` and the Gateway boots
 - **THEN** the recorded `EventKind::ConfigLoaded` event detail has `daily_budget_limit == 2_000_000.0`
 
 ### Requirement: Capability-Aware Action Routing and Strict TUI Capability Rejection
