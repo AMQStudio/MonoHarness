@@ -116,6 +116,12 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
                                 .iter()
                                 .all(|v| v.as_str().is_some_and(|s| wellformed(s, 64, ":_-/")))
                     }
+                    ("plugin_secrets", Value::Array(items)) => {
+                        items.len() <= 32
+                            && items
+                                .iter()
+                                .all(|v| v.as_str().is_some_and(|s| wellformed(s, 128, "_-")))
+                    }
                     _ => false,
                 };
                 if ok {
@@ -1421,6 +1427,24 @@ impl SoulRegistry {
 
     pub fn soul_record(&self, soul_id: &str) -> Option<SoulRecord> {
         self.souls.get(soul_id).cloned()
+    }
+
+    /// Environment secret names a soul's plugin instances may receive.
+    /// Names only — values live in the secrets file, never in registry config.
+    /// Absent config means no secrets (fail-closed) for per-soul instances.
+    #[must_use]
+    pub fn plugin_secret_names(&self, soul_id: &str) -> Vec<String> {
+        self.souls
+            .get(soul_id)
+            .and_then(|r| r.config_redacted.get("plugin_secrets"))
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Static place→soul bindings from each live soul's `places` config.

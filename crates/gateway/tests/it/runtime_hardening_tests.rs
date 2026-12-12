@@ -198,6 +198,8 @@ async fn burst_on_same_place_records_all_percepts_and_serializes_coalesced_follo
             diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -377,6 +379,8 @@ async fn external_chat_sliding_debounce_batches_three_bubbles_into_one_wake_and_
             diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -625,6 +629,8 @@ async fn burst_across_different_places_or_audiences_does_not_coalesce() {
             diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -869,6 +875,8 @@ async fn daily_budget_persists_across_restart_including_repair_attempt_and_class
                 diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
                 cues: CueRecorder::new(),
                 seams: GatewaySeams::default(),
+                plugin_secrets_path: None,
+                plugin_config_dir: None,
             },
         )
         .await
@@ -933,6 +941,8 @@ async fn daily_budget_persists_across_restart_including_repair_attempt_and_class
                 diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
                 cues: CueRecorder::new(),
                 seams: GatewaySeams::default(),
+                plugin_secrets_path: None,
+                plugin_config_dir: None,
             },
         )
         .await
@@ -993,6 +1003,8 @@ async fn daily_budget_persists_across_restart_including_repair_attempt_and_class
             diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -1031,6 +1043,8 @@ async fn soul_language_id_emits_indonesian_failure_notice_on_external_chat() {
             diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await

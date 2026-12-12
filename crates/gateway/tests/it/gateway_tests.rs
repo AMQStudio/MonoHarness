@@ -410,6 +410,8 @@ async fn same_thread_core_ownership_serializes_concurrent_submissions() {
             diagnostics: DiagnosticSink::new(&secrets),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -517,6 +519,8 @@ async fn next_due_timer_fires_tick_and_noop_tick_records_nothing() {
             diagnostics: DiagnosticSink::new(&secrets),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -663,6 +667,8 @@ async fn crash_and_timeout_settle_once_as_unknown_while_sibling_runs_and_late_re
             diagnostics: diagnostics.clone(),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -895,22 +901,24 @@ impl ModelProvider for BlockingModelProvider {
                 outcome: CallOutcome::Success,
                 strict_schema: true,
             },
-            output: monoharness_reason::ModelOutput::ThoughtActs(monoharness_reason::ParsedModelActs {
-                protocol_version: CURRENT_PROTOCOL_VERSION,
-                acts: vec![monoharness_protocol::ThoughtAct::Think {
-                    thought: "Finally finished.".to_owned(),
-                    motivation: 3,
-                    confidence_0_20: 14,
-                    used_ids: vec![],
-                    importance: Some(0.4),
-                    basis: None,
-                    value: None,
-                    cost: None,
-                    domain: None,
-                }],
-                rubrics: vec![None],
-                fallback_plain_text: false,
-            }),
+            output: monoharness_reason::ModelOutput::ThoughtActs(
+                monoharness_reason::ParsedModelActs {
+                    protocol_version: CURRENT_PROTOCOL_VERSION,
+                    acts: vec![monoharness_protocol::ThoughtAct::Think {
+                        thought: "Finally finished.".to_owned(),
+                        motivation: 3,
+                        confidence_0_20: 14,
+                        used_ids: vec![],
+                        importance: Some(0.4),
+                        basis: None,
+                        value: None,
+                        cost: None,
+                        domain: None,
+                    }],
+                    rubrics: vec![None],
+                    fallback_plain_text: false,
+                },
+            ),
             raw_text: "Finally finished.".to_owned(),
         })
     }
@@ -941,6 +949,8 @@ async fn slow_model_call_does_not_block_percept_ingress() {
             diagnostics: DiagnosticSink::new(&secrets),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -1213,6 +1223,8 @@ async fn mock_http_provider_sends_store_false_tracks_usage_and_redacts_canary_on
             diagnostics: diagnostics.clone(),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -1359,6 +1371,8 @@ async fn scripted_provider_drives_full_loop_offline_via_body() {
             diagnostics: DiagnosticSink::new(&secrets),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -1531,7 +1545,10 @@ fn ingress_backpressure_returns_typed_queue_overflow_without_silent_drop() {
         }
         other => panic!("expected QueueOverflow, got {other:?}"),
     }
-    assert_eq!(q.class_len(QueueClass::A), monoharness_core::CLASS_A_CAPACITY);
+    assert_eq!(
+        q.class_len(QueueClass::A),
+        monoharness_core::CLASS_A_CAPACITY
+    );
 }
 
 struct HangingHook;
@@ -1573,6 +1590,8 @@ async fn hanging_hook_times_out_under_hook_timeout_ms_without_stalling_loop() {
             diagnostics: diagnostics.clone(),
             cues: CueRecorder::new(),
             seams,
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -1652,6 +1671,8 @@ async fn soul_core_config_loads_and_rejects_bad_inputs() {
             diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -1685,6 +1706,8 @@ async fn soul_core_config_loads_and_rejects_bad_inputs() {
             diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -1717,6 +1740,8 @@ async fn soul_core_config_loads_and_rejects_bad_inputs() {
             diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -1749,6 +1774,8 @@ async fn soul_core_config_loads_and_rejects_bad_inputs() {
             diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -2033,13 +2060,10 @@ fn end_to_end_approval_resolve_rejects_in_band_and_dispatches_attested_oob_once(
             || Ok(MemStore::new()),
             core_cfg,
             ValveDoorController::new(valve),
-            GatewayOptions {
-                clock: clock.clone(),
-                provider: Some(scripted),
-                diagnostics: DiagnosticSink::default(),
-                cues: CueRecorder::default(),
-                seams: GatewaySeams::default(),
-            },
+            GatewayOptions { clock: clock.clone(),
+            provider: Some(scripted),
+            diagnostics: DiagnosticSink::default(),
+            cues: CueRecorder::default(), seams: GatewaySeams::default(), plugin_secrets_path: None, plugin_config_dir: None },
         )
         .await
         .expect("start gateway");
@@ -2259,13 +2283,10 @@ fn waist2_attested_oob_body_approval_resolve_deny_and_restart_replay() {
             || Ok(MemStore::new()),
             core_cfg,
             ValveDoorController::new(valve),
-            GatewayOptions {
-                clock: clock.clone(),
-                provider: Some(scripted),
-                diagnostics: DiagnosticSink::default(),
-                cues: CueRecorder::default(),
-                seams: GatewaySeams::default(),
-            },
+            GatewayOptions { clock: clock.clone(),
+            provider: Some(scripted),
+            diagnostics: DiagnosticSink::default(),
+            cues: CueRecorder::default(), seams: GatewaySeams::default(), plugin_secrets_path: None, plugin_config_dir: None },
         )
         .await
         .expect("start gateway");
@@ -2361,7 +2382,8 @@ fn waist2_attested_oob_body_approval_resolve_deny_and_restart_replay() {
     assert!(executed.is_empty(), "denied action must never dispatch");
 
     // Verify persisted events replay cleanly in a fresh Valve after restart
-    let mut replayed_snap = ValveSnapshot::new(monoharness_core::LogSeq::ZERO, Time::from_millis(6_002_000));
+    let mut replayed_snap =
+        ValveSnapshot::new(monoharness_core::LogSeq::ZERO, Time::from_millis(6_002_000));
     replayed_snap.owner_actor_id = Some(owner);
     let mut replayed_valve =
         Valve::with_default_policies(ValveConfig::default(), replayed_snap).expect("v");
@@ -2376,7 +2398,9 @@ fn schema_repair_retry_recovers_wrong_act_kind_once_and_stops_after_two_failures
         CueRecorder, DailyBudgetTracker, DiagnosticSink, GatewayModelExecutor, VirtualClock,
     };
     use monoharness_protocol::EventId;
-    use monoharness_reason::{MessagePart, ModelRequest, ScriptedModelProvider, ScriptedReply, TokenUsage};
+    use monoharness_reason::{
+        MessagePart, ModelRequest, ScriptedModelProvider, ScriptedReply, TokenUsage,
+    };
     use std::sync::{Arc, Mutex};
 
     struct CapturingScripted {
@@ -2484,7 +2508,9 @@ fn schema_repair_retry_recovers_wrong_act_kind_once_and_stops_after_two_failures
             "hi",
         );
         let out = exec.execute_prepared_cancellable(req).await.expect("input");
-        assert!(matches!(out, Input::ModelResult { request_id, .. } if request_id == EventId::new(42)));
+        assert!(
+            matches!(out, Input::ModelResult { request_id, .. } if request_id == EventId::new(42))
+        );
         assert_eq!(seen1.lock().unwrap().len(), 2);
         let repair_prompt = seen1.lock().unwrap()[1]
             .messages
@@ -2541,7 +2567,9 @@ fn schema_repair_retry_recovers_wrong_act_kind_once_and_stops_after_two_failures
             "hi",
         );
         let out = exec.execute_prepared_cancellable(req).await.expect("input");
-        assert!(matches!(out, Input::ModelFailure { request_id, .. } if request_id == EventId::new(43)));
+        assert!(
+            matches!(out, Input::ModelFailure { request_id, .. } if request_id == EventId::new(43))
+        );
         assert_eq!(seen2.lock().unwrap().len(), 2);
         assert_eq!(diag.model_calls().len(), 2);
         let (used, _) = exec.budget().snapshot(clock.now());
@@ -2584,10 +2612,7 @@ fn schema_repair_retry_recovers_plain_text_once_and_fails_loudly_after_two_plain
         fn provider_name(&self) -> &str {
             "capturing-scripted"
         }
-        fn invoke(
-            &self,
-            request: &ModelRequest,
-        ) -> Result<ModelCallSuccess, ModelCallFailure> {
+        fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
             self.seen.lock().unwrap().push(request.clone());
             self.inner.invoke(request)
         }
@@ -2726,6 +2751,8 @@ async fn config_loaded_carries_configured_daily_token_budget() {
             diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -2801,7 +2828,10 @@ fn runtime_model_max_retries_defaults_to_two_and_wires_to_both_dialects() {
                 }
                 hits_clone.fetch_add(1, Ordering::SeqCst);
                 let (status, body) = if idx == 0 {
-                    ("503 Service Unavailable", r#"{"error":"transient"}"#.to_owned())
+                    (
+                        "503 Service Unavailable",
+                        r#"{"error":"transient"}"#.to_owned(),
+                    )
                 } else {
                     ("200 OK", ok_body.clone())
                 };
@@ -2829,8 +2859,16 @@ fn runtime_model_max_retries_defaults_to_two_and_wires_to_both_dialects() {
     let oa_cfg = parse_config_str(&oa_toml, Path::new("m.toml"), Path::new("s.toml")).unwrap();
     assert_eq!(oa_cfg.runtime.model_max_retries, 2);
     let oa_provider = build_provider_from_config(&oa_cfg, &ProviderSecrets::default()).unwrap();
-    let req = ModelRequest::text(monoharness_protocol::EventId::new(1), ModelPurpose::Reason, "m", "sys", "usr");
-    oa_provider.invoke(&req).expect("gateway default retries 503 on openai_chat");
+    let req = ModelRequest::text(
+        monoharness_protocol::EventId::new(1),
+        ModelPurpose::Reason,
+        "m",
+        "sys",
+        "usr",
+    );
+    oa_provider
+        .invoke(&req)
+        .expect("gateway default retries 503 on openai_chat");
     oa_srv.join().unwrap();
     assert_eq!(oa_hits.load(std::sync::atomic::Ordering::SeqCst), 2);
 
@@ -2844,7 +2882,9 @@ fn runtime_model_max_retries_defaults_to_two_and_wires_to_both_dialects() {
     );
     let gc_cfg = parse_config_str(&gc_toml, Path::new("m.toml"), Path::new("s.toml")).unwrap();
     let gc_provider = build_provider_from_config(&gc_cfg, &ProviderSecrets::default()).unwrap();
-    gc_provider.invoke(&req).expect("gateway default retries 503 on generate_content_api");
+    gc_provider
+        .invoke(&req)
+        .expect("gateway default retries 503 on generate_content_api");
     gc_srv.join().unwrap();
     assert_eq!(gc_hits.load(std::sync::atomic::Ordering::SeqCst), 2);
 }

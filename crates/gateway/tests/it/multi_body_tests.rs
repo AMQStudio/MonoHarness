@@ -48,6 +48,8 @@ async fn start_test_gateway() -> (GatewayRuntime, Arc<VirtualClock>, DiagnosticS
             diagnostics: diagnostics.clone(),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
