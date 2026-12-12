@@ -986,7 +986,7 @@ pub async fn run_action(
     match action {
         ConvAction::CancelTurn => {
             let Some(c) = client.clone() else {
-                state.set_toast("The gateway is not running", true);
+                state.set_toast(state.strings().mono_not_running, true);
                 return false;
             };
             let tx = tx.clone();
@@ -1025,7 +1025,7 @@ pub async fn run_action(
             let Some(c) = client.clone() else {
                 state.conv_event(ConvEvent::Explain {
                     event_id,
-                    result: Err("the gateway is not running".to_owned()),
+                    result: Err(state.strings().mono_not_running.to_owned()),
                 });
                 return false;
             };

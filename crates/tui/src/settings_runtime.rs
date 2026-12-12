@@ -332,7 +332,10 @@ pub async fn run_settings_action_without_client(
         other => send(SettingsEvent::Done {
             ok: String::new(),
             restart_required: Vec::new(),
-            result: Err(format!("the gateway is not running ({other:?})")),
+            result: Err(format!(
+                "{} ({other:?})",
+                crate::locale::STRINGS_EN.mono_not_running
+            )),
         }),
     }
 }
