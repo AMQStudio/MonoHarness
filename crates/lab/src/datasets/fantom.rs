@@ -530,7 +530,7 @@ impl Scorer for FantomScorer {
                 &ws_root,
                 "lab/adapters/eval_helpers/fantom_eval.py",
                 &serde_json::json!({
-                    "model_path": model_dir.to_string_lossy(),
+                    "model_dir": model_dir.to_string_lossy(),
                     "items": st_payload
                 }),
             );

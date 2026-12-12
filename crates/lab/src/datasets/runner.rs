@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use monoharness_core::{CoreConfig, ModelPurpose, NeuralModel};
+use monoharness_core::{CoreConfig, ModelPurpose};
 use monoharness_reason::embed::Embedder;
 use monoharness_reason::model::{
     CallOutcome, ModelCallFailure, ModelCallRecord, ModelCallSuccess, ModelProvider, ModelRequest,
@@ -26,7 +26,7 @@ use crate::datasets::fantom::{FantomConverter, FantomScorer};
 use crate::datasets::framework::{
     CachingEmbedder, Converter, EmbedderProbe, EmbedderProbeOutcome, ExternalItem, HistoryMode,
     JudgeExecutionConfig, SILENT_THINK_JSON, Scorer, ScorerDetailRecorder, ScorerItemOutcome,
-    TranscriptRecord, execute_external_item, execute_external_item_with_model_and_state,
+    TranscriptRecord, execute_external_item, execute_external_item_and_state,
     load_or_convert_cached, sample_items_stratified,
 };
 use crate::datasets::group_mem_bench::{GroupMemBenchConverter, GroupMemBenchScorer};
@@ -551,22 +551,6 @@ pub fn execute_external_datasets(
     let manifest_raw = fs::read(manifest_path).unwrap_or_default();
     let manifest_digest = format!("sha256:{}", sha256_hex(&manifest_raw));
     let loaded_config = monoharness_store::LoadedCoreConfig::from_config(config.clone())?;
-    let loaded_neural_model: Option<Arc<NeuralModel>> = match config.model_path.as_deref() {
-        Some(path_str) => {
-            let bytes = fs::read(path_str).map_err(|e| {
-                LabError::Protocol(format!("failed to read configured model_path '{path_str}': {e}"))
-            })?;
-            let model = NeuralModel::from_safetensors_bytes(&bytes, config.expected_blake3)
-                .map_err(|e| {
-                    LabError::Protocol(format!(
-                        "failed to load configured model_path '{path_str}': {e}"
-                    ))
-                })?;
-            Some(Arc::new(model))
-        }
-        None => None,
-    };
-
     let suite_scope = suite_domain(suite);
     let external_specs: Vec<&BenchmarkDatasetSpec> = registry
         .iter()
@@ -1002,11 +986,10 @@ pub fn execute_external_datasets(
                     opts.max_cost_usd.unwrap_or(0.0)
                 )));
             }
-            let exec = execute_external_item_with_model_and_state(
+            let exec = execute_external_item_and_state(
                 item,
                 config,
                 opts.seed,
-                loaded_neural_model.clone(),
                 probe_provider,
                 &opts.probe_model_name,
                 opts.live,
@@ -1208,9 +1191,6 @@ pub fn execute_external_datasets(
         } else {
             0.0
         };
-        if let Some(ref model) = loaded_neural_model {
-            rec.model_blake3 = Some(monoharness_core::blake3::to_hex(&model.blake3));
-        }
         rec.metrics.wall_elapsed_ms = wall_elapsed_ms;
         if let Some(prov) = rec.dataset_provenance.as_mut() {
             prov.reasoning_effort = opts.reasoning_effort.clone();
@@ -1503,12 +1483,6 @@ fn build_external_run_record(
         core_version: env!("CARGO_PKG_VERSION").to_owned(),
         config_format_version: u32::from(loaded_config.config.format_version),
         config_digest: loaded_config.digest.clone(),
-        model_blake3: loaded_config
-            .config
-            .expected_blake3
-            .as_ref()
-            .map(monoharness_core::blake3::to_hex),
-        online_adaptation: loaded_config.config.online_adaptation,
         open_offset: 0,
         model_id: model_id.to_owned(),
         embedder_id: embedder_id.to_owned(),

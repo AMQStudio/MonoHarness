@@ -83,7 +83,7 @@ struct RawPmAction {
 impl PmBenchConverter {
     /// Converts `pm_bench` using the requested [`HistoryMode`] (`StaticSilent` by default, or
     /// opt-in `LiveSequential` for continuous 7-day timeline execution preserving `ExpectationBook`
-    /// and per-place `place_memory` across simulated days).
+    /// and per-place `place_history` across simulated days).
     pub fn convert_with_history_mode(
         &self,
         dataset_dir: &Path,
@@ -374,10 +374,7 @@ impl Scorer for PmBenchScorer {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-    use std::sync::Arc;
-
-    use monoharness_core::{CoreConfig, ModelPurpose, NeuralModel};
+    use monoharness_core::{CoreConfig, ModelPurpose};
     use monoharness_reason::model::{
         ModelCallFailure, ModelCallSuccess, ModelProvider, ModelRequest, ScriptedModelProvider,
         ScriptedReply,
@@ -387,7 +384,7 @@ mod tests {
     use crate::CostGuard;
     use crate::benchmark::BenchmarkDomain;
     use crate::datasets::framework::{
-        assert_visiblescope_gold_evidence, execute_external_item_with_model_and_state,
+        assert_visiblescope_gold_evidence, execute_external_item_and_state,
     };
     use crate::datasets::manifest::{
         ChecksumsRecorded, ContaminationRisk, CoreApplicability, DatasetAvailability, DatasetLane,
@@ -422,7 +419,7 @@ mod tests {
     }
 
     #[test]
-    fn pm_bench_live_sequential_preserves_expectation_book_and_place_memory_across_days() {
+    fn pm_bench_live_sequential_preserves_expectation_book_and_place_history_across_days() {
         let dir = tempfile::tempdir().expect("tempdir");
         let data_dir = dir.path().join("data");
         fs::create_dir_all(&data_dir).expect("mkdir data");
@@ -487,19 +484,6 @@ mod tests {
         assert_visiblescope_gold_evidence(&seq_conv.items, &seq_conv.gold_book)
             .expect("visiblescope");
 
-        let model_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(|p| p.parent())
-            .expect("workspace root")
-            .join("crates/core/tests/fixtures/neural_phase1_golden.safetensors");
-        let model = Arc::new(
-            NeuralModel::from_safetensors_bytes(
-                &fs::read(&model_path).expect("read golden model"),
-                None,
-            )
-            .expect("load golden model"),
-        );
-
         struct DayRoutingProvider;
 
         impl ModelProvider for DayRoutingProvider {
@@ -532,11 +516,10 @@ mod tests {
         let provider = DayRoutingProvider;
 
         let mut guard = CostGuard::default();
-        let (exec, final_state) = execute_external_item_with_model_and_state(
+        let (exec, final_state) = execute_external_item_and_state(
             item,
             &CoreConfig::default(),
             1,
-            Some(model),
             &provider,
             "scripted",
             false,
@@ -558,13 +541,13 @@ mod tests {
                 .any(|e| e.condition == "deliver weekly brief" && e.is_active()),
             "Day 1 ExpectationBook entry must persist into Day 2 in LiveSequential mode"
         );
-        let h_place = final_state
-            .place_memory
+        let place_hist = final_state
+            .place_history
             .get(&PlaceId::new("place:virtual_week_sim"))
-            .expect("place_memory persisted for virtual_week_sim");
+            .expect("place_history persisted for virtual_week_sim");
         assert!(
-            h_place.iter().any(|&v| v.abs() > 1e-6),
-            "per-place recurrent place_memory h_t must be non-zero across simulated days"
+            !place_hist.is_empty(),
+            "per-place history must persist across simulated days"
         );
 
         let scored = PmBenchScorer

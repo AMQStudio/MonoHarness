@@ -15,7 +15,6 @@ use crate::expectations::{
     ExpectationRecord, PendingClassifyKind, max_matching_cosine,
 };
 use crate::gate::{DecisionReason, DecisionTrace};
-use crate::neural::{DEFAULT_H_DIM, FEATURE_SCHEMA_VERSION, GateArm, GateClass};
 use crate::ports::{DoorDecision, Doors, ModelPurpose, Store};
 use crate::rng::SeededRng;
 use crate::state::{encode_actor_facts_from_msg, encode_body_status, encode_identity_payload};
@@ -24,9 +23,7 @@ use crate::{Core, CoreError, Effect};
 use super::context_emit::{
     append_and_apply, build_classify_plan, record_classify_refusal, wake_reasoning_for_event_with_extra,
 };
-use super::sleep_and_beliefs::{
-    flush_recalibration_if_pending, record_place_adapt_feedback, record_synaptic_feedback,
-};
+use super::sleep_and_beliefs::flush_recalibration_if_pending;
 
 const DEFAULT_SILENCE_SAMPLE_RATE: f64 = 0.20;
 const DEFAULT_PATIENCE_MS: u64 = 2_000;
@@ -198,9 +195,6 @@ pub(super) fn handle_percept_input<S: Store>(
                 }),
             );
             append_and_apply(core, eff_kept)?;
-            let self_trace = core
-                .state()
-                .step_self_caused_neural(&stored, core.neural_model());
             let self_dec = EventRecord::derived_from(
                 &stored,
                 EventKind::Decision,
@@ -220,7 +214,7 @@ pub(super) fn handle_percept_input<S: Store>(
                     probability: 0.0,
                     draw: 0.0,
                     reason: Some(DecisionReason::SelfCaused),
-                    trace: self_trace.map(Box::new),
+                    trace: None,
                 }),
             );
             append_and_apply(core, self_dec)?;
@@ -277,13 +271,7 @@ pub(super) fn handle_percept_input<S: Store>(
             );
             append_and_apply(core, withheld_rec)?;
 
-            let h_dim = core.neural_model().map_or(DEFAULT_H_DIM, |m| m.config.h_dim);
-            let zeros = vec![0.0_f32; h_dim];
             let yield_trace = DecisionTrace {
-                neural: crate::neural::neutral_outputs(&zeros),
-                model_blake3: core.neural_model().map(|m| m.blake3),
-                feature_schema_version: FEATURE_SCHEMA_VERSION,
-                online_adaptation_applied: false,
                 commitment_bypass: false,
                 self_caused: false,
                 draw: 0.0,
@@ -314,46 +302,6 @@ pub(super) fn handle_percept_input<S: Store>(
                 }),
             );
             append_and_apply(core, yield_dec)?;
-            let wait_syn_feats = core
-                .state()
-                .place_adapt
-                .get(&wait.place)
-                .and_then(|ad| {
-                    ad.pending_traces
-                        .iter()
-                        .rev()
-                        .find(|t| t.event_id == wait.target_event_id)
-                        .or_else(|| {
-                            ad.pending_traces
-                                .iter()
-                                .rev()
-                                .find(|t| t.arm == GateArm::Wait)
-                        })
-                        .map(|t| t.features)
-                })
-                .unwrap_or([1.0, -1.0, -1.0, 0.0, 0.0, 0.0, -1.0, -1.0]);
-            record_synaptic_feedback(
-                core,
-                Some(&stored),
-                &wait.place,
-                GateArm::Wait,
-                0.35,
-                false,
-                wait_syn_feats,
-                stored.taint,
-                now,
-            )?;
-            record_synaptic_feedback(
-                core,
-                Some(&stored),
-                &wait.place,
-                GateArm::Go,
-                -0.25,
-                false,
-                wait_syn_feats,
-                stored.taint,
-                now,
-            )?;
         }
 
         // Link incoming percepts that belong to an active Goal chain (reply_to / caused_by).
@@ -426,12 +374,7 @@ pub(super) fn handle_percept_input<S: Store>(
             trace: None,
         }
     } else {
-        let gate = core.state().appraise_percept_record(
-            &stored,
-            core.config(),
-            core.neural_model(),
-            0,
-        );
+        let gate = core.state().appraise_percept_record(&stored);
         if let Some(reason_tag) = gate.trace.silence_audit_reason() {
             let raw_conf = (gate.probability * 20.0).round().clamp(0.0, 20.0) as u8;
             audit_withheld = Some((raw_conf, gate.probability, 0.0, reason_tag));
@@ -564,110 +507,12 @@ pub(super) fn handle_percept_input<S: Store>(
     }
 
     if let Some(gate) = gate_outcome {
-        // V2.2 p_user_correction Loop B: emit event-sourced propensity-weighted delayed
-        // negative AdaptFeedbackApplied on GateArm::Go when calibrated p_user_correction
-        // >= 0.65 follows a recent visible soul act, strictly subject to Taint & online_adaptation guards.
-        if let Some(p_corr) = gate.neural.p_user_correction
-            && p_corr.is_finite()
-            && p_corr >= crate::neural::USER_CORRECTION_REPAIR_THRESHOLD
-            && stored.actor != core.state().soul_actor_id
-            && core
-                .state()
-                .decision_v22_hints
-                .get(&stored.id)
-                .is_some_and(|h| !h.repair_context_ids.is_empty())
-        {
-            let p_go = gate.neural.gate_probs[3].max(0.15);
-            let reward = -0.35 * (p_corr / p_go).clamp(0.0, 1.0);
-            let go_feats = core
-                .state()
-                .place_adapt
-                .get(&stored.place)
-                .and_then(|ad| {
-                    ad.pending_traces
-                        .iter()
-                        .rev()
-                        .find(|t| t.arm == GateArm::Go)
-                        .map(|t| t.features)
-                })
-                .unwrap_or_else(|| {
-                    let x_v3 = crate::neural::extract_features_v3_from_state(
-                        core.state(),
-                        &percept,
-                        now,
-                        0,
-                    );
-                    crate::neural::synaptic_features_from_x_num(&x_v3)
-                });
-            record_place_adapt_feedback(
-                core,
-                Some(&stored),
-                &stored.place,
-                GateArm::Go,
-                reward,
-                true,
-                stored.taint,
-                now,
-            )?;
-            record_synaptic_feedback(
-                core,
-                Some(&stored),
-                &stored.place,
-                GateArm::Go,
-                reward,
-                true,
-                go_feats,
-                stored.taint,
-                now,
-            )?;
-            record_synaptic_feedback(
-                core,
-                Some(&stored),
-                &stored.place,
-                GateArm::Wait,
-                0.20 * (p_corr / p_go).clamp(0.0, 1.0),
-                true,
-                go_feats,
-                stored.taint,
-                now,
-            )?;
-        } else if let Some(p_corr) = gate.neural.p_user_correction
-            && p_corr.is_finite()
-            && p_corr < 0.35
-            && stored.actor != core.state().soul_actor_id
-            && percept.reply_to.is_some()
-            && let Some(go_trace) = core.state().place_adapt.get(&stored.place).and_then(|ad| {
-                ad.pending_traces
-                    .iter()
-                    .rev()
-                    .find(|t| t.arm == GateArm::Go)
-                    .cloned()
-            })
-            && core
-                .state()
-                .event_authors
-                .get(percept.reply_to.as_ref().expect("is_some"))
-                .is_some_and(|a| a == &core.state().soul_actor_id)
-        {
-            record_synaptic_feedback(
-                core,
-                Some(&stored),
-                &stored.place,
-                GateArm::Go,
-                0.25,
-                true,
-                go_trace.features,
-                stored.taint,
-                now,
-            )?;
-        }
-
         if matches!(
             gate.outcome,
             DecisionOutcome::Note | DecisionOutcome::Silent
         ) && gate.reason != DecisionReason::Yielded
             && gate.reason != DecisionReason::DoorBlocked
-            && gate.gate_class != GateClass::Wait
+            && gate.wait_delta_ms == 0
             && stored.actor != core.state().soul_actor_id
         {
             let propensity = if gate.outcome == DecisionOutcome::Note {
@@ -750,7 +595,7 @@ pub(super) fn handle_percept_input<S: Store>(
             }
         }
 
-        if gate.gate_class == GateClass::Wait && gate.wait_delta_ms > 0 {
+        if gate.wait_delta_ms > 0 {
             let medium = percept
                 .channel
                 .clone()
@@ -1070,19 +915,7 @@ fn process_judged_silences_on_percept<S: Store>(
                         propensity,
                     }),
                 );
-                let sj_stored = append_and_apply(core, sj)?;
-                let place_c = sj_stored.place.clone();
-                let source_taint = sj_stored.taint;
-                record_place_adapt_feedback(
-                    core,
-                    Some(&sj_stored),
-                    &place_c,
-                    GateArm::Silent,
-                    0.5,
-                    true,
-                    source_taint,
-                    now,
-                )?;
+                append_and_apply(core, sj)?;
                 let tr = EventRecord::derived_from(
                     stored,
                     EventKind::ExpectationChanged,

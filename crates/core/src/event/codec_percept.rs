@@ -7,7 +7,6 @@ use monoharness_protocol::{
     Time,
 };
 use crate::gate::{DecisionReason, DecisionTrace};
-use crate::neural::{GateArm, GateClass, NeuralOutputs};
 use crate::recall::MemoryBasis;
 /// Historical domain transition kind preserved strictly for wire tag `31` log decoding.
 use super::*;
@@ -49,21 +48,8 @@ pub(super) fn encode_detail_percept(w: &mut BinWriter, detail: &EventDetail) -> 
                 }
                 match trace {
                     Some(tr) => {
-                        let has_v3 = tr.neural.world_pred.is_some();
-                        let has_v22 = !tr.neural.h_actor_next.is_empty()
-                            || tr.neural.compute_tier_probs.is_some()
-                            || tr.neural.compute_tier.is_some()
-                            || tr.neural.p_user_correction.is_some();
-                        if has_v3 {
-                            w.u8(3);
-                            encode_decision_trace(w, tr, true, true);
-                        } else if has_v22 {
-                            w.u8(2);
-                            encode_decision_trace(w, tr, true, false);
-                        } else {
-                            w.u8(1);
-                            encode_decision_trace(w, tr, false, false);
-                        }
+                        w.u8(1);
+                        encode_decision_trace(w, tr);
                     }
                     None => w.u8(0),
                 }
@@ -343,44 +329,6 @@ pub(super) fn encode_detail_percept(w: &mut BinWriter, detail: &EventDetail) -> 
             w.u8(*conf_0_20);
             w.u8(u8::from(*correct));
         }
-        EventDetail::AdaptFeedbackApplied {
-            place,
-            arm,
-            reward,
-            is_delayed_one_sided,
-            context_hint,
-            source_taint,
-        } => {
-            w.u8(41);
-            w.str(place.as_str());
-            w.u8(*arm as u8);
-            w.f32(*reward);
-            w.u8(u8::from(*is_delayed_one_sided));
-            w.f32(context_hint[0]);
-            w.f32(context_hint[1]);
-            w.u8(encode_taint(*source_taint));
-        }
-        EventDetail::SynapticFeedbackApplied {
-            place,
-            arm,
-            reward,
-            is_delayed_one_sided,
-            context_features,
-            context_hint,
-            source_taint,
-        } => {
-            w.u8(43);
-            w.str(place.as_str());
-            w.u8(*arm as u8);
-            w.f32(*reward);
-            w.u8(u8::from(*is_delayed_one_sided));
-            for &f in context_features {
-                w.f32(f);
-            }
-            w.f32(context_hint[0]);
-            w.f32(context_hint[1]);
-            w.u8(encode_taint(*source_taint));
-        }
         _ => return false,
     }
     true
@@ -440,9 +388,7 @@ pub(super) fn decode_detail_percept(
             };
             let trace = match r.u8()? {
                 0 => None,
-                1 => Some(Box::new(decode_decision_trace(r, false, false)?)),
-                2 => Some(Box::new(decode_decision_trace(r, true, false)?)),
-                3 => Some(Box::new(decode_decision_trace(r, true, true)?)),
+                1 => Some(Box::new(decode_decision_trace(r)?)),
                 tag => {
                     return Err(EventFormatError::MalformedRecord(format!(
                         "invalid opt decision trace tag {tag}"
@@ -778,49 +724,6 @@ pub(super) fn decode_detail_percept(
             conf_0_20: r.u8()?,
             correct: r.u8()? != 0,
         })),
-        41 => {
-            let place = PlaceId::new(r.string()?);
-            let arm_code = r.u8()?;
-            let arm = GateArm::from_index(usize::from(arm_code)).ok_or_else(|| {
-                EventFormatError::MalformedRecord(format!("invalid gate arm code {arm_code}"))
-            })?;
-            let reward = r.f32()?;
-            let is_delayed_one_sided = r.u8()? != 0;
-            let context_hint = [r.f32()?, r.f32()?];
-            let source_taint = decode_taint(r.u8()?)?;
-            Ok(Some(EventDetail::AdaptFeedbackApplied {
-                place,
-                arm,
-                reward,
-                is_delayed_one_sided,
-                context_hint,
-                source_taint,
-            }))
-        }
-        43 => {
-            let place = PlaceId::new(r.string()?);
-            let arm_code = r.u8()?;
-            let arm = GateArm::from_index(usize::from(arm_code)).ok_or_else(|| {
-                EventFormatError::MalformedRecord(format!("invalid gate arm code {arm_code}"))
-            })?;
-            let reward = r.f32()?;
-            let is_delayed_one_sided = r.u8()? != 0;
-            let mut context_features = [0.0_f32; crate::neural::SYNAPTIC_DIM];
-            for slot in &mut context_features {
-                *slot = r.f32()?;
-            }
-            let context_hint = [r.f32()?, r.f32()?];
-            let source_taint = decode_taint(r.u8()?)?;
-            Ok(Some(EventDetail::SynapticFeedbackApplied {
-                place,
-                arm,
-                reward,
-                is_delayed_one_sided,
-                context_features,
-                context_hint,
-                source_taint,
-            }))
-        }
         _ => Ok(None),
     }
 }
@@ -1042,185 +945,18 @@ pub(crate) fn decode_tagged_embeddings_bin(
 }
 
 
-pub(super) fn encode_opt_f32(w: &mut BinWriter, v: Option<f32>) {
-    match v {
-        Some(x) => {
-            w.u8(1);
-            w.f32(x);
-        }
-        None => w.u8(0),
-    }
-}
-
-pub(super) fn decode_opt_f32(r: &mut BinReader<'_>) -> Result<Option<f32>, EventFormatError> {
-    match r.u8()? {
-        0 => Ok(None),
-        1 => Ok(Some(r.f32()?)),
-        tag => Err(EventFormatError::MalformedRecord(format!(
-            "invalid opt f32 tag {tag}"
-        ))),
-    }
-}
-
-pub(super) fn encode_decision_trace(
-    w: &mut BinWriter,
-    tr: &DecisionTrace,
-    include_v22: bool,
-    include_v3: bool,
-) {
-    let n = &tr.neural;
-    for &x in &n.gate_logits {
-        w.f32(x);
-    }
-    for &x in &n.gate_probs {
-        w.f32(x);
-    }
-    w.u8(n.predicted_class as u8);
-    w.f32(n.wait_delta_ms);
-    w.f32(n.epistemic_uncertainty);
-    w.u8(u8::from(n.cic_abstain));
-    w.u32(n.h_next.len() as u32);
-    for &x in &n.h_next {
-        w.f32(x);
-    }
-    encode_opt_f32(w, n.p_uncertainty);
-    encode_opt_f32(w, n.p_verify);
-    encode_opt_f32(w, n.p_encode_importance);
-    encode_opt_f32(w, n.p_memory_relevance);
-    match n.model_blake3 {
-        Some(hash) => {
-            w.u8(1);
-            w.raw(&hash);
-        }
-        None => w.u8(0),
-    }
-    w.u16(n.feature_schema_version);
-    w.u8(u8::from(n.is_neutral_fallback));
-    w.u8(u8::from(n.online_adaptation_applied));
-
-    match tr.model_blake3 {
-        Some(hash) => {
-            w.u8(1);
-            w.raw(&hash);
-        }
-        None => w.u8(0),
-    }
-    w.u16(tr.feature_schema_version);
-    w.u8(u8::from(tr.online_adaptation_applied));
+pub(super) fn encode_decision_trace(w: &mut BinWriter, tr: &DecisionTrace) {
     w.u8(u8::from(tr.commitment_bypass));
     w.u8(u8::from(tr.self_caused));
     w.f64(tr.draw);
     w.f64(tr.probability);
     w.u8(tr.outcome.code());
     w.u8(tr.reason.code());
-    if include_v22 {
-        w.u32(n.h_actor_next.len() as u32);
-        for &x in &n.h_actor_next {
-            w.f32(x);
-        }
-        match n.compute_tier_probs {
-            Some(probs) => {
-                w.u8(1);
-                for x in probs {
-                    w.f32(x);
-                }
-            }
-            None => w.u8(0),
-        }
-        match n.compute_tier {
-            Some(tier) => {
-                w.u8(1);
-                w.u8(tier.code());
-            }
-            None => w.u8(0),
-        }
-        encode_opt_f32(w, n.p_user_correction);
-        if include_v3 {
-            match n.world_pred {
-                Some(wp) => {
-                    w.u8(1);
-                    for x in wp {
-                        w.f32(x);
-                    }
-                }
-                None => w.u8(0),
-            }
-        }
-    }
 }
 
 pub(super) fn decode_decision_trace(
     r: &mut BinReader<'_>,
-    include_v22: bool,
-    include_v3: bool,
 ) -> Result<DecisionTrace, EventFormatError> {
-    let mut gate_logits = [0.0_f32; 4];
-    for slot in &mut gate_logits {
-        *slot = r.f32()?;
-    }
-    let mut gate_probs = [0.0_f32; 4];
-    for slot in &mut gate_probs {
-        *slot = r.f32()?;
-    }
-    let predicted_class = match r.u8()? {
-        0 => GateClass::Silent,
-        1 => GateClass::Note,
-        2 => GateClass::Wait,
-        3 => GateClass::Go,
-        code => {
-            return Err(EventFormatError::MalformedRecord(format!(
-                "invalid gate_class code {code}"
-            )));
-        }
-    };
-    let wait_delta_ms = r.f32()?;
-    let epistemic_uncertainty = r.f32()?;
-    let cic_abstain = r.u8()? != 0;
-    let h_len = r.u32()? as usize;
-    let mut h_next = Vec::with_capacity(h_len.min(1024));
-    for _ in 0..h_len {
-        h_next.push(r.f32()?);
-    }
-    let p_uncertainty = decode_opt_f32(r)?;
-    let p_verify = decode_opt_f32(r)?;
-    let p_encode_importance = decode_opt_f32(r)?;
-    let p_memory_relevance = decode_opt_f32(r)?;
-    let neural_model_blake3 = match r.u8()? {
-        0 => None,
-        1 => {
-            let mut hash = [0_u8; 32];
-            for slot in &mut hash {
-                *slot = r.u8()?;
-            }
-            Some(hash)
-        }
-        tag => {
-            return Err(EventFormatError::MalformedRecord(format!(
-                "invalid neural model_blake3 tag {tag}"
-            )));
-        }
-    };
-    let neural_schema_version = r.u16()?;
-    let is_neutral_fallback = r.u8()? != 0;
-    let neural_online_adapt = r.u8()? != 0;
-
-    let model_blake3 = match r.u8()? {
-        0 => None,
-        1 => {
-            let mut hash = [0_u8; 32];
-            for slot in &mut hash {
-                *slot = r.u8()?;
-            }
-            Some(hash)
-        }
-        tag => {
-            return Err(EventFormatError::MalformedRecord(format!(
-                "invalid model_blake3 tag {tag}"
-            )));
-        }
-    };
-    let feature_schema_version = r.u16()?;
-    let online_adaptation_applied = r.u8()? != 0;
     let commitment_bypass = r.u8()? != 0;
     let self_caused = r.u8()? != 0;
     let draw = r.f64()?;
@@ -1233,81 +969,7 @@ pub(super) fn decode_decision_trace(
     let reason = DecisionReason::from_code(rsn_code).ok_or_else(|| {
         EventFormatError::MalformedRecord(format!("invalid trace reason code {rsn_code}"))
     })?;
-
-    let (h_actor_next, compute_tier_probs, compute_tier, p_user_correction) = if include_v22 {
-        let ha_len = r.u32()? as usize;
-        let mut ha = Vec::with_capacity(ha_len.min(512));
-        for _ in 0..ha_len {
-            ha.push(r.f32()?);
-        }
-        let ct_probs = match r.u8()? {
-            0 => None,
-            1 => Some([r.f32()?, r.f32()?, r.f32()?]),
-            tag => {
-                return Err(EventFormatError::MalformedRecord(format!(
-                    "invalid opt compute_tier_probs tag {tag}"
-                )));
-            }
-        };
-        let ct = match r.u8()? {
-            0 => None,
-            1 => {
-                let c = r.u8()?;
-                Some(crate::neural::ComputeTier::from_code(c).ok_or_else(|| {
-                    EventFormatError::MalformedRecord(format!("invalid compute_tier code {c}"))
-                })?)
-            }
-            tag => {
-                return Err(EventFormatError::MalformedRecord(format!(
-                    "invalid opt compute_tier tag {tag}"
-                )));
-            }
-        };
-        let p_corr = decode_opt_f32(r)?;
-        (ha, ct_probs, ct, p_corr)
-    } else {
-        (Vec::new(), None, None, None)
-    };
-    let world_pred = if include_v3 {
-        match r.u8()? {
-            0 => None,
-            1 => Some([r.f32()?, r.f32()?, r.f32()?]),
-            tag => {
-                return Err(EventFormatError::MalformedRecord(format!(
-                    "invalid opt world_pred tag {tag}"
-                )));
-            }
-        }
-    } else {
-        None
-    };
-
     Ok(DecisionTrace {
-        neural: NeuralOutputs {
-            gate_logits,
-            gate_probs,
-            predicted_class,
-            wait_delta_ms,
-            epistemic_uncertainty,
-            cic_abstain,
-            h_next,
-            h_actor_next,
-            p_uncertainty,
-            p_verify,
-            p_encode_importance,
-            p_memory_relevance,
-            compute_tier_probs,
-            compute_tier,
-            p_user_correction,
-            world_pred,
-            model_blake3: neural_model_blake3,
-            feature_schema_version: neural_schema_version,
-            is_neutral_fallback,
-            online_adaptation_applied: neural_online_adapt,
-        },
-        model_blake3,
-        feature_schema_version,
-        online_adaptation_applied,
         commitment_bypass,
         self_caused,
         draw,

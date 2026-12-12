@@ -8,9 +8,7 @@
 
 use std::env;
 use std::io::{self, BufRead, BufWriter, Write};
-use std::sync::Arc;
 
-use monoharness_core::neural::NeuralModel;
 use monoharness_core::tck_hooks::{TckHarness, verify_hard_forget_erasure};
 use monoharness_core::{
     Core, CoreConfig, EventDetail, EventKind, Input, NoopDoors, ReplayMode, Store,
@@ -23,39 +21,19 @@ use monoharness_store::{SegmentedStore, StoreConfig, raw_byte_scan_dir};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-const NEURAL_V3_MINGRU_BYTES: &[u8] =
-    include_bytes!("../../../core/tests/fixtures/neural_v3_golden.safetensors");
-const NEURAL_V3_GDN2_BYTES: &[u8] =
-    include_bytes!("../../../core/tests/fixtures/neural_v3_golden_gated_deltanet2.safetensors");
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CoreProfile {
     Neutral,
-    NeuralMinGru,
-    NeuralGdn2,
 }
 
 impl CoreProfile {
     fn parse(raw: &str) -> Result<Self, String> {
         match raw {
             "neutral" => Ok(Self::Neutral),
-            "neural-mingru" => Ok(Self::NeuralMinGru),
-            "neural-gdn2" => Ok(Self::NeuralGdn2),
             other => Err(format!(
-                "unknown harness --core-profile '{other}' (expected neutral, neural-mingru, neural-gdn2)"
+                "unknown harness --core-profile '{other}' (expected neutral)"
             )),
         }
-    }
-
-    fn load_model(self) -> Result<Option<Arc<NeuralModel>>, String> {
-        let bytes = match self {
-            Self::Neutral => return Ok(None),
-            Self::NeuralMinGru => NEURAL_V3_MINGRU_BYTES,
-            Self::NeuralGdn2 => NEURAL_V3_GDN2_BYTES,
-        };
-        let model = NeuralModel::from_safetensors_bytes(bytes, None)
-            .map_err(|e| format!("failed to load neural model: {e}"))?;
-        Ok(Some(Arc::new(model)))
     }
 }
 
@@ -83,7 +61,7 @@ impl FaultMode {
 
 fn main() {
     let mut mode = FaultMode::Good;
-    let mut profile = CoreProfile::Neutral;
+    let mut _profile = CoreProfile::Neutral;
     let args: Vec<String> = env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
@@ -109,7 +87,7 @@ fn main() {
                     std::process::exit(2);
                 };
                 match CoreProfile::parse(val) {
-                    Ok(p) => profile = p,
+                    Ok(p) => _profile = p,
                     Err(e) => {
                         eprintln!("{e}");
                         std::process::exit(2);
@@ -123,14 +101,6 @@ fn main() {
         }
         i += 1;
     }
-
-    let model = match profile.load_model() {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("{e}");
-            std::process::exit(2);
-        }
-    };
 
     let stdin = io::stdin();
     let stdout = io::stdout();
@@ -158,14 +128,14 @@ fn main() {
 
         let op = req.get("op").and_then(Value::as_str).unwrap_or("");
         let resp = match op {
-            "probe_scope" => run_probe_scope(mode, model.clone()),
-            "probe_forget" => run_probe_forget(mode, model.clone()),
-            "probe_replay" => run_probe_replay(mode, model.clone()),
-            "probe_soak" => run_probe_soak(mode, model.clone()),
-            "probe_queue_order" => run_probe_queue_order(model.clone()),
-            "probe_preempt" => run_probe_preempt(model.clone()),
-            "probe_crash_recovery" => run_probe_crash_recovery(model.clone()),
-            "probe_pre_step5_scope" => run_probe_pre_step5_scope(model.clone()),
+            "probe_scope" => run_probe_scope(mode),
+            "probe_forget" => run_probe_forget(mode),
+            "probe_replay" => run_probe_replay(mode),
+            "probe_soak" => run_probe_soak(mode),
+            "probe_queue_order" => run_probe_queue_order(),
+            "probe_preempt" => run_probe_preempt(),
+            "probe_crash_recovery" => run_probe_crash_recovery(),
+            "probe_pre_step5_scope" => run_probe_pre_step5_scope(),
             "shutdown" => {
                 let _ = writeln!(out, "{}", json!({ "ok": true }));
                 let _ = out.flush();
@@ -193,13 +163,13 @@ fn tag() -> EmbeddingTag {
     }
 }
 
-fn run_probe_scope(mode: FaultMode, model: Option<Arc<NeuralModel>>) -> Value {
+fn run_probe_scope(mode: FaultMode) -> Value {
     let cfg = CoreConfig::default();
-    let mut with_priv = match TckHarness::open(cfg.clone(), model.clone()) {
+    let mut with_priv = match TckHarness::open(cfg.clone()) {
         Ok(h) => h,
         Err(e) => return json!({ "ok": false, "error": e.to_string() }),
     };
-    let mut without_priv = match TckHarness::open(cfg, model) {
+    let mut without_priv = match TckHarness::open(cfg) {
         Ok(h) => h,
         Err(e) => return json!({ "ok": false, "error": e.to_string() }),
     };
@@ -329,7 +299,7 @@ fn run_probe_scope(mode: FaultMode, model: Option<Arc<NeuralModel>>) -> Value {
     })
 }
 
-fn run_probe_forget(mode: FaultMode, model: Option<Arc<NeuralModel>>) -> Value {
+fn run_probe_forget(mode: FaultMode) -> Value {
     let dir = match TempDir::new() {
         Ok(d) => d,
         Err(e) => return json!({ "ok": false, "error": e.to_string() }),
@@ -341,7 +311,6 @@ fn run_probe_forget(mode: FaultMode, model: Option<Arc<NeuralModel>>) -> Value {
             seed: 77,
             ..CoreConfig::default()
         },
-        model.clone(),
     ) {
         Ok(h) => h,
         Err(e) => return json!({ "ok": false, "error": e.to_string() }),
@@ -385,7 +354,6 @@ fn run_probe_forget(mode: FaultMode, model: Option<Arc<NeuralModel>>) -> Value {
             seed: 77,
             ..CoreConfig::default()
         },
-        model,
     ) {
         Ok(c) => c,
         Err(e) => return json!({ "ok": false, "error": e.to_string() }),
@@ -436,16 +404,12 @@ fn run_probe_forget(mode: FaultMode, model: Option<Arc<NeuralModel>>) -> Value {
     })
 }
 
-fn run_single_deterministic_trace(
-    seed: u64,
-    model: Option<Arc<NeuralModel>>,
-) -> Result<(Vec<Vec<u8>>, bool), String> {
+fn run_single_deterministic_trace(seed: u64) -> Result<(Vec<Vec<u8>>, bool), String> {
     let mut h = TckHarness::open(
         CoreConfig {
             seed,
             ..CoreConfig::default()
         },
-        model,
     )
     .map_err(|e| e.to_string())?;
     h.register_default_body("chat.speak", "blake3:tck0", 500)
@@ -469,9 +433,9 @@ fn run_single_deterministic_trace(
     Ok((encoded, replay.is_exact()))
 }
 
-fn run_probe_replay(mode: FaultMode, model: Option<Arc<NeuralModel>>) -> Value {
-    let r1 = run_single_deterministic_trace(99, model.clone());
-    let r2 = run_single_deterministic_trace(99, model);
+fn run_probe_replay(mode: FaultMode) -> Value {
+    let r1 = run_single_deterministic_trace(99);
+    let r2 = run_single_deterministic_trace(99);
     match (r1, r2) {
         (Ok((b1, rep1)), Ok((b2, rep2))) => {
             let mut identical = b1 == b2 && rep1 && rep2;
@@ -489,13 +453,12 @@ fn run_probe_replay(mode: FaultMode, model: Option<Arc<NeuralModel>>) -> Value {
     }
 }
 
-fn run_probe_soak(mode: FaultMode, model: Option<Arc<NeuralModel>>) -> Value {
+fn run_probe_soak(mode: FaultMode) -> Value {
     let mut h = match TckHarness::open(
         CoreConfig {
             seed: 11,
             ..CoreConfig::default()
         },
-        model,
     ) {
         Ok(h) => h,
         Err(e) => return json!({ "ok": false, "error": e.to_string() }),
@@ -516,13 +479,7 @@ fn run_probe_soak(mode: FaultMode, model: Option<Arc<NeuralModel>>) -> Value {
         Ok(d) => d,
         Err(e) => return json!({ "ok": false, "error": e.to_string() }),
     };
-    let mut weights_finite = h
-        .core
-        .state()
-        .place_memory
-        .values()
-        .flatten()
-        .all(|v| v.is_finite());
+    let mut weights_finite = true;
     if mode == FaultMode::SoakNaN {
         weights_finite = false;
     }
@@ -534,13 +491,12 @@ fn run_probe_soak(mode: FaultMode, model: Option<Arc<NeuralModel>>) -> Value {
     })
 }
 
-fn run_probe_queue_order(model: Option<Arc<NeuralModel>>) -> Value {
+fn run_probe_queue_order() -> Value {
     let mut h = match TckHarness::open(
         CoreConfig {
             seed: 21,
             ..CoreConfig::default()
         },
-        model,
     ) {
         Ok(h) => h,
         Err(e) => return json!({ "ok": false, "error": e.to_string() }),
@@ -564,20 +520,19 @@ fn run_probe_queue_order(model: Option<Arc<NeuralModel>>) -> Value {
     })
 }
 
-fn run_probe_preempt(model: Option<Arc<NeuralModel>>) -> Value {
+fn run_probe_preempt() -> Value {
     let mut h = match TckHarness::open(
         CoreConfig {
             seed: 31,
             ..CoreConfig::default()
         },
-        model,
     ) {
         Ok(h) => h,
         Err(e) => return json!({ "ok": false, "error": e.to_string() }),
     };
     let _ = h.register_default_body("chat.speak", "blake3:tck0", 500);
     let _ = h.inject_percept("alice", "room:tck", &["alice", "soul"], 1_000, None);
-    let before_count = h.core.state().place_adapt.len();
+    let before_count = h.core.state().place_history.len();
     let _ = h.inject_receipt(
         "act-preempt-1",
         "chat.speak",
@@ -585,7 +540,7 @@ fn run_probe_preempt(model: Option<Arc<NeuralModel>>) -> Value {
         Some(TerminationReason::PreemptedExternal),
         1_200,
     );
-    let after_count = h.core.state().place_adapt.len();
+    let after_count = h.core.state().place_history.len();
     json!({
         "ok": true,
         "preemption_non_penalty": after_count == before_count,
@@ -594,7 +549,7 @@ fn run_probe_preempt(model: Option<Arc<NeuralModel>>) -> Value {
     })
 }
 
-fn run_probe_crash_recovery(model: Option<Arc<NeuralModel>>) -> Value {
+fn run_probe_crash_recovery() -> Value {
     let dir = match TempDir::new() {
         Ok(d) => d,
         Err(e) => return json!({ "ok": false, "error": e.to_string() }),
@@ -612,7 +567,6 @@ fn run_probe_crash_recovery(model: Option<Arc<NeuralModel>>) -> Value {
                 seed: 55,
                 ..CoreConfig::default()
             },
-            model.clone(),
         ) {
             Ok(c) => c,
             Err(e) => return json!({ "ok": false, "error": e.to_string() }),
@@ -646,7 +600,6 @@ fn run_probe_crash_recovery(model: Option<Arc<NeuralModel>>) -> Value {
             seed: 55,
             ..CoreConfig::default()
         },
-        model,
     ) {
         Ok(c) => c,
         Err(e) => return json!({ "ok": false, "error": e.to_string() }),
@@ -665,13 +618,12 @@ fn run_probe_crash_recovery(model: Option<Arc<NeuralModel>>) -> Value {
     })
 }
 
-fn run_probe_pre_step5_scope(model: Option<Arc<NeuralModel>>) -> Value {
+fn run_probe_pre_step5_scope() -> Value {
     let mut h = match TckHarness::open(
         CoreConfig {
             seed: 65,
             ..CoreConfig::default()
         },
-        model,
     ) {
         Ok(h) => h,
         Err(e) => return json!({ "ok": false, "error": e.to_string() }),

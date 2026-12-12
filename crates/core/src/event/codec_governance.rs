@@ -259,22 +259,6 @@ pub(crate) fn encode_core_config(w: &mut BinWriter, c: &CoreConfig) {
     w.u64(c.max_backlog_chunks_per_wake as u64);
     w.u64(c.backlog_gap_ms);
     w.f32(c.max_wait_ms);
-    w.u8(u8::from(c.stochastic_gate_sampling));
-    w.u8(u8::from(c.online_adaptation));
-    w.f32(c.adapt.max_adapt_delta);
-    w.f32(c.adapt.ucb_c);
-    w.f32(c.adapt.learning_rate);
-    w.f32(c.adapt.warm_start_prior_weight);
-    w.f32(c.adapt.delayed_negative_decay);
-    w.f32(c.adapt.adapt_daily_lambda);
-    w.opt_str(c.model_path.as_deref());
-    match c.expected_blake3 {
-        Some(hash) => {
-            w.u8(1);
-            w.raw(&hash);
-        }
-        None => w.u8(0),
-    }
     w.u64(c.max_context_bytes as u64);
     w.u64(c.max_recalled_memories as u64);
     w.u64(c.recall_vector_top_k as u64);
@@ -302,30 +286,6 @@ pub(crate) fn decode_core_config(r: &mut BinReader<'_>) -> Result<CoreConfig, Ev
     let max_backlog_chunks_per_wake = r.u64()? as usize;
     let backlog_gap_ms = r.u64()?;
     let max_wait_ms = r.f32()?;
-    let stochastic_gate_sampling = r.u8()? != 0;
-    let online_adaptation = r.u8()? != 0;
-    let max_adapt_delta = r.f32()?;
-    let ucb_c = r.f32()?;
-    let learning_rate = r.f32()?;
-    let warm_start_prior_weight = r.f32()?;
-    let delayed_negative_decay = r.f32()?;
-    let adapt_daily_lambda = r.f32()?;
-    let model_path = r.opt_string()?;
-    let expected_blake3 = match r.u8()? {
-        0 => None,
-        1 => {
-            let mut hash = [0_u8; 32];
-            for slot in &mut hash {
-                *slot = r.u8()?;
-            }
-            Some(hash)
-        }
-        tag => {
-            return Err(EventFormatError::MalformedRecord(format!(
-                "invalid expected_blake3 tag {tag}"
-            )));
-        }
-    };
     let max_context_bytes = r.u64()? as usize;
     let max_recalled_memories = r.u64()? as usize;
     let recall_vector_top_k = r.u64()? as usize;
@@ -346,19 +306,6 @@ pub(crate) fn decode_core_config(r: &mut BinReader<'_>) -> Result<CoreConfig, Ev
         max_backlog_chunks_per_wake,
         backlog_gap_ms,
         max_wait_ms,
-        stochastic_gate_sampling,
-        online_adaptation,
-        adapt: crate::neural::AdaptConfig {
-            online_adaptation,
-            max_adapt_delta,
-            ucb_c,
-            learning_rate,
-            warm_start_prior_weight,
-            delayed_negative_decay,
-            adapt_daily_lambda,
-        },
-        model_path,
-        expected_blake3,
         max_context_bytes,
         max_recalled_memories,
         recall_vector_top_k,

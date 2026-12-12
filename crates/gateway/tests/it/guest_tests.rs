@@ -495,7 +495,6 @@ async fn guest_dm_with_28_capabilities_and_no_embed_model_wakes_and_delivers_rep
     let pre_queue = Arc::new(PreQueueService::new(
         embedder,
         None,
-        None,
         diagnostics.clone(),
         clock.clone(),
         2_000,

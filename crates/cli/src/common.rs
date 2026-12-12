@@ -176,7 +176,6 @@ pub(crate) fn load_ready_gateway_env(
 
 pub(crate) struct BootGatewayParams {
     pub data_dir: Option<PathBuf>,
-    pub model: Option<PathBuf>,
     pub known_actors: Vec<ActorId>,
     pub provider_override: Option<Arc<dyn ModelProvider>>,
     pub json_mode: bool,
@@ -236,9 +235,6 @@ where
         .data_dir
         .unwrap_or_else(|| loaded.paths.data_dir.clone());
     cfg.data_dir = Some(store_dir.clone());
-    if let Some(model_override) = params.model {
-        cfg.soul.model_path = Some(model_override);
-    }
     let embed_sidecar = if params.provider_override.is_none() {
         maybe_start_embed_sidecar(&mut cfg, params.json_mode, err)?
     } else {

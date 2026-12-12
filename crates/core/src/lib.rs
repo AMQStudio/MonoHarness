@@ -1,12 +1,11 @@
 //! Sans-IO cognitive core for MonoHarness.
 //!
-//! `monoharness-core` depends strictly on `monoharness-protocol`, `serde`, and `safetensors`,
+//! `monoharness-core` depends strictly on `monoharness-protocol` and `serde`,
 //! performing no filesystem, network, clock, or process IO directly.
 
 #![forbid(unsafe_code)]
 
 use core::fmt;
-use std::sync::Arc;
 
 use monoharness_protocol::{
     Action, ActionId, ActorFacts, ActorId, Audience, BodyState, ClassificationVerdict,
@@ -28,7 +27,6 @@ pub mod gate;
 pub mod ledger;
 pub mod r#loop;
 pub mod mem_store;
-pub mod neural;
 pub mod ports;
 pub mod privacy;
 pub mod recall;
@@ -80,7 +78,6 @@ pub use expectations::{
     WakeGateCalibrator, advance_recurrence_schedule, is_fulfilled_state, is_positive_verdict_label,
     is_terminal_state, map_resolve_outcome,
 };
-pub use gate::decide::decide_gate_with_actor;
 pub use gate::{
     BacklogEventInput, BacklogScheduleResult, CandidateMemory, CommitmentInputs, DecisionReason,
     DecisionTrace, ExpectationCue, FrozenDialogueActHead, GateOutcome, MAX_CHUNKS_PER_WAKE,
@@ -98,19 +95,6 @@ pub use r#loop::{
     ThreeClassQueue,
 };
 pub use mem_store::MemStore;
-pub use neural::{
-    AdaptConfig, AdaptFeedback, CellType, ComputeTier, DEFAULT_EMB_DIM, DEFAULT_H_DIM,
-    DEFAULT_NUM_FEATURES, DEFAULT_NUM_FEATURES_V1, DEFAULT_NUM_FEATURES_V2,
-    FEATURE_SCHEMA_VERSION, FEATURE_SCHEMA_VERSION_V1, FEATURE_SCHEMA_VERSION_V2, GateArm,
-    GateClass, NeuralError, NeuralModel, NeuralModelConfig, NeuralOutputs, NumericFeatureInputs,
-    NumericFeatureInputsV2, Phase2HeadWeights, Phase3HeadWeights, PlaceAdaptState, RecallDepthArm,
-    RecallDepthBanditState, RecurrentCellWeights, SwiGluBlockWeights,
-    USER_CORRECTION_REPAIR_THRESHOLD, V22HeadWeights, VisibleRepairContext,
-    canonical_audience_hash, extract_embedding_for_model, extract_features_from_state,
-    extract_features_v2_from_state, extract_visible_repair_context, extract_x_num,
-    extract_x_num_v2, forward_step, forward_step_with_actor, neutral_outputs,
-    neutral_outputs_with_actor,
-};
 pub use ports::{
     ContextPlan, DoorDecision, Doors, ModelPurpose, NoopDoors, SnapshotCheckpoint, Store,
     StoreError,
@@ -118,7 +102,7 @@ pub use ports::{
 pub use recall::{
     ContextMatchTag, ImportanceInputs, MemoryBasis, MemoryEntry, RecallQuery, RecallResult,
     RecalledItem, RecollectionConstraint, SourceEventFact, classify_context_match,
-    compute_importance, evaluate_familiarity, run_recall, run_recall_with_model,
+    compute_importance, evaluate_familiarity, run_recall,
     verify_recollection,
 };
 pub use replay::{
@@ -127,8 +111,7 @@ pub use replay::{
 };
 pub use rng::{GateDraw, SeededRng};
 pub use state::{
-    ActorFactsEntry, ActorMemorySlot, CoreState, DecisionV22Hints, InFlightAction,
-    MAX_ACTOR_MEMORY_PER_SCOPE, PendingApprovalEntry, WakeSnapshotRecord,
+    ActorFactsEntry, CoreState, InFlightAction, PendingApprovalEntry, WakeSnapshotRecord,
 };
 
 /// All synchronous inputs admitted into [`Core::step`] and [`Core::enqueue`].
@@ -188,7 +171,6 @@ pub enum CoreError {
     Protocol(ProtocolError),
     EventFormat(EventFormatError),
     Config(ConfigError),
-    Neural(NeuralError),
     QueueOverflow(QueueOverflow),
     DuplicateReceipt(ActionId),
     SnapshotChecksumMismatch {
@@ -206,7 +188,6 @@ impl fmt::Display for CoreError {
             Self::Protocol(err) => write!(f, "{err}"),
             Self::EventFormat(err) => write!(f, "{err}"),
             Self::Config(err) => write!(f, "{err}"),
-            Self::Neural(err) => write!(f, "{err}"),
             Self::QueueOverflow(err) => write!(f, "{err}"),
             Self::DuplicateReceipt(action_id) => {
                 write!(f, "duplicate terminal receipt for action '{action_id}'")
@@ -250,12 +231,6 @@ impl From<ConfigError> for CoreError {
     }
 }
 
-impl From<NeuralError> for CoreError {
-    fn from(err: NeuralError) -> Self {
-        Self::Neural(err)
-    }
-}
-
 impl From<QueueOverflow> for CoreError {
     fn from(err: QueueOverflow) -> Self {
         Self::QueueOverflow(err)
@@ -267,33 +242,26 @@ impl From<QueueOverflow> for CoreError {
 pub struct Core<S: Store> {
     store: S,
     config: CoreConfig,
-    model: Option<Arc<NeuralModel>>,
     state: CoreState,
     queue: ThreeClassQueue<Input>,
     recovery_report: RecoveryReport,
 }
 
 impl<S: Store> Core<S> {
-    /// Opens a `Core` over `store` with validated [`CoreConfig`] and optional loaded [`NeuralModel`].
-    pub fn open(
-        store: S,
-        config: CoreConfig,
-        model: Option<Arc<NeuralModel>>,
-    ) -> Result<Self, CoreError> {
-        turn::open_core(store, config, model)
+    /// Opens a `Core` over `store` with validated [`CoreConfig`].
+    pub fn open(store: S, config: CoreConfig) -> Result<Self, CoreError> {
+        turn::open_core(store, config)
     }
 
     pub(crate) fn from_parts(
         store: S,
         config: CoreConfig,
-        model: Option<Arc<NeuralModel>>,
         state: CoreState,
         recovery_report: RecoveryReport,
     ) -> Self {
         Self {
             store,
             config,
-            model,
             state,
             queue: ThreeClassQueue::new(),
             recovery_report,
@@ -450,14 +418,7 @@ impl<S: Store> Core<S> {
     /// Executes hybrid `VisibleScope`-filtered memory recall against the underlying [`Store`]
     /// and projected [`CoreState`], optionally recording `MemoryUsed` ONLY for visible returned items.
     pub fn recall(&mut self, query: &RecallQuery, now: Time) -> Result<RecallResult, CoreError> {
-        let result = run_recall_with_model(
-            &self.store,
-            &self.state,
-            query,
-            now,
-            &self.config,
-            self.model.as_deref(),
-        )?;
+        let result = run_recall(&self.store, &self.state, query, now, &self.config)?;
         if query.record_uses && !result.used_event_ids.is_empty() {
             let place = query
                 .wake_place
@@ -562,59 +523,6 @@ impl<S: Store> Core<S> {
         &self.config
     }
 
-    /// Returns the loaded [`NeuralModel`] (if any).
-    #[must_use]
-    pub fn neural_model(&self) -> Option<&NeuralModel> {
-        self.model.as_deref()
-    }
-
-    /// Swaps or clears the loaded [`NeuralModel`] at runtime (`None` engages neutral fallback).
-    pub fn set_neural_model(&mut self, model: Option<Arc<NeuralModel>>) {
-        self.model = model;
-    }
-
-    /// Records bounded per-place online adaptation feedback via an audited `AdaptFeedbackApplied`
-    /// log event (no-op when `config.online_adaptation == false`).
-    pub fn record_place_feedback(&mut self, place: &PlaceId, feedback: AdaptFeedback) {
-        let adapt_cfg = self.config.effective_adapt_config();
-        if !adapt_cfg.online_adaptation {
-            return;
-        }
-        let now = self
-            .state
-            .last_timestamp_ms
-            .unwrap_or_else(|| Time::from_millis(0));
-        let mut rec = EventRecord::new_root(
-            EventKind::Verdict,
-            now,
-            ActorId::new("core"),
-            place.clone(),
-            Audience::new([self.state.soul_actor_id.clone()]),
-            OriginActor::new(self.state.soul_actor_id.clone()),
-            Taint::Trusted,
-            NumericFeatures::default(),
-            OpaquePayload::default(),
-            Vec::new(),
-            Some(EventDetail::AdaptFeedbackApplied {
-                place: place.clone(),
-                arm: feedback.arm,
-                reward: feedback.reward,
-                is_delayed_one_sided: feedback.is_delayed_one_sided,
-                context_hint: feedback.context_hint,
-                source_taint: Taint::Trusted,
-            }),
-        );
-        if let Ok(id) = self.store.append(rec.clone()) {
-            if let Ok(Some(persisted)) = self.store.get(id) {
-                self.state.apply_event(&persisted);
-            } else {
-                rec.id = id;
-                rec.seq = LogSeq::new(self.state.last_seq.as_u64().saturating_add(1));
-                self.state.apply_event(&rec);
-            }
-        }
-    }
-
     /// Returns the deterministic PRNG root seed.
     #[must_use]
     pub const fn seed(&self) -> u64 {
@@ -696,8 +604,7 @@ impl<S: Store> Core<S> {
     /// Runs Trace-Pinned Replay verification over the underlying store from the latest snapshot.
     pub fn replay_verify(&self, mode: ReplayMode) -> Result<ReplayReport, CoreError> {
         let ckpt = self.store.latest_checkpoint()?;
-        let expected_hash = self.model.as_ref().map(|m| m.blake3);
-        replay::replay_from_checkpoint(&self.store, ckpt.as_ref(), mode, expected_hash)
+        replay::replay_from_checkpoint(&self.store, ckpt.as_ref(), mode)
     }
 
     /// Records a belief with basis verification (`Observed` -> `Inferred` downgrade if ungrounded),

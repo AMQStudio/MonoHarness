@@ -1311,7 +1311,7 @@ fn peer_loop_brake_derived_from_event_log_trips_on_flat_room_and_resets_on_human
     };
     use monoharness_protocol::{ActorFacts, CURRENT_PROTOCOL_VERSION};
 
-    let mut core = Core::open(MemStore::new(), CoreConfig::default(), None).expect("open core");
+    let mut core = Core::open(MemStore::new(), CoreConfig::default()).expect("open core");
     let mut noop = NoopDoors;
     let bot_a = ActorId::new("bot_a");
     let bot_b = ActorId::new("bot_b");

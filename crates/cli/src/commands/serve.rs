@@ -213,7 +213,6 @@ pub fn run_serve_with_provider(
             &loaded,
             BootGatewayParams {
                 data_dir: args.data_dir,
-                model: args.model,
                 known_actors,
                 provider_override,
                 json_mode,

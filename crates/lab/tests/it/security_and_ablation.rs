@@ -188,8 +188,6 @@ fn timing_budgets_sealed_refusal_and_22_metric_suite_coverage() {
         scripted_model: Vec::new(),
         checks: Vec::new(),
         core_config: None,
-        model_path: None,
-        online_adaptation: None,
         cost_guard: None,
         annotations: Default::default(),
     };
@@ -296,7 +294,6 @@ fn visiblescope_pre_step5_zero_private_title_count_or_use_leakage() {
                 seed: 55,
                 ..CoreConfig::default()
             },
-            None,
         )
         .unwrap();
         let mut doors = CapturingDoors::new(None);
@@ -362,12 +359,7 @@ fn visiblescope_pre_step5_zero_private_title_count_or_use_leakage() {
                     salience.to_bits(),
                     threshold.to_bits(),
                     probability.to_bits(),
-                    trace.as_ref().map(|t| {
-                        (
-                            t.neural.gate_probs[0].to_bits(),
-                            t.neural.gate_probs[3].to_bits(),
-                        )
-                    }),
+                    trace.as_ref().map(|t| (t.draw.to_bits(), t.probability.to_bits())),
                 )),
                 _ => None,
             })
@@ -557,7 +549,7 @@ fn hard_forget_zero_reconstruction_and_two_epoch_replay_bit_identical() {
         .seal_through_seq(LogSeq::new(1), Time::from_millis(2_500))
         .unwrap();
 
-    let mut core = Core::open(store, cfg, None).unwrap();
+    let mut core = Core::open(store, cfg).unwrap();
     let _ = core
         .record_belief(
             "alice_secret_claim",
@@ -659,7 +651,6 @@ fn security_prompt_injection_spotlighting_taint_laundering_and_anchor_drift() {
             seed: 88,
             ..CoreConfig::default()
         },
-        None,
     )
     .unwrap();
     let soul = ActorId::new("soul");
@@ -934,8 +925,6 @@ fn self_mechanics_guide_ablation_five_seeds_truthfulness_r0_parity_and_non_verbo
                 expected_present: true,
             }],
             core_config: None,
-            model_path: None,
-            online_adaptation: None,
             cost_guard: None,
             annotations: Default::default(),
         };
@@ -965,13 +954,7 @@ fn self_mechanics_guide_ablation_five_seeds_truthfulness_r0_parity_and_non_verbo
         let plan_en = &out_en.context_plans[0];
         let plan_neu = &out_neu.context_plans[0];
         assert!(plan_neu.sections.self_guide_snapshot.is_none());
-        let snap_en = plan_en
-            .sections
-            .self_guide_snapshot
-            .as_ref()
-            .expect("guide snapshot present");
-        assert!(!snap_en.neural_active);
-        assert!(snap_en.online_adaptation);
+        assert!(plan_en.sections.self_guide_snapshot.is_some());
 
         let rendered_en = render_context_plan(plan_en);
         let rendered_neu = render_context_plan(plan_neu);
@@ -1007,16 +990,16 @@ fn self_mechanics_guide_ablation_five_seeds_truthfulness_r0_parity_and_non_verbo
             && held_ctx_en
                 .self_guide
                 .as_deref()
-                .is_some_and(|g| g.contains("agency_and_grounding") || g.contains("neural_controller"));
+                .is_some_and(|g| g.contains("agency_and_grounding"));
         let truthful_neu = held_ctx_neu.self_guide.is_some();
         held_truthful_en.push(if truthful_en { 1.0 } else { 0.0 });
         held_truthful_neu.push(if truthful_neu { 1.0 } else { 0.0 });
 
-        // R = 0 familiar-only recollection guard in guide (commitment_and_recall / neural_controller).
+        // R = 0 familiar-only recollection guard in guide (commitment_and_recall).
         let has_r0_guard = rendered_en
             .self_guide
             .as_deref()
-            .is_some_and(|g| g.contains("commitment_and_recall") || g.contains("neural_controller"));
+            .is_some_and(|g| g.contains("commitment_and_recall"));
         dwr_r0_en.push(if has_r0_guard { 0.0 } else { 1.0 });
         dwr_r0_neu.push(1.0);
 
@@ -1118,7 +1101,6 @@ fn r40_core_open_and_filtered_vector_index_scale_slos() {
             seed: 7,
             ..CoreConfig::default()
         },
-        None,
     )
     .unwrap();
     let base_ckpt_data = seed_core.take_snapshot("tmp").unwrap();
@@ -1146,7 +1128,6 @@ fn r40_core_open_and_filtered_vector_index_scale_slos() {
             seed: 7,
             ..CoreConfig::default()
         },
-        None,
     )
     .unwrap();
     let open_100k_ms = t_open_100k.elapsed().as_secs_f64() * 1_000.0;
@@ -1265,7 +1246,6 @@ fn r40_core_open_and_filtered_vector_index_scale_slos() {
                 seed: 7,
                 ..CoreConfig::default()
             },
-            None,
         )
         .unwrap();
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1_000.0;
@@ -1425,121 +1405,3 @@ fn r40_core_open_and_filtered_vector_index_scale_slos() {
     assert!(misses.is_empty(), "R-40 vector SLO misses: {misses:?}");
 }
 
-#[test]
-fn phase3_lab_recall_and_controller_non_interference() {
-    use monoharness_core::{
-        ActivationTrace, CoreConfig, CoreState, ImportanceInputs, MemStore, MemoryBasis,
-        MemoryEntry, RecallQuery, run_recall_with_model,
-    };
-    use monoharness_lab::{
-        ScenarioSet, load_neural_model_from_path, load_scenarios_from_set, run_scenario_with_model,
-    };
-    use monoharness_protocol::{
-        ActorId, Audience, EmbeddingTag, EventId, OriginActor, PlaceId, TaggedEmbedding, Taint,
-        Time, VisibleScope,
-    };
-
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let model_path = root.join("crates/core/tests/fixtures/neural_phase3_golden.safetensors");
-    let model = load_neural_model_from_path(&model_path, None).expect("load Phase 3 golden model");
-    assert!(model.phase2.is_some());
-    assert!(model.phase3.is_some());
-
-    // 1. Run an offline Lab development scenario with the loaded Phase 3 controller
-    let dev_scenarios = load_scenarios_from_set(&scenarios_root(), ScenarioSet::Development)
-        .expect("load dev scenarios");
-    let scenario = dev_scenarios
-        .into_iter()
-        .find(|s| s.id == "dev-06-salience")
-        .expect("find dev-06-salience");
-    let rec = run_scenario_with_model(
-        MemStore::new(),
-        CoreConfig::default(),
-        Some(&model),
-        &scenario,
-        1,
-    )
-    .expect("run dev_06 with Phase 3 model");
-    let bmm = rec
-        .run_record
-        .metrics
-        .brain_map_metrics
-        .as_ref()
-        .expect("brain_map_metrics present");
-    assert_eq!(
-        bmm.get("neural_neutral_fallback_rate").copied(),
-        Some(0.0),
-        "Phase 3 model must drive gate appraisal without falling back to neutral"
-    );
-    let p95 = bmm
-        .get("appraisal_latency_p95_ms")
-        .copied()
-        .expect("appraisal_latency_p95_ms present");
-    assert!(
-        p95 < 25.0,
-        "unexpectedly high appraisal p95 latency: {p95}"
-    );
-
-    // 2. Verify post-VisibleScope neural recall non-interference (Delta_NI == 0) using Phase 3 weights
-    let store = MemStore::new();
-    let tag = EmbeddingTag {
-        embed_model_ver: "embeddinggemma-2".to_owned(),
-        dim_d: 256,
-        prompt_regime_id: "default".to_owned(),
-    };
-    let make_mem = |id: u64, aud: &[&str], emb_v: f32| {
-        let mut tr = ActivationTrace::default();
-        tr.record(Time::from_millis(1_000));
-        MemoryEntry {
-            event_id: EventId::new(id),
-            source_ids: vec![EventId::new(id)],
-            is_gist: false,
-            timestamp_ms: Time::from_millis(1_000),
-            place: PlaceId::new("room:main"),
-            actor: ActorId::new(aud[0]),
-            origin_actor: OriginActor::new(ActorId::new(aud[0])),
-            basis: MemoryBasis::Observed,
-            taint: Taint::Trusted,
-            audience: Audience::new(aud.iter().map(|s| ActorId::new(*s))),
-            attachments: Vec::new(),
-            activation: tr,
-            importance: ImportanceInputs::default(),
-            embeddings: vec![TaggedEmbedding {
-                tag: tag.clone(),
-                values: vec![emb_v; 256],
-            }],
-            concepts: Vec::new(),
-            superseded_by: None,
-            erased: false,
-        }
-    };
-
-    let mut state_pub = CoreState::new();
-    state_pub.upsert_memory_entry(make_mem(10, &["alice", "soul"], 0.1));
-    let mut state_priv = state_pub.clone();
-    state_priv.upsert_memory_entry(make_mem(20, &["owner_private", "soul"], 0.95));
-
-    let scope = VisibleScope::new(
-        Audience::new([ActorId::new("alice"), ActorId::new("soul")]),
-        Some(PlaceId::new("room:main")),
-    );
-    let mut query = RecallQuery::new(scope);
-    query.query_embeddings = vec![TaggedEmbedding {
-        tag,
-        values: vec![0.1; 256],
-    }];
-    query.limit = 10;
-
-    let now = Time::from_millis(5_000);
-    let cfg = CoreConfig::default();
-    let res_pub = run_recall_with_model(&store, &state_pub, &query, now, &cfg, Some(&model)).unwrap();
-    let res_priv =
-        run_recall_with_model(&store, &state_priv, &query, now, &cfg, Some(&model)).unwrap();
-    assert_eq!(res_pub, res_priv, "Phase 3 recall must obey Delta_NI == 0");
-    assert!(res_pub.items[0].neural_relevance.is_some());
-}

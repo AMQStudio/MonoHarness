@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use monoharness_core::CoreConfig;
 use monoharness_protocol::{
@@ -307,10 +307,6 @@ pub struct Scenario {
     pub checks: Vec<ExpectationCheck>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub core_config: Option<CoreConfig>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model_path: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub online_adaptation: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_guard: Option<CostGuardConfig>,
     #[serde(default)]

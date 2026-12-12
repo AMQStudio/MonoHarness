@@ -1082,12 +1082,6 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
             core_version: env!("CARGO_PKG_VERSION").to_owned(),
             config_format_version: u32::from(loaded_cfg.config.format_version),
             config_digest: loaded_cfg.digest.clone(),
-            model_blake3: loaded_cfg
-                .config
-                .expected_blake3
-                .as_ref()
-                .map(monoharness_core::blake3::to_hex),
-            online_adaptation: loaded_cfg.config.online_adaptation,
             open_offset: 0,
             model_id: profile_model.clone(),
             embedder_id: opts

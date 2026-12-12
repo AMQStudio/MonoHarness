@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::CoreConfig;
 use crate::gate::{DecisionReason, DecisionTrace};
-use crate::neural::GateArm;
 use crate::recall::MemoryBasis;
 
 /// Historical domain transition kind preserved strictly for wire tag `31` log decoding.
@@ -822,24 +821,6 @@ pub enum EventDetail {
     ConfigLoaded {
         config: Box<CoreConfig>,
         config_blake3: [u8; 32],
-    },
-    AdaptFeedbackApplied {
-        place: PlaceId,
-        arm: GateArm,
-        reward: f32,
-        is_delayed_one_sided: bool,
-        context_hint: [f32; 2],
-        source_taint: Taint,
-    },
-    /// Three-factor Hebbian synaptic feedback applied along normalized presynaptic context features (`V3`).
-    SynapticFeedbackApplied {
-        place: PlaceId,
-        arm: GateArm,
-        reward: f32,
-        is_delayed_one_sided: bool,
-        context_features: [f32; crate::neural::SYNAPTIC_DIM],
-        context_hint: [f32; 2],
-        source_taint: Taint,
     },
 }
 

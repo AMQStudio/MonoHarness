@@ -1,4 +1,4 @@
-//! `monoharness-lab` CLI binary for running scenarios, suites, ablations, replay, and mechanisms.
+//! `monoharness-lab` CLI binary for running scenarios, suites, replay, and mechanisms.
 
 #![forbid(unsafe_code)]
 
@@ -18,8 +18,8 @@ use monoharness_lab::reason_seam::secrets::SecretString;
 use monoharness_lab::{
     BaselineKind, ParetoScorecardInput, Scenario, ScenarioSet, ScriptedActionRule, TestBody,
     TestBodySpec, aggregate_metrics_across_seeds, compute_convex_pareto, datasets,
-    ensure_not_sealed_path, format_metrics_table, load_neural_model_from_path,
-    load_scenarios_from_set, replay_events_offline, run_ablation_compare_scenarios,
+    ensure_not_sealed_path, format_metrics_table, load_scenarios_from_set,
+    replay_events_offline,
     run_baseline_adapter, run_benchmark_suite_with_options, run_scenario,
     standard_benchmark_registry,
 };
@@ -50,17 +50,10 @@ fn run_cli(args: Vec<String>) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         "controller" => {
-            let mut model_path: Option<PathBuf> = None;
             let mut json = false;
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
-                    "--model" => {
-                        i += 1;
-                        model_path = Some(PathBuf::from(
-                            args.get(i).ok_or("--model requires a path")?,
-                        ));
-                    }
                     "--json" => json = true,
                     other => {
                         return Err(format!("unknown argument for controller: {other}"));
@@ -68,60 +61,22 @@ fn run_cli(args: Vec<String>) -> Result<ExitCode, String> {
                 }
                 i += 1;
             }
-            if let Some(path) = model_path {
-                let model = load_neural_model_from_path(&path, None).map_err(|e| e.to_string())?;
-                let blake3_hex = monoharness_core::blake3::to_hex(&model.blake3);
-                if json {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&serde_json::json!({
-                            "mode": "neural",
-                            "blake3": blake3_hex,
-                            "config": model.config,
-                        }))
-                        .map_err(|e| e.to_string())?
-                    );
-                } else {
-                    println!(
-                        "controller=neural blake3={} cell_type={:?} d_model={} n_layers={} tabm_k={} expected_embed_model_ver={} expected_prompt_regime_id={}",
-                        blake3_hex,
-                        model.config.cell_type,
-                        model.config.d_model,
-                        model.config.n_layers,
-                        model.config.tabm_k,
-                        model
-                            .config
-                            .expected_embed_model_ver
-                            .as_deref()
-                            .unwrap_or("none"),
-                        model
-                            .config
-                            .expected_prompt_regime_id
-                            .as_deref()
-                            .unwrap_or("none"),
-                    );
-                }
-            } else if json {
+            if json {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
-                        "mode": "neutral_fallback",
-                        "feature_schema_version": monoharness_core::FEATURE_SCHEMA_VERSION,
+                        "mode": "deterministic",
                         "default_config": CoreConfig::default(),
                     }))
                     .map_err(|e| e.to_string())?
                 );
             } else {
-                println!(
-                    "controller=neutral_fallback feature_schema_version={}",
-                    monoharness_core::FEATURE_SCHEMA_VERSION
-                );
+                println!("controller=deterministic");
             }
             Ok(ExitCode::SUCCESS)
         }
         "run" => run_single_cmd(&args[1..]),
         "suite" => run_suite_cmd(&args[1..]),
-        "compare" => run_compare_cmd(&args[1..]),
         "replay" => run_replay_cmd(&args[1..]),
         "baseline" => run_baseline_cmd(&args[1..]),
         "benchmark" => run_benchmark_cmd(&args[1..]),
@@ -337,174 +292,6 @@ fn parse_non_sealed_set(val: &str) -> Result<ScenarioSet, String> {
     }
 }
 
-fn run_compare_cmd(args: &[String]) -> Result<ExitCode, String> {
-    let mut scenario_path: Option<PathBuf> = None;
-    let mut set_opt: Option<ScenarioSet> = None;
-    let mut root = PathBuf::from("lab/scenarios");
-    let mut out_dir: Option<PathBuf> = None;
-    let mut config_path: Option<PathBuf> = None;
-    let mut model_path: Option<PathBuf> = None;
-    let mut ablation_kind = "neutral".to_owned();
-    let mut seeds: Vec<u64> = vec![1, 2, 3, 4, 5];
-    let mut json = false;
-
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--scenario" => {
-                i += 1;
-                scenario_path = Some(PathBuf::from(
-                    args.get(i).ok_or("--scenario requires a path")?,
-                ));
-            }
-            "--set" => {
-                i += 1;
-                let val = args.get(i).ok_or("--set requires development|validation")?;
-                set_opt = Some(parse_non_sealed_set(val)?);
-            }
-            "--root" => {
-                i += 1;
-                root = PathBuf::from(args.get(i).ok_or("--root requires a path")?);
-            }
-            "--out-dir" | "--output-dir" => {
-                i += 1;
-                out_dir = Some(PathBuf::from(
-                    args.get(i).ok_or("--out-dir requires a directory path")?,
-                ));
-            }
-            "--config" | "--prior" => {
-                i += 1;
-                config_path = Some(PathBuf::from(args.get(i).ok_or("--config requires a path")?));
-            }
-            "--model" => {
-                i += 1;
-                model_path = Some(PathBuf::from(args.get(i).ok_or("--model requires a path")?));
-            }
-            "--ablation" => {
-                i += 1;
-                ablation_kind = args
-                    .get(i)
-                    .ok_or("--ablation requires neutral|online_adapt")?
-                    .clone();
-            }
-            "--seeds" => {
-                i += 1;
-                let val = args.get(i).ok_or("--seeds requires comma-separated u64s")?;
-                seeds = val
-                    .split(',')
-                    .map(|s| {
-                        s.trim()
-                            .parse::<u64>()
-                            .map_err(|e| format!("invalid seed '{s}': {e}"))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-            }
-            "--json" => json = true,
-            other => return Err(format!("unknown argument '{other}' for compare")),
-        }
-        i += 1;
-    }
-
-    if seeds.len() < 5 {
-        return Err("compare requires at least 5 seeds per side (specs/lab/spec.md)".to_owned());
-    }
-    let loaded_cfg =
-        load_core_config_or_default(config_path.as_deref()).map_err(|e| e.to_string())?;
-    let scenarios: Vec<Scenario> = match (scenario_path, set_opt) {
-        (Some(_), Some(_)) => {
-            return Err("compare accepts either --scenario or --set, not both".to_owned());
-        }
-        (None, None) => {
-            return Err(
-                "compare requires --scenario <path> or --set <development|validation>".to_owned(),
-            );
-        }
-        (Some(path), None) => {
-            ensure_not_sealed_path(&path).map_err(|e| e.to_string())?;
-            let raw = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-            let scenario: Scenario = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-            vec![scenario]
-        }
-        (None, Some(set)) => load_scenarios_from_set(&root, set).map_err(|e| e.to_string())?,
-    };
-
-    let loaded_model = match model_path
-        .as_deref()
-        .or_else(|| loaded_cfg.config.model_path.as_deref().map(std::path::Path::new))
-    {
-        Some(p) => Some(
-            load_neural_model_from_path(p, loaded_cfg.config.expected_blake3)
-                .map_err(|e| e.to_string())?,
-        ),
-        None => None,
-    };
-
-    let (cfg_a, model_a, cfg_b, model_b) = match ablation_kind.as_str() {
-        "neutral" => (
-            loaded_cfg.config.clone(),
-            loaded_model.as_ref(),
-            loaded_cfg.config.clone(),
-            None,
-        ),
-        "online_adapt" => (
-            CoreConfig {
-                online_adaptation: true,
-                ..loaded_cfg.config.clone()
-            },
-            loaded_model.as_ref(),
-            CoreConfig {
-                online_adaptation: false,
-                ..loaded_cfg.config.clone()
-            },
-            loaded_model.as_ref(),
-        ),
-        other => {
-            return Err(format!(
-                "unknown --ablation '{other}' (expected 'neutral' or 'online_adapt')"
-            ));
-        }
-    };
-
-    let deltas = run_ablation_compare_scenarios(
-        &scenarios,
-        cfg_a,
-        model_a,
-        cfg_b,
-        model_b,
-        &seeds,
-        out_dir.as_deref(),
-    )
-    .map_err(|e| e.to_string())?;
-
-    if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&deltas).map_err(|e| e.to_string())?
-        );
-    } else {
-        println!(
-            "ablation={ablation_kind} scenarios={} seeds={}",
-            scenarios.len(),
-            seeds.len()
-        );
-        if let Some(dir) = &out_dir {
-            println!("records_dir={}", dir.display());
-        }
-        for d in &deltas {
-            if let Some(md) = d.mean_delta {
-                let hw = d.ci95_half_width.unwrap_or(0.0);
-                let flag = if d.within_seed_noise {
-                    "no_measured_effect"
-                } else {
-                    "significant"
-                };
-                println!("  {} delta={md:+.4} +/- {hw:.4} [{flag}]", d.metric);
-            }
-        }
-    }
-    Ok(ExitCode::SUCCESS)
-}
-
 fn run_replay_cmd(args: &[String]) -> Result<ExitCode, String> {
     let mut scenario_path: Option<PathBuf> = None;
     let mut config_path: Option<PathBuf> = None;
@@ -546,7 +333,7 @@ fn run_replay_cmd(args: &[String]) -> Result<ExitCode, String> {
 
     let out = run_scenario(MemStore::new(), loaded_cfg.config, &scenario, seed)
         .map_err(|e| e.to_string())?;
-    let report = replay_events_offline(&out.events, ReplayMode::Pinned, None)
+    let report = replay_events_offline(&out.events, ReplayMode::Pinned)
         .map_err(|e| e.to_string())?;
 
     if json {
@@ -787,7 +574,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
     let mut judge_reasoning_effort: Option<ReasoningEffort> = None;
     let mut extra_headers_spec: Vec<String> = Vec::new();
     let mut embed_endpoint: Option<String> = None;
-    let mut embed_model_path: Option<PathBuf> = None;
+    let mut embed_source_path: Option<PathBuf> = None;
     // Embedding is mandatory for live/category runs. Internal tests may opt
     // into the deterministic test embedder via this env var instead of the
     // semantic EmbeddingGemma 2 sidecar; there is no user-facing skip flag.
@@ -977,7 +764,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
             }
             "--embed-model-path" => {
                 i += 1;
-                embed_model_path = Some(PathBuf::from(
+                embed_source_path = Some(PathBuf::from(
                     args.get(i).ok_or("--embed-model-path requires a path")?,
                 ));
             }
@@ -1242,7 +1029,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
         preflight_only,
     ) {
         if let Some(ep) = &embed_endpoint {
-            let mpath = embed_model_path
+            let mpath = embed_source_path
                 .clone()
                 .unwrap_or_else(|| datasets_dir.join("embedder_models/embeddinggemma-2"));
             embedder_backend = Some(format!("SidecarHttp ({ep})"));
@@ -1281,7 +1068,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
                 ));
             }
             embedder_revision = emb_entry.sources.first().map(|s| s.revision.clone());
-            let model_dir = embed_model_path
+            let model_dir = embed_source_path
                 .clone()
                 .unwrap_or_else(|| datasets_dir.join(&emb_entry.relative_dir));
             let ws_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -2082,18 +1869,9 @@ fn apply_run_profile_to_openai_config(
 
 fn run_smoke_id_cmd(args: &[String]) -> Result<ExitCode, String> {
     let ws_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let default_v3 = ws_root.join("training/artifacts/neural_v3_best.safetensors");
-    let default_v22 = ws_root.join("training/artifacts/neural_v22_best.safetensors");
-    let mut model_path: Option<PathBuf> = if default_v3.is_file() {
-        Some(default_v3)
-    } else if default_v22.is_file() {
-        Some(default_v22)
-    } else {
-        None
-    };
     let mut out_dir = PathBuf::from(datasets::DEFAULT_RUNS_ROOT).join("smoke-id");
     let mut embed_endpoint: Option<String> = None;
-    let mut embed_model_path: Option<PathBuf> = None;
+    let mut embed_source_path: Option<PathBuf> = None;
     let mut offline_hash = false;
     let mut live = false;
     let mut profile_path: Option<PathBuf> = None;
@@ -2104,12 +1882,6 @@ fn run_smoke_id_cmd(args: &[String]) -> Result<ExitCode, String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--model" => {
-                i += 1;
-                model_path = Some(PathBuf::from(
-                    args.get(i).ok_or("--model requires a path")?,
-                ));
-            }
             "--out-dir" => {
                 i += 1;
                 out_dir = PathBuf::from(args.get(i).ok_or("--out-dir requires a path")?);
@@ -2124,7 +1896,7 @@ fn run_smoke_id_cmd(args: &[String]) -> Result<ExitCode, String> {
             }
             "--embed-model-path" => {
                 i += 1;
-                embed_model_path = Some(PathBuf::from(
+                embed_source_path = Some(PathBuf::from(
                     args.get(i).ok_or("--embed-model-path requires a path")?,
                 ));
             }
@@ -2162,7 +1934,7 @@ fn run_smoke_id_cmd(args: &[String]) -> Result<ExitCode, String> {
             256,
         ))
     } else if let Some(ep) = embed_endpoint {
-        let mpath = embed_model_path
+        let mpath = embed_source_path
             .unwrap_or_else(|| ws_root.join("lab/datasets/embedder_models/embeddinggemma-2"));
         let emb = EmbeddingGemma2Embedder::new(EmbeddingGemma2Config::local_http(
             ep,
@@ -2172,7 +1944,7 @@ fn run_smoke_id_cmd(args: &[String]) -> Result<ExitCode, String> {
         .map_err(|e| format!("failed to connect EmbeddingGemma 2 embedder: {e}"))?;
         std::sync::Arc::new(emb)
     } else {
-        let model_dir = embed_model_path
+        let model_dir = embed_source_path
             .unwrap_or_else(|| ws_root.join("lab/datasets/embedder_models/embeddinggemma-2"));
         if model_dir.is_dir() {
             let script = ws_root.join("lab/adapters/eval_helpers/embeddinggemma2_sidecar.py");
@@ -2220,7 +1992,6 @@ fn run_smoke_id_cmd(args: &[String]) -> Result<ExitCode, String> {
 
     let res = monoharness_lab::indonesian_smoke::run_indonesian_smoke(
         &monoharness_lab::indonesian_smoke::IndonesianSmokeOptions {
-            model_path,
             out_dir,
             embedder,
             provider,
@@ -2277,7 +2048,7 @@ fn should_enable_semantic_embedder(
 }
 
 fn usage() -> String {
-    "Usage:\n  monoharness-lab run --scenario <path> [--config <path>] [--seed <u64>] [--json] [--record-out <path>]\n  monoharness-lab suite [--root <dir>] [--set development|validation] [--config <path>] [--seeds 1,2] [--json]\n  monoharness-lab compare (--scenario <path> | --set development|validation [--root <dir>]) [--ablation neutral|online_adapt] [--model <path>] [--config <path>] [--seeds 1,2,3,4,5] [--out-dir <dir>] [--json]\n  monoharness-lab replay --scenario <path> [--config <path>] [--seed <u64>] [--json]\n  monoharness-lab baseline --adapter <slug> --scenario <path> [--config <path>] [--seed <u64>] [--sealed] [--timeout-s <u64>] [--json]\n  monoharness-lab benchmark --suite <standard|in_tree_only|smoke|smoke-e2e|memory|prospective|timing|group|tom|indonesian|security> [--datasets-dir <path>] [--config <path>] [--pareto] [--pareto-input <path>] [--report] [--json]\n  monoharness-lab report --run <dir> [--out <dir>] [--manifest <path>] [--samples-per-dataset <N>] [--samples-only] [--note <text>] [--json]\n  monoharness-lab smoke-id [--model <path>] [--out-dir <dir>] [--offline-hash] [--live --profile <path>] [--json]\n  monoharness-lab datasets <init|list|pin|fetch|verify> [ids...] [--manifest <path>] [--datasets-dir <path>] [--record-checksums] [--json]\n  monoharness-lab pareto --input <scorecard.json> [--json]\n  monoharness-lab controller [--model <path>] [--json]\n  monoharness-lab test-body [--state-dir <path>]".to_owned()
+    "Usage:\n  monoharness-lab run --scenario <path> [--config <path>] [--seed <u64>] [--json] [--record-out <path>]\n  monoharness-lab suite [--root <dir>] [--set development|validation] [--config <path>] [--seeds 1,2] [--json]\n    monoharness-lab replay --scenario <path> [--config <path>] [--seed <u64>] [--json]\n  monoharness-lab baseline --adapter <slug> --scenario <path> [--config <path>] [--seed <u64>] [--sealed] [--timeout-s <u64>] [--json]\n  monoharness-lab benchmark --suite <standard|in_tree_only|smoke|smoke-e2e|memory|prospective|timing|group|tom|indonesian|security> [--datasets-dir <path>] [--config <path>] [--pareto] [--pareto-input <path>] [--report] [--json]\n  monoharness-lab report --run <dir> [--out <dir>] [--manifest <path>] [--samples-per-dataset <N>] [--samples-only] [--note <text>] [--json]\n  monoharness-lab smoke-id [--out-dir <dir>] [--offline-hash] [--live --profile <path>] [--json]\n  monoharness-lab datasets <init|list|pin|fetch|verify> [ids...] [--manifest <path>] [--datasets-dir <path>] [--record-checksums] [--json]\n  monoharness-lab pareto --input <scorecard.json> [--json]\n  monoharness-lab controller [--json]\n  monoharness-lab test-body [--state-dir <path>]".to_owned()
 }
 
 #[cfg(test)]

@@ -548,34 +548,22 @@ pub struct AutoRecallTriggerState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoreSelfSnapshot {
     pub protocol_version: ProtocolVersion,
-    pub neural_active: bool,
-    pub model_blake3_prefix: Option<String>,
-    pub online_adaptation: bool,
     pub visible_scope_summary: VisibleScopeSummary,
     pub auto_recall_state: AutoRecallTriggerState,
     pub recent_receipt_cues: Vec<String>,
 }
 
 impl CoreSelfSnapshot {
-    /// Builds a content-blind [`CoreSelfSnapshot`] from runtime config, neural state, `scope`, and `auto_recall`.
+    /// Builds a content-blind [`CoreSelfSnapshot`] from runtime config, `scope`, and `auto_recall`.
     #[must_use]
     pub fn build(
         protocol_version: ProtocolVersion,
-        neural_blake3: Option<&[u8; 32]>,
-        online_adaptation: bool,
         scope: &VisibleScope,
         auto_recall_state: AutoRecallTriggerState,
         recent_receipt_cues: Vec<String>,
     ) -> Self {
-        let model_blake3_prefix = neural_blake3.map(|d| {
-            let hex = blake3::to_hex(d);
-            hex[..12.min(hex.len())].to_owned()
-        });
         Self {
             protocol_version,
-            neural_active: neural_blake3.is_some(),
-            model_blake3_prefix,
-            online_adaptation,
             visible_scope_summary: VisibleScopeSummary {
                 audience_count: scope.audience.len(),
                 target_place: scope.target_place.clone(),
@@ -611,13 +599,8 @@ pub struct SelfGuideTemplateEntry {
 
 /// V2 deterministic self-guide sections rendered without tunable constants.
 #[must_use]
-pub fn self_guide_template_table() -> [SelfGuideTemplateEntry; 4] {
+pub fn self_guide_template_table() -> [SelfGuideTemplateEntry; 3] {
     [
-        SelfGuideTemplateEntry {
-            stable_id: "neural_controller",
-            template_key: "guide.v2.neural_controller",
-            summary_tag: "neural_cognitive_controller",
-        },
         SelfGuideTemplateEntry {
             stable_id: "visible_scope",
             template_key: "guide.v2.visible_scope",
@@ -804,14 +787,6 @@ pub fn compute_static_prefix_digest(
         buf.push(1);
         buf.extend_from_slice(&guide.protocol_version.major.to_le_bytes());
         buf.extend_from_slice(&guide.protocol_version.minor.to_le_bytes());
-        buf.push(u8::from(guide.neural_active));
-        buf.push(u8::from(guide.online_adaptation));
-        if let Some(prefix) = &guide.model_blake3_prefix {
-            buf.push(1);
-            push_str(&mut buf, prefix);
-        } else {
-            buf.push(0);
-        }
         if let Some(valve) = valve_snapshot {
             let mode = valve.valve_mode.trim();
             if !mode.is_empty()
@@ -1385,7 +1360,6 @@ mod tests {
             total_score: 0.7,
             familiarity: 0.6,
             context_match: crate::recall::ContextMatchTag::FamiliarOnly,
-            neural_relevance: None,
         };
         let rec_seg = segment_from_recalled(&recalled, &soul);
         assert_eq!(rec_seg.place, Some(PlaceId::new("cli:terminal")));

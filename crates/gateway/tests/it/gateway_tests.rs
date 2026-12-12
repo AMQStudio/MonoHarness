@@ -1619,33 +1619,23 @@ async fn hanging_hook_times_out_under_hook_timeout_ms_without_stalling_loop() {
 }
 
 #[tokio::test]
-async fn soul_core_config_and_neural_model_load_with_blake3_and_reject_bad_inputs() {
+async fn soul_core_config_loads_and_rejects_bad_inputs() {
     let dir = TempDir::new().expect("tempdir");
     let valid_cfg_path = dir.path().join("custom_core.json");
     std::fs::write(
         &valid_cfg_path,
         r#"{
           "format_version": 1,
-          "certainty_bar": 0.72,
-          "online_adaptation": false
+          "certainty_bar": 0.72
         }"#,
     )
     .unwrap();
 
-    // Also point [soul] model_path at the golden phase-1 safetensors fixture with verified BLAKE3.
-    let fixture_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../core/tests/fixtures/neural_phase1_golden.safetensors");
-    let model_bytes = std::fs::read(&fixture_path).expect("read golden fixture");
-    let model_blake3_hex =
-        monoharness_core::blake3::to_hex(&monoharness_core::blake3::hash(&model_bytes));
-
     let cfg_path = dir.path().join("monoharness.toml");
     let secrets_path = dir.path().join("secrets.toml");
     let toml = format!(
-        "version = 1\n\n[soul]\nname = \"MonoTest\"\nseed = 1\ncore_config = \"{}\"\nmodel_path = \"{}\"\nexpected_blake3 = \"{}\"\nonline_adaptation = false\n\n[model]\nprovider = \"scripted\"\nmodel = \"scripted-test\"\ndaily_token_budget = 10000\n",
+        "version = 1\n\n[soul]\nname = \"MonoTest\"\nseed = 1\ncore_config = \"{}\"\n\n[model]\nprovider = \"scripted\"\nmodel = \"scripted-test\"\ndaily_token_budget = 10000\n",
         valid_cfg_path.display(),
-        fixture_path.display(),
-        model_blake3_hex,
     );
     let parsed_cfg = monoharness_gateway::parse_config_str(&toml, &cfg_path, &secrets_path)
         .expect("parse [soul] core_config");
@@ -1665,7 +1655,7 @@ async fn soul_core_config_and_neural_model_load_with_blake3_and_reject_bad_input
         },
     )
     .await
-    .expect("start gateway with configured core_config and safetensors model");
+    .expect("start gateway with configured core_config");
 
     let events = rt.handle().read_events().await.expect("read events");
     let loaded_ev = events
@@ -1675,38 +1665,10 @@ async fn soul_core_config_and_neural_model_load_with_blake3_and_reject_bad_input
     match &loaded_ev.detail {
         Some(monoharness_core::EventDetail::ConfigLoaded { config, .. }) => {
             assert!((config.certainty_bar - 0.72).abs() < 1e-12);
-            assert!(!config.online_adaptation);
         }
         other => panic!("unexpected detail {other:?}"),
     }
     rt.shutdown().await;
-
-    // BLAKE3 mismatch fails startup loudly.
-    let mut bad_hash_cfg = default_test_config(ModelProviderKind::Scripted);
-    bad_hash_cfg.soul.model_path = Some(fixture_path);
-    bad_hash_cfg.soul.expected_blake3 = Some("0".repeat(64));
-    let err_hash = match GatewayRuntime::start_with_configured_core(
-        bad_hash_cfg,
-        &ProviderSecrets::default(),
-        || Ok(MemStore::new()),
-        NoopDoors,
-        GatewayOptions {
-            clock: Arc::new(VirtualClock::new(Time::from_millis(1_000))),
-            provider: Some(Arc::new(ScriptedModelProvider::new())),
-            diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-        },
-    )
-    .await
-    {
-        Ok(_) => panic!("mismatched BLAKE3 must fail"),
-        Err(e) => e,
-    };
-    assert!(
-        err_hash.to_string().contains("BLAKE3") || err_hash.to_string().contains("mismatch"),
-        "err={err_hash}"
-    );
 
     // Missing core_config path fails start-up naming the path.
     let mut bad_cfg = default_test_config(ModelProviderKind::Scripted);

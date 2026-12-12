@@ -114,7 +114,7 @@ fn open_promise_via_model<S: monoharness_core::Store>(
 
 #[test]
 fn multi_place_multi_person_promise_rides_across_places_and_revises_without_early_wake() {
-    let mut core = Core::open(MemStore::new(), CoreConfig::default(), None).unwrap();
+    let mut core = Core::open(MemStore::new(), CoreConfig::default()).unwrap();
     let mut doors = NoopDoors;
 
     let (exp_id, _) = open_promise_via_model(
@@ -219,7 +219,7 @@ fn downtime_recovery_wakes_once_per_place_and_coalesces_recurring_monitors_witho
     let mut doors = NoopDoors;
 
     {
-        let mut core = Core::open(store, cfg.clone(), None).unwrap();
+        let mut core = Core::open(store, cfg.clone()).unwrap();
         let mut p1 = make_percept("per_alice", "room:a", &["per_alice", "soul"], 1_000);
         p1.addressees = vec![ActorId::new("soul")];
         let eff = core
@@ -316,7 +316,7 @@ fn downtime_recovery_wakes_once_per_place_and_coalesces_recurring_monitors_witho
     }
 
     // Reopen after long downtime (now = 25_500 -> 21 missed monitor slots!).
-    let mut core = Core::open(store, cfg, None).unwrap();
+    let mut core = Core::open(store, cfg).unwrap();
     let effects = core
         .step(Input::Tick, Time::from_millis(25_500), &mut doors)
         .unwrap();
@@ -357,7 +357,7 @@ fn backoff_retry_then_kept_late_never_conflated_with_kept() {
         seed: 2,
         ..CoreConfig::default()
     };
-    let mut core = Core::open(MemStore::new(), cfg, None).unwrap();
+    let mut core = Core::open(MemStore::new(), cfg).unwrap();
     let mut doors = NoopDoors;
 
     let (exp_id, _) = open_promise_via_model(
@@ -492,7 +492,7 @@ impl Doors for HoldWithHActDoors {
 
 #[test]
 fn held_parks_once_pinned_to_h_act_without_duplicate_prompts_or_retries() {
-    let mut core = Core::open(MemStore::new(), CoreConfig::default(), None).unwrap();
+    let mut core = Core::open(MemStore::new(), CoreConfig::default()).unwrap();
     let mut noop = NoopDoors;
 
     let (exp_id, _) = open_promise_via_model(
@@ -567,7 +567,7 @@ fn held_parks_once_pinned_to_h_act_without_duplicate_prompts_or_retries() {
 
 #[test]
 fn preempted_external_and_canceled_by_core_stop_cleanly_with_zero_retries() {
-    let mut core = Core::open(MemStore::new(), CoreConfig::default(), None).unwrap();
+    let mut core = Core::open(MemStore::new(), CoreConfig::default()).unwrap();
     let mut doors = NoopDoors;
 
     let (exp_id, _) = open_promise_via_model(
@@ -653,7 +653,7 @@ fn preempted_external_and_canceled_by_core_stop_cleanly_with_zero_retries() {
 
 #[test]
 fn promise_meta_conflict_flags_reasoning_and_depends_on_orders_execution() {
-    let mut core = Core::open(MemStore::new(), CoreConfig::default(), None).unwrap();
+    let mut core = Core::open(MemStore::new(), CoreConfig::default()).unwrap();
     let mut doors = NoopDoors;
 
     // 1. Open promise A with conflict_key = "exclusive:calendar:10am".
@@ -787,70 +787,8 @@ fn promise_meta_conflict_flags_reasoning_and_depends_on_orders_execution() {
 }
 
 #[test]
-fn promise_debt_remains_undiluted_with_ten_distant_promises() {
-    let mut core = Core::open(MemStore::new(), CoreConfig::default(), None).unwrap();
-    let mut doors = NoopDoors;
-
-    // 1 imminent promise due in 10 minutes.
-    open_promise_via_model(
-        &mut core,
-        PromiseCall {
-            trigger_actor: "per_alice",
-            places: &["room:1"],
-            people: &["per_alice"],
-            due_ms: 601_000,
-            expiry_ms: 700_000,
-            promise_meta: None,
-            domain: None,
-            now_ms: 1_000,
-        },
-        &mut doors,
-    );
-    let mut probe_one = make_percept("per_alice", "room:1", &["per_alice", "soul"], 1_000);
-    probe_one.addressees = vec![ActorId::new("soul")];
-    let debt_one = monoharness_core::neural::extract_features_from_state(
-        core.state(),
-        &probe_one,
-        Time::from_millis(1_000),
-        0,
-    )[12];
-    assert!(debt_one > 0.05, "imminent promise urgency should be non-trivial: {debt_one}");
-
-    // Add 10 distant promises due next week.
-    for i in 0..10 {
-        let next_week = 7 * 86_400_000 + i * 1_000;
-        open_promise_via_model(
-            &mut core,
-            PromiseCall {
-                trigger_actor: "per_alice",
-                places: &["room:1"],
-                people: &["per_alice"],
-                due_ms: next_week,
-                expiry_ms: next_week + 10_000,
-                promise_meta: None,
-                domain: None,
-                now_ms: 2_000 + i,
-            },
-            &mut doors,
-        );
-    }
-    let mut probe_many = make_percept("per_alice", "room:1", &["per_alice", "soul"], 2_010);
-    probe_many.addressees = vec![ActorId::new("soul")];
-    let debt_with_distant = monoharness_core::neural::extract_features_from_state(
-        core.state(),
-        &probe_many,
-        Time::from_millis(2_010),
-        0,
-    )[12];
-    assert!(
-        debt_with_distant >= debt_one && (debt_with_distant - debt_one).abs() < 1e-3,
-        "10 distant promises must not dilute urgent promise_debt: one={debt_one}, many={debt_with_distant}"
-    );
-}
-
-#[test]
 fn response_prediction_answered_expired_content_miss_and_slow_place_duration() {
-    let mut core = Core::open(MemStore::new(), CoreConfig::default(), None).unwrap();
+    let mut core = Core::open(MemStore::new(), CoreConfig::default()).unwrap();
     let mut doors = NoopDoors;
 
     // Register body with slow_room typical latency = 5_000 ms.
@@ -1058,7 +996,7 @@ fn response_prediction_answered_expired_content_miss_and_slow_place_duration() {
 
 #[test]
 fn agency_self_caused_echo_vs_person_reply_vs_unrelated_sensor_change() {
-    let mut core = Core::open(MemStore::new(), CoreConfig::default(), None).unwrap();
+    let mut core = Core::open(MemStore::new(), CoreConfig::default()).unwrap();
     let mut doors = NoopDoors;
 
     // 1. Unrelated sensor change with no open effect prediction -> external and appraised.
@@ -1174,7 +1112,7 @@ fn judged_silence_seeded_sample_reproducible_missed_reask_and_sibling_answer() {
     };
 
     // 1. Seeded sampling across 40 silent/note events is reproducible on replay (no wall clock).
-    let mut core1 = Core::open(MemStore::new(), cfg.clone(), None).unwrap();
+    let mut core1 = Core::open(MemStore::new(), cfg.clone()).unwrap();
     let mut doors = NoopDoors;
     for i in 0..40u64 {
         let mut p = make_percept(
@@ -1206,7 +1144,7 @@ fn judged_silence_seeded_sample_reproducible_missed_reask_and_sibling_answer() {
         .collect();
     assert!(!silences1.is_empty() && silences1.len() < 40);
 
-    let mut core2 = Core::open(MemStore::new(), cfg, None).unwrap();
+    let mut core2 = Core::open(MemStore::new(), cfg).unwrap();
     for i in 0..40u64 {
         let mut p = make_percept(
             "per_alice",
@@ -1241,7 +1179,7 @@ fn judged_silence_seeded_sample_reproducible_missed_reask_and_sibling_answer() {
     );
 
     // Verify Trace-Pinned replay across the log.
-    let rep = replay_log(core1.store(), ReplayMode::Unpinned, None).unwrap();
+    let rep = replay_log(core1.store(), ReplayMode::Unpinned).unwrap();
     assert!(rep.is_exact(), "replay diverged: {:?}", rep.mismatches);
 
     // 2. Re-ask by sender triggers ONE Classify -> confirmed -> missed!
@@ -1251,7 +1189,6 @@ fn judged_silence_seeded_sample_reproducible_missed_reask_and_sibling_answer() {
             seed: 11,
             ..CoreConfig::default()
         },
-        None,
     )
     .unwrap();
     let mut ts_r = 1_000u64;
@@ -1342,7 +1279,6 @@ fn judged_silence_seeded_sample_reproducible_missed_reask_and_sibling_answer() {
             seed: 12,
             ..CoreConfig::default()
         },
-        None,
     )
     .unwrap();
     let mut ts_s = 1_000u64;
@@ -1409,7 +1345,6 @@ fn free_text_condition_bands_and_goal_reached_and_expiry() {
             seed: 13,
             ..CoreConfig::default()
         },
-        None,
     )
     .unwrap();
     let mut doors = NoopDoors;
@@ -1647,7 +1582,7 @@ fn free_text_condition_bands_and_goal_reached_and_expiry() {
 
 #[test]
 fn classify_plans_carry_trigger_and_condition_across_silence_reask_goal_and_condition_paths() {
-    let mut core = Core::open(MemStore::new(), CoreConfig::default(), None).unwrap();
+    let mut core = Core::open(MemStore::new(), CoreConfig::default()).unwrap();
     let mut doors = NoopDoors;
 
     core.step(
@@ -1882,7 +1817,7 @@ fn classify_plans_carry_trigger_and_condition_across_silence_reask_goal_and_cond
 
 #[test]
 fn classify_plan_refuses_when_condition_or_trigger_content_is_missing() {
-    let mut core = Core::open(MemStore::new(), CoreConfig::default(), None).unwrap();
+    let mut core = Core::open(MemStore::new(), CoreConfig::default()).unwrap();
     let mut doors = NoopDoors;
 
     let mut seed_p = make_percept("alice", "room:clf", &["alice", "soul"], 1_000);

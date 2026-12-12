@@ -1,4 +1,3 @@
-use monoharness_core::neural::{AdaptFeedback, GateArm};
 use monoharness_core::{
     CapabilityCatalogEntry, Core, CoreConfig, CoreSelfCard, Doors, EventDetail, EventKind,
     EventRecord, ExtractProcedureParams, FailureEpisodeRecord, Input, MemStore,
@@ -63,7 +62,7 @@ fn body_event(cap_name: &str, schema_hash: &str, ts_ms: u64) -> BodyState {
 #[test]
 fn two_matching_errors_plus_contrast_produce_lesson_with_credence_and_single_error_does_not() {
     let cfg = CoreConfig::default();
-    let mut core = Core::open(MemStore::new(), cfg, None).expect("open core");
+    let mut core = Core::open(MemStore::new(), cfg).expect("open core");
 
     // 1. Single failure episode must NOT form a lesson (< lesson_min_episodes = 2).
     core.record_failure_episode(FailureEpisodeRecord {
@@ -124,7 +123,7 @@ fn two_matching_errors_plus_contrast_produce_lesson_with_credence_and_single_err
 #[test]
 fn cross_place_goal_extracts_procedure_and_schema_drift_retires_without_deleting() {
     let cfg = CoreConfig::default();
-    let mut core = Core::open(MemStore::new(), cfg.clone(), None).expect("open");
+    let mut core = Core::open(MemStore::new(), cfg.clone()).expect("open");
     let mut doors = RecordingContextDoors::default();
     core.step(
         Input::BodyState(body_event("cap.deploy", "schema_v1", 500)),
@@ -233,7 +232,7 @@ fn cross_place_goal_extracts_procedure_and_schema_drift_retires_without_deleting
 
 #[test]
 fn cusum_accuracy_decay_retires_procedure_and_cancellations_do_not_penalize() {
-    let mut core = Core::open(MemStore::new(), CoreConfig::default(), None).expect("open");
+    let mut core = Core::open(MemStore::new(), CoreConfig::default()).expect("open");
 
     let proc_id = EventId::new(901);
     let schema = compute_procedure_schema_hash([(
@@ -323,7 +322,6 @@ fn promisee_aware_source_cards_cover_tick_and_wake_participants() {
             seed: 17,
             ..CoreConfig::default()
         },
-        None,
     )
     .expect("open");
     let mut doors = RecordingContextDoors::default();
@@ -415,7 +413,6 @@ fn promisee_aware_source_cards_cover_tick_and_wake_participants() {
             seed: 17,
             ..CoreConfig::default()
         },
-        None,
     )
     .expect("reopen");
 
@@ -464,7 +461,6 @@ fn four_pillar_self_card_and_recalibration_preserve_owner_signed_identity() {
             seed: 19,
             ..CoreConfig::default()
         },
-        None,
     )
     .expect("open");
     let mut doors = RecordingContextDoors::default();
@@ -545,60 +541,8 @@ fn four_pillar_self_card_and_recalibration_preserve_owner_signed_identity() {
 }
 
 #[test]
-fn online_adaptation_place_equalizer_bounds_and_toggle_isolation() {
-    let place = PlaceId::new("room:adapt");
-    let mut cfg_on = CoreConfig {
-        seed: 23,
-        online_adaptation: true,
-        ..CoreConfig::default()
-    };
-    cfg_on.adapt.online_adaptation = true;
-
-    let mut core_on = Core::open(MemStore::new(), cfg_on.clone(), None).expect("open adapt on");
-    for _ in 0..20 {
-        core_on.record_place_feedback(
-            &place,
-            AdaptFeedback {
-                arm: GateArm::Go,
-                reward: 100.0,
-                is_delayed_one_sided: false,
-                context_hint: [1.0, 0.5],
-            },
-        );
-    }
-    let st = core_on
-        .state()
-        .place_adapt
-        .get(&place)
-        .expect("adapt state created");
-    let bound = cfg_on.adapt.max_adapt_delta;
-    assert!(st.logit_offsets.iter().all(|v| v.abs() <= bound + 1e-6));
-    assert!(st.film_scale_deltas.iter().all(|v| v.abs() <= bound + 1e-6));
-    assert!(st.film_shift_deltas.iter().all(|v| v.abs() <= bound + 1e-6));
-
-    // When online_adaptation = false, feedback does not create or mutate place_adapt.
-    let mut cfg_off = CoreConfig {
-        seed: 23,
-        online_adaptation: false,
-        ..CoreConfig::default()
-    };
-    cfg_off.adapt.online_adaptation = false;
-    let mut core_off = Core::open(MemStore::new(), cfg_off, None).expect("open adapt off");
-    core_off.record_place_feedback(
-        &place,
-        AdaptFeedback {
-            arm: GateArm::Go,
-            reward: 1.0,
-            is_delayed_one_sided: false,
-            context_hint: [1.0, 0.5],
-        },
-    );
-    assert!(core_off.state().place_adapt.is_empty());
-}
-
-#[test]
 fn neutral_fallback_single_loop_runs_and_replays_cleanly() {
-    let mut core = Core::open(MemStore::new(), CoreConfig::default(), None).expect("open");
+    let mut core = Core::open(MemStore::new(), CoreConfig::default()).expect("open");
     let mut doors = RecordingContextDoors::default();
     let p = Percept::minimal(
         ActorId::new("alice"),
@@ -629,10 +573,9 @@ fn tck_hooks_feature_builds_and_verifies_neutral_fallback_and_erasure() {
     let cfg = CoreConfig::default();
     let report = run_neutral_fallback_probe(&cfg).expect("neutral probe");
     assert!(report.replay_ok);
-    assert!(report.adapt_state_untouched_when_disabled);
     assert!(report.decision_count >= 3);
 
-    let mut h = TckHarness::open(cfg, None).expect("open");
+    let mut h = TckHarness::open(cfg).expect("open");
     h.register_default_body("chat.speak", "blake3:s0", 100)
         .expect("body");
     let _ = h

@@ -1,28 +1,18 @@
-//! Neural Cognitive Controller gate decision assembly:
-//! deterministic commitment breaker -> Pure-Rust neural forward step -> calibrated categorical/deterministic
-//! `[Silent, Note, Wait, Go]` + `CIC` abstention + neutral fallback + Trace-Pinned [`DecisionTrace`].
+//! Deterministic gate decision assembly: commitment breaker -> `Go`, otherwise
+//! neutral-fallback `Silent`, with a Trace-Pinned [`DecisionTrace`].
 
 use monoharness_protocol::EventId;
 use serde::{Deserialize, Serialize};
 
-use crate::config::CoreConfig;
 use crate::event::DecisionOutcome;
-use crate::neural::{
-    DEFAULT_H_DIM, FEATURE_SCHEMA_VERSION, GateClass, NeuralModel, NeuralOutputs, PlaceAdaptState,
-    forward_step_with_actor, neutral_outputs_with_actor,
-};
 use crate::rng::SeededRng;
 
 /// Canonical reason recorded on a Slim Core V2 gate decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DecisionReason {
-    /// Hard commitment breaker bypassed neural gating (`Go`).
+    /// Hard commitment breaker (`Go`).
     Commitment,
-    /// Stochastic categorical draw selected `Go`.
-    StochasticDraw,
-    /// Deterministic neural argmax selected `Go`.
-    NeuralGo,
     /// Selected `Note` band.
     NoteBand,
     /// Selected `Silent` (below `Go`/`Note`/`Wait`).
@@ -35,11 +25,9 @@ pub enum DecisionReason {
     Yielded,
     /// Percept matched an open `Effect` prediction and was marked self-caused without appraisal.
     SelfCaused,
-    /// Neutral fallback (`model = None`) yielded deterministic `Silent`.
+    /// Neutral fallback yielded deterministic `Silent`.
     NeutralFallback,
-    /// Neural `CIC` selective abstention forced `Silent`.
-    CicAbstention,
-    /// Neural `Wait` selected deferred patience (`Silent` this turn + `OpenWait` armed).
+    /// Deferred patience (`Silent` this turn + `OpenWait` armed).
     WaitDeferral,
 }
 
@@ -48,8 +36,6 @@ impl DecisionReason {
     pub const fn code(self) -> u8 {
         match self {
             Self::Commitment => 1,
-            Self::StochasticDraw => 2,
-            Self::NeuralGo => 3,
             Self::NoteBand => 4,
             Self::BelowNoteBand => 5,
             Self::DoorBlocked => 6,
@@ -57,7 +43,6 @@ impl DecisionReason {
             Self::Yielded => 8,
             Self::SelfCaused => 9,
             Self::NeutralFallback => 10,
-            Self::CicAbstention => 11,
             Self::WaitDeferral => 12,
         }
     }
@@ -66,8 +51,6 @@ impl DecisionReason {
     pub const fn from_code(code: u8) -> Option<Self> {
         match code {
             1 => Some(Self::Commitment),
-            2 => Some(Self::StochasticDraw),
-            3 => Some(Self::NeuralGo),
             4 => Some(Self::NoteBand),
             5 => Some(Self::BelowNoteBand),
             6 => Some(Self::DoorBlocked),
@@ -75,7 +58,6 @@ impl DecisionReason {
             8 => Some(Self::Yielded),
             9 => Some(Self::SelfCaused),
             10 => Some(Self::NeutralFallback),
-            11 => Some(Self::CicAbstention),
             12 => Some(Self::WaitDeferral),
             _ => None,
         }
@@ -103,14 +85,10 @@ impl CommitmentInputs {
 
 /// Self-contained Trace-Pinned decision record persisted on [`crate::event::EventDetail::Decision`].
 ///
-/// Replay verifies recorded outcomes, pinned model `BLAKE3` digest, schema version, adaptation flag,
-/// and neural outputs directly without requiring bit-identical floating-point re-execution across CPUs.
+/// Replay verifies recorded outcomes directly without requiring
+/// floating-point re-execution across CPUs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DecisionTrace {
-    pub neural: NeuralOutputs,
-    pub model_blake3: Option<[u8; 32]>,
-    pub feature_schema_version: u16,
-    pub online_adaptation_applied: bool,
     pub commitment_bypass: bool,
     pub self_caused: bool,
     pub draw: f64,
@@ -124,11 +102,9 @@ pub struct DecisionTrace {
 pub struct GateOutcome {
     pub outcome: DecisionOutcome,
     pub reason: DecisionReason,
-    pub gate_class: GateClass,
     pub wait_delta_ms: u64,
     pub probability: f64,
     pub draw: f64,
-    pub neural: NeuralOutputs,
     pub trace: DecisionTrace,
 }
 
@@ -141,7 +117,6 @@ impl DecisionTrace {
             DecisionOutcome::DoorBlocked => Some("door_blocked"),
             DecisionOutcome::Silent => match self.reason {
                 DecisionReason::Yielded => Some("yielded"),
-                DecisionReason::CicAbstention => Some("cic_abstention"),
                 DecisionReason::NeutralFallback => Some("neutral_fallback"),
                 DecisionReason::WaitDeferral => Some("wait_deferral"),
                 _ => None,
@@ -151,197 +126,34 @@ impl DecisionTrace {
     }
 }
 
-/// Evaluates the V2 Neural Cognitive Controller gate for one visible event.
-///
-/// Even when `commitments.any()` triggers a hard `Go` bypass, if `model.is_some()` the forward pass
-/// still runs cleanly so `h_next` (the per-place 64d recurrent memory) advances without missing the turn.
+/// Evaluates the deterministic gate for one visible event: a hard commitment
+/// bypass yields `Go`; everything else falls back to neutral `Silent`.
 #[must_use]
-#[allow(clippy::too_many_arguments)]
-pub fn decide_gate(
-    event_id: EventId,
-    config: &CoreConfig,
-    model: Option<&NeuralModel>,
-    e_256: &[f32],
-    x_num: &[f32],
-    h_prev: &[f32],
-    place_adapt: Option<&PlaceAdaptState>,
-    commitments: CommitmentInputs,
-) -> GateOutcome {
-    decide_gate_with_actor(
-        event_id,
-        config,
-        model,
-        e_256,
-        x_num,
-        h_prev,
-        None,
-        place_adapt,
-        commitments,
-    )
-}
-
-/// Evaluates the V2.2 Neural Cognitive Controller gate with optional audience-scoped `h_actor_prev`.
-#[must_use]
-#[allow(clippy::too_many_arguments)]
-pub fn decide_gate_with_actor(
-    event_id: EventId,
-    config: &CoreConfig,
-    model: Option<&NeuralModel>,
-    e_256: &[f32],
-    x_num: &[f32],
-    h_prev: &[f32],
-    h_actor_prev: Option<&[f32]>,
-    place_adapt: Option<&PlaceAdaptState>,
-    commitments: CommitmentInputs,
-) -> GateOutcome {
-    let adapt_cfg = config.effective_adapt_config();
-    let adapt_arg = if adapt_cfg.online_adaptation {
-        place_adapt.map(|st| (st, &adapt_cfg))
-    } else {
-        None
-    };
-
-    let neural = forward_step_with_actor(model, e_256, x_num, h_prev, h_actor_prev, adapt_arg)
-        .unwrap_or_else(|_| {
-            let zeros = vec![0.0_f32; h_prev.len().max(DEFAULT_H_DIM)];
-            neutral_outputs_with_actor(&zeros, h_actor_prev)
-        });
-
-    let model_blake3 = model.map(|m| m.blake3);
-    let schema_ver = model.map_or(FEATURE_SCHEMA_VERSION, |m| {
-        m.config.feature_schema_version
-    });
-    let online_adaptation_applied = model.is_some() && adapt_cfg.online_adaptation && place_adapt.is_some();
+pub fn decide_gate(commitments: CommitmentInputs) -> GateOutcome {
     let commitment_bypass = commitments.any();
-
-    let (gate_class, probability, draw, outcome, reason, wait_delta_ms) = if commitment_bypass {
+    let (outcome, reason, probability) = if commitment_bypass {
+        (DecisionOutcome::Go, DecisionReason::Commitment, 1.0_f64)
+    } else {
         (
-            GateClass::Go,
-            1.0_f64,
-            0.0_f64,
-            DecisionOutcome::Go,
-            DecisionReason::Commitment,
-            0_u64,
-        )
-    } else if model.is_none() {
-        (
-            GateClass::Silent,
-            f64::from(neural.gate_probs[3]),
-            0.0_f64,
             DecisionOutcome::Silent,
             DecisionReason::NeutralFallback,
-            0_u64,
-        )
-    } else if neural.cic_abstain {
-        (
-            GateClass::Silent,
-            f64::from(neural.gate_probs[3]),
             0.0_f64,
-            DecisionOutcome::Silent,
-            DecisionReason::CicAbstention,
-            0_u64,
         )
-    } else if config.stochastic_gate_sampling {
-        let d = SeededRng::draw_unit(config.seed, event_id);
-        let p_go = f64::from(neural.gate_probs[3]).clamp(0.0, 1.0);
-        let p_wait = f64::from(neural.gate_probs[2]).clamp(0.0, 1.0);
-        let p_note = f64::from(neural.gate_probs[1]).clamp(0.0, 1.0);
-        if d < p_go {
-            (
-                GateClass::Go,
-                p_go,
-                d,
-                DecisionOutcome::Go,
-                DecisionReason::StochasticDraw,
-                0_u64,
-            )
-        } else if d < p_go + p_wait {
-            (
-                GateClass::Wait,
-                p_go,
-                d,
-                DecisionOutcome::Silent,
-                DecisionReason::WaitDeferral,
-                neural.wait_delta_ms.round().max(1.0) as u64,
-            )
-        } else if d < p_go + p_wait + p_note {
-            (
-                GateClass::Note,
-                p_go,
-                d,
-                DecisionOutcome::Note,
-                DecisionReason::NoteBand,
-                0_u64,
-            )
-        } else {
-            (
-                GateClass::Silent,
-                p_go,
-                d,
-                DecisionOutcome::Silent,
-                DecisionReason::BelowNoteBand,
-                0_u64,
-            )
-        }
-    } else {
-        let p_go = f64::from(neural.gate_probs[3]).clamp(0.0, 1.0);
-        match neural.predicted_class {
-            GateClass::Go => (
-                GateClass::Go,
-                p_go,
-                0.0_f64,
-                DecisionOutcome::Go,
-                DecisionReason::NeuralGo,
-                0_u64,
-            ),
-            GateClass::Wait => (
-                GateClass::Wait,
-                p_go,
-                0.0_f64,
-                DecisionOutcome::Silent,
-                DecisionReason::WaitDeferral,
-                neural.wait_delta_ms.round().max(1.0) as u64,
-            ),
-            GateClass::Note => (
-                GateClass::Note,
-                p_go,
-                0.0_f64,
-                DecisionOutcome::Note,
-                DecisionReason::NoteBand,
-                0_u64,
-            ),
-            GateClass::Silent => (
-                GateClass::Silent,
-                p_go,
-                0.0_f64,
-                DecisionOutcome::Silent,
-                DecisionReason::BelowNoteBand,
-                0_u64,
-            ),
-        }
     };
-
     let trace = DecisionTrace {
-        neural: neural.clone(),
-        model_blake3,
-        feature_schema_version: schema_ver,
-        online_adaptation_applied,
         commitment_bypass,
         self_caused: false,
-        draw,
+        draw: 0.0,
         probability,
         outcome,
         reason,
     };
-
     GateOutcome {
         outcome,
         reason,
-        gate_class,
-        wait_delta_ms,
+        wait_delta_ms: 0,
         probability,
-        draw,
-        neural,
+        draw: 0.0,
         trace,
     }
 }
@@ -379,68 +191,26 @@ pub fn compute_open_wait_jitter_ms(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::neural::CellType;
-    use crate::neural::weights::tests_support::{build_synthetic_tensors_map, serialize_tensors_map};
 
     #[test]
-    fn commitment_inputs_strictly_precede_cic_abstain() {
-        let (mut meta, entries) = build_synthetic_tensors_map(
-            256,
-            18,
-            64,
-            32,
-            128,
-            192,
-            2,
-            8,
-            64,
-            8,
-            CellType::GatedDeltaNet2,
-            false,
-            false,
-        );
-        // Set cic_threshold near 0.99 so neural forward_step will always abstain (cic_abstain = true).
-        meta.insert("cic_threshold".to_owned(), "0.99".to_owned());
-        let bytes = serialize_tensors_map(meta, entries);
-        let model = NeuralModel::from_safetensors_bytes(&bytes, None).expect("model");
+    fn commitment_bypass_yields_go() {
+        let out = decide_gate(CommitmentInputs {
+            turn_allocated: true,
+            fires_or_answers_expectation: false,
+            continues_active_chain: false,
+        });
+        assert_eq!(out.outcome, DecisionOutcome::Go);
+        assert_eq!(out.reason, DecisionReason::Commitment);
+        assert!(out.trace.commitment_bypass);
+        assert_eq!(out.probability, 1.0);
+    }
 
-        let e_256 = vec![0.1_f32; 256];
-        let x_num = vec![0.2_f32; 18];
-        let h_prev = vec![0.0_f32; 64];
-        let cfg = CoreConfig::default();
-
-        // Without commitment -> CicAbstention.
-        let no_comm = decide_gate(
-            EventId::new(1),
-            &cfg,
-            Some(&model),
-            &e_256,
-            &x_num,
-            &h_prev,
-            None,
-            CommitmentInputs::default(),
-        );
-        assert!(no_comm.neural.cic_abstain);
-        assert_eq!(no_comm.reason, DecisionReason::CicAbstention);
-        assert_eq!(no_comm.outcome, DecisionOutcome::Silent);
-
-        // With commitment -> Commitment Go strictly precedes cic_abstain.
-        let with_comm = decide_gate(
-            EventId::new(2),
-            &cfg,
-            Some(&model),
-            &e_256,
-            &x_num,
-            &h_prev,
-            None,
-            CommitmentInputs {
-                turn_allocated: true,
-                fires_or_answers_expectation: false,
-                continues_active_chain: false,
-            },
-        );
-        assert_eq!(with_comm.outcome, DecisionOutcome::Go);
-        assert_eq!(with_comm.reason, DecisionReason::Commitment);
-        assert!(with_comm.trace.commitment_bypass);
+    #[test]
+    fn no_commitment_yields_neutral_silent() {
+        let out = decide_gate(CommitmentInputs::default());
+        assert_eq!(out.outcome, DecisionOutcome::Silent);
+        assert_eq!(out.reason, DecisionReason::NeutralFallback);
+        assert_eq!(out.probability, 0.0);
+        assert!(!out.trace.commitment_bypass);
     }
 }

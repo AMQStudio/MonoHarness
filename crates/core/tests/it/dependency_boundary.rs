@@ -47,7 +47,7 @@ fn monoharness_core_depends_only_on_protocol_and_serde() {
         .as_array()
         .expect("monoharness-core.dependencies must be an array");
 
-    let allowed: BTreeSet<&str> = ["monoharness-protocol", "safetensors", "serde"]
+    let allowed: BTreeSet<&str> = ["monoharness-protocol", "serde"]
         .into_iter()
         .collect();
     let mut forbidden = Vec::new();
@@ -71,9 +71,7 @@ fn monoharness_core_depends_only_on_protocol_and_serde() {
         "monoharness-core has forbidden non-dev dependencies: {forbidden:?} (allowed: {allowed:?})"
     );
     assert!(
-        observed.contains("monoharness-protocol")
-            && observed.contains("safetensors")
-            && observed.contains("serde"),
-        "expected monoharness-protocol, safetensors, and serde in monoharness-core dependencies, got: {observed:?}"
+        observed.contains("monoharness-protocol") && observed.contains("serde"),
+        "expected monoharness-protocol and serde in monoharness-core dependencies, got: {observed:?}"
     );
 }

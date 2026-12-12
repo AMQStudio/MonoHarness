@@ -64,8 +64,8 @@ crosses.
 ### Core
 
 The core is the mind and the subject of the research. It is built from minimal deterministic
-harness primitives paired with one unified Neural Cognitive Controller. Each capability has a
-measurable claim against held-out Lab evaluations: what gets worse without it.
+harness primitives. Each capability has a measurable claim against held-out Lab evaluations:
+what gets worse without it.
 
 The core:
 - records every event;
@@ -86,9 +86,9 @@ doors, where the valve sits.
 reads an event's raw content or its labels, and has no notion of person, owner, group, role,
 platform, plugin or model provider. Speaking is a capability like any other, never hard-coded.
 
-**Architecture invariant:** the neural controller has a mandatory neutral fallback (`None`) so
-the single cognitive loop still runs deterministically without loaded weights, never choosing
-an alternate control-flow branch. The loop stays one loop whether weights are loaded or absent.
+**Architecture invariant:** the gate has a single deterministic path — a hard commitment
+breaker yields `Go`, everything else is neutral `Silent`. There is no alternate controller
+branch to keep in sync; the loop stays one loop.
 
 **Architecture invariant:** the inside of the core changes only with evidence from the Lab. A
 mechanism whose removal changes nothing measurable is removed.
@@ -267,5 +267,5 @@ the loop.
 ### Complexity budget
 
 The core holds a small, fixed number of deterministic primitives (event log, privacy projection,
-commitments, self-echo agency, books, thought acts, doors) and one versioned neural controller
-interface. A new primitive must replace an existing one or be refused.
+commitments, self-echo agency, books, thought acts, doors). A new primitive must replace an
+existing one or be refused.

@@ -604,7 +604,6 @@ fn http_failure_classification_timeout_and_zero_secret_leakage_keep_loop_alive()
             seed: 42,
             ..CoreConfig::default()
         },
-        None,
     )
     .expect("open core");
     let mut doors = NoopDoors;
@@ -655,15 +654,15 @@ fn http_failure_classification_timeout_and_zero_secret_leakage_keep_loop_alive()
 }
 
 #[test]
-fn embedder_backends_partition_non_mixing_and_startup_model_path_checks() {
-    // 1. HTTP sidecar initializes cleanly with endpoint_url alone (no model_path required),
-    //    while explicit non-existent model_path or stdio without model_path still fail at startup.
+fn embedder_backends_partition_non_mixing_and_startup_embed_model_checks() {
+    // 1. HTTP sidecar initializes cleanly with endpoint_url alone (no embed model file required),
+    //    while explicit non-existent embed model file or stdio without one still fail at startup.
     EmbeddingGemma2Embedder::new(EmbeddingGemma2Config::local_http(
         "http://127.0.0.1:9999/embed",
         None,
         1000,
     ))
-    .expect("http sidecar with endpoint_url must initialize without model_path");
+    .expect("http sidecar with endpoint_url must initialize without embed model file");
 
     let err_empty_ep = EmbeddingGemma2Embedder::new(EmbeddingGemma2Config::local_http(
         "   ",
@@ -678,7 +677,7 @@ fn embedder_backends_partition_non_mixing_and_startup_model_path_checks() {
         Some("/definitely/missing/embeddinggemma2.onnx".into()),
         1000,
     ))
-    .expect_err("non-existent model_path must fail at startup");
+    .expect_err("non-existent embed model file must fail at startup");
     assert!(matches!(
         err_nonexistent,
         EmbedError::ModelPathNotFound { .. }
@@ -691,7 +690,7 @@ fn embedder_backends_partition_non_mixing_and_startup_model_path_checks() {
         768,
         1000,
     ))
-    .expect_err("300M local stdio without model_path must fail at startup");
+    .expect_err("300M local stdio without embed model file must fail at startup");
     assert!(matches!(err_300m, EmbedError::MissingModelPath { .. }));
 
     // 2. NoneEmbedder keeps loop alive with no vector.
@@ -710,7 +709,6 @@ fn embedder_backends_partition_non_mixing_and_startup_model_path_checks() {
             seed: 7,
             ..CoreConfig::default()
         },
-        None,
     )
     .expect("open core");
     let mut doors = NoopDoors;
@@ -752,7 +750,7 @@ fn embedder_backends_partition_non_mixing_and_startup_model_path_checks() {
         Some(model_file.path().to_path_buf()),
         5000,
     ))
-    .expect("gemma2 local http initializes with existing model_path");
+    .expect("gemma2 local http initializes with existing embed model file");
     assert_eq!(
         gemma2_http.max_context_tokens(),
         Some(EMBEDDING_GEMMA_2_CTX_TOKENS)

@@ -1,5 +1,5 @@
-//! Slim Core V2 appraisal gate: deterministic commitments, Neural Cognitive Controller step,
-//! bounded backlog chunking, and shared helper types.
+//! Slim Core V2 appraisal gate: deterministic commitments, bounded backlog chunking,
+//! and shared helper types.
 
 pub mod backlog;
 pub mod decide;

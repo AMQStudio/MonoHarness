@@ -105,7 +105,7 @@ pub struct PromiseSummary {
     pub active: bool,
 }
 
-/// Active `wait` expectation opened when the Neural Controller chooses `Wait` (or unallocated `Go` yield).
+/// Active `wait` expectation opened when the gate defers a turn (or unallocated `Go` yield).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenWait {
     pub expectation_id: EventId,

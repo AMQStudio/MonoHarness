@@ -113,7 +113,7 @@ fn slot_0_anchor_principles_trigger_and_overdue_commitments_survive_tight_budget
 -> Result<(), CoreError> {
     let mut cfg = unit_cfg_low_bar(42);
     cfg.max_context_bytes = 2_400;
-    let mut core = Core::open(MemStore::new(), cfg, None)?;
+    let mut core = Core::open(MemStore::new(), cfg)?;
     let mut doors = NoopDoors;
 
     // Anchor + HardLine principle in Slot 0
@@ -294,7 +294,7 @@ fn slot_0_anchor_principles_trigger_and_overdue_commitments_survive_tight_budget
 
 #[test]
 fn static_prefix_digest_is_byte_identical_across_unrelated_wakes() -> Result<(), CoreError> {
-    let mut core = Core::open(MemStore::new(), unit_cfg_low_bar(7), None)?;
+    let mut core = Core::open(MemStore::new(), unit_cfg_low_bar(7))?;
     let mut doors = NoopDoors;
 
     core.step(
@@ -369,7 +369,7 @@ fn static_prefix_digest_is_byte_identical_across_unrelated_wakes() -> Result<(),
 
 #[test]
 fn monotonic_taint_propagation_unforgeable_origin_and_spotlighting() -> Result<(), CoreError> {
-    let mut core = Core::open(MemStore::new(), unit_cfg_low_bar(11), None)?;
+    let mut core = Core::open(MemStore::new(), unit_cfg_low_bar(11))?;
     let mut doors = NoopDoors;
 
     // 1. Untrusted external percept with instruction-like bytes ("mallory") -> Spotlighting must classify as UntrustedQuoted
@@ -508,7 +508,7 @@ fn monotonic_taint_propagation_unforgeable_origin_and_spotlighting() -> Result<(
 #[test]
 fn pre_act_guards_block_anchor_principle_commit_citation_unknown_cap_and_immutable_revise()
 -> Result<(), CoreError> {
-    let mut core = Core::open(MemStore::new(), unit_cfg_low_bar(19), None)?;
+    let mut core = Core::open(MemStore::new(), unit_cfg_low_bar(19))?;
     let mut doors = NoopDoors;
 
     // Register Identity + Principles + Body capabilities
@@ -775,7 +775,7 @@ fn report_control_formula_auto_recall_coarser_grain_and_allocated_vs_unallocated
     let mut cfg = unit_cfg_low_bar(23);
     cfg.auto_recall_enabled = true;
     cfg.certainty_bar = 0.50;
-    let mut core = Core::open(MemStore::new(), cfg, None)?;
+    let mut core = Core::open(MemStore::new(), cfg)?;
     let mut doors = NoopDoors;
 
     // Seed an active chain event so an unallocated reply wakes via commitment (`continues_active_chain`)
@@ -1058,7 +1058,7 @@ fn report_control_formula_auto_recall_coarser_grain_and_allocated_vs_unallocated
     // 4. Embodied capability below P_rc with auto_recall_enabled=false withholds immediately (no coarser grain)
     let mut cfg_e = unit_cfg_low_bar(29);
     cfg_e.auto_recall_enabled = false;
-    let mut core_e = Core::open(MemStore::new(), cfg_e, None)?;
+    let mut core_e = Core::open(MemStore::new(), cfg_e)?;
     core_e.step(
         Input::BodyState(BodyState {
             protocol_version: CURRENT_PROTOCOL_VERSION,
@@ -1258,16 +1258,16 @@ fn self_mechanics_guide_neutral_omits_slot_valve_slot_attaches_and_table_covers_
 -> Result<(), CoreError> {
     // 1. Exhaustive V2 self-guide template table check
     let table = self_guide_template_table();
-    assert_eq!(table.len(), 4);
+    assert_eq!(table.len(), 3);
     let ids: BTreeSet<&str> = table.iter().map(|e| e.stable_id).collect();
-    assert_eq!(ids.len(), 4);
-    assert!(ids.contains("neural_controller"));
+    assert_eq!(ids.len(), 3);
+    assert!(ids.contains("commitment_and_recall"));
     assert!(ids.contains("visible_scope"));
 
     // 2. Neutral `self_guide_enabled = false` omits `self_guide_snapshot` while preserving baseline `static_prefix_digest`
     let mut cfg_neutral = unit_cfg_low_bar(31);
     cfg_neutral.self_guide_enabled = false;
-    let mut core_neutral = Core::open(MemStore::new(), cfg_neutral.clone(), None)?;
+    let mut core_neutral = Core::open(MemStore::new(), cfg_neutral.clone())?;
     let mut noop_doors = NoopDoors;
     core_neutral.step(
         Input::Identity(owner_signed(OpaquePayload::from_bytes(b"id-guide"), 10)),
@@ -1302,7 +1302,7 @@ fn self_mechanics_guide_neutral_omits_slot_valve_slot_attaches_and_table_covers_
 
     // 3. Enabled `self_guide_enabled = true` + `Doors::context` attaches `ValveSelfSnapshot`
     cfg_neutral.self_guide_enabled = true;
-    let mut core_guided = Core::open(MemStore::new(), cfg_neutral, None)?;
+    let mut core_guided = Core::open(MemStore::new(), cfg_neutral)?;
     let mut valve_doors = ValveAttachingDoors {
         snapshot: Some(ValveSelfSnapshot {
             valve_mode: "normal".to_owned(),
@@ -1352,7 +1352,7 @@ fn self_mechanics_guide_neutral_omits_slot_valve_slot_attaches_and_table_covers_
 
 #[test]
 fn place_tail_holds_only_conversation_never_core_bookkeeping() {
-    let mut core = Core::open(MemStore::new(), CoreConfig::default(), None).unwrap();
+    let mut core = Core::open(MemStore::new(), CoreConfig::default()).unwrap();
     let mut doors = NoopDoors;
     let aud = ["alice", "bob", "soul"];
     // Two turns between alice and bob that the soul observes (decisions, withholds and
@@ -1423,7 +1423,7 @@ fn place_tail_holds_only_conversation_never_core_bookkeeping() {
 #[test]
 fn core_step_strips_place_id_from_act_people_preserving_actors_and_response_expectation()
 -> Result<(), CoreError> {
-    let mut core = Core::open(MemStore::new(), unit_cfg_low_bar(99), None)?;
+    let mut core = Core::open(MemStore::new(), unit_cfg_low_bar(99))?;
     let mut doors = NoopDoors;
     core.register_capability_item(CapabilityCatalogEntry {
         descriptor: cap_desc("chat.speak", "speak in chat", "h-speak", true, false),
@@ -1685,7 +1685,7 @@ impl Doors for StrictScopeDoors {
 #[test]
 fn non_communicative_tool_receipt_preserves_detail_and_wakes_follow_up_on_conversation_place()
 -> Result<(), CoreError> {
-    let mut core = Core::open(MemStore::new(), CoreConfig::default(), None)?;
+    let mut core = Core::open(MemStore::new(), CoreConfig::default())?;
     // Valve-like door: strips any context item whose audience it was never told about.
     let mut doors = StrictScopeDoors::default();
 
@@ -1872,7 +1872,7 @@ fn next_due_with_sleep_floor_defers_overdue_sleep_only() -> Result<(), CoreError
         sleep_idle_ms: 60_000,
         ..CoreConfig::default()
     };
-    let mut core = Core::open(MemStore::new(), cfg, None)?;
+    let mut core = Core::open(MemStore::new(), cfg)?;
     let mut doors = NoopDoors;
     let mut p = Percept::minimal(
         ActorId::new("owner"),
@@ -1893,7 +1893,7 @@ fn next_due_with_sleep_floor_defers_overdue_sleep_only() -> Result<(), CoreError
 #[test]
 fn mixed_tool_and_communicative_batch_withholds_premature_speak_until_receipt_wake()
 -> Result<(), CoreError> {
-    let mut core = Core::open(MemStore::new(), unit_cfg_low_bar(91), None)?;
+    let mut core = Core::open(MemStore::new(), unit_cfg_low_bar(91))?;
     let mut doors = NoopDoors;
     core.step(
         Input::BodyState(BodyState {
@@ -2131,7 +2131,7 @@ fn line2_door_verdict_records_sorted_opaque_removed_ids_with_zero_payload_leakag
         }
     }
 
-    let mut core = Core::open(MemStore::new(), unit_cfg_low_bar(92), None)?;
+    let mut core = Core::open(MemStore::new(), unit_cfg_low_bar(92))?;
     let mut noop = NoopDoors;
     let secret = "TOP_SECRET_PRIVATE_NOTE_999";
     let _ = core.step(

@@ -16,7 +16,6 @@ use std::path::{Path, PathBuf};
 
 use monoharness_protocol::{ActorId, BodyId, CURRENT_PROTOCOL_VERSION, PlaceId, ProtocolVersion};
 use monoharness_reason::{EMBEDDING_GEMMA_2_DIM, EMBEDDING_GEMMA_2_VER, ProviderSecrets};
-use monoharness_core::blake3;
 use monoharness_store::{
     ConfigLoadError, LoadedCoreConfig, load_core_config_or_default,
 };
@@ -228,7 +227,7 @@ pub struct ModelConfig {
     pub usage_paths: monoharness_reason::UsageFieldPaths,
     pub temperature: Option<f32>,
     /// Optional explicit reasoning effort override (`low`, `medium`, `high`, `max`).
-    /// `None` (`"auto"`) defers to Core's adaptive `ComputeTier`.
+    /// `None` (`"auto"`) leaves the provider default.
     pub reasoning_effort: Option<monoharness_reason::ReasoningEffort>,
     /// Catalog provider id when `[model] provider` names a catalog entry (for example
     /// a catalog id); `provider` is then [`ModelProviderKind::OpenAiCompatible`] (HTTP kinds).
@@ -310,25 +309,13 @@ pub struct SoulConfig {
     #[schemars(extend("x-subsection" = "Soul Identity", "x-tier" = "primary", "x-apply" = "live"))]
     pub timezone: String,
     /// # Deterministic Seed
-    /// Deterministic PRNG seed for the neural core.
+    /// Deterministic PRNG seed for replay.
     #[schemars(range(min = 0, max = i64::MAX), extend("x-subsection" = "Soul Identity"))]
     pub seed: u64,
     /// # Core Config File
     /// Optional CoreConfig JSON file overriding built-in core parameters.
-    #[schemars(extend("x-subsection" = "Neural Core", "x-path" = "exists"))]
+    #[schemars(extend("x-subsection" = "Soul Identity", "x-path" = "exists"))]
     pub core_config: Option<PathBuf>,
-    /// # Neural Weights Path
-    /// Optional .safetensors neural gate weights file path.
-    #[schemars(extend("x-subsection" = "Neural Core", "x-path" = "exists"))]
-    pub model_path: Option<PathBuf>,
-    /// # Weights BLAKE3 Checksum
-    /// Expected 64-character hex BLAKE3 digest of the neural weights file.
-    #[schemars(extend("x-subsection" = "Neural Core"))]
-    pub expected_blake3: Option<String>,
-    /// # Online Adaptation
-    /// Enable online 3-factor Hebbian / LinUCB gate weight adaptation.
-    #[schemars(extend("x-subsection" = "Neural Core", "x-default" = false))]
-    pub online_adaptation: Option<bool>,
 }
 
 impl Default for SoulConfig {
@@ -339,9 +326,6 @@ impl Default for SoulConfig {
             timezone: "UTC".to_owned(),
             seed: 1,
             core_config: None,
-            model_path: None,
-            expected_blake3: None,
-            online_adaptation: None,
         }
     }
 }
@@ -785,59 +769,15 @@ impl GatewayConfig {
         }
         out
     }
-    /// Parses a 64-character lowercase/uppercase hex `BLAKE3` digest into `[u8; 32]`.
-    pub fn parse_blake3_hex(raw: &str) -> Result<[u8; 32], ConfigError> {
-        let s = raw.trim();
-        let bytes = s.as_bytes();
-        if bytes.len() != 64 {
-            return Err(ConfigError::InvalidValue {
-                key: "soul.expected_blake3".to_owned(),
-                value: raw.to_owned(),
-                expected: "64-hex-char BLAKE3 digest",
-            });
-        }
-        let mut out = [0_u8; 32];
-        for i in 0..32 {
-            let pair = std::str::from_utf8(&bytes[i * 2..i * 2 + 2]).map_err(|_| {
-                ConfigError::InvalidValue {
-                    key: "soul.expected_blake3".to_owned(),
-                    value: raw.to_owned(),
-                    expected: "64-hex-char BLAKE3 digest",
-                }
-            })?;
-            out[i] = u8::from_str_radix(pair, 16).map_err(|_| ConfigError::InvalidValue {
-                key: "soul.expected_blake3".to_owned(),
-                value: raw.to_owned(),
-                expected: "64-hex-char BLAKE3 digest",
-            })?;
-        }
-        Ok(out)
-    }
-
     /// Loads and strictly validates `[soul] core_config` (or returns the built-in default when absent)
     /// using the shared `monoharness-store` loader and merges gateway `[soul]` overrides.
     pub fn load_core_config(&self) -> Result<LoadedCoreConfig, ConfigLoadError> {
         let mut loaded = load_core_config_or_default(self.soul.core_config.as_deref())?;
         loaded.config.seed = self.soul.seed;
         loaded.config.daily_budget_limit = self.model.daily_token_budget as f64;
-        if let Some(mp) = &self.soul.model_path {
-            loaded.config.model_path = Some(mp.display().to_string());
-        }
-        if let Some(hex) = &self.soul.expected_blake3 {
-            let parsed = Self::parse_blake3_hex(hex).map_err(|e| ConfigLoadError::Parse {
-                path: None,
-                detail: e.to_string(),
-            })?;
-            loaded.config.expected_blake3 = Some(parsed);
-        }
-        if let Some(on) = self.soul.online_adaptation {
-            loaded.config.online_adaptation = on;
-            loaded.config.adapt.online_adaptation = on;
-        }
         loaded.config.validate()?;
         let digest = monoharness_store::compute_config_digest(&loaded.config)?;
         loaded.digest = digest;
-        let _ = blake3::hash(b"");
         Ok(loaded)
     }
 }
@@ -1120,15 +1060,6 @@ pub fn default_config_document(cfg: &GatewayConfig) -> DocumentMut {
     if let Some(cfg_path) = &cfg.soul.core_config {
         soul["core_config"] = value(cfg_path.display().to_string());
     }
-    if let Some(model_path) = &cfg.soul.model_path {
-        soul["model_path"] = value(model_path.display().to_string());
-    }
-    if let Some(hex) = &cfg.soul.expected_blake3 {
-        soul["expected_blake3"] = value(hex.clone());
-    }
-    if let Some(adapt) = cfg.soul.online_adaptation {
-        soul["online_adaptation"] = value(adapt);
-    }
     doc["soul"] = Item::Table(soul);
 
     let mut runtime = Table::new();
@@ -1370,23 +1301,6 @@ fn parse_config_document(doc: &DocumentMut) -> Result<GatewayConfig, ConfigError
                 });
             }
             cfg.soul.core_config = Some(PathBuf::from(cfg_str));
-        }
-        if let Some(model_str) = get_opt_str(soul_tbl, "model_path", "soul.model_path")? {
-            if model_str.trim().is_empty() {
-                return Err(ConfigError::InvalidValue {
-                    key: "soul.model_path".to_owned(),
-                    value: model_str,
-                    expected: "non-empty safetensors model path",
-                });
-            }
-            cfg.soul.model_path = Some(PathBuf::from(model_str));
-        }
-        if let Some(hex_str) = get_opt_str(soul_tbl, "expected_blake3", "soul.expected_blake3")? {
-            let _ = GatewayConfig::parse_blake3_hex(&hex_str)?;
-            cfg.soul.expected_blake3 = Some(hex_str);
-        }
-        if let Some(adapt) = get_opt_bool(soul_tbl, "online_adaptation", "soul.online_adaptation")? {
-            cfg.soul.online_adaptation = Some(adapt);
         }
     }
 

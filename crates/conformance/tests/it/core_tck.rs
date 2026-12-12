@@ -144,31 +144,30 @@ fn core_tck_fails_each_deliberately_broken_core_fixture_and_missing_target() {
 }
 
 #[test]
-fn core_tck_passes_across_neutral_and_neural_core_profiles() {
+fn core_tck_passes_neutral_profile() {
     let harness = env!("CARGO_BIN_EXE_tck-core-harness");
-    for profile in ["neutral", "neural-mingru", "neural-gdn2"] {
-        let report = run_core_conformance(
-            harness,
-            &[
-                "--mode".to_owned(),
-                "good".to_owned(),
-                "--core-profile".to_owned(),
-                profile.to_owned(),
-            ],
-            ConformanceLevel::Should,
-        )
-        .unwrap_or_else(|e| panic!("core profile '{profile}' failed to run: {e}"));
-        assert!(
-            report.passed(),
-            "core profile '{profile}' failed conformance: {report:?}"
-        );
-        assert!(
-            report
-                .checks
-                .iter()
-                .all(|c| c.status == CheckStatus::Pass),
-            "expected all checks Pass for '{profile}', got: {:?}",
-            report.checks
-        );
-    }
+    let profile = "neutral";
+    let report = run_core_conformance(
+        harness,
+        &[
+            "--mode".to_owned(),
+            "good".to_owned(),
+            "--core-profile".to_owned(),
+            profile.to_owned(),
+        ],
+        ConformanceLevel::Should,
+    )
+    .unwrap_or_else(|e| panic!("core profile '{profile}' failed to run: {e}"));
+    assert!(
+        report.passed(),
+        "core profile '{profile}' failed conformance: {report:?}"
+    );
+    assert!(
+        report
+            .checks
+            .iter()
+            .all(|c| c.status == CheckStatus::Pass),
+        "expected all checks Pass for '{profile}', got: {:?}",
+        report.checks
+    );
 }

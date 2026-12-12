@@ -20,7 +20,7 @@ use monoharness_protocol::{
 use monoharness_reason::{
     EMBEDDING_GEMMA_2_DIM, EMBEDDING_GEMMA_2_VER, EmbedError, EmbedInput, Embedder,
     EmbeddingGemma2Backend, EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder,
-    InfoGapClassifier, NoneEmbedder, ProviderSecrets, ScriptedEmbedder, ScriptedModelProvider,
+    NoneEmbedder, ProviderSecrets, ScriptedEmbedder, ScriptedModelProvider,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -147,7 +147,7 @@ fn embedding_gemma2_sidecar_http_and_stdio_and_config_builder_produce_tagged_256
     std::fs::write(&model_file, b"stub-weights").unwrap();
 
     // 1. Local HTTP sidecar via Gateway config builder.
-    let (endpoint, hits, server_join) = spawn_mock_embed_sidecar_http(MockEmbedHttpMode::OkLoop(2));
+    let (endpoint, hits, server_join) = spawn_mock_embed_sidecar_http(MockEmbedHttpMode::OkLoop(1));
     let mut cfg = GatewayConfig::default();
     cfg.embed.backend = EmbedBackendKind::EmbeddingGemma2Http;
     cfg.embed.model_path = Some(model_file.clone());
@@ -158,22 +158,9 @@ fn embedding_gemma2_sidecar_http_and_stdio_and_config_builder_produce_tagged_256
     assert_eq!(embedder.model_ver(), Some(EMBEDDING_GEMMA_2_VER));
     assert_eq!(embedder.dim_d(), Some(EMBEDDING_GEMMA_2_DIM));
 
-    let mut w_gap = vec![0.0_f32; EMBEDDING_GEMMA_2_DIM as usize];
-    w_gap[1] = 2.0;
-    let info_gap = InfoGapClassifier::from_weights(
-        w_gap,
-        0.0,
-        Some(monoharness_protocol::EmbeddingTag {
-            embed_model_ver: EMBEDDING_GEMMA_2_VER.to_owned(),
-            dim_d: EMBEDDING_GEMMA_2_DIM,
-            prompt_regime_id: "t_clf".to_owned(),
-        }),
-    )
-    .unwrap();
-
     let clock = Arc::new(VirtualClock::new(Time::from_millis(10_000)));
     let diag = DiagnosticSink::default();
-    let pq = PreQueueService::new(embedder, Some(info_gap), None, diag, clock, 2_000);
+    let pq = PreQueueService::new(embedder, None, diag, clock, 2_000);
 
     let mut percept = Percept::minimal(
         ActorId::new("per_alice"),
@@ -184,7 +171,7 @@ fn embedding_gemma2_sidecar_http_and_stdio_and_config_builder_produce_tagged_256
     );
     let report = pq.enrich_percept_sync(&mut percept);
     assert!(report.degraded_reason.is_none());
-    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
     assert_eq!(percept.embeddings.len(), 1);
     assert_eq!(
         percept.embeddings[0].tag.embed_model_ver,
@@ -193,7 +180,6 @@ fn embedding_gemma2_sidecar_http_and_stdio_and_config_builder_produce_tagged_256
     assert_eq!(percept.embeddings[0].tag.dim_d, EMBEDDING_GEMMA_2_DIM);
     assert_eq!(percept.embeddings[0].tag.prompt_regime_id, "t_d");
     assert_eq!(percept.embeddings[0].values.len(), 256);
-    assert!(percept.dialogue_act_gap.unwrap() > 0.8);
     server_join.join().unwrap();
 
     // 2. Local stdio sidecar works behind the exact same Embedder trait.
@@ -257,12 +243,8 @@ async fn run_percept_through_gateway_with_embedder(
     cfg.embed.timeout_ms = timeout_ms;
 
     let diagnostics = DiagnosticSink::new(&secrets);
-    let info_gap =
-        InfoGapClassifier::from_weights(vec![0.5; EMBEDDING_GEMMA_2_DIM as usize], -0.2, None)
-            .unwrap();
     let service = Arc::new(PreQueueService::new(
         embedder,
-        Some(info_gap),
         None,
         diagnostics.clone(),
         clock.clone(),
@@ -426,10 +408,6 @@ async fn embedder_timeout_and_500_outage_record_diagnostics_and_forward_vectorle
             "timed-out percept must carry no vector"
         );
     }
-    assert!(
-        percept_ev.numeric_features.dialogue_act_gap.is_some(),
-        "frozen logistic prior still scores dialogue_act_gap on outage"
-    );
     assert!(
         recs.iter()
             .any(|r| r.component == "gateway.embedder" && r.message.contains("timed out")),

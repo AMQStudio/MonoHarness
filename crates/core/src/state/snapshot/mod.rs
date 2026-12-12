@@ -1,9 +1,9 @@
 //! Deterministic binary snapshot serialization for Slim Core V2 [`CoreState`], organized
-//! into `core`, `books`, and `neural` domain codecs with bit-identical `MGSN` framing.
+//! into `core`, `books`, and `tail` domain codecs with bit-identical `MGSN` framing.
 
 mod books;
 mod core;
-mod neural;
+mod tail;
 
 pub(crate) use core::{
     decode_actor_facts, decode_identity_payload, encode_actor_facts_from_msg,
@@ -16,7 +16,7 @@ use crate::event::{BinReader, BinWriter, EventFormatError, LogSeq};
 use crate::state::CoreState;
 
 const SNAPSHOT_MAGIC: &[u8; 4] = b"MGSN";
-const SNAPSHOT_VERSION: u16 = 14;
+const SNAPSHOT_VERSION: u16 = 15;
 
 pub fn encode_snapshot(state: &CoreState) -> Vec<u8> {
     let mut w = BinWriter::new();
@@ -28,10 +28,9 @@ pub fn encode_snapshot(state: &CoreState) -> Vec<u8> {
     w.opt_u64(state.last_timestamp_ms.map(Time::as_millis));
 
     core::encode_core_maps(&mut w, state);
-    neural::encode_place_neural_state(&mut w, state);
     core::encode_core_tail(&mut w, state);
     books::encode_context_and_books(&mut w, state);
-    neural::encode_neural_v22_tail(&mut w, state);
+    tail::encode_tail(&mut w, state);
 
     w.finish()
 }
@@ -45,9 +44,9 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoreState, EventFormatError> {
         ));
     }
     let version = r.u16()?;
-    if !(10..=SNAPSHOT_VERSION).contains(&version) {
+    if version != SNAPSHOT_VERSION {
         return Err(EventFormatError::MalformedRecord(format!(
-            "unsupported snapshot version {version} (supported 10..={SNAPSHOT_VERSION})"
+            "unsupported snapshot version {version} (supported {SNAPSHOT_VERSION})"
         )));
     }
 
@@ -58,10 +57,9 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoreState, EventFormatError> {
 
 
     let core_maps = core::decode_core_maps(&mut r)?;
-    let place_neural = neural::decode_place_neural_state(&mut r, version)?;
     let core_tail = core::decode_core_tail(&mut r, version)?;
     let ctx_books = books::decode_context_and_books(&mut r, version)?;
-    let neural_tail = neural::decode_neural_v22_tail(&mut r, version)?;
+    let tail = tail::decode_tail(&mut r)?;
 
     let startup_recovery_pending = !core_maps.unconsumed_inputs.is_empty();
     Ok(CoreState {
@@ -82,11 +80,6 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoreState, EventFormatError> {
         place_history: core_maps.place_history,
         place_participants: core_maps.place_participants,
         talk_turns: core_maps.talk_turns,
-        place_memory: place_neural.place_memory,
-        actor_memory: neural_tail.actor_memory,
-        place_adapt: place_neural.place_adapt,
-        place_cos_baseline: neural_tail.place_cos_baseline,
-        place_perception: neural_tail.place_perception,
         memory_candidates: core_tail.memory_candidates,
         open_promises: core_tail.open_promises,
         expectation_cues: core_tail.expectation_cues,
@@ -132,10 +125,8 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoreState, EventFormatError> {
         ledger: ctx_books.ledger,
         procedure_links: ctx_books.procedure_links,
         recalibration_pending: ctx_books.recalibration_pending,
-        recorded_config: neural_tail.recorded_config,
-        config_loaded_count: neural_tail.config_loaded_count,
-        decision_neural_hints: neural_tail.decision_neural_hints,
-        decision_v22_hints: neural_tail.decision_v22_hints,
-        consecutive_automated_turns_by_place: neural_tail.consecutive_automated_turns_by_place,
+        recorded_config: tail.recorded_config,
+        config_loaded_count: tail.config_loaded_count,
+        consecutive_automated_turns_by_place: tail.consecutive_automated_turns_by_place,
     })
 }

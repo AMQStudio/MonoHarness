@@ -153,11 +153,6 @@ pub struct RunRecord {
     pub core_version: String,
     pub config_format_version: u32,
     pub config_digest: String,
-    #[serde(default)]
-    pub model_blake3: Option<String>,
-    #[serde(default)]
-    pub online_adaptation: bool,
-    /// Number of events `Core::open` appended before the first scenario input.
     pub open_offset: u64,
     pub model_id: String,
     pub embedder_id: String,
@@ -218,8 +213,6 @@ impl RunRecord {
             "core_version": self.core_version,
             "config_format_version": self.config_format_version,
             "config_digest": self.config_digest,
-            "model_blake3": self.model_blake3,
-            "online_adaptation": self.online_adaptation,
             "open_offset": self.open_offset,
             "model_id": self.model_id,
             "embedder_id": self.embedder_id,

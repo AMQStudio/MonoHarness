@@ -79,7 +79,6 @@ fn seed_sample_store_with_held_action(data_dir: &std::path::Path) -> (u64, Actio
             seed: 7,
             ..CoreConfig::default()
         },
-        None,
     )
     .expect("core open");
 
@@ -263,7 +262,7 @@ fn cli_log_explain_and_filters_emit_pure_json() {
         String::from_utf8_lossy(&out.stderr)
     );
     let parsed: Value = serde_json::from_slice(&out.stdout).expect("pure JSON stdout");
-    assert!(parsed["trace"]["neural"]["gate_probs"].is_array());
+    assert!(parsed["trace"]["self_caused"].is_boolean());
     assert!(parsed["trace"]["commitment_bypass"].is_boolean());
     assert!(parsed["draw"].is_number());
     assert!(parsed["probability"].is_number());
@@ -824,8 +823,7 @@ fn cli_two_serve_sessions_record_config_loaded_and_offline_replay_succeeds() {
         &edited_cfg_path,
         r#"{
           "format_version": 1,
-          "certainty_bar": 0.72,
-          "online_adaptation": false
+          "certainty_bar": 0.72
         }"#,
     )
     .unwrap();
@@ -876,7 +874,6 @@ fn cli_two_serve_sessions_record_config_loaded_and_offline_replay_succeeds() {
     match &cfg_events[1].detail {
         Some(EventDetail::ConfigLoaded { config, .. }) => {
             assert!((config.certainty_bar - 0.72).abs() < 1e-12);
-            assert!(!config.online_adaptation);
         }
         other => panic!("unexpected second config detail: {other:?}"),
     }
@@ -947,7 +944,7 @@ fn build_export_learning_fixture_log(include_hard_forget: bool) -> Vec<EventReco
         sleep_idle_ms: 1_000,
         ..CoreConfig::default()
     };
-    let mut core = Core::open(MemStore::new(), cfg, None).unwrap();
+    let mut core = Core::open(MemStore::new(), cfg).unwrap();
 
     // 1. Group message & lesson (multi-party audience: alice, bob, soul)
     let mut p_group = Percept::minimal(
@@ -1058,26 +1055,6 @@ fn build_export_learning_fixture_log(include_hard_forget: bool) -> Vec<EventReco
         &mut NoopDoors,
     )
     .unwrap();
-
-    // Record bounded place adaptation for both group and private places.
-    core.record_place_feedback(
-        &PlaceId::new("room:group"),
-        monoharness_core::neural::AdaptFeedback {
-            arm: monoharness_core::neural::GateArm::Go,
-            reward: 1.0,
-            is_delayed_one_sided: false,
-            context_hint: [0.5, 0.25],
-        },
-    );
-    core.record_place_feedback(
-        &PlaceId::new("dm:secret_eve"),
-        monoharness_core::neural::AdaptFeedback {
-            arm: monoharness_core::neural::GateArm::Silent,
-            reward: 1.0,
-            is_delayed_one_sided: false,
-            context_hint: [0.8, 0.2],
-        },
-    );
 
     if include_hard_forget {
         core.hard_forget(
@@ -1232,12 +1209,10 @@ fn tui_subcommand_parses_flags_accurately() {
     match cli.command {
         Some(Commands::Tui(TuiArgs {
             data_dir,
-            model,
             lab,
             with_plugins,
         })) => {
             assert_eq!(data_dir, Some(PathBuf::from("/tmp/d")));
-            assert_eq!(model, None);
             assert!(lab);
             assert!(with_plugins);
         }
