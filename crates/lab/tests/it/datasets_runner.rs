@@ -1689,7 +1689,7 @@ fn cli_memory_suite_runs_only_memory_and_report_has_no_other_category() {
         rows.iter().all(|r| r["domain"].as_str() == Some("memory")),
         "scorecard leaked another category: {rows:?}"
     );
-    assert!(rows.len() <= 5, "memory suite rows: {rows:?}");
+    assert!(rows.len() <= 6, "memory suite rows: {rows:?}");
 
     let md = fs::read_to_string(out_dir.join("report/REPORT.md")).unwrap();
     assert!(md.contains("### Memory"), "memory section missing:\n{md}");

@@ -83,6 +83,11 @@ pub fn suite_domain(suite: &str) -> Option<BenchmarkDomain> {
         "tom" => Some(BenchmarkDomain::TheoryOfMind),
         "indonesian" => Some(BenchmarkDomain::IndonesianRegister),
         "security" => Some(BenchmarkDomain::Security),
+        "tool_rag" => Some(BenchmarkDomain::ToolRag),
+        "multimodal" => Some(BenchmarkDomain::Multimodal),
+        "multi_agent" => Some(BenchmarkDomain::MultiAgent),
+        "identity" => Some(BenchmarkDomain::Identity),
+        "device_agency" => Some(BenchmarkDomain::DeviceAgency),
         _ => None,
     }
 }

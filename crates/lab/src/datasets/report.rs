@@ -1802,6 +1802,10 @@ fn domain_slug(dom: BenchmarkDomain) -> &'static str {
         BenchmarkDomain::IndonesianRegister => "indonesian_register",
         BenchmarkDomain::ToolRag => "tool_rag",
         BenchmarkDomain::Security => "security",
+        BenchmarkDomain::Multimodal => "multimodal",
+        BenchmarkDomain::MultiAgent => "multi_agent",
+        BenchmarkDomain::Identity => "identity",
+        BenchmarkDomain::DeviceAgency => "device_agency",
     }
 }
 
