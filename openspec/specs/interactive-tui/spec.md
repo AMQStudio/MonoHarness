@@ -7,11 +7,15 @@ TBD - created by archiving change interactive-tui. Update Purpose after archive.
 ## Requirements
 
 ### Requirement: Default Interactive Chat TUI with Borderless Aesthetics and Local `CHATS` Sidebar
-`monoharness tui` SHALL launch the chat TUI defaulting to `ThemePreset::Terminal` and `SidebarMode::Closed`, keeping `/` autocomplete, `Ctrl+K`, `/chats`, `/setup`, and the local `CHATS`/`PLUGINS` sidebar. `Ctrl+B`/`Ctrl+Left` SHALL toggle it with easing. The `Terminal` palette SHALL follow OSC 10/11 fg/bg, else `COLORFGBG`, else ANSI.
+`monoharness tui` SHALL launch the chat TUI defaulting to `ThemePreset::Terminal` and `SidebarMode::Closed`, keeping `/` autocomplete, `Ctrl+K`, `/chats`, `/setup`, and the local `CHATS`/`PLUGINS` sidebar. `Ctrl+B`/`Ctrl+Left` SHALL toggle it with easing. Right-clicking a sidebar chat row SHALL open a boxed context menu (title row, footer hint, divider before danger-styled Delete) with Export, Fork, Rename, Copy, and Delete reusing existing per-chat flows.
 
 #### Scenario: Local chats render with right-aligned dark user bubbles and toggleable sidebar
 - **WHEN** the TUI renders a local 1:1 chat exchange on a wide viewport (`>= 120` columns) with default preferences and no plugins installed, and then toggles the sidebar with `Ctrl+B` or `Ctrl+Left`
 - **THEN** the default theme is `ThemePreset::Terminal`, the sidebar starts closed (`SidebarMode::Closed`), the user message renders right-aligned without a `You` label, Mono's reply renders left-aligned without a `Mono` label, toggling animates the sidebar open showing `CHATS` and a quiet `(none installed)` empty state under `PLUGINS` (never fabricating uninstalled presets with red dots), composer text and cursor are preserved, and toggling again hides it cleanly.
+
+#### Scenario: Right-click menu renames and deletes the clicked chat
+- **WHEN** the user right-clicks a non-active sidebar chat row, chooses Rename, edits the title inline, and confirms with Enter
+- **THEN** that chat's title changes and locks via the same store path as `/rename` (persisted), the active chat and composer draft are untouched, and the menu closes with focus back in the composer.
 
 #### Scenario: Terminal colors govern the default theme, with bounded fallback
 - **WHEN** the TUI starts on a terminal that answers OSC 10/11, or on one that ignores the query but sets `COLORFGBG`, or on one that does neither
@@ -76,3 +80,134 @@ When Gateway reports an active `InteractionSession`, the TUI SHALL render an inl
 #### Scenario: TUI renders SecretInput and QrOrCode inline cards and submits without leaking secrets
 - **WHEN** an active `SecretInput` or `QrOrCode` interaction arrives from Gateway in the TUI
 - **THEN** the TUI renders a masked inline input box (or Unicode QR + pairing code box) above the composer, allows `Enter` submission or `Esc` cancellation via `interactions.submit`/`interactions.cancel`, and never prints secret characters into the chat history.
+
+### Requirement: TUI /promises Via Gateway
+Typing `/promises` in the TUI SHALL show the gateway's scope-filtered
+promise list (existing unknown-slash forwarding path).
+
+#### Scenario: Owner lists promises in TUI
+- **WHEN** the owner runs `/promises` in the TUI
+- **THEN** the grouped promise text appears
+
+### Requirement: No Arrival Chips
+The greeting hero SHALL NOT render proactive suggestion chips.
+Proactive serving happens mid-chat via lull hints only.
+
+#### Scenario: Offline fresh boot shows greeting only
+- **WHEN** no provider is configured and the hero shows
+- **THEN** no setup/plugin/starter chips render
+
+### Requirement: Lull Hint Budgets
+A lull hint SHALL appear only after 180s idle with no running turn in a
+non-empty chat (level `lulls`), at most once per type per chat per
+15 min and 3 per session hour. Dismiss retires the type for the
+session; 3 ignores retire it for 30 days.
+
+#### Scenario: Idle timer fires once, then budget blocks
+- **WHEN** the user idles past threshold twice within 15 min in one chat
+- **THEN** the lull hint shows only the first time
+
+### Requirement: Concierge Level Setting
+`concierge_level: off|arrival|lulls` (default `arrival`) SHALL gate
+lull hints while leaving the greeting hero untouched.
+
+#### Scenario: Off suppresses lull hints, hero remains
+- **WHEN** level is `off` and the user idles in a chat
+- **THEN** no lull hint appears
+
+### Requirement: Two-Step Delete Confirmation for Context Menu Delete
+Choosing Delete in the chat context menu SHALL first transform the menu into a confirmation (`Delete "TITLE"?` with Delete and Cancel, Cancel preselected). Only an explicit Delete click or Enter SHALL execute the existing `conv_delete_chat` flow (persistence, timeline cleanup, active-chat fallback, last-chat clear fallback). Esc or clicking outside at either step SHALL cancel with no side effects.
+
+#### Scenario: Cancel path deletes nothing
+- **WHEN** the user chooses Delete on a chat, then presses Esc (or clicks outside, or activates Cancel)
+- **THEN** the menu closes, the chat still exists in the sidebar and persisted store, and no toast or timeline change occurs.
+
+#### Scenario: Confirm path deletes via the existing flow
+- **WHEN** the user chooses Delete and then explicitly activates Delete in the confirmation
+- **THEN** the chat is removed through `conv_delete_chat` exactly as `/delete` does, the active chat falls back per existing rules if needed, and focus returns to the composer.
+
+### Requirement: Keyboard Chat Navigation and Delete While Sidebar Is Open
+While the sidebar is visible (pinned or hover) and no modal overlay is open, Shift+Down/Shift+Up SHALL switch the active chat with wrap-around in sidebar display order, preserving the composer draft exactly as sidebar click switching does. With the sidebar closed or a modal open, they keep existing behavior.
+
+#### Scenario: Shift+Down cycles chats with wrap and keeps the draft
+- **WHEN** the sidebar is open with several chats, a draft sits in the composer, and the user presses Shift+Down past the last chat
+- **THEN** the active chat wraps to the first visible chat, the composer text is unchanged, and Shift+Up wraps back.
+
+### Requirement: Shift+Delete Arms the Shared Delete Confirmation
+While the sidebar is visible and no modal overlay is open, Shift+Delete SHALL arm the existing `delete_confirm` prompt for the active chat (y deletes through `conv_delete_chat`, n/Esc keeps it). Plain Delete SHALL NOT delete a chat in any sidebar state, and Shift+Delete with the sidebar closed SHALL NOT delete.
+
+#### Scenario: Shift+Delete arms the shared confirmation, plain Delete does not
+- **WHEN** the sidebar is open and the user presses Shift+Delete, then `n`
+- **THEN** the existing delete prompt appears, `n` keeps the chat, and pressing plain Delete at any time deletes nothing. With the sidebar closed, Shift+Delete also deletes nothing.
+
+### Requirement: Centered Mono Logo and Time-of-Day Greeting on Empty New Chats
+When the active chat timeline is empty and the feed meets the minimum size, the TUI SHALL render a centered hero: the official Mono symbol as 1-cell half-block glyphs in brand Paper/Carbon (by bg luminance), above one Indonesian greeting picked by hour bucket + calendar date from pools of 15+. The hero SHALL vanish once any timeline item exists; below minimum size the welcome block renders instead.
+
+#### Scenario: Fresh chat shows logo and bucket greeting
+- **WHEN** a new empty chat is open at 10:30 local time with a wide terminal
+- **THEN** the centered block shows the symbol glyphs and a pagi greeting from the pool, identical across redraws that day.
+
+#### Scenario: First message removes the hero
+- **WHEN** the user sends the first message in that chat
+- **THEN** the hero is gone completely and normal feed rendering applies; reopening the chat later also shows no hero.
+
+#### Scenario: Narrow feed falls back to welcome text
+- **WHEN** the feed area is below the documented minimum width or height
+- **THEN** no clipped logo is drawn and the existing welcome lines render instead.
+
+### Requirement: UI Locale Resolution
+`language: auto|id|en` (default auto) SHALL resolve via LC_ALL,
+LC_MESSAGES, then LANG; explicit `id`/`en` override; fallback English.
+
+#### Scenario: Auto detects Indonesian
+- **WHEN** setting is auto and LANG=id_ID.UTF-8
+- **THEN** status strings render in Indonesian
+
+### Requirement: Plain-Mono Status Strings
+Phase-1 catalog sites SHALL use the `UiStrings` catalog and never name
+the subject "gateway" or "runtime" in user-facing text.
+
+#### Scenario: Offline toast uses catalog
+- **WHEN** a catalog action runs while Mono is offline (en)
+- **THEN** the toast reads "Mono offline — configure a provider in Setup Wizard"
+
+### Requirement: Sidebar Generation Spinner
+The sidebar row of a chat with a running turn SHALL show the spinner
+glyph in the status cell; no other row spins. MotionMode Full animates,
+Reduced swaps at >=1s, Off shows a static glyph.
+
+#### Scenario: Busy chat spins, idle chats do not
+- **WHEN** a turn runs in chat A
+- **THEN** only A's row shows spinner frames and frames change per tick (Full)
+
+### Requirement: Fired Promise Grouping And Badges
+Chats with fired, unacknowledged promises SHALL pin above pinned chats,
+most recently fired first, with `●` badges capped at `9+`. Opening the
+chat acknowledges its fired promises.
+
+#### Scenario: Ack on open clears badges only
+- **WHEN** the user opens a fired chat
+- **THEN** its badges clear but a future promise link on it persists
+
+### Requirement: Future Promise Affordance
+Chats linked to a future promise SHALL show `◷` and a relative due
+label without leaving recency order. Ordinary chats show neither.
+
+#### Scenario: Due label boundaries
+- **WHEN** a promise is due today/tomorrow/in 3 days/overdue
+- **THEN** the label reads "HH:MM" / "besok" / "3 hari lagi" / "terlambat"
+
+### Requirement: `/reset` Memory Erasure With Scope Inventory and Typed Confirmation
+`/reset` SHALL open a modal listing scopes All, Your Data, and A person's data (persons from `people.list`). Each scope SHALL show inventory counts from `memory.inventory` before any deletion. Your Data SHALL mean all actor_ids linked to the current person; All SHALL mean every actor enumerated from the store. Execution SHALL require typed confirmation (`RESET`, `YOUR DATA`, or the person's name) re-validated by the gateway's single atomic `memory.forget` call.
+
+#### Scenario: Cancel leaves everything intact
+- **WHEN** the user opens `/reset`, reviews counts, and presses Esc or Cancel
+- **THEN** no gateway forget call is made, local chats are unchanged, and focus returns to the composer with any draft intact.
+
+#### Scenario: Your Data wipe clears linked-actor memory and local chats
+- **WHEN** the user chooses Your Data, types `YOUR DATA`, and confirms
+- **THEN** the gateway purges exactly the current person's linked actors via `hard_forget`, the TUI clears local chats, and a toast reports the purged counts. Other persons' data survives.
+
+#### Scenario: Per-person reset leaves local chat history alone
+- **WHEN** the user resets another person's data and confirms with that person's name
+- **THEN** only that person's actors are purged, and the confirmation text has stated that local chat history is not affected.
