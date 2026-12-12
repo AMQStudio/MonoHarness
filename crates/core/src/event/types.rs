@@ -569,6 +569,10 @@ pub enum EventDetail {
         action_id: ActionId,
         capability_id: CapabilityId,
         outcome: ReceiptOutcome,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason_code: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
         termination_reason: Option<TerminationReason>,
         progress: Option<f32>,
         delivered_units: Option<u64>,

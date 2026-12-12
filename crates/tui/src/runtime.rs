@@ -1485,16 +1485,32 @@ pub(crate) fn process_event(
             EventDetail::Receipt {
                 capability_id,
                 outcome,
+                reason_code,
+                detail: receipt_detail,
                 ..
             } if capability_id.as_str() != "chat.speak"
                 && capability_id.as_str() != CAPABILITY_APPROVAL_PROMPT =>
             {
+                let detail_text = if matches!(
+                    outcome,
+                    monoharness_protocol::ReceiptOutcome::Refused
+                        | monoharness_protocol::ReceiptOutcome::Failed
+                ) {
+                    match (reason_code, receipt_detail) {
+                        (Some(code), Some(msg)) => format!("{code}: {msg}"),
+                        (Some(code), None) => code.clone(),
+                        (None, Some(msg)) => msg.clone(),
+                        (None, None) => String::new(),
+                    }
+                } else {
+                    String::new()
+                };
                 state.push_timeline_item(
                     &active_id,
                     ChatTimelineItem::CapabilityStep {
                         capability: capability_id.as_str().to_owned(),
                         status: format!("{outcome:?}").to_lowercase(),
-                        detail: String::new(),
+                        detail: detail_text,
                     },
                 );
             }
