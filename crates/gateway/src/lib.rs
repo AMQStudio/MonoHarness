@@ -35,8 +35,10 @@ pub mod runlog;
 pub mod runtime;
 pub mod seams;
 pub mod secrets;
+pub mod souls;
 pub mod supervisor;
 pub mod sync_util;
+pub mod user_memory;
 pub mod waist2;
 
 pub use admin::{
@@ -152,6 +154,7 @@ pub use secrets::{
     parse_secrets_toml_str, resolve_approval_mac_key, secret_presence_map,
     secret_presence_map_with_env, validate_no_inline_secrets_in_toml, validate_non_secret_file,
 };
+pub use souls::{DelegationTask, SoulRecord, SoulRegistry};
 pub use supervisor::{
     FirstOutcome, PluginInfo, PluginState, PluginStateEvent, PluginSupervisor, RestartPolicy,
     SupervisorError,
@@ -160,6 +163,7 @@ pub use sync_util::{
     BoundedSendOutcome, DEFAULT_BOUNDED_QUEUE_CAP, UnpoisonedMutexExt, UnpoisonedRwLockExt,
     lock_unpoisoned, read_unpoisoned, try_send_bounded, write_unpoisoned,
 };
+pub use user_memory::{UserFact, UserMemoryStore};
 pub use waist2::{
     ActionSettlementTracker, ApprovalPromptRequest, BodyConnection, BodyRouter, BodyRpcError,
     CAPABILITY_APPROVAL_PROMPT, SettlementOutcome,

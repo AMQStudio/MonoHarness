@@ -61,7 +61,11 @@ pub use attachments::{
     resolve_workspace_root, sanitize_actor_key,
 };
 pub use catalog_ui::{CatalogAction, CatalogEvent, CatalogUi};
-pub use client::{ClientKind, GatewayClient, InProcessClient, RuntimeEvent, SocketClient};
+pub use client::{
+    ClientKind, CreateSoulParams, DelegationTaskView, DeleteSoulParams, GatewayClient,
+    GrantSoulParams, GrantView, InProcessClient, RuntimeEvent, SocketClient, SoulListPage,
+    SoulSummary, SoulView, SoulsEvent, SubmitDelegationParams, UpdateSoulParams,
+};
 pub use clipboard::{
     ClipboardContent, copy_to_clipboard, encode_base64, osc52_sequence, osc52_sequence_with_tmux,
     read_clipboard_image_or_text,

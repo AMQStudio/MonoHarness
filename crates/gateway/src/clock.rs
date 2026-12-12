@@ -108,7 +108,14 @@ impl Clock for VirtualClock {
         Box::pin(async move {
             let target = deadline.as_millis();
             loop {
+                // Register with the Notify *before* checking the clock:
+                // checking first opens a lost-wakeup window where a concurrent
+                // `advance_by` fires `notify_waiters` before this future is
+                // polled/registered, and the sleeper then parks forever (the
+                // intermittent gateway-suite hang: all threads idle at 0% CPU).
                 let notified = self.notify.notified();
+                tokio::pin!(notified);
+                let _ = notified.as_mut().enable();
                 if self.now_ms.load(Ordering::SeqCst) >= target {
                     return;
                 }
@@ -136,5 +143,35 @@ where
         biased;
         val = fut => Ok(val),
         _ = clock.sleep_until(deadline) => Err(ClockTimeout),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression (intermittent full-suite hang): `sleep_until` used to check
+    /// the clock *before* registering its `Notified` future, so a concurrent
+    /// `advance_by` between check and register lost its wakeup forever.
+    /// Barrier-start sleeper and advancer together, many iterations; every
+    /// sleep must complete under a real-time bound.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sleep_until_concurrent_advance_never_loses_wakeup() {
+        for _ in 0..200 {
+            let clock = VirtualClock::new(Time::from_millis(0));
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let sleeper_clock = clock.clone();
+            let b2 = Arc::clone(&barrier);
+            let sleeper = tokio::spawn(async move {
+                b2.wait();
+                sleeper_clock.sleep_until(Time::from_millis(1_000)).await;
+            });
+            barrier.wait();
+            clock.advance_by(1_000);
+            tokio::time::timeout(Duration::from_secs(2), sleeper)
+                .await
+                .expect("sleep_until lost wakeup")
+                .expect("sleeper panicked");
+        }
     }
 }

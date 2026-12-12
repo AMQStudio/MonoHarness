@@ -67,18 +67,23 @@ pub enum RuntimeEvent {
         chat_id: Option<String>,
         text: String,
         duration_ms: u64,
+        soul_id: Option<String>,
         action_id: Option<String>,
     },
     ApprovalPrompt(PendingApprovalCard),
     TurnError {
         turn: u64,
         error: String,
+        soul_id: Option<String>,
     },
     TurnFinished {
         turn: u64,
         effects_spawned: usize,
+        soul_id: Option<String>,
     },
     PluginState {
+        /// Owning soul when the gateway tags the event (None = legacy/default).
+        soul_id: Option<String>,
         id: String,
         state: PluginUiState,
     },
@@ -110,6 +115,8 @@ pub enum RuntimeEvent {
     Interactions(Vec<monoharness_gateway::InteractionSession>),
     /// Result of a `promises.list` poll (active promise expectations).
     Promises(Vec<monoharness_gateway::PromiseListItem>),
+    /// Result of a souls/grants/delegations admin operation. See SoulsEvent.
+    Souls(SoulsEvent),
 }
 
 /// Page of the owner's event log.
@@ -123,6 +130,349 @@ pub struct EventsPage {
     pub budget_limit: u64,
     /// Cost so far in USD; `None` while any price is unknown (the status bar hides it).
     pub cost_usd: Option<f64>,
+}
+
+/// One soul in souls.list (never carries secret values).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SoulSummary {
+    pub soul_id: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default = "default_soul_state")]
+    pub state: String,
+    #[serde(default)]
+    pub epoch: u64,
+    #[serde(default)]
+    pub created_by: String,
+}
+
+fn default_soul_state() -> String {
+    "active".to_owned()
+}
+
+impl SoulSummary {
+    /// Whether turns may be routed to this soul.
+    #[must_use]
+    pub fn is_routable(&self) -> bool {
+        self.state == "active"
+    }
+}
+
+/// Full soul view from souls.get and souls.create/update/delete responses.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SoulView {
+    pub soul_id: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default = "default_soul_state")]
+    pub state: String,
+    #[serde(default)]
+    pub epoch: u64,
+    #[serde(default)]
+    pub created_by: String,
+    #[serde(default)]
+    pub created_at_ms: u64,
+    #[serde(default)]
+    pub grant_id: Option<String>,
+    /// Redacted stored config patch (gateway replaces secret-looking keys).
+    #[serde(default)]
+    pub config: Value,
+}
+
+impl SoulView {
+    #[must_use]
+    pub fn summary(&self) -> SoulSummary {
+        SoulSummary {
+            soul_id: self.soul_id.clone(),
+            display_name: self.display_name.clone(),
+            is_default: self.is_default,
+            state: self.state.clone(),
+            epoch: self.epoch,
+            created_by: self.created_by.clone(),
+        }
+    }
+
+    #[must_use]
+    pub fn is_routable(&self) -> bool {
+        self.state == "active"
+    }
+}
+
+/// Decoded souls.list page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SoulListPage {
+    pub default_soul_id: String,
+    pub tenant_id: String,
+    pub souls: Vec<SoulSummary>,
+}
+
+/// souls.create params. The idempotency key is generated once per form attempt and
+/// reused verbatim on retry after an ambiguous failure.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CreateSoulParams {
+    pub display_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub soul_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_patch: Option<Value>,
+    pub idempotency_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grant_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<String>,
+}
+
+/// souls.update params (audited, epoch-checked per-soul mutation path).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UpdateSoulParams {
+    pub soul_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_patch: Option<Value>,
+    pub expected_epoch: u64,
+    pub idempotency_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grant_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<String>,
+}
+
+/// souls.delete params.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DeleteSoulParams {
+    pub soul_id: String,
+    pub expected_epoch: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grant_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<String>,
+}
+
+/// souls.grant params (owner-only issuance).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct GrantSoulParams {
+    pub bot_soul_id: String,
+    pub operations: Vec<String>,
+    pub max_creates: u64,
+    pub rate_per_hour: u64,
+    pub expires_at_ms: u64,
+}
+
+/// One owner grant decoded from souls.grant responses (additive fields tolerated).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct GrantView {
+    pub grant_id: String,
+    #[serde(default)]
+    pub bot_soul_id: String,
+    #[serde(default)]
+    pub operations: Vec<String>,
+    #[serde(default)]
+    pub max_creates: u64,
+    #[serde(default)]
+    pub rate_per_hour: u64,
+    #[serde(default)]
+    pub expires_at_ms: u64,
+    #[serde(default)]
+    pub revoked: bool,
+    #[serde(default)]
+    pub issued_by: String,
+}
+
+/// delegations.submit params (owner submits on behalf of sender_soul_id).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SubmitDelegationParams {
+    pub sender_soul_id: String,
+    pub target_soul_id: String,
+    pub text: String,
+    pub idempotency_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grant_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to_task_id: Option<String>,
+}
+
+/// One delegation task decoded from delegations responses.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct DelegationTaskView {
+    pub task_id: String,
+    #[serde(default)]
+    pub tenant_id: String,
+    #[serde(default)]
+    pub sender_soul_id: String,
+    #[serde(default)]
+    pub receiver_soul_id: String,
+    #[serde(default)]
+    pub requester: String,
+    #[serde(default)]
+    pub grant_id: Option<String>,
+    #[serde(default)]
+    pub approval_id: Option<String>,
+    #[serde(default)]
+    pub hop_count: u64,
+    #[serde(default)]
+    pub visited_souls: Vec<String>,
+    #[serde(default)]
+    pub state: String,
+    /// Present only on get/submit views (list views omit message text).
+    #[serde(default, rename = "message", deserialize_with = "de::opt_string_or")]
+    pub message_text: Option<String>,
+    #[serde(
+        default,
+        rename = "result",
+        deserialize_with = "de::opt_result_summary"
+    )]
+    pub result_summary: Option<String>,
+    /// Raw `error: {code, message}` object (accessors below split it).
+    #[serde(default, rename = "error")]
+    pub error: Option<Value>,
+    #[serde(default)]
+    pub reply_to_task_id: Option<String>,
+    #[serde(default)]
+    pub cancel_requested: bool,
+    #[serde(default)]
+    pub routable: bool,
+    #[serde(default)]
+    pub created_at_ms: u64,
+    #[serde(default)]
+    pub updated_at_ms: u64,
+}
+
+mod de {
+    use serde::{Deserialize, Deserializer};
+    use serde_json::Value;
+
+    pub fn opt_string_or<'de, D>(d: D) -> Result<Option<String>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Ok(Option::<String>::deserialize(d).ok().flatten())
+    }
+
+    pub fn opt_result_summary<'de, D>(d: D) -> Result<Option<String>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let v = Option::<Value>::deserialize(d).ok().flatten();
+        Ok(v.as_ref()
+            .and_then(|v| v.get("summary"))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+            .or_else(|| v.as_ref().and_then(Value::as_str).map(ToOwned::to_owned)))
+    }
+}
+
+impl DelegationTaskView {
+    /// Error code from the raw error object, when present.
+    #[must_use]
+    pub fn error_code(&self) -> Option<&str> {
+        self.error
+            .as_ref()
+            .and_then(|e| e.get("code"))
+            .and_then(Value::as_str)
+    }
+
+    /// Error message from the raw error object, when present.
+    #[must_use]
+    pub fn error_message(&self) -> Option<&str> {
+        self.error
+            .as_ref()
+            .and_then(|e| e.get("message"))
+            .and_then(Value::as_str)
+    }
+}
+
+/// Async result of a souls/grants/delegations admin operation.
+#[derive(Debug, Clone)]
+pub enum SoulsEvent {
+    SoulCreated(SoulView),
+    SoulUpdated(SoulView),
+    SoulDeleted(SoulView),
+    GrantIssued(GrantView),
+    GrantRevoked(String),
+    DelegationSubmitted(DelegationTaskView),
+    DelegationCancelled(DelegationTaskView),
+    OpFailed {
+        op: &'static str,
+        code: i32,
+        message: String,
+    },
+}
+
+/// Short operator label for a souls admin error code (message stays server-authored).
+#[must_use]
+pub fn souls_error_label(code: i32) -> &'static str {
+    match code {
+        -32010 => "soul not found",
+        -32011 => "soul operation forbidden",
+        -32012 => "soul bound reached",
+        -32013 => "tenant mismatch",
+        -32014 => "default soul cannot be deleted",
+        -32015 => "stale grant or epoch",
+        -32020 => "delegation task not found",
+        -32601 => "method not supported by this gateway",
+        _ => "gateway error",
+    }
+}
+
+/// Inserts soul_id into JSON params when present (explicit routing, never implied).
+pub fn with_soul_id(mut params: Value, soul_id: Option<&str>) -> Value {
+    if let Some(s) = soul_id
+        && let Some(obj) = params.as_object_mut()
+    {
+        obj.insert("soul_id".to_owned(), json!(s));
+    }
+    params
+}
+
+fn decode_soul_page(v: &Value) -> ClientResult<SoulListPage> {
+    let souls: Vec<SoulSummary> =
+        serde_json::from_value(v.get("souls").cloned().unwrap_or(json!([])))
+            .map_err(|e| ClientError::server(format!("bad souls.list payload: {e}")))?;
+    Ok(SoulListPage {
+        default_soul_id: v
+            .get("default_soul_id")
+            .and_then(Value::as_str)
+            .unwrap_or("soul")
+            .to_owned(),
+        tenant_id: v
+            .get("tenant_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        souls,
+    })
+}
+
+fn decode_soul_view(v: &Value) -> ClientResult<SoulView> {
+    serde_json::from_value(v.clone())
+        .map_err(|e| ClientError::server(format!("bad soul view payload: {e}")))
+}
+
+fn decode_grant_view(v: &Value) -> ClientResult<GrantView> {
+    serde_json::from_value(v.clone())
+        .map_err(|e| ClientError::server(format!("bad grant payload: {e}")))
+}
+
+fn decode_grants(v: &Value) -> ClientResult<Vec<GrantView>> {
+    serde_json::from_value(v.get("grants").cloned().unwrap_or(json!([])))
+        .map_err(|e| ClientError::server(format!("bad grants payload: {e}")))
+}
+
+fn decode_task_view(v: &Value) -> ClientResult<DelegationTaskView> {
+    serde_json::from_value(v.clone())
+        .map_err(|e| ClientError::server(format!("bad delegation task payload: {e}")))
+}
+
+fn decode_tasks(v: &Value) -> ClientResult<Vec<DelegationTaskView>> {
+    serde_json::from_value(v.get("tasks").cloned().unwrap_or(json!([])))
+        .map_err(|e| ClientError::server(format!("bad delegations payload: {e}")))
 }
 
 /// Outcome of a gateway slash command.
@@ -156,23 +506,24 @@ pub trait GatewayClient: Send + Sync {
     fn approval_mac_key(&self) -> [u8; 32];
     /// Provider and model name for the background chat titler: the classify purpose's route,
     /// swapped live by `config.apply` (`None` when attached).
-    fn titler_route(&self) -> Option<(Arc<dyn ModelProvider>, String)>;
+    fn titler_route(&self, soul_id: Option<String>) -> Option<(Arc<dyn ModelProvider>, String)>;
     /// Makes simulated (lab) actors known to the valve; a no-op when attached.
-    fn register_actors(&self, actors: &[ActorId]);
+    fn register_actors(&self, soul_id: Option<String>, actors: &[ActorId]);
     /// Why the chat body is unavailable (attached while another TUI owns the terminal place).
     fn chat_unavailable_reason(&self) -> Option<String>;
     /// Writes a local log entry (masked, filed and pushed back as [`RuntimeEvent::Log`]).
     fn log(&self, level: RunLogLevel, source: &str, message: &str);
 
     fn status(&self) -> Fut<'_, ClientResult<Value>>;
-    fn config_get(&self) -> Fut<'_, ClientResult<Value>>;
+    fn config_get(&self, soul_id: Option<String>) -> Fut<'_, ClientResult<Value>>;
     /// `config.schema`: declarative configuration schema registry.
     fn config_schema(&self) -> Fut<'_, ClientResult<ConfigSchema>> {
         Box::pin(async move { Ok(monoharness_gateway::config_schema()) })
     }
     fn config_apply(&self, patch: Value) -> Fut<'_, ClientResult<Value>>;
     /// `config.reload`: reloads `monoharness.toml`, RBAC, plugins, and provider live without writing.
-    fn config_reload(&self) -> Fut<'_, ClientResult<Value>> {
+    fn config_reload(&self, soul_id: Option<String>) -> Fut<'_, ClientResult<Value>> {
+        let _ = soul_id;
         Box::pin(async move {
             Err(ClientError::server(
                 "config.reload: not supported by this client",
@@ -190,24 +541,38 @@ pub trait GatewayClient: Send + Sync {
         api_key: Option<String>,
     ) -> Fut<'_, ClientResult<Value>>;
     /// `secrets.set`: stores a provider key in `secrets.toml` (write-only).
-    fn secrets_set(&self, provider: String, api_key: String) -> Fut<'_, ClientResult<Value>>;
+    fn secrets_set(
+        &self,
+        provider: String,
+        api_key: String,
+        soul_id: Option<String>,
+    ) -> Fut<'_, ClientResult<Value>>;
     /// `usage.get`: tokens per purpose today, budget left and cost when priced.
-    fn usage_get(&self) -> Fut<'_, ClientResult<Value>>;
-    fn plugins_list(&self) -> Fut<'_, ClientResult<Vec<PluginInfo>>>;
-    fn plugins_start(&self, id: String) -> Fut<'_, ClientResult<()>>;
-    fn plugins_stop(&self, id: String) -> Fut<'_, ClientResult<()>>;
-    fn plugins_restart(&self, id: String) -> Fut<'_, ClientResult<()>>;
+    fn usage_get(&self, soul_id: Option<String>) -> Fut<'_, ClientResult<Value>>;
+    fn plugins_list(&self, soul_id: Option<String>) -> Fut<'_, ClientResult<Vec<PluginInfo>>>;
+    fn plugins_start(&self, soul_id: Option<String>, id: String) -> Fut<'_, ClientResult<()>>;
+    fn plugins_stop(&self, soul_id: Option<String>, id: String) -> Fut<'_, ClientResult<()>>;
+    fn plugins_restart(&self, soul_id: Option<String>, id: String) -> Fut<'_, ClientResult<()>>;
     /// Submits a turn; returns how many effects the owner step spawned.
-    fn submit_turn(&self, percept: Percept) -> Fut<'_, ClientResult<usize>>;
-    fn cancel_turn(&self) -> Fut<'_, ClientResult<bool>>;
-    fn events_since(&self, from: usize) -> Fut<'_, ClientResult<EventsPage>>;
+    fn submit_turn(
+        &self,
+        percept: Percept,
+        soul_id: Option<String>,
+    ) -> Fut<'_, ClientResult<usize>>;
+    fn cancel_turn(&self, soul_id: Option<String>) -> Fut<'_, ClientResult<bool>>;
+    fn events_since(
+        &self,
+        soul_id: Option<String>,
+        from: usize,
+    ) -> Fut<'_, ClientResult<EventsPage>>;
     fn resolve_approval(&self, params: ApprovalResolveParams) -> Fut<'_, ClientResult<()>>;
-    fn commands(&self) -> Fut<'_, ClientResult<Vec<CommandSpec>>>;
+    fn commands(&self, soul_id: Option<String>) -> Fut<'_, ClientResult<Vec<CommandSpec>>>;
     fn run_command(
         &self,
         raw: String,
         actor: Option<String>,
         place: Option<String>,
+        soul_id: Option<String>,
     ) -> Fut<'_, ClientResult<CommandReply>>;
     /// Stops what this client owns (hosting: plugins, socket, gateway; attached: the connection).
     fn shutdown(&self) -> Fut<'_, ()>;
@@ -216,12 +581,13 @@ pub trait GatewayClient: Send + Sync {
     /// Write-only: the value is never echoed back.
     fn secrets_set_named(
         &self,
+        soul_id: Option<String>,
         section: String,
         name: String,
         value: Option<String>,
     ) -> Fut<'_, ClientResult<Value>> {
         Box::pin(async move {
-            let _ = (section, name, value);
+            let _ = (soul_id, section, name, value);
             Err(ClientError::server(
                 "secrets.set: not supported by this client",
             ))
@@ -242,10 +608,11 @@ pub trait GatewayClient: Send + Sync {
     /// drafts arrive as `RuntimeEvent::Conv(ConvEvent::Preview(..))`. Returns the subscription id.
     fn preview_subscribe(
         &self,
+        soul_id: Option<String>,
         tx: mpsc::UnboundedSender<RuntimeEvent>,
     ) -> Fut<'_, ClientResult<u64>> {
         Box::pin(async move {
-            let _ = tx;
+            let _ = (soul_id, tx);
             Err(ClientError::server(
                 "preview.subscribe: not supported by this client",
             ))
@@ -259,16 +626,18 @@ pub trait GatewayClient: Send + Sync {
         })
     }
     /// Embeds `text` with the gateway's embedder (`None` without one), for chat-title topic shift.
-    fn embed_text(&self, text: String) -> Fut<'_, Option<Vec<f32>>> {
+    fn embed_text(&self, soul_id: Option<String>, text: String) -> Fut<'_, Option<Vec<f32>>> {
         Box::pin(async move {
-            let _ = text;
+            let _ = (soul_id, text);
             None
         })
     }
     /// Lists active and recent surface-agnostic interactions (`interactions.list`).
     fn interactions_list(
         &self,
+        soul_id: Option<String>,
     ) -> Fut<'_, ClientResult<Vec<monoharness_gateway::InteractionSession>>> {
+        let _ = soul_id;
         Box::pin(async move { Ok(Vec::new()) })
     }
     /// Submits a user response to an open interaction (`interactions.submit`).
@@ -286,6 +655,125 @@ pub trait GatewayClient: Send + Sync {
             let _ = id;
             Err(ClientError::server(
                 "interactions.cancel: not supported by this client",
+            ))
+        })
+    }
+    /// souls.list: tenant soul registry (default soul first-class; legacy gateways
+    /// answer -32601 and the TUI stays in single-soul mode).
+    fn souls_list(&self) -> Fut<'_, ClientResult<SoulListPage>> {
+        Box::pin(async move {
+            Err(ClientError::server(
+                "souls.list: not supported by this client",
+            ))
+        })
+    }
+    /// souls.get for one soul (summary + redacted config + epoch).
+    fn souls_get(&self, soul_id: String) -> Fut<'_, ClientResult<SoulView>> {
+        Box::pin(async move {
+            let _ = soul_id;
+            Err(ClientError::server(
+                "souls.get: not supported by this client",
+            ))
+        })
+    }
+    /// souls.create (idempotent by params.idempotency_key + requester).
+    fn souls_create(&self, params: CreateSoulParams) -> Fut<'_, ClientResult<SoulView>> {
+        Box::pin(async move {
+            let _ = params;
+            Err(ClientError::server(
+                "souls.create: not supported by this client",
+            ))
+        })
+    }
+    /// souls.update (audited, epoch-checked per-soul mutation path).
+    fn souls_update(&self, params: UpdateSoulParams) -> Fut<'_, ClientResult<SoulView>> {
+        Box::pin(async move {
+            let _ = params;
+            Err(ClientError::server(
+                "souls.update: not supported by this client",
+            ))
+        })
+    }
+    /// souls.delete (default soul always refused by the gateway).
+    fn souls_delete(&self, params: DeleteSoulParams) -> Fut<'_, ClientResult<SoulView>> {
+        Box::pin(async move {
+            let _ = params;
+            Err(ClientError::server(
+                "souls.delete: not supported by this client",
+            ))
+        })
+    }
+    /// souls.grant (owner-only issuance).
+    fn souls_grant(&self, params: GrantSoulParams) -> Fut<'_, ClientResult<GrantView>> {
+        Box::pin(async move {
+            let _ = params;
+            Err(ClientError::server(
+                "souls.grant: not supported by this client",
+            ))
+        })
+    }
+    /// souls.grant_revoke (owner-only).
+    fn souls_grant_revoke(&self, grant_id: String) -> Fut<'_, ClientResult<()>> {
+        Box::pin(async move {
+            let _ = grant_id;
+            Err(ClientError::server(
+                "souls.grant_revoke: not supported by this client",
+            ))
+        })
+    }
+    /// Grant list for the panel; gateways without it answer an error the panel shows
+    /// as explicitly unavailable (never fabricated rows).
+    fn souls_grants_list(
+        &self,
+        bot_soul_id: Option<String>,
+    ) -> Fut<'_, ClientResult<Vec<GrantView>>> {
+        Box::pin(async move {
+            let _ = bot_soul_id;
+            Err(ClientError::server(
+                "souls.grant_list: not supported by this client",
+            ))
+        })
+    }
+    /// delegations.submit (owner submits on behalf of sender_soul_id).
+    fn delegations_submit(
+        &self,
+        params: SubmitDelegationParams,
+    ) -> Fut<'_, ClientResult<DelegationTaskView>> {
+        Box::pin(async move {
+            let _ = params;
+            Err(ClientError::server(
+                "delegations.submit: not supported by this client",
+            ))
+        })
+    }
+    /// delegations.get (includes message/result text for authorized callers).
+    fn delegations_get(&self, task_id: String) -> Fut<'_, ClientResult<DelegationTaskView>> {
+        Box::pin(async move {
+            let _ = task_id;
+            Err(ClientError::server(
+                "delegations.get: not supported by this client",
+            ))
+        })
+    }
+    /// delegations.list scoped by soul_id when present.
+    fn delegations_list(
+        &self,
+        soul_id: Option<String>,
+        limit: u64,
+    ) -> Fut<'_, ClientResult<Vec<DelegationTaskView>>> {
+        Box::pin(async move {
+            let _ = (soul_id, limit);
+            Err(ClientError::server(
+                "delegations.list: not supported by this client",
+            ))
+        })
+    }
+    /// delegations.cancel.
+    fn delegations_cancel(&self, task_id: String) -> Fut<'_, ClientResult<DelegationTaskView>> {
+        Box::pin(async move {
+            let _ = task_id;
+            Err(ClientError::server(
+                "delegations.cancel: not supported by this client",
             ))
         })
     }
@@ -383,8 +871,9 @@ pub fn plugin_ui_state(state: PluginState, reason: Option<&str>, retrying: bool)
     }
 }
 
-fn plugin_event(ev: &PluginStateEvent) -> RuntimeEvent {
+fn plugin_event(ev: &PluginStateEvent, soul_id: Option<String>) -> RuntimeEvent {
     RuntimeEvent::PluginState {
+        soul_id,
         id: ev.id.clone(),
         state: plugin_ui_state(ev.state, ev.reason.as_deref(), ev.retry_at_ms.is_some()),
     }
@@ -536,6 +1025,7 @@ pub fn handle_tui_waist2_line(
                     text,
                     duration_ms: 0,
                     action_id: Some(params.action_id.as_str().to_owned()),
+                    soul_id: payload_soul_id(params.payload.as_bytes()),
                 });
                 (
                     true,
@@ -555,6 +1045,10 @@ pub fn handle_tui_waist2_line(
             } else if params.capability_id.as_str() == CAPABILITY_APPROVAL_PROMPT {
                 match serde_json::from_slice::<ApprovalPromptRequest>(params.payload.as_bytes()) {
                     Ok(prompt) => {
+                        let raw: Value = serde_json::from_slice(params.payload.as_bytes())
+                            .unwrap_or(Value::Null);
+                        let jstr =
+                            |k: &str| raw.get(k).and_then(Value::as_str).map(ToOwned::to_owned);
                         let _ = tx.send(RuntimeEvent::ApprovalPrompt(PendingApprovalCard {
                             action_id: prompt.action_id,
                             h_act: prompt.h_act,
@@ -562,6 +1056,9 @@ pub fn handle_tui_waist2_line(
                             capability_id: prompt.capability_id.as_str().to_owned(),
                             summary: prompt.summary,
                             selected_approve: true,
+                            soul_id: jstr("soul_id"),
+                            operation: jstr("operation"),
+                            target_soul_id: jstr("target_soul_id"),
                         }));
                         (
                             true,
@@ -634,6 +1131,29 @@ pub fn handle_tui_waist2_line(
 
 fn serialize_waist2_err(id: RpcId, err: Waist2Error) -> Option<String> {
     serde_json::to_string(&Waist2Response::<Value>::err(Some(id), err)).ok()
+}
+
+/// Owning soul tagged in a gateway-generated body payload (additive JSON; the Waist-2
+/// envelope is unchanged). None on legacy payloads.
+fn payload_soul_id(bytes: &[u8]) -> Option<String> {
+    let v: Value = serde_json::from_slice(bytes).ok()?;
+    json_soul_id(&v)
+}
+
+/// soul_id from a notification/payload JSON value (top level or one nesting level, for
+/// externally-tagged preview events).
+fn json_soul_id(v: &Value) -> Option<String> {
+    if let Some(s) = v.get("soul_id").and_then(Value::as_str) {
+        return Some(s.to_owned());
+    }
+    if let Some(obj) = v.as_object() {
+        for val in obj.values() {
+            if let Some(s) = val.get("soul_id").and_then(Value::as_str) {
+                return Some(s.to_owned());
+            }
+        }
+    }
+    None
 }
 
 fn extract_chat_speak_text(bytes: &[u8]) -> String {
@@ -713,7 +1233,7 @@ impl InProcessClient {
             loop {
                 match plugin_rx.recv().await {
                     Ok(ev) => {
-                        if txp.send(plugin_event(&ev)).is_err() {
+                        if txp.send(plugin_event(&ev, None)).is_err() {
                             break;
                         }
                     }
@@ -793,11 +1313,24 @@ impl GatewayClient for InProcessClient {
         self.mac_key
     }
 
-    fn titler_route(&self) -> Option<(Arc<dyn ModelProvider>, String)> {
+    fn titler_route(&self, soul_id: Option<String>) -> Option<(Arc<dyn ModelProvider>, String)> {
+        // Per-soul classify routes are not exposed by the gateway handle yet; only the
+        // default soul (or legacy no-soul callers) gets a titler route.
+        if let Some(s) = &soul_id {
+            let page = self
+                .owner
+                .souls_list()
+                .ok()
+                .and_then(|v| decode_soul_page(&v).ok());
+            if page.as_ref().is_none_or(|p| p.default_soul_id != *s) {
+                return None;
+            }
+        }
         Some(self.handle.metered_classify_route())
     }
 
-    fn register_actors(&self, actors: &[ActorId]) {
+    fn register_actors(&self, soul_id: Option<String>, actors: &[ActorId]) {
+        let _ = soul_id;
         let mut guard = self.dynamic_actors.lock().expect("dynamic actors lock");
         for a in actors {
             guard.insert(a.clone());
@@ -816,8 +1349,13 @@ impl GatewayClient for InProcessClient {
         Box::pin(async move { Ok(self.owner.status()) })
     }
 
-    fn config_get(&self) -> Fut<'_, ClientResult<Value>> {
-        Box::pin(async move { self.owner.config_get() })
+    fn config_get(&self, soul_id: Option<String>) -> Fut<'_, ClientResult<Value>> {
+        Box::pin(async move {
+            match soul_id {
+                Some(id) => self.owner.config_get_soul(&json!({ "soul_id": id })),
+                None => self.owner.config_get(),
+            }
+        })
     }
 
     fn config_schema(&self) -> Fut<'_, ClientResult<ConfigSchema>> {
@@ -834,7 +1372,8 @@ impl GatewayClient for InProcessClient {
         })
     }
 
-    fn config_reload(&self) -> Fut<'_, ClientResult<Value>> {
+    fn config_reload(&self, soul_id: Option<String>) -> Fut<'_, ClientResult<Value>> {
+        let _ = soul_id;
         Box::pin(async move {
             let report = self.owner.config_reload().await?;
             Ok(json!({ "ok": true, "reloaded": report }))
@@ -861,43 +1400,61 @@ impl GatewayClient for InProcessClient {
         })
     }
 
-    fn secrets_set(&self, provider: String, api_key: String) -> Fut<'_, ClientResult<Value>> {
+    fn secrets_set(
+        &self,
+        provider: String,
+        api_key: String,
+        soul_id: Option<String>,
+    ) -> Fut<'_, ClientResult<Value>> {
+        let _ = soul_id;
         Box::pin(async move { self.owner.secrets_set(&provider, &api_key).await })
     }
 
-    fn usage_get(&self) -> Fut<'_, ClientResult<Value>> {
+    fn usage_get(&self, soul_id: Option<String>) -> Fut<'_, ClientResult<Value>> {
+        let _ = soul_id;
         Box::pin(async move { Ok(self.owner.usage_get()) })
     }
 
     fn secrets_set_named(
         &self,
+        soul_id: Option<String>,
         section: String,
         name: String,
         value: Option<String>,
     ) -> Fut<'_, ClientResult<Value>> {
+        let _ = soul_id;
         Box::pin(async move {
             self.owner
                 .secrets_set_named(&section, &name, value.as_deref())
         })
     }
 
-    fn plugins_list(&self) -> Fut<'_, ClientResult<Vec<PluginInfo>>> {
+    fn plugins_list(&self, soul_id: Option<String>) -> Fut<'_, ClientResult<Vec<PluginInfo>>> {
+        let _ = soul_id;
         Box::pin(async move { Ok(self.owner.supervisor().list()) })
     }
 
-    fn plugins_start(&self, id: String) -> Fut<'_, ClientResult<()>> {
+    fn plugins_start(&self, soul_id: Option<String>, id: String) -> Fut<'_, ClientResult<()>> {
+        let _ = soul_id;
         Box::pin(async move { self.owner.plugins_start(&id).await })
     }
 
-    fn plugins_stop(&self, id: String) -> Fut<'_, ClientResult<()>> {
+    fn plugins_stop(&self, soul_id: Option<String>, id: String) -> Fut<'_, ClientResult<()>> {
+        let _ = soul_id;
         Box::pin(async move { self.owner.plugins_stop(&id).await })
     }
 
-    fn plugins_restart(&self, id: String) -> Fut<'_, ClientResult<()>> {
+    fn plugins_restart(&self, soul_id: Option<String>, id: String) -> Fut<'_, ClientResult<()>> {
+        let _ = soul_id;
         Box::pin(async move { self.owner.plugins_restart(&id).await })
     }
 
-    fn submit_turn(&self, percept: Percept) -> Fut<'_, ClientResult<usize>> {
+    fn submit_turn(
+        &self,
+        percept: Percept,
+        soul_id: Option<String>,
+    ) -> Fut<'_, ClientResult<usize>> {
+        let _ = soul_id;
         Box::pin(async move {
             let v = self.owner.turn_submit_percept(percept).await?;
             Ok(v.get("effects_spawned")
@@ -906,7 +1463,8 @@ impl GatewayClient for InProcessClient {
         })
     }
 
-    fn cancel_turn(&self) -> Fut<'_, ClientResult<bool>> {
+    fn cancel_turn(&self, soul_id: Option<String>) -> Fut<'_, ClientResult<bool>> {
+        let _ = soul_id;
         Box::pin(async move {
             Ok(self
                 .owner
@@ -917,7 +1475,12 @@ impl GatewayClient for InProcessClient {
         })
     }
 
-    fn events_since(&self, from: usize) -> Fut<'_, ClientResult<EventsPage>> {
+    fn events_since(
+        &self,
+        soul_id: Option<String>,
+        from: usize,
+    ) -> Fut<'_, ClientResult<EventsPage>> {
+        let _ = soul_id;
         Box::pin(async move { decode_events_page(&self.owner.events_since(from).await?) })
     }
 
@@ -927,7 +1490,9 @@ impl GatewayClient for InProcessClient {
 
     fn interactions_list(
         &self,
+        soul_id: Option<String>,
     ) -> Fut<'_, ClientResult<Vec<monoharness_gateway::InteractionSession>>> {
+        let _ = soul_id;
         Box::pin(async move { Ok(self.owner.interactions().list()) })
     }
 
@@ -939,7 +1504,8 @@ impl GatewayClient for InProcessClient {
         Box::pin(async move { self.owner.interactions_cancel(&id) })
     }
 
-    fn commands(&self) -> Fut<'_, ClientResult<Vec<CommandSpec>>> {
+    fn commands(&self, soul_id: Option<String>) -> Fut<'_, ClientResult<Vec<CommandSpec>>> {
+        let _ = soul_id;
         Box::pin(async move { decode_commands(&self.owner.commands_list()) })
     }
 
@@ -948,7 +1514,9 @@ impl GatewayClient for InProcessClient {
         raw: String,
         actor: Option<String>,
         place: Option<String>,
+        soul_id: Option<String>,
     ) -> Fut<'_, ClientResult<CommandReply>> {
+        let _ = soul_id;
         Box::pin(async move {
             Ok(decode_command_reply(
                 &self
@@ -978,6 +1546,7 @@ impl GatewayClient for InProcessClient {
 
     fn preview_subscribe(
         &self,
+        soul_id: Option<String>,
         tx: mpsc::UnboundedSender<RuntimeEvent>,
     ) -> Fut<'_, ClientResult<u64>> {
         Box::pin(async move {
@@ -986,7 +1555,10 @@ impl GatewayClient for InProcessClient {
             let task = tokio::spawn(async move {
                 while let Some(ev) = sub.recv().await {
                     if tx
-                        .send(RuntimeEvent::Conv(crate::conv::ConvEvent::Preview(ev)))
+                        .send(RuntimeEvent::Conv(crate::conv::ConvEvent::Preview {
+                            soul_id: soul_id.clone(),
+                            event: ev,
+                        }))
                         .is_err()
                     {
                         break;
@@ -1017,13 +1589,118 @@ impl GatewayClient for InProcessClient {
         })
     }
 
-    fn embed_text(&self, text: String) -> Fut<'_, Option<Vec<f32>>> {
+    fn embed_text(&self, soul_id: Option<String>, text: String) -> Fut<'_, Option<Vec<f32>>> {
+        if let Some(s) = &soul_id {
+            let page = self
+                .owner
+                .souls_list()
+                .ok()
+                .and_then(|v| decode_soul_page(&v).ok());
+            if page.as_ref().is_none_or(|p| p.default_soul_id != *s) {
+                return Box::pin(async move { None });
+            }
+        }
         Box::pin(async move {
             let pq = self.handle.pre_queue_service()?.clone();
             tokio::task::spawn_blocking(move || pq.embed_text_blocking(&text))
                 .await
                 .ok()
                 .flatten()
+        })
+    }
+
+    fn souls_list(&self) -> Fut<'_, ClientResult<SoulListPage>> {
+        Box::pin(async move { decode_soul_page(&self.owner.souls_list()?) })
+    }
+
+    fn souls_get(&self, soul_id: String) -> Fut<'_, ClientResult<SoulView>> {
+        Box::pin(
+            async move { decode_soul_view(&self.owner.souls_get(&json!({ "soul_id": soul_id }))?) },
+        )
+    }
+
+    fn souls_create(&self, params: CreateSoulParams) -> Fut<'_, ClientResult<SoulView>> {
+        Box::pin(async move {
+            let v = serde_json::to_value(&params)
+                .map_err(|e| ClientError::server(format!("encode souls.create: {e}")))?;
+            decode_soul_view(&self.owner.souls_create(&v)?)
+        })
+    }
+
+    fn souls_update(&self, params: UpdateSoulParams) -> Fut<'_, ClientResult<SoulView>> {
+        Box::pin(async move {
+            let v = serde_json::to_value(&params)
+                .map_err(|e| ClientError::server(format!("encode souls.update: {e}")))?;
+            decode_soul_view(&self.owner.souls_update(&v)?)
+        })
+    }
+
+    fn souls_delete(&self, params: DeleteSoulParams) -> Fut<'_, ClientResult<SoulView>> {
+        Box::pin(async move {
+            let v = serde_json::to_value(&params)
+                .map_err(|e| ClientError::server(format!("encode souls.delete: {e}")))?;
+            decode_soul_view(&self.owner.souls_delete(&v)?)
+        })
+    }
+
+    fn souls_grant(&self, params: GrantSoulParams) -> Fut<'_, ClientResult<GrantView>> {
+        Box::pin(async move {
+            let v = serde_json::to_value(&params)
+                .map_err(|e| ClientError::server(format!("encode souls.grant: {e}")))?;
+            decode_grant_view(&self.owner.souls_grant(&v)?)
+        })
+    }
+
+    fn souls_grant_revoke(&self, grant_id: String) -> Fut<'_, ClientResult<()>> {
+        Box::pin(async move {
+            self.owner
+                .souls_grant_revoke(&json!({ "grant_id": grant_id }))
+                .map(|_| ())
+        })
+    }
+
+    fn souls_grants_list(
+        &self,
+        _bot_soul_id: Option<String>,
+    ) -> Fut<'_, ClientResult<Vec<GrantView>>> {
+        Box::pin(async move { decode_grants(&self.owner.souls_grant_list()?) })
+    }
+
+    fn delegations_submit(
+        &self,
+        params: SubmitDelegationParams,
+    ) -> Fut<'_, ClientResult<DelegationTaskView>> {
+        Box::pin(async move {
+            let v = serde_json::to_value(&params)
+                .map_err(|e| ClientError::server(format!("encode delegations.submit: {e}")))?;
+            decode_task_view(&self.owner.delegations_submit(&v).await?)
+        })
+    }
+
+    fn delegations_get(&self, task_id: String) -> Fut<'_, ClientResult<DelegationTaskView>> {
+        Box::pin(async move {
+            decode_task_view(&self.owner.delegations_get(&json!({ "task_id": task_id }))?)
+        })
+    }
+
+    fn delegations_list(
+        &self,
+        soul_id: Option<String>,
+        limit: u64,
+    ) -> Fut<'_, ClientResult<Vec<DelegationTaskView>>> {
+        Box::pin(async move {
+            let p = with_soul_id(json!({ "limit": limit }), soul_id.as_deref());
+            decode_tasks(&self.owner.delegations_list(&p)?)
+        })
+    }
+
+    fn delegations_cancel(&self, task_id: String) -> Fut<'_, ClientResult<DelegationTaskView>> {
+        Box::pin(async move {
+            decode_task_view(
+                &self
+                    .owner
+                    .delegations_cancel(&json!({ "task_id": task_id }))?,
+            )
         })
     }
 
@@ -1115,13 +1792,24 @@ impl SocketClient {
                     let params = v.get("params").cloned().unwrap_or(Value::Null);
                     let ev = match method {
                         "logs.entry" => serde_json::from_value(params).ok().map(RuntimeEvent::Log),
-                        "plugins.state" => serde_json::from_value::<PluginStateEvent>(params)
-                            .ok()
-                            .map(|e| plugin_event(&e)),
+                        "plugins.state" => {
+                            let soul = json_soul_id(&params);
+                            serde_json::from_value::<PluginStateEvent>(params)
+                                .ok()
+                                .map(|e| plugin_event(&e, soul))
+                        }
                         "cues.event" => serde_json::from_value(params).ok().map(RuntimeEvent::Cue),
-                        "preview.event" => serde_json::from_value::<PreviewEvent>(params)
-                            .ok()
-                            .map(|e| RuntimeEvent::Conv(crate::conv::ConvEvent::Preview(e))),
+                        "preview.event" => {
+                            let soul = json_soul_id(&params);
+                            serde_json::from_value::<PreviewEvent>(params)
+                                .ok()
+                                .map(|e| {
+                                    RuntimeEvent::Conv(crate::conv::ConvEvent::Preview {
+                                        soul_id: soul,
+                                        event: e,
+                                    })
+                                })
+                        }
                         _ => None,
                     };
                     if let Some(ev) = ev {
@@ -1310,11 +1998,11 @@ impl GatewayClient for SocketClient {
         self.mac_key
     }
 
-    fn titler_route(&self) -> Option<(Arc<dyn ModelProvider>, String)> {
+    fn titler_route(&self, _soul_id: Option<String>) -> Option<(Arc<dyn ModelProvider>, String)> {
         None
     }
 
-    fn register_actors(&self, _actors: &[ActorId]) {}
+    fn register_actors(&self, _soul_id: Option<String>, _actors: &[ActorId]) {}
 
     fn chat_unavailable_reason(&self) -> Option<String> {
         self.chat_error.clone()
@@ -1328,8 +2016,11 @@ impl GatewayClient for SocketClient {
         Box::pin(async move { self.call("status", json!({})).await })
     }
 
-    fn config_get(&self) -> Fut<'_, ClientResult<Value>> {
-        Box::pin(async move { self.call("config.get", json!({})).await })
+    fn config_get(&self, soul_id: Option<String>) -> Fut<'_, ClientResult<Value>> {
+        Box::pin(async move {
+            self.call("config.get", with_soul_id(json!({}), soul_id.as_deref()))
+                .await
+        })
     }
 
     fn config_schema(&self) -> Fut<'_, ClientResult<ConfigSchema>> {
@@ -1348,8 +2039,11 @@ impl GatewayClient for SocketClient {
         Box::pin(async move { self.call("config.apply", json!({ "patch": patch })).await })
     }
 
-    fn config_reload(&self) -> Fut<'_, ClientResult<Value>> {
-        Box::pin(async move { self.call("config.reload", json!({})).await })
+    fn config_reload(&self, soul_id: Option<String>) -> Fut<'_, ClientResult<Value>> {
+        Box::pin(async move {
+            self.call("config.reload", with_soul_id(json!({}), soul_id.as_deref()))
+                .await
+        })
     }
 
     fn providers_list(&self) -> Fut<'_, ClientResult<Value>> {
@@ -1380,22 +2074,34 @@ impl GatewayClient for SocketClient {
         })
     }
 
-    fn secrets_set(&self, provider: String, api_key: String) -> Fut<'_, ClientResult<Value>> {
+    fn secrets_set(
+        &self,
+        provider: String,
+        api_key: String,
+        soul_id: Option<String>,
+    ) -> Fut<'_, ClientResult<Value>> {
         Box::pin(async move {
             self.call(
                 "secrets.set",
-                json!({ "provider": provider, "api_key": api_key }),
+                with_soul_id(
+                    json!({ "provider": provider, "api_key": api_key }),
+                    soul_id.as_deref(),
+                ),
             )
             .await
         })
     }
 
-    fn usage_get(&self) -> Fut<'_, ClientResult<Value>> {
-        Box::pin(async move { self.call("usage.get", json!({})).await })
+    fn usage_get(&self, soul_id: Option<String>) -> Fut<'_, ClientResult<Value>> {
+        Box::pin(async move {
+            self.call("usage.get", with_soul_id(json!({}), soul_id.as_deref()))
+                .await
+        })
     }
 
     fn secrets_set_named(
         &self,
+        soul_id: Option<String>,
         section: String,
         name: String,
         value: Option<String>,
@@ -1406,54 +2112,79 @@ impl GatewayClient for SocketClient {
             } else {
                 json!({ "key": name, "value": value })
             };
-            self.call("secrets.set", params).await
-        })
-    }
-
-    fn plugins_list(&self) -> Fut<'_, ClientResult<Vec<PluginInfo>>> {
-        Box::pin(async move { decode_plugins(&self.call("plugins.list", json!({})).await?) })
-    }
-
-    fn plugins_start(&self, id: String) -> Fut<'_, ClientResult<()>> {
-        Box::pin(async move {
-            self.call("plugins.start", json!({ "id": id }))
+            self.call("secrets.set", with_soul_id(params, soul_id.as_deref()))
                 .await
-                .map(|_| ())
         })
     }
 
-    fn plugins_stop(&self, id: String) -> Fut<'_, ClientResult<()>> {
+    fn plugins_list(&self, soul_id: Option<String>) -> Fut<'_, ClientResult<Vec<PluginInfo>>> {
         Box::pin(async move {
-            self.call("plugins.stop", json!({ "id": id }))
-                .await
-                .map(|_| ())
+            decode_plugins(
+                &self
+                    .call("plugins.list", with_soul_id(json!({}), soul_id.as_deref()))
+                    .await?,
+            )
         })
     }
 
-    fn plugins_restart(&self, id: String) -> Fut<'_, ClientResult<()>> {
+    fn plugins_start(&self, soul_id: Option<String>, id: String) -> Fut<'_, ClientResult<()>> {
         Box::pin(async move {
-            self.call("plugins.restart", json!({ "id": id }))
-                .await
-                .map(|_| ())
+            self.call(
+                "plugins.start",
+                with_soul_id(json!({ "id": id }), soul_id.as_deref()),
+            )
+            .await
+            .map(|_| ())
         })
     }
 
-    fn submit_turn(&self, percept: Percept) -> Fut<'_, ClientResult<usize>> {
+    fn plugins_stop(&self, soul_id: Option<String>, id: String) -> Fut<'_, ClientResult<()>> {
+        Box::pin(async move {
+            self.call(
+                "plugins.stop",
+                with_soul_id(json!({ "id": id }), soul_id.as_deref()),
+            )
+            .await
+            .map(|_| ())
+        })
+    }
+
+    fn plugins_restart(&self, soul_id: Option<String>, id: String) -> Fut<'_, ClientResult<()>> {
+        Box::pin(async move {
+            self.call(
+                "plugins.restart",
+                with_soul_id(json!({ "id": id }), soul_id.as_deref()),
+            )
+            .await
+            .map(|_| ())
+        })
+    }
+
+    fn submit_turn(
+        &self,
+        percept: Percept,
+        soul_id: Option<String>,
+    ) -> Fut<'_, ClientResult<usize>> {
         Box::pin(async move {
             self.await_chat_body().await;
             let p = serde_json::to_value(&percept)
                 .map_err(|e| ClientError::server(format!("failed to encode percept: {e}")))?;
-            let v = self.call("turn.submit", json!({ "percept": p })).await?;
+            let v = self
+                .call(
+                    "turn.submit",
+                    with_soul_id(json!({ "percept": p }), soul_id.as_deref()),
+                )
+                .await?;
             Ok(v.get("effects_spawned")
                 .and_then(Value::as_u64)
                 .map_or(0, |n| n as usize))
         })
     }
 
-    fn cancel_turn(&self) -> Fut<'_, ClientResult<bool>> {
+    fn cancel_turn(&self, soul_id: Option<String>) -> Fut<'_, ClientResult<bool>> {
         Box::pin(async move {
             Ok(self
-                .call("turn.cancel", json!({}))
+                .call("turn.cancel", with_soul_id(json!({}), soul_id.as_deref()))
                 .await?
                 .get("cancelled")
                 .and_then(Value::as_bool)
@@ -1461,9 +2192,20 @@ impl GatewayClient for SocketClient {
         })
     }
 
-    fn events_since(&self, from: usize) -> Fut<'_, ClientResult<EventsPage>> {
+    fn events_since(
+        &self,
+        soul_id: Option<String>,
+        from: usize,
+    ) -> Fut<'_, ClientResult<EventsPage>> {
         Box::pin(async move {
-            decode_events_page(&self.call("events.since", json!({ "from": from })).await?)
+            decode_events_page(
+                &self
+                    .call(
+                        "events.since",
+                        with_soul_id(json!({ "from": from }), soul_id.as_deref()),
+                    )
+                    .await?,
+            )
         })
     }
 
@@ -1477,9 +2219,15 @@ impl GatewayClient for SocketClient {
 
     fn interactions_list(
         &self,
+        soul_id: Option<String>,
     ) -> Fut<'_, ClientResult<Vec<monoharness_gateway::InteractionSession>>> {
         Box::pin(async move {
-            let v = self.call("interactions.list", json!({})).await?;
+            let v = self
+                .call(
+                    "interactions.list",
+                    with_soul_id(json!({}), soul_id.as_deref()),
+                )
+                .await?;
             let list: Vec<monoharness_gateway::InteractionSession> = v
                 .get("interactions")
                 .cloned()
@@ -1497,8 +2245,14 @@ impl GatewayClient for SocketClient {
         Box::pin(async move { self.call("interactions.cancel", json!({ "id": id })).await })
     }
 
-    fn commands(&self) -> Fut<'_, ClientResult<Vec<CommandSpec>>> {
-        Box::pin(async move { decode_commands(&self.call("commands.list", json!({})).await?) })
+    fn commands(&self, soul_id: Option<String>) -> Fut<'_, ClientResult<Vec<CommandSpec>>> {
+        Box::pin(async move {
+            decode_commands(
+                &self
+                    .call("commands.list", with_soul_id(json!({}), soul_id.as_deref()))
+                    .await?,
+            )
+        })
     }
 
     fn run_command(
@@ -1506,13 +2260,17 @@ impl GatewayClient for SocketClient {
         raw: String,
         actor: Option<String>,
         place: Option<String>,
+        soul_id: Option<String>,
     ) -> Fut<'_, ClientResult<CommandReply>> {
         Box::pin(async move {
             Ok(decode_command_reply(
                 &self
                     .call(
                         "commands.run",
-                        json!({ "text": raw, "actor": actor, "place": place }),
+                        with_soul_id(
+                            json!({ "text": raw, "actor": actor, "place": place }),
+                            soul_id.as_deref(),
+                        ),
                     )
                     .await?,
             ))
@@ -1525,12 +2283,18 @@ impl GatewayClient for SocketClient {
 
     fn preview_subscribe(
         &self,
+        soul_id: Option<String>,
         tx: mpsc::UnboundedSender<RuntimeEvent>,
     ) -> Fut<'_, ClientResult<u64>> {
         Box::pin(async move {
-            // Drafts arrive on this connection as `preview.event` notifications (see the reader).
+            // Drafts arrive on this connection as preview.event notifications (see the reader).
             let _ = tx;
-            let v = self.call("preview.subscribe", json!({})).await?;
+            let v = self
+                .call(
+                    "preview.subscribe",
+                    with_soul_id(json!({}), soul_id.as_deref()),
+                )
+                .await?;
             v.get("subscription")
                 .and_then(Value::as_u64)
                 .ok_or_else(|| ClientError::server("preview.subscribe: no subscription id"))
@@ -1542,6 +2306,124 @@ impl GatewayClient for SocketClient {
             self.call("preview.unsubscribe", json!({ "subscription": id }))
                 .await
                 .map(|_| ())
+        })
+    }
+
+    fn souls_list(&self) -> Fut<'_, ClientResult<SoulListPage>> {
+        Box::pin(async move { decode_soul_page(&self.call("souls.list", json!({})).await?) })
+    }
+
+    fn souls_get(&self, soul_id: String) -> Fut<'_, ClientResult<SoulView>> {
+        Box::pin(async move {
+            decode_soul_view(
+                &self
+                    .call("souls.get", json!({ "soul_id": soul_id }))
+                    .await?,
+            )
+        })
+    }
+
+    fn souls_create(&self, params: CreateSoulParams) -> Fut<'_, ClientResult<SoulView>> {
+        Box::pin(async move {
+            let v = serde_json::to_value(&params)
+                .map_err(|e| ClientError::server(format!("encode souls.create: {e}")))?;
+            decode_soul_view(&self.call("souls.create", v).await?)
+        })
+    }
+
+    fn souls_update(&self, params: UpdateSoulParams) -> Fut<'_, ClientResult<SoulView>> {
+        Box::pin(async move {
+            let v = serde_json::to_value(&params)
+                .map_err(|e| ClientError::server(format!("encode souls.update: {e}")))?;
+            decode_soul_view(&self.call("souls.update", v).await?)
+        })
+    }
+
+    fn souls_delete(&self, params: DeleteSoulParams) -> Fut<'_, ClientResult<SoulView>> {
+        Box::pin(async move {
+            let v = serde_json::to_value(&params)
+                .map_err(|e| ClientError::server(format!("encode souls.delete: {e}")))?;
+            decode_soul_view(&self.call("souls.delete", v).await?)
+        })
+    }
+
+    fn souls_grant(&self, params: GrantSoulParams) -> Fut<'_, ClientResult<GrantView>> {
+        Box::pin(async move {
+            let v = serde_json::to_value(&params)
+                .map_err(|e| ClientError::server(format!("encode souls.grant: {e}")))?;
+            decode_grant_view(&self.call("souls.grant", v).await?)
+        })
+    }
+
+    fn souls_grant_revoke(&self, grant_id: String) -> Fut<'_, ClientResult<()>> {
+        Box::pin(async move {
+            self.call("souls.grant_revoke", json!({ "grant_id": grant_id }))
+                .await
+                .map(|_| ())
+        })
+    }
+
+    fn souls_grants_list(
+        &self,
+        bot_soul_id: Option<String>,
+    ) -> Fut<'_, ClientResult<Vec<GrantView>>> {
+        Box::pin(async move {
+            decode_grants(
+                &self
+                    .call(
+                        "souls.grant_list",
+                        with_soul_id(json!({}), bot_soul_id.as_deref()),
+                    )
+                    .await?,
+            )
+        })
+    }
+
+    fn delegations_submit(
+        &self,
+        params: SubmitDelegationParams,
+    ) -> Fut<'_, ClientResult<DelegationTaskView>> {
+        Box::pin(async move {
+            let v = serde_json::to_value(&params)
+                .map_err(|e| ClientError::server(format!("encode delegations.submit: {e}")))?;
+            decode_task_view(&self.call("delegations.submit", v).await?)
+        })
+    }
+
+    fn delegations_get(&self, task_id: String) -> Fut<'_, ClientResult<DelegationTaskView>> {
+        Box::pin(async move {
+            decode_task_view(
+                &self
+                    .call("delegations.get", json!({ "task_id": task_id }))
+                    .await?,
+            )
+        })
+    }
+
+    fn delegations_list(
+        &self,
+        soul_id: Option<String>,
+        limit: u64,
+    ) -> Fut<'_, ClientResult<Vec<DelegationTaskView>>> {
+        Box::pin(async move {
+            decode_tasks(
+                &self
+                    .call(
+                        "delegations.list",
+                        with_soul_id(json!({ "limit": limit }), soul_id.as_deref()),
+                    )
+                    .await?,
+            )
+        })
+    }
+
+    fn delegations_cancel(&self, task_id: String) -> Fut<'_, ClientResult<DelegationTaskView>> {
+        Box::pin(async move {
+            decode_task_view(
+                &self
+                    .call("delegations.cancel", json!({ "task_id": task_id }))
+                    .await?,
+            )
         })
     }
 

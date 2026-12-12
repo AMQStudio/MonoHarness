@@ -10,3 +10,4 @@ mod overlay_focus;
 mod paste_sanitization;
 mod rbac_toggle_matrix;
 mod settings_labels;
+mod souls;

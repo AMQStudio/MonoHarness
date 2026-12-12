@@ -180,6 +180,46 @@ pub fn spawn_wait_cue_monitor(
     guard
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::VirtualClock;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    /// Regression: same check-then-register lost-wakeup pattern as
+    /// `VirtualClock::sleep_until` — `done` set + notify racing the check
+    /// must always be observed promptly, never park until the deadline.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn wait_until_or_cancelled_concurrent_notify_never_lost() {
+        for _ in 0..200 {
+            let clock = Arc::new(VirtualClock::new(Time::from_millis(0)));
+            let done = Arc::new(AtomicBool::new(false));
+            let notify = Arc::new(Notify::new());
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let (done2, notify2, clock2, b2) = (
+                Arc::clone(&done),
+                Arc::clone(&notify),
+                Arc::clone(&clock) as Arc<dyn Clock>,
+                Arc::clone(&barrier),
+            );
+            let waiter = tokio::spawn(async move {
+                b2.wait();
+                wait_until_or_cancelled(&*clock2, Time::from_millis(3_600_000), &done2, &notify2)
+                    .await
+            });
+            barrier.wait();
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            notify.notify_waiters();
+            let cancelled = tokio::time::timeout(Duration::from_secs(2), waiter)
+                .await
+                .expect("wait_until_or_cancelled lost wakeup")
+                .expect("waiter panicked");
+            assert!(!cancelled, "done-set waiter must report cancelled");
+        }
+    }
+}
+
 async fn wait_until_or_cancelled(
     clock: &dyn Clock,
     deadline: Time,
@@ -187,7 +227,12 @@ async fn wait_until_or_cancelled(
     notify: &Notify,
 ) -> bool {
     loop {
+        // Register before checking `done` (same lost-wakeup pattern as
+        // VirtualClock::sleep_until): a notify between check and poll of a
+        // fresh `notified()` future would otherwise be lost forever.
         let notified = notify.notified();
+        tokio::pin!(notified);
+        let _ = notified.as_mut().enable();
         if done.load(std::sync::atomic::Ordering::SeqCst) {
             return false;
         }

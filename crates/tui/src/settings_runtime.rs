@@ -1,6 +1,7 @@
 //! Async side of `/settings`: every write goes through the gateway client (`config.apply`,
 //! `secrets.set`, `plugins.*`) so an attached TUI edits the daemon exactly like a hosting one.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use monoharness_gateway::ConfigSchema;
@@ -14,27 +15,35 @@ use crate::pairing::{PairCommand, PairingEvent, run_pairing};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingsAction {
     /// `config.apply` with a merge patch; `ok` is the toast on success.
-    Apply { patch: Value, ok: String },
+    /// `soul_id == None` is the legacy default-soul path; `Some(_)` routes through
+    /// the audited, epoch-checked souls.update instead.
+    Apply {
+        soul_id: Option<String>,
+        expected_epoch: Option<u64>,
+        patch: Value,
+        ok: String,
+    },
     /// `secrets.set` (`section` is `env` or `top`); `None` removes the secret. The value is
     /// never echoed back or logged.
     Secret {
+        soul_id: Option<String>,
         section: String,
         name: String,
         value: Option<SecretText>,
         ok: String,
     },
     /// `plugins.restart`.
-    RestartPlugin(String),
+    RestartPlugin { soul_id: Option<String>, id: String },
     /// Starts the pairing subprocess and streams its output.
     StartPairing(PairCommand),
     /// Cancels a running pairing.
     CancelPairing,
     /// Reads the capability ids of connected bodies and the actors seen in the event log for the
     /// RBAC pickers.
-    LoadRbacHints,
+    LoadRbacHints { soul_id: Option<String> },
     /// Reads the live gateway configuration snapshot (`config.get`) so attached TUIs match the
     /// daemon.
-    LoadConfigSnapshot,
+    LoadConfigSnapshot { soul_id: Option<String> },
     /// Fetches the declarative configuration schema (`config.schema`) from the connected gateway.
     LoadConfigSchema,
     /// First-run wizard connection test: lists the provider's models with `key` (no gateway
@@ -76,18 +85,25 @@ impl std::fmt::Debug for SecretText {
 pub enum SettingsEvent {
     /// A write finished.
     Done {
+        soul_id: Option<String>,
         ok: String,
         restart_required: Vec<String>,
         result: Result<(), String>,
     },
     /// Output of the pairing process.
     Pairing(PairingEvent),
-    /// Live configuration snapshot returned by `config.get`.
-    ConfigLoaded(Value),
+    /// Live configuration snapshot returned by `config.get` (soul-scoped when set).
+    ConfigLoaded {
+        soul_id: Option<String>,
+        value: Value,
+    },
+    /// A non-default soul config write landed via souls.update (epoch advanced).
+    SoulConfigApplied(crate::client::SoulView),
     /// Declarative configuration schema returned by `config.schema`.
     ConfigSchemaLoaded(Box<ConfigSchema>),
     /// Known capability ids, full `capabilities.list` payload, and seen actors for RBAC pickers.
     RbacHints {
+        soul_id: Option<String>,
         capabilities: Vec<String>,
         capabilities_json: Option<Value>,
         actors: Vec<String>,
@@ -132,6 +148,18 @@ pub fn format_apply_ok_toast(ok: &str, restart_required: &[String]) -> String {
 }
 
 /// Runs one action against `client` and reports through `tx`.
+static SOULS_IDEM_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Fresh idempotency key for one souls.update attempt (std only, no new dependency).
+fn souls_idem_key() -> String {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let n = SOULS_IDEM_COUNTER.fetch_add(1, Ordering::SeqCst);
+    format!("tui-settings-{ms}-{n}")
+}
+
 pub async fn run_settings_action(
     action: SettingsAction,
     client: Arc<dyn GatewayClient>,
@@ -141,49 +169,89 @@ pub async fn run_settings_action(
         let _ = tx.send(RuntimeEvent::Settings(ev));
     };
     match action {
-        SettingsAction::Apply { patch, ok } => {
+        SettingsAction::Apply {
+            soul_id,
+            expected_epoch,
+            patch,
+            ok,
+        } => {
             let mut restart_required = Vec::new();
-            let result = match client.config_apply(patch).await {
-                Ok(val) => {
-                    restart_required = extract_restart_required(&val);
-                    Ok(())
+            let result = match &soul_id {
+                None => match client.config_apply(patch).await {
+                    Ok(val) => {
+                        restart_required = extract_restart_required(&val);
+                        Ok(())
+                    }
+                    Err(e) => Err(e.message),
+                },
+                Some(id) => {
+                    let params = crate::client::UpdateSoulParams {
+                        soul_id: id.clone(),
+                        display_name: patch
+                            .pointer("/soul/name")
+                            .and_then(serde_json::Value::as_str)
+                            .map(ToOwned::to_owned),
+                        config_patch: Some(patch),
+                        expected_epoch: expected_epoch.unwrap_or(0),
+                        idempotency_key: souls_idem_key(),
+                        grant_id: None,
+                        approval_id: None,
+                    };
+                    match client.souls_update(params).await {
+                        Ok(view) => {
+                            send(SettingsEvent::SoulConfigApplied(view));
+                            Ok(())
+                        }
+                        Err(e) => Err(e.message),
+                    }
                 }
-                Err(e) => Err(e.message),
             };
             if result.is_ok()
-                && let Ok(snapshot) = client.config_get().await
+                && let Ok(snapshot) = client.config_get(soul_id.clone()).await
             {
-                send(SettingsEvent::ConfigLoaded(snapshot));
+                send(SettingsEvent::ConfigLoaded {
+                    soul_id: soul_id.clone(),
+                    value: snapshot,
+                });
             }
             send(SettingsEvent::Done {
+                soul_id,
                 ok,
                 restart_required,
                 result,
             });
         }
         SettingsAction::Secret {
+            soul_id,
             section,
             name,
             value,
             ok,
         } => {
             let result = client
-                .secrets_set_named(section, name, value.map(|v| v.expose().to_owned()))
+                .secrets_set_named(
+                    soul_id.clone(),
+                    section,
+                    name,
+                    value.map(|v| v.expose().to_owned()),
+                )
                 .await
                 .map(|_| ())
                 .map_err(|e| e.message);
             send(SettingsEvent::Done {
+                soul_id,
                 ok,
                 restart_required: Vec::new(),
                 result,
             });
         }
-        SettingsAction::RestartPlugin(id) => {
+        SettingsAction::RestartPlugin { soul_id, id } => {
             let result = client
-                .plugins_restart(id.clone())
+                .plugins_restart(soul_id.clone(), id.clone())
                 .await
                 .map_err(|e| e.message);
             send(SettingsEvent::Done {
+                soul_id,
                 ok: format!("Restarted plugin '{id}'"),
                 restart_required: Vec::new(),
                 result,
@@ -192,25 +260,35 @@ pub async fn run_settings_action(
         a @ SettingsAction::WizardTest { .. } => {
             run_settings_action_without_client(a, tx.clone()).await
         }
-        SettingsAction::LoadConfigSnapshot => match client.config_get().await {
-            Ok(val) => send(SettingsEvent::ConfigLoaded(val)),
-            Err(e) => send(SettingsEvent::Done {
-                ok: String::new(),
-                restart_required: Vec::new(),
-                result: Err(e.message),
-            }),
-        },
+        SettingsAction::LoadConfigSnapshot { soul_id } => {
+            match client.config_get(soul_id.clone()).await {
+                Ok(val) => send(SettingsEvent::ConfigLoaded {
+                    soul_id,
+                    value: val,
+                }),
+                Err(e) => send(SettingsEvent::Done {
+                    soul_id,
+                    ok: String::new(),
+                    restart_required: Vec::new(),
+                    result: Err(e.message),
+                }),
+            }
+        }
         SettingsAction::LoadConfigSchema => match client.config_schema().await {
             Ok(schema) => send(SettingsEvent::ConfigSchemaLoaded(Box::new(schema))),
             Err(e) => send(SettingsEvent::Done {
+                soul_id: None,
                 ok: String::new(),
                 restart_required: Vec::new(),
                 result: Err(e.message),
             }),
         },
-        SettingsAction::LoadRbacHints => {
+        SettingsAction::LoadRbacHints { soul_id } => {
             let capabilities_json = client
-                .gov_call("capabilities.list".to_owned(), serde_json::json!({}))
+                .gov_call(
+                    "capabilities.list".to_owned(),
+                    crate::client::with_soul_id(serde_json::json!({}), soul_id.as_deref()),
+                )
                 .await
                 .ok();
             let capabilities: Vec<String> = capabilities_json
@@ -225,7 +303,10 @@ pub async fn run_settings_action(
             let events = client
                 .gov_call(
                     "events.query".to_owned(),
-                    serde_json::json!({ "limit": 1000 }),
+                    crate::client::with_soul_id(
+                        serde_json::json!({ "limit": 1000 }),
+                        soul_id.as_deref(),
+                    ),
                 )
                 .await;
             let mut actors: Vec<String> = events
@@ -243,6 +324,7 @@ pub async fn run_settings_action(
             actors.sort();
             actors.dedup();
             send(SettingsEvent::RbacHints {
+                soul_id,
                 capabilities,
                 capabilities_json,
                 actors,
@@ -330,6 +412,7 @@ pub async fn run_settings_action_without_client(
             }));
         }
         other => send(SettingsEvent::Done {
+            soul_id: None,
             ok: String::new(),
             restart_required: Vec::new(),
             result: Err(format!(

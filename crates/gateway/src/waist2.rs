@@ -2178,7 +2178,13 @@ impl BodyRouter {
 
                 // Async action accepted: wait for `action/receipt`, crash, or `T_act` timeout.
                 loop {
+                    // Enable before checking settlement (lost-wakeup race:
+                    // a receipt settling between check and poll of a fresh
+                    // `notified()` would park this loop until the far-future
+                    // virtual-clock deadline — the intermittent suite hang).
                     let notified = settled_notify.notified();
+                    tokio::pin!(notified);
+                    let _ = notified.as_mut().enable();
                     if self.settlement.is_settled(&action.action_id) {
                         return;
                     }
@@ -2276,6 +2282,9 @@ impl BodyRouter {
     }
 
     async fn settle_and_submit(&self, action_id: &ActionId, receipt: Receipt) {
+        if std::env::var_os("MH_TRACE_AWAITS").is_some() {
+            eprintln!("[trace-await] settle_and_submit action={action_id}");
+        }
         if let SettlementOutcome::SettledFirst(r) = self.settlement.try_settle(action_id, receipt) {
             self.submit_reliable(
                 Input::Receipt(r),

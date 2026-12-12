@@ -356,15 +356,24 @@ impl TuiAppState {
         match row.id.as_str() {
             "pd:start" => {
                 self.set_plugin_state(&pid, PluginUiState::Starting);
-                vec![AppAction::StartPlugin(pid)]
+                vec![AppAction::StartPlugin {
+                    soul_id: self.selected_soul_id.clone(),
+                    id: pid,
+                }]
             }
             "pd:stop" => {
                 self.set_plugin_state(&pid, PluginUiState::Stopping);
-                vec![AppAction::StopPlugin(pid)]
+                vec![AppAction::StopPlugin {
+                    soul_id: self.selected_soul_id.clone(),
+                    id: pid,
+                }]
             }
             "pd:restart" => {
                 self.set_plugin_state(&pid, PluginUiState::Starting);
-                vec![AppAction::Settings(SettingsAction::RestartPlugin(pid))]
+                vec![AppAction::Settings(SettingsAction::RestartPlugin {
+                    soul_id: self.selected_soul_id.clone(),
+                    id: pid,
+                })]
             }
             "pd:enabled" => {
                 let next = !self

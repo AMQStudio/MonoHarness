@@ -6,16 +6,16 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use monoharness_core::{CoreConfig, EventDetail, EventKind, EventRecord, Input, MemStore};
+use monoharness_core::{CoreConfig, EventDetail, EventKind, EventRecord, Input, LogSeq, MemStore};
 use monoharness_gateway::{
     BodyTransportConfig, CAP_CONFIG_INSPECT, CAP_CONFIG_SET, CAP_INTERACTION_REQUEST,
     CAP_PEOPLE_MANAGE, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE, CAP_STATUS_DIAGNOSE,
     CONCIERGE_BODY_ID, CONCIERGE_PLACE_ID, Clock, CueRecorder, DiagnosticSink, GatewayConfig,
-    GatewayOptions, GatewayOwner, GatewayRuntime, GatewaySeams, IdentityResolver,
-    InteractionState, ModelProviderKind, OwnerMode, OwnerParams, PersonAccountConfig,
-    PersonMappingConfig, PluginConfig, PluginEnvContext, PluginKind, PluginSupervisor,
-    RestartPolicy, RunLog, ValveDoorController, VirtualClock, build_valve_config,
-    build_valve_snapshot, friendly_capability_label, write_default_config,
+    GatewayOptions, GatewayOwner, GatewayRuntime, GatewaySeams, IdentityResolver, InteractionState,
+    ModelProviderKind, OwnerMode, OwnerParams, PersonAccountConfig, PersonMappingConfig,
+    PluginConfig, PluginEnvContext, PluginKind, PluginSupervisor, RestartPolicy, RunLog,
+    ValveDoorController, VirtualClock, build_valve_config, build_valve_snapshot,
+    friendly_capability_label, write_default_config,
 };
 use monoharness_protocol::{
     ActionId, ActorId, ApprovalResolveParams, Audience, BodyId, OpaquePayload, Percept, PlaceId,
@@ -114,8 +114,9 @@ impl ModelProvider for QueueScriptedProvider {
             }
         });
         drop(rules);
-        let text = matched
-            .unwrap_or_else(|| r#"{"protocol_version":{"major":1,"minor":0},"acts":[]}"#.to_owned());
+        let text = matched.unwrap_or_else(|| {
+            r#"{"protocol_version":{"major":1,"minor":0},"acts":[]}"#.to_owned()
+        });
         ScriptedModelProvider::from_replies([ScriptedReply::text(text)]).invoke(request)
     }
 }
@@ -153,14 +154,19 @@ fn flatten_prompt(req: &ModelRequest) -> String {
         .join("\n")
 }
 
-fn build_rbac_with_guest_and_admin(extra_permission_bases: &[(&str, Option<RoleTier>)]) -> RbacConfig {
+fn build_rbac_with_guest_and_admin(
+    extra_permission_bases: &[(&str, Option<RoleTier>)],
+) -> RbacConfig {
     let mut roles = BTreeMap::new();
     roles.insert(
         "guest".to_owned(),
         RoleDefinition {
             name: "guest".to_owned(),
             base: RoleTier::Guest,
-            allow: vec![PERMISSION_AGENT_CONVERSE.to_owned(), "chat.speak".to_owned()],
+            allow: vec![
+                PERMISSION_AGENT_CONVERSE.to_owned(),
+                "chat.speak".to_owned(),
+            ],
             deny: Vec::new(),
             approval: Some(ApprovalMode::Default),
             label: Some("Guest".to_owned()),
@@ -249,8 +255,7 @@ impl ConciergeHarness {
                 extra_toml.push_str("owner = true\n");
             }
             if !p.roles.is_empty() {
-                let roles_list: Vec<String> =
-                    p.roles.iter().map(|r| format!("\"{r}\"")).collect();
+                let roles_list: Vec<String> = p.roles.iter().map(|r| format!("\"{r}\"")).collect();
                 extra_toml.push_str(&format!("roles = [{}]\n", roles_list.join(", ")));
             }
             if !p.accounts.is_empty() {
@@ -325,10 +330,9 @@ impl ConciergeHarness {
         let mut snap = build_valve_snapshot(&cfg, &owner_actor, now);
         snap.known_actors.insert(ActorId::new("soul"));
         snap.known_actors.insert(ActorId::new(ADMIN_ID));
-        let mut valve = tokio::task::block_in_place(|| {
-            Valve::with_default_policies(valve_cfg, snap)
-        })
-        .expect("build default valve");
+        let mut valve =
+            tokio::task::block_in_place(|| Valve::with_default_policies(valve_cfg, snap))
+                .expect("build default valve");
         valve.set_approval_attestation_key(mac_key);
 
         let resolver = IdentityResolver::from_gateway_config(
@@ -407,13 +411,7 @@ impl ConciergeHarness {
         }
     }
 
-    async fn submit_percept(
-        &self,
-        actor: &str,
-        place: &str,
-        taint: Taint,
-        text: &str,
-    ) {
+    async fn submit_percept(&self, actor: &str, place: &str, taint: Taint, text: &str) {
         let actor_id = ActorId::new(actor);
         let mut p = Percept::minimal(
             actor_id.clone(),
@@ -424,11 +422,16 @@ impl ConciergeHarness {
         );
         p.taint = taint;
         p.addressees = vec![ActorId::new("soul")];
-        self.owner
-            .handle()
-            .submit_and_wait(Input::Percept(Box::new(p)))
-            .await
-            .expect("submit percept");
+        // Diagnostic bound (identifies the stalled op on hang; still fails).
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            self.owner
+                .handle()
+                .submit_and_wait(Input::Percept(Box::new(p))),
+        )
+        .await
+        .expect("diagnostic timeout: submit_and_wait")
+        .expect("submit percept");
     }
 
     async fn wait_for_events<F>(&self, mut pred: F) -> Vec<EventRecord>
@@ -480,8 +483,13 @@ impl ConciergeHarness {
             .filter(|e| e.kind == EventKind::Receipt)
             .count();
 
-        self.provider
-            .when_prompt_emit_act(prompt, cap_id, CONCIERGE_PLACE_ID, &[OWNER_ID], payload);
+        self.provider.when_prompt_emit_act(
+            prompt,
+            cap_id,
+            CONCIERGE_PLACE_ID,
+            &[OWNER_ID],
+            payload,
+        );
         self.submit_percept(OWNER_ID, OWNER_PLACE, Taint::Trusted, prompt)
             .await;
 
@@ -500,7 +508,9 @@ impl ConciergeHarness {
         }
     }
 
-    async fn approve_latest_pending(&self) -> monoharness_gateway::governance::PendingApprovalEntry {
+    async fn approve_latest_pending(
+        &self,
+    ) -> monoharness_gateway::governance::PendingApprovalEntry {
         let pending = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let list = self
@@ -528,9 +538,9 @@ impl ConciergeHarness {
             true,
             resolved_at,
         );
-        let res = self
-            .owner
-            .approvals_resolve(ApprovalResolveParams {
+        let res = tokio::time::timeout(
+            Duration::from_secs(10),
+            self.owner.approvals_resolve(ApprovalResolveParams {
                 headers: Waist2Headers::new(format!("resolve-{}", pending.action_id)),
                 action_id,
                 h_act,
@@ -540,10 +550,15 @@ impl ConciergeHarness {
                 resolved_at_ms: resolved_at,
                 out_of_band_channel: true,
                 signature: Some(sig),
-            })
-            .await
-            .expect("approvals_resolve");
-        assert_eq!(res["applied"], true, "approval resolution must apply: {res}");
+            }),
+        )
+        .await
+        .expect("diagnostic timeout: approvals_resolve")
+        .expect("approvals_resolve");
+        assert_eq!(
+            res["applied"], true,
+            "approval resolution must apply: {res}"
+        );
         pending
     }
 
@@ -574,15 +589,26 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
     );
 
     let by_body = router.capabilities_by_body();
-    let caps = by_body.get(&bid).expect("concierge capabilities discovered");
+    let caps = by_body
+        .get(&bid)
+        .expect("concierge capabilities discovered");
     assert_eq!(caps.len(), 8, "expected 8 concierge capabilities");
 
     let by_id: BTreeMap<&str, _> = caps.iter().map(|c| (c.id.as_str(), c)).collect();
     for ro in [CAP_CONFIG_INSPECT, CAP_STATUS_DIAGNOSE] {
         let d = by_id.get(ro).expect("readonly cap");
-        assert!(!d.flags.identity_changing, "{ro} must not be identity_changing");
-        assert!(!d.flags.gateway_internal, "{ro} must not be gateway_internal");
-        assert!(d.description.contains("JSON payload"), "{ro} needs compact JSON hint");
+        assert!(
+            !d.flags.identity_changing,
+            "{ro} must not be identity_changing"
+        );
+        assert!(
+            !d.flags.gateway_internal,
+            "{ro} must not be gateway_internal"
+        );
+        assert!(
+            d.description.contains("JSON payload"),
+            "{ro} needs compact JSON hint"
+        );
     }
     for mut_cap in [
         CAP_CONFIG_SET,
@@ -593,15 +619,30 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
         CAP_PEOPLE_MANAGE,
     ] {
         let d = by_id.get(mut_cap).expect("mutating cap");
-        assert!(d.flags.identity_changing, "{mut_cap} MUST have identity_changing=true");
-        assert!(d.description.contains("JSON payload"), "{mut_cap} needs compact JSON hint");
+        assert!(
+            d.flags.identity_changing,
+            "{mut_cap} MUST have identity_changing=true"
+        );
+        assert!(
+            d.description.contains("JSON payload"),
+            "{mut_cap} needs compact JSON hint"
+        );
     }
 
     // 2. Curated friendly labels + capabilities_list integration.
-    assert_eq!(friendly_capability_label(CAP_CONFIG_INSPECT), "Inspect Settings");
-    assert_eq!(friendly_capability_label(CAP_STATUS_DIAGNOSE), "Diagnose Status");
+    assert_eq!(
+        friendly_capability_label(CAP_CONFIG_INSPECT),
+        "Inspect Settings"
+    );
+    assert_eq!(
+        friendly_capability_label(CAP_STATUS_DIAGNOSE),
+        "Diagnose Status"
+    );
     assert_eq!(friendly_capability_label(CAP_CONFIG_SET), "Change Settings");
-    assert_eq!(friendly_capability_label(CAP_PLUGIN_MANAGE), "Manage Plugins");
+    assert_eq!(
+        friendly_capability_label(CAP_PLUGIN_MANAGE),
+        "Manage Plugins"
+    );
     assert_eq!(
         friendly_capability_label(CAP_PLUGIN_CONFIG),
         "Configure Plugin Settings"
@@ -641,7 +682,10 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
             .iter()
             .find(|c| c["id"] == mut_cap)
             .expect("mutating cap entry");
-        assert_eq!(entry["owner_only"], true, "{mut_cap} must be owner_only in RBAC view");
+        assert_eq!(
+            entry["owner_only"], true,
+            "{mut_cap} must be owner_only in RBAC view"
+        );
     }
 
     // 3. Non-owner context filtering: guest turn sees ZERO `system.*` tools, owner turn sees them.
@@ -775,9 +819,18 @@ async fn config_inspect_and_status_diagnose_return_schema_readiness_and_zero_sec
         .await;
     assert_eq!(outcome, ReceiptOutcome::Done);
     let prov_str = prov_json.to_string();
-    assert!(!prov_str.contains(canary_openai), "leaked openai secret: {prov_str}");
-    assert!(!prov_str.contains(canary_embed), "leaked embed secret: {prov_str}");
-    assert!(!prov_str.contains(canary_tg), "leaked tg secret: {prov_str}");
+    assert!(
+        !prov_str.contains(canary_openai),
+        "leaked openai secret: {prov_str}"
+    );
+    assert!(
+        !prov_str.contains(canary_embed),
+        "leaked embed secret: {prov_str}"
+    );
+    assert!(
+        !prov_str.contains(canary_tg),
+        "leaked tg secret: {prov_str}"
+    );
 
     let prov_settings = prov_json["settings"].as_array().expect("provider settings");
     let embed_row = prov_settings
@@ -834,7 +887,12 @@ async fn config_inspect_and_status_diagnose_return_schema_readiness_and_zero_sec
     assert_eq!(diag_json["rbac"]["guest_can_converse"], true);
     assert_eq!(diag_json["soul"]["name"], "ConciergeSoul");
     assert_eq!(diag_json["soul"]["timezone"], "Asia/Jakarta");
-    assert!(diag_json["budget"]["daily_token_limit"].as_u64().unwrap_or(0) > 0);
+    assert!(
+        diag_json["budget"]["daily_token_limit"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0
+    );
 
     // 4. Verify ZERO canary secret bytes anywhere in the event log.
     let events = h.owner.handle().read_events().await.expect("events");
@@ -882,7 +940,10 @@ async fn config_set_safe_live_restart_required_validation_bounds_and_secret_refu
         )
         .await;
     assert_eq!(outcome, ReceiptOutcome::Done, "{res}");
-    assert_eq!(res["restart_required"], json!(["runtime.action_timeout_ms"]));
+    assert_eq!(
+        res["restart_required"],
+        json!(["runtime.action_timeout_ms"])
+    );
     assert_eq!(h.owner.config_snapshot().runtime.action_timeout_ms, 45_000);
 
     let before_invalid_toml = std::fs::read_to_string(&h.config_path).expect("read toml");
@@ -1236,8 +1297,13 @@ async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settleme
             "allow": ["agent.converse", "chat.speak", "web.search"]
         }),
     );
-    h.submit_percept(OWNER_ID, OWNER_PLACE, Taint::Trusted, "add trusted_helper role")
-        .await;
+    h.submit_percept(
+        OWNER_ID,
+        OWNER_PLACE,
+        Taint::Trusted,
+        "add trusted_helper role",
+    )
+    .await;
     let _ = h.wait_for_receipt_count(before_receipts + 1).await;
     let _ = h.approve_latest_pending().await;
     let events = h.wait_for_receipt_count(before_receipts + 2).await;
@@ -1380,8 +1446,7 @@ async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settleme
         .iter()
         .rfind(|e| e.kind == EventKind::Receipt)
         .expect("init receipt");
-    let init_json: Value =
-        serde_json::from_slice(init_ev.payload.as_bytes()).expect("init json");
+    let init_json: Value = serde_json::from_slice(init_ev.payload.as_bytes()).expect("init json");
     let challenge = init_json["result"]["challenge_id"]
         .as_str()
         .expect("challenge_id")
@@ -1451,8 +1516,13 @@ async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settleme
         &[OWNER_ID],
         &json!({ "action": "enable", "plugin_id": "telegram" }),
     );
-    h.submit_percept(OWNER_ID, OWNER_PLACE, Taint::Trusted, "enable telegram plugin")
-        .await;
+    h.submit_percept(
+        OWNER_ID,
+        OWNER_PLACE,
+        Taint::Trusted,
+        "enable telegram plugin",
+    )
+    .await;
     let _ = h.wait_for_receipt_count(before_receipts + 1).await;
     let _ = h.approve_latest_pending().await;
     let events = h.wait_for_receipt_count(before_receipts + 2).await;
@@ -1900,9 +1970,16 @@ async fn plugin_manage_auto_registers_unregistered_preset_on_setup_and_enable() 
         json!({ "action": "enable", "plugin_id": "workspace" }),
     )
     .await;
-    assert_ne!(code.as_deref(), Some("UNKNOWN_PLUGIN"), "{outcome:?} {plug_json}");
+    assert_ne!(
+        code.as_deref(),
+        Some("UNKNOWN_PLUGIN"),
+        "{outcome:?} {plug_json}"
+    );
     let after = configured(&h).expect("enable auto-registered workspace");
-    assert!(after.enabled, "auto-registered preset is enabled: {plug_json}");
+    assert!(
+        after.enabled,
+        "auto-registered preset is enabled: {plug_json}"
+    );
 
     // A custom (non-preset) id keeps today's refusal, now carrying its
     // reason code on the receipt event for card surfacing.
@@ -1953,8 +2030,13 @@ async fn memory_inventory_and_forget_scopes_are_server_resolved_and_confirmed() 
     };
     let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
 
-    h.submit_percept("per_alice", OWNER_PLACE, Taint::Trusted, "alice secret memo")
-        .await;
+    h.submit_percept(
+        "per_alice",
+        OWNER_PLACE,
+        Taint::Trusted,
+        "alice secret memo",
+    )
+    .await;
     h.submit_percept(OWNER_ID, OWNER_PLACE, Taint::Trusted, "owner memo")
         .await;
     let _ = h
@@ -1976,9 +2058,20 @@ async fn memory_inventory_and_forget_scopes_are_server_resolved_and_confirmed() 
     .await
     .expect("alice inventory");
     assert_eq!(inv["scope"], "person");
-    assert!(inv["events"].as_u64().unwrap_or(0) >= 1, "alice events inventoried: {inv}");
+    assert!(
+        inv["events"].as_u64().unwrap_or(0) >= 1,
+        "alice events inventoried: {inv}"
+    );
     assert!(inv["actors"].as_u64().unwrap_or(0) >= 1, "{inv}");
 
+    let alice_event_seqs_before: Vec<LogSeq> = h
+        .filter(|e| {
+            e.actor.as_str() == "per_alice" || e.origin_actor.actor_id().as_str() == "per_alice"
+        })
+    assert!(
+        !alice_event_seqs_before.is_empty(),
+        "alice events exist before refused forget"
+    );
     // Wrong confirmation is refused before anything is erased.
     let wrong = monoharness_gateway::governance::governance_call(
         &h.owner,
@@ -1995,6 +2088,20 @@ async fn memory_inventory_and_forget_scopes_are_server_resolved_and_confirmed() 
     .await
     .expect("alice inventory after refused forget");
     assert_eq!(inv2["events"], inv["events"], "refused forget erased nothing");
+    let alice_event_seqs_after: Vec<LogSeq> = h
+        .filter(|e| {
+            e.actor.as_str() == "per_alice" || e.origin_actor.actor_id().as_str() == "per_alice"
+        })
+    assert!(
+        alice_event_seqs_before
+            .iter()
+            .all(|seq| alice_event_seqs_after.contains(seq)),
+        "refused forget erased pre-existing alice events: before={alice_event_seqs_before:?} after={alice_event_seqs_after:?}"
+    );
+    assert!(
+        inv2["events"].as_u64().unwrap_or(0) >= inv["events"].as_u64().unwrap_or(0),
+        "refused forget decreased alice inventory: {inv} -> {inv2}"
+    );
 
     // Correct typed name purges exactly Alice's linked actors.
     let done = monoharness_gateway::governance::governance_call(
@@ -2024,7 +2131,10 @@ async fn memory_inventory_and_forget_scopes_are_server_resolved_and_confirmed() 
     )
     .await
     .expect("yours inventory");
-    assert!(yours["events"].as_u64().unwrap_or(0) >= 1, "owner events survive: {yours}");
+    assert!(
+        yours["events"].as_u64().unwrap_or(0) >= 1,
+        "owner events survive: {yours}"
+    );
 
     h.shutdown().await;
 }

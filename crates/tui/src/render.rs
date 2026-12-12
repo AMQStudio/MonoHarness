@@ -349,7 +349,7 @@ fn render_sidebar(
         area.y,
         vec![
             Span::styled(
-                format!("{} Mono", glyphs.tab_plugins),
+                format!("{} {}", glyphs.tab_plugins, state.selected_soul_display()),
                 Style::default()
                     .fg(palette.accent)
                     .bg(palette.sidebar_bg)
@@ -391,10 +391,15 @@ fn render_sidebar(
     let unmapped_fired = state.unmapped_fired_count();
     let mut rows: Vec<SidebarRow> = Vec::new();
     rows.push(SidebarRow::Header(format!(
-        "{} CHATS{}",
+        "{} CHATS{}{}",
         glyphs.arrow_right,
         if unmapped_fired > 0 {
             format!(" \u{25CF}{unmapped_fired}")
+        } else {
+            String::new()
+        },
+        if state.souls.len() > 1 {
+            format!(" - {}", state.selected_soul_display())
         } else {
             String::new()
         }
@@ -405,7 +410,12 @@ fn render_sidebar(
         &state.timelines,
         state.conv.chat_filter.as_deref(),
         &fired_latest,
-    ) {
+    )
+    .into_iter()
+    .filter(|chat| {
+        state.selected_soul_id.is_none()
+            || chat.soul_id.as_deref() == state.selected_soul_id.as_deref()
+    }) {
         if !fired_header_done && fired.contains_key(&chat.id) {
             rows.push(SidebarRow::Header(format!(
                 "{} Perlu perhatian",
@@ -1028,7 +1038,8 @@ fn render_chat_feed(
                 (
                     format!(
                         "  {} {} · offline",
-                        glyphs.dot_off, state.gateway_cfg.soul.name
+                        glyphs.dot_off,
+                        state.selected_soul_display()
                     ),
                     palette.status_yellow,
                     "  No provider configured yet — run /setup or /settings → Providers to connect",
@@ -1041,7 +1052,8 @@ fn render_chat_feed(
                 (
                     format!(
                         "  {} {} · ready",
-                        glyphs.tab_plugins, state.gateway_cfg.soul.name
+                        glyphs.tab_plugins,
+                        state.selected_soul_display()
                     ),
                     palette.accent,
                     "  Ready to chat — type a message, drop a file, or try /settings",
