@@ -24,12 +24,12 @@ use monoharness_core::{
     EventKind, EventRecord, LogSeq,
 };
 use monoharness_gateway::{
-    AdminServer, BodyTransportConfig, CAPABILITY_APPROVAL_PROMPT, Clock, ConfigError, CueRecorder, DiagnosticSink,
-    DoorController, EmbedBackendKind, GatewayConfig, GatewayOptions, GatewayOwner, GatewayRuntime,
-    GatewaySeams, LoadedGatewayEnv, LockError, OwnerMode, OwnerParams, PluginEnvContext,
-    PluginSupervisor, ResolvedPaths, RestartPolicy, RunLog, RunLogLevel, SystemClock,
-    ValveDoorController, acquire_data_dir_lock, build_valve_config, build_valve_snapshot,
-    load_approval_secrets, load_or_init_gateway_env, load_plugin_env_secrets,
+    AdminServer, BodyTransportConfig, CAPABILITY_APPROVAL_PROMPT, Clock, ConfigError, CueRecorder,
+    DiagnosticSink, DoorController, EmbedBackendKind, GatewayConfig, GatewayOptions, GatewayOwner,
+    GatewayRuntime, GatewaySeams, LoadedGatewayEnv, LockError, OwnerMode, OwnerParams,
+    PluginEnvContext, PluginSupervisor, ResolvedPaths, RestartPolicy, RunLog, RunLogLevel,
+    SystemClock, ValveDoorController, acquire_data_dir_lock, build_valve_config,
+    build_valve_snapshot, load_approval_secrets, load_or_init_gateway_env, load_plugin_env_secrets,
     read_data_dir_lock_pid, resolve_approval_mac_key, resolve_paths, resolve_paths_with,
 };
 use monoharness_protocol::{
@@ -62,7 +62,8 @@ use crate::render::render_to_buffer;
 use crate::settings::{PluginUiState, SecretsUiSummary, SetupWizardState};
 use crate::state::{AppAction, ChatTimelineItem, HitRegions, PendingApprovalCard, TuiAppState};
 use crate::titler::{
-    TitleTrigger, extract_topic_ngrams, run_titler, should_request_title_with_embeddings, should_request_title,
+    TitleTrigger, extract_topic_ngrams, run_titler, should_request_title,
+    should_request_title_with_embeddings,
 };
 
 /// Options controlling [`run_tui`] startup.
@@ -87,12 +88,22 @@ impl TerminalGuard {
         install_panic_hook();
         enable_raw_mode().map_err(|e| format!("failed to enable raw mode: {e}"))?;
         let mut stdout = io::stdout();
-        if let Err(e) = execute!(stdout, EnterAlternateScreen, EnableBracketedPaste, EnableFocusChange) {
+        if let Err(e) = execute!(
+            stdout,
+            EnterAlternateScreen,
+            EnableBracketedPaste,
+            EnableFocusChange
+        ) {
             let _ = disable_raw_mode();
             return Err(format!("failed to enter alternate screen: {e}"));
         }
         if mouse_enabled && let Err(e) = execute!(stdout, EnableMouseCapture) {
-            let _ = execute!(stdout, DisableFocusChange, DisableBracketedPaste, LeaveAlternateScreen);
+            let _ = execute!(
+                stdout,
+                DisableFocusChange,
+                DisableBracketedPaste,
+                LeaveAlternateScreen
+            );
             let _ = disable_raw_mode();
             return Err(format!("failed to enable mouse capture: {e}"));
         }
@@ -136,8 +147,13 @@ impl TerminalGuard {
         }
         enable_raw_mode().map_err(|e| format!("failed to re-enable raw mode: {e}"))?;
         let mut stdout = io::stdout();
-        execute!(stdout, EnterAlternateScreen, EnableBracketedPaste, EnableFocusChange)
-            .map_err(|e| format!("failed to re-enter alternate screen: {e}"))?;
+        execute!(
+            stdout,
+            EnterAlternateScreen,
+            EnableBracketedPaste,
+            EnableFocusChange
+        )
+        .map_err(|e| format!("failed to re-enter alternate screen: {e}"))?;
         if self.mouse_enabled {
             execute!(stdout, EnableMouseCapture)
                 .map_err(|e| format!("failed to re-enable mouse capture: {e}"))?;
@@ -220,10 +236,9 @@ pub fn run_tui_with_provider(
         match load_or_init_gateway_env(options.config_path.as_deref(), |k| std::env::var(k).ok()) {
             Ok(l) => (l, None),
             Err(e) => {
-                let paths = resolve_paths_with(options.config_path.as_deref(), |k| {
-                    std::env::var(k).ok()
-                })
-                .map_err(|_| e.to_string())?;
+                let paths =
+                    resolve_paths_with(options.config_path.as_deref(), |k| std::env::var(k).ok())
+                        .map_err(|_| e.to_string())?;
                 (
                     LoadedGatewayEnv {
                         config: GatewayConfig::default(),
@@ -439,7 +454,14 @@ async fn connect_gateway(
         }
     });
 
-    match boot_gateway(inputs.loaded, inputs.options, inputs.provider_override.clone(), inputs.tx.clone()).await {
+    match boot_gateway(
+        inputs.loaded,
+        inputs.options,
+        inputs.provider_override.clone(),
+        inputs.tx.clone(),
+    )
+    .await
+    {
         Ok(client) => {
             state.gateway_offline = false;
             state.gateway_link = match client.kind() {
@@ -681,8 +703,25 @@ async fn run_tui_event_loop(
                                 let _ = tx_ix.send(RuntimeEvent::Interactions(list));
                             }
                         });
+                        let c_pr = Arc::clone(c);
+                        let tx_pr = tx.clone();
+                        tokio::spawn(async move {
+                            if let Ok(v) = c_pr
+                                .gov_call("promises.list".to_owned(), serde_json::json!({}))
+                                .await
+                                && let Ok(items) = serde_json::from_value::<
+                                    Vec<monoharness_gateway::PromiseListItem>,
+                                >(
+                                    v.get("promises").cloned().unwrap_or_default(),
+                                )
+                            {
+                                let _ = tx_pr.send(RuntimeEvent::Promises(items));
+                            }
+                        });
                     }
                 }
+                state.utc_offset_minutes =
+                    chrono::Local::now().offset().local_minus_utc() / 60;
                 state.refresh_greeting();
                 if let Some(toast) = &mut state.toast {
                     toast.ticks_remaining = toast.ticks_remaining.saturating_sub(1);
@@ -757,9 +796,7 @@ async fn run_tui_event_loop(
     Ok(0)
 }
 
-async fn load_reset_data(
-    client: Option<&dyn GatewayClient>,
-) -> crate::reset_modal::ResetLoadData {
+async fn load_reset_data(client: Option<&dyn GatewayClient>) -> crate::reset_modal::ResetLoadData {
     use crate::reset_modal::{ResetLoadData, parse_inventory_response, parse_people_response};
     let Some(client) = client else {
         return ResetLoadData {
@@ -768,17 +805,34 @@ async fn load_reset_data(
         };
     };
     let all = client
-        .gov_call("memory.inventory".to_string(), serde_json::json!({ "scope": "all" }))
+        .gov_call(
+            "memory.inventory".to_string(),
+            serde_json::json!({ "scope": "all" }),
+        )
         .await;
     let yours = client
-        .gov_call("memory.inventory".to_string(), serde_json::json!({ "scope": "yours" }))
+        .gov_call(
+            "memory.inventory".to_string(),
+            serde_json::json!({ "scope": "yours" }),
+        )
         .await;
-    let people = client.gov_call("people.list".to_string(), serde_json::json!({})).await;
+    let people = client
+        .gov_call("people.list".to_string(), serde_json::json!({}))
+        .await;
     ResetLoadData {
-        all_events: all.as_ref().ok().and_then(|v| parse_inventory_response(v).0),
-        yours_events: yours.as_ref().ok().and_then(|v| parse_inventory_response(v).0),
+        all_events: all
+            .as_ref()
+            .ok()
+            .and_then(|v| parse_inventory_response(v).0),
+        yours_events: yours
+            .as_ref()
+            .ok()
+            .and_then(|v| parse_inventory_response(v).0),
         persons: people.map_or_else(|_| Vec::new(), |v| parse_people_response(&v)),
-        error: all.err().map(|e| e.to_string()).or_else(|| yours.err().map(|e| e.to_string())),
+        error: all
+            .err()
+            .map(|e| e.to_string())
+            .or_else(|| yours.err().map(|e| e.to_string())),
     }
 }
 
@@ -851,12 +905,19 @@ async fn handle_app_action(
         }
         AppAction::Catalog(action) => match client.as_ref() {
             Some(c) => {
-                tokio::spawn(crate::catalog_ui::run_action(action, Arc::clone(c), tx.clone()));
+                tokio::spawn(crate::catalog_ui::run_action(
+                    action,
+                    Arc::clone(c),
+                    tx.clone(),
+                ));
             }
             None => {
                 if !matches!(action, crate::catalog_ui::CatalogAction::LoadProviders) {
                     state.open_setup_wizard();
-                    state.set_toast("Gateway offline — configure a provider in Setup Wizard", false);
+                    state.set_toast(
+                        "Gateway offline — configure a provider in Setup Wizard",
+                        false,
+                    );
                 }
             }
         },
@@ -956,7 +1017,11 @@ async fn handle_app_action(
                         &mut |m| failures.push(m.to_owned()),
                     );
                     for f in failures {
-                        c_log.log(RunLogLevel::Warn, "titler", &format!("chat title request failed: {f}"));
+                        c_log.log(
+                            RunLogLevel::Warn,
+                            "titler",
+                            &format!("chat title request failed: {f}"),
+                        );
                     }
                     if let Some(title) = title {
                         let _ = tx_title.send(RuntimeEvent::ChatTitleReady {
@@ -994,7 +1059,9 @@ async fn handle_app_action(
             let turn = state.turn.seq();
             let now = c.now();
             let mut percept = build_tui_percept(state, &c.owner_actor(), &text, &attachments, now);
-            percept.correlation_id = Some(CorrelationId::new(format!("{TURN_CORRELATION_PREFIX}{turn}")));
+            percept.correlation_id = Some(CorrelationId::new(format!(
+                "{TURN_CORRELATION_PREFIX}{turn}"
+            )));
             let tx_msg = tx.clone();
             tokio::spawn(async move {
                 match c.submit_turn(percept).await {
@@ -1047,11 +1114,14 @@ async fn handle_app_action(
                             actors,
                         }));
                     }
-                    ResetAction::Forget { scope, person_id, confirmation } => {
+                    ResetAction::Forget {
+                        scope,
+                        person_id,
+                        confirmation,
+                    } => {
                         let result = match client.as_deref() {
                             Some(c) => {
-                                let mut params =
-                                    serde_json::json!({ "scope": scope, "confirmation": confirmation });
+                                let mut params = serde_json::json!({ "scope": scope, "confirmation": confirmation });
                                 if let Some(pid) = &person_id {
                                     params["person_id"] = serde_json::json!(pid);
                                 }
@@ -1075,10 +1145,17 @@ async fn handle_app_action(
         }
         AppAction::Settings(action) => match client.as_ref() {
             Some(c) => {
-                tokio::spawn(crate::settings_runtime::run_settings_action(action, Arc::clone(c), tx.clone()));
+                tokio::spawn(crate::settings_runtime::run_settings_action(
+                    action,
+                    Arc::clone(c),
+                    tx.clone(),
+                ));
             }
             None => {
-                tokio::spawn(crate::settings_runtime::run_settings_action_without_client(action, tx.clone()));
+                tokio::spawn(crate::settings_runtime::run_settings_action_without_client(
+                    action,
+                    tx.clone(),
+                ));
             }
         },
         AppAction::SubmitInteraction { id: _, payload } => {
@@ -1194,7 +1271,8 @@ async fn handle_app_action(
             state.set_toast(format!("Stopped plugin '{pid}'"), false);
         }
         AppAction::PairPlugin(pid) => {
-            let res = run_interactive_pair_subprocess(guard, &loaded.paths, &state.gateway_cfg, &pid);
+            let res =
+                run_interactive_pair_subprocess(guard, &loaded.paths, &state.gateway_cfg, &pid);
             match res {
                 Ok(0) => state.set_toast(format!("Paired '{pid}' successfully"), false),
                 Ok(130) => state.set_toast(format!("Pairing '{pid}' cancelled"), false),
@@ -1202,7 +1280,9 @@ async fn handle_app_action(
                     format!("Pairing '{pid}' timed out — try again or use phone pairing"),
                     true,
                 ),
-                Ok(code) => state.set_toast(format!("Pairing '{pid}' exited with code {code}"), true),
+                Ok(code) => {
+                    state.set_toast(format!("Pairing '{pid}' exited with code {code}"), true)
+                }
                 Err(e) => state.set_toast(e, true),
             }
             let palette = crate::theme::ThemePalette::for_preset(state.prefs.theme);
@@ -1218,12 +1298,15 @@ async fn handle_app_action(
                 let (text, is_error) = match reply {
                     Ok(CommandReply::Handled(reply_text)) => (reply_text, false),
                     Ok(CommandReply::Denied(reason)) => (reason, true),
-                    Ok(CommandReply::Forward { body_id, command, args }) => {
-                        (format!("Forwarded /{command} {args} to {body_id}"), false)
-                    }
-                    Ok(CommandReply::Unknown) => {
-                        (format!("Unknown command '{raw}'. Type /help for commands."), true)
-                    }
+                    Ok(CommandReply::Forward {
+                        body_id,
+                        command,
+                        args,
+                    }) => (format!("Forwarded /{command} {args} to {body_id}"), false),
+                    Ok(CommandReply::Unknown) => (
+                        format!("Unknown command '{raw}'. Type /help for commands."),
+                        true,
+                    ),
                     Err(e) => (format!("Command failed: {e}"), true),
                 };
                 state.push_timeline_item(
@@ -1444,9 +1527,11 @@ pub(crate) fn handle_runtime_event(
         }
         RuntimeEvent::Reset(ev) => match ev {
             crate::reset_modal::ResetEvent::Loaded(data) => state.apply_reset_loaded(data),
-            crate::reset_modal::ResetEvent::PersonInventory { actor_id, events, actors } => {
-                state.apply_reset_person_inventory(&actor_id, events, actors)
-            }
+            crate::reset_modal::ResetEvent::PersonInventory {
+                actor_id,
+                events,
+                actors,
+            } => state.apply_reset_person_inventory(&actor_id, events, actors),
             crate::reset_modal::ResetEvent::Forged { scope, result } => {
                 state.apply_reset_forged(&scope, result)
             }
@@ -1454,6 +1539,14 @@ pub(crate) fn handle_runtime_event(
         RuntimeEvent::Gov(_) => {}
         RuntimeEvent::Conv(ev) => state.conv_event(ev),
         RuntimeEvent::Log(entry) => state.on_log_entry(entry),
+        RuntimeEvent::Promises(items) => {
+            let newly = state.apply_promises(items);
+            if let Some(first) = newly.first() {
+                let label: String = first.chars().take(60).collect();
+                state.set_toast(format!("Janji jatuh tempo: {label}"), false);
+                state.conv.notify.reply(&label);
+            }
+        }
         RuntimeEvent::Cue(cue) => {
             state.thinking_phase = match cue.kind {
                 monoharness_gateway::LifecycleCueKind::WorkingCue => "Working…".to_owned(),
@@ -1478,7 +1571,8 @@ pub(crate) fn handle_runtime_event(
                     state.gateway_cfg.model.provider_base_url = None;
                 }
                 state.gateway_cfg.model.catalog_provider = Some(sel.provider);
-                state.gateway_cfg.model.provider = monoharness_gateway::ModelProviderKind::OpenAiCompatible;
+                state.gateway_cfg.model.provider =
+                    monoharness_gateway::ModelProviderKind::OpenAiCompatible;
             }
             if let Some((text, is_error)) = state.catalog.take_toast() {
                 state.set_toast(text, is_error);
@@ -1490,8 +1584,9 @@ pub(crate) fn handle_runtime_event(
             if client.take().is_some() {
                 state.finish_busy();
                 *active_turn_chat_id = None;
-                state.chat_disabled_reason =
-                    Some("the gateway owner went away; restart the TUI to host or re-attach".to_owned());
+                state.chat_disabled_reason = Some(
+                    "the gateway owner went away; restart the TUI to host or re-attach".to_owned(),
+                );
                 let active = state.chats.active_chat_id.clone();
                 state.push_timeline_item(
                     &active,
@@ -1528,7 +1623,13 @@ pub(crate) async fn poll_new_gateway_events(
         .unwrap_or_else(|| state.chats.active_chat_id.clone());
     for ev in &page.events {
         follower.tracker.observe(ev);
-        process_event(ev, state, &mut follower.resolved_approvals, active_turn_chat_id, &active_id);
+        process_event(
+            ev,
+            state,
+            &mut follower.resolved_approvals,
+            active_turn_chat_id,
+            &active_id,
+        );
     }
     follower.seen_len = page.total;
 }
@@ -1543,23 +1644,23 @@ pub(crate) fn process_event(
     let active_id = active_id.to_owned();
     if let Some(detail) = &ev.detail {
         match detail {
-            EventDetail::Decision {
-                outcome, trace, ..
-            } => {
+            EventDetail::Decision { outcome, trace, .. } => {
                 if let Some(tr) = trace {
                     let line = format_decision_trace(tr);
                     state.last_decision_trace = Some(line.clone());
-                    state.push_timeline_item(&active_id, ChatTimelineItem::BrainTrace { summary: line });
+                    state.push_timeline_item(
+                        &active_id,
+                        ChatTimelineItem::BrainTrace { summary: line },
+                    );
                 }
                 if *outcome == DecisionOutcome::Silent || *outcome == DecisionOutcome::DoorBlocked {
                     state.finish_busy();
                     *active_turn_chat_id = None;
                 }
             }
-            EventDetail::Action {
-                capability_id, ..
-            } if capability_id.as_str() != "chat.speak"
-                && capability_id.as_str() != CAPABILITY_APPROVAL_PROMPT =>
+            EventDetail::Action { capability_id, .. }
+                if capability_id.as_str() != "chat.speak"
+                    && capability_id.as_str() != CAPABILITY_APPROVAL_PROMPT =>
             {
                 state.thinking_phase = format!("Running {}…", capability_id.as_str());
                 state.push_timeline_item(
@@ -1603,11 +1704,15 @@ pub(crate) fn process_event(
                     },
                 );
             }
-            EventDetail::Failure { detail, .. } if detail == monoharness_gateway::CANCELLED_BY_OWNER => {
+            EventDetail::Failure { detail, .. }
+                if detail == monoharness_gateway::CANCELLED_BY_OWNER =>
+            {
                 // The owner's own interrupt: the cancel result already ended the turn and
                 // showed "Interrupted."; this recorded failure must not end a later turn.
             }
-            EventDetail::Failure { component, detail, .. } => {
+            EventDetail::Failure {
+                component, detail, ..
+            } => {
                 state.finish_busy();
                 state.conv_mark_turn_error();
                 *active_turn_chat_id = None;
@@ -1735,14 +1840,15 @@ pub(crate) async fn boot_gateway(
             let who = held
                 .pid
                 .map_or_else(|| "another process".to_owned(), |p| format!("pid {p}"));
-            let client = SocketClient::connect(&store_dir, owner_actor, mac_key, &loaded.secrets, tx)
-                .await
-                .map_err(|e| {
-                    format!(
-                        "data dir '{}' is hosted by {who} but attaching failed: {e}",
-                        store_dir.display()
-                    )
-                })?;
+            let client =
+                SocketClient::connect(&store_dir, owner_actor, mac_key, &loaded.secrets, tx)
+                    .await
+                    .map_err(|e| {
+                        format!(
+                            "data dir '{}' is hosted by {who} but attaching failed: {e}",
+                            store_dir.display()
+                        )
+                    })?;
             Ok(Arc::new(client))
         }
         Err(other) => Err(format!("failed to take the data-dir lock: {other}")),
@@ -1826,7 +1932,9 @@ async fn host_gateway(
     let supervisor = PluginSupervisor::new(
         handle.clone(),
         PluginEnvContext {
-            config_dir: Some(crate::config::config_dir_from_path(&loaded.paths.config_path)),
+            config_dir: Some(crate::config::config_dir_from_path(
+                &loaded.paths.config_path,
+            )),
             data_dir: Some(store_dir.clone()),
             plugin_env: load_plugin_env_secrets(&loaded.paths.secrets_path).unwrap_or_default(),
             rbac_enabled: cfg.rbac.is_some(),
@@ -1962,7 +2070,10 @@ fn run_interactive_pair_subprocess(
     cfg: &GatewayConfig,
     plugin_id: &str,
 ) -> Result<u8, String> {
-    let configured = cfg.effective_plugins().into_iter().find(|p| p.id == plugin_id);
+    let configured = cfg
+        .effective_plugins()
+        .into_iter()
+        .find(|p| p.id == plugin_id);
     let binary = if let Some(p) = configured {
         match p.transport {
             BodyTransportConfig::Stdio { command, .. } => command,
@@ -2080,7 +2191,10 @@ impl TuiDoorController {
 impl Doors for TuiDoorController {
     fn observe_item_audiences(
         &mut self,
-        items: &[(monoharness_protocol::EventId, monoharness_protocol::Audience)],
+        items: &[(
+            monoharness_protocol::EventId,
+            monoharness_protocol::Audience,
+        )],
     ) {
         self.inner.observe_item_audiences(items);
     }
@@ -2241,7 +2355,11 @@ mod tests {
         announce_migration(&mut first, &loaded);
         let shown = notices(&first);
         assert_eq!(shown.len(), 1, "{shown:?}");
-        assert!(shown[0].contains("opencode-go") && shown[0].contains("monoharness.toml.bak"), "{}", shown[0]);
+        assert!(
+            shown[0].contains("opencode-go") && shown[0].contains("monoharness.toml.bak"),
+            "{}",
+            shown[0]
+        );
 
         loaded.migration = None; // the next start: nothing left to migrate
         let mut second = new_state(&loaded);
@@ -2302,8 +2420,9 @@ mod tests {
             let turn = state.turn.begin(&chat_id);
             let mut percept =
                 build_tui_percept(&state, &client.owner_actor(), text, &[], client.now());
-            percept.correlation_id =
-                Some(CorrelationId::new(format!("{TURN_CORRELATION_PREFIX}{turn}")));
+            percept.correlation_id = Some(CorrelationId::new(format!(
+                "{TURN_CORRELATION_PREFIX}{turn}"
+            )));
             client.submit_turn(percept).await.expect("submit turn");
             let action_id = loop {
                 let ev = tokio::time::timeout(Duration::from_secs(20), rx.recv())
@@ -2375,7 +2494,10 @@ mod tests {
         let local = host.status().await.expect("in-process status");
         let remote = attached.status().await.expect("socket status");
         assert_eq!(local, remote);
-        assert_eq!(remote["owner"]["pid"], serde_json::json!(std::process::id()));
+        assert_eq!(
+            remote["owner"]["pid"],
+            serde_json::json!(std::process::id())
+        );
         assert_eq!(remote["owner"]["mode"], serde_json::json!("tui"));
         assert_eq!(
             host.plugins_list().await.unwrap(),

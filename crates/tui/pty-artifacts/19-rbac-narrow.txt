@@ -1,10 +1,10 @@
-
-    ╭──────────────────────────────────────────────────────────────────────╮
-    │Settings                                                              │
-    │ App   Soul   Mod   Vlv   RBAC   Prv   Plg   Run                      │
+ + Mono  •                   │                            spinner smoke turn
+ ───╭──────────────────────────────────────────────────────────────────────╮
+ » C│Settings                                                              │
+ › S│ App   Soul   Mod   Vlv   RBAC   Prv   Plg   Run                      │
     │╭────────────────────────────────────────────────────────────────────╮│
-    ││RBAC Access Control — editing role: owner · You: owner              ││
-    ││ Roles & Matrix [3]   Actors   Places & Bases                       ││
+ ¤ P││RBAC Access Control — editing role: owner · You: owner              ││
+   (││ Roles & Matrix [3]   Actors   Places & Bases                       ││
     ││ROLES                                                              █││
     ││Tier templates                                                     │││
     ││   guest (guest) [fb]                                              │││
@@ -17,8 +17,8 @@
     ││Inspector: role 'owner'                                             ││
     ││owner — pick a domain, then Space toggles a capability.             ││
     ││[Space Toggle] [+ New role] [Base] [Approval] [/ Filter]            ││
- ● s│╰────────────────────────────────────────────────────────────────────╯│
-────│←/→ tab  Space toggle  Tab pane  Esc close                            │────
- > M╰──────────────────────────────────────────────────────────────────────╯
-────────────────────────────────────────────────────────────────────────────────
- esc clear · enter send · shift+enter newline · / commands · ctrl+k palette · c…
+    │╰────────────────────────────────────────────────────────────────────╯│
+    │←/→ tab  Space toggle  Tab pane  Esc close                            │────
+    ╰──────────────────────────────────────────────────────────────────────╯
+                             │──────────────────────────────────────────────────
+                             │ esc clear · enter send · shift+enter newline · /…
