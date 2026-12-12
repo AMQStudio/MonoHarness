@@ -9,8 +9,12 @@
 # Mode semantics (this process only; nothing global is changed):
 #   - Jobs: serial by default. Precedence: MONO_LOWRES_JOBS, then an explicit
 #     CARGO_BUILD_JOBS already in the environment, then 1.
-#   - Incremental: disabled in this mode only (CARGO_INCREMENTAL=0).
-#     Plain `cargo` invocations keep Cargo's warm incremental default.
+#   - Incremental: enabled by default (CARGO_INCREMENTAL=1). Owner reversed
+#     the earlier opt-out: rebuild speed on the large crates now matters more
+#     than the extra target/ disk an incremental session costs. Jobs stay
+#     serial, so incremental adds no parallel-rustc RAM spikes. Set
+#     MONO_LOWRES_INCREMENTAL=0 to restore the old no-incremental behavior
+#     (e.g. when disk is tight).
 #   - sccache: reuse only when MONO_LOWRES_SCCACHE=1 *and* an `sccache`
 #     binary is on PATH (an existing RUSTC_WRAPPER is respected). Missing
 #     sccache is a warning, never a hard dependency. Nothing is installed.
@@ -33,7 +37,7 @@
 set -euo pipefail
 
 export CARGO_BUILD_JOBS="${MONO_LOWRES_JOBS:-${CARGO_BUILD_JOBS:-1}}"
-export CARGO_INCREMENTAL=0
+export CARGO_INCREMENTAL="${MONO_LOWRES_INCREMENTAL:-1}"
 
 if [[ "${MONO_LOWRES_SCCACHE:-0}" == "1" ]]; then
   if [[ -z "${RUSTC_WRAPPER:-}" ]] && command -v sccache >/dev/null 2>&1; then
