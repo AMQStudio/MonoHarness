@@ -354,9 +354,21 @@ impl BodyConnection {
                 body_id: self.body_id.clone(),
                 reason,
             };
-            let _: Result<monoharness_protocol::BodyShutdownResult, _> = self
-                .call(Waist2Method::BodyShutdown, params, timeout_ms, clock)
-                .await;
+            // Shutdown must complete in real time even when the injected
+            // clock is virtual and frozen (tests) or the peer never replies:
+            // race the clock deadline against a real-time bound equal to the
+            // grace period (min 250ms). Production SystemClock makes both
+            // timers equivalent.
+            let real_bound = std::time::Duration::from_millis(timeout_ms.max(250));
+            let _: Result<monoharness_protocol::BodyShutdownResult, _> = match tokio::time::timeout(
+                real_bound,
+                self.call(Waist2Method::BodyShutdown, params, timeout_ms, clock),
+            )
+            .await
+            {
+                Ok(r) => r,
+                Err(_) => Err(crate::waist2::BodyRpcError::Timeout { timeout_ms }),
+            };
         }
         self.alive.store(false, Ordering::SeqCst);
     }

@@ -624,8 +624,14 @@ impl GatewayOwner {
 
     /// Cleanly shuts down the built-in concierge body, supervised plugins, and gateway handle.
     pub async fn shutdown(&self) {
+        if std::env::var_os("MH_TRACE_AWAITS").is_some() {
+            eprintln!("[trace-await] owner-shutdown step=guard");
+        }
         if let Some(guard) = &self.concierge_guard {
             let _ = guard.shutdown_tx.send(true);
+        }
+        if std::env::var_os("MH_TRACE_AWAITS").is_some() {
+            eprintln!("[trace-await] owner-shutdown step=concierge-body");
         }
         self.handle
             .router()
@@ -635,8 +641,17 @@ impl GatewayOwner {
                 500,
             )
             .await;
+        if std::env::var_os("MH_TRACE_AWAITS").is_some() {
+            eprintln!("[trace-await] owner-shutdown step=supervisor");
+        }
         self.supervisor.shutdown().await;
+        if std::env::var_os("MH_TRACE_AWAITS").is_some() {
+            eprintln!("[trace-await] owner-shutdown step=handle");
+        }
         self.handle.shutdown().await;
+        if std::env::var_os("MH_TRACE_AWAITS").is_some() {
+            eprintln!("[trace-await] owner-shutdown step=done");
+        }
     }
 
     /// Pending approvals, maintained incrementally: an idle poll only asks the store for events
