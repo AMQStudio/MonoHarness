@@ -345,6 +345,7 @@ async fn handle_request(
                     ),
                     "gateway.admin.out",
                 );
+            }
             return;
         }
         let backlog = params
@@ -406,6 +407,7 @@ async fn handle_request(
                     ),
                     "gateway.admin.out",
                 );
+            }
             return;
         }
         let mut rx = owner.handle().cues().subscribe();
@@ -480,6 +482,7 @@ async fn handle_request(
                     ),
                     "gateway.admin.out",
                 );
+            }
             return;
         }
         let mut sub = owner.handle().preview().subscribe();
@@ -522,6 +525,7 @@ async fn handle_request(
                     ),
                     "gateway.admin.out",
                 );
+            }
             return;
         }
         let mut rx = owner.supervisor().subscribe();
@@ -567,6 +571,7 @@ async fn handle_request(
                     ),
                     "gateway.admin.out",
                 );
+            }
             return;
         }
         // Rows are derived from the recorded events (nothing is kept in memory across

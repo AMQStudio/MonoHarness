@@ -204,7 +204,6 @@ impl IngressQueue {
     ) -> Result<QueueClass, GatewayError> {
         let class = input.queue_class();
         let mut q = self.queue.lock_unpoisoned("ingress queue lock");
-        q.push(class, IngressEnvelope { input, ack })?;
         q.push(
             class,
             IngressEnvelope {
@@ -1483,6 +1482,7 @@ async fn run_core_owner_task<S, F, D>(
         }
     };
 
+    let core_config_template = core_config.clone();
     let mut core = match Core::open(store, core_config) {
         Ok(c) => c,
         Err(err) => {
@@ -1512,7 +1512,6 @@ async fn run_core_owner_task<S, F, D>(
     }
     ctx.doors.sync_state_epoch(core.state().epoch);
 
-    let mut wake_coord = WakeCoordinator::default();
     let mut wake_by_soul: std::collections::BTreeMap<String, WakeCoordinator> =
         std::collections::BTreeMap::new();
     wake_by_soul.insert(
@@ -1535,7 +1534,6 @@ async fn run_core_owner_task<S, F, D>(
         persist_door_approval_events(&mut core, &mut ctx);
         match recovery_res {
             Ok(effects) => {
-                dispatch_step_effects(&mut core, &mut ctx, &mut wake_coord, effects, None, now);
                 dispatch_step_effects(
                     &mut core,
                     &mut ctx,
@@ -1578,24 +1576,6 @@ async fn run_core_owner_task<S, F, D>(
 
     loop {
         // 1. Drain all pending ingress items in strict A > B > C order.
-            let now = ctx.clock.now();
-            let (used, limit) = ctx.budget.snapshot(now);
-            core.set_daily_budget(used as f64, limit as f64);
-            ctx.doors.sync_runtime_state(
-                core.state().last_seq,
-                now,
-                used,
-                &ctx.router.all_capabilities(),
-            );
-            ctx.doors.sync_state_epoch(core.state().epoch);
-
-            let prev_seq = core.state().last_seq;
-            let is_tick = matches!(env.input, Input::Tick);
-            let is_body_state = matches!(env.input, Input::BodyState(_));
-            let finished_wake = match &env.input {
-                Input::ModelResult { request_id, .. } => Some((*request_id, false)),
-                Input::ModelFailure { request_id, reason } => {
-                    Some((*request_id, reason == crate::provider::CANCELLED_BY_OWNER))
         while let Some((_class, mut env)) = ctx.ingress.try_pop() {
             // Untagged receipts resolve their origin soul from the ownership
             // index; unknown/ambiguous ownership fails closed (dropped with
@@ -1784,9 +1764,7 @@ async fn run_core_owner_task<S, F, D>(
 
         // 2. Drain pending model usage events, non-blocking control commands, and expired burst
         //    debounce batches before sleeping.
-        drain_pending_usage(&mut core, &mut ctx);
         while let Ok(cmd) = ctx.control_rx.try_recv() {
-            if handle_control_command(cmd, &mut core, &mut ctx, &mut wake_coord) {
             if handle_control_routed(
                 cmd,
                 &mut bundles,
@@ -1850,20 +1828,16 @@ async fn run_core_owner_task<S, F, D>(
             cmd = ctx.control_rx.recv() => {
                 match cmd {
                     Some(c) => {
-                        if handle_control_command(c, &mut core, &mut ctx, &mut wake_coord) {
                         if handle_control_routed(c, &mut bundles, &mut ctx, &mut wake_by_soul, &core_config_template).await {
                             return;
                         }
                     }
                     None => {
-                        drain_pending_usage(&mut core, &mut ctx);
                         return;
                     }
                 }
             }
             Some(usage) = ctx.usage_rx.recv() => {
-                persist_model_usage(&mut core, &ctx, usage);
-                drain_pending_usage(&mut core, &mut ctx);
             }
             _ = ctx.ingress.notified() => {}
             _ = debounce_fut => {
@@ -1872,6 +1846,8 @@ async fn run_core_owner_task<S, F, D>(
             match bundles.get_mut(sid) {
                 Some(SoulBundle::Default(c)) => coord.flush_expired_debounces(c, &mut ctx, flush_now),
                 None => {}
+            }
+        }
             }
             _ = due_fut => {
                 if let Some(due_time) = active_due {
@@ -3554,7 +3530,6 @@ fn spawn_model_effect<S: Store, D: DoorController>(
                 .await
         };
         if let Some(input) = input_opt
-            && let Err(err) = ingress.try_submit(input)
             && let Err(err) =
                 ingress.try_submit_for_soul(Some(result_soul_id.as_str().to_owned()), input, None)
         {
