@@ -327,11 +327,25 @@ pub(super) fn cycle_role_approval(
     )
 }
 
+/// A role is a tier template when its name matches its base tier
+/// (`guest`/`member`/`trusted`/`admin`/`owner`); templates cannot be deleted.
+pub(super) fn is_tier_template_role(name: &str, def: &RoleDefinition) -> bool {
+    let lower = name.to_lowercase();
+    matches!(lower.as_str(), "guest" | "member" | "trusted" | "admin" | "owner")
+        && def.base.as_str() == lower
+}
+
 pub(super) fn delete_role_with_confirm(
     rbac: &RbacConfig,
     role_name: &str,
     confirm: &mut Option<String>,
 ) -> WidgetOutcome<Vec<RbacAction>> {
+    if let Some(def) = rbac.roles.get(role_name)
+        && is_tier_template_role(role_name, def)
+    {
+        *confirm = None;
+        return toast("Tier templates can't be deleted", true);
+    }
     if let Some(reason) = role_reference_reason(rbac, role_name) {
         *confirm = None;
         return toast(format!("Cannot delete: {reason}"), true);

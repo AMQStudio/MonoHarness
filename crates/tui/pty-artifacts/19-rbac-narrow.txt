@@ -1,0 +1,24 @@
+
+    ╭──────────────────────────────────────────────────────────────────────╮
+    │Settings                                                              │
+    │ App   Soul   Mod   Vlv   RBAC   Prv   Plg   Run                      │
+   +│╭────────────────────────────────────────────────────────────────────╮│
+   R││RBAC Access Control — editing role: owner · You: owner              ││
+    ││ Roles & Matrix [3]   Actors   Places & Bases                       ││
+   »││ROLES                                                              █││
+ Ctr││Tier templates                                                     │││
+    ││   guest (guest) [fb]                                              │││
+    ││   admin (admin)                                                   │││
+    ││Owner is a tier role (base: owner). Approval: off — actions run with││
+    ││Core Agent                                                         █││
+    ││  [✓] All in Core Agent (1/1)                                      │││
+    ││  [✓] Allow Conversation (agent.converse) [R0]                     │││
+    ││────────────────────────────────────────────────────────────────────││
+    ││Inspector: role 'owner'                                             ││
+    ││owner — pick a domain, then Space toggles a capability.             ││
+    ││[Space Toggle] [+ New role] [Base] [Approval] [/ Filter]            ││
+ ● s│╰────────────────────────────────────────────────────────────────────╯│
+────│←/→ tab  Space toggle  Tab pane  Esc close                            │────
+ > M╰──────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ esc clear · enter send · shift+enter newline · / commands · ctrl+k palette · c…

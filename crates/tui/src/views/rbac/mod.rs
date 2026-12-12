@@ -8,7 +8,7 @@ pub mod matrix;
 use std::cell::Cell;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use monoharness_valve::rbac::RbacConfig;
+use monoharness_valve::rbac::{ApprovalMode, RbacConfig, RoleDefinition};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use serde_json::{Value, json};
@@ -30,13 +30,13 @@ use crate::widgets::tab_bar::{TabBar, TabItem};
 use actors_places::{
     ActorRailItem, PlaceBaseRailItem, activate_place_base, actor_rail_items, actors_pane_data,
     apply, handle_actors_key, handle_places_bases_key, nav_delta, open_prompt, place_base_rows,
-    places_bases_pane_data, places_bases_rail_items, selected_actor, step_idx, submit_prompt,
+    places_bases_pane_data, places_bases_rail_items, selected_actor, submit_prompt,
     toast, toggle_actor_role,
 };
 use catalog::{PaneData, PaneRow, move_idx, render_panes_and_inspector};
 use matrix::{
     CUSTOM_DOMAIN_ID, approval_mode_label, capability_state, cycle_role_approval, cycle_role_base,
-    delete_role_with_confirm, evaluate_inspector, group_state,
+    delete_role_with_confirm, evaluate_inspector, group_state, is_tier_template_role,
     toggle_capability_patch_with_catalog, toggle_group_patch_with_catalog,
 };
 
@@ -74,6 +74,7 @@ pub enum RbacPaneFocus {
     #[default]
     Rail,
     Matrix,
+    Actions,
 }
 
 /// Visual ON/OFF/Partial/Owner-locked state of a capability or group toggle.
@@ -139,7 +140,8 @@ enum RoleRailEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RoleMatrixRow {
-    GroupMaster,
+    Heading,
+    GroupMaster(String),
     Capability(CapabilityEntry),
     CustomAllow(String),
     CustomDeny(String),
@@ -165,6 +167,9 @@ pub struct RbacViewState {
     pub inline_input: Option<RbacInlinePrompt>,
     pub delete_confirm_role: Option<String>,
     pub seen_actors: Vec<String>,
+    pub current_actor_role: Option<String>,
+    pub selection_initialized: bool,
+    pub chip_idx: usize,
 }
 
 impl Default for RbacViewState {
@@ -186,8 +191,68 @@ impl Default for RbacViewState {
             inline_input: None,
             delete_confirm_role: None,
             seen_actors: Vec::new(),
+            current_actor_role: None,
+            selection_initialized: false,
+            chip_idx: 0,
         }
     }
+}
+
+fn push_role_row(
+    out: &mut Vec<(PaneRow, RoleRailEntry)>,
+    name: &str,
+    def: &RoleDefinition,
+    selected: &str,
+    rbac: &RbacConfig,
+) {
+    let act = name == selected;
+    let fb = if rbac.fallback_role.as_deref() == Some(name) {
+        " [fb]"
+    } else {
+        ""
+    };
+    out.push((
+        (
+            format!(
+                "{}{name} ({}){fb}",
+                if act { "*" } else { " " },
+                def.base.as_str()
+            ),
+            true,
+            act,
+        ),
+        RoleRailEntry::Role(name.to_owned()),
+    ));
+}
+
+fn role_summary_sentence(name: &str, def: &RoleDefinition, is_fallback: bool) -> String {
+    if let Some(ctx) = def.context.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return ctx.to_owned();
+    }
+    let display = def
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(name);
+    let base = def.base.as_str();
+    let mut sentence = if is_fallback {
+        format!("{display} is the fallback: actors without an explicit role act as {name}.")
+    } else if base.eq_ignore_ascii_case(name) {
+        format!("{display} is a tier role (base: {base}).")
+    } else {
+        format!("{display} builds on the {base} tier.")
+    };
+    match def.approval {
+        Some(ApprovalMode::Strict) => {
+            sentence.push_str(" Approval: strict — sensitive actions wait for the owner.")
+        }
+        Some(ApprovalMode::Yolo) => {
+            sentence.push_str(" Approval: off — actions run without extra owner approval.")
+        }
+        _ => sentence.push_str(" Approval: default."),
+    }
+    sentence
 }
 
 impl RbacViewState {
@@ -198,9 +263,19 @@ impl RbacViewState {
         caps_json: Option<&Value>,
         plugins: &[PluginUiEntry],
         seen_actors: &[String],
+        current_role: Option<String>,
     ) {
         self.catalog = CapabilityCatalog::from_json_and_plugins(caps_json, plugins);
         self.seen_actors = seen_actors.to_vec();
+        self.current_actor_role = current_role.clone();
+        if !self.selection_initialized {
+            if let Some(role) = &current_role
+                && rbac.roles.contains_key(role)
+            {
+                self.selected_role = role.clone();
+            }
+            self.selection_initialized = true;
+        }
         if !rbac.roles.contains_key(&self.selected_role) {
             self.selected_role = if rbac.roles.contains_key("guest") {
                 "guest".into()
@@ -283,12 +358,38 @@ impl RbacViewState {
                 }
                 return WidgetOutcome::Close;
             }
-            KeyCode::Tab | KeyCode::BackTab => {
-                self.focus = if self.focus == RbacPaneFocus::Rail {
-                    RbacPaneFocus::Matrix
-                } else {
-                    RbacPaneFocus::Rail
+            KeyCode::Tab => {
+                self.focus = match self.focus {
+                    RbacPaneFocus::Rail => RbacPaneFocus::Matrix,
+                    RbacPaneFocus::Matrix => RbacPaneFocus::Actions,
+                    RbacPaneFocus::Actions => RbacPaneFocus::Rail,
                 };
+                return WidgetOutcome::Consumed;
+            }
+            KeyCode::BackTab => {
+                self.focus = match self.focus {
+                    RbacPaneFocus::Rail => RbacPaneFocus::Actions,
+                    RbacPaneFocus::Matrix => RbacPaneFocus::Rail,
+                    RbacPaneFocus::Actions => RbacPaneFocus::Matrix,
+                };
+                return WidgetOutcome::Consumed;
+            }
+            KeyCode::Enter | KeyCode::Char(' ') if self.focus == RbacPaneFocus::Actions => {
+                let idx = self
+                    .chip_idx
+                    .min(self.footer_chips(rbac).len().saturating_sub(1));
+                return self.handle_chip_click(idx, rbac);
+            }
+            KeyCode::Up | KeyCode::Down if self.focus == RbacPaneFocus::Actions => {
+                return WidgetOutcome::Consumed;
+            }
+            KeyCode::Left if self.focus == RbacPaneFocus::Actions => {
+                self.chip_idx = self.chip_idx.saturating_sub(1);
+                return WidgetOutcome::Consumed;
+            }
+            KeyCode::Right if self.focus == RbacPaneFocus::Actions => {
+                self.chip_idx = (self.chip_idx + 1)
+                    .min(self.footer_chips(rbac).len().saturating_sub(1));
                 return WidgetOutcome::Consumed;
             }
             KeyCode::Left => {
@@ -440,16 +541,20 @@ impl RbacViewState {
         };
         let cfg = HubFrameConfig {
             overlay_id: OverlayId::Settings,
-            title: format!("RBAC Access Control — role: {}", self.selected_role),
+            title: format!(
+                "RBAC Access Control — editing role: {} · You: {}",
+                self.selected_role,
+                self.current_actor_role.as_deref().unwrap_or("unknown")
+            ),
             max_width: 108,
             max_height: 32,
             width_pct: 92,
             height_pct: 88,
             tab_bar: Some(&tab_bar),
-            rail_width: 28,
+            rail_width: if area.width <= 80 { 0 } else { 28 },
             inspector_height: 3,
         };
-        let chips = self.footer_chips();
+        let chips = self.footer_chips(rbac);
         let footer = if let Some(p) = &self.inline_input {
             FooterMode::InlineInput {
                 prompt: &p.prompt,
@@ -471,6 +576,27 @@ impl RbacViewState {
             RbacSubTab::Actors => actors_pane_data(self, rbac),
             RbacSubTab::PlacesBases => places_bases_pane_data(self, rbac),
         };
+        if area.width <= 80 && areas.rail.is_none() {
+            let rail_h = (data.rail.len() as u16).clamp(3, (areas.main.height / 2).max(3));
+            let rail_rect = Rect::new(areas.main.x, areas.main.y, areas.main.width, rail_h);
+            let matrix_rect = Rect::new(
+                areas.main.x,
+                areas.main.y + rail_h,
+                areas.main.width,
+                areas.main.height.saturating_sub(rail_h),
+            );
+            render_panes_and_inspector(
+                self,
+                Some(rail_rect),
+                matrix_rect,
+                areas.inspector,
+            buf,
+            &data,
+            palette,
+            hitmap,
+        );
+        return;
+        }
         render_panes_and_inspector(
             self,
             areas.rail,
@@ -501,41 +627,35 @@ impl RbacViewState {
         self.delete_confirm_role = None;
     }
 
-    fn current_group(&self) -> Option<&CapabilityGroup> {
-        (self.selected_domain_id != CUSTOM_DOMAIN_ID)
-            .then(|| {
-                self.catalog
-                    .group(&self.selected_domain_id)
-                    .or_else(|| self.catalog.groups.first())
-            })
-            .flatten()
-    }
-
     fn role_rail_items(&self, rbac: &RbacConfig) -> Vec<(PaneRow, RoleRailEntry)> {
-        let role_def = rbac.roles.get(&self.selected_role);
         let mut out = vec![(("ROLES".into(), false, false), RoleRailEntry::Heading)];
+        let tier_order = ["guest", "member", "trusted", "admin", "owner"];
+        let mut tiers: Vec<(&String, &monoharness_valve::rbac::RoleDefinition)> = Vec::new();
+        let mut customs: Vec<(&String, &monoharness_valve::rbac::RoleDefinition)> = Vec::new();
         for (name, def) in &rbac.roles {
-            let act = name == &self.selected_role;
-            let fb = if rbac.fallback_role.as_deref() == Some(name.as_str()) {
-                " [fb]"
+            if is_tier_template_role(name, def) {
+                tiers.push((name, def));
             } else {
-                ""
-            };
-            out.push((
-                (
-                    format!(
-                        "{}{name} ({}){fb}",
-                        if act { "*" } else { " " },
-                        def.base.as_str()
-                    ),
-                    true,
-                    act,
-                ),
-                RoleRailEntry::Role(name.clone()),
-            ));
+                customs.push((name, def));
+            }
+        }
+        tiers.sort_by_key(|(name, _)| {
+            tier_order
+                .iter()
+                .position(|t| t.eq_ignore_ascii_case(name.as_str()))
+                .unwrap_or(usize::MAX)
+        });
+        out.push((("Tier templates".into(), false, false), RoleRailEntry::Heading));
+        for (name, def) in &tiers {
+            push_role_row(&mut out, name, def, &self.selected_role, rbac);
+        }
+        out.push((("Custom roles".into(), false, false), RoleRailEntry::Heading));
+        for (name, def) in &customs {
+            push_role_row(&mut out, name, def, &self.selected_role, rbac);
         }
         out.push((("+ New role".into(), true, false), RoleRailEntry::AddRole));
         out.push((("DOMAINS".into(), false, false), RoleRailEntry::Heading));
+        let role_def = rbac.roles.get(&self.selected_role);
         for g in &self.catalog.groups {
             let (on, tot) = self.catalog.enabled_count(role_def, g);
             let txt = format!(
@@ -557,51 +677,49 @@ impl RbacViewState {
             ),
             RoleRailEntry::CustomPatterns,
         ));
+        out.push((
+            ("● allow ○ deny [fb] fallback".into(), false, false),
+            RoleRailEntry::Heading,
+        ));
         out
     }
 
+
     fn role_matrix_items(&self, rbac: &RbacConfig) -> Vec<(PaneRow, RoleMatrixRow)> {
         let role_def = rbac.roles.get(&self.selected_role);
-        let mut out = Vec::new();
-        if self.selected_domain_id == CUSTOM_DOMAIN_ID {
-            if let Some(r) = role_def {
-                for p in &r.allow {
-                    out.push((
-                        (format!("[✓] Allow: {p}"), true, true),
-                        RoleMatrixRow::CustomAllow(p.clone()),
-                    ));
-                }
-                for p in &r.deny {
-                    out.push((
-                        (format!("[!] Deny (legacy): {p}"), true, false),
-                        RoleMatrixRow::CustomDeny(p.clone()),
-                    ));
-                }
-            }
-            out.push((
-                ("+ Add pattern".into(), true, false),
-                RoleMatrixRow::AddCustomPattern,
-            ));
-            return out;
-        }
-        let Some(grp) = self.current_group() else {
-            return out;
-        };
         let q = self.filter_input.as_str();
-        if q.trim().is_empty() && !grp.capabilities.is_empty() {
-            let st = role_def.map_or(ToggleState::Off, |rd| group_state(rd, grp));
-            let (on, tot) = self.catalog.enabled_count(role_def, grp);
-            out.push((
-                (
-                    format!("{} All in {} ({on}/{tot})", st.glyph(), grp.label),
-                    true,
-                    true,
-                ),
-                RoleMatrixRow::GroupMaster,
-            ));
-        }
-        for c in &grp.capabilities {
-            if matches_friendly_query(q, &c.display_name, &c.id) {
+        let filtering = !q.trim().is_empty();
+        let mut out = Vec::new();
+        for grp in &self.catalog.groups {
+            let caps: Vec<&CapabilityEntry> = grp
+                .capabilities
+                .iter()
+                .filter(|c| matches_friendly_query(q, &c.display_name, &c.id))
+                .collect();
+            if filtering && caps.is_empty() {
+                continue;
+            }
+            out.push(((grp.label.clone(), false, false), RoleMatrixRow::Heading));
+            if grp.capabilities.is_empty() {
+                out.push((
+                    ("No capabilities in this domain".into(), false, false),
+                    RoleMatrixRow::Heading,
+                ));
+                continue;
+            }
+            if !filtering {
+                let st = role_def.map_or(ToggleState::Off, |rd| group_state(rd, grp));
+                let (on, tot) = self.catalog.enabled_count(role_def, grp);
+                out.push((
+                    (
+                        format!("{} All in {} ({on}/{tot})", st.glyph(), grp.label),
+                        true,
+                        true,
+                    ),
+                    RoleMatrixRow::GroupMaster(grp.id.clone()),
+                ));
+            }
+            for c in caps {
                 let st = role_def.map_or(ToggleState::Off, |rd| capability_state(rd, c));
                 out.push((
                     (
@@ -613,8 +731,42 @@ impl RbacViewState {
                 ));
             }
         }
+        let mut custom_rows: Vec<(PaneRow, RoleMatrixRow)> = Vec::new();
+        if let Some(r) = role_def {
+            for p in &r.allow {
+                if matches_friendly_query(q, p, p) {
+                    custom_rows.push((
+                        (format!("[✓] Allow: {p}"), true, true),
+                        RoleMatrixRow::CustomAllow(p.clone()),
+                    ));
+                }
+            }
+            for p in &r.deny {
+                if matches_friendly_query(q, p, p) {
+                    custom_rows.push((
+                        (format!("[!] Deny (legacy): {p}"), true, false),
+                        RoleMatrixRow::CustomDeny(p.clone()),
+                    ));
+                }
+            }
+        }
+        if !filtering || !custom_rows.is_empty() {
+            out.push((("Custom patterns".into(), false, false), RoleMatrixRow::Heading));
+            out.extend(custom_rows);
+            out.push((
+                ("+ Add pattern".into(), true, false),
+                RoleMatrixRow::AddCustomPattern,
+            ));
+        }
+        if out.is_empty() {
+            out.push((
+                ("No capabilities match the filter".into(), false, false),
+                RoleMatrixRow::Heading,
+            ));
+        }
         out
     }
+
 
     fn rail_len(&self, rbac: &RbacConfig) -> usize {
         match self.sub_tab {
@@ -696,7 +848,16 @@ impl RbacViewState {
                     !matches!(e, RoleRailEntry::Heading)
                 });
             } else {
-                self.matrix_idx = step_idx(self.matrix_idx, d, rows.len());
+                move_idx(&rows, &mut self.matrix_idx, d, |(_, r)| {
+                    matches!(
+                        r,
+                        RoleMatrixRow::Capability(_)
+                            | RoleMatrixRow::GroupMaster(_)
+                            | RoleMatrixRow::CustomAllow(_)
+                            | RoleMatrixRow::CustomDeny(_)
+                            | RoleMatrixRow::AddCustomPattern
+                    )
+                });
             }
             return WidgetOutcome::Consumed;
         }
@@ -741,8 +902,13 @@ impl RbacViewState {
             }
             KeyCode::Char(' ') | KeyCode::Enter => self.activate_role_matrix(self.matrix_idx, rbac),
             KeyCode::Char('d') | KeyCode::Delete | KeyCode::Backspace => {
-                if self.focus == RbacPaneFocus::Matrix
-                    && self.selected_domain_id == CUSTOM_DOMAIN_ID
+                let current_is_custom = matches!(
+                    rows.get(self.matrix_idx).map(|(_, r)| r),
+                    Some(RoleMatrixRow::CustomAllow(_) | RoleMatrixRow::CustomDeny(_))
+                );
+                if current_is_custom
+                    || (self.focus == RbacPaneFocus::Matrix
+                        && self.selected_domain_id == CUSTOM_DOMAIN_ID)
                 {
                     self.delete_custom_row(self.matrix_idx, rbac)
                 } else {
@@ -776,13 +942,25 @@ impl RbacViewState {
             ),
             Some(RoleRailEntry::Domain(id)) => {
                 self.selected_domain_id = id.clone();
-                self.reset_matrix_cursor();
                 self.focus = RbacPaneFocus::Matrix;
+                let items = self.role_matrix_items(rbac);
+                let pos = items
+                    .iter()
+                    .position(|(_, r)| matches!(r, RoleMatrixRow::GroupMaster(g) if g == id))
+                    .unwrap_or(0);
+                self.matrix_idx = pos;
+                self.matrix_scroll = pos.saturating_sub(2);
             }
             Some(RoleRailEntry::CustomPatterns) => {
                 self.selected_domain_id = CUSTOM_DOMAIN_ID.into();
-                self.reset_matrix_cursor();
                 self.focus = RbacPaneFocus::Matrix;
+                let items = self.role_matrix_items(rbac);
+                let pos = items
+                    .iter()
+                    .position(|(_, r)| matches!(r, RoleMatrixRow::AddCustomPattern))
+                    .unwrap_or(0);
+                self.matrix_idx = pos;
+                self.matrix_scroll = pos.saturating_sub(2);
             }
             _ => {}
         }
@@ -800,8 +978,8 @@ impl RbacViewState {
             return WidgetOutcome::Consumed;
         };
         match row {
-            RoleMatrixRow::GroupMaster => {
-                let Some(grp) = self.current_group() else {
+            RoleMatrixRow::GroupMaster(gid) => {
+                let Some(grp) = self.catalog.group(gid) else {
                     return WidgetOutcome::Consumed;
                 };
                 let (_, _, patch) =
@@ -812,7 +990,12 @@ impl RbacViewState {
                 )
             }
             RoleMatrixRow::Capability(c) => {
-                let Some(grp) = self.current_group() else {
+                let Some(grp) = self
+                    .catalog
+                    .groups
+                    .iter()
+                    .find(|g| g.capabilities.iter().any(|x| x.id == c.id))
+                else {
                     return WidgetOutcome::Consumed;
                 };
                 let (_, _, patch) = toggle_capability_patch_with_catalog(
@@ -832,6 +1015,7 @@ impl RbacViewState {
                     format!("{v} '{}' on '{}'", c.display_name, self.selected_role),
                 )
             }
+            RoleMatrixRow::Heading => WidgetOutcome::Consumed,
             RoleMatrixRow::CustomAllow(_) | RoleMatrixRow::CustomDeny(_) => {
                 self.delete_custom_row(idx, rbac)
             }
@@ -936,49 +1120,61 @@ impl RbacViewState {
         }
     }
 
-    fn footer_chips(&self) -> Vec<FooterChip> {
-        let mk = |l: &str, active: bool, danger: bool| FooterChip {
+    fn footer_chips(&self, rbac: &RbacConfig) -> Vec<FooterChip> {
+        let mk = |l: &str, active: bool, danger: bool, enabled: bool| FooterChip {
             label: l.into(),
             active,
             danger,
+            enabled,
         };
-        match self.sub_tab {
+        let selected_def = rbac.roles.get(&self.selected_role);
+        let tier_locked = selected_def.is_some_and(|d| is_tier_template_role(&self.selected_role, d));
+        let mut chips = match self.sub_tab {
             RbacSubTab::Roles if self.selected_domain_id == CUSTOM_DOMAIN_ID => vec![
-                mk("+ Pattern", false, false),
-                mk("Del Pattern", false, true),
-                mk("+ Role", false, false),
-                mk("Close", false, false),
+                mk("+ Pattern", false, false, true),
+                mk("Del Pattern", false, true, true),
+                mk("+ New role", false, false, true),
+                mk("Esc Close", false, false, true),
             ],
             RbacSubTab::Roles => vec![
-                mk("Toggle", false, false),
-                mk("+ Role", false, false),
-                mk("Base", false, false),
-                mk("Approval", false, false),
-                mk("/ Filter", !self.filter_input.is_empty(), false),
+                mk("Space Toggle", false, false, true),
+                mk("+ New role", false, false, true),
+                mk("Base", false, false, true),
+                mk("Approval", false, false, true),
+                mk("/ Filter", !self.filter_input.is_empty(), false, true),
                 mk(
                     if self.delete_confirm_role.is_some() {
                         "Confirm Del"
                     } else {
-                        "Del Role"
+                        "Del Delete role"
                     },
                     self.delete_confirm_role.is_some(),
-                    true,
+                    !tier_locked,
+                    !tier_locked,
                 ),
-                mk("Close", false, false),
+                mk("Esc Close", false, false, true),
             ],
             RbacSubTab::Actors => vec![
-                mk("Toggle Role", false, false),
-                mk("+ Actor", false, false),
-                mk("Close", false, false),
+                mk("Toggle Role", false, false, true),
+                mk("+ Actor", false, false, true),
+                mk("Esc Close", false, false, true),
             ],
             RbacSubTab::PlacesBases => vec![
-                mk("+ Place", false, false),
-                mk("+ Base", false, false),
-                mk("Cycle/Add", false, false),
-                mk("Close", false, false),
+                mk("+ Place", false, false, true),
+                mk("+ Base", false, false, true),
+                mk("Cycle/Add", false, false, true),
+                mk("Esc Close", false, false, true),
             ],
+        };
+        if self.focus == RbacPaneFocus::Actions && !chips.is_empty() {
+            let idx = self.chip_idx.min(chips.len() - 1);
+            for (i, chip) in chips.iter_mut().enumerate() {
+                chip.active = i == idx;
+            }
         }
+        chips
     }
+
 
     fn handle_chip_click(
         &mut self,
@@ -1074,30 +1270,55 @@ impl RbacViewState {
         } else {
             format!(" | Filter: {}", self.filter_input.as_str())
         };
-        let header = Some(format!(
-            "Role: {} | Base: {} | Approval: {}{filt}",
-            self.selected_role,
-            role_def.map_or("guest", |r| r.base.as_str()),
-            approval_mode_label(role_def.and_then(|r| r.approval)),
-        ));
-        let v = evaluate_inspector(rbac, &self.selected_role, cap.as_ref());
+        let header = Some(match role_def {
+            Some(def) => {
+                let is_fallback = rbac.fallback_role.as_deref() == Some(self.selected_role.as_str());
+                format!("{}{filt}", role_summary_sentence(&self.selected_role, def, is_fallback))
+            }
+            None => format!(
+                "Role: {} | Base: guest | Approval: {}{filt}",
+                self.selected_role,
+                approval_mode_label(None),
+            ),
+        });
         let insp1 = cap.as_ref().map_or_else(
             || format!("Inspector: role '{}'", self.selected_role),
             |c| format!("Inspector: {}  Risk: {}", c.inline_label(), c.risk_tier),
         );
-        let insp_color = Some(if !v.allowed {
-            pal.status_red
-        } else if v.hold {
-            pal.status_yellow
-        } else {
-            pal.status_green
-        });
+        let (insp2, insp_color) = match cap.as_ref() {
+            Some(_) => {
+                let v = evaluate_inspector(rbac, &self.selected_role, cap.as_ref());
+                let color = if !v.allowed {
+                    pal.status_red
+                } else if v.hold {
+                    pal.status_yellow
+                } else {
+                    pal.status_green
+                };
+                (format!("Verdict: {} — {}", v.status_label, v.detail), Some(color))
+            }
+            None => {
+                let is_fallback = rbac.fallback_role.as_deref() == Some(self.selected_role.as_str());
+                let text = if is_fallback {
+                    format!(
+                        "{} — fallback role. Pick a domain, then Space toggles a capability.",
+                        self.selected_role
+                    )
+                } else {
+                    format!(
+                        "{} — pick a domain, then Space toggles a capability.",
+                        self.selected_role
+                    )
+                };
+                (text, Some(pal.muted))
+            }
+        };
         PaneData {
             rail,
             matrix,
             header,
             insp1,
-            insp2: format!("Verdict: {} — {}", v.status_label, v.detail),
+            insp2,
             insp_color,
         }
     }
