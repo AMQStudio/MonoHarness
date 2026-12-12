@@ -1017,25 +1017,12 @@ fn render_chat_feed(
 
     if rendered_lines.is_empty() {
         if crate::greeting::hero_visible(&state.greeting, area.width, area.height) {
-            let chips = state.concierge_chips();
-            let chip_labels: Vec<String> = chips.iter().map(|c| c.label.clone()).collect();
             rendered_lines.extend(crate::greeting::hero_lines(
                 &state.greeting,
-                &chip_labels,
                 content_w,
                 area.height,
                 palette,
             ));
-            let first_row = crate::greeting::hero_chip_first_row(area.height, chip_labels.len());
-            for idx in 0..chip_labels.len() {
-                let y = area.y.saturating_add((first_row + idx) as u16);
-                if y < area.y.saturating_add(area.height) {
-                    hit.hitmap.record(
-                        Rect::new(area.x, y, area.width, 1),
-                        HitTarget::ConciergeChip(idx),
-                    );
-                }
-            }
         } else {
             let glyphs = ChromeGlyphs::for_mode(state.prefs.icons);
             let top_pad = (area.height as usize).saturating_sub(6) / 3;
