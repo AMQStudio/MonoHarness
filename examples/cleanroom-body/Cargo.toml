@@ -5,9 +5,11 @@ edition = "2024"
 license = "Apache-2.0"
 
 [dependencies]
-monoagens-body-sdk = { path = "../../sdk/rust" }
+monoagens-body-sdk = { path = "../../../mono-sdk/sdk/rust" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-[lints]
-workspace = true
+# Standalone excluded crate (own [workspace]): depends on the sibling
+# mono-sdk/sdk/rust, whose protocol copy must not collide with the harness
+# workspace lockfile (two monoagens-protocol sources are ambiguous there).
+[workspace]

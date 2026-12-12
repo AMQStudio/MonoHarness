@@ -65,19 +65,19 @@ Messaging bridges do not know every future DM or group chat at startup:
 
 ## 5. Chat UX Hygiene
 
-- **Self-echo suppression (`R-09`)**: Record outbound platform message IDs (`pid_1..pid_M`) using [`EchoRegistry`](../plugins/kit/src/split_bubble.rs) (`monoagens-body-kit`) or an equivalent bounded map in your bridge, and drop inbound webhook/socket echoes matching your own sent `pid`s so Mono never triggers feedback loops on its own replies.
-- **`working_cue` -> native typing indicator**: Gateway and `plugins/kit` enforce `d_art = 0 ms` (zero artificial delay, [`plugins/kit/src/cues.rs`](../plugins/kit/src/cues.rs)). When a genuine turn/action wait crosses `working_cue_ms` (`1_000 ms` default), forward the `working_cue` signal to WhatsApp `composing` presence or Telegram `sendChatAction("typing")`.
-- **Split-bubble delivery**: Platform messages have character/byte limits (`L_cap`). Use `deliver_split_bubbles` / `split_text_chunks` in [`plugins/kit/src/split_bubble.rs`](../plugins/kit/src/split_bubble.rs) to split long replies cleanly across whitespace/newline boundaries while tracking `delivered_units`, supporting mid-stream `action/cancel` barge-in, and returning a single combined `Receipt`.
+- **Self-echo suppression (`R-09`)**: Record outbound platform message IDs (`pid_1..pid_M`) using [`EchoRegistry`](../mono-sdk/body-kit/src/split_bubble.rs) (`monoagens-body-kit`, from the sibling `mono-sdk` repo) or an equivalent bounded map in your bridge, and drop inbound webhook/socket echoes matching your own sent `pid`s so Mono never triggers feedback loops on its own replies.
+- **`working_cue` -> native typing indicator**: Gateway and body-kit (`mono-sdk`) enforce `d_art = 0 ms` (zero artificial delay, [`body-kit/src/cues.rs`](../mono-sdk/body-kit/src/cues.rs)). When a genuine turn/action wait crosses `working_cue_ms` (`1_000 ms` default), forward the `working_cue` signal to WhatsApp `composing` presence or Telegram `sendChatAction("typing")`.
+- **Split-bubble delivery**: Platform messages have character/byte limits (`L_cap`). Use `deliver_split_bubbles` / `split_text_chunks` in [`body-kit/src/split_bubble.rs`](../mono-sdk/body-kit/src/split_bubble.rs) to split long replies cleanly across whitespace/newline boundaries while tracking `delivered_units`, supporting mid-stream `action/cancel` barge-in, and returning a single combined `Receipt`.
 - **Media & attachment handling (`<= 256 KiB` inline vs `blob/put|get`)**: Inline payloads are bounded by `MAX_INLINE_ATTACHMENT_BYTES` (`262_144` bytes / `256 KiB` in [`crates/protocol/src/facts.rs`](../crates/protocol/src/facts.rs)). Any image, voice note, or document exceeding `256 KiB` must be staged out-of-band via `blob/put` / `blob/get` (`60 s` staging TTL, verified by `byte_len` and SHA-256 hex digest; mismatches fail with `-32005 ERR_HASH_MISMATCH`).
 
 ---
 
-## 6. Built-In Messaging Plugins (`plugins/telegram` & `plugins/whatsapp`)
+## 6. Built-In Messaging Plugins (`mono-telegram` & `mono-whatsapp`)
 
-MonoAgens ships two pure-Rust Waist-2 messaging adapter plugins under `plugins/`:
+Mono ships two pure-Rust Waist-2 messaging adapter plugins as standalone repositories under the AMQStudio org. In the `Mono/` parent layout they are sibling checkouts of this repo (`../mono-telegram`, `../mono-whatsapp`):
 
-- **`plugins/telegram`** (workspace member, binary `body-telegram`) — Telegram Bot API (`reqwest` + `tokio`), passing `monoagens-conformance body --level should` (`10/10`, `capabilities=10`).
-- **`plugins/whatsapp`** (standalone excluded crate, binary `body-whatsapp`, powered by `whatsapp-rust 0.7`, isolated from root `libsqlite3-sys 0.40`), passing `monoagens-conformance body --level should` (`10/10`, `capabilities=10`).
+- **`mono-telegram`** (binary `body-telegram`) — Telegram Bot API (`reqwest` + `tokio`), passing `monoagens-conformance body --level should` (`10/10`, `capabilities=10`).
+- **`mono-whatsapp`** (binary `body-whatsapp`, powered by `whatsapp-rust 0.7`), passing `monoagens-conformance body --level should` (`10/10`, `capabilities=10`).
 
 ### Native Capability Matrix
 
@@ -100,14 +100,15 @@ MonoAgens ships two pure-Rust Waist-2 messaging adapter plugins under `plugins/`
 ```sh
 source "$HOME/.cargo/env"
 
-# Build Telegram body (workspace member)
-cargo build --release -p body-telegram -p monoagens-cli
+# Build Telegram plugin (sibling mono-telegram repo, Mono/ parent layout)
+cargo build --release --manifest-path ../mono-telegram/Cargo.toml
+cargo build --release -p monoagens-cli
 
-# Build WhatsApp plugin (standalone crate)
-cargo build --release --manifest-path plugins/whatsapp/Cargo.toml
+# Build WhatsApp plugin (sibling mono-whatsapp repo)
+cargo build --release --manifest-path ../mono-whatsapp/Cargo.toml
 
 # Pair WhatsApp once (QR code in terminal, or --phone 6281234567890 for pairing code)
-./plugins/whatsapp/target/release/body-whatsapp pair \
+../mono-whatsapp/target/release/body-whatsapp pair \
   --db "$HOME/.local/share/monoagens/plugins/body-whatsapp/session.db"
 ```
 
@@ -161,7 +162,7 @@ args = ["--token-env", "TELEGRAM_BOT_TOKEN"]
 
 [plugins.whatsapp]
 kind = "adapter"
-command = "/path/to/MonoHarness/plugins/whatsapp/target/release/body-whatsapp"
+command = "/path/to/Mono/mono-whatsapp/target/release/body-whatsapp"
 args = ["--live"]
 
 # Built-in capability plugins (`plugins/plugin-*`), each self-managing plugins/<id>.toml

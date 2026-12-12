@@ -140,7 +140,6 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
         "whatsapp",
         "web-search",
         "workspace",
-        "pdf-reader",
         "mcp-bridge",
         "a2a-bridge",
         "ros2-bridge",

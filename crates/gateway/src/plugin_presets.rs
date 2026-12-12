@@ -74,7 +74,7 @@ const BUILTIN_PLUGIN_SPECS: &[BuiltinPluginSpec] = &[
         optional_dependencies: &[],
         secret_hints: &["TELEGRAM_BOT_TOKEN"],
         needs_pairing: false,
-        build_hint: "cargo build -p body-telegram",
+        build_hint: "cargo build --release in sibling mono-telegram repo",
     },
     BuiltinPluginSpec {
         id: "whatsapp",
@@ -88,7 +88,7 @@ const BUILTIN_PLUGIN_SPECS: &[BuiltinPluginSpec] = &[
         optional_dependencies: &[],
         secret_hints: &[],
         needs_pairing: true,
-        build_hint: "cargo build --manifest-path plugins/whatsapp/Cargo.toml",
+        build_hint: "cargo build --release in sibling mono-whatsapp repo",
     },
     BuiltinPluginSpec {
         id: "web-search",
@@ -102,7 +102,7 @@ const BUILTIN_PLUGIN_SPECS: &[BuiltinPluginSpec] = &[
         optional_dependencies: &[],
         secret_hints: &["TAVILY_API_KEY", "BRAVE_API_KEY"],
         needs_pairing: false,
-        build_hint: "cargo build -p plugin-web-search",
+        build_hint: "cargo build --release in sibling mono-web-search repo",
     },
     BuiltinPluginSpec {
         id: "workspace",
@@ -116,21 +116,7 @@ const BUILTIN_PLUGIN_SPECS: &[BuiltinPluginSpec] = &[
         optional_dependencies: &["rbac"],
         secret_hints: &[],
         needs_pairing: false,
-        build_hint: "cargo build -p plugin-workspace",
-    },
-    BuiltinPluginSpec {
-        id: "pdf-reader",
-        display_name: "PDF Reader",
-        description: "PDF text and page extraction capability for attached documents.",
-        kind: PluginKind::Capability,
-        tier: PluginTier::Production,
-        binary: "plugin-pdf-reader",
-        default_args: &[],
-        dependencies: &[],
-        optional_dependencies: &[],
-        secret_hints: &[],
-        needs_pairing: false,
-        build_hint: "cargo build -p plugin-pdf-reader",
+        build_hint: "cargo build --release in sibling mono-workspace repo",
     },
     BuiltinPluginSpec {
         id: "mcp-bridge",
@@ -144,7 +130,7 @@ const BUILTIN_PLUGIN_SPECS: &[BuiltinPluginSpec] = &[
         optional_dependencies: &[],
         secret_hints: &[],
         needs_pairing: false,
-        build_hint: "cargo build -p body-mcp-bridge",
+        build_hint: "cargo build --release in sibling mono-mcp-bridge repo",
     },
     BuiltinPluginSpec {
         id: "a2a-bridge",
@@ -158,7 +144,7 @@ const BUILTIN_PLUGIN_SPECS: &[BuiltinPluginSpec] = &[
         optional_dependencies: &[],
         secret_hints: &[],
         needs_pairing: false,
-        build_hint: "cargo build -p plugin-a2a-bridge",
+        build_hint: "cargo build --release in sibling mono-a2a-bridge repo (mock: --mock-in-memory)",
     },
     BuiltinPluginSpec {
         id: "ros2-bridge",
@@ -172,7 +158,7 @@ const BUILTIN_PLUGIN_SPECS: &[BuiltinPluginSpec] = &[
         optional_dependencies: &[],
         secret_hints: &[],
         needs_pairing: false,
-        build_hint: "cargo build -p plugin-ros2-bridge",
+        build_hint: "cargo build --release in sibling mono-ros2-bridge repo (mock: --mock-in-memory)",
     },
     BuiltinPluginSpec {
         id: "voice",
@@ -186,7 +172,7 @@ const BUILTIN_PLUGIN_SPECS: &[BuiltinPluginSpec] = &[
         optional_dependencies: &[],
         secret_hints: &[],
         needs_pairing: false,
-        build_hint: "cargo build -p body-voice",
+        build_hint: "cargo build --release in sibling mono-voice repo",
     },
     BuiltinPluginSpec {
         id: "sim-actuator",
@@ -200,7 +186,7 @@ const BUILTIN_PLUGIN_SPECS: &[BuiltinPluginSpec] = &[
         optional_dependencies: &[],
         secret_hints: &[],
         needs_pairing: false,
-        build_hint: "cargo build -p body-sim-actuator",
+        build_hint: "cargo build --release in sibling mono-sim-actuator repo",
     },
 ];
 
@@ -296,9 +282,10 @@ pub fn discover_builtin_binary(preset: &PluginPreset) -> Option<PathBuf> {
     if let Some(ws) = find_workspace_root() {
         candidates.push(ws.join("target/release").join(&file_name));
         candidates.push(ws.join("target/debug").join(&file_name));
-        if preset.id == "whatsapp" {
-            candidates.push(ws.join("plugins/whatsapp/target/release").join(&file_name));
-            candidates.push(ws.join("plugins/whatsapp/target/debug").join(&file_name));
+        if let Some(parent) = ws.parent() {
+            let sibling = parent.join(format!("mono-{}", preset.id));
+            candidates.push(sibling.join("target/release").join(&file_name));
+            candidates.push(sibling.join("target/debug").join(&file_name));
         }
     }
 
@@ -338,7 +325,7 @@ mod tests {
     #[test]
     fn registry_contains_all_expected_production_and_experimental_presets() {
         let presets = all_plugin_presets();
-        assert_eq!(presets.len(), 10);
+        assert_eq!(presets.len(), 9);
 
         let ids: BTreeSet<&str> = presets.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids.len(), presets.len(), "preset IDs must be unique");
@@ -350,13 +337,16 @@ mod tests {
             !ids.contains("cli"),
             "retired body-cli plugin must not appear in presets"
         );
+        assert!(
+            !ids.contains("pdf-reader"),
+            "merged pdf-reader capability must not appear as its own preset (workspace serves it)"
+        );
 
         let expected_production = [
             "telegram",
             "whatsapp",
             "web-search",
             "workspace",
-            "pdf-reader",
             "mcp-bridge",
         ];
         for id in expected_production {

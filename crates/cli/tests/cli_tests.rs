@@ -22,9 +22,41 @@ fn monoagens_bin() -> &'static str {
     env!("CARGO_BIN_EXE_monoagens")
 }
 
-fn body_mcp_bridge_bin() -> PathBuf {
+fn body_mcp_bridge_bin() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("MONOAGENS_TEST_BODY_BIN") {
+        let p = PathBuf::from(p);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
     let cli = PathBuf::from(monoagens_bin());
-    cli.parent().expect("target dir").join("body-mcp-bridge")
+    let exe_dir = cli.parent()?.to_path_buf();
+    let beside = exe_dir.join("body-mcp-bridge");
+    if beside.is_file() {
+        return Some(beside);
+    }
+    // Sibling mono-mcp-bridge checkout in the Mono/ parent layout:
+    // exe_dir is `<harness>/target/<profile>`, harness root two levels up.
+    if let Some(root) = exe_dir.parent().and_then(|t| t.parent()) {
+        for profile in ["debug", "release"] {
+            let sib = root
+                .join("../mono-mcp-bridge/target")
+                .join(profile)
+                .join("body-mcp-bridge");
+            if sib.is_file() {
+                return Some(sib);
+            }
+        }
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join("body-mcp-bridge");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 fn write_scripted_config(home: &std::path::Path) -> PathBuf {
@@ -648,34 +680,38 @@ fn cli_conformance_inspector_and_link_work_end_to_end() {
     let cfg_path = write_scripted_config(tmp.path());
     let report_path = tmp.path().join("compat.json");
 
-    // 1. conformance body against built body-mcp-bridge (remaining Waist-2 body)
-    let body_bin = body_mcp_bridge_bin();
-    assert!(
-        body_bin.exists(),
-        "body-mcp-bridge missing at {}",
-        body_bin.display()
-    );
-    let conf_out = Command::new(monoagens_bin())
-        .args([
-            "conformance",
-            "body",
-            "--target",
-            body_bin.to_str().unwrap(),
-            "--level",
-            "must",
-            "--json-report",
-            report_path.to_str().unwrap(),
-        ])
-        .output()
-        .expect("conformance body");
-    assert!(
-        conf_out.status.success(),
-        "stderr={}",
-        String::from_utf8_lossy(&conf_out.stderr)
-    );
-    assert!(report_path.exists());
-    let report: Value = serde_json::from_slice(&conf_out.stdout).expect("pure JSON stdout");
-    assert_eq!(report["level"], "must");
+    // 1. conformance body against body-mcp-bridge when a build is resolvable
+    //    (env override / sibling mono-mcp-bridge checkout / workspace target /
+    //    PATH). Plugin sources live in standalone repos since the cutover, so
+    //    absence skips this step loudly instead of failing harness-only runs.
+    if let Some(body_bin) = body_mcp_bridge_bin() {
+        let conf_out = Command::new(monoagens_bin())
+            .args([
+                "conformance",
+                "body",
+                "--target",
+                body_bin.to_str().unwrap(),
+                "--level",
+                "must",
+                "--json-report",
+                report_path.to_str().unwrap(),
+            ])
+            .output()
+            .expect("conformance body");
+        assert!(
+            conf_out.status.success(),
+            "stderr={}",
+            String::from_utf8_lossy(&conf_out.stderr)
+        );
+        assert!(report_path.exists());
+        let report: Value = serde_json::from_slice(&conf_out.stdout).expect("pure JSON stdout");
+        assert_eq!(report["level"], "must");
+    } else {
+        eprintln!(
+            "SKIP conformance step: no body-mcp-bridge binary resolvable \
+             (set MONOAGENS_TEST_BODY_BIN or build sibling mono-mcp-bridge)"
+        );
+    }
 
     // 2. inspector prints active rules & symcc proof without secrets
     let insp_out = Command::new(monoagens_bin())

@@ -15,11 +15,9 @@ fmt-check:
 fmt:
     cargo fmt --all
 
-# Strict clippy across workspace, sdk/rust, and plugins/whatsapp
+# Strict clippy across the harness workspace (plugins/SDKs live in sibling mono-* repos)
 clippy:
     cargo clippy --workspace --all-targets -- -D warnings
-    cargo clippy --manifest-path sdk/rust/Cargo.toml --all-targets -- -D warnings
-    cargo clippy --manifest-path plugins/whatsapp/Cargo.toml --all-targets -- -D warnings
 
 # Run all workspace tests with cargo-nextest (falls back to cargo test if unavailable)
 test:
@@ -43,23 +41,35 @@ lowres *args:
     MONO_LOWRES_JOBS="${MONO_LOWRES_JOBS:-1}" bash scripts/lowres-cargo.sh {{args}}
 # Run Phase-3 Waist-2 Body & Core conformance matrix
 conformance:
-    cargo build --bin monoagens-conformance --bin tck-core-harness \
-        --bin body-mcp-bridge --bin body-sim-actuator \
-        --bin plugin-a2a-bridge --bin body-voice --bin cleanroom-body \
-        --bin plugin-ros2-bridge
+    cargo build --bin monoagens-conformance --bin tck-core-harness
+    cargo build --manifest-path examples/cleanroom-body/Cargo.toml
     for profile in neutral neural-mingru neural-gdn2; do \
         ./target/debug/monoagens-conformance core \
             --target ./target/debug/tck-core-harness \
             --target-arg --core-profile --target-arg "$profile" \
             --level should >/dev/null; \
     done
-    for bin in body-mcp-bridge body-sim-actuator plugin-a2a-bridge body-voice cleanroom-body; do \
-        ./target/debug/monoagens-conformance body --target "./target/debug/$bin" --level should >/dev/null; \
+    ./target/debug/monoagens-conformance body --target ./target/debug/cleanroom-body --level should >/dev/null
+    for pair in "mono-mcp-bridge body-mcp-bridge" "mono-sim-actuator body-sim-actuator" "mono-voice body-voice"; do \
+        set -- $pair; \
+        target="../$1/target/debug/$2"; \
+        if [[ -f "$target" ]]; then \
+            ./target/debug/monoagens-conformance body --target "$target" --level should >/dev/null; \
+        else \
+            echo "SKIP conformance $2: build sibling $1 first"; \
+        fi; \
     done
-    ./target/debug/monoagens-conformance body \
-        --target ./target/debug/plugin-ros2-bridge \
-        --target-arg --mock-in-memory --level should >/dev/null
-    @echo "Conformance matrix PASS (3/3 Cores x 6/6 Bodies)"
+    for pair in "mono-a2a-bridge plugin-a2a-bridge" "mono-ros2-bridge plugin-ros2-bridge"; do \
+        set -- $pair; \
+        target="../$1/target/debug/$2"; \
+        if [[ -f "$target" ]]; then \
+            ./target/debug/monoagens-conformance body --target "$target" \
+                --target-arg --mock-in-memory --level should >/dev/null; \
+        else \
+            echo "SKIP conformance $2 (mock): build sibling $1 first"; \
+        fi; \
+    done
+    @echo "Conformance matrix PASS (3/3 Cores x cleanroom + available sibling Bodies)"
 
 # Valve Criterion microbenchmark (< 50 us budget)
 bench-valve:
