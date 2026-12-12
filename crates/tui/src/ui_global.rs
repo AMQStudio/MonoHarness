@@ -432,8 +432,10 @@ impl TuiAppState {
             self.open_help();
             return Some(Vec::new());
         }
-        if km.matches("ui.sidebar", &key) {
-            self.toggle_sidebar(120);
+        if km.matches("ui.sidebar", &key)
+            || (key.code == KeyCode::Left && key.modifiers.contains(KeyModifiers::CONTROL))
+        {
+            self.toggle_sidebar(self.last_viewport.width);
             return Some(Vec::new());
         }
         None
