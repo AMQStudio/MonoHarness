@@ -2,7 +2,7 @@
 //! (`Tab`, `ListRow`, `FooterChip`, `Scrollbar`, `Backdrop`), horizontal scroll drift
 //! filtering, and deterministic scrollbar click/drag offset projection.
 
-use crossterm::event::MouseEventKind;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use monoharness_gateway::{GatewayConfig, LogEntry, ResolvedPaths, RunLogLevel};
 use monoharness_protocol::ActorId;
 use monoharness_tui::catalog_ui::{ModelRow, ModelsEntry, ProviderRow, Screen};
@@ -20,16 +20,17 @@ use monoharness_tui::widgets::menu_list::{MenuItem, MenuRenderConfig, MenuSelect
 use monoharness_tui::widgets::scrollbar::render_vertical_scrollbar;
 use monoharness_tui::widgets::tab_bar::{TabBar, TabItem};
 use monoharness_tui::{
-    ChatTimelineItem, HitRegions, IconMode, LocalChatStore, SecretsUiSummary, TuiAppState,
+    ChatTimelineItem, HitRegions, IconMode, LocalChatStore, MotionMode, SecretsUiSummary, TuiAppState,
     TuiEffects, TuiPreferences, render_to_buffer,
 };
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Color, Style};
 use tempfile::TempDir;
 use unicode_width::UnicodeWidthStr;
 
 use crate::common::{
-    TuiTestHarness, mouse_click, mouse_drag, mouse_scroll_down, mouse_scroll_left, mouse_scroll_up,
+    TuiTestHarness, key_press, mouse_click, mouse_drag, mouse_scroll_down, mouse_scroll_left,
+    mouse_scroll_up,
 };
 
 #[test]
@@ -540,4 +541,123 @@ fn horizontal_scroll_is_ignored_by_tui_app_state() {
     assert!(acts.is_empty());
     assert_eq!(state.chat_scroll, 9);
     assert!(!state.auto_scroll);
+}
+
+fn mouse_moved(col: u16, row: u16) -> MouseEvent {
+    MouseEvent {
+        kind: MouseEventKind::Moved,
+        column: col,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+fn render_sidebar_probe(state: &TuiAppState) -> (String, HitRegions) {
+    let mut harness = TuiTestHarness::new(120, 24);
+    let mut effects = TuiEffects::new();
+    let mut hit = HitRegions::default();
+    harness.draw_with(|area, buf| {
+        render_to_buffer(area, buf, state, &mut effects, &mut hit, 16);
+    });
+    (harness.buffer_text(), hit)
+}
+
+#[test]
+fn ctrl_left_toggles_sidebar_and_preserves_composer() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let mut state = make_app_state(&dir);
+    state.prefs.motion = MotionMode::Off;
+    for ch in "draft text".chars() {
+        state.handle_key_event(key_press(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    let cursor_before = state.composer.cursor;
+    assert!(!state.sidebar_visible(120));
+
+    state.handle_key_event(KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL));
+    assert!(state.sidebar_visible(120), "Ctrl+Left opens the pinned sidebar");
+    assert_eq!(state.composer.text, "draft text");
+    assert_eq!(state.composer.cursor, cursor_before);
+    let (shown, _) = render_sidebar_probe(&state);
+    assert!(shown.contains("(none installed)"), "{shown}");
+
+    state.handle_key_event(KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL));
+    assert!(!state.sidebar_visible(120), "Ctrl+Left again hides it");
+    let (hidden, _) = render_sidebar_probe(&state);
+    assert!(!hidden.contains("(none installed)"), "{hidden}");
+
+    // Plain Left still moves the composer cursor.
+    state.handle_key_event(key_press(KeyCode::Left, KeyModifiers::NONE));
+    assert_eq!(state.composer.cursor, cursor_before - 1);
+}
+
+#[test]
+fn edge_hover_reveals_overlay_then_hides_without_stealing_focus() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let mut state = make_app_state(&dir);
+    state.prefs.motion = MotionMode::Off;
+    for ch in "keep me".chars() {
+        state.handle_key_event(key_press(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    let viewport = Rect::new(0, 0, 120, 24);
+    let (before, hit) = render_sidebar_probe(&state);
+    assert!(!before.contains("(none installed)"), "{before}");
+
+    state.handle_mouse_event(mouse_moved(1, 5), &hit, viewport);
+    assert!(state.sidebar_hover, "edge pointer reveals hover sidebar");
+    let (during, hit_during) = render_sidebar_probe(&state);
+    assert!(during.contains("(none installed)"), "{during}");
+    assert!(
+        !during.contains("(none installed)offline"),
+        "hover sidebar must clear underlying glyphs, not bleed through: {during}"
+    );
+    assert!(during.contains("drop a file"), "main pane stays visible beside overlay: {during}");
+    assert_eq!(hit_during.chat_area.width, 120, "hover overlays, main pane must not reflow");
+    assert_eq!(state.composer.text, "keep me");
+
+    state.handle_mouse_event(mouse_moved(80, 5), &hit_during, viewport);
+    assert!(!state.sidebar_hover, "moving away hides hover sidebar");
+    let (after, _) = render_sidebar_probe(&state);
+    assert!(!after.contains("(none installed)"), "{after}");
+    assert_eq!(state.composer.text, "keep me");
+    state.handle_key_event(key_press(KeyCode::Char('!'), KeyModifiers::NONE));
+    assert_eq!(state.composer.text, "keep me!");
+}
+
+#[test]
+fn edge_hover_is_suppressed_under_modal_overlay() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let mut state = make_app_state(&dir);
+    state.prefs.motion = MotionMode::Off;
+    state.open_help();
+    let viewport = Rect::new(0, 0, 120, 24);
+    let (_, hit) = render_sidebar_probe(&state);
+    state.handle_mouse_event(mouse_moved(0, 5), &hit, viewport);
+    assert!(!state.sidebar_hover);
+    let layout = monoharness_tui::sidebar_anim::compute_layout(&state, 120);
+    assert_eq!(layout, monoharness_tui::sidebar_anim::SidebarLayout::Hidden);
+}
+
+#[test]
+fn terminal_colors_override_only_terminal_preset() {
+    use monoharness_tui::terminal_theme::TerminalColors;
+    let queried = TerminalColors {
+        foreground: Some(Color::Rgb(10, 20, 30)),
+        background: Some(Color::Rgb(250, 249, 246)),
+    };
+    let palette = monoharness_tui::theme::ThemePalette::for_preset_with_terminal_and_no_color(
+        monoharness_tui::theme::ThemePreset::Terminal,
+        Some(queried),
+        false,
+    );
+    assert_eq!(palette.bg, Color::Rgb(250, 249, 246));
+    assert_eq!(palette.fg, Color::Rgb(10, 20, 30));
+    assert_eq!(palette.dim, Color::DarkGray, "light terminal bg keeps dim readable");
+    assert_eq!(palette.accent, Color::White, "non fg/bg tokens stay ANSI");
+
+    let dark = monoharness_tui::theme::ThemePalette::for_preset_with_terminal_and_no_color(
+        monoharness_tui::theme::ThemePreset::MonoDark,
+        Some(queried),
+        false,
+    );
+    assert_ne!(dark.bg, Color::Rgb(250, 249, 246), "named presets ignore queried colors");
 }

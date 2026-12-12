@@ -34,6 +34,8 @@ pub mod settings;
 pub mod settings_fields;
 pub mod settings_runtime;
 pub mod settings_ui;
+pub mod sidebar_anim;
+pub mod terminal_theme;
 pub mod state;
 pub mod theme;
 pub mod titler;
