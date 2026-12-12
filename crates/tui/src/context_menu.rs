@@ -1,11 +1,14 @@
-//! Right-click context menu for sidebar chats.
+//! Right-click context menu for sidebar chats (boxed popup).
 //!
-//! Popup anchored at the click point and clamped inside the viewport.
-//! Items reuse existing per-chat flows only: rename through
-//! `LocalChatStore::rename_chat` + `persist_chats` (inline `TextInput`
-//! edit), delete through `conv_delete_chat` behind a two-step in-menu
-//! confirmation. Registered as `OverlayId::ContextMenu` so existing
-//! overlay-stack, focus, and hover-suppression machinery applies.
+//! Bordered popup anchored at the click point and clamped inside the
+//! viewport: title row, five actions (Export, Fork, Rename, Copy,
+//! Delete-last behind a divider), footer hint. All actions operate on
+//! the clicked chat through existing state-level machinery only:
+//! `chat_search::export_markdown/write_export`, the clipboard action,
+//! `rename_chat` + `persist_chats`, and `conv_delete_chat` behind a
+//! two-step in-menu confirmation. Registered as
+//! `OverlayId::ContextMenu` so existing overlay-stack, focus, and
+//! hover-suppression machinery applies.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::buffer::Buffer;
@@ -22,10 +25,15 @@ use crate::state::{AppAction, HitRegions, TuiAppState};
 use crate::theme::ThemePalette;
 use crate::ui_util::fill;
 
+/// Footer hint inside the boxed menu.
+pub const MENU_FOOTER: &str = "↑↓ navigate · Enter select · Esc close";
+/// Index of the destructive Delete item in Items mode.
+pub const DELETE_INDEX: usize = 4;
+
 /// Menu display mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContextMenuMode {
-    /// Action list: [Rename chat, Delete chat].
+    /// Action list: [Export, Fork, Rename, Copy, Delete].
     Items,
     /// Two-step delete confirmation: [Delete, Cancel], Cancel preselected.
     ConfirmDelete,
@@ -67,25 +75,39 @@ impl ChatContextMenu {
     }
 
     /// Selectable item labels for the current mode (empty while editing).
+    /// Items mode order: Export, Fork, Rename, Copy, Delete (last, danger).
     #[must_use]
     pub fn item_labels(&self) -> Vec<String> {
         match self.mode {
-            ContextMenuMode::Items => vec!["Rename chat".to_owned(), "Delete chat".to_owned()],
+            ContextMenuMode::Items => vec![
+                "Export Conversation".to_owned(),
+                "Fork".to_owned(),
+                "Rename".to_owned(),
+                "Copy Conversation".to_owned(),
+                "Delete chat".to_owned(),
+            ],
             ContextMenuMode::ConfirmDelete => vec!["Delete".to_owned(), "Cancel".to_owned()],
             ContextMenuMode::EditTitle => Vec::new(),
         }
     }
 
-    /// All text lines the popup must fit, per mode.
+    /// Text lines driving popup width sizing, per mode.
     fn content_lines(&self) -> Vec<String> {
         match self.mode {
-            ContextMenuMode::Items => self.item_labels(),
+            ContextMenuMode::Items => {
+                let mut lines = vec![self.title.clone()];
+                lines.extend(self.item_labels());
+                lines.push(MENU_FOOTER.to_owned());
+                lines
+            }
             ContextMenuMode::ConfirmDelete => {
                 let mut lines = vec![format!("Delete \"{}\"?", self.title)];
                 lines.extend(self.item_labels());
+                lines.push(MENU_FOOTER.to_owned());
                 lines
             }
             ContextMenuMode::EditTitle => vec![
+                self.title.clone(),
                 "Rename to:".to_owned(),
                 self.editor
                     .as_ref()
@@ -94,23 +116,38 @@ impl ChatContextMenu {
             ],
         }
     }
+
+    /// Inner row of each selectable item (border excluded).
+    fn item_rows(&self) -> Vec<u16> {
+        match self.mode {
+            // title, Export, Fork, Rename, Copy, divider, Delete, footer
+            ContextMenuMode::Items => vec![1, 2, 3, 4, 6],
+            // header, Delete, Cancel, footer
+            ContextMenuMode::ConfirmDelete => vec![1, 2],
+            ContextMenuMode::EditTitle => Vec::new(),
+        }
+    }
 }
 
 /// Smallest popup width (borders included).
 pub const MENU_MIN_WIDTH: u16 = 18;
 /// Largest popup width (borders included).
-pub const MENU_MAX_WIDTH: u16 = 40;
+pub const MENU_MAX_WIDTH: u16 = 44;
 
 /// Popup size fitting `menu` content: width from the longest line plus
-/// border/padding, height from line count plus borders.
+/// border/padding, height from the mode row layout plus borders.
 #[must_use]
 pub fn menu_size(menu: &ChatContextMenu) -> (u16, u16) {
     let lines = menu.content_lines();
     let max_text = lines.iter().map(|l| l.width()).max().unwrap_or(0);
     // 2 border columns + 2 padding columns (marker + space).
     let width = ((max_text + 4) as u16).clamp(MENU_MIN_WIDTH, MENU_MAX_WIDTH);
-    let height = (lines.len() as u16 + 2).max(4);
-    (width, height)
+    let inner_rows = match menu.mode {
+        ContextMenuMode::Items => 8,
+        ContextMenuMode::ConfirmDelete => 4,
+        ContextMenuMode::EditTitle => 4,
+    };
+    (width, inner_rows + 2)
 }
 
 /// Popup rect for `menu` inside `viewport`: anchored at the click point,
@@ -131,20 +168,12 @@ pub fn menu_rect(menu: &ChatContextMenu, viewport: Rect) -> Rect {
 #[must_use]
 pub fn menu_item_rects(menu: &ChatContextMenu, viewport: Rect) -> Vec<Rect> {
     let rect = menu_rect(menu, viewport);
-    let inner_y = rect.y + 1;
-    let inner_h = rect.height.saturating_sub(2);
-    let first_row = match menu.mode {
-        ContextMenuMode::Items => 0,
-        ContextMenuMode::ConfirmDelete => 1,
-        ContextMenuMode::EditTitle => return Vec::new(),
-    };
     let mut rects = Vec::new();
-    for i in 0..menu.item_labels().len() {
-        let row = first_row + i as u16;
-        if row < inner_h {
+    for row in menu.item_rows() {
+        if row + 1 < rect.height {
             rects.push(Rect::new(
                 rect.x + 1,
-                inner_y + row,
+                rect.y + 1 + row,
                 rect.width.saturating_sub(2),
                 1,
             ));
@@ -186,6 +215,52 @@ impl TuiAppState {
         self.sync_overlay_stack();
     }
 
+    /// Markdown transcript of the clicked chat (same text export writes).
+    fn context_chat_markdown(&self, menu: &ChatContextMenu) -> String {
+        let timeline: &[crate::state::ChatTimelineItem] = self
+            .timelines
+            .get(&menu.chat_id)
+            .map_or(&[][..], Vec::as_slice);
+        crate::chat_search::export_markdown(&menu.title, &self.gateway_cfg.soul.name, timeline)
+    }
+
+    /// Exports the clicked chat to `exports/` under the data dir.
+    fn export_context_chat(&mut self, menu: &ChatContextMenu) {
+        let md = self.context_chat_markdown(menu);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let target =
+            crate::chat_search::export_target(&self.paths.data_dir, None, &menu.title, now);
+        match crate::chat_search::write_export(&target, &md) {
+            Ok(()) => self.set_toast(format!("Exported to {}", target.display()), false),
+            Err(e) => self.set_toast(format!("Export failed: {e}"), true),
+        }
+    }
+
+    /// Forks the clicked chat: deep copy of messages + timeline under a
+    /// `"<title> (fork)"` chat. The source stays active and untouched.
+    fn fork_context_chat(&mut self, menu: &ChatContextMenu) {
+        let source_id = menu.chat_id.clone();
+        let previous_active = self.chats.active_chat_id.clone();
+        let fork_title = format!("{} (fork)", menu.title);
+        let new_id = self.chats.create_chat(Some(&fork_title)).id.clone();
+        let source_messages = self
+            .chats
+            .chats
+            .iter()
+            .find(|c| c.id == source_id)
+            .map_or_else(Vec::new, |c| c.messages.clone());
+        if let Some(entry) = self.chats.chats.iter_mut().find(|c| c.id == new_id) {
+            entry.messages = source_messages;
+        }
+        let source_timeline = self.timelines.get(&source_id).cloned().unwrap_or_default();
+        self.timelines.insert(new_id, source_timeline);
+        self.chats.active_chat_id = previous_active;
+        self.persist_chats();
+        self.set_toast(format!("Forked chat: {fork_title}"), false);
+    }
+
     /// Activates item `index` of the current mode.
     fn activate_context_menu_item(&mut self, index: usize) -> Vec<AppAction> {
         let Some(menu) = self.context_menu.clone() else {
@@ -194,18 +269,31 @@ impl TuiAppState {
         match menu.mode {
             ContextMenuMode::Items => match index {
                 0 => {
+                    self.close_chat_context_menu();
+                    self.export_context_chat(&menu);
+                }
+                1 => {
+                    self.close_chat_context_menu();
+                    self.fork_context_chat(&menu);
+                }
+                2 => {
                     if let Some(m) = &mut self.context_menu {
                         m.mode = ContextMenuMode::EditTitle;
                         m.editor = Some(TextInput::new(false).with_value(menu.title.clone()));
                     }
                 }
-                1 => {
+                3 => {
+                    let md = self.context_chat_markdown(&menu);
+                    self.close_chat_context_menu();
+                    self.set_toast("Copied conversation to clipboard", false);
+                    return vec![AppAction::CopyToClipboard(md)];
+                }
+                _ => {
                     if let Some(m) = &mut self.context_menu {
                         m.mode = ContextMenuMode::ConfirmDelete;
                         m.selected = 1;
                     }
                 }
-                _ => {}
             },
             ContextMenuMode::ConfirmDelete => match index {
                 0 => {
@@ -249,7 +337,7 @@ impl TuiAppState {
                     if let Some(m) = &mut self.context_menu {
                         m.mode = ContextMenuMode::Items;
                         m.editor = None;
-                        m.selected = 0;
+                        m.selected = 2;
                     }
                 }
                 KeyCode::Enter => return Some(self.commit_context_rename()),
@@ -331,7 +419,7 @@ impl TuiAppState {
     }
 }
 
-/// Renders the popup for `menu` inside `area`, recording item hit rows.
+/// Renders the boxed popup for `menu` inside `area`, recording item hit rows.
 pub fn render_context_menu(
     area: Rect,
     buf: &mut Buffer,
@@ -353,49 +441,36 @@ pub fn render_context_menu(
     hit.hitmap
         .record(rect, HitTarget::OverlayBody(OverlayId::ContextMenu));
 
-    let inner_width = inner.width;
-    let mut put_line = |row: u16, text: String, style: Style| {
-        if row < inner.height {
-            let clipped: String = text.chars().take(usize::from(inner_width)).collect();
-            buf.set_line(
-                inner.x,
-                inner.y + row,
-                &Line::from(Span::styled(clipped, style)),
-                inner_width,
-            );
-        }
-    };
+    let dim = Style::default().fg(palette.dim).bg(palette.modal_bg);
+    let title_style = Style::default()
+        .fg(palette.fg)
+        .bg(palette.modal_bg)
+        .add_modifier(Modifier::BOLD);
 
     match menu.mode {
         ContextMenuMode::EditTitle => {
-            put_line(
-                0,
-                "Rename to:".to_owned(),
-                Style::default().fg(palette.dim).bg(palette.modal_bg),
-            );
+            put_menu_line(buf, inner, 0, menu.title.clone(), title_style);
+            put_menu_line(buf, inner, 1, "Rename to:".to_owned(), dim);
             let display = menu
                 .editor
                 .as_ref()
                 .map_or_else(String::new, editor_display);
-            put_line(
-                1,
+            put_menu_line(
+                buf,
+                inner,
+                2,
                 display,
                 Style::default().fg(palette.fg).bg(palette.modal_bg),
             );
-            put_line(
-                2,
-                "Enter save · Esc back".to_owned(),
-                Style::default().fg(palette.dim).bg(palette.modal_bg),
-            );
+            put_menu_line(buf, inner, 3, "Enter save · Esc back".to_owned(), dim);
         }
         ContextMenuMode::ConfirmDelete => {
-            put_line(
+            put_menu_line(
+                buf,
+                inner,
                 0,
                 format!("Delete \"{}\"?", menu.title),
-                Style::default()
-                    .fg(palette.fg)
-                    .bg(palette.modal_bg)
-                    .add_modifier(Modifier::BOLD),
+                title_style,
             );
             for (index, (label, item_rect)) in menu
                 .item_labels()
@@ -414,25 +489,37 @@ pub fn render_context_menu(
                 );
                 hit.hitmap.record(item_rect, HitTarget::ListRow(index));
             }
+            put_menu_line(buf, inner, 3, MENU_FOOTER.to_owned(), dim);
         }
         ContextMenuMode::Items => {
+            put_menu_line(buf, inner, 0, menu.title.clone(), title_style);
             for (index, (label, item_rect)) in menu
                 .item_labels()
                 .into_iter()
                 .zip(menu_item_rects(menu, area))
                 .enumerate()
             {
+                let row = menu.item_rows()[index];
                 render_menu_item(
                     buf,
                     inner,
-                    index as u16,
+                    row,
                     &label,
                     index == menu.selected,
-                    false,
+                    index == DELETE_INDEX,
                     palette,
                 );
                 hit.hitmap.record(item_rect, HitTarget::ListRow(index));
             }
+            let divider: String = "─".repeat(usize::from(inner.width));
+            put_menu_line(
+                buf,
+                inner,
+                5,
+                divider,
+                Style::default().fg(palette.separator).bg(palette.modal_bg),
+            );
+            put_menu_line(buf, inner, 7, MENU_FOOTER.to_owned(), dim);
         }
     }
 }
@@ -468,4 +555,15 @@ fn render_menu_item(
         &Line::from(Span::styled(clipped, style)),
         width,
     );
+}
+fn put_menu_line(buf: &mut Buffer, inner: Rect, row: u16, text: String, style: Style) {
+    if row < inner.height {
+        let clipped: String = text.chars().take(usize::from(inner.width)).collect();
+        buf.set_line(
+            inner.x,
+            inner.y + row,
+            &Line::from(Span::styled(clipped, style)),
+            inner.width,
+        );
+    }
 }

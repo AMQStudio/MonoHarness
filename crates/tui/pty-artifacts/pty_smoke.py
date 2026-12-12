@@ -147,7 +147,7 @@ def main():
         time.sleep(0.7)
         menu_text = capture()
         save("06-context-menu.txt", menu_text)
-        menu_ok = "Rename chat" in menu_text and "Delete chat" in menu_text
+        menu_ok = "Export Conversation" in menu_text and "Delete chat" in menu_text
         print("context menu open:", menu_ok)
         del_idx = find_line(menu_text, "Delete chat")
         if del_idx >= 0:
@@ -209,10 +209,65 @@ def main():
     )
     print("y deleted New Chat via Shift+Delete:", kb_deleted_ok)
 
+    # --- boxed menu: Export (toast+path) then Fork (new row) ---
+    boxed_ok = exported_ok = forked_ok = False
+    send("Escape")
+    time.sleep(0.4)
+    text_now = capture()
+    if "CHATS" not in text_now:
+        send("C-Left")
+        time.sleep(0.9)
+        text_now = capture()
+    chats_idx = find_line(text_now, "CHATS")
+    third_row = -1
+    for i in range(chats_idx + 1, len(text_now.splitlines())):
+        if "Third" in text_now.splitlines()[i]:
+            third_row = i
+            break
+    if third_row >= 0:
+        click_sgr(2, 6, third_row + 1)
+        time.sleep(0.7)
+        boxed_text = capture()
+        save("12-boxed-menu.txt", boxed_text)
+        boxed_ok = (
+            "╭" in boxed_text
+            and "Export Conversation" in boxed_text
+            and "Copy Conversation" in boxed_text
+            and "Enter select" in boxed_text
+            and "Third" in boxed_text
+        )
+        print("boxed menu:", boxed_ok)
+        exp_idx = find_line(boxed_text, "Export Conversation")
+        if exp_idx >= 0:
+            click_sgr(0, 8, exp_idx + 1)
+            time.sleep(1.0)
+            exported_text = capture()
+            save("13-exported.txt", exported_text)
+            exported_ok = "Exported to" in exported_text and "exports" in exported_text
+            print("export toast+path:", exported_ok)
+        text_now = capture()
+        chats_idx = find_line(text_now, "CHATS")
+        third_row = -1
+        for i in range(chats_idx + 1, len(text_now.splitlines())):
+            if "Third" in text_now.splitlines()[i] and "fork" not in text_now.splitlines()[i]:
+                third_row = i
+                break
+        if third_row >= 0:
+            click_sgr(2, 6, third_row + 1)
+            time.sleep(0.7)
+            fork_idx = find_line(capture(), "Fork")
+            if fork_idx >= 0:
+                click_sgr(0, 8, fork_idx + 1)
+                time.sleep(1.0)
+                forked_text = capture()
+                save("14-forked.txt", forked_text)
+                forked_ok = "Third (fork)" in forked_text
+                print("fork row appears:", forked_ok)
+
     send("C-q")
     time.sleep(1.0)
     tmux("kill-session", "-t", SESS)
-    ok = booted and hover_ok and away_ok and pinned_ok and closed_ok and menu_ok and confirm_ok and deleted_ok and kb_switch_ok and kb_deleted_ok
+    ok = booted and hover_ok and away_ok and pinned_ok and closed_ok and menu_ok and confirm_ok and deleted_ok and kb_switch_ok and kb_deleted_ok and boxed_ok and exported_ok and forked_ok
     print("SMOKE:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 

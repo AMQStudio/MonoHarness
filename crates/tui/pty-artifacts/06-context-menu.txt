@@ -2,16 +2,16 @@
  ────────────────────────────│                                                      ✓ Renamed & locked chat: Second
  » CHATS                     │
    New Chat                  │
- › Se╭────────────────╮      │
-     │❯ Rename chat   │      │
- ¤ PL│  Delete chat   │      │   ○ MonoHarness · offline
-   (n╰────────────────╯      │   No provider configured yet — run /setup or /settings → Providers to connect
-                             │
-                             │   » /setup · ≡ /settings · Ctrl+K palette · /chats · Ctrl+B/Ctrl+Left sidebar
-                             │
-                             │
-                             │
-                             │
+ › Se╭────────────────────────────────────────╮
+     │Second                                  │
+ ¤ PL│❯ Export Conversation                   │· offline
+   (n│  Fork                                  │nfigured yet — run /setup or /settings → Providers to connect
+     │  Rename                                │
+     │  Copy Conversation                     │settings · Ctrl+K palette · /chats · Ctrl+B/Ctrl+Left sidebar
+     │────────────────────────────────────────│
+     │  Delete chat                           │
+     │↑↓ navigate · Enter select · Esc close  │
+     ╰────────────────────────────────────────╯
                              │
                              │
                              │

@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Default Interactive Chat TUI with Borderless Aesthetics and Local `CHATS` Sidebar
-`monoharness tui` SHALL launch the chat TUI defaulting to `ThemePreset::Terminal` and `SidebarMode::Closed`, keeping `/` autocomplete, `Ctrl+K`, `/chats`, `/setup`, and the local `CHATS`/`PLUGINS` sidebar. `Ctrl+B`/`Ctrl+Left` SHALL toggle it with easing. Right-clicking a sidebar chat row SHALL open a context menu with Rename and Delete reusing the existing per-chat flows.
+`monoharness tui` SHALL launch the chat TUI defaulting to `ThemePreset::Terminal` and `SidebarMode::Closed`, keeping `/` autocomplete, `Ctrl+K`, `/chats`, `/setup`, and the local `CHATS`/`PLUGINS` sidebar. `Ctrl+B`/`Ctrl+Left` SHALL toggle it with easing. Right-clicking a sidebar chat row SHALL open a boxed context menu (title row, footer hint, divider before danger-styled Delete) with Export, Fork, Rename, Copy, and Delete reusing existing per-chat flows.
 
 #### Scenario: Local chats render with right-aligned dark user bubbles and toggleable sidebar
 - **WHEN** the TUI renders a local 1:1 chat exchange on a wide viewport (`>= 120` columns) with default preferences and no plugins installed, and then toggles the sidebar with `Ctrl+B` or `Ctrl+Left`
