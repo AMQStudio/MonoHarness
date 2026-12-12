@@ -923,3 +923,48 @@ fn sidebar_nav_keys_are_inert_when_closed_or_modal_open() {
     state.handle_key_event(KeyEvent::new(KeyCode::Delete, shift));
     assert!(state.conv.delete_confirm.is_none(), "modal open: no delete arming");
 }
+
+#[test]
+fn capability_cards_render_cleanly_without_stray_bracket_lines() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let mut state = make_app_state(&dir);
+    let active_id = state.chats.active_chat_id.clone();
+    for (status, detail) in [
+        ("running", ""),
+        ("done", "registered preset workspace"),
+        ("held", "waiting for approval"),
+    ] {
+        state.push_timeline_item(
+            &active_id,
+            ChatTimelineItem::CapabilityStep {
+                capability: "system.plugin_manage".to_owned(),
+                status: status.to_owned(),
+                detail: detail.to_owned(),
+            },
+        );
+    }
+    for width in [40u16, 60, 80, 120] {
+        let mut harness = TuiTestHarness::new(width, 24);
+        let mut effects = TuiEffects::new();
+        let mut hit = HitRegions::default();
+        harness.draw_with(|area, buf| {
+            render_to_buffer(area, buf, &state, &mut effects, &mut hit, 16);
+        });
+        let text = harness.buffer_text();
+        for line in text.lines() {
+            let trimmed = line.trim();
+            assert!(
+                !matches!(trimmed, "[" | "┌" | "┌─" | "└" | "└─"),
+                "width {width}: stray bracket-only line {line:?}\n{text}"
+            );
+            assert!(
+                !trimmed.starts_with("[ "),
+                "width {width}: bracket-prefixed card line {line:?}\n{text}"
+            );
+        }
+        for status in ["(running)", "(done)", "(held)"] {
+            assert!(text.contains(status), "width {width}: missing {status}\n{text}");
+        }
+        assert!(text.contains("system.plugin_manage"), "width {width}\n{text}");
+    }
+}

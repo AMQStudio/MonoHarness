@@ -806,21 +806,17 @@ fn render_chat_feed(
             } => {
                 if state.prefs.show_capability_steps {
                     rendered_lines.push(Line::from(Span::styled(
-                        format!("┌─ {capability} ({status})"),
+                        format!("▸ {capability} ({status})"),
                         Style::default().fg(palette.dim),
                     )));
                     if !detail.is_empty() {
-                        for dline in wrap_text_lines(detail, content_w.saturating_sub(3)) {
+                        for dline in wrap_text_lines(detail, content_w.saturating_sub(2)) {
                             rendered_lines.push(Line::from(Span::styled(
-                                format!("│  {dline}"),
+                                format!("  {dline}"),
                                 Style::default().fg(palette.muted),
                             )));
                         }
                     }
-                    rendered_lines.push(Line::from(Span::styled(
-                        "└─",
-                        Style::default().fg(palette.dim),
-                    )));
                 }
             }
             ChatTimelineItem::SystemNotice { text, is_error } => {
