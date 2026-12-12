@@ -968,3 +968,65 @@ fn capability_cards_render_cleanly_without_stray_bracket_lines() {
         assert!(text.contains("system.plugin_manage"), "width {width}\n{text}");
     }
 }
+
+#[test]
+fn chat_scrollbar_only_drawn_when_content_overflows() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let mut state = make_app_state(&dir);
+    let active_id = state.chats.active_chat_id.clone();
+    state.push_timeline_item(
+        &active_id,
+        ChatTimelineItem::UserMessage {
+            sender: "me".to_owned(),
+            text: "short".to_owned(),
+            timestamp_ms: 1,
+            is_group: false,
+        },
+    );
+    let mut harness = TuiTestHarness::new(80, 24);
+    let mut effects = TuiEffects::new();
+    let mut hit = HitRegions::default();
+    harness.draw_with(|area, buf| {
+        render_to_buffer(area, buf, &state, &mut effects, &mut hit, 16);
+    });
+    assert!(hit.chat_total_lines <= hit.chat_visible_lines, "fixture fits viewport");
+    assert!(hit.chat_scrollbar.is_none(), "no scrollbar hit region when nothing to scroll");
+    assert!(!harness.buffer_text().contains('█'), "no thumb drawn when content fits");
+    assert!(
+        hit.hitmap.scrollbar_at(79, 5).is_none(),
+        "no invisible scrollbar hit target at the right edge"
+    );
+
+    // Overflow: track + thumb drawn, thumb tracks the scroll offset.
+    for i in 0..60 {
+        state.push_timeline_item(
+            &active_id,
+            ChatTimelineItem::UserMessage {
+                sender: "me".to_owned(),
+                text: format!("overflow line {i}"),
+                timestamp_ms: 2 + i,
+                is_group: false,
+            },
+        );
+    }
+    let thumb_row = |state: &TuiAppState| -> usize {
+        let mut harness = TuiTestHarness::new(80, 24);
+        let mut effects = TuiEffects::new();
+        let mut hit = HitRegions::default();
+        harness.draw_with(|area, buf| {
+            render_to_buffer(area, buf, state, &mut effects, &mut hit, 16);
+        });
+        assert!(hit.chat_scrollbar.is_some(), "scrollbar present on overflow");
+        harness
+            .buffer_text()
+            .lines()
+            .position(|l| l.contains('█'))
+            .expect("thumb drawn on overflow")
+    };
+    state.auto_scroll = false;
+    state.chat_scroll = 0;
+    let top = thumb_row(&state);
+    state.chat_scroll = 30;
+    let mid = thumb_row(&state);
+    assert!(mid > top, "thumb moves down with scroll offset (top={top} mid={mid})");
+}

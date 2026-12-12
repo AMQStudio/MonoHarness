@@ -1,28 +1,28 @@
- + Mono  •                   │                                                                                         │
- ────────────────────────────│                                                                       ✓ Deleted chat    │
- » CHATS                     │                                                                                         │
- › Third                     │                                                                                         │
-                             │                                                                                         │
- ¤ PLUGINS                   │                                                                                         │
-   (none installed)          │   ○ MonoHarness · offline                                                               │
-                             │   No provider configured yet — run /setup or /settings → Providers to connect           │
-                             │                                                                                         │
-                             │   » /setup · ≡ /settings · Ctrl+K palette · /chats · Ctrl+B/Ctrl+Left sidebar           │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
+ + Mono  •                   │
+ ────────────────────────────│                                                                       ✓ Deleted chat
+ » CHATS                     │
+ › Third                     │
+                             │
+ ¤ PLUGINS                   │
+   (none installed)          │   ○ MonoHarness · offline
+                             │   No provider configured yet — run /setup or /settings → Providers to connect
+                             │
+                             │   » /setup · ≡ /settings · Ctrl+K palette · /chats · Ctrl+B/Ctrl+Left sidebar
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
                              │ ○ offline · no-model · » Third · /setup to configure
                              │──────────────────────────────────────────────────────────────────────────────────────────
                              │ > nav draft

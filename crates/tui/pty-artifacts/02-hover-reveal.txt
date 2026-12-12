@@ -1,28 +1,28 @@
- + Mono  •                   │                                                                                         │
- ────────────────────────────│                                                                                         │
- » CHATS                     │                                                                                         │
- › New Chat                  │                                                                                         │
-                             │                                                                                         │
- ¤ PLUGINS                   │                                                                                         │
-   (none installed)          │   ○ MonoHarness · offline                                                               │
-                             │   No provider configured yet — run /setup or /settings → Providers to connect           │
-                             │                                                                                         │
-                             │   » /setup · ≡ /settings · Ctrl+K palette · /chats · Ctrl+B/Ctrl+Left sidebar           │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
+ + Mono  •                   │
+ ────────────────────────────│
+ » CHATS                     │
+ › New Chat                  │
+                             │
+ ¤ PLUGINS                   │
+   (none installed)          │   ○ MonoHarness · offline
+                             │   No provider configured yet — run /setup or /settings → Providers to connect
+                             │
+                             │   » /setup · ≡ /settings · Ctrl+K palette · /chats · Ctrl+B/Ctrl+Left sidebar
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
                              │ ○ offline · no-model · » New Chat · /setup to configure
                              │──────────────────────────────────────────────────────────────────────────────────────────
                              │ > pty draft
