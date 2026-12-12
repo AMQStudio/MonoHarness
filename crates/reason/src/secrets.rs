@@ -188,10 +188,25 @@ fn parse_dotenv_str(raw: &str) -> BTreeMap<String, String> {
 
 /// Reads `.env` in the current working directory when present. Never fails:
 /// a missing or unreadable file simply yields an empty map.
-fn dotenv_map_from_cwd() -> BTreeMap<String, String> {
+pub fn dotenv_map_from_cwd() -> BTreeMap<String, String> {
     match std::fs::read_to_string(Path::new(".env")) {
         Ok(raw) => parse_dotenv_str(&raw),
         Err(_) => BTreeMap::new(),
+    }
+}
+
+/// Environment lookup with `.env` fallback: the process environment wins,
+/// and a `.env` file in the working directory supplies canonical names that
+/// are missing or blank there. For loaders that inject their own lookup
+/// (e.g. the gateway runtime) so every secret-loading path shares the same
+/// precedence.
+pub fn env_lookup_with_dotenv() -> impl Fn(&str) -> Option<String> {
+    let dotenv = dotenv_map_from_cwd();
+    move |key: &str| {
+        std::env::var(key)
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| dotenv.get(key).cloned())
     }
 }
 
@@ -234,13 +249,7 @@ impl ProviderSecrets {
     /// process environment always wins over `.env`).
     #[must_use]
     pub fn from_env() -> Self {
-        let dotenv = dotenv_map_from_cwd();
-        Self::from_lookup(move |key| {
-            std::env::var(key)
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-                .or_else(|| dotenv.get(key).cloned())
-        })
+        Self::from_lookup(env_lookup_with_dotenv())
     }
 
     /// Loads secrets and endpoints using an injected environment lookup closure (for deterministic tests).
