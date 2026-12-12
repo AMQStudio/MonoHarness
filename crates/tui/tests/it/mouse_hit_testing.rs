@@ -1545,10 +1545,15 @@ fn greeting_hero_renders_only_on_empty_timeline() {
         "no greeting injected"
     );
 
+    let spaced: String = expected
+        .chars()
+        .map(|c| c.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
     let (with_hero, _) = render_sidebar_probe(&state);
     assert!(
-        with_hero.contains(&expected),
-        "greeting rendered on empty chat:\n{with_hero}"
+        with_hero.contains(&expected) || with_hero.contains(&spaced),
+        "greeting rendered on empty chat (plain or letter-spaced):\n{with_hero}"
     );
     assert!(
         with_hero.contains('⣿'),
