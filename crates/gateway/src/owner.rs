@@ -12,13 +12,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use monoharness_core::{Input, ModelPurpose};
-use monoharness_reason::model::catalog::{self, CatalogEntry};
-use monoharness_reason::model::discovery;
-use monoharness_reason::{ProviderSecrets, SecretString};
 use monoharness_protocol::{
     ActorId, ApprovalResolveParams, Audience, BodyId, CapabilityDescriptor, CapabilityFlags,
     ChannelId, OpaquePayload, Percept, PlaceId, Taint,
 };
+use monoharness_reason::model::catalog::{self, CatalogEntry};
+use monoharness_reason::model::discovery;
+use monoharness_reason::{ProviderSecrets, SecretString};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use toml_edit::{ArrayOfTables, Item, TableLike, value};
@@ -271,7 +271,9 @@ impl GatewayOwner {
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .ok_or_else(|| AdminError::invalid_params("missing non-empty secret 'value'"))?;
+                    .ok_or_else(|| {
+                        AdminError::invalid_params("missing non-empty secret 'value'")
+                    })?;
                 if section == "provider" {
                     self.secrets_set(key, raw_val).await?;
                 } else {
@@ -304,8 +306,12 @@ impl GatewayOwner {
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
                 let updated = if confirmed {
-                    self.interactions
-                        .complete(id, "Confirmed by owner", Some(json!({ "confirmed": true })), now_ms)
+                    self.interactions.complete(
+                        id,
+                        "Confirmed by owner",
+                        Some(json!({ "confirmed": true })),
+                        now_ms,
+                    )
                 } else {
                     self.interactions.cancel(id, now_ms)
                 }
@@ -313,11 +319,11 @@ impl GatewayOwner {
                 Ok(json!({ "ok": true, "interaction": updated }))
             }
             crate::interactions::InteractionKind::QrOrCode { .. }
-            | crate::interactions::InteractionKind::OAuthLink { .. } => Err(
-                AdminError::invalid_params(
+            | crate::interactions::InteractionKind::OAuthLink { .. } => {
+                Err(AdminError::invalid_params(
                     "streaming QR/OAuth interactions complete automatically or via interactions.cancel",
-                ),
-            ),
+                ))
+            }
         }
     }
 
@@ -417,12 +423,8 @@ impl GatewayOwner {
             let router = self.handle.router();
             for entry in &mut cache.entries {
                 if let Some(place) = entry.places.first() {
-                    entry.origin = crate::governance::resolve_place_plugin(
-                        place,
-                        Some(router),
-                        &b2p,
-                        None,
-                    );
+                    entry.origin =
+                        crate::governance::resolve_place_plugin(place, Some(router), &b2p, None);
                 }
             }
         }
@@ -534,7 +536,10 @@ impl GatewayOwner {
     /// (including the active model's): the status bar then hides the cost.
     fn cost_today(&self) -> (Option<f64>, Vec<Option<f64>>) {
         let cfg = self.config.lock_unpoisoned("owner config lock").clone();
-        let rows = self.handle.budget().usage_snapshot(self.handle.clock().now());
+        let rows = self
+            .handle
+            .budget()
+            .usage_snapshot(self.handle.clock().now());
         let label = self.handle.live_model().label_for(ModelPurpose::Reason);
         let (_, model) = self.handle.live_model().route_for(ModelPurpose::Reason);
         let active = self.price_of(&cfg, &label, &model);
@@ -607,7 +612,9 @@ impl GatewayOwner {
     /// `true` when `entry` counts as logged in: it has its own key (secrets or env), or it is a
     /// keyless provider the owner enabled in `/provider`.
     fn is_logged_in(&self, entry: &CatalogEntry, secrets: &ProviderSecrets) -> bool {
-        secrets.api_key_for(entry, |n| std::env::var(n).ok()).is_some()
+        secrets
+            .api_key_for(entry, |n| std::env::var(n).ok())
+            .is_some()
             || (entry.keyless
                 && self
                     .config
@@ -627,7 +634,10 @@ impl GatewayOwner {
             (
                 cfg.model.catalog_provider.clone(),
                 cfg.model.model.clone(),
-                cfg.custom_providers.iter().map(|e| e.id.clone()).collect::<Vec<_>>(),
+                cfg.custom_providers
+                    .iter()
+                    .map(|e| e.id.clone())
+                    .collect::<Vec<_>>(),
                 cfg.enabled_providers.clone(),
             )
         };
@@ -672,7 +682,11 @@ impl GatewayOwner {
     /// stale, cached, error}`. Without `refresh` only the cache is read (instant, no network);
     /// with `refresh` the provider is asked (10 s timeout) and the cache rewritten, falling
     /// back to the cached list (`stale: true`) plus an `error` text when that fails.
-    pub async fn models_discover(&self, provider: &str, refresh: bool) -> Result<Value, AdminError> {
+    pub async fn models_discover(
+        &self,
+        provider: &str,
+        refresh: bool,
+    ) -> Result<Value, AdminError> {
         let entry = Self::catalog_entry(provider)?;
         let cache_dir = self.cache_dir();
         if !refresh {
@@ -707,7 +721,8 @@ impl GatewayOwner {
         })
         .await
         .map_err(|e| AdminError::server(format!("discovery task failed: {e}")))?;
-        let unreachable_local = entry.keyless && matches!(err, Some(discovery::DiscoveryError::Network(_)));
+        let unreachable_local =
+            entry.keyless && matches!(err, Some(discovery::DiscoveryError::Network(_)));
         let error = if unreachable_local {
             Some("not running".to_owned())
         } else {
@@ -715,10 +730,13 @@ impl GatewayOwner {
         };
         if let Some(e) = &error {
             if unreachable_local {
-                self.runlog.info("discovery", &format!("'{}' is not running", entry.id));
-            } else {
                 self.runlog
-                    .warn("discovery", &format!("model discovery for '{}' failed: {e}", entry.id));
+                    .info("discovery", &format!("'{}' is not running", entry.id));
+            } else {
+                self.runlog.warn(
+                    "discovery",
+                    &format!("model discovery for '{}' failed: {e}", entry.id),
+                );
             }
         }
         Ok(json!({
@@ -737,7 +755,9 @@ impl GatewayOwner {
         let entry = Self::catalog_entry(provider)?;
         let key = match api_key.map(str::trim).filter(|k| !k.is_empty()) {
             Some(k) => Some(SecretString::new(k)),
-            None => self.load_secrets()?.api_key_for(entry, |n| std::env::var(n).ok()),
+            None => self
+                .load_secrets()?
+                .api_key_for(entry, |n| std::env::var(n).ok()),
         };
         let base = self.base_override(&entry.id);
         let started = std::time::Instant::now();
@@ -751,7 +771,11 @@ impl GatewayOwner {
             Ok(models) => {
                 self.runlog.info(
                     "discovery",
-                    &format!("connection test for '{}': {} models in {latency_ms} ms", entry.id, models.len()),
+                    &format!(
+                        "connection test for '{}': {} models in {latency_ms} ms",
+                        entry.id,
+                        models.len()
+                    ),
                 );
                 json!({ "ok": true, "model_count": models.len(), "latency_ms": latency_ms, "error": null })
             }
@@ -772,7 +796,9 @@ impl GatewayOwner {
         let entry = Self::catalog_entry(provider)?;
         let key = api_key.trim();
         if key.is_empty() || key.chars().any(char::is_control) {
-            return Err(AdminError::invalid_params("api_key must be a non-empty single line"));
+            return Err(AdminError::invalid_params(
+                "api_key must be a non-empty single line",
+            ));
         }
         write_provider_key(&self.secrets_path, &entry.id, key)
             .map_err(|e| AdminError::server(format!("failed to write secrets: {e}")))?;
@@ -781,8 +807,10 @@ impl GatewayOwner {
         self.handle
             .diagnostics()
             .register_secret(&SecretString::new(key));
-        self.runlog
-            .info("settings", &format!("API key saved for provider '{}'", entry.id));
+        self.runlog.info(
+            "settings",
+            &format!("API key saved for provider '{}'", entry.id),
+        );
         let cfg = self.config.lock_unpoisoned("owner config lock").clone();
         let in_use = cfg.model.catalog_provider.as_deref() == Some(entry.id.as_str())
             || cfg
@@ -796,7 +824,9 @@ impl GatewayOwner {
             self.handle
                 .rebuild_model(&cfg, &secrets)
                 .await
-                .map_err(|e| AdminError::server(format!("key saved but provider rebuild failed: {e}")))?;
+                .map_err(|e| {
+                    AdminError::server(format!("key saved but provider rebuild failed: {e}"))
+                })?;
             rebuilt = true;
         }
         Ok(json!({ "ok": true, "provider_rebuilt": rebuilt }))
@@ -806,7 +836,12 @@ impl GatewayOwner {
     /// or one of the top-level keys `model_api_key`, `model_endpoint`, `embed_api_key` into
     /// `secrets.toml` (mode `0600`, other content kept). A missing `value` removes the entry.
     /// The value is never echoed or logged.
-    pub fn secrets_set_named(&self, section: &str, name: &str, val: Option<&str>) -> Result<Value, AdminError> {
+    pub fn secrets_set_named(
+        &self,
+        section: &str,
+        name: &str,
+        val: Option<&str>,
+    ) -> Result<Value, AdminError> {
         let name = name.trim();
         let name_ok = !name.is_empty()
             && name.len() <= 128
@@ -829,7 +864,9 @@ impl GatewayOwner {
         if let Some(v) = val
             && (v.is_empty() || v.chars().any(char::is_control))
         {
-            return Err(AdminError::invalid_params("value must be a non-empty single line"));
+            return Err(AdminError::invalid_params(
+                "value must be a non-empty single line",
+            ));
         }
         write_named_secret(&self.secrets_path, section, name, val)
             .map_err(|e| AdminError::server(format!("failed to write secrets: {e}")))?;
@@ -838,11 +875,16 @@ impl GatewayOwner {
         if let Some(v) = val
             && name != "model_endpoint"
         {
-            self.handle.diagnostics().register_secret(&SecretString::new(v));
+            self.handle
+                .diagnostics()
+                .register_secret(&SecretString::new(v));
         }
         self.runlog.info(
             "settings",
-            &format!("secret {section}.{name} {}", if val.is_some() { "saved" } else { "removed" }),
+            &format!(
+                "secret {section}.{name} {}",
+                if val.is_some() { "saved" } else { "removed" }
+            ),
         );
         Ok(json!({ "ok": true }))
     }
@@ -1047,35 +1089,99 @@ impl GatewayOwner {
     }
 
     /// `commands.run`: runs a slash command from `actor` at `place`. The result is
-    /// `{outcome:"handled",reply_text}`, `{outcome:"denied",reason}`,
+    /// `{outcome:"handled",reply_text,actions}`, `{outcome:"denied",reason}`,
     /// `{outcome:"forward",body_id,command,args}` or `{outcome:"unknown"}`.
     #[must_use]
-    pub fn command_run(&self, raw: &str, actor: Option<&str>, place: Option<&str>) -> Value {
+    pub async fn command_run(&self, raw: &str, actor: Option<&str>, place: Option<&str>) -> Value {
         let actor = actor.map_or_else(|| self.owner_actor.clone(), ActorId::new);
         let place = place.map(PlaceId::new);
         let caps = self.handle.router().all_capabilities();
-        let rbac = self.config.lock_unpoisoned("owner config lock").rbac.clone();
+        let rbac = self
+            .config
+            .lock_unpoisoned("owner config lock")
+            .rbac
+            .clone();
+        let promises = self.handle.promises_list().await.unwrap_or_default();
+        let now_ms = self.handle.clock().now().as_millis();
+        let data = self.slash_data(promises, now_ms);
         let outcome = self
             .handle
             .command_registry()
             .lock_unpoisoned("cmd reg lock")
-            .try_handle_slash_command_with_descriptors(
+            .try_handle_slash_command_descriptors_data(
                 raw,
                 &actor,
                 &self.owner_actor,
                 place.as_ref(),
                 rbac.as_ref(),
                 &caps,
+                &data,
             );
         match outcome {
-            Some(CommandOutcome::Handled { reply_text }) => {
-                json!({ "outcome": "handled", "reply_text": reply_text })
+            Some(CommandOutcome::Handled {
+                reply_text,
+                actions,
+            }) => {
+                json!({ "outcome": "handled", "reply_text": reply_text, "actions": actions })
             }
-            Some(CommandOutcome::Denied { reason }) => json!({ "outcome": "denied", "reason": reason }),
-            Some(CommandOutcome::ForwardToPlugin { body_id, command, args }) => json!({
+            Some(CommandOutcome::Denied { reason }) => {
+                json!({ "outcome": "denied", "reason": reason })
+            }
+            Some(CommandOutcome::ForwardToPlugin {
+                body_id,
+                command,
+                args,
+            }) => json!({
                 "outcome": "forward", "body_id": body_id.as_str(), "command": command, "args": args,
             }),
             None => json!({ "outcome": "unknown" }),
+        }
+    }
+
+    /// Builds the data snapshot for parity commands on the admin path.
+    fn slash_data(
+        &self,
+        promises: Vec<crate::runtime::PromiseListItem>,
+        now_ms: u64,
+    ) -> crate::commands::SlashData {
+        let cfg = self.config.lock_unpoisoned("owner config lock").clone();
+        let (used, limit) = self.handle.budget().snapshot(self.handle.clock().now());
+        let bodies = self.handle.router().connected_bodies();
+        let plugins = self.supervisor.list();
+        let plugins_text = if plugins.is_empty() {
+            "No plugins configured.".to_owned()
+        } else {
+            let rows: Vec<String> = plugins
+                .iter()
+                .map(|p| format!("{} ({:?})", p.id, p.state))
+                .collect();
+            format!("Plugins:\n{}", rows.join("\n"))
+        };
+        crate::commands::SlashData {
+            promises: Some(promises),
+            now_ms,
+            status_text: format!(
+                "Mono is running. Provider: {} \u{00B7} Model: {}",
+                cfg.model.provider.as_str(),
+                cfg.model.model
+            ),
+            doctor_text: format!(
+                "Mono doctor (gateway): provider {} \u{00B7} model {} \u{00B7} bodies connected: {} \u{00B7} usage {used} / {limit} tokens. Full checks: run /doctor in the Mono TUI.",
+                cfg.model.provider.as_str(),
+                cfg.model.model,
+                bodies.len(),
+            ),
+            usage_text: if limit > 0 {
+                format!("Usage today: {used} / {limit} tokens")
+            } else {
+                "Usage today: no daily token limit set.".to_owned()
+            },
+            plugins_text,
+            model_text: format!(
+                "Provider: {}\nModel: {}",
+                cfg.model.provider.as_str(),
+                cfg.model.model
+            ),
         }
     }
 
@@ -1114,15 +1220,14 @@ impl GatewayOwner {
     /// in [`ReloadReport::restart_required`].
     pub async fn config_apply(&self, patch: &Value) -> Result<ReloadReport, AdminError> {
         let Some(obj) = patch.as_object() else {
-            return Err(AdminError::invalid_params("config.apply patch must be an object"));
+            return Err(AdminError::invalid_params(
+                "config.apply patch must be an object",
+            ));
         };
         let obj = obj.clone();
         // Turning a plugin on is refused while it cannot start (not paired, secret missing).
         for id in enabling_plugins(&obj) {
-            let was_enabled = self
-                .supervisor
-                .info(&id)
-                .is_some_and(|i| i.enabled);
+            let was_enabled = self.supervisor.info(&id).is_some_and(|i| i.enabled);
             if was_enabled {
                 continue;
             }
@@ -1151,9 +1256,10 @@ impl GatewayOwner {
     pub async fn config_reload(&self) -> Result<ReloadReport, AdminError> {
         let new_cfg = load_config_file(&self.config_path, &self.secrets_path)
             .map_err(|e| AdminError::server(e.to_string()))?;
-        let gw_secrets =
-            crate::secrets::load_gateway_secrets(Some(&self.secrets_path), |n| std::env::var(n).ok())
-                .map_err(|e| AdminError::server(format!("failed to load secrets: {e}")))?;
+        let gw_secrets = crate::secrets::load_gateway_secrets(Some(&self.secrets_path), |n| {
+            std::env::var(n).ok()
+        })
+        .map_err(|e| AdminError::server(format!("failed to load secrets: {e}")))?;
         let new_secrets_digest = secrets_toml_digest(&self.secrets_path);
         let secrets_changed =
             *self.secrets_digest.lock_unpoisoned("secrets digest lock") != new_secrets_digest;
@@ -1278,11 +1384,7 @@ impl GatewayOwner {
 
     /// `marketplace.info`: one official catalog entry by canonical id,
     /// with optional `locale` resolving beginner-friendly public copy.
-    pub fn marketplace_info(
-        &self,
-        id: &str,
-        locale: Option<&str>,
-    ) -> Result<Value, AdminError> {
+    pub fn marketplace_info(&self, id: &str, locale: Option<&str>) -> Result<Value, AdminError> {
         let catalog = crate::marketplace::official_catalog()
             .map_err(|e| AdminError::server(e.to_string()))?;
         catalog
@@ -1315,7 +1417,9 @@ impl GatewayOwner {
             .info(id)
             .and_then(|i| i.reason)
             .unwrap_or_else(|| "needs setup".to_owned());
-        Err(AdminError::invalid_params(format!("cannot start '{id}': {reason}")))
+        Err(AdminError::invalid_params(format!(
+            "cannot start '{id}': {reason}"
+        )))
     }
 
     /// `plugins.stop`.
@@ -1411,7 +1515,9 @@ pub fn write_provider_key(path: &std::path::Path, id: &str, key: &str) -> std::i
         t.set_implicit(true);
         doc.insert("providers", Item::Table(t));
     }
-    let providers = doc["providers"].as_table_like_mut().expect("providers table");
+    let providers = doc["providers"]
+        .as_table_like_mut()
+        .expect("providers table");
     if !providers.get(id).is_some_and(Item::is_table_like) {
         providers.insert(id, Item::Table(toml_edit::Table::new()));
     }
@@ -1469,7 +1575,10 @@ fn write_named_secret(
     write_secrets_doc_private(path, &doc)
 }
 
-fn write_secrets_doc_private(path: &std::path::Path, doc: &toml_edit::DocumentMut) -> std::io::Result<()> {
+fn write_secrets_doc_private(
+    path: &std::path::Path,
+    doc: &toml_edit::DocumentMut,
+) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     if let Some(dir) = path.parent() {
@@ -1700,4 +1809,3 @@ fn register_provider_secrets(handle: &GatewayHandle, secrets: &ProviderSecrets) 
         diag.register_secret(k);
     }
 }
-

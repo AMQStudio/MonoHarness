@@ -101,7 +101,11 @@ pub fn render_list(
         let rect = Rect::new(area.x, y, w, 1);
         hits.push((rect, i));
         let sel = i == selected;
-        let bg = if sel { palette.selection_bg } else { palette.modal_bg };
+        let bg = if sel {
+            palette.selection_bg
+        } else {
+            palette.modal_bg
+        };
         fill(buf, rect, bg, palette.fg);
         let marker = if sel { "❯ " } else { "  " };
         let left = format!("{marker}{}", trunc(&row.left, left_w.saturating_sub(3)));

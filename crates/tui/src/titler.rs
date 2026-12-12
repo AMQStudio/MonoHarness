@@ -259,10 +259,7 @@ pub fn request_chat_title(
 pub fn fallback_title(text: &str) -> Option<String> {
     let words: Vec<String> = text
         .split_whitespace()
-        .map(|w| {
-            w.trim_matches(|c: char| !c.is_alphanumeric())
-                .to_owned()
-        })
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_owned())
         .filter(|w| !w.is_empty())
         .collect();
     if words.is_empty() {
@@ -288,7 +285,10 @@ pub fn fallback_title(text: &str) -> Option<String> {
     }
     if title.is_empty() {
         // One very long token (or unspaced script): cut it.
-        title = title_case(&words[0]).chars().take(TITLE_MAX_CHARS).collect();
+        title = title_case(&words[0])
+            .chars()
+            .take(TITLE_MAX_CHARS)
+            .collect();
     }
     Some(title)
 }
@@ -296,7 +296,10 @@ pub fn fallback_title(text: &str) -> Option<String> {
 fn title_case(word: &str) -> String {
     let mut chars = word.chars();
     match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars.flat_map(char::to_lowercase)).collect(),
+        Some(first) => first
+            .to_uppercase()
+            .chain(chars.flat_map(char::to_lowercase))
+            .collect(),
         None => String::new(),
     }
 }
@@ -371,10 +374,12 @@ mod tests {
     use monoharness_reason::{ScriptedModelProvider, ScriptedReply};
 
     fn failing() -> Arc<dyn ModelProvider> {
-        Arc::new(ScriptedModelProvider::from_replies([ScriptedReply::failure(
-            monoharness_reason::ProviderFailureClass::Server,
-            "HTTP 500: boom",
-        )]))
+        Arc::new(ScriptedModelProvider::from_replies([
+            ScriptedReply::failure(
+                monoharness_reason::ProviderFailureClass::Server,
+                "HTTP 500: boom",
+            ),
+        ]))
     }
 
     #[test]
@@ -395,15 +400,27 @@ mod tests {
         assert!(title.chars().count() <= 40);
         assert_ne!(title, "New Chat");
         assert_eq!(logged.len(), 1);
-        assert!(logged[0].contains("boom"), "the error is logged: {logged:?}");
+        assert!(
+            logged[0].contains("boom"),
+            "the error is logged: {logged:?}"
+        );
     }
 
     #[test]
     fn topic_shift_failure_keeps_the_current_title() {
         let mut logged = Vec::new();
-        let title = run_titler(&failing(), "m", Some("Old"), &["x".to_owned()], 1024, "chat-1", "x", &mut |m| {
-            logged.push(m.to_owned());
-        });
+        let title = run_titler(
+            &failing(),
+            "m",
+            Some("Old"),
+            &["x".to_owned()],
+            1024,
+            "chat-1",
+            "x",
+            &mut |m| {
+                logged.push(m.to_owned());
+            },
+        );
         assert_eq!(title, None);
         assert_eq!(logged.len(), 1);
     }
@@ -413,9 +430,10 @@ mod tests {
         let req = title_request("m", None, &["hello world".to_owned()], 777, "chat-1");
         assert_eq!(req.max_output_tokens, Some(777));
         assert_eq!(req.timeout_ms, 30_000);
-        let ok: Arc<dyn ModelProvider> = Arc::new(ScriptedModelProvider::from_replies([
-            ScriptedReply::text(r#"{"label":"\"Valve RBAC Guide\"","score":0.9}"#),
-        ]));
+        let ok: Arc<dyn ModelProvider> =
+            Arc::new(ScriptedModelProvider::from_replies([ScriptedReply::text(
+                r#"{"label":"\"Valve RBAC Guide\"","score":0.9}"#,
+            )]));
         let got = request_chat_title(&ok, "m", None, &["hello".to_owned()], 1024, "chat-1");
         // Whatever the verdict shape, a failure to parse is an error, never a silent drop.
         match got {
@@ -451,8 +469,9 @@ mod tests {
             let mut body = vec![0_u8; len];
             reader.read_exact(&mut body).expect("body");
             hdr_tx.send(headers).expect("send");
-            let content = serde_json::json!({ "label": "Valve Guide", "score": 0.9, "rationale": null })
-                .to_string();
+            let content =
+                serde_json::json!({ "label": "Valve Guide", "score": 0.9, "rationale": null })
+                    .to_string();
             let resp = serde_json::json!({
                 "model": "m",
                 "choices": [{ "index": 0, "finish_reason": "stop",
@@ -484,8 +503,15 @@ mod tests {
             &monoharness_reason::ProviderSecrets::default(),
         )
         .expect("provider");
-        let title = request_chat_title(&provider, "m", None, &["tell me about valves".to_owned()], 256, "chat-7")
-            .expect("title request");
+        let title = request_chat_title(
+            &provider,
+            "m",
+            None,
+            &["tell me about valves".to_owned()],
+            256,
+            "chat-7",
+        )
+        .expect("title request");
         assert_eq!(title.as_deref(), Some("Valve Guide"));
         let headers = hdr_rx
             .recv_timeout(std::time::Duration::from_secs(10))
@@ -514,13 +540,25 @@ mod tests {
         // Lexically unrelated text, but the embedder says it is the same topic: no shift.
         let same = [0.99_f32, 0.1, 0.0];
         assert_eq!(
-            should_request_title_with_embeddings(&chat, "qwertyuiop zxcvbnm", Some(&same), Some(&centroid), true),
+            should_request_title_with_embeddings(
+                &chat,
+                "qwertyuiop zxcvbnm",
+                Some(&same),
+                Some(&centroid),
+                true
+            ),
             TitleTrigger::None
         );
         // Lexically similar text, but the embedder says the topic moved: shift.
         let far = [0.0_f32, 1.0, 0.0];
         assert_eq!(
-            should_request_title_with_embeddings(&chat, "explain rust lifetimes borrow checker", Some(&far), Some(&centroid), true),
+            should_request_title_with_embeddings(
+                &chat,
+                "explain rust lifetimes borrow checker",
+                Some(&far),
+                Some(&centroid),
+                true
+            ),
             TitleTrigger::TopicShift
         );
         // Without embeddings the n-gram rule decides (existing behaviour).
@@ -536,10 +574,19 @@ mod tests {
         chat.title_locked = true;
         let far = [0.0_f32, 1.0, 0.0];
         assert_eq!(
-            should_request_title_with_embeddings(&chat, "something new", Some(&far), Some(&[1.0, 0.0, 0.0]), true),
+            should_request_title_with_embeddings(
+                &chat,
+                "something new",
+                Some(&far),
+                Some(&[1.0, 0.0, 0.0]),
+                true
+            ),
             TitleTrigger::None
         );
-        assert_eq!(should_request_title(&chat, "completely different words here", true), TitleTrigger::None);
+        assert_eq!(
+            should_request_title(&chat, "completely different words here", true),
+            TitleTrigger::None
+        );
     }
 
     #[test]
@@ -548,7 +595,10 @@ mod tests {
         c.update_topic_centroid(&[1.0, 0.0], 1);
         c.update_topic_centroid(&[0.0, 1.0], 2);
         let v = c.topic_centroid().expect("centroid");
-        assert!((v[0] - 0.5).abs() < 1e-5 && (v[1] - 0.5).abs() < 1e-5, "{v:?}");
+        assert!(
+            (v[0] - 0.5).abs() < 1e-5 && (v[1] - 0.5).abs() < 1e-5,
+            "{v:?}"
+        );
         c.update_topic_centroid(&[0.2, 0.2], 1);
         assert_eq!(c.topic_centroid().unwrap().len(), 2, "turns=1 starts over");
     }
@@ -557,7 +607,10 @@ mod tests {
     fn fallback_title_shapes() {
         assert_eq!(fallback_title("hi"), Some("Hi".to_owned()));
         assert_eq!(fallback_title("   "), None);
-        let long = fallback_title("supercalifragilisticexpialidocious pneumonoultramicroscopicsilicovolcanoconiosis").unwrap();
+        let long = fallback_title(
+            "supercalifragilisticexpialidocious pneumonoultramicroscopicsilicovolcanoconiosis",
+        )
+        .unwrap();
         assert!(long.chars().count() <= 40, "{long}");
         let cjk = fallback_title("今日はとても良い天気ですね、散歩に行きましょう").unwrap();
         assert!(cjk.chars().count() <= 40 && !cjk.is_empty());

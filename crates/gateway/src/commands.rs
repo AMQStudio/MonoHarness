@@ -1,10 +1,14 @@
 //! Gateway slash-command registry and RBAC-filtered `/help` execution (zero LLM calls).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use monoharness_protocol::{ActorId, BodyId, CapabilityDescriptor, CapabilityId, PlaceId};
 use monoharness_valve::{RbacConfig, RoleTier};
 use serde::{Deserialize, Serialize};
+
+use crate::runtime::PromiseListItem;
+use crate::sync_util::UnpoisonedMutexExt;
 
 /// Specification for a built-in or plugin-declared slash command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,11 +30,104 @@ fn default_command_permission() -> String {
     String::new()
 }
 
+/// One structured action attached to a handled reply (opaque id).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandAction {
+    /// Opaque pending-action id (never a raw command line).
+    pub id: String,
+    /// Button label for capable surfaces.
+    pub label: String,
+}
+
+/// Structured result of a slash command: fallback text plus actions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandOutput {
+    /// Plain-text rendering for every surface.
+    pub text: String,
+    /// Structured actions (buttons where the surface supports them).
+    #[serde(default)]
+    pub actions: Vec<CommandAction>,
+}
+
+/// Data snapshot for data-backed commands (`/promises`, parity texts).
+/// `promises: None` means unavailable on this surface.
+#[derive(Debug, Clone, Default)]
+pub struct SlashData {
+    /// Active promises snapshot (scope filtering happens at render).
+    pub promises: Option<Vec<PromiseListItem>>,
+    /// Snapshot time (epoch ms) for due grouping and action TTLs.
+    pub now_ms: u64,
+    /// Pre-rendered `/status` text (admin path; percept path overrides).
+    pub status_text: String,
+    /// Pre-rendered `/doctor` text.
+    pub doctor_text: String,
+    /// Pre-rendered `/usage` text.
+    pub usage_text: String,
+    /// Pre-rendered `/plugins` text.
+    pub plugins_text: String,
+    /// Pre-rendered `/model` text.
+    pub model_text: String,
+}
+
+/// Pending-action TTL (10 minutes).
+pub const PENDING_ACTION_TTL_MS: u64 = 600_000;
+
+/// Screen-only TUI commands: remotely they get one plain TUI line,
+/// never silence and never "unknown".
+const TUI_ONLY_COMMANDS: &[&str] = &[
+    "exit",
+    "quit",
+    "q",
+    "lab",
+    "settings",
+    "log",
+    "approvals",
+    "people",
+    "policy",
+    "activity",
+    "events",
+    "reload",
+    "retry",
+    "chats",
+    "resume",
+    "effort",
+    "setup",
+    "provider",
+    "valve",
+    "clear",
+    "attach",
+    "detach",
+    "copy",
+    "new",
+    "rename",
+    "delete",
+    "as",
+    "group",
+    "dm",
+    "brain",
+];
+
+#[derive(Debug, Clone)]
+struct PendingAction {
+    actor: ActorId,
+    command: String,
+    detail: String,
+    created_ms: u64,
+    consumed: bool,
+}
+
+#[derive(Debug, Default)]
+struct PendingActions {
+    map: BTreeMap<String, PendingAction>,
+    next: u64,
+}
+
 /// Deterministic outcome of handling an inbound slash command in Gateway.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandOutcome {
     Handled {
         reply_text: String,
+        actions: Vec<CommandAction>,
     },
     Denied {
         reason: String,
@@ -46,6 +143,7 @@ pub enum CommandOutcome {
 #[derive(Debug, Clone)]
 pub struct CommandRegistry {
     commands: BTreeMap<String, CommandSpec>,
+    pending: Arc<Mutex<PendingActions>>,
 }
 
 impl Default for CommandRegistry {
@@ -60,6 +158,7 @@ impl CommandRegistry {
     pub fn new() -> Self {
         let mut reg = Self {
             commands: BTreeMap::new(),
+            pending: Arc::new(Mutex::new(PendingActions::default())),
         };
         for spec in [
             CommandSpec {
@@ -103,8 +202,49 @@ impl CommandRegistry {
                 owner_plugin: None,
             },
             CommandSpec {
+                name: "promises".to_owned(),
+                summary: "List your promises (grouped, paginated)".to_owned(),
+                usage: Some("/promises [page]".to_owned()),
+                permission: "command.promises".to_owned(),
+                base_tier: Some(RoleTier::Guest),
+                owner_plugin: None,
+            },
+            CommandSpec {
+                name: "doctor".to_owned(),
+                summary: "Gateway-side doctor summary as text".to_owned(),
+                usage: Some("/doctor".to_owned()),
+                permission: "command.doctor".to_owned(),
+                base_tier: Some(RoleTier::Admin),
+                owner_plugin: None,
+            },
+            CommandSpec {
+                name: "usage".to_owned(),
+                summary: "Show today's usage and budget".to_owned(),
+                usage: Some("/usage".to_owned()),
+                permission: "command.usage".to_owned(),
+                base_tier: Some(RoleTier::Guest),
+                owner_plugin: None,
+            },
+            CommandSpec {
+                name: "plugins".to_owned(),
+                summary: "List configured/connected plugins".to_owned(),
+                usage: Some("/plugins".to_owned()),
+                permission: "command.plugins".to_owned(),
+                base_tier: Some(RoleTier::Guest),
+                owner_plugin: None,
+            },
+            CommandSpec {
+                name: "model".to_owned(),
+                summary: "Show the current provider and model".to_owned(),
+                usage: Some("/model".to_owned()),
+                permission: "command.model".to_owned(),
+                base_tier: Some(RoleTier::Guest),
+                owner_plugin: None,
+            },
+            CommandSpec {
                 name: "context".to_owned(),
-                summary: "Inspect last wake context budget and cache digest (owner only)".to_owned(),
+                summary: "Inspect last wake context budget and cache digest (owner only)"
+                    .to_owned(),
                 usage: Some("/context".to_owned()),
                 permission: "command.context".to_owned(),
                 base_tier: None,
@@ -297,7 +437,31 @@ impl CommandRegistry {
         rbac: Option<&RbacConfig>,
         capabilities: &[CapabilityId],
     ) -> Option<CommandOutcome> {
-        self.try_handle_slash_command_inner(text, actor, owner, place, rbac, || {
+        self.try_handle_slash_command_data(
+            text,
+            actor,
+            owner,
+            place,
+            rbac,
+            capabilities,
+            &SlashData::default(),
+        )
+    }
+
+    /// Data-backed variant: `/promises` and parity texts read `data`.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_handle_slash_command_data(
+        &self,
+        text: &str,
+        actor: &ActorId,
+        owner: &ActorId,
+        place: Option<&PlaceId>,
+        rbac: Option<&RbacConfig>,
+        capabilities: &[CapabilityId],
+        data: &SlashData,
+    ) -> Option<CommandOutcome> {
+        self.try_handle_slash_command_inner(text, actor, owner, place, rbac, data, || {
             self.render_help(actor, owner, place, rbac, capabilities)
         })
     }
@@ -314,11 +478,36 @@ impl CommandRegistry {
         rbac: Option<&RbacConfig>,
         capabilities: &[CapabilityDescriptor],
     ) -> Option<CommandOutcome> {
-        self.try_handle_slash_command_inner(text, actor, owner, place, rbac, || {
+        self.try_handle_slash_command_descriptors_data(
+            text,
+            actor,
+            owner,
+            place,
+            rbac,
+            capabilities,
+            &SlashData::default(),
+        )
+    }
+
+    /// Descriptor-aware data-backed variant.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_handle_slash_command_descriptors_data(
+        &self,
+        text: &str,
+        actor: &ActorId,
+        owner: &ActorId,
+        place: Option<&PlaceId>,
+        rbac: Option<&RbacConfig>,
+        capabilities: &[CapabilityDescriptor],
+        data: &SlashData,
+    ) -> Option<CommandOutcome> {
+        self.try_handle_slash_command_inner(text, actor, owner, place, rbac, data, || {
             self.render_help_descriptors(actor, owner, place, rbac, capabilities)
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn try_handle_slash_command_inner(
         &self,
         text: &str,
@@ -326,9 +515,24 @@ impl CommandRegistry {
         owner: &ActorId,
         place: Option<&PlaceId>,
         rbac: Option<&RbacConfig>,
+        data: &SlashData,
         render_help: impl FnOnce() -> String,
     ) -> Option<CommandOutcome> {
         let (cmd_name, args) = parse_slash_command(text)?;
+        // Parity C: screen-only TUI commands never fall through silently.
+        if cmd_name == "reset" && actor != owner {
+            return Some(CommandOutcome::Denied {
+                reason: "Refused: /reset is owner-only and runs in the Mono TUI.".to_owned(),
+            });
+        }
+        if cmd_name == "reset" || TUI_ONLY_COMMANDS.contains(&cmd_name.as_str()) {
+            return Some(CommandOutcome::Handled {
+                reply_text: format!(
+                    "This command lives in the Mono TUI — open Mono and run /{cmd_name} there."
+                ),
+                actions: Vec::new(),
+            });
+        }
         let spec = self.commands.get(&cmd_name)?;
 
         if !self.is_command_permitted(spec, actor, owner, place, rbac) {
@@ -345,14 +549,227 @@ impl CommandRegistry {
             });
         }
 
+        if spec.name == "promises" {
+            return Some(self.promises_outcome(actor, owner, &args, data));
+        }
         let reply_text = match spec.name.as_str() {
             "help" => render_help(),
             "whoami" => render_whoami(actor, owner, rbac),
             "roles" => render_roles(actor, owner, rbac),
+            "status" => data_text(&data.status_text, "status unavailable"),
+            "doctor" => data_text(&data.doctor_text, "doctor unavailable"),
+            "usage" => data_text(&data.usage_text, "usage unavailable"),
+            "plugins" => data_text(&data.plugins_text, "plugins unavailable"),
+            "model" => data_text(&data.model_text, "model unavailable"),
             _ => format!("Executed /{}", spec.name),
         };
 
-        Some(CommandOutcome::Handled { reply_text })
+        Some(CommandOutcome::Handled {
+            reply_text,
+            actions: Vec::new(),
+        })
+    }
+
+    /// Registers a pending structured action (opaque id, TTL-bound).
+    pub fn register_action(
+        &self,
+        actor: &ActorId,
+        command: &str,
+        detail: &str,
+        label: &str,
+        now_ms: u64,
+    ) -> CommandAction {
+        let mut guard = self.pending.lock_unpoisoned("pending actions lock");
+        guard.next += 1;
+        let id = format!("act-{}", guard.next);
+        guard.map.insert(
+            id.clone(),
+            PendingAction {
+                actor: actor.clone(),
+                command: command.to_owned(),
+                detail: detail.to_owned(),
+                created_ms: now_ms,
+                consumed: false,
+            },
+        );
+        CommandAction {
+            id,
+            label: label.to_owned(),
+        }
+    }
+
+    /// Re-validates and executes a pending action callback. Fails closed:
+    /// unknown/expired/consumed/foreign ids and RBAC denials never execute.
+    #[must_use]
+    pub fn handle_action(
+        &self,
+        action_id: &str,
+        actor: &ActorId,
+        owner: &ActorId,
+        place: Option<&PlaceId>,
+        rbac: Option<&RbacConfig>,
+        data: &SlashData,
+    ) -> CommandOutcome {
+        let resolved = {
+            let mut guard = self.pending.lock_unpoisoned("pending actions lock");
+            let Some(entry) = guard.map.get_mut(action_id) else {
+                return CommandOutcome::Denied {
+                    reason: "unknown or expired action".to_owned(),
+                };
+            };
+            if entry.consumed {
+                return CommandOutcome::Denied {
+                    reason: "action already used".to_owned(),
+                };
+            }
+            if data.now_ms.saturating_sub(entry.created_ms) > PENDING_ACTION_TTL_MS {
+                entry.consumed = true;
+                return CommandOutcome::Denied {
+                    reason: "action expired".to_owned(),
+                };
+            }
+            if &entry.actor != actor {
+                entry.consumed = true;
+                return CommandOutcome::Denied {
+                    reason: "action belongs to another actor".to_owned(),
+                };
+            }
+            entry.consumed = true;
+            (entry.command.clone(), entry.detail.clone())
+        };
+        let (command, detail) = resolved;
+        if let Some(spec) = self.commands.get(&command)
+            && !self.is_command_permitted(spec, actor, owner, place, rbac)
+        {
+            return CommandOutcome::Denied {
+                reason: format!("permission denied for '/{command}'"),
+            };
+        }
+        match command.as_str() {
+            "promises" => self.promises_outcome(actor, owner, &detail, data),
+            _ => CommandOutcome::Denied {
+                reason: format!("unsupported action command '{command}'"),
+            },
+        }
+    }
+
+    fn promises_outcome(
+        &self,
+        actor: &ActorId,
+        owner: &ActorId,
+        args: &str,
+        data: &SlashData,
+    ) -> CommandOutcome {
+        let Some(items) = &data.promises else {
+            return CommandOutcome::Handled {
+                reply_text: "Promises are unavailable on this surface.".to_owned(),
+                actions: Vec::new(),
+            };
+        };
+        let output = render_promises_page(items, actor, owner, data.now_ms, args);
+        let mut actions = Vec::new();
+        if output.prev_page.is_some() || output.next_page.is_some() {
+            if let Some(prev) = output.prev_page {
+                actions.push(self.register_action(
+                    actor,
+                    "promises",
+                    &prev.to_string(),
+                    "Prev",
+                    data.now_ms,
+                ));
+            }
+            if let Some(next) = output.next_page {
+                actions.push(self.register_action(
+                    actor,
+                    "promises",
+                    &next.to_string(),
+                    "Next",
+                    data.now_ms,
+                ));
+            }
+        }
+        CommandOutcome::Handled {
+            reply_text: output.text,
+            actions,
+        }
+    }
+}
+
+fn data_text(text: &str, fallback: &str) -> String {
+    if text.trim().is_empty() {
+        fallback.to_owned()
+    } else {
+        text.to_owned()
+    }
+}
+
+struct PromisesPage {
+    text: String,
+    prev_page: Option<usize>,
+    next_page: Option<usize>,
+}
+
+/// Renders one page of scope-filtered promises: owner sees all, other
+/// actors only promises naming them. Groups: Overdue / Due today /
+/// Upcoming; 20 rows per page.
+fn render_promises_page(
+    items: &[PromiseListItem],
+    actor: &ActorId,
+    owner: &ActorId,
+    now_ms: u64,
+    args: &str,
+) -> PromisesPage {
+    const PAGE_SIZE: usize = 20;
+    const DAY_MS: u64 = 86_400_000;
+    let is_owner = actor == owner;
+    let mut visible: Vec<&PromiseListItem> = items
+        .iter()
+        .filter(|i| is_owner || i.people.iter().any(|p| p == actor.as_str()))
+        .collect();
+    visible.sort_by_key(|i| i.due_ms);
+    let group_of = |i: &PromiseListItem| -> usize {
+        if i.overdue {
+            0
+        } else if i.due_ms / DAY_MS == now_ms / DAY_MS {
+            1
+        } else {
+            2
+        }
+    };
+    visible.sort_by_key(|i| (group_of(i), i.due_ms));
+    let total_pages = visible.len().div_ceil(PAGE_SIZE).max(1);
+    let page: usize = args.trim().parse().unwrap_or(0).min(total_pages - 1);
+    let start = page * PAGE_SIZE;
+    let rows: Vec<&PromiseListItem> = visible
+        .iter()
+        .skip(start)
+        .take(PAGE_SIZE)
+        .copied()
+        .collect();
+    let headers = ["Overdue", "Due today", "Upcoming"];
+    let mut lines = vec![format!("Promises (page {}/{}):", page + 1, total_pages)];
+    let mut current_group: Option<usize> = None;
+    for item in &rows {
+        let g = group_of(item);
+        if current_group != Some(g) {
+            lines.push(headers[g].to_owned());
+            current_group = Some(g);
+        }
+        let hh = (item.due_ms / 3_600_000) % 24;
+        let mm = (item.due_ms / 60_000) % 60;
+        lines.push(format!("- {} · due {:02}:{:02}", item.condition, hh, mm));
+    }
+    if rows.is_empty() {
+        lines.push("No promises.".to_owned());
+    }
+    let remaining = visible.len().saturating_sub(start + rows.len());
+    if remaining > 0 {
+        lines.push(format!("…and {remaining} more — /promises {}", page + 1));
+    }
+    PromisesPage {
+        text: lines.join("\n"),
+        prev_page: (page > 0).then(|| page - 1),
+        next_page: (page + 1 < total_pages).then_some(page + 1),
     }
 }
 
@@ -438,4 +855,210 @@ fn render_roles(actor: &ActorId, owner: &ActorId, rbac: Option<&RbacConfig>) -> 
         }
     }
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(
+        id: &str,
+        due_ms: u64,
+        overdue: bool,
+        people: &[&str],
+        condition: &str,
+    ) -> PromiseListItem {
+        PromiseListItem {
+            id: id.to_owned(),
+            due_ms,
+            expiry_ms: due_ms + 3_600_000,
+            overdue,
+            due_woken: overdue,
+            places: vec!["room-1".to_owned()],
+            people: people.iter().map(|p| (*p).to_owned()).collect(),
+            condition: condition.to_owned(),
+        }
+    }
+
+    fn data(items: Vec<PromiseListItem>, now_ms: u64) -> SlashData {
+        SlashData {
+            promises: Some(items),
+            now_ms,
+            ..SlashData::default()
+        }
+    }
+
+    const NOW: u64 = 1_728_036_000_000;
+
+    #[test]
+    fn promises_scope_filtering_owner_and_guest() {
+        let reg = CommandRegistry::new();
+        let owner = ActorId::new("per_owner");
+        let guest = ActorId::new("guest-1");
+        let items = vec![
+            item("1", NOW - 1_000, true, &["per_owner"], "owner overdue"),
+            item("2", NOW + 3_600_000, false, &["guest-1"], "guest today"),
+            item("3", NOW + 90_000_000, false, &["someone-else"], "not yours"),
+        ];
+        let d = data(items, NOW);
+        let out = reg
+            .try_handle_slash_command_data("/promises", &owner, &owner, None, None, &[], &d)
+            .expect("handled");
+        let CommandOutcome::Handled { reply_text, .. } = out else {
+            panic!("expected handled");
+        };
+        assert!(reply_text.contains("Overdue"), "{reply_text}");
+        assert!(reply_text.contains("owner overdue"), "{reply_text}");
+        assert!(
+            reply_text.contains("not yours"),
+            "owner sees all: {reply_text}"
+        );
+
+        let out = reg
+            .try_handle_slash_command_data("/promises", &guest, &owner, None, None, &[], &d)
+            .expect("handled");
+        let CommandOutcome::Handled { reply_text, .. } = out else {
+            panic!("expected handled");
+        };
+        assert!(reply_text.contains("guest today"), "{reply_text}");
+        assert!(
+            !reply_text.contains("owner overdue"),
+            "guest must not leak: {reply_text}"
+        );
+        assert!(
+            !reply_text.contains("not yours"),
+            "guest must not leak: {reply_text}"
+        );
+    }
+
+    #[test]
+    fn promises_pagination_actions_round_trip_and_consume_once() {
+        let reg = CommandRegistry::new();
+        let owner = ActorId::new("per_owner");
+        let items: Vec<PromiseListItem> = (0..25)
+            .map(|i| {
+                item(
+                    &format!("p{i}"),
+                    NOW + i * 60_000,
+                    false,
+                    &["per_owner"],
+                    &format!("task-{i}"),
+                )
+            })
+            .collect();
+        let d = data(items, NOW);
+        let out = reg
+            .try_handle_slash_command_data("/promises", &owner, &owner, None, None, &[], &d)
+            .expect("handled");
+        let CommandOutcome::Handled {
+            reply_text,
+            actions,
+        } = out
+        else {
+            panic!("expected handled");
+        };
+        assert!(reply_text.contains("task-0"), "{reply_text}");
+        assert!(!reply_text.contains("task-20"), "page 1 only: {reply_text}");
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].label, "Next");
+
+        let page2 = reg.handle_action(&actions[0].id, &owner, &owner, None, None, &d);
+        let CommandOutcome::Handled {
+            reply_text,
+            actions,
+        } = page2
+        else {
+            panic!("expected handled page 2");
+        };
+        assert!(reply_text.contains("task-24"), "{reply_text}");
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].label, "Prev");
+
+        // Double-press of the consumed Next action is denied.
+        let again_id = "act-1";
+        let again = reg.handle_action(again_id, &owner, &owner, None, None, &d);
+        assert!(
+            matches!(again, CommandOutcome::Denied { .. }),
+            "second press must be denied: {again:?}"
+        );
+    }
+
+    #[test]
+    fn action_callback_foreign_and_expired_denied() {
+        let reg = CommandRegistry::new();
+        let owner = ActorId::new("per_owner");
+        let guest = ActorId::new("guest-1");
+        let d = data(vec![], NOW);
+        let foreign = reg.register_action(&owner, "promises", "0", "Next", NOW);
+        let denied = reg.handle_action(&foreign.id, &guest, &owner, None, None, &d);
+        assert!(
+            matches!(&denied, CommandOutcome::Denied { reason } if reason.contains("another actor")),
+            "{denied:?}"
+        );
+        let stale = reg.register_action(&owner, "promises", "0", "Next", NOW);
+        let mut later = d.clone();
+        later.now_ms = NOW + PENDING_ACTION_TTL_MS + 1;
+        let denied = reg.handle_action(&stale.id, &owner, &owner, None, None, &later);
+        assert!(
+            matches!(&denied, CommandOutcome::Denied { reason } if reason.contains("expired")),
+            "{denied:?}"
+        );
+        let unknown = reg.handle_action("act-9999", &owner, &owner, None, None, &d);
+        assert!(matches!(unknown, CommandOutcome::Denied { .. }));
+    }
+
+    #[test]
+    fn tui_only_fallback_and_reset_deny() {
+        let reg = CommandRegistry::new();
+        let owner = ActorId::new("per_owner");
+        let guest = ActorId::new("guest-1");
+        let out = reg
+            .try_handle_slash_command("/settings", &guest, &owner, None, None, &[])
+            .expect("handled");
+        let CommandOutcome::Handled { reply_text, .. } = out else {
+            panic!("expected handled");
+        };
+        assert!(reply_text.contains("Mono TUI"), "{reply_text}");
+
+        let denied = reg
+            .try_handle_slash_command("/reset", &guest, &owner, None, None, &[])
+            .expect("denied outcome");
+        assert!(
+            matches!(&denied, CommandOutcome::Denied { reason } if reason.contains("Refused")),
+            "{denied:?}"
+        );
+        let out = reg
+            .try_handle_slash_command("/reset", &owner, &owner, None, None, &[])
+            .expect("handled");
+        assert!(matches!(out, CommandOutcome::Handled { .. }));
+    }
+
+    #[test]
+    fn parity_texts_come_from_data() {
+        let reg = CommandRegistry::new();
+        let owner = ActorId::new("per_owner");
+        let d = SlashData {
+            doctor_text: "doctor-text".to_owned(),
+            usage_text: "usage-text".to_owned(),
+            plugins_text: "plugins-text".to_owned(),
+            model_text: "model-text".to_owned(),
+            status_text: "status-text".to_owned(),
+            ..SlashData::default()
+        };
+        for (cmd, expect) in [
+            ("/doctor", "doctor-text"),
+            ("/usage", "usage-text"),
+            ("/plugins", "plugins-text"),
+            ("/model", "model-text"),
+            ("/status", "status-text"),
+        ] {
+            let out = reg
+                .try_handle_slash_command_data(cmd, &owner, &owner, None, None, &[], &d)
+                .expect("handled");
+            let CommandOutcome::Handled { reply_text, .. } = out else {
+                panic!("expected handled for {cmd}");
+            };
+            assert_eq!(reply_text, expect, "{cmd}");
+        }
+    }
 }

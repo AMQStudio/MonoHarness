@@ -9,7 +9,9 @@
 use serde::{Deserialize, Serialize};
 
 /// `Appearance -> Notifications`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum NotifyMode {
     /// # off
@@ -68,7 +70,7 @@ const fn on() -> bool {
 }
 
 /// Preferences of the conversation features (the `[conv]` table of `tui.toml`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ConvPrefs {
     /// # Notifications
     /// Notify when the terminal is unfocused and a reply or approval arrives (off, bell, desktop, both).
@@ -85,6 +87,14 @@ pub struct ConvPrefs {
     #[serde(default = "on")]
     #[schemars(extend("x-subsection" = "Chat & Status Line", "x-tier" = "primary"))]
     pub image_preview: bool,
+    /// # Concierge Hints
+    /// Proactive suggestion chips on the new-chat hero and idle lull hints (off, arrival, lulls).
+    #[serde(default)]
+    #[schemars(extend("x-subsection" = "Chat & Status Line", "x-tier" = "secondary"))]
+    pub concierge_level: crate::concierge::ConciergeLevel,
+    /// Concierge hint types retired by repeated ignores (type id -> epoch ms until).
+    #[serde(default)]
+    pub concierge_retired_until: std::collections::BTreeMap<String, u64>,
 }
 
 impl Default for ConvPrefs {
@@ -93,6 +103,8 @@ impl Default for ConvPrefs {
             notifications: NotifyMode::default(),
             live_draft_preview: true,
             image_preview: true,
+            concierge_level: crate::concierge::ConciergeLevel::default(),
+            concierge_retired_until: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -157,7 +169,8 @@ impl Notifier {
         if self.unread > 0 {
             self.unread = 0;
             if self.mode != NotifyMode::Off {
-                self.out.extend_from_slice(Self::title_seq(BASE_TITLE).as_bytes());
+                self.out
+                    .extend_from_slice(Self::title_seq(BASE_TITLE).as_bytes());
             }
         }
     }
@@ -193,8 +206,9 @@ impl Notifier {
             self.out
                 .extend_from_slice(format!("\x1b]777;notify;{title};{body}\x1b\\").as_bytes());
         }
-        self.out
-            .extend_from_slice(Self::title_seq(&format!("({}) {BASE_TITLE}", self.unread)).as_bytes());
+        self.out.extend_from_slice(
+            Self::title_seq(&format!("({}) {BASE_TITLE}", self.unread)).as_bytes(),
+        );
     }
 
     /// Takes the pending bytes to write to the terminal.
@@ -213,39 +227,63 @@ mod tests {
 
     #[test]
     fn both_writes_bell_osc9_osc777_and_badge_until_focus_returns() {
-        let mut n = Notifier { mode: NotifyMode::Both, ..Notifier::default() };
+        let mut n = Notifier {
+            mode: NotifyMode::Both,
+            ..Notifier::default()
+        };
         n.reply("anything while focused");
         assert!(n.take_output().is_empty(), "focused: nothing is written");
         n.focus_lost();
         n.reply("\nHalo; dunia\x1b[31m red\nsecond line");
         let s = out(&mut n);
         assert!(s.contains('\u{7}'), "bell");
-        assert!(s.contains("\x1b]9;MonoHarness: Halo dunia [31m red\x1b\\"), "osc 9 with the first line: {s:?}");
-        assert!(s.contains("\x1b]777;notify;MonoHarness;Halo dunia [31m red\x1b\\"), "osc 777: {s:?}");
+        assert!(
+            s.contains("\x1b]9;MonoHarness: Halo dunia [31m red\x1b\\"),
+            "osc 9 with the first line: {s:?}"
+        );
+        assert!(
+            s.contains("\x1b]777;notify;MonoHarness;Halo dunia [31m red\x1b\\"),
+            "osc 777: {s:?}"
+        );
         assert!(s.contains("\x1b]2;(1) MonoHarness\x1b\\"), "title badge");
         n.reply("again");
         assert!(out(&mut n).contains("(2) MonoHarness"));
         n.focus_gained();
-        assert!(out(&mut n).contains("\x1b]2;MonoHarness\x1b\\"), "badge removed on focus");
+        assert!(
+            out(&mut n).contains("\x1b]2;MonoHarness\x1b\\"),
+            "badge removed on focus"
+        );
         assert_eq!(n.unread(), 0);
     }
 
     #[test]
     fn off_writes_nothing_and_bell_or_desktop_write_only_their_part() {
-        let mut n = Notifier { mode: NotifyMode::Off, ..Notifier::default() };
+        let mut n = Notifier {
+            mode: NotifyMode::Off,
+            ..Notifier::default()
+        };
         n.focus_lost();
         n.reply("hi");
         n.approval("hold");
         n.focus_gained();
-        assert!(n.take_output().is_empty(), "off: no sequence is written, not even a title");
+        assert!(
+            n.take_output().is_empty(),
+            "off: no sequence is written, not even a title"
+        );
 
-        let mut b = Notifier { mode: NotifyMode::Bell, ..Notifier::default() };
+        let mut b = Notifier {
+            mode: NotifyMode::Bell,
+            ..Notifier::default()
+        };
         b.focus_lost();
         b.reply("hi");
         let s = out(&mut b);
         assert!(s.contains('\u{7}') && !s.contains("\x1b]9;") && !s.contains("\x1b]777;"));
 
-        let mut d = Notifier { mode: NotifyMode::Desktop, ..Notifier::default() };
+        let mut d = Notifier {
+            mode: NotifyMode::Desktop,
+            ..Notifier::default()
+        };
         d.focus_lost();
         d.approval("write file");
         let s = out(&mut d);

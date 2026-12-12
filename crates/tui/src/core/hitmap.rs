@@ -42,6 +42,7 @@ pub enum HitTarget {
         viewport_rows: usize,
     },
     FooterChip(usize),
+    ConciergeLullDismiss,
     Button(String),
     OverlayBody(OverlayId),
     Backdrop(OverlayId),

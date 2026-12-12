@@ -111,6 +111,8 @@ fn resolve_cli_approval(
                 action_id: receipt.action_id,
                 capability_id: receipt.capability_id,
                 outcome: ReceiptOutcome::Refused,
+                reason_code: receipt.reason_code,
+                detail: receipt.detail,
                 termination_reason: receipt.termination_reason,
                 progress: receipt.progress,
                 delivered_units: receipt.delivered_units,

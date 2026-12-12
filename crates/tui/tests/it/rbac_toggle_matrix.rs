@@ -147,11 +147,25 @@ fn rbac_matrix_renders_detected_groups_status_dots_friendly_labels_and_locked_ro
     let caps = sample_caps_json();
     let plugins: Vec<PluginUiEntry> = Vec::new();
     let mut view = RbacViewState::default();
-    view.sync_from_config(&rbac, Some(&caps), &plugins, &[]);
+    view.sync_from_config(&rbac, Some(&caps), &plugins, &[], None);
     view.selected_domain_id = "whatsapp".to_owned();
-    view.matrix_idx = 1; // Select `chat.speak` so Inspector evaluates it live.
+    view.focus = RbacPaneFocus::Matrix;
+    view.matrix_idx = 0;
+    // Drive Down until the Inspector evaluates chat.speak (all-groups matrix).
+    for _ in 0..24 {
+        let mut probe = TuiTestHarness::new(120, 30);
+        let probe_palette = ThemePalette::for_preset_with_no_color(ThemePreset::Titanium, true);
+        let mut probe_hit = HitMap::default();
+        probe.draw_with(|area, buf| {
+            view.render(area, buf, &rbac, &probe_palette, &mut probe_hit);
+        });
+        if probe.buffer_text().contains("Inspector: Send Messages") {
+            break;
+        }
+        view.handle_key(key_press(KeyCode::Down, KeyModifiers::NONE), &rbac);
+    }
 
-    for (w, h) in [(80_u16, 24_u16), (40_u16, 12_u16)] {
+    for (w, h) in [(120_u16, 30_u16), (40_u16, 12_u16)] {
         let mut harness = TuiTestHarness::new(w, h);
         let palette = ThemePalette::for_preset_with_no_color(ThemePreset::Titanium, true);
         let mut hitmap = HitMap::default();
@@ -168,6 +182,22 @@ fn rbac_matrix_renders_detected_groups_status_dots_friendly_labels_and_locked_ro
             assert!(full.contains("○ Identity Admin [0/2]"), "missing stopped dot at {w}x{h}:\n{full}");
             assert!(full.contains("Custom patterns"), "missing custom patterns at {w}x{h}:\n{full}");
         }
+    }
+
+
+    // Narrow (80 cols): stacked layout (rail on top), matrix unclipped below.
+    {
+        let mut harness = TuiTestHarness::new(80, 24);
+        let palette = ThemePalette::for_preset_with_no_color(ThemePreset::Titanium, true);
+        let mut hitmap = HitMap::default();
+        harness.draw_with(|area, buf| {
+            hitmap.clear();
+            view.render(area, buf, &rbac, &palette, &mut hitmap);
+        });
+        let full = harness.buffer_text();
+        assert!(full.contains("Tier templates"), "stacked rail heading at 80 cols:\n{full}");
+        assert!(full.contains("Send Messages (chat.speak)"), "matrix row unclipped at 80 cols:\n{full}");
+        assert!(full.contains("editing role:"), "You/editing header at 80 cols:\n{full}");
     }
 
     // Switch to Identity Admin group and verify sensitive capabilities default to OFF on guest
@@ -206,8 +236,19 @@ fn rbac_matrix_renders_detected_groups_status_dots_friendly_labels_and_locked_ro
     let role = rbac.roles.get("guest").expect("guest role");
     assert_eq!(capability_state(role, &sensitive_entry), ToggleState::Off);
 
-    // Move cursor to identity.change_mode row and press Space -> emits ApplyPatch freely.
-    view.matrix_idx = 2; // 0 = All in Identity Admin, 1 = view_mode, 2 = change_mode
+    // Move cursor to identity.change_mode row (drive Down until Inspector shows it) and press Space.
+    for _ in 0..40 {
+        let mut probe = TuiTestHarness::new(100, 24);
+        let probe_palette = ThemePalette::for_preset_with_no_color(ThemePreset::Titanium, false);
+        let mut probe_hit = HitMap::default();
+        probe.draw_with(|area, buf| {
+            view.render(area, buf, &rbac, &probe_palette, &mut probe_hit);
+        });
+        if probe.buffer_text().contains("Inspector: Change Identity Mode") {
+            break;
+        }
+        view.handle_key(key_press(KeyCode::Down, KeyModifiers::NONE), &rbac);
+    }
     let outcome = view.handle_key(key_press(KeyCode::Char(' '), KeyModifiers::NONE), &rbac);
     match outcome {
         WidgetOutcome::Action(acts) => {
@@ -289,7 +330,7 @@ fn rbac_filter_matches_friendly_label_and_id_and_custom_patterns_accepts_paste_w
     let rbac = parse_rbac_from_toml(sample_rbac_toml());
     let caps = sample_caps_json();
     let mut view = RbacViewState::default();
-    view.sync_from_config(&rbac, Some(&caps), &[], &[]);
+    view.sync_from_config(&rbac, Some(&caps), &[], &[], None);
     view.selected_domain_id = "whatsapp".to_owned();
     view.focus = RbacPaneFocus::Matrix;
 
@@ -314,6 +355,8 @@ fn rbac_filter_matches_friendly_label_and_id_and_custom_patterns_accepts_paste_w
     view.handle_key(key_press(KeyCode::Esc, KeyModifiers::NONE), &rbac);
 
     // Mouse click on `Custom patterns` rail item switches domain, then `a` opens inline prompt for paste.
+    // Wide layout here: at 80 cols the stacked rail scrolls and the row may be off-screen.
+    let mut harness = TuiTestHarness::new(120, 30);
     let mut click_target = None;
     harness.draw_with(|area, buf| {
         hitmap.clear();
@@ -471,4 +514,127 @@ roles = ["family"]
     assert_eq!(rbac.permission_bases["tool.shell"], None);
     assert_eq!(rbac.permission_bases["chat.speak"], Some(RoleTier::Member));
     assert_eq!(rbac.places.len(), 1);
+}
+
+#[test]
+fn rbac_open_defaults_to_current_role_and_header_labels_you_vs_editing() {
+    let rbac = parse_rbac_from_toml(sample_rbac_toml());
+    let caps = sample_caps_json();
+    let mut view = RbacViewState::default();
+    view.sync_from_config(&rbac, Some(&caps), &[], &[], Some("member".to_owned()));
+    assert_eq!(view.selected_role, "member", "first sync defaults to current actor role");
+
+    let mut harness = TuiTestHarness::new(120, 30);
+    let palette = ThemePalette::for_preset_with_no_color(ThemePreset::Titanium, false);
+    let mut hitmap = HitMap::default();
+    harness.draw_with(|area, buf| {
+        hitmap.clear();
+        view.render(area, buf, &rbac, &palette, &mut hitmap);
+    });
+    let text = harness.buffer_text();
+    assert!(text.contains("editing role: member"), "header labels editing role:\n{text}");
+    assert!(text.contains("You: member"), "header labels current actor:\n{text}");
+    assert!(text.contains("Tier templates"), "grouped rail heading:\n{text}");
+    assert!(text.contains("Custom roles"), "grouped rail heading:\n{text}");
+    assert!(text.contains("[fb] fallback"), "legend line:\n{text}");
+}
+
+#[test]
+fn rbac_tier_delete_is_disabled_and_keyboard_delete_toasts_hint() {
+    let rbac = parse_rbac_from_toml(sample_rbac_toml());
+    let caps = sample_caps_json();
+    let mut view = RbacViewState::default();
+    view.sync_from_config(&rbac, Some(&caps), &[], &[], None);
+    assert_eq!(view.selected_role, "guest");
+
+    let mut harness = TuiTestHarness::new(120, 30);
+    let palette = ThemePalette::for_preset_with_no_color(ThemePreset::Titanium, false);
+    let mut hitmap = HitMap::default();
+    harness.draw_with(|area, buf| {
+        hitmap.clear();
+        view.render(area, buf, &rbac, &palette, &mut hitmap);
+    });
+    let text = harness.buffer_text();
+    assert!(text.contains("Del Delete role"), "delete chip visible:\n{text}");
+
+    // 'd' on a tier template toasts the tier hint instead of arming confirmation.
+    let outcome = view.handle_key(key_press(KeyCode::Char('d'), KeyModifiers::NONE), &rbac);
+    match outcome {
+        WidgetOutcome::Action(acts) => {
+            assert!(
+                acts.iter().any(|a| matches!(
+                    a,
+                    RbacAction::Toast { message, .. } if message.contains("Tier templates can't be deleted")
+                )),
+                "{acts:?}"
+            );
+        }
+        other => panic!("expected tier-delete toast, got {other:?}"),
+    }
+    assert!(view.delete_confirm_role.is_none());
+}
+
+#[test]
+fn rbac_matrix_filled_and_inspector_help_is_not_red() {
+    let rbac = parse_rbac_from_toml(sample_rbac_toml());
+    let caps = sample_caps_json();
+    let mut view = RbacViewState::default();
+    view.sync_from_config(&rbac, Some(&caps), &[], &[], None);
+    view.matrix_idx = 0;
+
+    let mut harness = TuiTestHarness::new(120, 30);
+    let palette = ThemePalette::for_preset_with_no_color(ThemePreset::Titanium, false);
+    let mut hitmap = HitMap::default();
+    harness.draw_with(|area, buf| {
+        hitmap.clear();
+        view.render(area, buf, &rbac, &palette, &mut hitmap);
+    });
+    let text = harness.buffer_text();
+    assert!(text.contains("All in Core"), "group master rows present at open:\n{text}");
+    assert!(text.contains("Custom patterns"), "custom section present:\n{text}");
+    assert!(text.contains("guest — fallback role. Pick a domain"), "contextual help line:\n{text}");
+    assert!(text.contains("is the fallback: actors without an explicit role act as guest"), "plain summary:\n{text}");
+
+    // The contextual help row must not be styled red.
+    let buffer = harness.buffer().clone();
+    let mut checked = false;
+    for y in 0..30_u16 {
+        let row = harness.row_text(y);
+        if row.contains("fallback role. Pick a domain") {
+            let x = row.find("guest").unwrap_or(0) as u16;
+            let cell = buffer.cell((x, y)).expect("cell");
+            assert_ne!(cell.fg, palette.status_red, "INFO help must not be red");
+            checked = true;
+        }
+    }
+    assert!(checked, "help row found");
+}
+
+#[test]
+fn rbac_actions_focus_tab_cycle_and_chip_activation() {
+    let rbac = parse_rbac_from_toml(sample_rbac_toml());
+    let caps = sample_caps_json();
+    let mut view = RbacViewState::default();
+    view.sync_from_config(&rbac, Some(&caps), &[], &[], None);
+    assert_eq!(view.focus, RbacPaneFocus::Rail);
+
+    view.handle_key(key_press(KeyCode::Tab, KeyModifiers::NONE), &rbac);
+    assert_eq!(view.focus, RbacPaneFocus::Matrix);
+    view.handle_key(key_press(KeyCode::Tab, KeyModifiers::NONE), &rbac);
+    assert_eq!(view.focus, RbacPaneFocus::Actions);
+
+    // Move to the last chip (Esc Close) and activate it by keyboard.
+    for _ in 0..8 {
+        view.handle_key(key_press(KeyCode::Right, KeyModifiers::NONE), &rbac);
+    }
+    let outcome = view.handle_key(key_press(KeyCode::Enter, KeyModifiers::NONE), &rbac);
+    assert_eq!(outcome, WidgetOutcome::Close);
+
+    // Tab wraps back to Rail.
+    let mut view = RbacViewState::default();
+    view.sync_from_config(&rbac, Some(&caps), &[], &[], None);
+    view.handle_key(key_press(KeyCode::Tab, KeyModifiers::NONE), &rbac);
+    view.handle_key(key_press(KeyCode::Tab, KeyModifiers::NONE), &rbac);
+    view.handle_key(key_press(KeyCode::Tab, KeyModifiers::NONE), &rbac);
+    assert_eq!(view.focus, RbacPaneFocus::Rail);
 }

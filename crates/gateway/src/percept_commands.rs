@@ -8,7 +8,7 @@ use monoharness_protocol::{ActorId, CapabilityDescriptor, CapabilityId, Percept,
 use monoharness_valve::{RbacConfig, agent_converse_permitted};
 use serde_json::Value;
 
-use crate::commands::{CommandOutcome, CommandRegistry};
+use crate::commands::{CommandOutcome, CommandRegistry, SlashData};
 use crate::config::GatewayConfig;
 
 /// Facts the command handler needs, refreshed whenever `[[person]]`, RBAC or `[valve]` change.
@@ -27,6 +27,10 @@ pub struct CommandContext {
 /// Live runtime snapshot supplied for zero-LLM `/status` and `/context` replies.
 #[derive(Debug, Clone, Default)]
 pub struct CommandRuntimeSnapshot {
+    /// Active promises snapshot (owner-task refreshed) for `/promises`.
+    pub promises: Vec<crate::runtime::PromiseListItem>,
+    /// Snapshot time (epoch ms).
+    pub now_ms: u64,
     pub provider_id: String,
     pub model_id: String,
     pub model_context_window: Option<u64>,
@@ -102,7 +106,11 @@ fn whoami(ctx: &CommandContext, actor: &ActorId, place: &PlaceId) -> String {
             })
             .unwrap_or_default();
         if roles.is_empty() {
-            if registered { "member".to_owned() } else { "guest".to_owned() }
+            if registered {
+                "member".to_owned()
+            } else {
+                "guest".to_owned()
+            }
         } else {
             roles.join(", ")
         }
@@ -187,6 +195,60 @@ fn status_text(
     }
 }
 
+fn usage_parity_text(runtime: Option<&CommandRuntimeSnapshot>) -> String {
+    match runtime {
+        Some(rt) if rt.daily_token_limit > 0 => format!(
+            "Usage today: {} / {} tokens",
+            rt.daily_tokens_used, rt.daily_token_limit
+        ),
+        Some(_) => "Usage today: no daily token limit set.".to_owned(),
+        None => "usage unavailable".to_owned(),
+    }
+}
+
+fn model_text(runtime: Option<&CommandRuntimeSnapshot>) -> String {
+    match runtime {
+        Some(rt) if !rt.provider_id.is_empty() => {
+            format!("Provider: {}\nModel: {}", rt.provider_id, rt.model_id)
+        }
+        _ => "No provider configured.".to_owned(),
+    }
+}
+
+fn plugins_text(runtime: Option<&CommandRuntimeSnapshot>) -> String {
+    match runtime {
+        Some(rt) if !rt.connected_bodies.is_empty() => {
+            format!(
+                "Connected plugins/bodies: {}",
+                rt.connected_bodies.join(", ")
+            )
+        }
+        _ => "No plugins/bodies connected.".to_owned(),
+    }
+}
+
+fn doctor_text(runtime: Option<&CommandRuntimeSnapshot>) -> String {
+    match runtime {
+        Some(rt) => format!(
+            "Mono doctor (gateway): provider {} \u{00B7} model {} \u{00B7} bodies connected: {} \u{00B7} usage {} / {} tokens. Full checks: run /doctor in the Mono TUI.",
+            if rt.provider_id.is_empty() {
+                "none"
+            } else {
+                &rt.provider_id
+            },
+            if rt.model_id.is_empty() {
+                "none"
+            } else {
+                &rt.model_id
+            },
+            rt.connected_bodies.len(),
+            rt.daily_tokens_used,
+            rt.daily_token_limit,
+        ),
+        None => "doctor unavailable".to_owned(),
+    }
+}
+
 fn context_text(ctx: &CommandContext, runtime: Option<&CommandRuntimeSnapshot>) -> String {
     let lang = if ctx.soul_language.trim().is_empty() {
         crate::notices::DEFAULT_SOUL_LANGUAGE
@@ -211,7 +273,10 @@ pub fn answer(
     if !text.trim_start().starts_with('/') {
         return None;
     }
-    let owner = ctx.owner.clone().unwrap_or_else(|| ActorId::new("per_owner"));
+    let owner = ctx
+        .owner
+        .clone()
+        .unwrap_or_else(|| ActorId::new("per_owner"));
     let outcome = registry.try_handle_slash_command(
         text,
         &percept.actor,
@@ -249,14 +314,23 @@ pub fn answer_with_runtime(
     if !text.trim_start().starts_with('/') {
         return None;
     }
-    let owner = ctx.owner.clone().unwrap_or_else(|| ActorId::new("per_owner"));
-    let outcome = registry.try_handle_slash_command_with_descriptors(
+    let owner = ctx
+        .owner
+        .clone()
+        .unwrap_or_else(|| ActorId::new("per_owner"));
+    let data = SlashData {
+        promises: runtime.map(|r| r.promises.clone()),
+        now_ms: runtime.map_or(0, |r| r.now_ms),
+        ..SlashData::default()
+    };
+    let outcome = registry.try_handle_slash_command_descriptors_data(
         text,
         &percept.actor,
         &owner,
         Some(&percept.place),
         ctx.rbac.as_ref(),
         capabilities,
+        &data,
     )?;
     format_outcome(ctx, percept, text, outcome, runtime)
 }
@@ -269,11 +343,18 @@ fn format_outcome(
     runtime: Option<&CommandRuntimeSnapshot>,
 ) -> Option<String> {
     match outcome {
-        CommandOutcome::Handled { reply_text } => Some(match command_name(text).as_str() {
+        CommandOutcome::Handled {
+            reply_text,
+            actions: _,
+        } => Some(match command_name(text).as_str() {
             "whoami" => whoami(ctx, &percept.actor, &percept.place),
             "link" => link_text(ctx, &percept.actor),
             "status" => status_text(ctx, &percept.actor, runtime),
             "context" => context_text(ctx, runtime),
+            "doctor" => doctor_text(runtime),
+            "usage" => usage_parity_text(runtime),
+            "plugins" => plugins_text(runtime),
+            "model" => model_text(runtime),
             _ => reply_text,
         }),
         CommandOutcome::Denied { reason } => Some(reason),

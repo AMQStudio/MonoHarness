@@ -81,7 +81,8 @@ fn model_picker_search_select_custom_and_unconfigured_provider_key_prompt() {
 
     let open_acts = s.execute_slash_command("/model");
     assert!(!open_acts.is_empty());
-    s.catalog.apply(CatalogEvent::Providers(Ok(sample_providers())));
+    s.catalog
+        .apply(CatalogEvent::Providers(Ok(sample_providers())));
     s.catalog.apply(CatalogEvent::Models {
         provider: "openai".into(),
         refresh: false,
@@ -89,7 +90,10 @@ fn model_picker_search_select_custom_and_unconfigured_provider_key_prompt() {
     });
 
     let txt = render_text(&s, 100, 30);
-    assert!(txt.contains("OpenAI"), "missing configured provider:\n{txt}");
+    assert!(
+        txt.contains("OpenAI"),
+        "missing configured provider:\n{txt}"
+    );
     assert!(txt.contains("gpt-4o-mini"), "missing model:\n{txt}");
 
     // Unconfigured provider selection prompts for API key first before switching.
@@ -104,7 +108,11 @@ fn model_picker_search_select_custom_and_unconfigured_provider_key_prompt() {
     s.handle_key_event(key_press(KeyCode::Tab, KeyModifiers::NONE));
     type_str(&mut s, "mini");
     let picked = s.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(picked.iter().any(|a| matches!(a, AppAction::Catalog(CatalogAction::SelectModel(_)))));
+    assert!(
+        picked
+            .iter()
+            .any(|a| matches!(a, AppAction::Catalog(CatalogAction::SelectModel(_))))
+    );
 
     // Unlisted typed ID allows using custom model directly under a configured provider.
     s.gateway_cfg.model.catalog_provider = Some("openai".into());
@@ -116,7 +124,11 @@ fn model_picker_search_select_custom_and_unconfigured_provider_key_prompt() {
     });
     type_str(&mut s, "my-custom-ft-model");
     let custom = s.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(custom.iter().any(|a| matches!(a, AppAction::Catalog(CatalogAction::SelectModel(_)))));
+    assert!(
+        custom
+            .iter()
+            .any(|a| matches!(a, AppAction::Catalog(CatalogAction::SelectModel(_))))
+    );
 }
 
 #[test]
@@ -125,7 +137,8 @@ fn provider_login_usage_and_status_bar_cost_rendering() {
     let mut s = make_state(&dir);
 
     s.execute_slash_command("/provider");
-    s.catalog.apply(CatalogEvent::Providers(Ok(sample_providers())));
+    s.catalog
+        .apply(CatalogEvent::Providers(Ok(sample_providers())));
     let txt = render_text(&s, 100, 28);
     assert!(txt.contains("OpenAI") && txt.contains("Groq"), "{txt}");
 
@@ -143,7 +156,10 @@ fn provider_login_usage_and_status_bar_cost_rendering() {
         ]
     }))));
     let u_txt = render_text(&s, 100, 28);
-    assert!(u_txt.contains("reason") && u_txt.contains("classify"), "{u_txt}");
+    assert!(
+        u_txt.contains("reason") && u_txt.contains("classify"),
+        "{u_txt}"
+    );
     s.handle_key_event(key_press(KeyCode::Esc, KeyModifiers::NONE));
     assert!(!s.catalog.is_open());
 
@@ -160,9 +176,24 @@ fn provider_login_usage_and_status_bar_cost_rendering() {
 fn log_overlay_filters_sources_follow_toggle_and_doctor_config_error() {
     let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let mut s = make_state(&dir);
-    s.log.push(LogEntry { ts_ms: 1, level: RunLogLevel::Debug, source: "supervisor".into(), message: "dbg".into() });
-    s.log.push(LogEntry { ts_ms: 2, level: RunLogLevel::Warn, source: "whatsapp".into(), message: "reconnect".into() });
-    s.log.push(LogEntry { ts_ms: 3, level: RunLogLevel::Error, source: "provider".into(), message: "rate limited".into() });
+    s.log.push(LogEntry {
+        ts_ms: 1,
+        level: RunLogLevel::Debug,
+        source: "supervisor".into(),
+        message: "dbg".into(),
+    });
+    s.log.push(LogEntry {
+        ts_ms: 2,
+        level: RunLogLevel::Warn,
+        source: "whatsapp".into(),
+        message: "reconnect".into(),
+    });
+    s.log.push(LogEntry {
+        ts_ms: 3,
+        level: RunLogLevel::Error,
+        source: "provider".into(),
+        message: "rate limited".into(),
+    });
 
     s.execute_slash_command("/log");
     assert!(s.log.open);
@@ -177,7 +208,10 @@ fn log_overlay_filters_sources_follow_toggle_and_doctor_config_error() {
     assert!(!s.log.open);
 
     // /doctor command emits RunDoctor + missing binary check works.
-    assert_eq!(s.execute_slash_command("/doctor"), vec![AppAction::RunDoctor]);
+    assert_eq!(
+        s.execute_slash_command("/doctor"),
+        vec![AppAction::RunDoctor]
+    );
 
     let missing = dir.path().join("no-such-bin");
     std::fs::write(
@@ -189,9 +223,14 @@ fn log_overlay_filters_sources_follow_toggle_and_doctor_config_error() {
     )
     .unwrap();
     std::fs::write(&s.paths.secrets_path, "").unwrap();
-    std::fs::set_permissions(&s.paths.secrets_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::set_permissions(
+        &s.paths.secrets_path,
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
 
     let checks = run_doctor(&DoctorInput {
+        strings: monoharness_tui::locale::strings(monoharness_tui::locale::UiLocale::En),
         paths: s.paths.clone(),
         link: "hosting".into(),
     });
@@ -207,7 +246,10 @@ fn log_overlay_filters_sources_follow_toggle_and_doctor_config_error() {
     let err_screen = render_text(&s, 100, 24);
     assert!(err_screen.contains("Configuration error") && err_screen.contains("/retry"));
     type_str(&mut s, "blocked chat");
-    assert!(s.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE)).is_empty());
+    assert!(
+        s.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE))
+            .is_empty()
+    );
     s.execute_slash_command("/settings");
     assert_eq!(s.settings.tab, SettingsTab::Model);
 
@@ -216,7 +258,10 @@ fn log_overlay_filters_sources_follow_toggle_and_doctor_config_error() {
         display_name: None,
         enabled: false,
         kind: PluginKind::Adapter,
-        transport: monoharness_gateway::BodyTransportConfig::Stdio { command: String::new(), args: vec![] },
+        transport: monoharness_gateway::BodyTransportConfig::Stdio {
+            command: String::new(),
+            args: vec![],
+        },
         dependencies: vec![],
         optional_dependencies: vec![],
     };

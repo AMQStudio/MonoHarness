@@ -44,6 +44,7 @@ pub fn link_list_json(cfg: &GatewayConfig, resolver: &IdentityResolver) -> Value
         .map(|p| {
             json!({
                 "actor_id": p.actor_id.as_str(),
+                "name": p.name,
                 "is_owner": p.is_owner,
                 "accounts": p.accounts.iter().map(|a| json!({
                     "body_id": a.body_id.as_str(),

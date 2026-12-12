@@ -32,13 +32,37 @@ enum Line {
 pub fn toggle_rows(t: &monoharness_gateway::ValveRuleToggles) -> Vec<(String, bool, String)> {
     [
         ("cedar_abac", t.cedar_abac, "Cedar policy ABAC evaluation"),
-        ("line2_scope", t.line2_scope, "VisibleScope Line-2 audience boundary"),
-        ("taint_blocking", t.taint_blocking, "3-door taint quarantine enforcement"),
-        ("pending_approval", t.pending_approval, "Hold high-risk actions for owner approval"),
+        (
+            "line2_scope",
+            t.line2_scope,
+            "VisibleScope Line-2 audience boundary",
+        ),
+        (
+            "taint_blocking",
+            t.taint_blocking,
+            "3-door taint quarantine enforcement",
+        ),
+        (
+            "pending_approval",
+            t.pending_approval,
+            "Hold high-risk actions for owner approval",
+        ),
         ("budget_guard", t.budget_guard, "Enforce daily_token_budget"),
-        ("chain_brake", t.chain_brake, "Enforce max_chain_wakes circuit breaker"),
-        ("quiet_hours", t.quiet_hours, "Defer non-urgent outbound notifications in quiet hours"),
-        ("proactive_cap", t.proactive_cap, "Daily cap on unsolicited proactive notifications"),
+        (
+            "chain_brake",
+            t.chain_brake,
+            "Enforce max_chain_wakes circuit breaker",
+        ),
+        (
+            "quiet_hours",
+            t.quiet_hours,
+            "Defer non-urgent outbound notifications in quiet hours",
+        ),
+        (
+            "proactive_cap",
+            t.proactive_cap,
+            "Daily cap on unsolicited proactive notifications",
+        ),
     ]
     .into_iter()
     .map(|(l, on, d)| (l.to_owned(), on, d.to_owned()))
@@ -49,7 +73,9 @@ impl PolicyView {
     pub fn set(&mut self, v: &Value) {
         let toggles = v
             .get("rule_toggles")
-            .and_then(|raw| serde_json::from_value::<monoharness_gateway::ValveRuleToggles>(raw.clone()).ok())
+            .and_then(|raw| {
+                serde_json::from_value::<monoharness_gateway::ValveRuleToggles>(raw.clone()).ok()
+            })
             .unwrap_or_default();
         self.toggles = toggle_rows(&toggles);
         self.report = Some(v.clone());
@@ -79,14 +105,22 @@ impl PolicyView {
             return out;
         };
         let plain = |t: String, tone: Tone| (Row::new(t, tone), Line::Plain);
-        out.push(plain(format!("Valve mode: {}", jstr(r, "valve_mode")), Tone::Head));
+        out.push(plain(
+            format!("Valve mode: {}", jstr(r, "valve_mode")),
+            Tone::Head,
+        ));
         let proof = r.get("symcc_proof").cloned().unwrap_or(Value::Null);
         out.push(plain(
             format!(
                 "  proof: {}  solver {}  counterexamples {}",
-                proof.get("status").map_or("-".to_owned(), |s| s.as_str().map_or(s.to_string(), str::to_owned)),
+                proof.get("status").map_or("-".to_owned(), |s| s
+                    .as_str()
+                    .map_or(s.to_string(), str::to_owned)),
                 jstr(&proof, "solver"),
-                proof.get("counterexamples").and_then(Value::as_u64).unwrap_or(0)
+                proof
+                    .get("counterexamples")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
             ),
             Tone::Dim,
         ));
@@ -98,21 +132,46 @@ impl PolicyView {
             ));
         }
         out.push(plain("Absolute lines".to_owned(), Tone::Head));
-        for (i, l) in r.get("absolute_lines").and_then(Value::as_array).into_iter().flatten().enumerate() {
-            out.push(plain(format!("  {}. {}", i + 1, l.as_str().unwrap_or_default()), Tone::Normal));
+        for (i, l) in r
+            .get("absolute_lines")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            out.push(plain(
+                format!("  {}. {}", i + 1, l.as_str().unwrap_or_default()),
+                Tone::Normal,
+            ));
         }
-        let rules = r.get("rules").and_then(Value::as_array).cloned().unwrap_or_default();
-        out.push(plain(format!("Cedar rules ({})  Enter shows the source", rules.len()), Tone::Head));
+        let rules = r
+            .get("rules")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        out.push(plain(
+            format!("Cedar rules ({})  Enter shows the source", rules.len()),
+            Tone::Head,
+        ));
         for (i, rule) in rules.iter().enumerate() {
-            let tone = if jstr(rule, "kind") == "forbid" { Tone::Bad } else { Tone::Normal };
-            out.push((Row::new(format!("  {}", jstr(rule, "id")), tone), Line::Rule(i)));
+            let tone = if jstr(rule, "kind") == "forbid" {
+                Tone::Bad
+            } else {
+                Tone::Normal
+            };
+            out.push((
+                Row::new(format!("  {}", jstr(rule, "id")), tone),
+                Line::Rule(i),
+            ));
         }
         out.push(plain("RBAC".to_owned(), Tone::Head));
         let rbac = r.get("rbac").cloned().unwrap_or(Value::Null);
         out.push(plain(
             format!(
                 "  fallback role: {}   place rules: {}",
-                rbac.get("fallback_role").and_then(Value::as_str).unwrap_or("(none)"),
+                rbac.get("fallback_role")
+                    .and_then(Value::as_str)
+                    .unwrap_or("(none)"),
                 rbac.get("place_rules").and_then(Value::as_u64).unwrap_or(0)
             ),
             Tone::Normal,
@@ -120,10 +179,29 @@ impl PolicyView {
         let roles: Vec<String> = rbac
             .get("roles")
             .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_owned))
+                    .collect()
+            })
             .unwrap_or_default();
-        out.push(plain(format!("  roles: {}", if roles.is_empty() { "(none)".to_owned() } else { roles.join(", ") }), Tone::Normal));
-        for pair in rbac.get("actor_roles").and_then(Value::as_array).into_iter().flatten() {
+        out.push(plain(
+            format!(
+                "  roles: {}",
+                if roles.is_empty() {
+                    "(none)".to_owned()
+                } else {
+                    roles.join(", ")
+                }
+            ),
+            Tone::Normal,
+        ));
+        for pair in rbac
+            .get("actor_roles")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             let actor = pair.get(0).and_then(Value::as_str).unwrap_or_default();
             let rs: Vec<&str> = pair
                 .get(1)
@@ -135,7 +213,12 @@ impl PolicyView {
         out
     }
 
-    pub fn handle_key(&mut self, key: KeyEvent, visible: usize, detail: &mut Option<Detail>) -> Vec<AppAction> {
+    pub fn handle_key(
+        &mut self,
+        key: KeyEvent,
+        visible: usize,
+        detail: &mut Option<Detail>,
+    ) -> Vec<AppAction> {
         let lines = self.lines();
         if self.nav.handle_key(key, lines.len(), visible) {
             return Vec::new();
@@ -168,7 +251,10 @@ impl PolicyView {
             selected: Some(self.nav.selected),
             offset: self.nav.offset,
             footer: " Enter rule source  Up/Down PgUp/PgDn  Esc close".to_owned(),
-            empty: self.error.clone().unwrap_or_else(|| "Loading...".to_owned()),
+            empty: self
+                .error
+                .clone()
+                .unwrap_or_else(|| "Loading...".to_owned()),
         }
     }
 }

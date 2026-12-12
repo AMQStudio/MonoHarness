@@ -741,6 +741,8 @@ mod wave_c_track1_tests {
                 action_id: ActionId::new("act-1"),
                 capability_id: CapabilityId::new("chat.speak"),
                 outcome: ReceiptOutcome::Refused,
+                reason_code: None,
+                detail: None,
                 termination_reason: Some(TerminationReason::Normal),
                 progress: None,
                 delivered_units: None,

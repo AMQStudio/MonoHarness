@@ -23,7 +23,10 @@ use super::*;
 use crate::client::{ClientKind, GatewayClient, RuntimeEvent};
 use crate::config::{LocalChatStore, TuiPreferences};
 use crate::effects::TuiEffects;
-use crate::runtime::{LogFollower, TURN_CORRELATION_PREFIX, TuiLaunchOptions, boot_gateway, build_tui_percept, poll_new_gateway_events};
+use crate::runtime::{
+    LogFollower, TURN_CORRELATION_PREFIX, TuiLaunchOptions, boot_gateway, build_tui_percept,
+    poll_new_gateway_events,
+};
 use crate::settings::SecretsUiSummary;
 use crate::state::{AppAction, ChatTimelineItem, HitRegions, TuiAppState};
 use crate::turn::ManualClock;
@@ -97,7 +100,11 @@ fn screen(state: &TuiAppState, w: u16, h: u16) -> String {
     let mut hit = HitRegions::default();
     crate::render::render_to_buffer(area, &mut buf, state, &mut fx, &mut hit, 16);
     (0..h)
-        .map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_owned()).collect::<String>())
+        .map(|y| {
+            (0..w)
+                .map(|x| buf[(x, y)].symbol().to_owned())
+                .collect::<String>()
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -138,7 +145,10 @@ fn esc_keeps_its_other_meanings_when_idle() {
     let (mut state, _) = state_in(&dir);
     type_text(&mut state, "draft text");
     assert!(press(&mut state, KeyCode::Esc, KeyModifiers::NONE).is_empty());
-    assert!(state.composer.text.is_empty(), "idle Esc still clears the composer");
+    assert!(
+        state.composer.text.is_empty(),
+        "idle Esc still clears the composer"
+    );
     // ...and the cleared draft can be recalled.
     press(&mut state, KeyCode::Up, KeyModifiers::NONE);
     assert_eq!(state.composer.text, "draft text");
@@ -155,7 +165,11 @@ fn interrupt_ends_busy_shows_the_notice_keeps_the_queue_and_enables_retry() {
     state.conv_on_cancel_result(Ok(true));
     assert!(!state.is_busy());
     assert!(notices(&state).iter().any(|n| n == "Interrupted."));
-    assert_eq!(state.turn.queued_len(), 1, "the queue survives the interrupt");
+    assert_eq!(
+        state.turn.queued_len(),
+        1,
+        "the queue survives the interrupt"
+    );
     match state.next_queued_action() {
         Some(AppAction::SendUserMessage { text, .. }) => assert_eq!(text, "second question"),
         other => panic!("queued message must be submitted next: {other:?}"),
@@ -170,7 +184,11 @@ fn interrupt_that_cannot_stop_says_so_and_stays_busy() {
     send(&mut state, "waiting on a capability");
     state.conv_on_cancel_result(Ok(false));
     assert!(state.is_busy(), "the turn finishes on its own");
-    assert!(notices(&state).iter().any(|n| n.contains("could not be stopped")));
+    assert!(
+        notices(&state)
+            .iter()
+            .any(|n| n.contains("could not be stopped"))
+    );
 }
 
 #[test]
@@ -204,7 +222,9 @@ fn retry_resends_after_error_or_interrupt_and_does_nothing_after_success() {
     send(&mut state, "another one");
     state.conv_on_cancel_result(Ok(true));
     let actions = press(&mut state, KeyCode::Char('r'), KeyModifiers::ALT);
-    assert!(matches!(actions.as_slice(), [AppAction::SendUserMessage { text, .. }] if text == "another one"));
+    assert!(
+        matches!(actions.as_slice(), [AppAction::SendUserMessage { text, .. }] if text == "another one")
+    );
 }
 
 // ------------------------------------------------------------------------------ composer
@@ -220,7 +240,10 @@ fn ctrl_r_finds_older_messages_enter_accepts_esc_restores() {
     assert_eq!(state.composer.text, "alpha");
     assert!(screen(&state, 100, 30).contains("(reverse-i-search) `alp`"));
     press(&mut state, KeyCode::Enter, KeyModifiers::NONE);
-    assert_eq!(state.composer.text, "alpha", "Enter accepts the match for editing");
+    assert_eq!(
+        state.composer.text, "alpha",
+        "Enter accepts the match for editing"
+    );
     assert!(state.conv.history_search.is_none());
     assert!(!state.is_busy(), "accepting does not send");
 
@@ -229,7 +252,10 @@ fn ctrl_r_finds_older_messages_enter_accepts_esc_restores() {
     type_text(&mut state, "bet");
     assert_eq!(state.composer.text, "beta");
     press(&mut state, KeyCode::Esc, KeyModifiers::NONE);
-    assert_eq!(state.composer.text, "alpha!", "Esc restores the previous draft");
+    assert_eq!(
+        state.composer.text, "alpha!",
+        "Esc restores the previous draft"
+    );
 }
 
 #[test]
@@ -245,7 +271,10 @@ fn ctrl_c_clears_and_up_recalls_the_cleared_draft_before_history() {
     assert_eq!(state.composer.text, "hello");
     press(&mut state, KeyCode::Down, KeyModifiers::NONE);
     press(&mut state, KeyCode::Up, KeyModifiers::NONE);
-    assert_eq!(state.composer.text, "older", "the draft is recalled once, then history");
+    assert_eq!(
+        state.composer.text, "older",
+        "the draft is recalled once, then history"
+    );
     // Ctrl+C on an empty composer still quits.
     state.composer.text.clear();
     press(&mut state, KeyCode::Char('c'), KeyModifiers::CONTROL);
@@ -260,13 +289,25 @@ fn ctrl_g_asks_the_runtime_to_open_the_editor_and_loads_the_result() {
     let actions = press(&mut state, KeyCode::Char('g'), KeyModifiers::CONTROL);
     assert_eq!(
         actions,
-        vec![AppAction::Conv(ConvAction::OpenEditor { draft: "start".into() })]
+        vec![AppAction::Conv(ConvAction::OpenEditor {
+            draft: "start".into()
+        })]
     );
-    assert!(press(&mut state, KeyCode::Char('g'), KeyModifiers::CONTROL).is_empty(), "no second editor");
+    assert!(
+        press(&mut state, KeyCode::Char('g'), KeyModifiers::CONTROL).is_empty(),
+        "no second editor"
+    );
     state.conv_event(ConvEvent::EditorDone(Ok("start\nappended".into())));
     assert_eq!(state.composer.text, "start\nappended");
-    state.conv_event(ConvEvent::EditorDone(Err("No editor: set $VISUAL or $EDITOR".into())));
-    assert!(state.toast.as_ref().is_some_and(|t| t.is_error && t.text.contains("No editor")));
+    state.conv_event(ConvEvent::EditorDone(Err(
+        "No editor: set $VISUAL or $EDITOR".into(),
+    )));
+    assert!(
+        state
+            .toast
+            .as_ref()
+            .is_some_and(|t| t.is_error && t.text.contains("No editor"))
+    );
 }
 
 // ------------------------------------------------------------------------------ messages
@@ -283,7 +324,10 @@ fn selecting_a_reply_and_pressing_q_quotes_it_with_prefixes() {
     let dir = target_tmp();
     let mut state = state_with_reply(&dir);
     press(&mut state, KeyCode::Up, KeyModifiers::CONTROL);
-    assert!(screen(&state, 100, 30).contains("c copy"), "selection hint is shown");
+    assert!(
+        screen(&state, 100, 30).contains("c copy"),
+        "selection hint is shown"
+    );
     press(&mut state, KeyCode::Char('q'), KeyModifiers::NONE);
     assert_eq!(state.composer.text, "> line one\n> line two\n");
     assert!(state.conv.selected.is_none());
@@ -302,15 +346,29 @@ fn clicking_a_message_selects_it_and_a_drag_still_copies() {
     let (rect, idx) = hit
         .message_rows
         .iter()
-        .find(|(_, i)| matches!(state.active_timeline()[*i], ChatTimelineItem::AssistantMessage { .. }))
+        .find(|(_, i)| {
+            matches!(
+                state.active_timeline()[*i],
+                ChatTimelineItem::AssistantMessage { .. }
+            )
+        })
         .cloned()
         .expect("the reply has rows");
     let ev = |kind| {
-        Event::Mouse(MouseEvent { kind, column: rect.x + 2, row: rect.y, modifiers: KeyModifiers::NONE })
+        Event::Mouse(MouseEvent {
+            kind,
+            column: rect.x + 2,
+            row: rect.y,
+            modifiers: KeyModifiers::NONE,
+        })
     };
     state.handle_terminal_event(ev(MouseEventKind::Down(MouseButton::Left)), &hit, area);
     state.handle_terminal_event(ev(MouseEventKind::Up(MouseButton::Left)), &hit, area);
-    assert_eq!(state.conv.selected, Some(idx), "a click selects the message");
+    assert_eq!(
+        state.conv.selected,
+        Some(idx),
+        "a click selects the message"
+    );
     // Then `q` quotes it.
     press(&mut state, KeyCode::Char('q'), KeyModifiers::NONE);
     assert!(state.composer.text.starts_with("> line one"));
@@ -325,9 +383,15 @@ fn a_model_call_in_flight_rearms_the_grace_window() {
     clock.advance(crate::turn::NO_REPLY_GRACE_MS + 10);
     assert!(state.turn.grace_expired());
     state.turn.rearm_grace();
-    assert!(!state.turn.grace_expired(), "the window starts over while the model is still thinking");
+    assert!(
+        !state.turn.grace_expired(),
+        "the window starts over while the model is still thinking"
+    );
     clock.advance(crate::turn::NO_REPLY_GRACE_MS + 10);
-    assert!(state.tick_turn(), "when the model finishes silently the notice appears");
+    assert!(
+        state.tick_turn(),
+        "when the model finishes silently the notice appears"
+    );
 }
 
 #[test]
@@ -348,7 +412,11 @@ fn selection_copy_and_leaving_selection() {
 fn what_happened_line_expands_on_ctrl_o() {
     let dir = target_tmp();
     let mut state = state_with_reply(&dir);
-    let req = state.conv.pending_traces.pop().expect("a trace is requested for the reply");
+    let req = state
+        .conv
+        .pending_traces
+        .pop()
+        .expect("a trace is requested for the reply");
     state.conv_event(ConvEvent::Trace {
         request: req,
         result: Ok(vec![
@@ -358,14 +426,17 @@ fn what_happened_line_expands_on_ctrl_o() {
         ]),
     });
     let collapsed = screen(&state, 100, 30);
-    assert!(collapsed.contains("1 model call · 1 action"), "{collapsed}");
+    assert!(
+        collapsed.contains("0 actions") && !collapsed.contains("model call"),
+        "{collapsed}"
+    );
     press(&mut state, KeyCode::Char('o'), KeyModifiers::CONTROL);
     let expanded = screen(&state, 100, 30);
     assert!(expanded.contains("what happened"), "{expanded}");
-    assert!(expanded.contains("model call"), "{expanded}");
-    assert!(expanded.contains("chat.speak") && expanded.contains("valve: allowed"), "{expanded}");
+    assert!(!expanded.contains("model call"), "{expanded}");
+    assert!(!expanded.contains("action chat.speak"), "{expanded}");
     press(&mut state, KeyCode::Char('o'), KeyModifiers::CONTROL);
-    assert!(screen(&state, 100, 30).contains("1 model call · 1 action"));
+    assert!(screen(&state, 100, 30).contains("0 actions"));
 }
 
 // ------------------------------------------------------------------------------ chats
@@ -382,12 +453,20 @@ fn chat_search_pin_delete_confirmation_and_export() {
 
     // Search by message text finds only the first chat.
     state.execute_slash_command("/chat search zanzibar");
-    let visible: Vec<_> = crate::chat_search::visible_chats(&state.chats, &state.timelines, state.conv.chat_filter.as_deref())
-        .iter()
-        .map(|c| c.title.clone())
-        .collect();
+    let visible: Vec<_> = crate::chat_search::visible_chats(
+        &state.chats,
+        &state.timelines,
+        state.conv.chat_filter.as_deref(),
+    )
+    .iter()
+    .map(|c| c.title.clone())
+    .collect();
     assert_eq!(visible.len(), 1, "{visible:?}");
-    assert!(screen(&state, 120, 30).contains("New Chat") || screen(&state, 120, 30).contains("zanzibar") || !visible.is_empty());
+    assert!(
+        screen(&state, 120, 30).contains("New Chat")
+            || screen(&state, 120, 30).contains("zanzibar")
+            || !visible.is_empty()
+    );
     state.execute_slash_command("/chat search");
     assert!(state.conv.chat_filter.is_none());
 
@@ -397,7 +476,8 @@ fn chat_search_pin_delete_confirmation_and_export() {
     state.execute_slash_command("/chat pin");
     let order = crate::chat_search::visible_chats(&state.chats, &state.timelines, None);
     assert_eq!(order[0].id, first_id);
-    let saved = std::fs::read_to_string(LocalChatStore::path_for_data_dir(&state.paths.data_dir)).unwrap();
+    let saved =
+        std::fs::read_to_string(LocalChatStore::path_for_data_dir(&state.paths.data_dir)).unwrap();
     assert!(saved.contains("\"pinned\": true"), "{saved}");
 
     // Delete asks first; n keeps the chat, y deletes it.
@@ -405,7 +485,11 @@ fn chat_search_pin_delete_confirmation_and_export() {
     state.execute_slash_command("/delete");
     assert!(screen(&state, 120, 30).contains("Delete chat"));
     press(&mut state, KeyCode::Char('n'), KeyModifiers::NONE);
-    assert_eq!(state.chats.chats.len(), before, "declined: the chat remains");
+    assert_eq!(
+        state.chats.chats.len(),
+        before,
+        "declined: the chat remains"
+    );
     state.execute_slash_command("/delete");
     press(&mut state, KeyCode::Char('y'), KeyModifiers::NONE);
     assert_eq!(state.chats.chats.len(), before - 1);
@@ -418,12 +502,22 @@ fn chat_search_pin_delete_confirmation_and_export() {
     reply_in_state(&mut state, "second message");
     state.execute_slash_command("/export");
     let exports = state.paths.data_dir.join("exports");
-    let file = std::fs::read_dir(&exports).unwrap().next().expect("an export file").unwrap().path();
+    let file = std::fs::read_dir(&exports)
+        .unwrap()
+        .next()
+        .expect("an export file")
+        .unwrap()
+        .path();
     let md = std::fs::read_to_string(&file).unwrap();
     let a = md.find("first message").expect("first");
     let b = md.find("second message").expect("second");
     assert!(a < b);
-    assert!(state.toast.as_ref().is_some_and(|t| t.text.contains(file.to_str().unwrap())));
+    assert!(
+        state
+            .toast
+            .as_ref()
+            .is_some_and(|t| t.text.contains(file.to_str().unwrap()))
+    );
 }
 
 // ------------------------------------------------------------------------------ notifications
@@ -435,20 +529,42 @@ fn reply_while_unfocused_notifies_per_setting_and_focus_returns_clean() {
     state.prefs.conv.notifications = NotifyMode::Both;
     let ev = |e| state.conv.notify.mode == NotifyMode::Both && matches!(e, Event::FocusLost);
     let _ = ev;
-    state.handle_terminal_event(Event::FocusLost, &HitRegions::default(), Rect::new(0, 0, 100, 30));
+    state.handle_terminal_event(
+        Event::FocusLost,
+        &HitRegions::default(),
+        Rect::new(0, 0, 100, 30),
+    );
     send(&mut state, "hi");
     reply_in_state(&mut state, "Halo from Mono\nsecond line");
     let out = String::from_utf8(state.conv.notify.take_output()).unwrap();
     assert!(out.contains('\u{7}'), "bell");
-    assert!(out.contains("\x1b]9;MonoHarness: Halo from Mono\x1b\\"), "osc 9: {out:?}");
-    assert!(out.contains("\x1b]777;notify;MonoHarness;Halo from Mono\x1b\\"), "osc 777: {out:?}");
+    assert!(
+        out.contains("\x1b]9;MonoHarness: Halo from Mono\x1b\\"),
+        "osc 9: {out:?}"
+    );
+    assert!(
+        out.contains("\x1b]777;notify;MonoHarness;Halo from Mono\x1b\\"),
+        "osc 777: {out:?}"
+    );
     assert!(out.contains("(1) MonoHarness"), "title badge");
-    state.handle_terminal_event(Event::FocusGained, &HitRegions::default(), Rect::new(0, 0, 100, 30));
-    assert!(String::from_utf8(state.conv.notify.take_output()).unwrap().contains("\x1b]2;MonoHarness\x1b\\"));
+    state.handle_terminal_event(
+        Event::FocusGained,
+        &HitRegions::default(),
+        Rect::new(0, 0, 100, 30),
+    );
+    assert!(
+        String::from_utf8(state.conv.notify.take_output())
+            .unwrap()
+            .contains("\x1b]2;MonoHarness\x1b\\")
+    );
 
     // Setting off: nothing is written while unfocused.
     state.prefs.conv.notifications = NotifyMode::Off;
-    state.handle_terminal_event(Event::FocusLost, &HitRegions::default(), Rect::new(0, 0, 100, 30));
+    state.handle_terminal_event(
+        Event::FocusLost,
+        &HitRegions::default(),
+        Rect::new(0, 0, 100, 30),
+    );
     send(&mut state, "again");
     reply_in_state(&mut state, "reply two");
     assert!(state.conv.notify.take_output().is_empty());
@@ -461,16 +577,28 @@ fn draft_bubble_grows_then_is_replaced_by_the_reply() {
     let dir = target_tmp();
     let (mut state, _) = state_in(&dir);
     send(&mut state, "question");
-    state.conv_event(ConvEvent::Preview(PreviewEvent::Draft { request_id: 4, text: "Hal".into() }));
-    state.conv_event(ConvEvent::Preview(PreviewEvent::Draft { request_id: 4, text: "Halo dun".into() }));
+    state.conv_event(ConvEvent::Preview(PreviewEvent::Draft {
+        request_id: 4,
+        text: "Hal".into(),
+    }));
+    state.conv_event(ConvEvent::Preview(PreviewEvent::Draft {
+        request_id: 4,
+        text: "Halo dun".into(),
+    }));
     let s = screen(&state, 100, 30);
     assert!(s.contains("draft") && s.contains("Halo dun"), "{s}");
     reply_in_state(&mut state, "Halo dunia");
     let s = screen(&state, 100, 30);
-    assert!(!s.contains("not final"), "the draft is gone once the reply is in: {s}");
+    assert!(
+        !s.contains("not final"),
+        "the draft is gone once the reply is in: {s}"
+    );
     assert!(s.contains("Halo dunia"));
     // A late draft of the finished turn does not come back.
-    state.conv_event(ConvEvent::Preview(PreviewEvent::Draft { request_id: 4, text: "Halo dunia!!".into() }));
+    state.conv_event(ConvEvent::Preview(PreviewEvent::Draft {
+        request_id: 4,
+        text: "Halo dunia!!".into(),
+    }));
     assert!(state.conv.preview.draft.is_none());
 }
 
@@ -479,7 +607,10 @@ fn valve_denial_replaces_the_draft_with_the_verdict_and_the_text_appears_nowhere
     let dir = target_tmp();
     let (mut state, _) = state_in(&dir);
     send(&mut state, "question");
-    state.conv_event(ConvEvent::Preview(PreviewEvent::Draft { request_id: 4, text: "SECRET-DRAFT-TEXT".into() }));
+    state.conv_event(ConvEvent::Preview(PreviewEvent::Draft {
+        request_id: 4,
+        text: "SECRET-DRAFT-TEXT".into(),
+    }));
     assert!(screen(&state, 100, 30).contains("SECRET-DRAFT-TEXT"));
 
     // The recorded door verdict drives the same path as the live event loop.
@@ -507,11 +638,19 @@ fn valve_denial_replaces_the_draft_with_the_verdict_and_the_text_appears_nowhere
     crate::runtime::process_event(&rec, &mut state, &mut approvals, &mut active, "direct");
 
     let s = screen(&state, 100, 30);
-    assert!(!s.contains("SECRET-DRAFT-TEXT"), "denied text must not stay visible: {s}");
-    assert!(s.contains("The valve did not deliver this reply (action_door: deny)"), "{s}");
+    assert!(
+        !s.contains("SECRET-DRAFT-TEXT"),
+        "denied text must not stay visible: {s}"
+    );
+    assert!(
+        s.contains("The valve did not deliver this reply (action_door: deny)"),
+        "{s}"
+    );
     let timeline_text = format!("{:?}", state.active_timeline());
     assert!(!timeline_text.contains("SECRET-DRAFT-TEXT"));
-    let persisted = std::fs::read_to_string(LocalChatStore::path_for_data_dir(&state.paths.data_dir)).unwrap_or_default();
+    let persisted =
+        std::fs::read_to_string(LocalChatStore::path_for_data_dir(&state.paths.data_dir))
+            .unwrap_or_default();
     assert!(!persisted.contains("SECRET-DRAFT-TEXT"));
 }
 
@@ -520,14 +659,23 @@ fn cancel_and_failure_remove_the_draft() {
     let dir = target_tmp();
     let (mut state, _) = state_in(&dir);
     send(&mut state, "question");
-    state.conv_event(ConvEvent::Preview(PreviewEvent::Draft { request_id: 9, text: "partial".into() }));
+    state.conv_event(ConvEvent::Preview(PreviewEvent::Draft {
+        request_id: 9,
+        text: "partial".into(),
+    }));
     state.conv_on_cancel_result(Ok(true));
     assert!(state.conv.preview.draft.is_none());
     assert!(!screen(&state, 100, 30).contains("partial"));
 
     send(&mut state, "again");
-    state.conv_event(ConvEvent::Preview(PreviewEvent::Draft { request_id: 10, text: "oops".into() }));
-    state.conv_event(ConvEvent::Preview(PreviewEvent::End { request_id: 10, outcome: PreviewEnd::Failed }));
+    state.conv_event(ConvEvent::Preview(PreviewEvent::Draft {
+        request_id: 10,
+        text: "oops".into(),
+    }));
+    state.conv_event(ConvEvent::Preview(PreviewEvent::End {
+        request_id: 10,
+        outcome: PreviewEnd::Failed,
+    }));
     assert!(state.conv.preview.draft.is_none());
 }
 
@@ -549,7 +697,8 @@ impl ModelProvider for SlowProvider {
         while !self.release.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(10));
         }
-        ScriptedModelProvider::from_replies([ScriptedReply::text(speak_reply("late"))]).invoke(request)
+        ScriptedModelProvider::from_replies([ScriptedReply::text(speak_reply("late"))])
+            .invoke(request)
     }
 }
 
@@ -606,7 +755,13 @@ async fn host(provider: Arc<dyn ModelProvider>) -> Hosted {
         client.owner_actor(),
     );
     state.turn.set_clock(Arc::new(ManualClock::new()));
-    Hosted { client, rx, tx, state, _dir: dir }
+    Hosted {
+        client,
+        rx,
+        tx,
+        state,
+        _dir: dir,
+    }
 }
 
 /// Starts a turn the way the event loop does and returns once the submit task is running.
@@ -619,14 +774,22 @@ fn submit(h: &mut Hosted, text: &str) {
     let c = Arc::clone(&h.client);
     let tx = h.tx.clone();
     let mut percept = build_tui_percept(&h.state, &c.owner_actor(), &text, &[], c.now());
-    percept.correlation_id = Some(monoharness_protocol::CorrelationId::new(format!("{TURN_CORRELATION_PREFIX}{turn}")));
+    percept.correlation_id = Some(monoharness_protocol::CorrelationId::new(format!(
+        "{TURN_CORRELATION_PREFIX}{turn}"
+    )));
     tokio::spawn(async move {
         match c.submit_turn(percept).await {
             Ok(n) => {
-                let _ = tx.send(RuntimeEvent::TurnFinished { turn, effects_spawned: n });
+                let _ = tx.send(RuntimeEvent::TurnFinished {
+                    turn,
+                    effects_spawned: n,
+                });
             }
             Err(e) => {
-                let _ = tx.send(RuntimeEvent::TurnError { turn, error: e.message });
+                let _ = tx.send(RuntimeEvent::TurnError {
+                    turn,
+                    error: e.message,
+                });
             }
         }
     });
@@ -643,7 +806,11 @@ async fn recv(h: &mut Hosted) -> RuntimeEvent {
 async fn interrupting_a_slow_turn_records_cancelled_by_owner_and_ends_busy() {
     let entered = Arc::new(AtomicBool::new(false));
     let release = Arc::new(AtomicBool::new(false));
-    let mut h = host(Arc::new(SlowProvider { entered: entered.clone(), release: release.clone() })).await;
+    let mut h = host(Arc::new(SlowProvider {
+        entered: entered.clone(),
+        release: release.clone(),
+    }))
+    .await;
     submit(&mut h, "a slow question");
     for _ in 0..500 {
         if entered.load(Ordering::SeqCst) {
@@ -651,7 +818,10 @@ async fn interrupting_a_slow_turn_records_cancelled_by_owner_and_ends_busy() {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert!(entered.load(Ordering::SeqCst), "the model call is in flight");
+    assert!(
+        entered.load(Ordering::SeqCst),
+        "the model call is in flight"
+    );
 
     // Esc twice -> CancelTurn -> turn.cancel through the client -> result into the state.
     press(&mut h.state, KeyCode::Esc, KeyModifiers::NONE);
@@ -684,7 +854,12 @@ async fn interrupting_a_slow_turn_records_cancelled_by_owner_and_ends_busy() {
     assert!(page.events.iter().any(|e| {
         matches!(&e.detail, Some(EventDetail::Failure { detail, .. }) if detail == "cancelled_by_owner")
     }));
-    assert!(!notices(&h.state).iter().any(|n| n.contains("cancelled_by_owner")), "no error notice for an owner cancel");
+    assert!(
+        !notices(&h.state)
+            .iter()
+            .any(|n| n.contains("cancelled_by_owner")),
+        "no error notice for an owner cancel"
+    );
 
     // A second cancel finds nothing in flight.
     assert!(!h.client.cancel_turn().await.unwrap());
@@ -718,8 +893,16 @@ async fn what_happened_and_why_come_from_the_event_log_of_a_scripted_turn() {
             break;
         }
     }
-    let req = h.state.conv.pending_traces.pop().expect("trace requested after the reply");
-    assert!(req.root_event.is_some(), "the turn's percept event is known");
+    let req = h
+        .state
+        .conv
+        .pending_traces
+        .pop()
+        .expect("trace requested after the reply");
+    assert!(
+        req.root_event.is_some(),
+        "the turn's percept event is known"
+    );
 
     // events.trace through the client, as the pump does.
     let root = req.root_event.unwrap();
@@ -729,16 +912,23 @@ async fn what_happened_and_why_come_from_the_event_log_of_a_scripted_turn() {
         .await
         .expect("events.trace");
     let rows = rows["events"].as_array().cloned().unwrap();
-    h.state.conv_event(ConvEvent::Trace { request: req, result: Ok(rows) });
+    h.state.conv_event(ConvEvent::Trace {
+        request: req,
+        result: Ok(rows),
+    });
     let s = screen(&h.state, 120, 40);
-    assert!(s.contains("1 model call"), "{s}");
+    assert!(s.contains("0 actions"), "{s}");
     press(&mut h.state, KeyCode::Char('o'), KeyModifiers::CONTROL);
     let s = screen(&h.state, 120, 40);
-    assert!(s.contains("model call") && s.contains("chat.speak"), "{s}");
+    assert!(
+        !s.contains("action chat.speak") && !s.contains("model call"),
+        "{s}"
+    );
 
     // /why: the overlay shows the same lines events.explain returns (the CLI's --explain text).
     let actions = h.state.execute_slash_command("/why");
-    let Some(AppAction::Conv(ConvAction::FetchExplain { event_id })) = actions.into_iter().next() else {
+    let Some(AppAction::Conv(ConvAction::FetchExplain { event_id })) = actions.into_iter().next()
+    else {
         panic!("/why asks for the explanation");
     };
     assert_eq!(event_id, root);
@@ -747,9 +937,17 @@ async fn what_happened_and_why_come_from_the_event_log_of_a_scripted_turn() {
         .gov_call("events.explain".into(), json!({ "id": event_id }))
         .await
         .expect("events.explain");
-    let lines: Vec<String> = explain["lines"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()).collect();
+    let lines: Vec<String> = explain["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect();
     assert!(lines[0].starts_with("decision event="), "{lines:?}");
-    h.state.conv_event(ConvEvent::Explain { event_id, result: Ok(explain.clone()) });
+    h.state.conv_event(ConvEvent::Explain {
+        event_id,
+        result: Ok(explain.clone()),
+    });
     assert_eq!(h.state.conv.why.as_ref().unwrap().lines, lines);
     let s = screen(&h.state, 140, 40);
     assert!(s.contains("decision event="), "{s}");
@@ -768,7 +966,11 @@ async fn live_draft_streams_to_the_tui_then_the_real_reply_replaces_it() {
     let mut h = host(provider.clone()).await;
 
     // Subscribe the way `pump` does (setting on), then run a turn.
-    let sub = h.client.preview_subscribe(h.tx.clone()).await.expect("subscribe");
+    let sub = h
+        .client
+        .preview_subscribe(h.tx.clone())
+        .await
+        .expect("subscribe");
     h.state.conv.preview.subscription = Some(sub);
     submit(&mut h, "hi");
     let mut saw_draft = false;
@@ -779,7 +981,13 @@ async fn live_draft_streams_to_the_tui_then_the_real_reply_replaces_it() {
         match ev {
             RuntimeEvent::Conv(ev) => {
                 h.state.conv_event(ev);
-                if h.state.conv.preview.draft.as_ref().is_some_and(|d| !d.text.is_empty()) {
+                if h.state
+                    .conv
+                    .preview
+                    .draft
+                    .as_ref()
+                    .is_some_and(|d| !d.text.is_empty())
+                {
                     let s = screen(&h.state, 120, 40);
                     if s.contains("not final") {
                         saw_draft = true;
@@ -801,9 +1009,15 @@ async fn live_draft_streams_to_the_tui_then_the_real_reply_replaces_it() {
             _ => {}
         }
     }
-    assert!(saw_draft, "a draft bubble was rendered while the model wrote");
+    assert!(
+        saw_draft,
+        "a draft bubble was rendered while the model wrote"
+    );
     assert_eq!(provider.streamed_calls(), 1);
-    assert!(h.state.conv.preview.draft.is_none(), "replaced by the real reply");
+    assert!(
+        h.state.conv.preview.draft.is_none(),
+        "replaced by the real reply"
+    );
     let s = screen(&h.state, 120, 40);
     assert!(!s.contains("not final"));
     assert!(s.contains("Halo dari Mono, balasan panjang yang dipotong-potong"));
@@ -815,19 +1029,28 @@ async fn live_draft_streams_to_the_tui_then_the_real_reply_replaces_it() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setting_off_means_no_subscription_and_no_streamed_call() {
-    let provider = Arc::new(ScriptedModelProvider::from_replies([ScriptedReply::text(speak_reply("pong"))]));
+    let provider = Arc::new(ScriptedModelProvider::from_replies([ScriptedReply::text(
+        speak_reply("pong"),
+    )]));
     let mut h = host(provider.clone()).await;
     h.state.prefs.conv.live_draft_preview = false;
     let client = Some(Arc::clone(&h.client));
     crate::conv::pump(&mut h.state, &client, &h.tx);
-    assert!(!h.state.conv.preview.busy && h.state.conv.preview.subscription.is_none(), "setting off: pump does not subscribe");
+    assert!(
+        !h.state.conv.preview.busy && h.state.conv.preview.subscription.is_none(),
+        "setting off: pump does not subscribe"
+    );
     submit(&mut h, "hi");
     loop {
         if matches!(recv(&mut h).await, RuntimeEvent::AssistantReply { .. }) {
             break;
         }
     }
-    assert_eq!(provider.streamed_calls(), 0, "the provider got a blocking call");
+    assert_eq!(
+        provider.streamed_calls(),
+        0,
+        "the provider got a blocking call"
+    );
     assert!(h.state.conv.preview.draft.is_none());
     h.client.shutdown().await;
 }

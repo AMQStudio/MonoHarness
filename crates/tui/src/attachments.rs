@@ -234,14 +234,12 @@ fn parse_webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
             if bytes.len() < 30 {
                 return None;
             }
-            let w = (u32::from(bytes[24])
-                | (u32::from(bytes[25]) << 8)
-                | (u32::from(bytes[26]) << 16))
-                + 1;
-            let h = (u32::from(bytes[27])
-                | (u32::from(bytes[28]) << 8)
-                | (u32::from(bytes[29]) << 16))
-                + 1;
+            let w =
+                (u32::from(bytes[24]) | (u32::from(bytes[25]) << 8) | (u32::from(bytes[26]) << 16))
+                    + 1;
+            let h =
+                (u32::from(bytes[27]) | (u32::from(bytes[28]) << 8) | (u32::from(bytes[29]) << 16))
+                    + 1;
             Some((w, h))
         }
         _ => None,
@@ -346,8 +344,7 @@ pub fn classify_paste_input(raw: &str) -> Vec<PasteItem> {
                     next_id += 1;
                     out.push(PasteItem::Attach(att));
                 }
-                FileAttachmentOutcome::UnsupportedPath(p)
-                | FileAttachmentOutcome::NotFound(p) => {
+                FileAttachmentOutcome::UnsupportedPath(p) | FileAttachmentOutcome::NotFound(p) => {
                     out.push(PasteItem::PlainPath(p));
                 }
             }
@@ -436,7 +433,10 @@ pub fn resolve_workspace_root(config_path: &Path, data_dir: &Path) -> PathBuf {
             return PathBuf::from(trimmed);
         }
     }
-    data_dir.join("plugins").join("workspace").join("workspaces")
+    data_dir
+        .join("plugins")
+        .join("workspace")
+        .join("workspaces")
 }
 
 /// Imports a host file safely into `<actor_workspace>/inbox/<sanitized_filename>` via streaming
@@ -453,13 +453,19 @@ pub fn import_host_file_to_workspace(
     if meta.file_type().is_symlink() {
         return Err(format!(
             "refusing to import symlink '{}'",
-            src_path.file_name().and_then(|n| n.to_str()).unwrap_or("file")
+            src_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file")
         ));
     }
     if !meta.file_type().is_file() {
         return Err(format!(
             "refusing to import directory or special file '{}'",
-            src_path.file_name().and_then(|n| n.to_str()).unwrap_or("file")
+            src_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file")
         ));
     }
 
@@ -522,7 +528,11 @@ fn copy_deduplicated_file(
     Err("too many filename collisions in workspace inbox".to_owned())
 }
 
-fn write_deduplicated_bytes(dir: &Path, sanitized_name: &str, bytes: &[u8]) -> Result<String, String> {
+fn write_deduplicated_bytes(
+    dir: &Path,
+    sanitized_name: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
     let (stem, ext) = split_stem_and_ext(sanitized_name);
     for attempt in 1usize..=9_999 {
         let candidate = if attempt == 1 {
@@ -648,11 +658,7 @@ fn try_extract_existing_paths(trimmed: &str) -> Option<Vec<PathBuf>> {
         }
     }
 
-    if paths.is_empty() {
-        None
-    } else {
-        Some(paths)
-    }
+    if paths.is_empty() { None } else { Some(paths) }
 }
 
 fn looks_like_filesystem_path(raw: &str, normalized: &str) -> bool {
@@ -670,8 +676,7 @@ fn looks_like_filesystem_path(raw: &str, normalized: &str) -> bool {
 pub fn normalize_candidate_path(raw: &str) -> String {
     let mut s = raw.trim().to_owned();
     if s.len() >= 2
-        && ((s.starts_with('\'') && s.ends_with('\''))
-            || (s.starts_with('"') && s.ends_with('"')))
+        && ((s.starts_with('\'') && s.ends_with('\'')) || (s.starts_with('"') && s.ends_with('"')))
     {
         s = s[1..s.len() - 1].to_owned();
     } else {
@@ -805,7 +810,10 @@ pub fn build_percept_payload_and_attachments(
                     .as_deref()
                     .map(String::from_utf8_lossy)
                     .unwrap_or_default();
-                let header = format!("\n<attached_text id=\"#{}\" lines=\"{line_count}\">\n", att.id);
+                let header = format!(
+                    "\n<attached_text id=\"#{}\" lines=\"{line_count}\">\n",
+                    att.id
+                );
                 let footer = "\n</attached_text>";
                 append_bounded_block(
                     &mut out,
@@ -853,11 +861,10 @@ pub fn build_percept_payload_and_attachments(
                     );
                     append_within_cap(&mut out, &note);
                 } else if att.byte_len <= MAX_INLINE_DOCUMENT_BYTES {
-                    let small_bytes = att.bytes.clone().or_else(|| {
-                        att.source_path
-                            .as_ref()
-                            .and_then(|p| std::fs::read(p).ok())
-                    });
+                    let small_bytes = att
+                        .bytes
+                        .clone()
+                        .or_else(|| att.source_path.as_ref().and_then(|p| std::fs::read(p).ok()));
                     if let Some(raw_bytes) = small_bytes
                         && let Ok(utf8) = std::str::from_utf8(&raw_bytes)
                     {

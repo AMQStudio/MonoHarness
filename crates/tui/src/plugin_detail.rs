@@ -685,9 +685,7 @@ impl TuiAppState {
                     .as_ref()
                     .map(|p| p.dependencies.clone())
                     .unwrap_or_default();
-                let opt: Vec<String> = preset
-                    .map(|p| p.optional_dependencies)
-                    .unwrap_or_default();
+                let opt: Vec<String> = preset.map(|p| p.optional_dependencies).unwrap_or_default();
                 let patch = json!({ "plugins": { flow.plugin_id.clone(): {
                     "enabled": flow.enable,
                     "kind": flow.kind.as_str(),

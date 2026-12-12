@@ -9,6 +9,7 @@ use std::fs;
 use std::sync::{Mutex, RwLock};
 
 use monoharness_core::{
+    HardForgetReport,
     ActivationTrace, EventDetail, EventKind, EventRecord, LogSeq, SnapshotCheckpoint, Store,
     StoreError,
 };
@@ -163,6 +164,27 @@ impl SegmentedStore {
         let conn = self.hot_conn.get_mut().expect("hot_conn mutex poisoned");
         let vecs = self.vectors.get_mut().expect("vector index lock poisoned");
         forget::execute_hard_forget(&self.config.root_dir, conn, vecs.as_mut(), selector)
+    }
+
+
+    /// Distinct actor ids present in the log (hot DB + sealed shards).
+    pub fn list_actors(&self) -> Result<Vec<ActorId>, StoreError> {
+        let conn = self.hot_conn.lock().expect("hot_conn mutex poisoned");
+        forget::list_store_actors(&conn, &self.config.shards_dir())
+    }
+
+    /// Erasable-event count for an actor selector (same matching rules
+    /// as `hard_forget`), across hot DB and sealed shards.
+    pub fn inventory_actor_events(&self, actors: &[ActorId]) -> Result<u64, StoreError> {
+        let conn = self.hot_conn.lock().expect("hot_conn mutex poisoned");
+        let set: std::collections::BTreeSet<ActorId> = actors.iter().cloned().collect();
+        forget::inventory_actor_events(&conn, &self.config.shards_dir(), &set)
+    }
+
+    /// Total erasable-event count across all actors.
+    pub fn inventory_total_events(&self) -> Result<u64, StoreError> {
+        let conn = self.hot_conn.lock().expect("hot_conn mutex poisoned");
+        forget::inventory_total_events(&conn, &self.config.shards_dir())
     }
 
     /// Evaluates Petrov base-level activation `B < fade_threshold` on `candidates` and releases
@@ -432,6 +454,38 @@ impl Store for SegmentedStore {
         snapshots::read_latest_snapshot(&self.config.snapshots_dir())
     }
 
+    fn hard_forget_actors(
+        &mut self,
+        actors: &[ActorId],
+        reason: &str,
+        now: Time,
+    ) -> Result<HardForgetReport, StoreError> {
+        let selector = ForgetSelector {
+            event_ids: Vec::new(),
+            actor_ids: actors.to_vec(),
+            reason: reason.to_owned(),
+            now_ms: now,
+            record_tombstone: true,
+        };
+        let report = SegmentedStore::hard_forget(self, &selector)?;
+        Ok(HardForgetReport {
+            epoch: report.epoch,
+            erased_event_ids: report.erased_event_ids,
+            byte_scan_clean: report.byte_scan_clean,
+        })
+    }
+
+
+    fn store_actors(&self) -> Result<Vec<ActorId>, StoreError> {
+        SegmentedStore::list_actors(self)
+    }
+
+    fn inventory_events(&self, actors: Option<&[ActorId]>) -> Result<u64, StoreError> {
+        match actors {
+            Some(actors) => SegmentedStore::inventory_actor_events(self, actors),
+            None => SegmentedStore::inventory_total_events(self),
+        }
+    }
     fn candidates_by_vector(
         &self,
         tag: &EmbeddingTag,

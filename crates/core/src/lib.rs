@@ -96,7 +96,8 @@ pub use r#loop::{
 };
 pub use mem_store::MemStore;
 pub use ports::{
-    ContextPlan, DoorDecision, Doors, ModelPurpose, NoopDoors, SnapshotCheckpoint, Store,
+    ContextPlan, DoorDecision, Doors, HardForgetReport, ModelPurpose, NoopDoors,
+    SnapshotCheckpoint, Store,
     StoreError,
 };
 pub use recall::{

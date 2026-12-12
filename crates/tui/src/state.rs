@@ -3,7 +3,9 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use monoharness_gateway::{
     CommandSpec, ConfigSchema, GatewayConfig, PluginConfig, PluginPreset, PluginTier,
     ResolvedPaths, RunLogLevel,
@@ -26,8 +28,8 @@ use crate::core::input::{PasteCollapseStore, PasteTarget, TextInput, sanitize_pa
 use crate::core::overlay::{OverlayEntry, OverlayId, OverlayStack, is_key_press};
 use crate::core::viewport::{is_horizontal_scroll, offset_from_scrollbar_y};
 use crate::settings::{
-    PluginUiEntry, PluginUiState, SecretsUiSummary, SettingsModalState, SettingsTab, SetupWizardState,
-    WizardStep,
+    PluginUiEntry, PluginUiState, SecretsUiSummary, SettingsModalState, SettingsTab,
+    SetupWizardState, WizardStep,
 };
 use crate::theme::ThemePreset;
 use crate::turn::{NO_REPLY_NOTICE, QueuedMessage, TurnState};
@@ -481,9 +483,16 @@ pub enum AppAction {
     /// A settings write or plugin action (see `crate::settings_runtime`).
     Settings(crate::settings_runtime::SettingsAction),
     /// Submit an inline `InteractionPrompt` card directly to Gateway (`interactions.submit`).
-    SubmitInteraction { id: String, payload: serde_json::Value },
+    SubmitInteraction {
+        id: String,
+        payload: serde_json::Value,
+    },
     /// Cancel an inline `InteractionPrompt` card (`interactions.cancel`).
-    CancelInteraction { id: String },
+    CancelInteraction {
+        id: String,
+    },
+    /// `/reset` modal gateway work (inventory loads and forget execution).
+    Reset(crate::reset_modal::ResetAction),
 }
 
 /// Result of feeding one terminal event to [`TuiAppState::handle_terminal_event`].
@@ -522,6 +531,9 @@ pub struct TuiAppState {
     /// Sidebar openness animator (a3s-tui `Transition` driven).
     pub sidebar_anim: crate::sidebar_anim::SidebarAnimator,
     pub terminal_colors: Option<crate::terminal_theme::TerminalColors>,
+    pub context_menu: Option<crate::context_menu::ChatContextMenu>,
+    pub reset_modal: Option<crate::reset_modal::ResetModalState>,
+    pub greeting: String,
     pub chat_scroll: usize,
     pub auto_scroll: bool,
     pub dragging_chat_scrollbar: bool,
@@ -529,6 +541,24 @@ pub struct TuiAppState {
     pub thinking_phase: String,
     pub thinking_elapsed_ms: u64,
     pub turn: TurnState,
+    /// Active promise expectations from the latest `promises.list` snapshot.
+    pub promises: Vec<monoharness_gateway::PromiseListItem>,
+    /// Promise ids acknowledged by opening their chat (session-local).
+    pub promise_acks: BTreeSet<String>,
+    /// Promise ids already announced as newly fired this session.
+    pub promise_seen_fired: BTreeSet<String>,
+    /// Local UTC offset in minutes (runtime tick edge; 0 in tests).
+    pub utc_offset_minutes: i32,
+    /// Resolved UI locale (from `prefs.language`, startup only).
+    pub locale: crate::locale::UiLocale,
+    /// Day seed for greeting/concierge rotation (set on the clock edge).
+    pub greeting_seed: u64,
+    /// Session-local concierge lull budgets/suppression.
+    pub concierge_budgets: crate::concierge::ConciergeBudgets,
+    /// Last user input activity (epoch ms; 0 = seed on first tick).
+    pub last_activity_ms: u64,
+    /// Currently showing lull hint, if any.
+    pub lull_hint: Option<crate::concierge::LullHint>,
     pub last_decision_trace: Option<String>,
     pub daily_tokens_used: u64,
     pub daily_token_budget: u64,
@@ -613,19 +643,20 @@ impl TuiAppState {
             timelines.insert(chat.id.clone(), items);
         }
 
-        let keymap = crate::keybindings::KeyMap::load(&crate::keybindings::KeyMap::path_for_config(&paths.config_path));
+        let keymap = crate::keybindings::KeyMap::load(
+            &crate::keybindings::KeyMap::path_for_config(&paths.config_path),
+        );
         let config_schema = monoharness_gateway::config_schema();
         let config_snapshot_toml = std::fs::read_to_string(&paths.config_path)
             .ok()
             .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok());
-        let plugins = build_plugin_entries_with_presets(
-            &gateway_cfg,
-            &paths,
-            &config_schema.plugin_presets,
-        );
+        let plugins =
+            build_plugin_entries_with_presets(&gateway_cfg, &paths, &config_schema.plugin_presets);
         let settings = SettingsModalState::default();
 
+        let locale = crate::locale::UiLocale::resolve_from_env(prefs.language);
         let mut app = Self {
+            locale,
             prefs,
             chats,
             timelines,
@@ -645,6 +676,9 @@ impl TuiAppState {
             sidebar_hover: false,
             sidebar_anim: crate::sidebar_anim::SidebarAnimator::default(),
             terminal_colors: None,
+            context_menu: None,
+            reset_modal: None,
+            greeting: String::new(),
             chat_scroll: 0,
             auto_scroll: true,
             dragging_chat_scrollbar: false,
@@ -652,6 +686,14 @@ impl TuiAppState {
             thinking_phase: "Reasoning…".to_owned(),
             thinking_elapsed_ms: 0,
             turn: TurnState::default(),
+            promises: Vec::new(),
+            promise_acks: BTreeSet::new(),
+            promise_seen_fired: BTreeSet::new(),
+            utc_offset_minutes: 0,
+            greeting_seed: 0,
+            concierge_budgets: crate::concierge::ConciergeBudgets::default(),
+            last_activity_ms: 0,
+            lull_hint: None,
             last_decision_trace: None,
             daily_tokens_used: 0,
             daily_token_budget: gateway_cfg.model.daily_token_budget.max(1),
@@ -675,7 +717,10 @@ impl TuiAppState {
             turn_effects: 0,
             gov: crate::views::GovState::default(),
             conv: crate::conv::ConvState::default(),
-            ux: crate::ui_global::UxState { keymap, ..crate::ui_global::UxState::default() },
+            ux: crate::ui_global::UxState {
+                keymap,
+                ..crate::ui_global::UxState::default()
+            },
             overlays: OverlayStack::default(),
             last_viewport: Rect::new(0, 0, 80, 24),
             active_scrollbar_drag: None,
@@ -690,8 +735,9 @@ impl TuiAppState {
             match &mut self.active_interaction {
                 Some(card) => card.sync_session(open.clone()),
                 None => {
-                    self.active_interaction =
-                        Some(crate::interaction_ui::ActiveInteractionCard::new(open.clone()));
+                    self.active_interaction = Some(
+                        crate::interaction_ui::ActiveInteractionCard::new(open.clone()),
+                    );
                 }
             }
             return;
@@ -757,7 +803,7 @@ impl TuiAppState {
         };
         self.persist_prefs();
         if self.prefs.sidebar == SidebarMode::Open {
-            self.sidebar_anim.show(false, self.prefs.motion);
+            self.sidebar_anim.show(self.prefs.motion);
         } else {
             self.sidebar_anim.hide(self.prefs.motion);
         }
@@ -785,10 +831,289 @@ impl TuiAppState {
             && self.sidebar_hover
             && width >= crate::render::MIN_SIDEBAR_COLS
             && !self.has_open_overlay();
-        let changed = self.sidebar_anim.sync(pinned || hover, hover, self.prefs.motion);
+        let changed = self.sidebar_anim.sync(pinned || hover, self.prefs.motion);
         let was_animating = self.sidebar_anim.is_animating();
         self.sidebar_anim.tick();
         changed || was_animating
+    }
+
+    /// Shift+Up/Down chat switching and Shift+Delete delete-confirm while
+    /// the sidebar is visible and no overlay is open. Returns `Some` only
+    /// when the key takes its chat meaning (sidebar visible, no modal);
+    /// otherwise `None` so closed-sidebar/modal behavior stays untouched.
+    /// Switching mirrors the sidebar click path exactly (composer draft
+    /// untouched). Shift+Delete arms the existing `delete_confirm` y/n
+    /// flow, which converges with the context menu on `conv_delete_chat`.
+    pub fn sidebar_chat_nav_key(&mut self, key: KeyEvent) -> Option<Vec<AppAction>> {
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let is_delete = key.code == KeyCode::Delete && shift;
+        let is_nav = matches!(key.code, KeyCode::Up | KeyCode::Down) && shift;
+        if !is_delete && !is_nav {
+            return None;
+        }
+        if !self.sidebar_effectively_visible(self.last_viewport.width)
+            || !self.effective_overlay_stack().is_empty()
+        {
+            return None;
+        }
+        if is_delete {
+            self.conv.delete_confirm = Some(self.chats.active_chat_id.clone());
+            self.sync_overlay_stack();
+            return Some(Vec::new());
+        }
+        let fired_latest: std::collections::BTreeMap<String, u64> = self
+            .fired_promises_by_chat()
+            .iter()
+            .map(|(chat_id, (_, latest))| (chat_id.clone(), *latest))
+            .collect();
+        let order: Vec<String> = crate::chat_search::visible_chats_ordered(
+            &self.chats,
+            &self.timelines,
+            self.conv.chat_filter.as_deref(),
+            &fired_latest,
+        )
+        .iter()
+        .map(|c| c.id.clone())
+        .collect();
+        if order.len() <= 1 {
+            return Some(Vec::new());
+        }
+        let current = order
+            .iter()
+            .position(|id| *id == self.chats.active_chat_id)
+            .unwrap_or(0);
+        let next = match key.code {
+            KeyCode::Down => (current + 1) % order.len(),
+            _ => current.checked_sub(1).unwrap_or(order.len() - 1),
+        };
+        let next_id = order[next].clone();
+        self.chats.active_chat_id = next_id.clone();
+        self.ack_promises_for_chat(&next_id);
+        self.timelines.entry(next_id).or_default();
+        self.auto_scroll = true;
+        self.chat_scroll = usize::MAX;
+        self.persist_chats();
+        Some(Vec::new())
+    }
+
+    /// Localized status strings for the resolved UI locale.
+    #[must_use]
+    pub fn strings(&self) -> &'static crate::locale::UiStrings {
+        crate::locale::strings(self.locale)
+    }
+
+    /// Chats with a running turn (seeded from the single running turn today;
+    /// future concurrent turns extend the returned set).
+    #[must_use]
+    pub fn busy_chats(&self) -> BTreeSet<String> {
+        self.turn
+            .chat_id()
+            .map_or_else(BTreeSet::new, |c| BTreeSet::from([c.to_owned()]))
+    }
+
+    /// Maps a promise to a local chat: first stored chat whose `place_id`
+    /// is among the promise's places. `None` = unmapped (global surface).
+    fn promise_chat_id(&self, item: &monoharness_gateway::PromiseListItem) -> Option<String> {
+        self.chats
+            .chats
+            .iter()
+            .find(|c| item.places.iter().any(|p| p == &c.place_id))
+            .map(|c| c.id.clone())
+    }
+
+    /// Applies a `promises.list` snapshot; returns condition labels of
+    /// promises that newly became overdue (never announced, not acked).
+    pub fn apply_promises(
+        &mut self,
+        items: Vec<monoharness_gateway::PromiseListItem>,
+    ) -> Vec<String> {
+        let present: BTreeSet<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        self.promise_acks.retain(|id| present.contains(id.as_str()));
+        self.promise_seen_fired
+            .retain(|id| present.contains(id.as_str()));
+        let mut newly = Vec::new();
+        for item in &items {
+            if item.overdue
+                && !self.promise_seen_fired.contains(&item.id)
+                && !self.promise_acks.contains(&item.id)
+            {
+                newly.push(item.condition.clone());
+            }
+        }
+        for item in &items {
+            if item.overdue {
+                self.promise_seen_fired.insert(item.id.clone());
+            }
+        }
+        self.promises = items;
+        newly
+    }
+
+    /// Fired, unacknowledged promises per chat: `(count, latest due ms)`.
+    #[must_use]
+    pub fn fired_promises_by_chat(&self) -> std::collections::BTreeMap<String, (usize, u64)> {
+        let mut out: std::collections::BTreeMap<String, (usize, u64)> =
+            std::collections::BTreeMap::new();
+        for item in &self.promises {
+            if !item.overdue || self.promise_acks.contains(&item.id) {
+                continue;
+            }
+            if let Some(chat_id) = self.promise_chat_id(item) {
+                let e = out.entry(chat_id).or_insert((0, 0));
+                e.0 += 1;
+                e.1 = e.1.max(item.due_ms);
+            }
+        }
+        out
+    }
+
+    /// Earliest future (not overdue) promise per mapped chat.
+    #[must_use]
+    pub fn future_promise_by_chat(
+        &self,
+    ) -> std::collections::BTreeMap<String, monoharness_gateway::PromiseListItem> {
+        let mut out: std::collections::BTreeMap<String, monoharness_gateway::PromiseListItem> =
+            std::collections::BTreeMap::new();
+        for item in &self.promises {
+            if item.overdue {
+                continue;
+            }
+            if let Some(chat_id) = self.promise_chat_id(item) {
+                match out.get(&chat_id) {
+                    Some(cur) if cur.due_ms <= item.due_ms => {}
+                    _ => {
+                        out.insert(chat_id, item.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Fired, unacknowledged promises with no mapped chat (header badge).
+    #[must_use]
+    pub fn unmapped_fired_count(&self) -> usize {
+        self.promises
+            .iter()
+            .filter(|i| {
+                i.overdue && !self.promise_acks.contains(&i.id) && self.promise_chat_id(i).is_none()
+            })
+            .count()
+    }
+
+    /// Acknowledges fired promises mapped to `chat_id` (on chat open).
+    pub fn ack_promises_for_chat(&mut self, chat_id: &str) {
+        let ids: Vec<String> = self
+            .promises
+            .iter()
+            .filter(|i| i.overdue && self.promise_chat_id(i).as_deref() == Some(chat_id))
+            .map(|i| i.id.clone())
+            .collect();
+        self.promise_acks.extend(ids);
+    }
+
+    /// Whether the greeting hero is currently showing (empty chat, no
+    /// queued draft, no overlay, not dismissed by a chip activation).
+    #[must_use]
+    pub fn hero_showing(&self) -> bool {
+        !self.greeting.is_empty()
+            && !self.has_open_overlay()
+            && self.turn.queued_len() == 0
+            && self
+                .timelines
+                .get(&self.chats.active_chat_id)
+                .is_none_or(|t| t.is_empty())
+            && crate::greeting::hero_visible(
+                &self.greeting,
+                self.last_viewport.width,
+                self.last_viewport.height,
+            )
+    }
+
+    /// Placeholder text while a lull hint shows (replaces the default hint).
+    #[must_use]
+    pub fn lull_placeholder(&self) -> Option<String> {
+        self.lull_hint
+            .as_ref()
+            .map(|h| format!("{} · Esc sembunyikan ✕", h.text))
+    }
+
+    /// Evaluates the idle lull hint (runtime tick edge; injected clock
+    /// via `gov.now()`). Fires once per budget window, never while busy.
+    pub fn evaluate_lull(&mut self) {
+        let now_ms = self.gov.now();
+        if self.last_activity_ms == 0 {
+            self.last_activity_ms = now_ms;
+            return;
+        }
+        let level = self.prefs.conv.concierge_level;
+        let active_id = self.chats.active_chat_id.clone();
+        let chat_non_empty = self
+            .timelines
+            .get(&active_id)
+            .is_some_and(|t| !t.is_empty());
+        if !level.shows_lulls()
+            || self.is_busy()
+            || self.has_open_overlay()
+            || !chat_non_empty
+            || self.hero_showing()
+        {
+            self.lull_hint = None;
+            return;
+        }
+        if self.lull_hint.is_some()
+            || now_ms.saturating_sub(self.last_activity_ms) < crate::concierge::LULL_IDLE_MS
+        {
+            return;
+        }
+        let kind = if self.future_promise_by_chat().contains_key(&active_id) {
+            crate::concierge::LullKind::Promise
+        } else {
+            crate::concierge::LullKind::Generic
+        };
+        if self.concierge_budgets.can_show(
+            &active_id,
+            kind,
+            now_ms,
+            &self.prefs.conv.concierge_retired_until,
+        ) {
+            self.concierge_budgets
+                .record_shown(&active_id, kind, now_ms);
+            self.lull_hint = Some(crate::concierge::LullHint {
+                chat_id: active_id,
+                kind,
+                text: crate::concierge::lull_text(kind, self.greeting_seed).to_owned(),
+            });
+        }
+    }
+
+    /// Concierge pre-handler: lull dismiss/ignore precedence and idle
+    /// touch. `Some` = consumed.
+    fn handle_concierge_key(&mut self, key: KeyEvent) -> Option<Vec<AppAction>> {
+        let now_ms = self.gov.now();
+        if let Some(hint) = self.lull_hint.take() {
+            match key.code {
+                KeyCode::Esc => {
+                    self.concierge_budgets.dismiss(hint.kind);
+                    self.last_activity_ms = now_ms;
+                    return Some(Vec::new());
+                }
+                KeyCode::Char(_) => {
+                    if self.concierge_budgets.ignore(
+                        hint.kind,
+                        &mut self.prefs.conv.concierge_retired_until,
+                        now_ms,
+                    ) {
+                        self.persist_prefs();
+                    }
+                }
+                _ => {
+                    self.lull_hint = Some(hint);
+                }
+            }
+        }
+        self.last_activity_ms = now_ms;
+        None
     }
 
     /// Displays a transient toast notification.
@@ -925,6 +1250,15 @@ impl TuiAppState {
                 from_plugin: None,
             },
             SlashCommandItem {
+                name: "reset".to_owned(),
+                usage: "/reset".to_owned(),
+                description: "Erase memory by scope — All, Your Data, or a person".to_owned(),
+                current_value: Some("scoped, typed confirmation".to_owned()),
+                icon: "⌫",
+                lab_only: false,
+                from_plugin: None,
+            },
+            SlashCommandItem {
                 name: "effort".to_owned(),
                 usage: "/effort [auto|low|medium|high|max]".to_owned(),
                 description: "Set or cycle model reasoning effort".to_owned(),
@@ -991,7 +1325,10 @@ impl TuiAppState {
                 current_value: if self.composer.pending_attachments.is_empty() {
                     None
                 } else {
-                    Some(format!("{} attached", self.composer.pending_attachments.len()))
+                    Some(format!(
+                        "{} attached",
+                        self.composer.pending_attachments.len()
+                    ))
                 },
                 icon: "⊕",
                 lab_only: false,
@@ -1036,7 +1373,8 @@ impl TuiAppState {
             SlashCommandItem {
                 name: "doctor".to_owned(),
                 usage: "/doctor".to_owned(),
-                description: "Check config, secrets, provider, plugins, embedder and data dir".to_owned(),
+                description: "Check config, secrets, provider, plugins, embedder and data dir"
+                    .to_owned(),
                 current_value: None,
                 icon: "+",
                 lab_only: false,
@@ -1045,7 +1383,8 @@ impl TuiAppState {
             SlashCommandItem {
                 name: "retry".to_owned(),
                 usage: "/retry".to_owned(),
-                description: "Retry failed boot or re-run the last interrupted/failed turn".to_owned(),
+                description: "Retry failed boot or re-run the last interrupted/failed turn"
+                    .to_owned(),
                 current_value: None,
                 icon: "↻",
                 lab_only: false,
@@ -1168,7 +1507,14 @@ impl TuiAppState {
                 name: "brain".to_owned(),
                 usage: "/brain".to_owned(),
                 description: "Toggle brain telemetry lines in Lab mode".to_owned(),
-                current_value: Some(if self.prefs.show_brain_trace { "on" } else { "off" }.to_owned()),
+                current_value: Some(
+                    if self.prefs.show_brain_trace {
+                        "on"
+                    } else {
+                        "off"
+                    }
+                    .to_owned(),
+                ),
                 icon: "⌘",
                 lab_only: true,
                 from_plugin: None,
@@ -1179,7 +1525,9 @@ impl TuiAppState {
             name: "provider".to_owned(),
             usage: "/provider".to_owned(),
             description: "Log in to providers, add a custom provider, enable local ones".to_owned(),
-            current_value: self.catalog.login_status(self.gateway_cfg.model.catalog_provider.as_deref()),
+            current_value: self
+                .catalog
+                .login_status(self.gateway_cfg.model.catalog_provider.as_deref()),
             icon: "⚿",
             lab_only: false,
             from_plugin: None,
@@ -1197,12 +1545,28 @@ impl TuiAppState {
             from_plugin: None,
         });
         for (name, description, icon) in [
-            ("approvals", "Pending approvals (grant or deny, including adapter holds)", "⚑"),
+            (
+                "approvals",
+                "Pending approvals (grant or deny, including adapter holds)",
+                "⚑",
+            ),
             ("people", "Persons, accounts, roles and account links", "☺"),
-            ("policy", "Read-only valve toggles, absolute lines, Cedar rules and RBAC", "§"),
-            ("activity", "Read-only feed of adapter messages and what the soul did", "≡"),
+            (
+                "policy",
+                "Read-only valve toggles, absolute lines, Cedar rules and RBAC",
+                "§",
+            ),
+            (
+                "activity",
+                "Read-only feed of adapter messages and what the soul did",
+                "≡",
+            ),
             ("events", "Event log with filters, explain and traces", "▤"),
-            ("status", "Gateway owner, data dir, model, plugins, queue and budget", "ℹ"),
+            (
+                "status",
+                "Gateway owner, data dir, model, plugins, queue and budget",
+                "ℹ",
+            ),
         ] {
             cmds.push(SlashCommandItem {
                 name: name.to_owned(),
@@ -1216,11 +1580,36 @@ impl TuiAppState {
         }
 
         for (name, usage, description, icon) in [
-            ("why", "/why", "Explain the valve decision behind the latest reply", "?"),
-            ("export", "/export [path]", "Write this chat as Markdown (default <data_dir>/exports/)", "⇩"),
-            ("chat", "/chat pin | search <text>", "Pin the chat, or filter the chat list by title and text", "≡"),
-            ("notify", "/notify off|bell|desktop|both", "Notify when unfocused and a reply arrives", "♪"),
-            ("preview", "/preview on|off", "Show the reply draft while the model writes", "…"),
+            (
+                "why",
+                "/why",
+                "Explain the valve decision behind the latest reply",
+                "?",
+            ),
+            (
+                "export",
+                "/export [path]",
+                "Write this chat as Markdown (default <data_dir>/exports/)",
+                "⇩",
+            ),
+            (
+                "chat",
+                "/chat pin | search <text>",
+                "Pin the chat, or filter the chat list by title and text",
+                "≡",
+            ),
+            (
+                "notify",
+                "/notify off|bell|desktop|both",
+                "Notify when unfocused and a reply arrives",
+                "♪",
+            ),
+            (
+                "preview",
+                "/preview on|off",
+                "Show the reply draft while the model writes",
+                "…",
+            ),
         ] {
             cmds.push(SlashCommandItem {
                 name: name.to_owned(),
@@ -1228,7 +1617,14 @@ impl TuiAppState {
                 description: description.to_owned(),
                 current_value: match name {
                     "notify" => Some(self.prefs.conv.notifications.label().to_owned()),
-                    "preview" => Some(if self.prefs.conv.live_draft_preview { "on" } else { "off" }.to_owned()),
+                    "preview" => Some(
+                        if self.prefs.conv.live_draft_preview {
+                            "on"
+                        } else {
+                            "off"
+                        }
+                        .to_owned(),
+                    ),
                     _ => None,
                 },
                 icon,
@@ -1248,10 +1644,7 @@ impl TuiAppState {
                     .clone()
                     .unwrap_or_else(|| format!("/{}", spec.name)),
                 description: spec.summary.clone(),
-                current_value: spec
-                    .owner_plugin
-                    .as_ref()
-                    .map(|b| b.as_str().to_owned()),
+                current_value: spec.owner_plugin.as_ref().map(|b| b.as_str().to_owned()),
                 icon: "›",
                 lab_only: false,
                 from_plugin: spec.owner_plugin.as_ref().map(|b| b.as_str().to_owned()),
@@ -1514,6 +1907,12 @@ impl TuiAppState {
             Some(OverlayId::ConvModal) => {
                 self.conv.history_search.is_some() || self.conv.chat_search_input
             }
+            Some(OverlayId::ContextMenu) => {
+                self.context_menu.as_ref().is_some_and(|m| m.is_editing())
+            }
+            Some(OverlayId::ResetModal) => {
+                self.reset_modal.as_ref().is_some_and(|m| m.is_confirm())
+            }
         }
     }
 
@@ -1564,6 +1963,20 @@ impl TuiAppState {
             }
             Some(OverlayId::ConvModal) => {
                 let _ = self.conv_paste(raw);
+                return Vec::new();
+            }
+            Some(OverlayId::ResetModal) => {
+                if let Some(m) = &mut self.reset_modal {
+                    let _ = m.typed.paste_text(raw);
+                }
+                return Vec::new();
+            }
+            Some(OverlayId::ContextMenu) => {
+                if let Some(m) = &mut self.context_menu
+                    && let Some(editor) = &mut m.editor
+                {
+                    let _ = editor.paste_text(raw);
+                }
                 return Vec::new();
             }
             None => {}
@@ -1649,7 +2062,7 @@ impl TuiAppState {
                     redraw: true,
                     clear: false,
                 }
-            },
+            }
             Event::FocusGained => {
                 self.conv_focus(true);
                 EventOutcome {
@@ -1679,6 +2092,19 @@ impl TuiAppState {
     fn handle_key_event_inner(&mut self, key: KeyEvent) -> Vec<AppAction> {
         let mut actions = Vec::new();
         self.selection = None;
+
+        if let Some(actions) = self.handle_context_menu_key(key) {
+            return actions;
+        }
+        if let Some(actions) = self.handle_reset_key(key) {
+            return actions;
+        }
+        if let Some(actions) = self.handle_concierge_key(key) {
+            return actions;
+        }
+        if let Some(actions) = self.sidebar_chat_nav_key(key) {
+            return actions;
+        }
 
         // Route Ctrl+V before modal early returns so every active text input supports
         // clipboard paste (text-only inside overlays; image-or-text only on main composer).
@@ -1891,7 +2317,9 @@ impl TuiAppState {
                 self.composer.backspace();
                 self.filter_autocomplete();
             }
-            KeyCode::Left if !key.modifiers.contains(KeyModifiers::CONTROL) => self.composer.move_left(),
+            KeyCode::Left if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.composer.move_left()
+            }
             KeyCode::Right => self.composer.move_right(),
             KeyCode::Up => self.composer.history_up(),
             KeyCode::Down => self.composer.history_down(),
@@ -2399,6 +2827,14 @@ impl TuiAppState {
                 self.set_toast("Created new chat", false);
                 Vec::new()
             }
+            "/reset" => {
+                self.open_reset_modal();
+                if self.gateway_offline {
+                    Vec::new()
+                } else {
+                    vec![AppAction::Reset(crate::reset_modal::ResetAction::Load)]
+                }
+            }
             "/rename" => {
                 let arg = rest.trim();
                 if arg.is_empty() {
@@ -2466,7 +2902,8 @@ impl TuiAppState {
                     self.push_timeline_item(
                         &active_id,
                         ChatTimelineItem::SystemNotice {
-                            text: "/group is only available in Lab mode. Run /lab first.".to_owned(),
+                            text: "/group is only available in Lab mode. Run /lab first."
+                                .to_owned(),
                             is_error: true,
                         },
                     );
@@ -2522,19 +2959,21 @@ impl TuiAppState {
                 let target = rest.trim();
                 self.lab_session.is_group = false;
                 self.lab_session.place = PlaceId::new("cli:terminal");
-                self.lab_session.current_actor = if target.is_empty() || target.eq_ignore_ascii_case("owner") {
-                    self.lab_session.owner_actor.clone()
-                } else {
-                    let a = ActorId::new(target);
-                    self.lab_session.known_actors.insert(a.as_str().to_owned());
-                    a
-                };
-                self.lab_session.audience = Audience::new([
-                    self.lab_session.current_actor.clone(),
-                    ActorId::new("soul"),
-                ]);
+                self.lab_session.current_actor =
+                    if target.is_empty() || target.eq_ignore_ascii_case("owner") {
+                        self.lab_session.owner_actor.clone()
+                    } else {
+                        let a = ActorId::new(target);
+                        self.lab_session.known_actors.insert(a.as_str().to_owned());
+                        a
+                    };
+                self.lab_session.audience =
+                    Audience::new([self.lab_session.current_actor.clone(), ActorId::new("soul")]);
                 self.set_toast(
-                    format!("Switched to 1:1 DM as {}", self.lab_session.current_actor.as_str()),
+                    format!(
+                        "Switched to 1:1 DM as {}",
+                        self.lab_session.current_actor.as_str()
+                    ),
                     false,
                 );
                 Vec::new()
@@ -2544,7 +2983,8 @@ impl TuiAppState {
                     self.push_timeline_item(
                         &active_id,
                         ChatTimelineItem::SystemNotice {
-                            text: "/brain is only available in Lab mode. Run /lab first.".to_owned(),
+                            text: "/brain is only available in Lab mode. Run /lab first."
+                                .to_owned(),
                             is_error: true,
                         },
                     );
@@ -2555,7 +2995,11 @@ impl TuiAppState {
                 self.set_toast(
                     format!(
                         "Brain telemetry {}",
-                        if self.prefs.show_brain_trace { "on" } else { "off" }
+                        if self.prefs.show_brain_trace {
+                            "on"
+                        } else {
+                            "off"
+                        }
                     ),
                     false,
                 );
@@ -2596,6 +3040,16 @@ impl TuiAppState {
         self.sync_overlay_stack();
         let mut actions = Vec::new();
         let x = mouse.column;
+        if matches!(mouse.kind, MouseEventKind::Down(_)) {
+            self.last_activity_ms = self.gov.now();
+            if let Some(HitTarget::ConciergeLullDismiss) = hit.hitmap.hit_test(x, mouse.row) {
+                if let Some(hint) = self.lull_hint.take() {
+                    self.concierge_budgets.dismiss(hint.kind);
+                }
+                return Vec::new();
+            }
+            self.lull_hint = None;
+        }
         let y = mouse.row;
 
         // Left-edge hover reveal (render-only; never touches keyboard focus).
@@ -2608,10 +3062,37 @@ impl TuiAppState {
                 self.sidebar_hover = false;
             } else if x < crate::sidebar_anim::HOVER_EDGE_COLS {
                 self.sidebar_hover = true;
-            } else if x >= crate::sidebar_anim::SIDEBAR_WIDTH + crate::sidebar_anim::HOVER_EDGE_COLS {
+            } else if x >= crate::sidebar_anim::SIDEBAR_WIDTH + crate::sidebar_anim::HOVER_EDGE_COLS
+            {
                 self.sidebar_hover = false;
             }
         }
+        // Chat context menu owns all pointer input while open.
+        if self.context_menu.is_some()
+            && let Some(actions) = self.handle_context_menu_mouse(mouse, viewport)
+        {
+            return actions;
+        }
+        // Reset modal owns all pointer input while open (outside clicks swallowed).
+        if self.reset_modal.is_some()
+            && let Some(actions) = self.handle_reset_mouse(mouse, viewport)
+        {
+            return actions;
+        }
+        // Right-click a sidebar chat row opens its context menu (only with
+        // no overlay open, so modals keep sole pointer ownership).
+        if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Right))
+            && self.effective_overlay_stack().is_empty()
+            && let Some((_, chat_id)) = hit
+                .sidebar_chats
+                .iter()
+                .find(|(rect, _)| rect_contains(*rect, x, y))
+        {
+            let chat_id = chat_id.clone();
+            self.open_chat_context_menu(&chat_id, x, y);
+            return actions;
+        }
+
         // Continue or finish an active scrollbar drag anywhere on screen.
         match mouse.kind {
             MouseEventKind::Drag(MouseButton::Left) => {
@@ -2622,8 +3103,7 @@ impl TuiAppState {
                 }
             }
             MouseEventKind::Up(MouseButton::Left)
-                if self.active_scrollbar_drag.take().is_some()
-                    || self.dragging_chat_scrollbar =>
+                if self.active_scrollbar_drag.take().is_some() || self.dragging_chat_scrollbar =>
             {
                 self.dragging_chat_scrollbar = false;
                 return actions;
@@ -2730,9 +3210,16 @@ impl TuiAppState {
         // The slash menu takes the wheel while the pointer is over it.
         if self.slash_menu_open()
             && rect_contains(hit.autocomplete_area, x, y)
-            && matches!(mouse.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown)
+            && matches!(
+                mouse.kind,
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+            )
         {
-            let delta = if matches!(mouse.kind, MouseEventKind::ScrollUp) { -1 } else { 1 };
+            let delta = if matches!(mouse.kind, MouseEventKind::ScrollUp) {
+                -1
+            } else {
+                1
+            };
             let n = self.autocomplete.len() as isize;
             // The wheel scrolls without wrapping.
             let idx = (self.autocomplete_idx as isize + delta).clamp(0, n - 1);
@@ -2744,18 +3231,26 @@ impl TuiAppState {
         match mouse.kind {
             MouseEventKind::ScrollUp => {
                 self.selection = None;
-                if self.sidebar_effectively_visible(viewport.width) && rect_contains(hit.sidebar_area, x, y) {
+                if self.sidebar_effectively_visible(viewport.width)
+                    && rect_contains(hit.sidebar_area, x, y)
+                {
                     self.sidebar_scroll = self.sidebar_scroll.saturating_sub(2);
-                } else if rect_contains(hit.chat_area, x, y) || !rect_contains(hit.sidebar_area, x, y) {
+                } else if rect_contains(hit.chat_area, x, y)
+                    || !rect_contains(hit.sidebar_area, x, y)
+                {
                     self.auto_scroll = false;
                     self.chat_scroll = self.chat_scroll.saturating_sub(3);
                 }
             }
             MouseEventKind::ScrollDown => {
                 self.selection = None;
-                if self.sidebar_effectively_visible(viewport.width) && rect_contains(hit.sidebar_area, x, y) {
+                if self.sidebar_effectively_visible(viewport.width)
+                    && rect_contains(hit.sidebar_area, x, y)
+                {
                     self.sidebar_scroll = (self.sidebar_scroll + 2).min(hit.sidebar_max_scroll);
-                } else if rect_contains(hit.chat_area, x, y) || !rect_contains(hit.sidebar_area, x, y) {
+                } else if rect_contains(hit.chat_area, x, y)
+                    || !rect_contains(hit.sidebar_area, x, y)
+                {
                     let max_scroll = hit.chat_total_lines.saturating_sub(hit.chat_visible_lines);
                     self.chat_scroll = self.chat_scroll.saturating_add(3).min(max_scroll);
                     if self.chat_scroll >= max_scroll {
@@ -2824,6 +3319,7 @@ impl TuiAppState {
                         if rect_contains(*rect, x, y) {
                             self.selection = None;
                             self.chats.active_chat_id = chat_id.clone();
+                            self.ack_promises_for_chat(chat_id);
                             self.timelines.entry(chat_id.clone()).or_default();
                             self.auto_scroll = true;
                             self.chat_scroll = usize::MAX;
@@ -2888,11 +3384,15 @@ impl TuiAppState {
                 {
                     let clamped_x = x.clamp(
                         hit.chat_area.x,
-                        hit.chat_area.x.saturating_add(hit.chat_area.width.saturating_sub(1)),
+                        hit.chat_area
+                            .x
+                            .saturating_add(hit.chat_area.width.saturating_sub(1)),
                     );
                     let clamped_y = y.clamp(
                         hit.chat_area.y,
-                        hit.chat_area.y.saturating_add(hit.chat_area.height.saturating_sub(1)),
+                        hit.chat_area
+                            .y
+                            .saturating_add(hit.chat_area.height.saturating_sub(1)),
                     );
                     sel.current = (clamped_x, clamped_y);
                 }
@@ -3002,27 +3502,37 @@ impl TuiAppState {
                     match self.gov.panel {
                         Some(crate::views::Panel::Approvals) => {
                             self.gov.approvals.nav.offset = off;
-                            self.gov.approvals.nav.selected = self.gov.approvals.nav.selected.clamp(0, self.gov.approvals.items.len().saturating_sub(1));
+                            self.gov.approvals.nav.selected = self
+                                .gov
+                                .approvals
+                                .nav
+                                .selected
+                                .clamp(0, self.gov.approvals.items.len().saturating_sub(1));
                         }
                         Some(crate::views::Panel::People) => {
                             self.gov.people.nav.offset = off;
-                            self.gov.people.nav.selected = self.gov.people.nav.selected.clamp(off, end);
+                            self.gov.people.nav.selected =
+                                self.gov.people.nav.selected.clamp(off, end);
                         }
                         Some(crate::views::Panel::Policy) => {
                             self.gov.policy.nav.offset = off;
-                            self.gov.policy.nav.selected = self.gov.policy.nav.selected.clamp(off, end);
+                            self.gov.policy.nav.selected =
+                                self.gov.policy.nav.selected.clamp(off, end);
                         }
                         Some(crate::views::Panel::Activity) => {
                             self.gov.activity.nav.offset = off;
-                            self.gov.activity.nav.selected = self.gov.activity.nav.selected.clamp(off, end);
+                            self.gov.activity.nav.selected =
+                                self.gov.activity.nav.selected.clamp(off, end);
                         }
                         Some(crate::views::Panel::Events) => {
                             self.gov.events.nav.offset = off;
-                            self.gov.events.nav.selected = self.gov.events.nav.selected.clamp(off, end);
+                            self.gov.events.nav.selected =
+                                self.gov.events.nav.selected.clamp(off, end);
                         }
                         Some(crate::views::Panel::Status) => {
                             self.gov.status.nav.offset = off;
-                            self.gov.status.nav.selected = self.gov.status.nav.selected.clamp(off, end);
+                            self.gov.status.nav.selected =
+                                self.gov.status.nav.selected.clamp(off, end);
                         }
                         None => {}
                     }
@@ -3116,7 +3626,6 @@ impl TuiAppState {
             None => Vec::new(),
         }
     }
-
 }
 
 /// Builds the merged list of configured plugins and built-in catalog presets.
@@ -3214,14 +3723,70 @@ fn reconcile_overlay_stack(state: &TuiAppState, stack: &mut OverlayStack) {
     let conv_sub = state.conv.history_search.is_some() || state.conv.chat_search_input;
 
     let specs = [
-        (OverlayId::ConvModal, state.conv.modal(), conv_blocks, conv_dim, conv_sub),
-        (OverlayId::Wizard, state.wizard.is_some(), true, true, wizard_sub),
-        (OverlayId::Settings, state.settings.open, true, true, state.settings.has_subview()),
-        (OverlayId::Catalog, state.catalog.is_open(), true, true, catalog_sub),
-        (OverlayId::Governance, state.gov.is_open(), true, true, state.gov.prompt.is_some()),
-        (OverlayId::Log, state.log.open, true, true, state.log.searching),
-        (OverlayId::Palette, state.ux.palette.is_some(), true, true, true),
+        (
+            OverlayId::ConvModal,
+            state.conv.modal(),
+            conv_blocks,
+            conv_dim,
+            conv_sub,
+        ),
+        (
+            OverlayId::Wizard,
+            state.wizard.is_some(),
+            true,
+            true,
+            wizard_sub,
+        ),
+        (
+            OverlayId::Settings,
+            state.settings.open,
+            true,
+            true,
+            state.settings.has_subview(),
+        ),
+        (
+            OverlayId::Catalog,
+            state.catalog.is_open(),
+            true,
+            true,
+            catalog_sub,
+        ),
+        (
+            OverlayId::Governance,
+            state.gov.is_open(),
+            true,
+            true,
+            state.gov.prompt.is_some(),
+        ),
+        (
+            OverlayId::Log,
+            state.log.open,
+            true,
+            true,
+            state.log.searching,
+        ),
+        (
+            OverlayId::Palette,
+            state.ux.palette.is_some(),
+            true,
+            true,
+            true,
+        ),
         (OverlayId::Help, state.ux.help.is_some(), true, true, false),
+        (
+            OverlayId::ContextMenu,
+            state.context_menu.is_some(),
+            true,
+            false,
+            state.context_menu.as_ref().is_some_and(|m| m.is_editing()),
+        ),
+        (
+            OverlayId::ResetModal,
+            state.reset_modal.is_some(),
+            true,
+            true,
+            state.reset_modal.as_ref().is_some_and(|m| m.is_confirm()),
+        ),
     ];
 
     for (id, active, blocks_chat, dim_backdrop, sub_input_active) in specs {
