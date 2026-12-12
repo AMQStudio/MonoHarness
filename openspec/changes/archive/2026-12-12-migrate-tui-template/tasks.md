@@ -27,4 +27,4 @@
 - [x] 5.1 `bash scripts/lowres-cargo.sh test -p monoharness-tui` passes with no regressions vs baseline (known `tui_attach` failure compared explicitly).
 - [x] 5.2 `bash scripts/lowres-cargo.sh clippy -p monoharness-tui --all-targets -- -D warnings` clean.
 - [x] 5.3 PTY smoke (script/tmux capture): toggle animation frames, edge hover reveal/hide, hidden state restoring composer content/cursor; captures saved under `crates/tui/` test artifacts.
-- [ ] 5.4 Commit on worker branch (`docs(openspec): propose migrate-tui-template`, then `feat(tui): migrate rendering to A3S-Lab template with smooth sidebar`); no merge/push.
+- [x] 5.4 Commit on worker branch (`docs(openspec): propose migrate-tui-template`, then `feat(tui): migrate rendering to A3S-Lab template with smooth sidebar`); no merge/push. — DONE by worker (`5147185c`, `f0162f22`); coordinator merged to main (`63d382d7`) and re-verified (65 passed, 1 pre-existing `settings_labels` failure unchanged from baseline).
