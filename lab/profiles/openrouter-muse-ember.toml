@@ -1,0 +1,22 @@
+version = 1
+name = "openrouter-muse-ember"
+endpoint_url = "https://openrouter.ai/api/v1/chat/completions"
+model = "openrouter/meta/muse-ember-1.1:free"
+reasoning_effort = "none"
+output_limit_param = "max_tokens"
+
+[output_limits]
+classify = 1024
+reason = 8192
+consolidate = 8192
+
+[usage_paths]
+input_tokens = "prompt_tokens"
+uncached_input_tokens = "prompt_tokens"
+output_tokens = "completion_tokens"
+cached_tokens = "prompt_tokens_details.cached_tokens"
+
+[pricing]
+uncached_input_per_m = 0.0
+cached_input_per_m = 0.0
+output_per_m = 0.0
