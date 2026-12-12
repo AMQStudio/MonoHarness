@@ -19,7 +19,9 @@ use serde_json::{Value, json};
 
 use crate::owner::{AdminError, ERR_METHOD_NOT_FOUND, GatewayOwner};
 
-pub use activity::{ActivityRow, Outcome, activity_rows, activity_rows_with_router, is_adapter_place};
+pub use activity::{
+    ActivityRow, Outcome, activity_rows, activity_rows_with_router, is_adapter_place,
+};
 pub use approvals::{
     PendingApprovalEntry, build_valve_config, build_valve_snapshot, canonical_h_act_details,
     owner_actor_from_cfg, pending_approvals, pending_approvals_with_router, plugin_for_place,
@@ -53,6 +55,7 @@ pub const GOVERNANCE_METHODS: &[&str] = &[
     "lab.cancel",
     "memory.inventory",
     "memory.forget",
+    "promises.list",
 ];
 
 fn p_str<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
@@ -159,11 +162,14 @@ async fn resolve_memory_scope(
                 .ok_or_else(|| {
                     AdminError::invalid_params("current actor is not a configured person")
                 })?;
-            Ok((linked_actor_ids(owner, &cfg, &person.actor_id)?, "YOUR DATA".to_owned()))
+            Ok((
+                linked_actor_ids(owner, &cfg, &person.actor_id)?,
+                "YOUR DATA".to_owned(),
+            ))
         }
         "person" => {
-            let pid = person_actor_id
-                .ok_or_else(|| AdminError::invalid_params("missing person_id"))?;
+            let pid =
+                person_actor_id.ok_or_else(|| AdminError::invalid_params("missing person_id"))?;
             let person = cfg
                 .persons
                 .iter()
@@ -174,9 +180,14 @@ async fn resolve_memory_scope(
                 .clone()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| pid.to_owned());
-            Ok((linked_actor_ids(owner, &cfg, &person.actor_id)?, confirmation))
+            Ok((
+                linked_actor_ids(owner, &cfg, &person.actor_id)?,
+                confirmation,
+            ))
         }
-        other => Err(AdminError::invalid_params(format!("unknown memory scope '{other}'"))),
+        other => Err(AdminError::invalid_params(format!(
+            "unknown memory scope '{other}'"
+        ))),
     }
 }
 
@@ -242,7 +253,10 @@ pub async fn governance_call(
             let identity_seam = owner.handle().seams().identity.as_ref();
             let mut seen: std::collections::BTreeMap<(String, String), (String, u64, u64)> =
                 std::collections::BTreeMap::new();
-            for ev in events.iter().filter(|e| e.kind == monoharness_core::EventKind::Percept) {
+            for ev in events
+                .iter()
+                .filter(|e| e.kind == monoharness_core::EventKind::Percept)
+            {
                 let actor = ev.actor.as_str();
                 if registered.contains(actor) {
                     continue;
@@ -285,9 +299,18 @@ pub async fn governance_call(
             with_resolver(owner, &cfg, |resolver| {
                 links::link_initiate_json(
                     resolver,
-                    (req_str(params, "primary_body")?, req_str(params, "primary_account")?),
-                    (req_str(params, "secondary_body")?, req_str(params, "secondary_account")?),
-                    params.get("emit_nonces").and_then(Value::as_bool).unwrap_or(true),
+                    (
+                        req_str(params, "primary_body")?,
+                        req_str(params, "primary_account")?,
+                    ),
+                    (
+                        req_str(params, "secondary_body")?,
+                        req_str(params, "secondary_account")?,
+                    ),
+                    params
+                        .get("emit_nonces")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
                     owner.handle().clock().now(),
                 )
                 .map_err(AdminError::server)
@@ -302,7 +325,10 @@ pub async fn governance_call(
                     req_str(params, "challenge")?,
                     req_str(params, "nonce1")?,
                     req_str(params, "nonce2")?,
-                    params.get("owner_confirmed").and_then(Value::as_bool).unwrap_or(false),
+                    params
+                        .get("owner_confirmed")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
                     owner.handle().clock().now(),
                 )
                 .map_err(AdminError::server)
@@ -373,6 +399,15 @@ pub async fn governance_call(
             .map_err(|e| AdminError::server(e.to_string()))?;
             Ok(json!({ "ok": true, "scope": scope, "actors": actors.len(), "events": events }))
         }
+        "promises.list" => {
+            require_owner(owner, params)?;
+            let items = owner
+                .handle()
+                .promises_list()
+                .await
+                .map_err(|e| AdminError::server(e.to_string()))?;
+            Ok(json!({ "promises": items }))
+        }
         "memory.forget" => {
             let scope = p_str(params, "scope").unwrap_or("yours");
             let confirmation = p_str(params, "confirmation").unwrap_or_default();
@@ -391,8 +426,9 @@ pub async fn governance_call(
             let mut attachments_wiped = false;
             if let Some(att) = &owner.handle().seams().attachments {
                 let mut guard = att.lock().expect("attachment seam mutex poisoned");
-                attachments_wiped =
-                    guard.cascade_hard_forget(&report.erased_event_ids, &actors).is_ok();
+                attachments_wiped = guard
+                    .cascade_hard_forget(&report.erased_event_ids, &actors)
+                    .is_ok();
             }
             Ok(json!({
                 "ok": true,
@@ -445,13 +481,18 @@ pub fn events_query(
     let trace_ids: Option<std::collections::BTreeSet<u64>> = p_str(params, "trace")
         .filter(|t| !t.trim().is_empty())
         .map(|t| trace_events(events, t).into_iter().map(|r| r.id).collect());
-    let limit = usize::try_from(p_u64(params, "limit").unwrap_or(200).clamp(1, 1000)).unwrap_or(200);
+    let limit =
+        usize::try_from(p_u64(params, "limit").unwrap_or(200).clamp(1, 1000)).unwrap_or(200);
     let cursor = p_u64(params, "cursor");
     let matching: Vec<&monoharness_core::EventRecord> = events
         .iter()
         .rev()
         .filter(|ev| filter.matches(ev))
-        .filter(|ev| trace_ids.as_ref().is_none_or(|ids| ids.contains(&ev.id.as_u64())))
+        .filter(|ev| {
+            trace_ids
+                .as_ref()
+                .is_none_or(|ids| ids.contains(&ev.id.as_u64()))
+        })
         .collect();
     let total = matching.len();
     let page: Vec<&monoharness_core::EventRecord> = matching
@@ -460,8 +501,16 @@ pub fn events_query(
         .take(limit + 1)
         .collect();
     let has_more = page.len() > limit;
-    let page: Vec<EventRow> = page.into_iter().take(limit).map(EventRow::from_event).collect();
-    let next_cursor = if has_more { page.last().map(|r| r.seq) } else { None };
+    let page: Vec<EventRow> = page
+        .into_iter()
+        .take(limit)
+        .map(EventRow::from_event)
+        .collect();
+    let next_cursor = if has_more {
+        page.last().map(|r| r.seq)
+    } else {
+        None
+    };
     Ok(json!({ "events": page, "next_cursor": next_cursor, "matching": total }))
 }
 
@@ -483,7 +532,8 @@ pub fn activity_list_with_router(
     let plugin = p_str(params, "plugin");
     let place = p_str(params, "place");
     let outcome = p_str(params, "outcome");
-    let limit = usize::try_from(p_u64(params, "limit").unwrap_or(500).clamp(1, 5000)).unwrap_or(500);
+    let limit =
+        usize::try_from(p_u64(params, "limit").unwrap_or(500).clamp(1, 5000)).unwrap_or(500);
     let rows: Vec<ActivityRow> = activity_rows_with_router(events, router, body_to_plugin)
         .into_iter()
         .filter(|r| plugin.is_none_or(|p| r.plugin == p))
