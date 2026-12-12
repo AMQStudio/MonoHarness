@@ -321,6 +321,13 @@ def main():
     spin_row_ok = any("Spinner Smoke Turn" in t for t in spin_frames)
     print("sidebar turn row:", spin_row_ok)
     time.sleep(1.5)
+    send_literal("/promises")
+    send("Enter")
+    time.sleep(1.2)
+    promises_text = capture()
+    save("25-promises.txt", promises_text)
+    promises_ok = "No promises" in promises_text
+    print("tui /promises via gateway:", promises_ok)
     # --- RBAC screen (A7+A8): You vs editing, grouped rail, filled matrix ---
     rbac_ok = rbac_narrow_ok = False
     send_literal("/settings")
@@ -391,7 +398,7 @@ def main():
     send("C-q")
     time.sleep(1.0)
     tmux("kill-session", "-t", SESS)
-    ok = booted and hover_ok and away_ok and pinned_ok and closed_ok and menu_ok and confirm_ok and deleted_ok and kb_switch_ok and kb_deleted_ok and boxed_ok and exported_ok and forked_ok and reset_ok and reset_done_ok and rbac_ok and rbac_narrow_ok and hero_ok and hero_gone_ok and spin_row_ok and level_off_ok
+    ok = booted and hover_ok and away_ok and pinned_ok and closed_ok and menu_ok and confirm_ok and deleted_ok and kb_switch_ok and kb_deleted_ok and boxed_ok and exported_ok and forked_ok and reset_ok and reset_done_ok and rbac_ok and rbac_narrow_ok and hero_ok and hero_gone_ok and spin_row_ok and level_off_ok and promises_ok
     print("SMOKE:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 

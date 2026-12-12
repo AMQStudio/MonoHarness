@@ -3,8 +3,8 @@
  » CHATS                     │ Model call failed (invalid_output): scripted model provider queue exhausted with no
  › Spinner Smoke Turn        │ fallback. See /log.
                              │
- ¤ PLUGINS                   │
-   (none installed)          │
+ ¤ PLUGINS                   │ Promises (page 1/1):
+   (none installed)          │ No promises.
                              │
                           ╭ Reset memory ────────────────────────────────────────────────────╮
                           │ALL of Mono's memory will be permanently erased.                  │
