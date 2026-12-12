@@ -24,3 +24,10 @@
 - [x] 4.4 Extend `crates/tui/pty-artifacts/pty_smoke.py`: right-click chat row, menu capture, Delete, confirm capture, chat-gone capture; existing assertions still pass. Save captures in `crates/tui/pty-artifacts/`.
 - [x] 4.5 `tui_attach` suite (`-p monoharness-cli --test tui_attach`, fake_plugin example built first): only the known pre-existing `plugin_autostarts...` failure remains.
 - [ ] 4.6 Commits: `docs(openspec): propose tui-context-menu`, then `feat(tui): right-click context menu for chats`. No merge/push.
+
+## 5. Amendments (keyboard parity)
+
+- [x] 5.1 Shift+Up/Down sidebar-open chat switching with wrap-around in `visible_chats` display order; mirrors sidebar-click switch path, composer draft untouched.
+- [x] 5.2 Shift+Delete (sidebar-open only) arms existing `delete_confirm` y/n flow; plain Delete never deletes; both confirms converge on `conv_delete_chat`.
+- [x] 5.3 Tests: cycle/wrap/draft, Shift+Delete arm + n-cancel + y-delete, closed-sidebar and modal-open no-ops.
+- [x] 5.4 PTY smoke phase: Ctrl+Left open, draft, Shift+Down wrap, Shift+Delete prompt, n keep, Shift+Delete + y, chat gone (captures 09-11).

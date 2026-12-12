@@ -33,3 +33,17 @@ Choosing Delete in the chat context menu SHALL first transform the menu into a c
 #### Scenario: Confirm path deletes via the existing flow
 - **WHEN** the user chooses Delete and then explicitly activates Delete in the confirmation
 - **THEN** the chat is removed through `conv_delete_chat` exactly as `/delete` does, the active chat falls back per existing rules if needed, and focus returns to the composer.
+
+### Requirement: Keyboard Chat Navigation and Delete While Sidebar Is Open
+While the sidebar is visible (pinned or hover) and no modal overlay is open, Shift+Down/Shift+Up SHALL switch the active chat with wrap-around in sidebar display order, preserving the composer draft exactly as sidebar click switching does. With the sidebar closed or a modal open, they keep existing behavior.
+
+#### Scenario: Shift+Down cycles chats with wrap and keeps the draft
+- **WHEN** the sidebar is open with several chats, a draft sits in the composer, and the user presses Shift+Down past the last chat
+- **THEN** the active chat wraps to the first visible chat, the composer text is unchanged, and Shift+Up wraps back.
+
+### Requirement: Shift+Delete Arms the Shared Delete Confirmation
+While the sidebar is visible and no modal overlay is open, Shift+Delete SHALL arm the existing `delete_confirm` prompt for the active chat (y deletes through `conv_delete_chat`, n/Esc keeps it). Plain Delete SHALL NOT delete a chat in any sidebar state, and Shift+Delete with the sidebar closed SHALL NOT delete.
+
+#### Scenario: Shift+Delete arms the shared confirmation, plain Delete does not
+- **WHEN** the sidebar is open and the user presses Shift+Delete, then `n`
+- **THEN** the existing delete prompt appears, `n` keeps the chat, and pressing plain Delete at any time deletes nothing. With the sidebar closed, Shift+Delete also deletes nothing.

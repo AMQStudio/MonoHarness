@@ -170,10 +170,49 @@ def main():
                 deleted_ok = "Second" not in deleted_text and "CHATS" in deleted_text
                 print("chat deleted via menu:", deleted_ok)
 
+    # --- keyboard: Shift+Down switch (wrap), Shift+Delete confirm flow ---
+    kb_switch_ok = kb_deleted_ok = False
+    if "CHATS" not in capture():
+        send("C-Left")
+        time.sleep(0.9)
+    send_literal("/new")
+    send("Enter")
+    time.sleep(0.8)
+    send_literal("/rename Third")
+    send("Enter")
+    time.sleep(0.8)
+    send_literal("nav draft")
+    time.sleep(0.4)
+    send("S-Down")
+    time.sleep(0.7)
+    save("09-two-chats.txt", capture())
+    send("S-Delete")
+    time.sleep(0.7)
+    kb_text = capture()
+    save("10-shift-delete-confirm.txt", kb_text)
+    kb_switch_ok = "Delete chat 'New Chat'?" in kb_text and "nav draft" in kb_text
+    print("Shift+Down wrap + Shift+Delete prompt + draft kept:", kb_switch_ok)
+    send_literal("n")
+    time.sleep(0.6)
+    send("S-Delete")
+    time.sleep(0.7)
+    send_literal("y")
+    time.sleep(1.0)
+    kb_deleted_text = capture()
+    save("11-keyboard-deleted.txt", kb_deleted_text)
+    chats_idx = find_line(kb_deleted_text, "CHATS")
+    below = kb_deleted_text.splitlines()[chats_idx + 1:] if chats_idx >= 0 else []
+    kb_deleted_ok = (
+        chats_idx >= 0
+        and not any("New Chat" in line for line in below[:6])
+        and any("Third" in line for line in below[:6])
+    )
+    print("y deleted New Chat via Shift+Delete:", kb_deleted_ok)
+
     send("C-q")
     time.sleep(1.0)
     tmux("kill-session", "-t", SESS)
-    ok = booted and hover_ok and away_ok and pinned_ok and closed_ok and menu_ok and confirm_ok and deleted_ok
+    ok = booted and hover_ok and away_ok and pinned_ok and closed_ok and menu_ok and confirm_ok and deleted_ok and kb_switch_ok and kb_deleted_ok
     print("SMOKE:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 
