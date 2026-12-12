@@ -239,6 +239,11 @@ pub struct TuiPreferences {
     #[serde(default)]
     #[schemars(extend("x-subsection" = "Theme & Layout", "x-tier" = "primary"))]
     pub icons: IconMode,
+    /// # Language
+    /// UI language for status strings (auto follows the system locale).
+    #[serde(default)]
+    #[schemars(extend("x-subsection" = "Theme & Layout", "x-tier" = "primary"))]
+    pub language: crate::locale::LanguageSetting,
     /// # Motion
     /// tachyonfx animations (Full, Reduced, Off).
     #[serde(default)]
@@ -313,6 +318,7 @@ impl Default for TuiPreferences {
             motion: MotionMode::Full,
             shimmer: ShimmerMode::Classic,
             icons: IconMode::Symbols,
+            language: crate::locale::LanguageSetting::Auto,
             mouse_support: true,
             copy_on_select: true,
             auto_chat_title: true,

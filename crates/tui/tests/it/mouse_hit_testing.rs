@@ -1726,3 +1726,30 @@ fn lull_hint_fires_after_idle_and_esc_dismisses_type() {
         "dismiss retires the type for the session"
     );
 }
+
+#[test]
+fn prefs_language_id_resolves_indonesian_strings() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let cfg_dir = dir.path().join("config");
+    let data_dir = dir.path().join("data");
+    std::fs::create_dir_all(&cfg_dir).expect("cfg dir");
+    std::fs::create_dir_all(&data_dir).expect("data dir");
+    let paths = ResolvedPaths {
+        config_path: cfg_dir.join("monoharness.toml"),
+        secrets_path: cfg_dir.join("secrets.toml"),
+        data_dir,
+    };
+    let mut prefs = TuiPreferences::default();
+    prefs.language = monoharness_tui::locale::LanguageSetting::Id;
+    let state = TuiAppState::new(
+        paths,
+        GatewayConfig::default(),
+        prefs,
+        LocalChatStore::default(),
+        SecretsUiSummary::default(),
+        ActorId::new("per_owner"),
+    );
+    assert_eq!(state.locale, monoharness_tui::locale::UiLocale::Id);
+    assert_eq!(state.strings().mono_not_running, "Mono tidak berjalan");
+    assert_eq!(state.strings().connection_lost, "koneksi ke Mono terputus");
+}

@@ -769,13 +769,7 @@ fn banner_lines(state: &TuiAppState, width: usize) -> Option<Vec<String>> {
                 .into_iter()
                 .take(2)
                 .collect();
-        let fix = match &err.key {
-            Some(key) => {
-                format!("Fix '{key}' in /settings, then /retry (Ctrl+R) to boot the gateway.")
-            }
-            None => "Fix the configuration in /settings, then /retry (Ctrl+R) to boot the gateway."
-                .to_owned(),
-        };
+        let fix = state.strings().boot_hint(err.key.as_deref());
         lines.push(fix);
         return Some(lines);
     }

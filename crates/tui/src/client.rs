@@ -1076,10 +1076,8 @@ impl SocketClient {
     ) -> Result<Self, String> {
         let path = admin_socket_path(data_dir);
         let stream = UnixStream::connect(&path).await.map_err(|e| {
-            format!(
-                "cannot reach the gateway owner at '{}': {e}",
-                path.display()
-            )
+            crate::locale::STRINGS_EN
+                .cannot_reach_owner(&path.display().to_string(), &e.to_string())
         })?;
         let (rd, wr) = stream.into_split();
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));

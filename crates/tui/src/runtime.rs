@@ -488,7 +488,7 @@ async fn connect_gateway(
                 state.push_timeline_item(
                     &state.chats.active_chat_id.clone(),
                     ChatTimelineItem::SystemNotice {
-                        text: format!("Attached to the gateway hosted by {who}. Closing this TUI leaves it running."),
+                        text: state.strings().attached_notice(&who),
                         is_error: false,
                     },
                 );
@@ -915,15 +915,13 @@ async fn handle_app_action(
             None => {
                 if !matches!(action, crate::catalog_ui::CatalogAction::LoadProviders) {
                     state.open_setup_wizard();
-                    state.set_toast(
-                        "Gateway offline — configure a provider in Setup Wizard",
-                        false,
-                    );
+                    state.set_toast(state.strings().gateway_offline_setup, false);
                 }
             }
         },
         AppAction::RunDoctor => {
             let input = DoctorInput {
+                strings: state.strings(),
                 paths: state.paths.clone(),
                 link: if state.gateway_link.is_empty() {
                     "none".to_owned()
@@ -1585,19 +1583,27 @@ pub(crate) fn handle_runtime_event(
             if client.take().is_some() {
                 state.finish_busy();
                 *active_turn_chat_id = None;
-                state.chat_disabled_reason = Some(
-                    "the gateway owner went away; restart the TUI to host or re-attach".to_owned(),
-                );
+                state.chat_disabled_reason = Some(state.strings().connection_lost.to_owned());
                 let active = state.chats.active_chat_id.clone();
                 state.push_timeline_item(
                     &active,
                     ChatTimelineItem::SystemNotice {
-                        text: "The gateway owner went away (owner went away). Restart the TUI to host a gateway or attach again."
-                            .to_owned(),
+                        text: {
+                            let lost = state.strings().connection_lost;
+                            let mut notice =
+                                format!("{}. Restart the TUI to host Mono or attach again.", lost);
+                            if let Some(first) = notice.chars().next() {
+                                notice.replace_range(
+                                    ..first.len_utf8(),
+                                    &first.to_uppercase().to_string(),
+                                );
+                            }
+                            notice
+                        },
                         is_error: true,
                     },
                 );
-                state.set_toast("Gateway owner went away", true);
+                state.set_toast(state.strings().connection_lost, true);
             }
         }
     }

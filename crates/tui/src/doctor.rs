@@ -34,6 +34,8 @@ pub enum DoctorStatus {
 /// What `/doctor` needs to know about this process.
 #[derive(Debug, Clone)]
 pub struct DoctorInput {
+    /// Localized status strings for lock details.
+    pub strings: &'static crate::locale::UiStrings,
     pub paths: ResolvedPaths,
     /// `hosting` or `attached` (how this TUI reaches the gateway), `none` before boot.
     pub link: String,
@@ -78,7 +80,11 @@ pub fn run_doctor(input: &DoctorInput) -> Vec<DoctorCheck> {
     out.extend(check_plugins(cfg.as_ref()));
     out.push(check_embedder(cfg.as_ref()));
     out.push(check_data_dir(&input.paths.data_dir));
-    out.push(check_lock(&input.paths.data_dir, &input.link));
+    out.push(check_lock(
+        &input.paths.data_dir,
+        &input.link,
+        input.strings,
+    ));
     out
 }
 
@@ -349,32 +355,24 @@ fn check_data_dir(dir: &Path) -> DoctorCheck {
     }
 }
 
-fn check_lock(data_dir: &Path, link: &str) -> DoctorCheck {
+fn check_lock(data_dir: &Path, link: &str, strings: &crate::locale::UiStrings) -> DoctorCheck {
     let pid = read_data_dir_lock_pid(data_dir);
     let me = std::process::id();
     match (pid, link) {
-        (Some(p), "hosting") if p == me => check(
-            "lock",
-            DoctorStatus::Pass,
-            format!("this TUI hosts the gateway (pid {p})"),
-            "",
-        ),
-        (Some(p), "attached") => check(
-            "lock",
-            DoctorStatus::Pass,
-            format!("attached to the gateway hosted by pid {p}"),
-            "",
-        ),
+        (Some(p), "hosting") if p == me => {
+            check("lock", DoctorStatus::Pass, strings.doctor_hosts(p), "")
+        }
+        (Some(p), "attached") => check("lock", DoctorStatus::Pass, strings.doctor_attached(p), ""),
         (Some(p), _) => check(
             "lock",
             DoctorStatus::Pass,
-            format!("gateway lock last taken by pid {p} (link: {link})"),
+            strings.doctor_lock_last(p, link),
             "",
         ),
         (None, _) => check(
             "lock",
             DoctorStatus::Pass,
-            "no gateway lock holder recorded",
+            strings.doctor_no_lock_holder,
             "",
         ),
     }

@@ -20,6 +20,7 @@ pub mod greeting;
 pub mod interaction_ui;
 pub mod keybindings;
 pub mod list_editor;
+pub mod locale;
 pub mod log;
 pub mod login;
 pub mod markdown;

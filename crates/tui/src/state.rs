@@ -549,6 +549,8 @@ pub struct TuiAppState {
     pub promise_seen_fired: BTreeSet<String>,
     /// Local UTC offset in minutes (runtime tick edge; 0 in tests).
     pub utc_offset_minutes: i32,
+    /// Resolved UI locale (from `prefs.language`, startup only).
+    pub locale: crate::locale::UiLocale,
     /// Day seed for greeting/concierge rotation (set on the clock edge).
     pub greeting_seed: u64,
     /// Session-local concierge lull budgets/suppression.
@@ -652,7 +654,9 @@ impl TuiAppState {
             build_plugin_entries_with_presets(&gateway_cfg, &paths, &config_schema.plugin_presets);
         let settings = SettingsModalState::default();
 
+        let locale = crate::locale::UiLocale::resolve_from_env(prefs.language);
         let mut app = Self {
+            locale,
             prefs,
             chats,
             timelines,
@@ -890,6 +894,12 @@ impl TuiAppState {
         self.chat_scroll = usize::MAX;
         self.persist_chats();
         Some(Vec::new())
+    }
+
+    /// Localized status strings for the resolved UI locale.
+    #[must_use]
+    pub fn strings(&self) -> &'static crate::locale::UiStrings {
+        crate::locale::strings(self.locale)
     }
 
     /// Chats with a running turn (seeded from the single running turn today;
