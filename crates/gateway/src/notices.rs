@@ -175,12 +175,7 @@ pub fn render_owner_context(
              Anggaran konteks: {}/{} byte\n\
              Memori dipanggil: {} | Dibuang: {}\n\
              Digest prefix statis: {digest_short}",
-            s.provider_id,
-            s.model_id,
-            s.bytes_used,
-            budget_id,
-            s.recalled_count,
-            s.dropped_count,
+            s.provider_id, s.model_id, s.bytes_used, budget_id, s.recalled_count, s.dropped_count,
         ),
         _ => format!(
             "Last wake context ({}/{}):\n\
@@ -188,12 +183,7 @@ pub fn render_owner_context(
              Context budget: {}/{} bytes\n\
              Recalled: {} | Dropped: {}\n\
              Static prefix digest: {digest_short}",
-            s.provider_id,
-            s.model_id,
-            s.bytes_used,
-            budget_en,
-            s.recalled_count,
-            s.dropped_count,
+            s.provider_id, s.model_id, s.bytes_used, budget_en, s.recalled_count, s.dropped_count,
         ),
     }
 }
@@ -205,8 +195,12 @@ mod tests {
     #[test]
     fn renders_english_indonesian_and_falls_back_to_english() {
         assert!(render_notice("en", GatewayNoticeKind::ModelFailure).contains("temporary error"));
-        assert!(render_notice("id", GatewayNoticeKind::ModelFailure).contains("gangguan sementara"));
-        assert!(render_notice("ID", GatewayNoticeKind::GuestNotPermitted).contains("belum diizinkan"));
+        assert!(
+            render_notice("id", GatewayNoticeKind::ModelFailure).contains("gangguan sementara")
+        );
+        assert!(
+            render_notice("ID", GatewayNoticeKind::GuestNotPermitted).contains("belum diizinkan")
+        );
         assert!(render_notice("id", GatewayNoticeKind::BudgetExhausted).contains("anggaran token"));
         assert_eq!(
             render_notice("fr", GatewayNoticeKind::DeliveryFailure),

@@ -339,7 +339,11 @@ impl PluginSupervisor {
         }
         let mut bad: BTreeSet<String> = plan.skipped.iter().map(|s| s.id.clone()).collect();
         for plugin in plan.ordered {
-            if let Some(dep) = plugin.dependencies.iter().find(|d| bad.contains(d.as_str())) {
+            if let Some(dep) = plugin
+                .dependencies
+                .iter()
+                .find(|d| bad.contains(d.as_str()))
+            {
                 self.inner.set_state(
                     &plugin.id,
                     PluginState::Failed,
@@ -351,7 +355,9 @@ impl PluginSupervisor {
                 bad.insert(plugin.id.clone());
                 continue;
             }
-            if let Ok(FirstOutcome::Failed | FirstOutcome::NeedsSetup) = self.start(&plugin.id).await {
+            if let Ok(FirstOutcome::Failed | FirstOutcome::NeedsSetup) =
+                self.start(&plugin.id).await
+            {
                 bad.insert(plugin.id.clone());
             }
         }
@@ -374,7 +380,10 @@ impl PluginSupervisor {
             let inner = Arc::clone(&self.inner);
             let config = slot.config.clone();
             let join = tokio::spawn(supervise(inner, config, stop_rx, first_tx));
-            slot.run = Some(RunCtl { stop: stop_tx, join });
+            slot.run = Some(RunCtl {
+                stop: stop_tx,
+                join,
+            });
             first_rx
         };
         Ok(tokio::time::timeout(FIRST_OUTCOME_TIMEOUT, rx)
@@ -660,10 +669,8 @@ async fn supervise(
                 }
                 Err(err @ LockError::Io { .. }) => {
                     let reason = format!("plugin lock failed: {err}");
-                    if !fail_and_backoff(
-                        &inner, &id, &mut stop, &mut failures, reason, &mut first,
-                    )
-                    .await
+                    if !fail_and_backoff(&inner, &id, &mut stop, &mut failures, reason, &mut first)
+                        .await
                     {
                         return;
                     }
@@ -814,9 +821,9 @@ async fn run_once(
             (BodyTransportConfig::UnixSocket { path }, _) => {
                 inner.handle.connect_unix_body(path).await
             }
-            (BodyTransportConfig::Stdio { .. }, None) => {
-                Err(crate::waist2::BodyRpcError::Transport("missing stdio".to_owned()))
-            }
+            (BodyTransportConfig::Stdio { .. }, None) => Err(
+                crate::waist2::BodyRpcError::Transport("missing stdio".to_owned()),
+            ),
         }
     };
     let body_id: BodyId = tokio::select! {

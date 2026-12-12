@@ -129,11 +129,14 @@ impl Partial<'_> {
                             if (0xD800..0xDC00).contains(&hi) {
                                 // Needs the low half; at the end of input wait for it.
                                 let save = self.i;
-                                if self.s.get(self.i) == Some(&'\\') && self.s.get(self.i + 1) == Some(&'u') {
+                                if self.s.get(self.i) == Some(&'\\')
+                                    && self.s.get(self.i + 1) == Some(&'u')
+                                {
                                     self.i += 2;
                                     match self.hex4() {
                                         Some(lo) if (0xDC00..0xE000).contains(&lo) => {
-                                            let cp = 0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00);
+                                            let cp =
+                                                0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00);
                                             out.push(char::from_u32(cp).unwrap_or('\u{fffd}'));
                                         }
                                         Some(_) => {
@@ -142,7 +145,10 @@ impl Partial<'_> {
                                         }
                                         None => return Some((out, false)),
                                     }
-                                } else if self.eof() || (self.s.get(self.i) == Some(&'\\') && self.i + 1 >= self.s.len()) {
+                                } else if self.eof()
+                                    || (self.s.get(self.i) == Some(&'\\')
+                                        && self.i + 1 >= self.s.len())
+                                {
                                     return Some((out, false));
                                 } else {
                                     out.push('\u{fffd}');
@@ -193,7 +199,9 @@ impl Partial<'_> {
                     continue;
                 }
             }
-            let Some((key, complete)) = self.string() else { break };
+            let Some((key, complete)) = self.string() else {
+                break;
+            };
             if !complete {
                 break;
             }
@@ -368,7 +376,10 @@ pub enum PreviewEvent {
     /// The full draft text so far for `request_id`.
     Draft { request_id: u64, text: String },
     /// The streamed call for `request_id` is over.
-    End { request_id: u64, outcome: PreviewEnd },
+    End {
+        request_id: u64,
+        outcome: PreviewEnd,
+    },
 }
 
 struct HubInner {
@@ -463,7 +474,10 @@ impl PreviewHub {
     pub fn subscribe(&self) -> PreviewSubscription {
         let id = self.inner.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel(DEFAULT_BOUNDED_QUEUE_CAP);
-        self.inner.subs.lock_unpoisoned("preview subs lock").push((id, tx));
+        self.inner
+            .subs
+            .lock_unpoisoned("preview subs lock")
+            .push((id, tx));
         PreviewSubscription {
             id,
             hub: self.clone(),
@@ -534,10 +548,19 @@ mod tests {
     /// drafts never shrink, and the whole output yields exactly the final text.
     fn assert_monotonic(full: &str, expected: &str) {
         let mut prev = String::new();
-        for (i, _) in full.char_indices().chain(std::iter::once((full.len(), ' '))) {
+        for (i, _) in full
+            .char_indices()
+            .chain(std::iter::once((full.len(), ' ')))
+        {
             let d = draft_text_of(&full[..i], PLACE);
-            assert!(expected.starts_with(&d), "prefix {i}: {d:?} is not a prefix of {expected:?}");
-            assert!(d.starts_with(&prev), "draft shrank at {i}: {prev:?} -> {d:?}");
+            assert!(
+                expected.starts_with(&d),
+                "prefix {i}: {d:?} is not a prefix of {expected:?}"
+            );
+            assert!(
+                d.starts_with(&prev),
+                "draft shrank at {i}: {prev:?} -> {d:?}"
+            );
             prev = d;
         }
         assert_eq!(prev, expected);
@@ -561,14 +584,25 @@ mod tests {
 
     #[test]
     fn speech_field_order_does_not_matter_and_other_places_are_ignored() {
-        let payload_first = r#"{"acts":[{"payload":"hi","capability_id":"chat.speak","places":["cli:terminal"]}]}"#;
+        let payload_first =
+            r#"{"acts":[{"payload":"hi","capability_id":"chat.speak","places":["cli:terminal"]}]}"#;
         assert_eq!(draft_text_of(payload_first, PLACE), "hi");
-        let elsewhere = r#"{"acts":[{"capability_id":"chat.speak","places":["wa:123"],"payload":"secret"}]}"#;
-        assert_eq!(draft_text_of(elsewhere, PLACE), "", "a speak for another place is never previewed");
-        let other_cap = r#"{"acts":[{"capability_id":"fs.write","places":["cli:terminal"],"payload":"nope"}]}"#;
+        let elsewhere =
+            r#"{"acts":[{"capability_id":"chat.speak","places":["wa:123"],"payload":"secret"}]}"#;
+        assert_eq!(
+            draft_text_of(elsewhere, PLACE),
+            "",
+            "a speak for another place is never previewed"
+        );
+        let other_cap =
+            r#"{"acts":[{"capability_id":"fs.write","places":["cli:terminal"],"payload":"nope"}]}"#;
         assert_eq!(draft_text_of(other_cap, PLACE), "");
         let thought_only = r#"{"acts":[{"act":"think","thought":"private reasoning"}]}"#;
-        assert_eq!(draft_text_of(thought_only, PLACE), "", "think acts are never a draft");
+        assert_eq!(
+            draft_text_of(thought_only, PLACE),
+            "",
+            "think acts are never a draft"
+        );
     }
 
     #[test]
@@ -582,7 +616,10 @@ mod tests {
             }
         }
         assert_eq!(seen.last().map(String::as_str), Some("hello world"));
-        assert!(seen.windows(2).all(|w| w[1].len() > w[0].len() && w[1].starts_with(&w[0])));
+        assert!(
+            seen.windows(2)
+                .all(|w| w[1].len() > w[0].len() && w[1].starts_with(&w[0]))
+        );
         assert_eq!(ex.text(), "hello world");
     }
 
@@ -592,11 +629,20 @@ mod tests {
         assert!(!hub.is_active());
         let mut sub = hub.subscribe();
         assert!(hub.is_active());
-        hub.publish(&PreviewEvent::Draft { request_id: 1, text: "x".into() });
+        hub.publish(&PreviewEvent::Draft {
+            request_id: 1,
+            text: "x".into(),
+        });
         let got = tokio::time::timeout(std::time::Duration::from_secs(10), sub.recv())
             .await
             .expect("no hang");
-        assert_eq!(got, Some(PreviewEvent::Draft { request_id: 1, text: "x".into() }));
+        assert_eq!(
+            got,
+            Some(PreviewEvent::Draft {
+                request_id: 1,
+                text: "x".into()
+            })
+        );
         hub.mark_eligible(5);
         assert!(hub.take_eligible(5));
         assert!(!hub.take_eligible(5));

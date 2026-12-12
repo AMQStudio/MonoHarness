@@ -33,7 +33,10 @@ pub fn read_unpoisoned<'a, T: ?Sized>(lock: &'a RwLock<T>, label: &str) -> RwLoc
 }
 
 /// Acquires an [`RwLock`] write guard, recovering via `PoisonError::into_inner()` with structured logging.
-pub fn write_unpoisoned<'a, T: ?Sized>(lock: &'a RwLock<T>, label: &str) -> RwLockWriteGuard<'a, T> {
+pub fn write_unpoisoned<'a, T: ?Sized>(
+    lock: &'a RwLock<T>,
+    label: &str,
+) -> RwLockWriteGuard<'a, T> {
     lock.write().unwrap_or_else(|poisoned| {
         eprintln!(
             "{{\"level\":\"error\",\"component\":\"gateway.sync\",\"event\":\"rwlock_write_poison_recovered\",\"lock\":{}}}",
@@ -139,12 +142,27 @@ mod tests {
     #[test]
     fn try_send_bounded_reports_full_non_blockingly_without_deadlock() {
         let (tx, mut rx) = mpsc::channel::<u32>(2);
-        assert_eq!(try_send_bounded(&tx, 1, "test.ch"), BoundedSendOutcome::Sent);
-        assert_eq!(try_send_bounded(&tx, 2, "test.ch"), BoundedSendOutcome::Sent);
-        assert_eq!(try_send_bounded(&tx, 3, "test.ch"), BoundedSendOutcome::Full);
+        assert_eq!(
+            try_send_bounded(&tx, 1, "test.ch"),
+            BoundedSendOutcome::Sent
+        );
+        assert_eq!(
+            try_send_bounded(&tx, 2, "test.ch"),
+            BoundedSendOutcome::Sent
+        );
+        assert_eq!(
+            try_send_bounded(&tx, 3, "test.ch"),
+            BoundedSendOutcome::Full
+        );
         assert_eq!(rx.try_recv().ok(), Some(1));
-        assert_eq!(try_send_bounded(&tx, 4, "test.ch"), BoundedSendOutcome::Sent);
+        assert_eq!(
+            try_send_bounded(&tx, 4, "test.ch"),
+            BoundedSendOutcome::Sent
+        );
         drop(rx);
-        assert_eq!(try_send_bounded(&tx, 5, "test.ch"), BoundedSendOutcome::Closed);
+        assert_eq!(
+            try_send_bounded(&tx, 5, "test.ch"),
+            BoundedSendOutcome::Closed
+        );
     }
 }

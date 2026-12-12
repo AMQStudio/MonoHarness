@@ -149,11 +149,16 @@ mod tests {
             for (at, _) in src.match_indices(marker) {
                 let rest = &src[at + marker.len()..];
                 let Some(open) = rest.find('(') else { continue };
-                if rest[..open].chars().any(|c| !(c.is_ascii_alphanumeric() || c == '_')) {
+                if rest[..open]
+                    .chars()
+                    .any(|c| !(c.is_ascii_alphanumeric() || c == '_'))
+                {
                     continue;
                 }
                 let args = &rest[open + 1..];
-                let Some(comma) = args.find(',') else { continue };
+                let Some(comma) = args.find(',') else {
+                    continue;
+                };
                 let after = &args[comma + 1..];
                 if let Some(lit) = after.strip_prefix('"')
                     && let Some(end) = lit.find('"')
@@ -192,8 +197,8 @@ mod tests {
 
     #[test]
     fn config_schema_covers_all_parser_leaves_config_keys_and_secrets_without_leaks() {
-        use crate::config_schema::{SettingKind, config_schema};
         use super::SECRET_KEYS;
+        use crate::config_schema::{SettingKind, config_schema};
 
         let schema = config_schema();
 
@@ -207,8 +212,10 @@ mod tests {
             .filter(|seg| !seg.starts_with('<'))
             .map(str::to_owned)
             .collect();
-        let missing_parser_leaves: Vec<String> =
-            parser_leaves().difference(&schema_leaves).cloned().collect();
+        let missing_parser_leaves: Vec<String> = parser_leaves()
+            .difference(&schema_leaves)
+            .cloned()
+            .collect();
         assert!(
             missing_parser_leaves.is_empty(),
             "keys parsed by config/*.rs missing from config_schema(): {missing_parser_leaves:?}"
@@ -276,7 +283,14 @@ mod tests {
     #[test]
     fn scanner_finds_the_known_keys() {
         let leaves = parser_leaves();
-        for k in ["seed", "hook_timeout_ms", "body_shutdown_grace_ms", "fallback", "permission_bases", "person"] {
+        for k in [
+            "seed",
+            "hook_timeout_ms",
+            "body_shutdown_grace_ms",
+            "fallback",
+            "permission_bases",
+            "person",
+        ] {
             assert!(leaves.contains(k), "scanner missed {k}: {leaves:?}");
         }
     }
@@ -293,7 +307,10 @@ mod tests {
         .expect("parses");
         let bases = cfg.rbac.expect("rbac").permission_bases;
         assert_eq!(bases["tool.shell"], None);
-        assert_eq!(bases["chat.speak"], Some(monoharness_valve::rbac::RoleTier::Member));
+        assert_eq!(
+            bases["chat.speak"],
+            Some(monoharness_valve::rbac::RoleTier::Member)
+        );
         let bad = parse_config_str(
             "version = 1\n[permission_bases]\n\"x\" = \"king\"\n",
             Path::new("m.toml"),
@@ -309,8 +326,9 @@ mod tests {
         use monoharness_protocol::{ActorId, Time};
         use std::path::Path;
 
-        let default_cfg = parse_config_str("version = 1\n", Path::new("m.toml"), Path::new("s.toml"))
-            .expect("default parses");
+        let default_cfg =
+            parse_config_str("version = 1\n", Path::new("m.toml"), Path::new("s.toml"))
+                .expect("default parses");
         assert!(default_cfg.valve.cedar_abac);
         assert!(default_cfg.valve.line2_scope);
         assert!(default_cfg.valve.taint_blocking);

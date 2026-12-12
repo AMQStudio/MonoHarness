@@ -1288,11 +1288,10 @@ pub fn open_attachment_seam(
     secrets_path: Option<&Path>,
     clock: Arc<dyn Clock>,
 ) -> Result<Arc<Mutex<dyn AttachmentCustodySeam>>, AttachmentCustodyError> {
-    let from_secrets = crate::secrets::load_attachment_secrets(secrets_path, |k| {
-        std::env::var(k).ok()
-    })
-    .ok()
-    .and_then(|sec| AttachmentMasterKey::from_secrets(&sec).ok());
+    let from_secrets =
+        crate::secrets::load_attachment_secrets(secrets_path, |k| std::env::var(k).ok())
+            .ok()
+            .and_then(|sec| AttachmentMasterKey::from_secrets(&sec).ok());
 
     let master_key = match from_secrets {
         Some(key) => key,

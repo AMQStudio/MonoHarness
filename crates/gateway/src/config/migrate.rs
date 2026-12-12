@@ -66,11 +66,10 @@ pub fn migrate_legacy_provider_files(
     // Values come from the same flattening the runtime used (top-level keys, `[model]`,
     // `[openai]`, bare `api_key` / `endpoint`), file contents only.
     let legacy = if secrets_path.exists() {
-        load_secrets_toml_file(secrets_path)
-            .map_err(|e| ConfigError::Io {
-                path: secrets_path.display().to_string(),
-                detail: e.to_string(),
-            })?
+        load_secrets_toml_file(secrets_path).map_err(|e| ConfigError::Io {
+            path: secrets_path.display().to_string(),
+            detail: e.to_string(),
+        })?
     } else {
         ProviderSecrets::default()
     };
@@ -106,13 +105,19 @@ pub fn migrate_legacy_provider_files(
             .entry("providers")
             .or_insert_with(|| Item::Table(Table::new()))
             .as_table_mut()
-            .ok_or_else(|| ConfigError::InvalidType { key: "providers".to_owned(), expected: "table" })?;
+            .ok_or_else(|| ConfigError::InvalidType {
+                key: "providers".to_owned(),
+                expected: "table",
+            })?;
         providers.set_implicit(true);
         let custom = providers
             .entry("custom")
             .or_insert_with(|| Item::Table(Table::new()))
             .as_table_mut()
-            .ok_or_else(|| ConfigError::InvalidType { key: "providers.custom".to_owned(), expected: "table" })?;
+            .ok_or_else(|| ConfigError::InvalidType {
+                key: "providers.custom".to_owned(),
+                expected: "table",
+            })?;
         custom.set_implicit(true);
         let mut t = Table::new();
         t["base_url"] = value(base);
@@ -163,16 +168,25 @@ pub fn migrate_legacy_provider_files(
             .entry("providers")
             .or_insert_with(|| Item::Table(Table::new()))
             .as_table_mut()
-            .ok_or_else(|| ConfigError::InvalidType { key: "providers".to_owned(), expected: "table" })?;
+            .ok_or_else(|| ConfigError::InvalidType {
+                key: "providers".to_owned(),
+                expected: "table",
+            })?;
         providers.set_implicit(true);
         let prov = providers
             .entry(&id)
             .or_insert_with(|| Item::Table(Table::new()))
             .as_table_mut()
-            .ok_or_else(|| ConfigError::InvalidType { key: "providers.<id>".to_owned(), expected: "table" })?;
+            .ok_or_else(|| ConfigError::InvalidType {
+                key: "providers.<id>".to_owned(),
+                expected: "table",
+            })?;
         prov["api_key"] = value(k);
     }
     std::fs::write(secrets_path, sec_doc.to_string()).map_err(|e| io(secrets_path, e))?;
-    Ok(Some(LegacyMigration { provider: id, created_custom, key_moved }))
+    Ok(Some(LegacyMigration {
+        provider: id,
+        created_custom,
+        key_moved,
+    }))
 }
-

@@ -301,7 +301,9 @@ pub fn parse_secrets_toml_str(raw: &str, path: &Path) -> Result<ProviderSecrets,
 /// Loads optional `[env]` plugin environment secrets from `secrets.toml`.
 ///
 /// Returns an empty map if `path` does not exist, is empty, or is JSON-formatted.
-pub fn load_plugin_env_secrets(path: &Path) -> Result<BTreeMap<String, SecretString>, SecretsLoadError> {
+pub fn load_plugin_env_secrets(
+    path: &Path,
+) -> Result<BTreeMap<String, SecretString>, SecretsLoadError> {
     if !path.exists() {
         return Ok(BTreeMap::new());
     }
@@ -690,9 +692,8 @@ pub fn secret_presence_map_with_env<F>(
 where
     F: Fn(&str) -> Option<String>,
 {
-    let env_present = |name: &str| -> bool {
-        env_lookup(name).is_some_and(|v| !v.trim().is_empty())
-    };
+    let env_present =
+        |name: &str| -> bool { env_lookup(name).is_some_and(|v| !v.trim().is_empty()) };
 
     // Collect only key names whose value in `secrets.toml` is a non-empty string; drop values immediately.
     let mut file_keys: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -877,7 +878,11 @@ mod crlf_tests {
             Some("attach-key-789")
         );
         assert_eq!(
-            loaded.approvals.attestation_key.as_ref().map(|s| s.expose()),
+            loaded
+                .approvals
+                .attestation_key
+                .as_ref()
+                .map(|s| s.expose()),
             Some("approve-key-000")
         );
     }

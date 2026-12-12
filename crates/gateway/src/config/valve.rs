@@ -89,18 +89,20 @@ pub(super) fn parse_rbac_sections(
                 continue;
             }
             let prefix = format!("roles.{role_name}");
-            let tbl = item.as_table_like().ok_or_else(|| ConfigError::InvalidType {
-                key: prefix.clone(),
-                expected: "table [roles.<name>]",
-            })?;
+            let tbl = item
+                .as_table_like()
+                .ok_or_else(|| ConfigError::InvalidType {
+                    key: prefix.clone(),
+                    expected: "table [roles.<name>]",
+                })?;
             let base = match get_opt_str(tbl, "base", &format!("{prefix}.base"))? {
-                Some(raw_base) => RoleTier::parse_str(&raw_base).ok_or_else(|| {
-                    ConfigError::InvalidValue {
+                Some(raw_base) => {
+                    RoleTier::parse_str(&raw_base).ok_or_else(|| ConfigError::InvalidValue {
                         key: format!("{prefix}.base"),
                         value: raw_base,
                         expected: "'guest', 'member', 'trusted', 'admin', or 'owner'",
-                    }
-                })?,
+                    })?
+                }
                 None => RoleTier::parse_str(role_name).unwrap_or(RoleTier::Guest),
             };
             let allow = get_opt_str_array(tbl, "allow", &format!("{prefix}.allow"))?;
@@ -144,10 +146,12 @@ pub(super) fn parse_rbac_sections(
         has_rbac = true;
         for (place_name, item) in places_tbl.iter() {
             let prefix = format!("places.{place_name}");
-            let tbl = item.as_table_like().ok_or_else(|| ConfigError::InvalidType {
-                key: prefix.clone(),
-                expected: "table [places.\"<place_id>\"]",
-            })?;
+            let tbl = item
+                .as_table_like()
+                .ok_or_else(|| ConfigError::InvalidType {
+                    key: prefix.clone(),
+                    expected: "table [places.\"<place_id>\"]",
+                })?;
             let allow = get_opt_str_array(tbl, "allow", &format!("{prefix}.allow"))?;
             let deny = get_opt_str_array(tbl, "deny", &format!("{prefix}.deny"))?;
             rbac.places
@@ -159,21 +163,20 @@ pub(super) fn parse_rbac_sections(
         has_rbac = true;
         for (capability, item) in bases_tbl.iter() {
             let key = format!("permission_bases.{capability}");
-            let raw = item
-                .as_str()
-                .ok_or_else(|| ConfigError::InvalidType {
-                    key: key.clone(),
-                    expected: "tier name or \"owner-only\"",
-                })?;
-            let tier = if raw.trim().eq_ignore_ascii_case("owner-only") {
-                None
-            } else {
-                Some(RoleTier::parse_str(raw).ok_or_else(|| ConfigError::InvalidValue {
+            let raw = item.as_str().ok_or_else(|| ConfigError::InvalidType {
+                key: key.clone(),
+                expected: "tier name or \"owner-only\"",
+            })?;
+            let tier =
+                if raw.trim().eq_ignore_ascii_case("owner-only") {
+                    None
+                } else {
+                    Some(RoleTier::parse_str(raw).ok_or_else(|| ConfigError::InvalidValue {
                     key: key.clone(),
                     value: raw.to_owned(),
                     expected: "'guest', 'member', 'trusted', 'admin', 'owner' or 'owner-only'",
                 })?)
-            };
+                };
             rbac.permission_bases.insert(capability.to_owned(), tier);
         }
     }

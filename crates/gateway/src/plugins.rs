@@ -66,10 +66,7 @@ pub fn build_plugin_env(plugin_id: &str, ctx: &PluginEnvContext) -> Vec<(String,
     let mut envs = Vec::new();
     if let Some(config_dir) = &ctx.config_dir {
         let cfg_path = config_dir.join("plugins").join(format!("{plugin_id}.toml"));
-        envs.push((
-            ENV_PLUGIN_CONFIG.to_owned(),
-            cfg_path.display().to_string(),
-        ));
+        envs.push((ENV_PLUGIN_CONFIG.to_owned(), cfg_path.display().to_string()));
     }
     if let Some(data_dir) = &ctx.data_dir {
         let state_dir = data_dir.join("plugins").join(plugin_id);
@@ -207,7 +204,10 @@ pub fn resolve_plugin_boot_order(
     for idx in 0..active.len() {
         if alive[idx] && !acyclic_alive[idx] {
             alive[idx] = false;
-            skipped_reasons.insert(idx, "participates in or requires a dependency cycle".to_owned());
+            skipped_reasons.insert(
+                idx,
+                "participates in or requires a dependency cycle".to_owned(),
+            );
         }
     }
 

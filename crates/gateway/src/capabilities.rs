@@ -69,7 +69,10 @@ fn humanize_suffix(id: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    let suffix = trimmed.rsplit('.').find(|s| !s.is_empty()).unwrap_or(trimmed);
+    let suffix = trimmed
+        .rsplit('.')
+        .find(|s| !s.is_empty())
+        .unwrap_or(trimmed);
     let label = humanize_words(suffix);
     if label.is_empty() {
         trimmed.to_owned()
@@ -178,8 +181,14 @@ mod tests {
 
     #[test]
     fn curated_and_fallback_capability_labels() {
-        assert_eq!(friendly_capability_label("agent.converse"), "Allow Conversation");
-        assert_eq!(friendly_capability_label("approval.prompt"), "Approval Prompts");
+        assert_eq!(
+            friendly_capability_label("agent.converse"),
+            "Allow Conversation"
+        );
+        assert_eq!(
+            friendly_capability_label("approval.prompt"),
+            "Approval Prompts"
+        );
         // Plugin-declared labels always take precedence over fallback; undeclared plugin caps
         // fall back generically with zero plugin hardcoding in Gateway.
         assert_eq!(
@@ -192,10 +201,22 @@ mod tests {
             "Move Robot Arm"
         );
         assert_eq!(friendly_capability_label("robot.move_arm"), "Move Arm");
-        assert_eq!(friendly_capability_label("system.config_inspect"), "Inspect Settings");
-        assert_eq!(friendly_capability_label("system.status_diagnose"), "Diagnose Status");
-        assert_eq!(friendly_capability_label("system.config_set"), "Change Settings");
-        assert_eq!(friendly_capability_label("system.plugin_manage"), "Manage Plugins");
+        assert_eq!(
+            friendly_capability_label("system.config_inspect"),
+            "Inspect Settings"
+        );
+        assert_eq!(
+            friendly_capability_label("system.status_diagnose"),
+            "Diagnose Status"
+        );
+        assert_eq!(
+            friendly_capability_label("system.config_set"),
+            "Change Settings"
+        );
+        assert_eq!(
+            friendly_capability_label("system.plugin_manage"),
+            "Manage Plugins"
+        );
         assert_eq!(
             friendly_capability_label("system.rbac_manage"),
             "Manage Roles & Permissions"
@@ -204,19 +225,28 @@ mod tests {
             friendly_capability_label("system.people_manage"),
             "Manage People & Links"
         );
-        assert_eq!(friendly_capability_label("mcp.github.create_issue"), "Create Issue");
+        assert_eq!(
+            friendly_capability_label("mcp.github.create_issue"),
+            "Create Issue"
+        );
         assert_eq!(friendly_capability_label("custom.foo_bar"), "Foo Bar");
         assert_eq!(friendly_capability_label("single"), "Single");
     }
 
     #[test]
     fn plugin_label_prefers_declared_display_name_and_humanizes_unknown_ids() {
-        assert_eq!(friendly_plugin_label("whatsapp", Some("WhatsApp")), "WhatsApp");
+        assert_eq!(
+            friendly_plugin_label("whatsapp", Some("WhatsApp")),
+            "WhatsApp"
+        );
         assert_eq!(
             friendly_plugin_label("body-matrix", Some("Matrix Bridge")),
             "Matrix Bridge"
         );
-        assert_eq!(friendly_plugin_label("body-matrix", Some("   ")), "Body Matrix");
+        assert_eq!(
+            friendly_plugin_label("body-matrix", Some("   ")),
+            "Body Matrix"
+        );
         assert_eq!(friendly_plugin_label("body-matrix", None), "Body Matrix");
         assert_eq!(friendly_plugin_label("web-fetch", None), "Web Fetch");
     }

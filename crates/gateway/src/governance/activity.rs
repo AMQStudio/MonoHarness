@@ -95,16 +95,20 @@ pub fn activity_rows_with_router(
         for &i in &trace {
             let t = &events[i];
             match &t.detail {
-                Some(EventDetail::Decision { outcome, target_event_id, .. })
-                    if *target_event_id == ev.id =>
-                {
+                Some(EventDetail::Decision {
+                    outcome,
+                    target_event_id,
+                    ..
+                }) if *target_event_id == ev.id => {
                     decided = true;
                     if *outcome == DecisionOutcome::DoorBlocked {
                         denied = true;
                     }
                 }
                 Some(EventDetail::Failure { .. }) => failed = true,
-                Some(EventDetail::Receipt { outcome, action_id, .. }) => match outcome {
+                Some(EventDetail::Receipt {
+                    outcome, action_id, ..
+                }) => match outcome {
                     ReceiptOutcome::Held => {
                         if !resolved_actions.contains(action_id.as_str()) {
                             held = true;

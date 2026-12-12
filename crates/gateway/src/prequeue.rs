@@ -14,8 +14,8 @@ use monoharness_protocol::{
 };
 use monoharness_reason::{
     EMBEDDING_GEMMA_2_CTX_TOKENS, EmbedError, EmbedInput, Embedder, EmbeddingGemma2Backend,
-    EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder, NoneEmbedder,
-    OpenAiEmbedConfig, OpenAiEmbedder, ProviderSecrets, TaskPrefix, default_mime_for_modality,
+    EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder, NoneEmbedder, OpenAiEmbedConfig,
+    OpenAiEmbedder, ProviderSecrets, TaskPrefix, default_mime_for_modality,
 };
 
 use crate::attachments::AttachmentStore;
@@ -542,8 +542,7 @@ impl ToolRagIndex {
                     existing.descriptor.flags.identity_changing |=
                         e.descriptor.flags.identity_changing;
                     existing.descriptor.flags.irreversible |= e.descriptor.flags.irreversible;
-                    existing.descriptor.flags.pin_static_core |=
-                        e.descriptor.flags.pin_static_core;
+                    existing.descriptor.flags.pin_static_core |= e.descriptor.flags.pin_static_core;
                     existing.descriptor.flags.gateway_internal |=
                         e.descriptor.flags.gateway_internal;
                     if existing.descriptor.description.trim().is_empty()
@@ -986,7 +985,11 @@ mod envelope_embed_tests {
                 br#"{"type":"text","message_id":"M1","text":"kopi tubruk Bandung"}"#,
             ),
         );
-        let _ = enrich_percept_with_embedder(&emb, None, &diag, Time::from_millis(1000), &mut percept);
-        assert_eq!(seen.lock_unpoisoned("seen").as_slice(), ["kopi tubruk Bandung"]);
+        let _ =
+            enrich_percept_with_embedder(&emb, None, &diag, Time::from_millis(1000), &mut percept);
+        assert_eq!(
+            seen.lock_unpoisoned("seen").as_slice(),
+            ["kopi tubruk Bandung"]
+        );
     }
 }

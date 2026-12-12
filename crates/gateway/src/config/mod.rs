@@ -16,19 +16,16 @@ use std::path::{Path, PathBuf};
 
 use monoharness_protocol::{ActorId, BodyId, CURRENT_PROTOCOL_VERSION, PlaceId, ProtocolVersion};
 use monoharness_reason::{EMBEDDING_GEMMA_2_DIM, EMBEDDING_GEMMA_2_VER, ProviderSecrets};
-use monoharness_store::{
-    ConfigLoadError, LoadedCoreConfig, load_core_config_or_default,
-};
-use monoharness_valve::{
-    ApprovalMode, PlaceAccessRule, RbacConfig, RoleDefinition, RoleTier,
-};
+use monoharness_store::{ConfigLoadError, LoadedCoreConfig, load_core_config_or_default};
+use monoharness_valve::{ApprovalMode, PlaceAccessRule, RbacConfig, RoleDefinition, RoleTier};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value as TomlValue, value};
 
 use crate::cues::{DEFAULT_PROGRESS_NOTE_MS, DEFAULT_WORKING_CUE_MS};
 use crate::secrets::{
-    SecretsLoadError, load_provider_secrets, load_secrets_toml_file, validate_no_inline_secrets_in_toml,
+    SecretsLoadError, load_provider_secrets, load_secrets_toml_file,
+    validate_no_inline_secrets_in_toml,
 };
 
 /// Current supported `monoharness.toml` schema version.
@@ -1190,9 +1187,17 @@ impl LegacyMigration {
         }
         format!(
             "Configuration migrated: the removed openai_compatible provider is now {}'{}'{}. Backups: {}.",
-            if self.created_custom { "the custom provider " } else { "provider " },
+            if self.created_custom {
+                "the custom provider "
+            } else {
+                "provider "
+            },
             self.provider,
-            if self.key_moved { " (API key moved to secrets.toml)" } else { "" },
+            if self.key_moved {
+                " (API key moved to secrets.toml)"
+            } else {
+                ""
+            },
             backups.join(" and ")
         )
     }
