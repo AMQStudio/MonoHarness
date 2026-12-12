@@ -15,6 +15,11 @@ INSTALL_DIR="${MONO_INSTALL_DIR:-$HOME/.local/bin}"
 SRC_DIR="${MONO_SRC_DIR:-$HOME/.local/share/monoharness/src}"
 VERSION="${MONO_VERSION:-latest}"
 FROM_SOURCE="${MONO_FROM_SOURCE:-0}"
+# Prebuilt download dir is cleaned by this single EXIT trap. A RETURN trap
+# cannot safely reference a function-local under `set -u` (locals are
+# restored/unbound before it fires), so the path lives in this global.
+PREBUILT_TMPDIR=""
+trap 'if [[ -n "${PREBUILT_TMPDIR:-}" ]]; then rm -rf -- "${PREBUILT_TMPDIR}"; fi' EXIT
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -68,26 +73,37 @@ link_aliases() {
   ln -sf "${bin_dir}/monoagens" "${bin_dir}/monoharness"
 }
 
+# Returns 0 only when SHA256SUMS.txt has a well-formed entry for the asset and
+# it matches the downloaded file. Any other outcome is an integrity failure
+# (return 2): missing entry, malformed digest, no hashing tool, or mismatch.
+# SHA256SUMS.txt is unsigned, so this is integrity checking over TLS only --
+# not signature or provenance verification.
 verify_sha256() {
   local file="$1" sums_file="$2" name="$3"
   local expected actual
   expected="$(awk -v f="$name" '$2 == f || $2 == ("*" f) { print $1; exit }' "$sums_file")"
   if [[ -z "$expected" ]]; then
-    warn "No checksum entry found for ${name} in SHA256SUMS.txt; skipping checksum verification."
-    return 0
+    warn "Integrity check failed: no checksum entry for ${name} in SHA256SUMS.txt. Aborting; refusing to install an unverified prebuilt artifact."
+    return 2
+  fi
+  if ! [[ "$expected" =~ ^[0-9a-fA-F]{64}$ ]]; then
+    warn "Integrity check failed: malformed checksum entry for ${name} in SHA256SUMS.txt. Aborting; refusing to install an unverified prebuilt artifact."
+    return 2
   fi
   if command -v sha256sum >/dev/null 2>&1; then
     actual="$(sha256sum "$file" | awk '{print $1}')"
   elif command -v shasum >/dev/null 2>&1; then
     actual="$(shasum -a 256 "$file" | awk '{print $1}')"
   else
-    warn "Neither sha256sum nor shasum found; skipping checksum verification."
-    return 0
+    warn "Integrity check failed: neither sha256sum nor shasum found, cannot verify ${name}. Aborting."
+    return 2
   fi
-  if [[ "$actual" != "$expected" ]]; then
-    error "SHA256 mismatch for ${name}: expected ${expected}, got ${actual}"
+  if [[ "${actual,,}" != "${expected,,}" ]]; then
+    warn "Integrity check failed: SHA256 mismatch for ${name} (expected ${expected}, got ${actual}). Aborting."
+    return 2
   fi
   info "Checksum verified (${name})."
+  return 0
 }
 
 install_prebuilt() {
@@ -106,16 +122,22 @@ install_prebuilt() {
   local base_url="https://github.com/${REPO}/releases/download/${tag}"
   local tmpdir
   tmpdir="$(mktemp -d)"
-  trap 'rm -rf "$tmpdir"' RETURN
+  PREBUILT_TMPDIR="$tmpdir"
 
   info "Downloading ${asset}..."
   if ! curl -fsSL --max-time 60 "${base_url}/${asset}" -o "${tmpdir}/${asset}" 2>/dev/null; then
+    warn "No prebuilt asset ${asset} available to download."
     return 1
   fi
 
-  if curl -fsSL --max-time 15 "${base_url}/SHA256SUMS.txt" -o "${tmpdir}/SHA256SUMS.txt" 2>/dev/null; then
-    verify_sha256 "${tmpdir}/${asset}" "${tmpdir}/SHA256SUMS.txt" "$asset"
+  # Fail closed: after a successful asset download, a missing checksum
+  # manifest is an integrity failure (return 2), never a skipped check and
+  # never a reason to fall back to a source build.
+  if ! curl -fsSL --max-time 15 "${base_url}/SHA256SUMS.txt" -o "${tmpdir}/SHA256SUMS.txt" 2>/dev/null; then
+    warn "Integrity check failed: could not download SHA256SUMS.txt for ${tag}. Aborting; refusing to install an unverified prebuilt artifact."
+    return 2
   fi
+  verify_sha256 "${tmpdir}/${asset}" "${tmpdir}/SHA256SUMS.txt" "$asset" || return 2
 
   tar -xzf "${tmpdir}/${asset}" -C "$tmpdir"
   local bin_path
@@ -158,16 +180,28 @@ install_from_source() {
 }
 
 main() {
-  local target
+  local target rc
   target="$(detect_target)"
 
-  if [[ "$FROM_SOURCE" != "1" ]] && install_prebuilt "$target"; then
-    :
-  else
-    if [[ "$FROM_SOURCE" != "1" ]]; then
-      warn "No prebuilt release found for '${target:-unknown}' (${VERSION}); falling back to source build."
-    fi
+  if [[ "$FROM_SOURCE" == "1" ]]; then
     install_from_source
+  else
+    # Tri-state: 0 = installed, 2 = integrity failure (abort, no source
+    # fallback), anything else = no prebuilt available (source fallback).
+    rc=0
+    install_prebuilt "$target" || rc=$?
+    case "$rc" in
+      0) ;;
+      2)
+        warn "Prebuilt install aborted due to an integrity check failure (see above). Not falling back to a source build."
+        warn "If you intended to build from source, re-run with --from-source."
+        exit 2
+        ;;
+      *)
+        warn "No prebuilt release found for '${target:-unknown}' (${VERSION}); falling back to source build."
+        install_from_source
+        ;;
+    esac
   fi
 
   if [[ ":${PATH}:" != *":${INSTALL_DIR}:"* ]]; then
