@@ -416,7 +416,8 @@ impl TurnTracker {
 /// Mutable bookkeeping of the event loop that follows the gateway's event log.
 #[derive(Default)]
 pub(crate) struct LogFollower {
-    seen_len: usize,
+    /// Per-soul events.since offsets (key: soul_id; "" = legacy implicit default).
+    seen_by_soul: std::collections::HashMap<String, usize>,
     resolved_approvals: BTreeSet<ActionId>,
     pub(crate) tracker: TurnTracker,
 }
@@ -465,15 +466,46 @@ async fn connect_gateway(
                 ClientKind::Attached => "attached",
             }
             .to_owned();
-            if let Ok(cmds) = client.commands().await {
+            // Souls first: selection + chat binding decide every scoped call below.
+            // -32601 = legacy gateway: stay in single-soul mode (no soul_id sent).
+            match client.souls_list().await {
+                Ok(page) => {
+                    state.apply_souls_page(page);
+                    if let Some(notice) = state.soul_notice.take() {
+                        let active = state.chats.active_chat_id.clone();
+                        state.push_timeline_item(
+                            &active,
+                            ChatTimelineItem::SystemNotice {
+                                text: notice,
+                                is_error: true,
+                            },
+                        );
+                    }
+                }
+                Err(e) if e.code == -32601 => {}
+                Err(e) => {
+                    state.set_toast(format!("Soul list unavailable: {e}"), true);
+                }
+            }
+            if let Ok(st) = client.status().await {
+                state.apply_status_soul_hint(&st);
+            }
+            let soul = state.selected_soul_id.clone();
+            if let Ok(cmds) = client.commands(soul.clone()).await {
                 state.gateway_commands = cmds;
             }
-            if let Ok(plugins) = client.plugins_list().await {
+            if let Ok(plugins) = client.plugins_list(soul.clone()).await {
                 for p in plugins {
                     state.set_plugin_state(&p.id, plugin_info_state(&p));
                 }
             }
-            follower.seen_len = client.events_since(usize::MAX).await.map_or(0, |p| p.total);
+            follower.set_seen(
+                soul.as_deref(),
+                client
+                    .events_since(soul.clone(), usize::MAX)
+                    .await
+                    .map_or(0, |p| p.total),
+            );
             state.chat_disabled_reason = client.chat_unavailable_reason();
             for w in &state.ux.keymap.warnings {
                 client.log(RunLogLevel::Warn, "keybindings", w);
@@ -490,8 +522,12 @@ async fn connect_gateway(
                 );
                 for action in [
                     crate::settings_runtime::SettingsAction::LoadConfigSchema,
-                    crate::settings_runtime::SettingsAction::LoadConfigSnapshot,
-                    crate::settings_runtime::SettingsAction::LoadRbacHints,
+                    crate::settings_runtime::SettingsAction::LoadConfigSnapshot {
+                        soul_id: soul.clone(),
+                    },
+                    crate::settings_runtime::SettingsAction::LoadRbacHints {
+                        soul_id: soul.clone(),
+                    },
                 ] {
                     tokio::spawn(crate::settings_runtime::run_settings_action(
                         action,
@@ -611,8 +647,12 @@ async fn run_tui_event_loop(
                     && c.kind() == ClientKind::Attached
                 {
                     for action in [
-                        crate::settings_runtime::SettingsAction::LoadConfigSnapshot,
-                        crate::settings_runtime::SettingsAction::LoadRbacHints,
+                        crate::settings_runtime::SettingsAction::LoadConfigSnapshot {
+                            soul_id: state.selected_soul_id.clone(),
+                        },
+                        crate::settings_runtime::SettingsAction::LoadRbacHints {
+                            soul_id: state.selected_soul_id.clone(),
+                        },
                     ] {
                         tokio::spawn(crate::settings_runtime::run_settings_action(
                             action,
@@ -654,7 +694,7 @@ async fn run_tui_event_loop(
                 if let Some(RuntimeEvent::Gov(resp)) = maybe_rt {
                     for a in state.gov.apply(resp) {
                         if let AppAction::Gov(r) = a {
-                            crate::views::spawn(&client, &tx, r);
+                            spawn_gov(&client, &tx, state, r);
                         }
                     }
                     needs_redraw = true;
@@ -666,6 +706,11 @@ async fn run_tui_event_loop(
                     {
                         poll_new_gateway_events(c, state, &mut follower, &mut active_turn_chat_id).await;
                     }
+                    let soul_before = state.selected_soul_id.clone();
+                    let was_souls_delete = matches!(
+                        &rt_ev,
+                        RuntimeEvent::Souls(crate::client::SoulsEvent::SoulDeleted(_))
+                    );
                     handle_runtime_event(
                         rt_ev,
                         state,
@@ -674,6 +719,9 @@ async fn run_tui_event_loop(
                         &follower.tracker,
                         &mut client,
                     );
+                    if was_souls_delete && soul_before != state.selected_soul_id {
+                        refresh_soul_scoped_data(state, &mut client, &mut follower, &tx).await;
+                    }
                     needs_redraw = true;
                 }
             }
@@ -686,24 +734,34 @@ async fn run_tui_event_loop(
                 if let Some(c) = &client {
                     state.gov.now_ms = c.now().as_millis();
                     state.gov.lab_mode = state.lab_mode;
+                    state.gov.selected_soul_id = state.selected_soul_id.clone();
+                    state.gov.soul_scoping_supported = state.soul_scoping_supported;
                     for r in state.gov.due_requests() {
-                        crate::views::spawn(&client, &tx, r);
+                        spawn_gov(&client, &tx, state, r);
                     }
                     interaction_poll_tick = interaction_poll_tick.wrapping_add(1);
                     let poll_mod = if state.active_interaction.is_some() { 4 } else { 10 };
                     if interaction_poll_tick.is_multiple_of(poll_mod) {
                         let c_ix = Arc::clone(c);
                         let tx_ix = tx.clone();
+                        let soul_ix = state.selected_soul_id.clone();
                         tokio::spawn(async move {
-                            if let Ok(list) = c_ix.interactions_list().await {
+                            if let Ok(list) = c_ix.interactions_list(soul_ix).await {
                                 let _ = tx_ix.send(RuntimeEvent::Interactions(list));
                             }
                         });
                         let c_pr = Arc::clone(c);
                         let tx_pr = tx.clone();
+                        let soul_pr = state.selected_soul_id.clone();
                         tokio::spawn(async move {
                             if let Ok(v) = c_pr
-                                .gov_call("promises.list".to_owned(), serde_json::json!({}))
+                                .gov_call(
+                                    "promises.list".to_owned(),
+                                    crate::client::with_soul_id(
+                                        serde_json::json!({}),
+                                        soul_pr.as_deref(),
+                                    ),
+                                )
                                 .await
                                 && let Ok(items) = serde_json::from_value::<
                                     Vec<monoharness_gateway::PromiseListItem>,
@@ -735,7 +793,8 @@ async fn run_tui_event_loop(
                         && state.turn_effects > 0
                         && let Some(c) = &client
                         && let Ok(st) = c.status().await
-                        && (st["model_calls_in_flight"].as_u64().unwrap_or(0) > 0
+                        && (soul_status_busy(&st, state.selected_soul_id.as_deref())
+                            || st["model_calls_in_flight"].as_u64().unwrap_or(0) > 0
                             || st["queue_depth"].as_u64().unwrap_or(0) > 0)
                     {
                         state.turn.rearm_grace();
@@ -793,7 +852,10 @@ async fn run_tui_event_loop(
     Ok(0)
 }
 
-async fn load_reset_data(client: Option<&dyn GatewayClient>) -> crate::reset_modal::ResetLoadData {
+async fn load_reset_data(
+    client: Option<&dyn GatewayClient>,
+    soul_id: Option<String>,
+) -> crate::reset_modal::ResetLoadData {
     use crate::reset_modal::{ResetLoadData, parse_inventory_response, parse_people_response};
     let Some(client) = client else {
         return ResetLoadData {
@@ -804,17 +866,23 @@ async fn load_reset_data(client: Option<&dyn GatewayClient>) -> crate::reset_mod
     let all = client
         .gov_call(
             "memory.inventory".to_string(),
-            serde_json::json!({ "scope": "all" }),
+            crate::client::with_soul_id(serde_json::json!({ "scope": "all" }), soul_id.as_deref()),
         )
         .await;
     let yours = client
         .gov_call(
             "memory.inventory".to_string(),
-            serde_json::json!({ "scope": "yours" }),
+            crate::client::with_soul_id(
+                serde_json::json!({ "scope": "yours" }),
+                soul_id.as_deref(),
+            ),
         )
         .await;
     let people = client
-        .gov_call("people.list".to_string(), serde_json::json!({}))
+        .gov_call(
+            "people.list".to_string(),
+            crate::client::with_soul_id(serde_json::json!({}), soul_id.as_deref()),
+        )
         .await;
     ResetLoadData {
         all_events: all
@@ -862,18 +930,29 @@ async fn handle_app_action(
             try_boot_after_reload(state, &mut inputs, client, follower).await;
         }
         AppAction::ReloadConfig => {
+            if !state.is_selected_soul_default() && !state.soul_scoping_supported {
+                state.set_toast(
+                    "Config reload for this soul is unavailable: gateway does not support per-soul scoping yet",
+                    true,
+                );
+                return needs_full_redraw;
+            }
             if let Some(c) = client.as_ref() {
-                match c.config_reload().await {
+                match c.config_reload(state.selected_soul_id.clone()).await {
                     Ok(v) => {
                         state.reload_config_from_disk();
-                        if let Ok(plugins) = c.plugins_list().await {
+                        if let Ok(plugins) = c.plugins_list(state.selected_soul_id.clone()).await {
                             for p in plugins {
                                 state.set_plugin_state(&p.id, plugin_info_state(&p));
                             }
                         }
                         for action in [
-                            crate::settings_runtime::SettingsAction::LoadConfigSnapshot,
-                            crate::settings_runtime::SettingsAction::LoadRbacHints,
+                            crate::settings_runtime::SettingsAction::LoadConfigSnapshot {
+                                soul_id: state.selected_soul_id.clone(),
+                            },
+                            crate::settings_runtime::SettingsAction::LoadRbacHints {
+                                soul_id: state.selected_soul_id.clone(),
+                            },
                         ] {
                             tokio::spawn(crate::settings_runtime::run_settings_action(
                                 action,
@@ -906,6 +985,7 @@ async fn handle_app_action(
                     action,
                     Arc::clone(c),
                     tx.clone(),
+                    catalog_soul_ctx(state),
                 ));
             }
             None => {
@@ -937,16 +1017,29 @@ async fn handle_app_action(
             text,
             attachments,
         } => {
+            if let Some(block) = state.soul_send_block() {
+                state.push_timeline_item(
+                    &chat_id,
+                    ChatTimelineItem::SystemNotice {
+                        text: block.clone(),
+                        is_error: true,
+                    },
+                );
+                state.set_toast(block, true);
+                state.finish_busy();
+                return needs_full_redraw;
+            }
             *active_turn_chat_id = Some(chat_id.clone());
             // Background auto-titler. With an embedder the topic shift is the cosine against the
             // chat's stored centroid; without one the n-gram Jaccard rule decides.
             let user_embedding = match client.as_ref() {
-                Some(c) if state.prefs.auto_chat_title => {
-                    tokio::time::timeout(Duration::from_secs(2), c.embed_text(text.clone()))
-                        .await
-                        .ok()
-                        .flatten()
-                }
+                Some(c) if state.prefs.auto_chat_title => tokio::time::timeout(
+                    Duration::from_secs(2),
+                    c.embed_text(state.selected_soul_id.clone(), text.clone()),
+                )
+                .await
+                .ok()
+                .flatten(),
                 _ => None,
             };
             let trigger = {
@@ -985,7 +1078,7 @@ async fn handle_app_action(
 
             if trigger != TitleTrigger::None
                 && let Some(c) = client.as_ref()
-                && let Some((tp, model)) = c.titler_route()
+                && let Some((tp, model)) = c.titler_route(state.selected_soul_id.clone())
             {
                 let cur_title = if trigger == TitleTrigger::TopicShift {
                     Some(state.chats.active_chat().title.clone())
@@ -1047,10 +1140,12 @@ async fn handle_app_action(
                 .lab_session
                 .known_actors
                 .iter()
-                .filter(|a| a.as_str() != "soul")
+                .filter(|a| {
+                    a.as_str() != "soul" && Some(a.as_str()) != state.selected_soul_id.as_deref()
+                })
                 .map(ActorId::new)
                 .collect();
-            c.register_actors(&known);
+            c.register_actors(state.selected_soul_id.clone(), &known);
             let turn = state.turn.seq();
             let now = c.now();
             let mut percept = build_tui_percept(state, &c.owner_actor(), &text, &attachments, now);
@@ -1058,33 +1153,233 @@ async fn handle_app_action(
                 "{TURN_CORRELATION_PREFIX}{turn}"
             )));
             let tx_msg = tx.clone();
+            let soul_tag = state.selected_soul_id.clone();
             tokio::spawn(async move {
-                match c.submit_turn(percept).await {
+                match c.submit_turn(percept, soul_tag.clone()).await {
                     Err(err) => {
                         let _ = tx_msg.send(RuntimeEvent::TurnError {
                             turn,
                             error: err.message,
+                            soul_id: soul_tag,
                         });
                     }
                     Ok(effects_spawned) => {
                         let _ = tx_msg.send(RuntimeEvent::TurnFinished {
                             turn,
                             effects_spawned,
+                            soul_id: soul_tag,
                         });
                     }
                 }
             });
         }
-        AppAction::Gov(req) => crate::views::spawn(client, tx, req),
+        AppAction::Gov(req) => spawn_gov(client, tx, state, req),
+        AppAction::SwitchSoul(id) => match state.try_switch_soul(&id) {
+            Ok(()) => refresh_soul_scoped_data(state, client, follower, tx).await,
+            Err(e) => state.set_toast(e, true),
+        },
+        AppAction::ApplySoulsPage(page) => {
+            let prev_selected = state.selected_soul_id.clone();
+            state.apply_souls_page(page);
+            state
+                .gov
+                .souls_panel
+                .refresh_souls(state.souls.clone(), state.default_soul_id.clone());
+            if prev_selected != state.selected_soul_id {
+                refresh_soul_scoped_data(state, client, follower, tx).await;
+            }
+        }
+        AppAction::OpenSettingsTab { tab, soul_id } => {
+            if state.selected_soul_id.as_deref() != Some(soul_id.as_str()) {
+                match state.try_switch_soul(&soul_id) {
+                    Ok(()) => refresh_soul_scoped_data(state, client, follower, tx).await,
+                    Err(e) => {
+                        state.set_toast(e, true);
+                        return needs_full_redraw;
+                    }
+                }
+            }
+            let acts = state.open_settings_at(tab);
+            for a in acts {
+                match a {
+                    AppAction::Settings(sa) => {
+                        if let Some(c) = client.as_ref() {
+                            tokio::spawn(crate::settings_runtime::run_settings_action(
+                                sa,
+                                Arc::clone(c),
+                                tx.clone(),
+                            ));
+                        } else {
+                            tokio::spawn(
+                                crate::settings_runtime::run_settings_action_without_client(
+                                    sa,
+                                    tx.clone(),
+                                ),
+                            );
+                        }
+                    }
+                    AppAction::Catalog(ca) => {
+                        if let Some(c) = client.as_ref() {
+                            tokio::spawn(crate::catalog_ui::run_action(
+                                ca,
+                                Arc::clone(c),
+                                tx.clone(),
+                                catalog_soul_ctx(state),
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        AppAction::CreateSoul(mut params) => {
+            if params.approval_id.is_none() {
+                params.approval_id = state.last_resolved_soul_approval.clone();
+            }
+            if let Some(c) = client.clone() {
+                let tx_s = tx.clone();
+                tokio::spawn(async move {
+                    let ev = match c.souls_create(params).await {
+                        Ok(view) => crate::client::SoulsEvent::SoulCreated(view),
+                        Err(e) => crate::client::SoulsEvent::OpFailed {
+                            op: "souls.create",
+                            code: e.code,
+                            message: e.message,
+                        },
+                    };
+                    let _ = tx_s.send(RuntimeEvent::Souls(ev));
+                });
+            } else {
+                state.set_toast("No gateway connection".to_owned(), true);
+            }
+        }
+        AppAction::UpdateSoul(mut params) => {
+            if params.approval_id.is_none() {
+                params.approval_id = state.last_resolved_soul_approval.clone();
+            }
+            if let Some(c) = client.clone() {
+                let tx_s = tx.clone();
+                tokio::spawn(async move {
+                    let ev = match c.souls_update(params).await {
+                        Ok(view) => crate::client::SoulsEvent::SoulUpdated(view),
+                        Err(e) => crate::client::SoulsEvent::OpFailed {
+                            op: "souls.update",
+                            code: e.code,
+                            message: e.message,
+                        },
+                    };
+                    let _ = tx_s.send(RuntimeEvent::Souls(ev));
+                });
+            } else {
+                state.set_toast("No gateway connection".to_owned(), true);
+            }
+        }
+        AppAction::DeleteSoul(mut params) => {
+            if params.approval_id.is_none() {
+                params.approval_id = state.last_resolved_soul_approval.clone();
+            }
+            if let Some(c) = client.clone() {
+                let tx_s = tx.clone();
+                tokio::spawn(async move {
+                    let ev = match c.souls_delete(params).await {
+                        Ok(view) => crate::client::SoulsEvent::SoulDeleted(view),
+                        Err(e) => crate::client::SoulsEvent::OpFailed {
+                            op: "souls.delete",
+                            code: e.code,
+                            message: e.message,
+                        },
+                    };
+                    let _ = tx_s.send(RuntimeEvent::Souls(ev));
+                });
+            } else {
+                state.set_toast("No gateway connection".to_owned(), true);
+            }
+        }
+        AppAction::IssueGrant(params) => {
+            if let Some(c) = client.clone() {
+                let tx_s = tx.clone();
+                tokio::spawn(async move {
+                    let ev = match c.souls_grant(params).await {
+                        Ok(grant) => crate::client::SoulsEvent::GrantIssued(grant),
+                        Err(e) => crate::client::SoulsEvent::OpFailed {
+                            op: "souls.grant",
+                            code: e.code,
+                            message: e.message,
+                        },
+                    };
+                    let _ = tx_s.send(RuntimeEvent::Souls(ev));
+                });
+            } else {
+                state.set_toast("No gateway connection".to_owned(), true);
+            }
+        }
+        AppAction::RevokeGrant(grant_id) => {
+            if let Some(c) = client.clone() {
+                let tx_s = tx.clone();
+                tokio::spawn(async move {
+                    let ev = match c.souls_grant_revoke(grant_id.clone()).await {
+                        Ok(()) => crate::client::SoulsEvent::GrantRevoked(grant_id),
+                        Err(e) => crate::client::SoulsEvent::OpFailed {
+                            op: "souls.grant_revoke",
+                            code: e.code,
+                            message: e.message,
+                        },
+                    };
+                    let _ = tx_s.send(RuntimeEvent::Souls(ev));
+                });
+            } else {
+                state.set_toast("No gateway connection".to_owned(), true);
+            }
+        }
+        AppAction::SubmitDelegation(mut params) => {
+            if params.approval_id.is_none() {
+                params.approval_id = state.last_resolved_soul_approval.clone();
+            }
+            if let Some(c) = client.clone() {
+                let tx_s = tx.clone();
+                tokio::spawn(async move {
+                    let ev = match c.delegations_submit(params).await {
+                        Ok(task) => crate::client::SoulsEvent::DelegationSubmitted(task),
+                        Err(e) => crate::client::SoulsEvent::OpFailed {
+                            op: "delegations.submit",
+                            code: e.code,
+                            message: e.message,
+                        },
+                    };
+                    let _ = tx_s.send(RuntimeEvent::Souls(ev));
+                });
+            } else {
+                state.set_toast("No gateway connection".to_owned(), true);
+            }
+        }
+        AppAction::CancelDelegation(task_id) => {
+            if let Some(c) = client.clone() {
+                let tx_s = tx.clone();
+                tokio::spawn(async move {
+                    let ev = match c.delegations_cancel(task_id).await {
+                        Ok(task) => crate::client::SoulsEvent::DelegationCancelled(task),
+                        Err(e) => crate::client::SoulsEvent::OpFailed {
+                            op: "delegations.cancel",
+                            code: e.code,
+                            message: e.message,
+                        },
+                    };
+                    let _ = tx_s.send(RuntimeEvent::Souls(ev));
+                });
+            } else {
+                state.set_toast("No gateway connection".to_owned(), true);
+            }
+        }
         AppAction::OpenPromiseChat(promise_id) => state.open_promise_chat(&promise_id),
         AppAction::Reset(action) => {
             let client = client.clone();
             let tx = tx.clone();
+            let soul = state.selected_soul_id.clone();
             tokio::spawn(async move {
                 use crate::reset_modal::{ResetAction, ResetEvent};
                 match action {
                     ResetAction::Load => {
-                        let data = load_reset_data(client.as_deref()).await;
+                        let data = load_reset_data(client.as_deref(), soul.clone()).await;
                         let _ = tx.send(RuntimeEvent::Reset(ResetEvent::Loaded(data)));
                     }
                     ResetAction::LoadPerson(actor_id) => {
@@ -1092,7 +1387,10 @@ async fn handle_app_action(
                             Some(c) => match c
                                 .gov_call(
                                     "memory.inventory".to_string(),
-                                    serde_json::json!({ "scope": "person", "person_id": actor_id }),
+                                    crate::client::with_soul_id(
+                                        serde_json::json!({ "scope": "person", "person_id": actor_id }),
+                                        soul.as_deref(),
+                                    ),
                                 )
                                 .await
                             {
@@ -1121,6 +1419,7 @@ async fn handle_app_action(
                                 if let Some(pid) = &person_id {
                                     params["person_id"] = serde_json::json!(pid);
                                 }
+                                params = crate::client::with_soul_id(params, soul.as_deref());
                                 match c.gov_call("memory.forget".to_string(), params).await {
                                     Ok(v) => Ok(crate::reset_modal::parse_forget_response(&v)),
                                     Err(e) => Err(e.to_string()),
@@ -1156,10 +1455,15 @@ async fn handle_app_action(
         },
         AppAction::SubmitInteraction { id: _, payload } => {
             if let Some(c) = client.as_ref() {
+                let mut payload = payload;
+                if let Some(s) = state.selected_soul_id.clone() {
+                    payload = crate::client::with_soul_id(payload, Some(&s));
+                }
                 match c.interactions_submit(payload).await {
                     Ok(_) => {
                         state.set_toast("Saved securely", false);
-                        if let Ok(list) = c.interactions_list().await {
+                        if let Ok(list) = c.interactions_list(state.selected_soul_id.clone()).await
+                        {
                             state.sync_interactions(&list);
                         }
                     }
@@ -1171,7 +1475,7 @@ async fn handle_app_action(
             if let Some(c) = client.as_ref() {
                 let _ = c.interactions_cancel(id).await;
                 state.set_toast("Cancelled", false);
-                if let Ok(list) = c.interactions_list().await {
+                if let Ok(list) = c.interactions_list(state.selected_soul_id.clone()).await {
                     state.sync_interactions(&list);
                 }
             }
@@ -1192,6 +1496,17 @@ async fn handle_app_action(
                     approved,
                     now,
                 );
+                let resolved_soul_manage = state
+                    .pending_approval
+                    .as_ref()
+                    .filter(|card| {
+                        card.action_id == action_id && card.capability_id == "soul.manage"
+                    })
+                    .is_some()
+                    || state.gov.approvals.items.iter().any(|i| {
+                        i.action_id == action_id.as_str() && i.capability == "soul.manage"
+                    });
+                let resolved_action_id = action_id.as_str().to_owned();
                 let params = ApprovalResolveParams {
                     headers: monoharness_protocol::Waist2Headers::new(format!(
                         "tui-approval-{}",
@@ -1208,6 +1523,9 @@ async fn handle_app_action(
                 };
                 match c.resolve_approval(params).await {
                     Ok(()) => {
+                        if resolved_soul_manage {
+                            state.last_resolved_soul_approval = Some(resolved_action_id.clone());
+                        }
                         state.set_toast(
                             if approved {
                                 "Approval granted"
@@ -1223,24 +1541,37 @@ async fn handle_app_action(
                 }
             }
             // The badge and the panel follow the resolution without waiting for the next poll.
-            crate::views::spawn(client, tx, crate::views::approvals::request());
+            spawn_gov(client, tx, state, crate::views::approvals::request());
         }
-        AppAction::StartPlugin(pid) => {
+        AppAction::StartPlugin { soul_id, id: pid } => {
+            if soul_id.is_some()
+                && !state.is_selected_soul_default()
+                && !state.soul_scoping_supported
+            {
+                state.set_toast(
+                    "Per-soul plugin scoping is unavailable on this gateway".to_owned(),
+                    true,
+                );
+                state.set_plugin_state(&pid, PluginUiState::Stopped);
+                return needs_full_redraw;
+            }
+            let allow_reload_retry = state.is_selected_soul_default();
             if let Some(c) = client.clone() {
                 let tx_p = tx.clone();
                 tokio::spawn(async move {
-                    let mut res = c.plugins_start(pid.clone()).await;
-                    if res.is_err() {
+                    let mut res = c.plugins_start(soul_id.clone(), pid.clone()).await;
+                    if res.is_err() && allow_reload_retry {
                         // A plugin installed in the UI is not known to the gateway yet: let the
                         // owner reload the config file (starts enabled new plugins), then retry.
                         let _ = c.config_apply(serde_json::json!({})).await;
-                        res = c.plugins_start(pid.clone()).await;
+                        res = c.plugins_start(soul_id.clone(), pid.clone()).await;
                     }
                     // An adapter that needs pairing / a secret already published `NeedsSetup`.
                     if let Err(e) = res
                         && !e.message.contains(": needs ")
                     {
                         let _ = tx_p.send(RuntimeEvent::PluginState {
+                            soul_id: soul_id.clone(),
                             id: pid,
                             state: PluginUiState::Failed(e.message),
                         });
@@ -1250,13 +1581,25 @@ async fn handle_app_action(
                 state.set_plugin_state(&pid, PluginUiState::Stopped);
             }
         }
-        AppAction::StopPlugin(pid) => {
+        AppAction::StopPlugin { soul_id, id: pid } => {
+            if soul_id.is_some()
+                && !state.is_selected_soul_default()
+                && !state.soul_scoping_supported
+            {
+                state.set_toast(
+                    "Per-soul plugin scoping is unavailable on this gateway".to_owned(),
+                    true,
+                );
+                state.set_plugin_state(&pid, PluginUiState::Stopped);
+                return needs_full_redraw;
+            }
             if let Some(c) = client.clone() {
                 let tx_p = tx.clone();
                 let id = pid.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = c.plugins_stop(id.clone()).await {
+                    if let Err(e) = c.plugins_stop(soul_id.clone(), id.clone()).await {
                         let _ = tx_p.send(RuntimeEvent::PluginState {
+                            soul_id: soul_id.clone(),
                             id,
                             state: PluginUiState::Failed(e.message),
                         });
@@ -1267,6 +1610,16 @@ async fn handle_app_action(
             state.set_toast(format!("Stopped plugin '{pid}'"), false);
         }
         AppAction::PairPlugin(pid) => {
+            if !state.is_selected_soul_default() {
+                state.set_toast(
+                    format!(
+                        "Pairing is not available for soul '{}' yet - it would pair the default soul",
+                        state.selected_soul_display()
+                    ),
+                    true,
+                );
+                return needs_full_redraw;
+            }
             let res =
                 run_interactive_pair_subprocess(guard, &loaded.paths, &state.gateway_cfg, &pid);
             match res {
@@ -1286,10 +1639,29 @@ async fn handle_app_action(
             needs_full_redraw = Redraw::ClearAndDrain;
         }
         AppAction::SubmitGatewayCommand(raw) => {
+            if let Some(block) = state.soul_send_block() {
+                let active_id = state.chats.active_chat_id.clone();
+                state.push_timeline_item(
+                    &active_id,
+                    ChatTimelineItem::SystemNotice {
+                        text: block.clone(),
+                        is_error: true,
+                    },
+                );
+                state.set_toast(block, true);
+                return needs_full_redraw;
+            }
             if let Some(c) = client.as_ref() {
                 let actor = state.lab_session.current_actor.as_str().to_owned();
                 let place = state.chats.active_chat().place_id.clone();
-                let reply = c.run_command(raw.clone(), Some(actor), Some(place)).await;
+                let reply = c
+                    .run_command(
+                        raw.clone(),
+                        Some(actor),
+                        Some(place),
+                        state.selected_soul_id.clone(),
+                    )
+                    .await;
                 let active_id = state.chats.active_chat_id.clone();
                 let (text, is_error) = match reply {
                     Ok(CommandReply::Handled(reply_text)) => (reply_text, false),
@@ -1459,7 +1831,11 @@ pub(crate) fn handle_runtime_event(
             text,
             duration_ms,
             action_id,
+            soul_id,
         } => {
+            if !reply_soul_matches(state, soul_id.as_deref()) {
+                return;
+            }
             let turn = action_id.as_deref().and_then(|a| tracker.turn_of_action(a));
             let reply_text = text.clone();
             let disposition = state.on_assistant_reply(turn, chat_id, text, duration_ms);
@@ -1471,10 +1847,20 @@ pub(crate) fn handle_runtime_event(
             effects.trigger_message_fade_in(state.prefs.motion, &palette);
         }
         RuntimeEvent::ApprovalPrompt(card) => {
+            if !reply_soul_matches(state, card.soul_id.as_deref()) {
+                return;
+            }
             state.conv_on_approval(&card.summary);
             state.pending_approval = Some(card);
         }
-        RuntimeEvent::TurnError { turn, error } => {
+        RuntimeEvent::TurnError {
+            turn,
+            error,
+            soul_id,
+        } => {
+            if !reply_soul_matches(state, soul_id.as_deref()) {
+                return;
+            }
             let cid = match state.on_turn_error(turn) {
                 Some(chat) => {
                     *active_turn_chat_id = None;
@@ -1493,7 +1879,11 @@ pub(crate) fn handle_runtime_event(
         RuntimeEvent::TurnFinished {
             turn,
             effects_spawned,
+            soul_id,
         } => {
+            if !reply_soul_matches(state, soul_id.as_deref()) {
+                return;
+            }
             // Replies arrive asynchronously via chat.speak; arm the grace window, `tick_turn`
             // ends a silent turn once it passes.
             if state.turn.is_current(turn) {
@@ -1501,7 +1891,14 @@ pub(crate) fn handle_runtime_event(
             }
             state.on_turn_finished(turn);
         }
-        RuntimeEvent::PluginState { id, state: pstate } => {
+        RuntimeEvent::PluginState {
+            soul_id,
+            id,
+            state: pstate,
+        } => {
+            if !reply_soul_matches(state, soul_id.as_deref()) {
+                return;
+            }
             state.set_plugin_state(&id, pstate);
         }
         RuntimeEvent::ChatTitleReady {
@@ -1533,9 +1930,16 @@ pub(crate) fn handle_runtime_event(
             }
         },
         RuntimeEvent::Gov(_) => {}
+        RuntimeEvent::Souls(ev) => state.on_souls_event(ev),
         RuntimeEvent::Conv(ev) => state.conv_event(ev),
         RuntimeEvent::Log(entry) => state.on_log_entry(entry),
         RuntimeEvent::Promises(items) => {
+            if state.selected_soul_id.is_some()
+                && !state.is_selected_soul_default()
+                && !state.soul_scoping_supported
+            {
+                return;
+            }
             let newly = state.apply_promises(items);
             if let Some(first) = newly.first() {
                 let label: String = first.chars().take(60).collect();
@@ -1544,6 +1948,9 @@ pub(crate) fn handle_runtime_event(
             }
         }
         RuntimeEvent::Cue(cue) => {
+            if !state.is_busy() {
+                return;
+            }
             state.thinking_phase = match cue.kind {
                 monoharness_gateway::LifecycleCueKind::WorkingCue => "Working…".to_owned(),
                 monoharness_gateway::LifecycleCueKind::ProgressNote => "Still working…".to_owned(),
@@ -1589,6 +1996,9 @@ pub(crate) fn handle_runtime_event(
                             let lost = state.strings().connection_lost.clone();
                             let mut notice =
                                 format!("{}. Restart the TUI to host Mono or attach again.", lost);
+                            if let Some(id) = state.selected_soul_id.clone() {
+                                notice.push_str(&format!(" Selected soul '{id}' is unavailable."));
+                            }
                             if let Some(first) = notice.chars().next() {
                                 notice.replace_range(
                                     ..first.len_utf8(),
@@ -1606,20 +2016,150 @@ pub(crate) fn handle_runtime_event(
     }
 }
 
+impl LogFollower {
+    fn seen_for(&self, soul_id: Option<&str>) -> usize {
+        // Absent key = never polled for this soul: start at 0 (boot/switch paths
+        // seed explicitly when they want to skip backlog).
+        self.seen_by_soul
+            .get(soul_id.unwrap_or(""))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn set_seen(&mut self, soul_id: Option<&str>, seen: usize) {
+        self.seen_by_soul
+            .insert(soul_id.unwrap_or("").to_owned(), seen);
+    }
+}
+
+/// Stamps a gov request with the selected soul and spawns it (single stamping path).
+fn spawn_gov(
+    client: &Option<Arc<dyn GatewayClient>>,
+    tx: &mpsc::UnboundedSender<RuntimeEvent>,
+    state: &TuiAppState,
+    mut req: crate::views::GovRequest,
+) {
+    req.stamp(&state.selected_soul_id);
+    crate::views::spawn(client, tx, req);
+}
+
+/// Whether the selected soul entry in status shows queued/in-flight work.
+fn soul_status_busy(status: &serde_json::Value, soul_id: Option<&str>) -> bool {
+    let Some(id) = soul_id else {
+        return false;
+    };
+    let entries = status.get("souls").and_then(|v| {
+        v.as_array()
+            .or_else(|| v.get("souls").and_then(serde_json::Value::as_array))
+    });
+    let Some(entry) = entries.and_then(|a| {
+        a.iter()
+            .find(|e| e.get("soul_id").and_then(serde_json::Value::as_str) == Some(id))
+    }) else {
+        return false;
+    };
+    entry
+        .get("queue_depth")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0)
+        > 0
+        || entry
+            .get("model_calls_in_flight")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+            > 0
+}
+
+/// A runtime reply/approval/plugin event belongs to the chat only when its soul tag
+/// matches the selection (untagged events count only for the default soul).
+fn reply_soul_matches(state: &TuiAppState, soul_id: Option<&str>) -> bool {
+    match (state.selected_soul_id.as_deref(), soul_id) {
+        (None, _) => true,
+        (Some(sel), Some(got)) => sel == got,
+        (Some(_), None) => state.is_selected_soul_default(),
+    }
+}
+
+/// Refetches every soul-scoped surface after a selection change.
+async fn refresh_soul_scoped_data(
+    state: &mut TuiAppState,
+    client: &mut Option<Arc<dyn GatewayClient>>,
+    follower: &mut LogFollower,
+    tx: &mpsc::UnboundedSender<RuntimeEvent>,
+) {
+    let Some(c) = client.clone() else {
+        return;
+    };
+    let soul = state.selected_soul_id.clone();
+    if let Ok(st) = c.status().await {
+        state.apply_status_soul_hint(&st);
+    }
+    state.gov.selected_soul_id = soul.clone();
+    state.gov.soul_scoping_supported = state.soul_scoping_supported;
+    if let Ok(cmds) = c.commands(soul.clone()).await {
+        state.gateway_commands = cmds;
+    }
+    if let Ok(plugins) = c.plugins_list(soul.clone()).await {
+        for p in &plugins {
+            state.set_plugin_state(&p.id, plugin_info_state(p));
+        }
+    }
+    follower.set_seen(
+        soul.as_deref(),
+        c.events_since(soul.clone(), usize::MAX)
+            .await
+            .map_or(0, |p| p.total),
+    );
+    tokio::spawn(crate::settings_runtime::run_settings_action(
+        crate::settings_runtime::SettingsAction::LoadConfigSnapshot {
+            soul_id: soul.clone(),
+        },
+        Arc::clone(&c),
+        tx.clone(),
+    ));
+    tokio::spawn(crate::settings_runtime::run_settings_action(
+        crate::settings_runtime::SettingsAction::LoadRbacHints {
+            soul_id: soul.clone(),
+        },
+        Arc::clone(&c),
+        tx.clone(),
+    ));
+}
+
+/// Catalog soul context: scoped mutations/reads only for a non-default soul;
+/// default ctx keeps the legacy default-soul paths byte-identical.
+fn catalog_soul_ctx(state: &TuiAppState) -> crate::catalog_ui::CatalogSoulCtx {
+    if state.is_selected_soul_default() {
+        return crate::catalog_ui::CatalogSoulCtx::default();
+    }
+    crate::catalog_ui::CatalogSoulCtx {
+        soul_id: state.selected_soul_id.clone(),
+        expected_epoch: state.selected_soul().map(|s| s.epoch),
+        scoped_supported: state.soul_scoping_supported,
+    }
+}
+
 pub(crate) async fn poll_new_gateway_events(
     client: &Arc<dyn GatewayClient>,
     state: &mut TuiAppState,
     follower: &mut LogFollower,
     active_turn_chat_id: &mut Option<String>,
 ) {
-    let Ok(page) = client.events_since(follower.seen_len).await else {
+    let soul = state.selected_soul_id.clone();
+    // Fail closed: without proven per-soul scoping, another soul's log must never
+    // be polled as (or into) the selected soul's chat.
+    if soul.is_some() && !state.is_selected_soul_default() && !state.soul_scoping_supported {
+        return;
+    }
+    let from = follower.seen_for(soul.as_deref());
+    let Ok(page) = client.events_since(soul.clone(), from).await else {
         return;
     };
     state.daily_tokens_used = page.budget_used;
     state.daily_token_budget = page.budget_limit.max(1);
     state.estimated_cost_usd = page.cost_usd;
     if page.events.is_empty() {
-        follower.seen_len = page.total;
+        follower.set_seen(soul.as_deref(), page.total);
         return;
     }
     let active_id = active_turn_chat_id
@@ -1635,7 +2175,7 @@ pub(crate) async fn poll_new_gateway_events(
             &active_id,
         );
     }
-    follower.seen_len = page.total;
+    follower.set_seen(soul.as_deref(), page.total);
 }
 
 pub(crate) fn process_event(
@@ -1746,29 +2286,44 @@ pub(crate) fn process_event(
             ApprovalLogRecord::Held { pending, .. } => {
                 if !resolved_approvals.contains(&pending.action_id) {
                     state.conv_on_approval(pending.capability_id.as_str());
-                    state.pending_approval = Some(PendingApprovalCard {
-                        action_id: pending.action_id,
-                        h_act: pending.h_act,
-                        state_epoch: pending.state_epoch,
-                        capability_id: pending.capability_id.as_str().to_owned(),
-                        summary: pending.reason.unwrap_or_else(|| {
-                            format!(
-                                "Place(s): {}",
-                                pending
-                                    .places
-                                    .iter()
-                                    .map(PlaceId::as_str)
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            )
-                        }),
-                        selected_approve: true,
-                    });
+                    let show_card = state.selected_soul_id.is_none()
+                        || state.is_selected_soul_default()
+                        || state.soul_scoping_supported;
+                    if show_card {
+                        state.pending_approval = Some(PendingApprovalCard {
+                            action_id: pending.action_id,
+                            h_act: pending.h_act,
+                            state_epoch: pending.state_epoch,
+                            capability_id: pending.capability_id.as_str().to_owned(),
+                            summary: pending.reason.unwrap_or_else(|| {
+                                format!(
+                                    "Place(s): {}",
+                                    pending
+                                        .places
+                                        .iter()
+                                        .map(PlaceId::as_str)
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                )
+                            }),
+                            selected_approve: true,
+                            soul_id: None,
+                            operation: None,
+                            target_soul_id: None,
+                        });
+                    }
                     state.finish_busy();
                 }
             }
             ApprovalLogRecord::Resolved { action_id, .. } => {
                 resolved_approvals.insert(action_id.clone());
+                if state
+                    .pending_approval
+                    .as_ref()
+                    .is_some_and(|c| c.action_id == action_id && c.capability_id == "soul.manage")
+                {
+                    state.last_resolved_soul_approval = Some(action_id.as_str().to_owned());
+                }
                 if state
                     .pending_approval
                     .as_ref()
@@ -1995,10 +2550,25 @@ pub(crate) fn build_tui_percept(
     } else {
         owner_actor.clone()
     };
+    let soul_actor = ActorId::new(state.selected_soul_actor());
     let audience = if state.lab_mode && state.lab_session.is_group {
-        state.lab_session.audience.clone()
+        Audience::new(
+            state
+                .lab_session
+                .audience
+                .members
+                .iter()
+                .map(|a| {
+                    if a.as_str() == "soul" {
+                        soul_actor.clone()
+                    } else {
+                        a.clone()
+                    }
+                })
+                .collect::<Vec<_>>(),
+        )
     } else {
-        Audience::new([actor.clone(), ActorId::new("soul")])
+        Audience::new([actor.clone(), soul_actor.clone()])
     };
     let taint = if &actor == owner_actor {
         Taint::Trusted
@@ -2015,15 +2585,19 @@ pub(crate) fn build_tui_percept(
         now,
     );
     let lower = expanded_text.to_ascii_lowercase();
-    let mentions_soul = lower.contains("@mono") || lower.contains("@soul");
+    let soul_display_lower = format!("@{}", state.selected_soul_display().to_ascii_lowercase());
+    let mentions_soul = lower.contains("@mono")
+        || lower.contains("@soul")
+        || lower.contains(&soul_display_lower)
+        || lower.contains(&format!("@{}", state.selected_soul_actor()));
     let (addressees, named) = if state.lab_mode && state.lab_session.is_group {
         if mentions_soul {
-            (vec![ActorId::new("soul")], vec![ActorId::new("soul")])
+            (vec![soul_actor.clone()], vec![soul_actor.clone()])
         } else {
             (Vec::new(), Vec::new())
         }
     } else {
-        (vec![ActorId::new("soul")], Vec::new())
+        (vec![soul_actor.clone()], Vec::new())
     };
 
     Percept {
@@ -2414,7 +2988,10 @@ mod tests {
             percept.correlation_id = Some(CorrelationId::new(format!(
                 "{TURN_CORRELATION_PREFIX}{turn}"
             )));
-            client.submit_turn(percept).await.expect("submit turn");
+            client
+                .submit_turn(percept, None)
+                .await
+                .expect("submit turn");
             let action_id = loop {
                 let ev = tokio::time::timeout(Duration::from_secs(20), rx.recv())
                     .await
@@ -2491,13 +3068,194 @@ mod tests {
         );
         assert_eq!(remote["owner"]["mode"], serde_json::json!("tui"));
         assert_eq!(
-            host.plugins_list().await.unwrap(),
-            attached.plugins_list().await.unwrap()
+            host.plugins_list(None).await.unwrap(),
+            attached.plugins_list(None).await.unwrap()
         );
         assert_eq!(
-            host.commands().await.unwrap(),
-            attached.commands().await.unwrap()
+            host.commands(None).await.unwrap(),
+            attached.commands(None).await.unwrap()
         );
+        attached.shutdown().await;
+        host.shutdown().await;
+    }
+
+    /// Souls CRUD, error codes and the delegation ledger answer identically through
+    /// the in-process and socket clients (the TUI cannot tell transports apart).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn souls_and_delegations_match_between_host_and_attached() {
+        use crate::client::{
+            CreateSoulParams, DeleteSoulParams, SubmitDelegationParams, UpdateSoulParams,
+        };
+        let dir = target_tmp();
+        let cfg_dir = dir.path().join("config");
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let mut config = GatewayConfig::default();
+        config.model.provider = monoharness_gateway::ModelProviderKind::Scripted;
+        let paths = ResolvedPaths {
+            config_path: cfg_dir.join("monoharness.toml"),
+            secrets_path: cfg_dir.join("secrets.toml"),
+            data_dir: data_dir.clone(),
+        };
+        let loaded = LoadedGatewayEnv {
+            config,
+            secrets: ProviderSecrets::default(),
+            paths,
+            created_default: false,
+            migration: None,
+        };
+        let options = TuiLaunchOptions {
+            data_dir: Some(data_dir.clone()),
+            ..TuiLaunchOptions::default()
+        };
+        let provider: Arc<dyn ModelProvider> = Arc::new(ScriptedModelProvider::new());
+        let (tx_host, _rx_host) = mpsc::unbounded_channel();
+        let host = boot_gateway(&loaded, &options, Some(Arc::clone(&provider)), tx_host)
+            .await
+            .expect("host");
+        let (tx_att, _rx_att) = mpsc::unbounded_channel();
+        let attached = boot_gateway(&loaded, &options, Some(provider), tx_att)
+            .await
+            .expect("attach");
+
+        let host_list = host.souls_list().await.expect("host souls");
+        let att_list = attached.souls_list().await.expect("attached souls");
+        assert_eq!(host_list, att_list);
+        assert_eq!(host_list.default_soul_id, "soul");
+
+        let created = attached
+            .souls_create(CreateSoulParams {
+                display_name: "Parity".to_owned(),
+                soul_id: Some("parity-1".to_owned()),
+                config_patch: None,
+                idempotency_key: "parity-create-1".to_owned(),
+                grant_id: None,
+                approval_id: None,
+            })
+            .await
+            .expect("create via attached");
+        assert_eq!(created.soul_id, "parity-1");
+        assert_eq!(created.epoch, 1);
+        let replay = host
+            .souls_create(CreateSoulParams {
+                display_name: "Parity".to_owned(),
+                soul_id: Some("parity-1".to_owned()),
+                config_patch: None,
+                idempotency_key: "parity-create-1".to_owned(),
+                grant_id: None,
+                approval_id: None,
+            })
+            .await
+            .expect("idempotent replay via host");
+        assert_eq!(replay.soul_id, "parity-1");
+        let after = host.souls_list().await.expect("host list after create");
+        assert_eq!(
+            after
+                .souls
+                .iter()
+                .filter(|s| s.soul_id == "parity-1")
+                .count(),
+            1
+        );
+
+        let updated = attached
+            .souls_update(UpdateSoulParams {
+                soul_id: "parity-1".to_owned(),
+                display_name: Some("Parity2".to_owned()),
+                config_patch: None,
+                expected_epoch: 1,
+                idempotency_key: "parity-upd-1".to_owned(),
+                grant_id: None,
+                approval_id: None,
+            })
+            .await
+            .expect("epoch-checked update");
+        assert_eq!(updated.epoch, 2);
+        let stale = host
+            .souls_update(UpdateSoulParams {
+                soul_id: "parity-1".to_owned(),
+                display_name: None,
+                config_patch: None,
+                expected_epoch: 1,
+                idempotency_key: "parity-upd-2".to_owned(),
+                grant_id: None,
+                approval_id: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(stale.code, -32015);
+
+        let del_default = DeleteSoulParams {
+            soul_id: "soul".to_owned(),
+            expected_epoch: 1,
+            grant_id: None,
+            approval_id: None,
+        };
+        assert_eq!(
+            host.souls_delete(del_default.clone())
+                .await
+                .unwrap_err()
+                .code,
+            -32014
+        );
+        assert_eq!(
+            attached.souls_delete(del_default).await.unwrap_err().code,
+            -32014
+        );
+        assert_eq!(
+            host.souls_get("nope".to_owned()).await.unwrap_err().code,
+            -32010
+        );
+        assert_eq!(
+            attached
+                .souls_get("nope".to_owned())
+                .await
+                .unwrap_err()
+                .code,
+            -32010
+        );
+
+        let task = attached
+            .delegations_submit(SubmitDelegationParams {
+                sender_soul_id: "parity-1".to_owned(),
+                target_soul_id: "soul".to_owned(),
+                text: "hello mono".to_owned(),
+                idempotency_key: "parity-del-1".to_owned(),
+                grant_id: None,
+                approval_id: None,
+                reply_to_task_id: None,
+            })
+            .await
+            .expect("delegation submit");
+        assert!(task.task_id.starts_with("task-"), "{}", task.task_id);
+        let listed = host
+            .delegations_list(Some("parity-1".to_owned()), 50)
+            .await
+            .expect("host delegation list");
+        assert!(listed.iter().any(|t| t.task_id == task.task_id));
+        let cancelled = host
+            .delegations_cancel(task.task_id.clone())
+            .await
+            .expect("delegation cancel");
+        assert!(
+            cancelled.state == "cancelled" || cancelled.cancel_requested,
+            "{cancelled:?}"
+        );
+
+        let got = attached
+            .souls_get("parity-1".to_owned())
+            .await
+            .expect("get created");
+        host.souls_delete(DeleteSoulParams {
+            soul_id: "parity-1".to_owned(),
+            expected_epoch: got.epoch,
+            grant_id: None,
+            approval_id: None,
+        })
+        .await
+        .expect("delete created soul");
+
         attached.shutdown().await;
         host.shutdown().await;
     }

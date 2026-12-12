@@ -9,6 +9,8 @@ use crate::state::AppAction;
 #[derive(Debug, Clone, Default)]
 pub struct StatusView {
     pub raw: Option<Value>,
+    /// Selected soul (mirrored by GovState) for the per-soul section marker.
+    pub selected_soul_id: Option<String>,
     /// `hosting` or `attached` (set by the state from the client kind).
     pub link: String,
     pub nav: Nav,
@@ -93,6 +95,41 @@ impl StatusView {
                     limit.saturating_sub(used)
                 ),
             ));
+            rows.push(Row::new("Souls", Tone::Head));
+            match v.get("souls").and_then(|s| {
+                s.as_array()
+                    .or_else(|| s.get("souls").and_then(Value::as_array))
+            }) {
+                Some(entries) if !entries.is_empty() => {
+                    for e in entries {
+                        let id = s(e, "/soul_id");
+                        let selected = self.selected_soul_id.as_deref() == Some(id.as_str());
+                        let marker = if selected { ">" } else { " " };
+                        let used = e
+                            .pointer("/budget/used")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let limit = e
+                            .pointer("/budget/limit")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        rows.push(Row::new(
+                            format!(
+                                "  {marker} {:<16} {:<12} epoch {} queue {} budget {used}/{limit}",
+                                id,
+                                s(e, "/state"),
+                                s(e, "/epoch"),
+                                s(e, "/queue_depth")
+                            ),
+                            if selected { Tone::Good } else { Tone::Normal },
+                        ));
+                    }
+                }
+                _ => rows.push(Row::new(
+                    "  (per-soul status unavailable on this gateway)".to_owned(),
+                    Tone::Dim,
+                )),
+            }
             rows.push(Row::new("Plugins", Tone::Head));
             let plugins = v
                 .get("plugins")

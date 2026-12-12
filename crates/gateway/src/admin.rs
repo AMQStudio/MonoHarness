@@ -269,6 +269,14 @@ async fn serve_connection(stream: UnixStream, owner: Arc<GatewayOwner>) {
 
 /// Validates a `body.attach` request: the body id and every requested place must be free.
 fn check_body_attach(owner: &GatewayOwner, params: &Value) -> Result<BodyId, AdminError> {
+    if let Some(sid) = params.get("soul_id").and_then(Value::as_str)
+        && sid != crate::souls::DEFAULT_SOUL_ID
+    {
+        return Err(AdminError::new(
+            crate::souls::ERR_SOUL_NOT_FOUND,
+            format!("soul not found: {sid}"),
+        ));
+    }
     let body_id = BodyId::new(
         params
             .get("body_id")
@@ -324,6 +332,21 @@ async fn handle_request(
 
     // Subscriptions: subscribe first (no gap), answer, then stream.
     if method == "logs.subscribe" {
+        if let Some(sid) = params.get("soul_id").and_then(Value::as_str)
+            && sid != crate::souls::DEFAULT_SOUL_ID
+        {
+            if id.is_some() {
+                let _ = try_send_bounded(
+                    &out,
+                    err_line(
+                        &respond_id,
+                        crate::souls::ERR_SOUL_NOT_FOUND,
+                        &format!("soul not found: {sid}"),
+                    ),
+                    "gateway.admin.out",
+                );
+            return;
+        }
         let backlog = params
             .get("backlog")
             .and_then(Value::as_u64)
@@ -370,6 +393,21 @@ async fn handle_request(
         return;
     }
     if method == "cues.subscribe" {
+        if let Some(sid) = params.get("soul_id").and_then(Value::as_str)
+            && sid != crate::souls::DEFAULT_SOUL_ID
+        {
+            if id.is_some() {
+                let _ = try_send_bounded(
+                    &out,
+                    err_line(
+                        &respond_id,
+                        crate::souls::ERR_SOUL_NOT_FOUND,
+                        &format!("soul not found: {sid}"),
+                    ),
+                    "gateway.admin.out",
+                );
+            return;
+        }
         let mut rx = owner.handle().cues().subscribe();
         let sub = sub_ids.fetch_add(1, Ordering::Relaxed);
         if id.is_some() {
@@ -429,6 +467,21 @@ async fn handle_request(
         return;
     }
     if method == "preview.subscribe" {
+        if let Some(sid) = params.get("soul_id").and_then(Value::as_str)
+            && sid != crate::souls::DEFAULT_SOUL_ID
+        {
+            if id.is_some() {
+                let _ = try_send_bounded(
+                    &out,
+                    err_line(
+                        &respond_id,
+                        crate::souls::ERR_SOUL_NOT_FOUND,
+                        &format!("soul not found: {sid}"),
+                    ),
+                    "gateway.admin.out",
+                );
+            return;
+        }
         let mut sub = owner.handle().preview().subscribe();
         if id.is_some() {
             let _ = try_send_bounded(
@@ -456,6 +509,21 @@ async fn handle_request(
         return;
     }
     if method == "plugins.subscribe" {
+        if let Some(sid) = params.get("soul_id").and_then(Value::as_str)
+            && sid != crate::souls::DEFAULT_SOUL_ID
+        {
+            if id.is_some() {
+                let _ = try_send_bounded(
+                    &out,
+                    err_line(
+                        &respond_id,
+                        crate::souls::ERR_SOUL_NOT_FOUND,
+                        &format!("soul not found: {sid}"),
+                    ),
+                    "gateway.admin.out",
+                );
+            return;
+        }
         let mut rx = owner.supervisor().subscribe();
         let sub = sub_ids.fetch_add(1, Ordering::Relaxed);
         if id.is_some() {
@@ -486,6 +554,21 @@ async fn handle_request(
     }
 
     if method == "activity.subscribe" {
+        if let Some(sid) = params.get("soul_id").and_then(Value::as_str)
+            && sid != crate::souls::DEFAULT_SOUL_ID
+        {
+            if id.is_some() {
+                let _ = try_send_bounded(
+                    &out,
+                    err_line(
+                        &respond_id,
+                        crate::souls::ERR_SOUL_NOT_FOUND,
+                        &format!("soul not found: {sid}"),
+                    ),
+                    "gateway.admin.out",
+                );
+            return;
+        }
         // Rows are derived from the recorded events (nothing is kept in memory across
         // restarts): remember what exists now, then push every row that is new or whose
         // outcome changed, polling the log once a second while the subscriber is connected.
@@ -559,11 +642,57 @@ fn param_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, AdminError> {
 }
 
 async fn dispatch(owner: &GatewayOwner, method: &str, params: &Value) -> Result<Value, AdminError> {
+    let soul_exempt = method.starts_with("souls.")
+        || method.starts_with("delegations.")
+        || method == "config.get"
+        || method == "status";
+    // turn.submit routes to registered souls in the dispatcher; every other
+    // non-exempt method with a foreign soul_id stays refused here (their
+    // handlers are gateway-global and would silently target the default soul).
+    let soul_turn_routable = method == "turn.submit"
+        && params
+            .get("soul_id")
+            .and_then(Value::as_str)
+            .is_some_and(|sid| owner.soul_routable_known(sid));
+    if !soul_exempt
+        && !soul_turn_routable
+        && let Some(sid) = params.get("soul_id").and_then(Value::as_str)
+        && sid != crate::souls::DEFAULT_SOUL_ID
+    {
+        return Err(AdminError::new(
+            crate::souls::ERR_SOUL_NOT_FOUND,
+            format!("soul not found: {sid}"),
+        ));
+    }
     match method {
+        "souls.list" => owner.souls_list(),
+        "souls.get" => owner.souls_get(params),
+        "souls.create" => owner.souls_create(params),
+        "souls.update" => owner.souls_update(params),
+        "souls.delete" => owner.souls_delete(params),
+        "souls.grant" => owner.souls_grant(params),
+        "souls.grant_revoke" => owner.souls_grant_revoke(params),
+        "souls.grant_list" => owner.souls_grant_list(),
+        "souls.approval_bind" => owner.souls_approval_bind(params),
+        "delegations.submit" => owner.delegations_submit(params).await,
+        "delegations.get" => owner.delegations_get(params),
+        "delegations.list" => owner.delegations_list(params),
+        "delegations.cancel" => owner.delegations_cancel(params),
+        "user_memory.record" => owner.user_memory_record(params),
+        "user_memory.list" => owner.user_memory_list(params),
         "status" => Ok(owner.status()),
         "config.schema" => Ok(owner.config_schema()),
-        "config.get" => owner.config_get(),
+        "config.get" => owner.config_get_soul(params),
         "config.apply" => {
+            if let Some(sid) = params.get("soul_id").and_then(Value::as_str)
+                && sid != crate::souls::DEFAULT_SOUL_ID
+            {
+                return Err(AdminError::new(
+                    crate::souls::ERR_SOUL_FORBIDDEN,
+                    "config.apply is default-soul only; use souls.update for per-soul changes"
+                        .to_owned(),
+                ));
+            }
             let patch = params.get("patch").unwrap_or(params);
             let report = owner.config_apply(patch).await?;
             Ok(json!({ "ok": true, "reloaded": report }))
@@ -593,7 +722,12 @@ async fn dispatch(owner: &GatewayOwner, method: &str, params: &Value) -> Result<
         "turn.submit" if params.get("percept").is_some() => {
             let percept: Percept = serde_json::from_value(params["percept"].clone())
                 .map_err(|e| AdminError::invalid_params(format!("invalid percept: {e}")))?;
-            owner.turn_submit_percept(percept).await
+            match params.get("soul_id").and_then(Value::as_str) {
+                Some(sid) if sid != crate::souls::DEFAULT_SOUL_ID => {
+                    owner.turn_submit_percept_to_soul(percept, sid).await
+                }
+                _ => owner.turn_submit_percept(percept).await,
+            }
         }
         "events.since" => {
             let from = params
@@ -617,14 +751,29 @@ async fn dispatch(owner: &GatewayOwner, method: &str, params: &Value) -> Result<
         }
         "turn.submit" => {
             let text = param_str(params, "text")?;
-            owner
-                .turn_submit(
-                    text,
-                    params.get("actor").and_then(Value::as_str),
-                    params.get("place").and_then(Value::as_str),
-                    params.get("channel").and_then(Value::as_str),
-                )
-                .await
+            match params.get("soul_id").and_then(Value::as_str) {
+                Some(sid) if sid != crate::souls::DEFAULT_SOUL_ID => {
+                    owner
+                        .turn_submit_to_soul(
+                            text,
+                            params.get("actor").and_then(Value::as_str),
+                            params.get("place").and_then(Value::as_str),
+                            params.get("channel").and_then(Value::as_str),
+                            sid,
+                        )
+                        .await
+                }
+                _ => {
+                    owner
+                        .turn_submit(
+                            text,
+                            params.get("actor").and_then(Value::as_str),
+                            params.get("place").and_then(Value::as_str),
+                            params.get("channel").and_then(Value::as_str),
+                        )
+                        .await
+                }
+            }
         }
         "turn.cancel" => Ok(owner.turn_cancel()),
         "providers.list" => owner.providers_list(),

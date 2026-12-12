@@ -72,6 +72,8 @@ pub struct TraceRequest {
     pub item_idx: usize,
     pub turn: u64,
     pub root_event: Option<u64>,
+    /// Soul the turn belongs to (events.trace is scoped by it).
+    pub soul_id: Option<String>,
 }
 
 /// All conversation state.
@@ -128,7 +130,10 @@ pub enum ConvAction {
 /// Results coming back into the event loop.
 #[derive(Debug)]
 pub enum ConvEvent {
-    Preview(PreviewEvent),
+    Preview {
+        soul_id: Option<String>,
+        event: PreviewEvent,
+    },
     PreviewSubscribed(Result<u64, String>),
     PreviewUnsubscribed,
     Trace {
@@ -553,6 +558,7 @@ impl TuiAppState {
                 item_idx: key.1,
                 turn: s.turn,
                 root_event: s.root_event,
+                soul_id: self.selected_soul_id.clone(),
             };
             s.error = None;
             return vec![AppAction::Conv(ConvAction::FetchTrace(req))];
@@ -699,6 +705,7 @@ impl TuiAppState {
                 item_idx: idx,
                 turn,
                 root_event,
+                soul_id: self.selected_soul_id.clone(),
             });
         }
     }
@@ -901,28 +908,47 @@ impl TuiAppState {
     /// Applies a result of the async work.
     pub fn conv_event(&mut self, ev: ConvEvent) {
         match ev {
-            ConvEvent::Preview(PreviewEvent::Draft { request_id, text }) => {
+            ConvEvent::Preview {
+                soul_id,
+                event: PreviewEvent::Draft { request_id, text },
+            } => {
+                if !preview_soul_matches(self, soul_id.as_deref()) {
+                    return;
+                }
                 let busy = self.is_busy();
-                self.conv.preview.update(request_id, text, busy);
+                self.conv.preview.update(soul_id, request_id, text, busy);
             }
-            ConvEvent::Preview(PreviewEvent::End {
-                request_id,
-                outcome,
-            }) => {
-                self.conv
-                    .preview
-                    .end(request_id, matches!(outcome, PreviewEnd::Completed));
+            ConvEvent::Preview {
+                soul_id,
+                event:
+                    PreviewEvent::End {
+                        request_id,
+                        outcome,
+                    },
+            } => {
+                if !preview_soul_matches(self, soul_id.as_deref()) {
+                    return;
+                }
+                self.conv.preview.end(
+                    soul_id.as_deref(),
+                    request_id,
+                    matches!(outcome, PreviewEnd::Completed),
+                );
             }
             ConvEvent::PreviewSubscribed(r) => {
                 self.conv.preview.busy = false;
                 match r {
                     Ok(id) => self.conv.preview.subscription = Some(id),
-                    Err(e) => self.set_toast(format!("Draft preview unavailable: {e}"), true),
+                    Err(e) => {
+                        self.conv.preview.subscription_soul = None;
+                        self.set_toast(format!("Draft preview unavailable: {e}"), true)
+                    }
                 }
             }
             ConvEvent::PreviewUnsubscribed => {
                 self.conv.preview.busy = false;
                 self.conv.preview.subscription = None;
+                self.conv.preview.subscription_soul = None;
                 self.conv.preview.resolve();
             }
             ConvEvent::Trace { request, result } => {
@@ -990,8 +1016,9 @@ pub async fn run_action(
                 return false;
             };
             let tx = tx.clone();
+            let soul = state.selected_soul_id.clone();
             tokio::spawn(async move {
-                let r = c.cancel_turn().await.map_err(|e| e.message);
+                let r = c.cancel_turn(soul).await.map_err(|e| e.message);
                 let _ = tx.send(RuntimeEvent::Conv(ConvEvent::Cancelled(r)));
             });
             false
@@ -1030,9 +1057,13 @@ pub async fn run_action(
                 return false;
             };
             let tx = tx.clone();
+            let soul = state.selected_soul_id.clone();
             tokio::spawn(async move {
                 let result = c
-                    .gov_call("events.explain".to_owned(), json!({ "id": event_id }))
+                    .gov_call(
+                        "events.explain".to_owned(),
+                        crate::client::with_soul_id(json!({ "id": event_id }), soul.as_deref()),
+                    )
                     .await
                     .map_err(|e| e.message);
                 let _ = tx.send(RuntimeEvent::Conv(ConvEvent::Explain { event_id, result }));
@@ -1042,9 +1073,10 @@ pub async fn run_action(
         ConvAction::PreviewSubscribe => {
             if let Some(c) = client.clone() {
                 let tx2 = tx.clone();
+                let soul = state.selected_soul_id.clone();
                 tokio::spawn(async move {
                     let r = c
-                        .preview_subscribe(tx2.clone())
+                        .preview_subscribe(soul, tx2.clone())
                         .await
                         .map_err(|e| e.message);
                     let _ = tx2.send(RuntimeEvent::Conv(ConvEvent::PreviewSubscribed(r)));
@@ -1083,7 +1115,10 @@ fn spawn_trace(
         let result = c
             .gov_call(
                 "events.trace".to_owned(),
-                json!({ "trace": root.to_string() }),
+                crate::client::with_soul_id(
+                    json!({ "trace": root.to_string() }),
+                    request.soul_id.as_deref(),
+                ),
             )
             .await
             .map(|v| {
@@ -1095,6 +1130,16 @@ fn spawn_trace(
             .map_err(|e| e.message);
         let _ = tx.send(RuntimeEvent::Conv(ConvEvent::Trace { request, result }));
     });
+}
+
+/// A draft preview event belongs on screen only when its soul tag matches the
+/// selection (untagged events count only for the default soul).
+fn preview_soul_matches(state: &TuiAppState, soul_id: Option<&str>) -> bool {
+    match (state.selected_soul_id.as_deref(), soul_id) {
+        (None, _) => true,
+        (Some(sel), Some(got)) => sel == got,
+        (Some(_), None) => state.is_selected_soul_default(),
+    }
 }
 
 /// Called once per event-loop iteration: starts queued trace fetches, keeps the preview
@@ -1109,32 +1154,41 @@ pub fn pump(
     }
     if client.is_some() && !state.conv.preview.busy {
         let want = state.prefs.conv.live_draft_preview;
-        match (want, state.conv.preview.subscription) {
-            (true, None) => {
-                state.conv.preview.busy = true;
-                let c = client.clone();
+        let want_soul = state.selected_soul_id.clone();
+        // Fail closed: a non-default soul without proven scoping gets no preview
+        // subscription (the hub would deliver the default soul's drafts).
+        let blocked = want_soul.is_some()
+            && !state.is_selected_soul_default()
+            && !state.soul_scoping_supported;
+        let subscribed = state.conv.preview.subscription;
+        let have_soul = state.conv.preview.subscription_soul.clone();
+        if want && !blocked && (subscribed.is_none() || have_soul != want_soul) {
+            state.conv.preview.busy = true;
+            state.conv.preview.subscription_soul = want_soul.clone();
+            if let Some(c) = client.clone() {
                 let tx2 = tx.clone();
-                if let Some(c) = c {
-                    tokio::spawn(async move {
-                        let r = c
-                            .preview_subscribe(tx2.clone())
-                            .await
-                            .map_err(|e| e.message);
-                        let _ = tx2.send(RuntimeEvent::Conv(ConvEvent::PreviewSubscribed(r)));
-                    });
-                }
+                tokio::spawn(async move {
+                    if let Some(old) = subscribed {
+                        let _ = c.preview_unsubscribe(old).await;
+                    }
+                    let r = c
+                        .preview_subscribe(want_soul, tx2.clone())
+                        .await
+                        .map_err(|e| e.message);
+                    let _ = tx2.send(RuntimeEvent::Conv(ConvEvent::PreviewSubscribed(r)));
+                });
             }
-            (false, Some(id)) => {
-                state.conv.preview.busy = true;
-                if let Some(c) = client.clone() {
-                    let tx2 = tx.clone();
-                    tokio::spawn(async move {
-                        let _ = c.preview_unsubscribe(id).await;
-                        let _ = tx2.send(RuntimeEvent::Conv(ConvEvent::PreviewUnsubscribed));
-                    });
-                }
+        } else if (!want || blocked)
+            && let Some(id) = subscribed
+        {
+            state.conv.preview.busy = true;
+            if let Some(c) = client.clone() {
+                let tx2 = tx.clone();
+                tokio::spawn(async move {
+                    let _ = c.preview_unsubscribe(id).await;
+                    let _ = tx2.send(RuntimeEvent::Conv(ConvEvent::PreviewUnsubscribed));
+                });
             }
-            _ => {}
         }
     }
     let out = state.conv.notify.take_output();

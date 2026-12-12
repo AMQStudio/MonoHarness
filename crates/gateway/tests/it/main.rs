@@ -13,3 +13,4 @@ mod preview_tests;
 mod prequeue_tool_rag_tests;
 mod receipt_tests;
 mod runtime_hardening_tests;
+mod soul_isolation_tests;

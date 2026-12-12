@@ -296,7 +296,9 @@ impl TuiAppState {
         let mut acts = Vec::new();
         if !self.gateway_link.is_empty() {
             acts.push(AppAction::Settings(SettingsAction::LoadConfigSchema));
-            acts.push(AppAction::Settings(SettingsAction::LoadConfigSnapshot));
+            acts.push(AppAction::Settings(SettingsAction::LoadConfigSnapshot {
+                soul_id: self.selected_soul_id.clone(),
+            }));
         }
         if matches!(tab, SettingsTab::Providers | SettingsTab::Model)
             && !self.catalog.providers_loaded
@@ -307,7 +309,9 @@ impl TuiAppState {
             ));
         }
         if tab == SettingsTab::Rbac && !self.gateway_offline {
-            acts.push(AppAction::Settings(SettingsAction::LoadRbacHints));
+            acts.push(AppAction::Settings(SettingsAction::LoadRbacHints {
+                soul_id: self.selected_soul_id.clone(),
+            }));
         }
         acts
     }
@@ -323,7 +327,9 @@ impl TuiAppState {
         self.sync_rbac_view();
         let mut acts = Vec::new();
         if !self.gateway_link.is_empty() {
-            acts.push(AppAction::Settings(SettingsAction::LoadConfigSnapshot));
+            acts.push(AppAction::Settings(SettingsAction::LoadConfigSnapshot {
+                soul_id: self.selected_soul_id.clone(),
+            }));
         }
         if matches!(tab, SettingsTab::Providers | SettingsTab::Model)
             && !self.catalog.providers_loaded
@@ -334,7 +340,9 @@ impl TuiAppState {
             ));
         }
         if tab == SettingsTab::Rbac && !self.gateway_offline {
-            acts.push(AppAction::Settings(SettingsAction::LoadRbacHints));
+            acts.push(AppAction::Settings(SettingsAction::LoadRbacHints {
+                soul_id: self.selected_soul_id.clone(),
+            }));
         }
         acts
     }
@@ -1032,6 +1040,13 @@ impl TuiAppState {
     /// attached daemon changes and reloads), directly into the file when the gateway is not
     /// running (first run, config error).
     pub fn submit_patch(&mut self, patch: Value, ok: String) -> Vec<AppAction> {
+        let Some((soul_id, expected_epoch)) = self.settings_soul_ctx() else {
+            self.set_toast(
+                "Settings for this soul are unavailable: gateway does not support per-soul scoping yet",
+                true,
+            );
+            return Vec::new();
+        };
         if self.gateway_link.is_empty() {
             match monoharness_gateway::apply_config_patch_to_file(
                 &self.paths.config_path,
@@ -1046,7 +1061,30 @@ impl TuiAppState {
             }
             return Vec::new();
         }
-        vec![AppAction::Settings(SettingsAction::Apply { patch, ok })]
+        vec![AppAction::Settings(SettingsAction::Apply {
+            soul_id,
+            expected_epoch,
+            patch,
+            ok,
+        })]
+    }
+
+    /// Soul context for settings writes: legacy config paths for the default soul,
+    /// epoch-checked souls.update for a non-default soul. None when a non-default
+    /// soul is selected but the gateway has not proven per-soul scoping (fail closed:
+    /// callers must not write the default soul's config instead).
+    #[must_use]
+    pub fn settings_soul_ctx(&self) -> Option<(Option<String>, Option<u64>)> {
+        if self.is_selected_soul_default() {
+            return Some((None, None));
+        }
+        if !self.soul_scoping_supported {
+            return None;
+        }
+        Some((
+            self.selected_soul_id.clone(),
+            self.selected_soul().map(|s| s.epoch),
+        ))
     }
 
     /// Writes (or removes, `value == None`) a secret without echoing it.
@@ -1057,6 +1095,13 @@ impl TuiAppState {
         value: Option<String>,
         ok: String,
     ) -> Vec<AppAction> {
+        let Some((soul_id, _epoch)) = self.settings_soul_ctx() else {
+            self.set_toast(
+                "Secrets for this soul are unavailable: gateway does not support per-soul scoping yet",
+                true,
+            );
+            return Vec::new();
+        };
         if self.gateway_link.is_empty() {
             let res = match (section, &value) {
                 ("env", Some(v)) => {
@@ -1076,6 +1121,7 @@ impl TuiAppState {
             return Vec::new();
         }
         vec![AppAction::Settings(SettingsAction::Secret {
+            soul_id,
             section: section.to_owned(),
             name: name.to_owned(),
             value: value.map(SecretText::new),
@@ -1159,12 +1205,15 @@ impl TuiAppState {
     pub fn on_settings_event(&mut self, ev: SettingsEvent) {
         match ev {
             SettingsEvent::Done {
+                soul_id,
                 ok,
                 restart_required,
                 result,
             } => match result {
                 Ok(()) => {
-                    if self.gateway_link.is_empty() || self.paths.config_path.exists() {
+                    if soul_id.is_none()
+                        && (self.gateway_link.is_empty() || self.paths.config_path.exists())
+                    {
                         self.reload_config_from_disk();
                     } else {
                         self.refresh_secrets_summary();
@@ -1177,13 +1226,32 @@ impl TuiAppState {
                     }
                 }
                 Err(e) => {
-                    if self.gateway_link.is_empty() || self.paths.config_path.exists() {
+                    if soul_id.is_none()
+                        && (self.gateway_link.is_empty() || self.paths.config_path.exists())
+                    {
                         self.reload_config_from_disk();
                     }
                     self.set_toast(e, true);
                 }
             },
-            SettingsEvent::ConfigLoaded(val) => self.apply_live_config_snapshot(&val),
+            SettingsEvent::ConfigLoaded { soul_id, value } => {
+                let applies = match &soul_id {
+                    None => true,
+                    Some(id) => {
+                        self.selected_soul_id.as_deref() == Some(id.as_str())
+                            && (self.is_selected_soul_default() || self.soul_scoping_supported)
+                    }
+                };
+                if applies {
+                    self.apply_live_config_snapshot(&value);
+                }
+            }
+            SettingsEvent::SoulConfigApplied(view) => {
+                self.upsert_soul_view(&view);
+                self.gov
+                    .souls_panel
+                    .refresh_souls(self.souls.clone(), self.default_soul_id.clone());
+            }
             SettingsEvent::ConfigSchemaLoaded(schema) => {
                 self.config_schema = *schema;
                 self.refresh_plugins_from_config();
@@ -1195,10 +1263,14 @@ impl TuiAppState {
             }
             SettingsEvent::WizardTested(t) => self.on_wizard_tested(t),
             SettingsEvent::RbacHints {
+                soul_id,
                 capabilities,
                 capabilities_json,
                 actors,
             } => {
+                if soul_id.is_some() && soul_id != self.selected_soul_id {
+                    return;
+                }
                 self.settings.hints.capabilities = capabilities;
                 self.settings.capabilities_json = capabilities_json;
                 self.settings.hints.actors = actors;

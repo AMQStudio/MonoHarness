@@ -173,6 +173,13 @@ pub trait DoorController: Doors + Send {
     fn take_pending_denial_receipt(&mut self, _action_id: &ActionId) -> Option<Receipt> {
         None
     }
+
+    /// Snapshot of currently held approvals as `(action_id, h_act)` pairs, for
+    /// rebuilding the dispatcher's cross-soul ownership index after replay.
+    /// Default: empty (controllers without an approval manager).
+    fn pending_approvals(&self) -> Vec<(ActionId, String)> {
+        Vec::new()
+    }
 }
 
 impl DoorController for NoopDoors {}
@@ -215,7 +222,10 @@ pub struct ValveDoorController {
 impl fmt::Debug for ValveDoorController {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ValveDoorController")
-            .field("pending_approvals", &self.valve.approval_manager().pending().len())
+            .field(
+                "pending_approvals",
+                &self.valve.approval_manager().pending().len(),
+            )
             .field("state_epoch", &self.valve.snapshot().state_epoch)
             .finish()
     }
@@ -239,6 +249,16 @@ impl ValveDoorController {
             denial_receipts: BTreeMap::new(),
             config_persons,
         }
+    }
+
+    /// Currently held approvals as `(action_id, h_act)` pairs (index seeding).
+    pub fn pending_approval_pairs(&self) -> Vec<(ActionId, String)> {
+        self.valve
+            .approval_manager()
+            .pending()
+            .iter()
+            .map(|(action_id, p)| (action_id.clone(), p.h_act.as_str().to_owned()))
+            .collect()
     }
 
     /// Returns a shared reference to the underlying [`Valve`].
@@ -375,6 +395,9 @@ impl Doors for ValveDoorController {
 }
 
 impl DoorController for ValveDoorController {
+    fn pending_approvals(&self) -> Vec<(ActionId, String)> {
+        self.pending_approval_pairs()
+    }
     fn reload_valve(&mut self, config: &crate::config::GatewayConfig) -> bool {
         use monoharness_valve::ValveMode;
         let mut next = self.valve.config().clone();
@@ -496,8 +519,7 @@ impl DoorController for ValveDoorController {
 
                 if params.approved {
                     if let Some(act) = outcome.action {
-                        self.approved_actions
-                            .insert(params.action_id.clone(), act);
+                        self.approved_actions.insert(params.action_id.clone(), act);
                     }
                 } else {
                     self.denial_receipts.insert(
@@ -507,7 +529,9 @@ impl DoorController for ValveDoorController {
                             capability_id: outcome.pending.capability_id.clone(),
                             outcome: ReceiptOutcome::Refused,
                             reason_code: Some("approval_denied".to_owned()),
-                            detail: Some("denied by owner via out-of-band approval/resolve".to_owned()),
+                            detail: Some(
+                                "denied by owner via out-of-band approval/resolve".to_owned(),
+                            ),
                             termination_reason: Some(TerminationReason::Normal),
                             progress: Some(0.0),
                             delivered_units: Some(0),
@@ -531,7 +555,9 @@ impl DoorController for ValveDoorController {
                     OpaquePayload::default(),
                 );
                 self.pending_events.push(ev);
-                Some(Err(Waist2Error::invalid_receipt_transition(err.reason_str())))
+                Some(Err(Waist2Error::invalid_receipt_transition(
+                    err.reason_str(),
+                )))
             }
         }
     }

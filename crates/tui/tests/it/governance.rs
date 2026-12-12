@@ -90,6 +90,7 @@ fn governance_activity_clears_backdrop_supports_mouse_click_wheel_scrollbar_and_
         })
         .collect();
     let _ = state.gov.apply(GovResponse {
+        soul_id: None,
         tag: GovTag::Activity,
         result: Ok(json!({ "rows": rows })),
     });
@@ -171,6 +172,7 @@ fn governance_approvals_policy_people_events_and_status_render_and_navigate() {
         match panel {
             Panel::Approvals => {
                 let _ = state.gov.apply(GovResponse {
+                    soul_id: None,
                     tag: GovTag::Approvals,
                     result: Ok(json!({
                         "approvals": [
@@ -204,6 +206,7 @@ fn governance_approvals_policy_people_events_and_status_render_and_navigate() {
             }
             Panel::People => {
                 let _ = state.gov.apply(GovResponse {
+                    soul_id: None,
                     tag: GovTag::People,
                     result: Ok(json!({
                         "configured_persons": [
@@ -216,6 +219,7 @@ fn governance_approvals_policy_people_events_and_status_render_and_navigate() {
             }
             Panel::Policy => {
                 let _ = state.gov.apply(GovResponse {
+                    soul_id: None,
                     tag: GovTag::Policy,
                     result: Ok(json!({
                         "valve_mode": "enforcing",
@@ -228,6 +232,7 @@ fn governance_approvals_policy_people_events_and_status_render_and_navigate() {
             }
             Panel::Events => {
                 let _ = state.gov.apply(GovResponse {
+                    soul_id: None,
                     tag: GovTag::Events,
                     result: Ok(json!({
                         "events": [
@@ -239,6 +244,7 @@ fn governance_approvals_policy_people_events_and_status_render_and_navigate() {
             }
             Panel::Status => {
                 let _ = state.gov.apply(GovResponse {
+                    soul_id: None,
                     tag: GovTag::Status,
                     result: Ok(json!({
                         "owner": {"pid": 1234, "mode": "hosting"},
@@ -255,8 +261,20 @@ fn governance_approvals_policy_people_events_and_status_render_and_navigate() {
             }
             Panel::Promises => {
                 let _ = state.gov.apply(GovResponse {
+                    soul_id: None,
                     tag: GovTag::Promises,
                     result: Ok(json!({ "promises": [] })),
+                });
+            }
+            Panel::Souls => {
+                let _ = state.gov.apply(GovResponse {
+                    soul_id: None,
+                    tag: GovTag::SoulsList,
+                    result: Ok(json!({
+                        "default_soul_id": "soul",
+                        "tenant_id": "tenant-local",
+                        "souls": []
+                    })),
                 });
             }
             Panel::Activity => unreachable!(),
@@ -284,6 +302,7 @@ fn policy_panel_renders_rule_toggles_from_policy_get_not_local_disk() {
     let mut state = make_app_state(&dir);
     let _ = state.open_gov(Panel::Policy);
     let _ = state.gov.apply(GovResponse {
+        soul_id: None,
         tag: GovTag::Policy,
         result: Ok(json!({
             "valve_mode": "enforcing",
@@ -322,6 +341,7 @@ fn people_panel_adds_owner_account_and_promotes_recent_guest_via_config_apply() 
 
     state.execute_slash_command("/people");
     let _ = state.gov.apply(GovResponse {
+        soul_id: None,
         tag: GovTag::People,
         result: Ok(json!({
             "configured_persons": [],
@@ -330,6 +350,7 @@ fn people_panel_adds_owner_account_and_promotes_recent_guest_via_config_apply() 
         })),
     });
     let _ = state.gov.apply(GovResponse {
+        soul_id: None,
         tag: GovTag::PeopleRecent,
         result: Ok(json!({
             "recent": [{
@@ -365,6 +386,7 @@ fn approvals_grant_confirm_and_lab_gated_replay_export_work() {
     // Open /approvals with one pending hold item.
     state.execute_slash_command("/approvals");
     let _ = state.gov.apply(GovResponse {
+        soul_id: None,
         tag: GovTag::Approvals,
         result: Ok(json!({
             "approvals": [{
@@ -399,6 +421,7 @@ fn approvals_grant_confirm_and_lab_gated_replay_export_work() {
     ));
     state.execute_slash_command("/events");
     let _ = state.gov.apply(GovResponse {
+        soul_id: None,
         tag: GovTag::Events,
         result: Ok(json!({
             "events": [{ "seq": 1, "kind": "turn.start", "actor": "per_owner", "detail": "ok" }],

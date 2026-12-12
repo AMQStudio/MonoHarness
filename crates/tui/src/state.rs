@@ -71,6 +71,10 @@ pub struct PendingApprovalCard {
     pub capability_id: String,
     pub summary: String,
     pub selected_approve: bool,
+    /// Owning soul for soul.manage approvals (None on legacy/default holds).
+    pub soul_id: Option<String>,
+    pub operation: Option<String>,
+    pub target_soul_id: Option<String>,
 }
 
 /// Slash command entry shown in the 2-column `/` autocomplete dropdown.
@@ -456,8 +460,14 @@ pub enum AppAction {
         state_epoch: u64,
         approved: bool,
     },
-    StartPlugin(String),
-    StopPlugin(String),
+    StartPlugin {
+        soul_id: Option<String>,
+        id: String,
+    },
+    StopPlugin {
+        soul_id: Option<String>,
+        id: String,
+    },
     PairPlugin(String),
     ToggleMouseCapture(bool),
     CompleteSetupWizard,
@@ -495,6 +505,23 @@ pub enum AppAction {
     },
     /// `/reset` modal gateway work (inventory loads and forget execution).
     Reset(crate::reset_modal::ResetAction),
+    /// Switch the selected soul (state switch + runtime scoped refresh).
+    SwitchSoul(String),
+    /// Souls registry operations (async; results arrive as SoulsEvent).
+    CreateSoul(crate::client::CreateSoulParams),
+    UpdateSoul(crate::client::UpdateSoulParams),
+    DeleteSoul(crate::client::DeleteSoulParams),
+    IssueGrant(crate::client::GrantSoulParams),
+    RevokeGrant(String),
+    SubmitDelegation(crate::client::SubmitDelegationParams),
+    CancelDelegation(String),
+    /// Apply a souls.list page fetched by a gov poll (selection still validated).
+    ApplySoulsPage(crate::client::SoulListPage),
+    /// Open settings on a tab for a specific soul (switches selection first).
+    OpenSettingsTab {
+        tab: crate::settings::SettingsTab,
+        soul_id: String,
+    },
 }
 
 /// Result of feeding one terminal event to [`TuiAppState::handle_terminal_event`].
@@ -569,6 +596,20 @@ pub struct TuiAppState {
     pub valve_mode: String,
     pub model_name: String,
     pub gateway_commands: Vec<CommandSpec>,
+    /// Current soul registry rows (empty in legacy/offline mode).
+    pub souls: Vec<crate::client::SoulSummary>,
+    pub souls_tenant_id: Option<String>,
+    pub default_soul_id: Option<String>,
+    /// Selected soul for chat routing (None = legacy single-soul implicit default).
+    pub selected_soul_id: Option<String>,
+    /// Visible notice when selection fell back to the default soul.
+    pub soul_notice: Option<String>,
+    /// True only when gateway status proves per-soul turn routing: an explicit
+    /// per_soul_turn_routing=true flag AND a souls registry entry for the default
+    /// soul. status.souls alone is NOT proof (legacy/default stays usable).
+    pub soul_scoping_supported: bool,
+    /// Last resolved soul.manage approval id, attached to the next idempotent retry.
+    pub last_resolved_soul_approval: Option<String>,
     pub toast: Option<ToastMessage>,
     pub should_quit: bool,
     pub paths: ResolvedPaths,
@@ -703,6 +744,13 @@ impl TuiAppState {
             valve_mode: gateway_cfg.valve.mode.clone(),
             model_name: gateway_cfg.model.model.clone(),
             gateway_commands: Vec::new(),
+            souls: Vec::new(),
+            souls_tenant_id: None,
+            default_soul_id: None,
+            selected_soul_id: None,
+            soul_notice: None,
+            soul_scoping_supported: false,
+            last_resolved_soul_approval: None,
             toast: None,
             should_quit: false,
             paths,
@@ -731,8 +779,328 @@ impl TuiAppState {
         app
     }
 
+    /// Ack/seen key for a promise id, namespaced by the selected soul (ids are
+    /// per-soul-log and may collide across souls).
+    pub fn promise_key(&self, id: &str) -> String {
+        format!(
+            "{}\u{1}{}",
+            self.selected_soul_id.as_deref().unwrap_or(""),
+            id
+        )
+    }
+
+    /// Selected soul row, if a registry page is loaded and contains it.
+    #[must_use]
+    pub fn selected_soul(&self) -> Option<&crate::client::SoulSummary> {
+        let id = self.selected_soul_id.as_deref()?;
+        self.souls.iter().find(|s| s.soul_id == id)
+    }
+
+    #[must_use]
+    pub fn is_selected_soul_default(&self) -> bool {
+        match (&self.selected_soul_id, &self.default_soul_id) {
+            (Some(a), Some(b)) => a == b,
+            (None, _) => true,
+            (Some(_), None) => false,
+        }
+    }
+
+    /// Display name for the selected soul (gateway_cfg name in legacy mode).
+    #[must_use]
+    pub fn selected_soul_display(&self) -> String {
+        self.selected_soul()
+            .map(|s| s.display_name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| self.gateway_cfg.soul.name.clone())
+    }
+
+    /// Actor id addressed in percepts for the selected soul (the registry soul_id
+    /// IS the Core soul actor id; legacy mode addresses "soul").
+    #[must_use]
+    pub fn selected_soul_actor(&self) -> String {
+        self.selected_soul_id
+            .clone()
+            .unwrap_or_else(|| "soul".to_owned())
+    }
+
+    /// Fail-closed send block for the selected soul, if any. A non-default soul is
+    /// routable only when the gateway proves per-soul scoping in status.
+    #[must_use]
+    pub fn soul_send_block(&self) -> Option<String> {
+        let id = self.selected_soul_id.as_ref()?;
+        if !self.souls.is_empty() && self.selected_soul().is_none() {
+            return Some(format!(
+                "Selected soul '{id}' no longer exists. Nothing was sent."
+            ));
+        }
+        if self.is_selected_soul_default() {
+            return None;
+        }
+        if !self.soul_scoping_supported {
+            return Some(format!(
+                "Soul '{}' is not routable yet: this gateway does not support per-soul scoping. Nothing was sent.",
+                self.selected_soul_display()
+            ));
+        }
+        if let Some(s) = self.selected_soul()
+            && !s.is_routable()
+        {
+            return Some(format!(
+                "Soul '{}' is {} and cannot receive turns. Nothing was sent.",
+                self.selected_soul_display(),
+                s.state
+            ));
+        }
+        None
+    }
+
+    /// Applies a souls.list page: binds legacy chats to the default soul, resolves the
+    /// persisted selection (fallback to default with a visible notice), activates its chat.
+    pub fn apply_souls_page(&mut self, page: crate::client::SoulListPage) {
+        self.souls_tenant_id = Some(page.tenant_id.clone()).filter(|t| !t.is_empty());
+        self.default_soul_id = Some(page.default_soul_id.clone());
+        self.souls = page.souls;
+        let default_id = page.default_soul_id.clone();
+        let legacy: Vec<String> = self
+            .chats
+            .chats
+            .iter()
+            .filter(|c| c.soul_id.is_none())
+            .map(|c| c.id.clone())
+            .collect();
+        for id in legacy {
+            self.chats.bind_chat_to_soul(&id, &default_id);
+        }
+        let wanted = self.prefs.selected_soul_id.clone();
+        let resolved = match &wanted {
+            Some(w)
+                if self
+                    .souls
+                    .iter()
+                    .any(|s| s.soul_id == *w && s.is_routable()) =>
+            {
+                Some(w.clone())
+            }
+            _ => Some(default_id.clone()),
+        };
+        if wanted.is_some() && resolved != wanted {
+            let fallback_name = self
+                .souls
+                .iter()
+                .find(|s| s.soul_id == default_id)
+                .map(|s| s.display_name.clone())
+                .unwrap_or_else(|| "Mono".to_owned());
+            self.soul_notice = Some(format!(
+                "Selected soul '{}' is unavailable - switched to {fallback_name}",
+                wanted.clone().unwrap_or_default()
+            ));
+        }
+        self.selected_soul_id = resolved.clone();
+        if self.prefs.selected_soul_id != resolved {
+            self.prefs.selected_soul_id = resolved.clone();
+            self.persist_prefs();
+        }
+        if let Some(id) = &resolved {
+            self.chats.ensure_active_chat_for_soul(id);
+        }
+        self.persist_chats();
+    }
+
+    /// Upserts one soul view into the registry rows.
+    pub fn upsert_soul_view(&mut self, view: &crate::client::SoulView) {
+        let row = view.summary();
+        if let Some(existing) = self.souls.iter_mut().find(|s| s.soul_id == row.soul_id) {
+            *existing = row;
+        } else {
+            self.souls.push(row);
+        }
+        if view.is_default {
+            self.default_soul_id = Some(view.soul_id.clone());
+        }
+    }
+
+    /// Pure-state soul switch (the runtime performs scoped fetches afterwards).
+    /// Blocked while a turn is running; transient surfaces never carry over.
+    pub fn try_switch_soul(&mut self, soul_id: &str) -> Result<(), String> {
+        if self.is_busy() {
+            return Err("Finish or cancel the current turn before switching souls".to_owned());
+        }
+        if self.selected_soul_id.as_deref() == Some(soul_id) {
+            return Ok(());
+        }
+        let Some(row) = self.souls.iter().find(|s| s.soul_id == soul_id).cloned() else {
+            return Err(format!("Soul '{soul_id}' not found"));
+        };
+        if !row.is_routable() {
+            return Err(format!(
+                "Soul '{}' is {} and cannot be selected for chat",
+                row.display_name, row.state
+            ));
+        }
+        self.selected_soul_id = Some(soul_id.to_owned());
+        self.prefs.selected_soul_id = Some(soul_id.to_owned());
+        self.persist_prefs();
+        self.chats.ensure_active_chat_for_soul(soul_id);
+        self.timelines
+            .entry(self.chats.active_chat_id.clone())
+            .or_default();
+        self.auto_scroll = true;
+        self.chat_scroll = 0;
+        self.pending_approval = None;
+        self.active_interaction = None;
+        self.conv.preview.resolve();
+        // Keep the subscription id: the pump unsubscribes it before resubscribing
+        // for the new soul (subscription_soul mismatch drives the resubscribe).
+        self.promises.clear();
+        self.promise_acks.clear();
+        self.promise_seen_fired.clear();
+        self.turn_effects = 0;
+        self.gov.on_soul_switch();
+        self.persist_chats();
+        Ok(())
+    }
+
+    /// Learns routing support from status: requires explicit per_soul_turn_routing=true
+    /// (top-level, under souls, or under capabilities) plus a souls registry entry.
+    pub fn apply_status_soul_hint(&mut self, status: &serde_json::Value) {
+        let entries = status.get("souls").and_then(|v| {
+            v.as_array()
+                .or_else(|| v.get("souls").and_then(serde_json::Value::as_array))
+        });
+        let Some(entries) = entries else {
+            self.soul_scoping_supported = false;
+            return;
+        };
+        // Explicit capability flag required: mere presence of status.souls (registry
+        // landed) must never unlock non-default routing before the dispatcher.
+        let routing_flag = status
+            .get("per_soul_turn_routing")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+            || status
+                .pointer("/souls/per_soul_turn_routing")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+            || status
+                .pointer("/capabilities/per_soul_turn_routing")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+        self.soul_scoping_supported = routing_flag
+            && self.default_soul_id.as_ref().is_some_and(|d| {
+                entries.iter().any(|e| {
+                    e.get("soul_id").and_then(serde_json::Value::as_str) == Some(d.as_str())
+                })
+            });
+        if self.soul_scoping_supported
+            && let Some(id) = self.selected_soul_id.clone()
+            && let Some(e) = entries
+                .iter()
+                .find(|e| e.get("soul_id").and_then(serde_json::Value::as_str) == Some(id.as_str()))
+        {
+            self.daily_token_budget = e
+                .pointer("/budget/limit")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(self.daily_token_budget)
+                .max(1);
+            self.daily_tokens_used = e
+                .pointer("/budget/used")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0);
+            if let Some(m) = e.get("model").and_then(serde_json::Value::as_str) {
+                self.model_name = m.to_owned();
+            }
+        }
+    }
+
+    /// Applies an async souls/grants/delegations result.
+    pub fn on_souls_event(&mut self, ev: crate::client::SoulsEvent) {
+        use crate::client::SoulsEvent;
+        match ev {
+            SoulsEvent::SoulCreated(view) => {
+                let name = view.display_name.clone();
+                let id = view.soul_id.clone();
+                self.upsert_soul_view(&view);
+                self.gov
+                    .souls_panel
+                    .refresh_souls(self.souls.clone(), self.default_soul_id.clone());
+                self.set_toast(format!("Created soul '{name}' ({id})"), false);
+            }
+            SoulsEvent::SoulUpdated(view) => {
+                self.upsert_soul_view(&view);
+                self.gov
+                    .souls_panel
+                    .refresh_souls(self.souls.clone(), self.default_soul_id.clone());
+                self.set_toast(format!("Updated soul '{}'", view.display_name), false);
+            }
+            SoulsEvent::SoulDeleted(view) => {
+                let was_selected = self.selected_soul_id.as_deref() == Some(view.soul_id.as_str());
+                self.upsert_soul_view(&view);
+                self.gov
+                    .souls_panel
+                    .refresh_souls(self.souls.clone(), self.default_soul_id.clone());
+                if was_selected && let Some(def) = self.default_soul_id.clone() {
+                    let _ = self.try_switch_soul(&def);
+                    self.set_toast(
+                        format!(
+                            "Soul deleted - switched to {}",
+                            self.selected_soul_display()
+                        ),
+                        false,
+                    );
+                } else {
+                    self.set_toast(format!("Deleted soul '{}'", view.display_name), false);
+                }
+            }
+            SoulsEvent::GrantIssued(g) => {
+                self.set_toast(
+                    format!(
+                        "Grant {} issued for {} (expires {})",
+                        g.grant_id, g.bot_soul_id, g.expires_at_ms
+                    ),
+                    false,
+                );
+                self.gov.souls_panel.grants.push(g);
+            }
+            SoulsEvent::GrantRevoked(id) => {
+                self.set_toast(format!("Grant {id} revoked"), false);
+                if let Some(g) = self
+                    .gov
+                    .souls_panel
+                    .grants
+                    .iter_mut()
+                    .find(|g| g.grant_id == id)
+                {
+                    g.revoked = true;
+                }
+            }
+            SoulsEvent::DelegationSubmitted(task) => {
+                self.set_toast(
+                    format!("Delegation {} queued ({})", task.task_id, task.state),
+                    false,
+                );
+                self.gov.souls_panel.upsert_task(task);
+            }
+            SoulsEvent::DelegationCancelled(task) => {
+                self.set_toast(format!("Delegation {} cancelled", task.task_id), false);
+                self.gov.souls_panel.upsert_task(task);
+            }
+            SoulsEvent::OpFailed { op, code, message } => {
+                let label = crate::client::souls_error_label(code);
+                self.set_toast(format!("{op} failed: {label} - {message}"), true);
+                self.gov.souls_panel.notice = Some(format!("{op} failed ({code}): {message}"));
+            }
+        }
+    }
+
     /// Updates the inline [`ActiveInteractionCard`] from Gateway's `interactions.list` snapshot.
     pub fn sync_interactions(&mut self, sessions: &[monoharness_gateway::InteractionSession]) {
+        if self.selected_soul_id.is_some()
+            && !self.is_selected_soul_default()
+            && !self.soul_scoping_supported
+        {
+            self.active_interaction = None;
+            return;
+        }
         if let Some(open) = sessions.iter().find(|s| s.state.is_open()) {
             match &mut self.active_interaction {
                 Some(card) => card.sync_session(open.clone()),
@@ -917,10 +1285,26 @@ impl TuiAppState {
     /// Maps a promise to a local chat: first stored chat whose `place_id`
     /// is among the promise's places. `None` = unmapped (global surface).
     fn promise_chat_id(&self, item: &monoharness_gateway::PromiseListItem) -> Option<String> {
+        let by_place =
+            |c: &crate::config::LocalChatEntry| item.places.iter().any(|p| p == &c.place_id);
         self.chats
             .chats
             .iter()
-            .find(|c| item.places.iter().any(|p| p == &c.place_id))
+            .find(|c| {
+                by_place(c)
+                    && (self.selected_soul_id.is_none()
+                        || c.soul_id.as_deref() == self.selected_soul_id.as_deref())
+            })
+            .or_else(|| {
+                // Never map another soul's promise onto this soul's chat when
+                // places collide across souls; unbound legacy chats match only
+                // in legacy (no-selection) mode.
+                if self.selected_soul_id.is_some() {
+                    None
+                } else {
+                    self.chats.chats.iter().find(|c| by_place(c))
+                }
+            })
             .map(|c| c.id.clone())
     }
 
@@ -930,22 +1314,25 @@ impl TuiAppState {
         &mut self,
         items: Vec<monoharness_gateway::PromiseListItem>,
     ) -> Vec<String> {
-        let present: BTreeSet<&str> = items.iter().map(|i| i.id.as_str()).collect();
-        self.promise_acks.retain(|id| present.contains(id.as_str()));
-        self.promise_seen_fired
-            .retain(|id| present.contains(id.as_str()));
+        let present: std::collections::BTreeSet<String> =
+            items.iter().map(|i| self.promise_key(&i.id)).collect();
+        self.promise_acks.retain(|id| present.contains(id));
+        self.promise_seen_fired.retain(|id| present.contains(id));
         let mut newly = Vec::new();
         for item in &items {
             if item.overdue
-                && !self.promise_seen_fired.contains(&item.id)
-                && !self.promise_acks.contains(&item.id)
+                && !self
+                    .promise_seen_fired
+                    .contains(&self.promise_key(&item.id))
+                && !self.promise_acks.contains(&self.promise_key(&item.id))
             {
                 newly.push(item.condition.clone());
             }
         }
         for item in &items {
             if item.overdue {
-                self.promise_seen_fired.insert(item.id.clone());
+                let key = self.promise_key(&item.id);
+                self.promise_seen_fired.insert(key);
             }
         }
         self.promises = items;
@@ -958,7 +1345,7 @@ impl TuiAppState {
         let mut out: std::collections::BTreeMap<String, (usize, u64)> =
             std::collections::BTreeMap::new();
         for item in &self.promises {
-            if !item.overdue || self.promise_acks.contains(&item.id) {
+            if !item.overdue || self.promise_acks.contains(&self.promise_key(&item.id)) {
                 continue;
             }
             if let Some(chat_id) = self.promise_chat_id(item) {
@@ -999,7 +1386,9 @@ impl TuiAppState {
         self.promises
             .iter()
             .filter(|i| {
-                i.overdue && !self.promise_acks.contains(&i.id) && self.promise_chat_id(i).is_none()
+                i.overdue
+                    && !self.promise_acks.contains(&self.promise_key(&i.id))
+                    && self.promise_chat_id(i).is_none()
             })
             .count()
     }
@@ -1010,7 +1399,7 @@ impl TuiAppState {
             .promises
             .iter()
             .filter(|i| i.overdue && self.promise_chat_id(i).as_deref() == Some(chat_id))
-            .map(|i| i.id.clone())
+            .map(|i| self.promise_key(&i.id))
             .collect();
         self.promise_acks.extend(ids);
     }
@@ -1149,7 +1538,7 @@ impl TuiAppState {
                 timestamp_ms,
             } => Some(StoredChatMessagePreview {
                 role: "assistant".to_owned(),
-                sender: self.gateway_cfg.soul.name.clone(),
+                sender: self.selected_soul_display(),
                 text_preview: text.clone(),
                 timestamp_ms: *timestamp_ms,
                 duration_ms: *duration_ms,
@@ -1247,8 +1636,31 @@ impl TuiAppState {
                 name: "chats".to_owned(),
                 usage: "/chats".to_owned(),
                 description: "Search and switch between local chats".to_owned(),
-                current_value: Some(format!("{} chats", self.chats.chats.len())),
+                current_value: Some(format!(
+                    "{} chats",
+                    self.chats
+                        .chats
+                        .iter()
+                        .filter(|c| {
+                            self.selected_soul_id.is_none()
+                                || c.soul_id.as_deref() == self.selected_soul_id.as_deref()
+                        })
+                        .count()
+                )),
                 icon: "≡",
+                lab_only: false,
+                from_plugin: None,
+            },
+            SlashCommandItem {
+                name: "souls".to_owned(),
+                usage: "/souls".to_owned(),
+                description: "Souls: list, switch, create, configure, delete, grants, delegations"
+                    .to_owned(),
+                current_value: self
+                    .selected_soul_id
+                    .as_ref()
+                    .map(|_| self.selected_soul_display()),
+                icon: "Ψ",
                 lab_only: false,
                 from_plugin: None,
             },
@@ -2625,7 +3037,11 @@ impl TuiAppState {
             .chats
             .chats
             .iter()
-            .find(|c| places.iter().any(|p| p == &c.place_id))
+            .find(|c| {
+                places.iter().any(|p| p == &c.place_id)
+                    && (self.selected_soul_id.is_none()
+                        || c.soul_id.as_deref() == self.selected_soul_id.as_deref())
+            })
             .map(|c| c.id.clone());
         match chat_id {
             Some(id) => {
@@ -2650,6 +3066,8 @@ impl TuiAppState {
 
     pub fn open_gov(&mut self, panel: crate::views::Panel) -> Vec<AppAction> {
         self.gov.lab_mode = self.lab_mode;
+        self.gov.selected_soul_id = self.selected_soul_id.clone();
+        self.gov.soul_scoping_supported = self.soul_scoping_supported;
         self.gov.status.link = self.gateway_link.clone();
         self.gov.promises.strings = self.strings();
         self.gov.promises.utc_offset_minutes = self.utc_offset_minutes;
@@ -2730,6 +3148,7 @@ impl TuiAppState {
             "/events" => self.open_gov(crate::views::Panel::Events),
             "/status" => self.open_gov(crate::views::Panel::Status),
             "/promises" => self.open_gov(crate::views::Panel::Promises),
+            "/souls" => self.open_gov(crate::views::Panel::Souls),
             "/doctor" => vec![AppAction::RunDoctor],
             "/reload" => vec![AppAction::ReloadConfig],
             "/retry" => {
@@ -2865,7 +3284,10 @@ impl TuiAppState {
             "/new" => {
                 let arg = rest.trim();
                 let name = (!arg.is_empty()).then_some(arg);
-                let created_id = self.chats.create_chat(name).id.clone();
+                let created_id = match self.selected_soul_id.clone() {
+                    Some(sid) => self.chats.create_chat_for_soul(&sid, name),
+                    None => self.chats.create_chat(name).id.clone(),
+                };
                 self.timelines.entry(created_id).or_default();
                 self.auto_scroll = true;
                 self.chat_scroll = 0;
@@ -2984,7 +3406,7 @@ impl TuiAppState {
                 if !members.contains(&self.lab_session.current_actor) {
                     members.push(self.lab_session.current_actor.clone());
                 }
-                members.push(ActorId::new("soul"));
+                members.push(ActorId::new(self.selected_soul_actor()));
                 self.lab_session.place = PlaceId::new(room);
                 self.lab_session.audience = Audience::new(members);
                 self.lab_session.is_group = true;
@@ -3013,8 +3435,10 @@ impl TuiAppState {
                         self.lab_session.known_actors.insert(a.as_str().to_owned());
                         a
                     };
-                self.lab_session.audience =
-                    Audience::new([self.lab_session.current_actor.clone(), ActorId::new("soul")]);
+                self.lab_session.audience = Audience::new([
+                    self.lab_session.current_actor.clone(),
+                    ActorId::new(self.selected_soul_actor()),
+                ]);
                 self.set_toast(
                     format!(
                         "Switched to 1:1 DM as {}",
@@ -3488,6 +3912,9 @@ impl TuiAppState {
                     .promises
                     .select_row(row_idx, visible, self.gov.now());
             }
+            Some(crate::views::Panel::Souls) => {
+                self.gov.souls_panel.select_row(row_idx);
+            }
             None => {}
         }
     }
@@ -3590,6 +4017,23 @@ impl TuiAppState {
                             self.gov.promises.nav.selected =
                                 self.gov.promises.nav.selected.clamp(off, end);
                         }
+                        Some(crate::views::Panel::Souls) => match self.gov.souls_panel.focus {
+                            crate::views::souls::SoulsFocus::Souls => {
+                                self.gov.souls_panel.nav_soul.offset = off;
+                                self.gov.souls_panel.nav_soul.selected =
+                                    self.gov.souls_panel.nav_soul.selected.clamp(off, end);
+                            }
+                            crate::views::souls::SoulsFocus::Tasks => {
+                                self.gov.souls_panel.nav_task.offset = off;
+                                self.gov.souls_panel.nav_task.selected =
+                                    self.gov.souls_panel.nav_task.selected.clamp(off, end);
+                            }
+                            crate::views::souls::SoulsFocus::Grants => {
+                                self.gov.souls_panel.nav_grant.offset = off;
+                                self.gov.souls_panel.nav_grant.selected =
+                                    self.gov.souls_panel.nav_grant.selected.clamp(off, end);
+                            }
+                        },
                         None => {}
                     }
                 }
@@ -3673,11 +4117,17 @@ impl TuiAppState {
         match state {
             Some(PluginUiState::Running | PluginUiState::Starting) => {
                 self.set_plugin_state(pid, PluginUiState::Stopping);
-                vec![AppAction::StopPlugin(pid.to_owned())]
+                vec![AppAction::StopPlugin {
+                    soul_id: self.selected_soul_id.clone(),
+                    id: pid.to_owned(),
+                }]
             }
             Some(_) => {
                 self.set_plugin_state(pid, PluginUiState::Starting);
-                vec![AppAction::StartPlugin(pid.to_owned())]
+                vec![AppAction::StartPlugin {
+                    soul_id: self.selected_soul_id.clone(),
+                    id: pid.to_owned(),
+                }]
             }
             None => Vec::new(),
         }

@@ -222,10 +222,13 @@ fn live_config_snapshot_and_mouse_scroll_and_tab_clicks_work_cleanly() {
     state.open_settings_at(SettingsTab::Valve);
 
     // Live ConfigLoaded snapshot updates Valve & RBAC without touching local disk.
-    state.on_settings_event(SettingsEvent::ConfigLoaded(json!({
-        "path": "/remote/monoharness.toml",
-        "toml": "version = 1\n[valve]\nguest_access = true\nquiet_hours = true\n"
-    })));
+    state.on_settings_event(SettingsEvent::ConfigLoaded {
+        soul_id: None,
+        value: json!({
+            "path": "/remote/monoharness.toml",
+            "toml": "version = 1\n[valve]\nguest_access = true\nquiet_hours = true\n"
+        }),
+    });
     assert!(state.gateway_cfg.valve.guest_access);
     assert!(state.gateway_cfg.valve.quiet_hours);
 
@@ -289,13 +292,20 @@ fn every_config_key_has_a_settings_row_editor_or_documented_exclusion() {
         show_advanced: true,
         config_raw: state.config_snapshot_toml.as_ref(),
     };
-    let row_ids: Vec<String> = all_settings_rows(&ctx).into_iter().map(|(_, r)| r.id).collect();
+    let row_ids: Vec<String> = all_settings_rows(&ctx)
+        .into_iter()
+        .map(|(_, r)| r.id)
+        .collect();
     let exclusions = schema_exclusions(&state.config_schema);
     let mut keys: Vec<String> = monoharness_gateway::config_keys::CONFIG_KEYS
         .iter()
         .map(|k| (*k).to_owned())
         .collect();
-    keys.extend(monoharness_gateway::config_keys::SECRET_KEYS.iter().map(|k| (*k).to_owned()));
+    keys.extend(
+        monoharness_gateway::config_keys::SECRET_KEYS
+            .iter()
+            .map(|k| (*k).to_owned()),
+    );
     keys.extend(tui_keys());
 
     let mut missing = Vec::new();
@@ -314,16 +324,23 @@ fn every_config_key_has_a_settings_row_editor_or_documented_exclusion() {
             .iter()
             .any(|d| d.key == *key && d.managed_by_view.is_some());
         let covered = expanded.iter().all(|k| {
-            row_ids.iter().any(|id| id == k || id == &k.replace("secrets.", ""))
+            row_ids
+                .iter()
+                .any(|id| id == k || id == &k.replace("secrets.", ""))
                 || row_ids.iter().any(|id| id == &format!("secrets.{k}"))
         }) || managed_by_hub
-            || exclusions.iter().any(|e| e.key == *key && !e.reason.trim().is_empty())
+            || exclusions
+                .iter()
+                .any(|e| e.key == *key && !e.reason.trim().is_empty())
             || row_ids.iter().any(|id| key.starts_with(&format!("{id}.")));
         if !covered {
             missing.push(key.clone());
         }
     }
-    assert!(missing.is_empty(), "config keys lacking row/editor/exclusion: {missing:?}");
+    assert!(
+        missing.is_empty(),
+        "config keys lacking row/editor/exclusion: {missing:?}"
+    );
 }
 
 #[test]
@@ -338,7 +355,10 @@ fn patch_to_file_preserves_comments_writes_bak_and_keybindings_help_and_conv_pre
     )
     .expect("patch applied");
     let raw = std::fs::read_to_string(&state.paths.config_path).unwrap();
-    assert!(raw.contains("# user comment") && raw.contains("quiet_hours = true"), "{raw}");
+    assert!(
+        raw.contains("# user comment") && raw.contains("quiet_hours = true"),
+        "{raw}"
+    );
     assert!(state.paths.config_path.with_extension("toml.bak").exists());
 
     // Invalid range is rejected cleanly without corrupting file.
@@ -374,6 +394,7 @@ fn patch_to_file_preserves_comments_writes_bak_and_keybindings_help_and_conv_pre
 
     // Restart-required keys returned by config.apply surface an explicit restart toast.
     state.on_settings_event(SettingsEvent::Done {
+        soul_id: None,
         ok: "Saved runtime.action_timeout_ms".to_owned(),
         restart_required: vec!["runtime.action_timeout_ms".to_owned()],
         result: Ok(()),
@@ -390,11 +411,18 @@ fn patch_to_file_preserves_comments_writes_bak_and_keybindings_help_and_conv_pre
 fn two_tier_primary_advanced_toggle_and_plugin_tiers_work_via_keyboard_and_mouse() {
     let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("temp dir");
     let mut state = make_state(&dir);
-    assert!(!state.settings.show_advanced, "show_advanced must default to false");
+    assert!(
+        !state.settings.show_advanced,
+        "show_advanced must default to false"
+    );
 
     // 1. Default Soul & Brain tab shows Primary soul basics and hides Advanced knobs.
     state.open_settings_at(SettingsTab::SoulBrain);
-    let soul_primary: Vec<String> = state.visible_settings_rows().into_iter().map(|r| r.id).collect();
+    let soul_primary: Vec<String> = state
+        .visible_settings_rows()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
     assert!(soul_primary.contains(&"soul.name".to_owned()));
     assert!(soul_primary.contains(&"soul.language".to_owned()));
     assert!(soul_primary.contains(&"soul.timezone".to_owned()));
@@ -403,7 +431,11 @@ fn two_tier_primary_advanced_toggle_and_plugin_tiers_work_via_keyboard_and_mouse
 
     // 2. Default Model tab hides output_limit_param and usage_paths.
     state.open_settings_at(SettingsTab::Model);
-    let model_primary: Vec<String> = state.visible_settings_rows().into_iter().map(|r| r.id).collect();
+    let model_primary: Vec<String> = state
+        .visible_settings_rows()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
     assert!(model_primary.contains(&"model.provider".to_owned()));
     assert!(model_primary.contains(&"model.model".to_owned()));
     assert!(model_primary.contains(&"model.daily_token_budget".to_owned()));
@@ -412,29 +444,80 @@ fn two_tier_primary_advanced_toggle_and_plugin_tiers_work_via_keyboard_and_mouse
 
     // 3. Default Runtime tab hides runtime.action_timeout_ms.
     state.open_settings_at(SettingsTab::Runtime);
-    let rt_primary: Vec<String> = state.visible_settings_rows().into_iter().map(|r| r.id).collect();
+    let rt_primary: Vec<String> = state
+        .visible_settings_rows()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
     assert!(!rt_primary.contains(&"runtime.action_timeout_ms".to_owned()));
 
     // 4. Default Plugins tab shows Production presets and hides Experimental presets.
     state.open_settings_at(SettingsTab::Plugins);
-    let plg_primary: Vec<String> = state.visible_settings_rows().into_iter().map(|r| r.id).collect();
-    for prod in ["plugin.telegram", "plugin.whatsapp", "plugin.web-search", "plugin.workspace", "plugin.pdf-reader", "plugin.mcp-bridge", "plugin.cli"] {
-        assert!(plg_primary.contains(&prod.to_owned()), "expected Production preset {prod}");
+    let plg_primary: Vec<String> = state
+        .visible_settings_rows()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    for prod in [
+        "plugin.telegram",
+        "plugin.whatsapp",
+        "plugin.web-search",
+        "plugin.workspace",
+        "plugin.mcp-bridge",
+    ] {
+        assert!(
+            plg_primary.contains(&prod.to_owned()),
+            "expected Production preset {prod}"
+        );
     }
-    for exp in ["plugin.a2a-bridge", "plugin.ros2-bridge", "plugin.voice", "plugin.sim-actuator"] {
-        assert!(!plg_primary.contains(&exp.to_owned()), "Experimental preset {exp} must be hidden by default");
+    // pdf-reader merged into the workspace preset (gateway plugin_presets):
+    // it must not appear as its own Production preset row any more.
+    assert!(
+        !plg_primary.contains(&"plugin.pdf-reader".to_owned()),
+        "merged pdf-reader must not appear as its own preset"
+    );
+    assert!(
+        !plg_primary.contains(&"plugin.cli".to_owned()),
+        "merged cli must not appear as its own preset"
+    );
+    for exp in [
+        "plugin.a2a-bridge",
+        "plugin.ros2-bridge",
+        "plugin.voice",
+        "plugin.sim-actuator",
+    ] {
+        assert!(
+            !plg_primary.contains(&exp.to_owned()),
+            "Experimental preset {exp} must be hidden by default"
+        );
     }
 
     // 5. Pressing 'a' toggles Show Advanced ON and reveals Experimental plugins & Advanced settings.
     state.handle_key_event(key_press(KeyCode::Char('a'), KeyModifiers::NONE));
     assert!(state.settings.show_advanced);
-    let plg_adv: Vec<String> = state.visible_settings_rows().into_iter().map(|r| r.id).collect();
-    for exp in ["plugin.a2a-bridge", "plugin.ros2-bridge", "plugin.voice", "plugin.sim-actuator"] {
-        assert!(plg_adv.contains(&exp.to_owned()), "Experimental preset {exp} must appear when Show Advanced is ON");
+    let plg_adv: Vec<String> = state
+        .visible_settings_rows()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    for exp in [
+        "plugin.a2a-bridge",
+        "plugin.ros2-bridge",
+        "plugin.voice",
+        "plugin.sim-actuator",
+    ] {
+        assert!(
+            plg_adv.contains(&exp.to_owned()),
+            "Experimental preset {exp} must appear when Show Advanced is ON"
+        );
     }
 
     state.open_settings_at(SettingsTab::SoulBrain);
-    let soul_adv: Vec<String> = state.visible_settings_rows().into_iter().map(|r| r.id).collect();
+    let soul_adv: Vec<String> = state
+        .visible_settings_rows()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
     assert!(soul_adv.contains(&"soul.seed".to_owned()));
     assert!(soul_adv.contains(&"embed.dim_d".to_owned()));
 
@@ -467,7 +550,11 @@ fn two_tier_primary_advanced_toggle_and_plugin_tiers_work_via_keyboard_and_mouse
     let (bx, by) = btn_coord.expect("Show Advanced toggle button hit rect");
     let _ = state.handle_settings_mouse(mouse_click(bx, by), &hitmap);
     assert!(!state.settings.show_advanced);
-    let soul_primary_again: Vec<String> = state.visible_settings_rows().into_iter().map(|r| r.id).collect();
+    let soul_primary_again: Vec<String> = state
+        .visible_settings_rows()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
     assert!(!soul_primary_again.contains(&"soul.seed".to_owned()));
 }
 
@@ -505,7 +592,10 @@ fn slash_search_and_ctrl_k_palette_auto_reveal_advanced_settings_and_render_appl
         state.handle_key_event(key_press(KeyCode::Char(c), KeyModifiers::NONE));
     }
     let hits = state.visible_settings_rows();
-    assert!(hits.iter().any(|r| r.id == "soul.seed"), "expected soul.seed in / search hits: {hits:?}");
+    assert!(
+        hits.iter().any(|r| r.id == "soul.seed"),
+        "expected soul.seed in / search hits: {hits:?}"
+    );
     harness.draw_with(|area, buf| {
         hit.clear();
         state.render_settings_overlay(area, buf, &palette, &mut hit);
@@ -518,7 +608,12 @@ fn slash_search_and_ctrl_k_palette_auto_reveal_advanced_settings_and_render_appl
     assert!(state.settings.open);
     assert!(state.settings.search_query.is_empty());
     assert!(!state.settings.show_advanced);
-    assert!(!state.visible_settings_rows().iter().any(|r| r.id == "soul.seed"));
+    assert!(
+        !state
+            .visible_settings_rows()
+            .iter()
+            .any(|r| r.id == "soul.seed")
+    );
 
     // 3. With Show Advanced OFF, Ctrl+K typing 'usage_paths' and pressing Enter opens /settings
     //    directly on that Advanced row with show_advanced auto-revealed.
@@ -531,10 +626,17 @@ fn slash_search_and_ctrl_k_palette_auto_reveal_advanced_settings_and_render_appl
     }
     state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
     assert!(state.settings.open);
-    assert!(state.settings.show_advanced, "Ctrl+K jump to Advanced setting must auto-reveal Advanced");
+    assert!(
+        state.settings.show_advanced,
+        "Ctrl+K jump to Advanced setting must auto-reveal Advanced"
+    );
     assert_eq!(state.settings.tab, SettingsTab::Model);
     let sel_row = &state.visible_settings_rows()[state.settings.selected_index];
-    assert!(sel_row.id.starts_with("model.usage_paths."), "unexpected selected row: {}", sel_row.id);
+    assert!(
+        sel_row.id.starts_with("model.usage_paths."),
+        "unexpected selected row: {}",
+        sel_row.id
+    );
 }
 
 #[test]
@@ -565,15 +667,32 @@ fn typed_editors_and_dynamic_schema_descriptor_work_without_hand_coded_rows() {
         .find(|r| r.id == "soul.dynamic_flag")
         .expect("dynamic schema descriptor must auto-appear");
     assert_eq!(dyn_row.label, "Dynamic Flag (soul.dynamic_flag)");
-    assert_eq!(dyn_row.description, "Auto-discovered flag from config.schema.");
+    assert_eq!(
+        dyn_row.description,
+        "Auto-discovered flag from config.schema."
+    );
     assert_eq!(dyn_row.apply_mode, Some(ApplyMode::Live));
 
     // 2. Masked Secret with Ctrl+R reveal toggles mask state on schema-backed Secret descriptor.
     state.open_settings_row(SettingsTab::Providers, "embed_api_key");
     state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(state.settings.editing.as_ref().expect("secret editor").masked);
+    assert!(
+        state
+            .settings
+            .editing
+            .as_ref()
+            .expect("secret editor")
+            .masked
+    );
     state.handle_key_event(key_press(KeyCode::Char('r'), KeyModifiers::CONTROL));
-    assert!(!state.settings.editing.as_ref().expect("secret editor").masked);
+    assert!(
+        !state
+            .settings
+            .editing
+            .as_ref()
+            .expect("secret editor")
+            .masked
+    );
     state.handle_key_event(key_press(KeyCode::Esc, KeyModifiers::NONE));
 
     // 3. Number range check rejects out-of-range value cleanly.
@@ -584,7 +703,10 @@ fn typed_editors_and_dynamic_schema_descriptor_work_without_hand_coded_rows() {
     edit.input.set_value("999999");
     state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
     assert!(
-        state.toast.as_ref().is_some_and(|t| t.is_error && t.text.contains("1..=60000")),
+        state
+            .toast
+            .as_ref()
+            .is_some_and(|t| t.is_error && t.text.contains("1..=60000")),
         "expected range error toast, got: {:?}",
         state.toast
     );
@@ -592,35 +714,48 @@ fn typed_editors_and_dynamic_schema_descriptor_work_without_hand_coded_rows() {
     // 4. List reorder works via ItemEditor on schema-backed List setting (embed.args).
     state.open_settings_row(SettingsTab::SoulBrain, "embed.args");
     state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(state.settings.items.is_some(), "expected list ItemEditor for embed.args");
+    assert!(
+        state.settings.items.is_some(),
+        "expected list ItemEditor for embed.args"
+    );
     state.handle_key_event(key_press(KeyCode::Esc, KeyModifiers::NONE));
 
     // 5. Guided plugin install uses unified Gateway build_hint when binary is missing.
-    state.config_schema.plugin_presets.push(monoharness_gateway::PluginPreset {
-        id: "missing-test-plugin".to_owned(),
-        display_name: "Missing Test".to_owned(),
-        description: "Test preset".to_owned(),
-        kind: monoharness_gateway::PluginKind::Capability,
-        tier: monoharness_gateway::PluginTier::Production,
-        binary: "definitely-nonexistent-monoharness-bin".to_owned(),
-        default_args: Vec::new(),
-        dependencies: Vec::new(),
-        optional_dependencies: Vec::new(),
-        secret_hints: Vec::new(),
-        needs_pairing: false,
-        build_hint: "cargo build -p missing-test-plugin".to_owned(),
-    });
+    state
+        .config_schema
+        .plugin_presets
+        .push(monoharness_gateway::PluginPreset {
+            id: "missing-test-plugin".to_owned(),
+            display_name: "Missing Test".to_owned(),
+            description: "Test preset".to_owned(),
+            kind: monoharness_gateway::PluginKind::Capability,
+            tier: monoharness_gateway::PluginTier::Production,
+            binary: "definitely-nonexistent-monoharness-bin".to_owned(),
+            default_args: Vec::new(),
+            dependencies: Vec::new(),
+            optional_dependencies: Vec::new(),
+            secret_hints: Vec::new(),
+            needs_pairing: false,
+            build_hint: "cargo build -p missing-test-plugin".to_owned(),
+        });
     state.refresh_plugins_from_config();
     state.open_settings_row(SettingsTab::Plugins, "plugin.missing-test-plugin");
     state.handle_key_event(key_press(KeyCode::Char('i'), KeyModifiers::NONE));
-    let flow = state.settings.install.as_ref().expect("install flow opened");
+    let flow = state
+        .settings
+        .install
+        .as_ref()
+        .expect("install flow opened");
     assert!(flow.command.is_none());
     assert!(flow.hint.contains("cargo build -p missing-test-plugin"));
     state.handle_key_event(key_press(KeyCode::Esc, KeyModifiers::NONE));
 
     // Confirmed remove asks before removing.
     state.handle_key_event(key_press(KeyCode::Char('d'), KeyModifiers::NONE));
-    assert!(state.settings.confirm.is_some(), "remove must ask confirmation first");
+    assert!(
+        state.settings.confirm.is_some(),
+        "remove must ask confirmation first"
+    );
     state.handle_key_event(key_press(KeyCode::Char('n'), KeyModifiers::NONE));
     assert!(state.settings.confirm.is_none());
 }
@@ -640,7 +775,11 @@ fn offline_gateway_locks_runtime_tabs_and_keeps_appearance_and_providers_editabl
         hit.clear();
         state.render_settings_overlay(area, buf, &palette, &mut hit);
     });
-    assert!(!harness.rect_text(hit.settings_area).contains("Gateway offline (read-only)"));
+    assert!(
+        !harness
+            .rect_text(hit.settings_area)
+            .contains("Gateway offline (read-only)")
+    );
     let before_mouse = state.prefs.mouse_support;
     state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
     assert_ne!(state.prefs.mouse_support, before_mouse);
@@ -651,9 +790,16 @@ fn offline_gateway_locks_runtime_tabs_and_keeps_appearance_and_providers_editabl
         hit.clear();
         state.render_settings_overlay(area, buf, &palette, &mut hit);
     });
-    assert!(!harness.rect_text(hit.settings_area).contains("Gateway offline (read-only)"));
+    assert!(
+        !harness
+            .rect_text(hit.settings_area)
+            .contains("Gateway offline (read-only)")
+    );
     state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(state.wizard.is_some(), "Setup Wizard must open from offline Providers tab");
+    assert!(
+        state.wizard.is_some(),
+        "Setup Wizard must open from offline Providers tab"
+    );
     state.wizard = None;
 
     // 3. Gateway-runtime tabs render the offline banner and block edits with a calm non-error toast.
@@ -670,10 +816,19 @@ fn offline_gateway_locks_runtime_tabs_and_keeps_appearance_and_providers_editabl
         });
         harness.assert_text_in_rect(hit.settings_area, "Gateway offline (read-only)");
         state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
-        assert!(state.settings.editing.is_none(), "{row_id} must stay locked offline");
-        assert!(state.settings.selector.is_none(), "{row_id} selector must stay locked offline");
+        assert!(
+            state.settings.editing.is_none(),
+            "{row_id} must stay locked offline"
+        );
+        assert!(
+            state.settings.selector.is_none(),
+            "{row_id} selector must stay locked offline"
+        );
         let toast = state.toast.as_ref().expect("calm offline notice toast");
-        assert!(!toast.is_error, "offline lock toast must not be an error: {toast:?}");
+        assert!(
+            !toast.is_error,
+            "offline lock toast must not be an error: {toast:?}"
+        );
         assert!(toast.text.contains("Gateway offline"), "{toast:?}");
     }
 
@@ -685,5 +840,9 @@ fn offline_gateway_locks_runtime_tabs_and_keeps_appearance_and_providers_editabl
         hit.clear();
         state.render_settings_overlay(area, buf, &palette, &mut hit);
     });
-    assert!(!harness.rect_text(hit.settings_area).contains("Gateway offline (read-only)"));
+    assert!(
+        !harness
+            .rect_text(hit.settings_area)
+            .contains("Gateway offline (read-only)")
+    );
 }

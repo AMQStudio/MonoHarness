@@ -1,0 +1,1926 @@
+//! Multi-soul registry and delegation ledger (slice 1 of multi-soul-per-process).
+//!
+//! Software-boundary scoping only: soul ids, routing, and ACL checks here do NOT
+//! provide confidentiality against same-UID plugin code (see OpenSpec design
+//! Decision 7). Slice 1 runs on the owner admin socket (peer-authenticated),
+//! so the trusted requester for souls/delegations calls is the human owner;
+//! bot-envelope authentication arrives with the dispatcher slice. Delegations
+//! to the default soul are delivered through the existing turn path; tasks to
+//! other registered souls stay queued with routable=false until then (never
+//! reported as delivered).
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::owner::AdminError;
+
+pub const ERR_SOUL_NOT_FOUND: i32 = -32010;
+pub const ERR_SOUL_FORBIDDEN: i32 = -32011;
+pub const ERR_SOUL_BOUND: i32 = -32012;
+pub const ERR_TENANT_MISMATCH: i32 = -32013;
+pub const ERR_DEFAULT_UNDELETABLE: i32 = -32014;
+pub const ERR_GRANT_STALE: i32 = -32015;
+pub const ERR_TASK_NOT_FOUND: i32 = -32020;
+
+pub const MAX_SOULS_PER_TENANT: usize = 8;
+pub const CREATE_RATE_PER_HOUR: u64 = 6;
+pub const MAX_DELEGATION_DEPTH: u64 = 3;
+pub const DEFAULT_SOUL_ID: &str = "soul";
+const MAX_MESSAGE_BYTES: usize = 1_000_000;
+
+fn err(code: i32, msg: String) -> AdminError {
+    AdminError::new(code, msg)
+}
+
+fn canonical_json(v: &Value) -> Value {
+    match v {
+        Value::Object(map) => {
+            let mut sorted = serde_json::Map::new();
+            let mut keys: Vec<String> = map.keys().cloned().collect();
+            keys.sort();
+            for k in keys {
+                sorted.insert(k.clone(), canonical_json(&map[&k]));
+            }
+            Value::Object(sorted)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(canonical_json).collect()),
+        other => other.clone(),
+    }
+}
+
+fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
+    let mut kept = serde_json::Map::new();
+    let mut dropped: Vec<String> = Vec::new();
+    let wellformed = |s: &str, max: usize, extra: &str| {
+        !s.is_empty()
+            && s.len() <= max
+            && s.chars()
+                .all(|c| !c.is_control() && (c.is_ascii_alphanumeric() || extra.contains(c)))
+    };
+    let model_ok = |s: &str| {
+        if !wellformed(s, 128, "._/-:") || s.matches(':').count() > 1 {
+            return false;
+        }
+        let mut parts = s.split('/');
+        let (Some(org), Some(rest), None) = (parts.next(), parts.next(), parts.next()) else {
+            return false;
+        };
+        if org.is_empty()
+            || org == "."
+            || org == ".."
+            || rest.is_empty()
+            || rest == "."
+            || rest == ".."
+        {
+            return false;
+        }
+        let model_part = rest.split(':').next().unwrap_or("");
+        !model_part.is_empty() && model_part != "." && model_part != ".."
+    };
+    match v {
+        Value::Object(map) => {
+            for (k, val) in map {
+                let ok = match (k.as_str(), val) {
+                    ("display_name", Value::String(s)) => wellformed(s, 64, " -_'"),
+                    ("language", Value::String(s)) => s == "en" || s == "id",
+                    ("timezone", Value::String(s)) => wellformed(s, 64, "/_+-"),
+                    ("model", Value::String(s)) => model_ok(s),
+                    ("provider", Value::String(s)) => wellformed(s, 64, "._/-"),
+                    ("seed", Value::Number(n)) => n.as_u64().is_some(),
+                    ("plugins", Value::Array(items)) => {
+                        items.len() <= 16
+                            && items
+                                .iter()
+                                .all(|v| v.as_str().is_some_and(|s| wellformed(s, 64, "_-")))
+                    }
+                    ("user_memory", Value::Object(map)) => {
+                        map.keys().all(|k| k == "read" || k == "write")
+                            && map.get("read").map_or(true, |v| {
+                                v.as_array().is_some_and(|a| {
+                                    a.iter().all(|c| {
+                                        c.as_str().is_some_and(|s| {
+                                            crate::user_memory::USER_MEMORY_CATEGORIES.contains(&s)
+                                        })
+                                    })
+                                })
+                            })
+                            && map.get("write").map_or(true, |v| v.as_bool().is_some())
+                    }
+                    ("places", Value::Array(items)) => {
+                        items.len() <= 16
+                            && items
+                                .iter()
+                                .all(|v| v.as_str().is_some_and(|s| wellformed(s, 64, ":_-/")))
+                    }
+                    _ => false,
+                };
+                if ok {
+                    kept.insert(k.clone(), val.clone());
+                } else {
+                    dropped.push(k.clone());
+                }
+            }
+        }
+        _ => dropped.push("<non-object>".to_owned()),
+    }
+    (Value::Object(kept), dropped)
+}
+
+fn action_hash(
+    operation: &str,
+    target: &str,
+    display_name: Option<&str>,
+    config: &Value,
+    epoch: u64,
+    requester: &str,
+    tenant: &str,
+) -> String {
+    let allowed = canonical_json(config);
+    let canon = json!({
+        "op": operation,
+        "target": target,
+        "display_name": display_name,
+        "config": allowed,
+        "epoch": epoch,
+        "requester": requester,
+        "tenant": tenant,
+    });
+    let s = serde_json::to_string(&canon).unwrap_or_default();
+    blake3::hash(s.as_bytes()).to_hex().to_string()
+}
+
+fn redact_value(v: &Value) -> Value {
+    match v {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (k, val) in map {
+                let lk = k.to_ascii_lowercase();
+                if lk.contains("secret")
+                    || lk.contains("password")
+                    || lk.contains("token")
+                    || lk.contains("api_key")
+                    || lk.contains("credential")
+                {
+                    out.insert(k.clone(), Value::String("<redacted>".to_owned()));
+                } else {
+                    out.insert(k.clone(), redact_value(val));
+                }
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(redact_value).collect()),
+        other => other.clone(),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SoulRecord {
+    pub soul_id: String,
+    pub display_name: String,
+    pub is_default: bool,
+    pub state: String,
+    pub epoch: u64,
+    pub created_by: String,
+    pub created_at_ms: u64,
+    pub grant_id: Option<String>,
+    pub config_redacted: Value,
+    #[serde(default)]
+    pub create_idempotency_key: Option<String>,
+    #[serde(default)]
+    pub approval_id: Option<String>,
+    #[serde(default)]
+    pub create_request_hash: Option<String>,
+}
+
+impl SoulRecord {
+    pub fn summary(&self) -> Value {
+        json!({
+            "soul_id": self.soul_id,
+            "display_name": self.display_name,
+            "is_default": self.is_default,
+            "state": self.state,
+            "routable": self.state == "active",
+            "epoch": self.epoch,
+            "created_by": self.created_by,
+        })
+    }
+    pub fn view(&self) -> Value {
+        json!({
+            "soul_id": self.soul_id,
+            "display_name": self.display_name,
+            "is_default": self.is_default,
+            "state": self.state,
+            "routable": self.state == "active",
+            "epoch": self.epoch,
+            "created_by": self.created_by,
+            "created_at_ms": self.created_at_ms,
+            "grant_id": self.grant_id,
+            "config": self.config_redacted,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GrantRecord {
+    pub grant_id: String,
+    pub bot_soul_id: String,
+    pub operations: Vec<String>,
+    pub max_creates: u64,
+    pub rate_per_hour: u64,
+    pub expires_at_ms: u64,
+    pub revoked: bool,
+    pub issued_by: String,
+    #[serde(default)]
+    pub diff_hash: Option<String>,
+    #[serde(default)]
+    pub target_soul_id: Option<String>,
+    #[serde(default)]
+    pub creates_used: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DelegationTask {
+    pub task_id: String,
+    pub tenant_id: String,
+    pub sender_soul_id: String,
+    pub receiver_soul_id: String,
+    pub requester: String,
+    pub grant_id: Option<String>,
+    pub approval_id: Option<String>,
+    pub hop_count: u64,
+    pub visited_souls: Vec<String>,
+    pub state: String,
+    pub message_text: Option<String>,
+    pub result_summary: Option<String>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub idempotency_key: String,
+    pub reply_to_task_id: Option<String>,
+    pub cancel_requested: bool,
+    pub routable: bool,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+impl DelegationTask {
+    pub fn view(&self, include_text: bool) -> Value {
+        json!({
+            "task_id": self.task_id,
+            "tenant_id": self.tenant_id,
+            "sender_soul_id": self.sender_soul_id,
+            "receiver_soul_id": self.receiver_soul_id,
+            "requester": self.requester,
+            "grant_id": self.grant_id,
+            "approval_id": self.approval_id,
+            "hop_count": self.hop_count,
+            "visited_souls": self.visited_souls,
+            "state": self.state,
+            "message": if include_text { self.message_text.clone().map(Value::from) } else { None },
+            "result": if include_text { self.result_summary.as_ref().map(|s| json!({ "summary": s })) } else { None },
+            "error": self.error_code.as_ref().map(|c| json!({ "code": c, "message": self.error_message })),
+            "reply_to_task_id": self.reply_to_task_id,
+            "cancel_requested": self.cancel_requested,
+            "routable": self.routable,
+            "created_at_ms": self.created_at_ms,
+            "updated_at_ms": self.updated_at_ms,
+        })
+    }
+    fn visible_to(&self, principal: &str) -> bool {
+        principal == "owner"
+            || principal == self.sender_soul_id
+            || principal == self.receiver_soul_id
+            || principal == self.requester
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum JournalRecord {
+    SoulCreated {
+        soul: SoulRecord,
+    },
+    SoulUpdated {
+        soul_id: String,
+        #[serde(default)]
+        approval_id: Option<String>,
+        #[serde(default)]
+        requester: String,
+        display_name: Option<String>,
+        config_redacted: Option<Value>,
+        epoch: u64,
+    },
+    SoulTombstoned {
+        soul_id: String,
+        epoch: u64,
+        #[serde(default)]
+        approval_id: Option<String>,
+        #[serde(default)]
+        requester: String,
+    },
+    GrantIssued {
+        grant: GrantRecord,
+    },
+    GrantRevoked {
+        grant_id: String,
+        #[serde(default)]
+        requester: String,
+        #[serde(default)]
+        revoked_at_ms: u64,
+    },
+    TaskSubmitted {
+        task: DelegationTask,
+    },
+    TaskState {
+        task_id: String,
+        state: String,
+        updated_at_ms: u64,
+        result_summary: Option<String>,
+        error_code: Option<String>,
+        error_message: Option<String>,
+        cancel_requested: bool,
+    },
+    Audit {
+        at_ms: u64,
+        requester: String,
+        action: String,
+        outcome: String,
+        detail: Value,
+    },
+    ApprovalBound {
+        approval: BoundApproval,
+    },
+    ApprovalConsumed {
+        approval_id: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BoundApproval {
+    pub approval_id: String,
+    pub tenant_id: String,
+    pub requester: String,
+    pub operation: String,
+    pub target_soul_id: String,
+    pub diff_hash: String,
+    pub epoch: u64,
+    pub expires_at_ms: u64,
+    pub consumed: bool,
+}
+
+pub struct SoulRegistry {
+    tenant_id: String,
+    journal_path: PathBuf,
+    souls: BTreeMap<String, SoulRecord>,
+    grants: BTreeMap<String, GrantRecord>,
+    tasks: BTreeMap<String, DelegationTask>,
+    create_idempotency: BTreeMap<String, String>,
+    task_idempotency: BTreeMap<String, String>,
+    create_times: BTreeMap<String, Vec<u64>>,
+    task_counter: u64,
+    grant_create_times: BTreeMap<String, Vec<u64>>,
+    grant_counter: u64,
+    approvals: BTreeMap<String, BoundApproval>,
+    approval_counter: u64,
+    corrupt: Option<String>,
+}
+
+fn valid_soul_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == ':' || c == '_' || c == '-')
+}
+
+fn param_str(p: &Value, key: &str) -> Option<String> {
+    p.get(key).and_then(Value::as_str).map(ToOwned::to_owned)
+}
+
+impl SoulRegistry {
+    pub fn load_readonly(data_dir: &std::path::Path) -> Self {
+        Self::load_inner(data_dir, "Mono", "soul", 0, false)
+    }
+
+    pub fn load(
+        data_dir: &std::path::Path,
+        default_display: &str,
+        owner_actor: &str,
+        now_ms: u64,
+    ) -> Self {
+        Self::load_inner(data_dir, default_display, owner_actor, now_ms, true)
+    }
+
+    fn load_inner(
+        data_dir: &std::path::Path,
+        default_display: &str,
+        owner_actor: &str,
+        now_ms: u64,
+        writable: bool,
+    ) -> Self {
+        let journal_path = data_dir.join("souls.jsonl");
+        let mut reg = Self {
+            tenant_id: "tenant-local".to_owned(),
+            journal_path: journal_path.clone(),
+            souls: BTreeMap::new(),
+            grants: BTreeMap::new(),
+            tasks: BTreeMap::new(),
+            create_idempotency: BTreeMap::new(),
+            task_idempotency: BTreeMap::new(),
+            create_times: BTreeMap::new(),
+            grant_create_times: BTreeMap::new(),
+            task_counter: 0,
+            grant_counter: 0,
+            approvals: BTreeMap::new(),
+            approval_counter: 0,
+            corrupt: None,
+        };
+        match std::fs::read_to_string(&journal_path) {
+            Ok(text) => {
+                for (idx, line) in text.lines().enumerate() {
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    match serde_json::from_str::<JournalRecord>(line) {
+                        Ok(rec) => reg.apply(rec),
+                        Err(e) => {
+                            reg.corrupt = Some(format!("journal line {}: {e}", idx + 1));
+                            break;
+                        }
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                reg.corrupt = Some(format!("journal read failed: {e}"));
+            }
+        }
+        if writable && reg.corrupt.is_none() && !reg.souls.contains_key(DEFAULT_SOUL_ID) {
+            let soul = SoulRecord {
+                soul_id: DEFAULT_SOUL_ID.to_owned(),
+                display_name: if default_display.is_empty() {
+                    "Mono".to_owned()
+                } else {
+                    default_display.to_owned()
+                },
+                is_default: true,
+                state: "active".to_owned(),
+                epoch: 1,
+                created_by: owner_actor.to_owned(),
+                created_at_ms: now_ms,
+                grant_id: None,
+                config_redacted: json!({}),
+                create_idempotency_key: None,
+                approval_id: None,
+                create_request_hash: None,
+            };
+            if let Err(e) = reg.append(&JournalRecord::SoulCreated { soul: soul.clone() }) {
+                reg.corrupt = Some(format!("bootstrap append failed: {e}"));
+            }
+            reg.souls.insert(soul.soul_id.clone(), soul);
+        }
+        // Restart reconciliation: in-flight tasks become unknown (never auto-resubmitted).
+        let stale: Vec<String> = reg
+            .tasks
+            .values()
+            .filter(|t| t.state == "dispatched" || t.state == "running")
+            .map(|t| t.task_id.clone())
+            .collect();
+        if reg.corrupt.is_some() {
+            return reg;
+        }
+        for task_id in stale {
+            let rec = JournalRecord::TaskState {
+                task_id: task_id.clone(),
+                state: "unknown".to_owned(),
+                updated_at_ms: now_ms,
+                result_summary: None,
+                error_code: Some("restart_unknown".to_owned()),
+                error_message: Some(
+                    "gateway restarted while task in flight; outcome unknown".to_owned(),
+                ),
+                cancel_requested: false,
+            };
+            if writable && let Err(e) = reg.append(&rec) {
+                reg.corrupt = Some(format!("restart reconcile append failed: {e}"));
+            }
+            reg.apply(rec);
+        }
+        reg
+    }
+
+    fn apply(&mut self, rec: JournalRecord) {
+        match rec {
+            JournalRecord::SoulCreated { soul } => {
+                if let Some(key) = soul.create_idempotency_key.clone() {
+                    self.create_idempotency
+                        .insert(format!("{}|{key}", soul.created_by), soul.soul_id.clone());
+                }
+                self.create_times
+                    .entry(soul.created_by.clone())
+                    .or_default()
+                    .push(soul.created_at_ms);
+                if let Some(gid2) = soul.grant_id.clone() {
+                    self.grant_create_times
+                        .entry(gid2)
+                        .or_default()
+                        .push(soul.created_at_ms);
+                }
+                if let Some(gid) = soul.grant_id.clone()
+                    && let Some(g) = self.grants.get_mut(&gid)
+                {
+                    g.creates_used += 1;
+                }
+                if let Some(aid) = soul.approval_id.clone()
+                    && let Some(a) = self.approvals.get_mut(&aid)
+                {
+                    a.consumed = true;
+                }
+                self.souls.insert(soul.soul_id.clone(), soul);
+            }
+            JournalRecord::SoulUpdated {
+                soul_id,
+                display_name,
+                config_redacted,
+                epoch,
+                approval_id,
+                requester: _,
+            } => {
+                if let Some(s) = self.souls.get_mut(&soul_id) {
+                    if let Some(d) = display_name {
+                        s.display_name = d;
+                    }
+                    if let Some(c) = config_redacted {
+                        s.config_redacted = c;
+                    }
+                    s.epoch = epoch;
+                }
+                if let Some(aid) = approval_id
+                    && let Some(a) = self.approvals.get_mut(&aid)
+                {
+                    a.consumed = true;
+                }
+            }
+            JournalRecord::SoulTombstoned {
+                soul_id,
+                epoch,
+                approval_id,
+                requester: _,
+            } => {
+                if let Some(s) = self.souls.get_mut(&soul_id) {
+                    s.state = "tombstoned".to_owned();
+                    s.epoch = epoch;
+                }
+                if let Some(aid) = approval_id
+                    && let Some(a) = self.approvals.get_mut(&aid)
+                {
+                    a.consumed = true;
+                }
+            }
+            JournalRecord::GrantIssued { grant } => {
+                self.grant_counter = self.grant_counter.max(
+                    grant
+                        .grant_id
+                        .trim_start_matches("grant-")
+                        .parse()
+                        .unwrap_or(0),
+                );
+                self.grants.insert(grant.grant_id.clone(), grant);
+            }
+            JournalRecord::GrantRevoked {
+                grant_id,
+                requester: _,
+                revoked_at_ms: _,
+            } => {
+                if let Some(g) = self.grants.get_mut(&grant_id) {
+                    g.revoked = true;
+                }
+            }
+            JournalRecord::TaskSubmitted { task } => {
+                self.task_counter = self.task_counter.max(
+                    task.task_id
+                        .trim_start_matches("task-")
+                        .parse()
+                        .unwrap_or(0),
+                );
+                if let Some(aid) = task.approval_id.clone()
+                    && let Some(a) = self.approvals.get_mut(&aid)
+                {
+                    a.consumed = true;
+                }
+                self.task_idempotency.insert(
+                    format!("{}|{}", task.requester, task.idempotency_key),
+                    task.task_id.clone(),
+                );
+                self.tasks.insert(task.task_id.clone(), task);
+            }
+            JournalRecord::TaskState {
+                task_id,
+                state,
+                updated_at_ms,
+                result_summary,
+                error_code,
+                error_message,
+                cancel_requested,
+            } => {
+                if let Some(t) = self.tasks.get_mut(&task_id) {
+                    t.state = state;
+                    t.updated_at_ms = updated_at_ms;
+                    if result_summary.is_some() {
+                        t.result_summary = result_summary;
+                    }
+                    if error_code.is_some() {
+                        t.error_code = error_code;
+                        t.error_message = error_message;
+                    }
+                    t.cancel_requested = cancel_requested;
+                }
+            }
+            JournalRecord::ApprovalBound { approval } => {
+                self.approval_counter = self.approval_counter.max(
+                    approval
+                        .approval_id
+                        .trim_start_matches("appr-")
+                        .parse()
+                        .unwrap_or(0),
+                );
+                self.approvals
+                    .insert(approval.approval_id.clone(), approval);
+            }
+            JournalRecord::ApprovalConsumed { approval_id } => {
+                if let Some(a) = self.approvals.get_mut(&approval_id) {
+                    a.consumed = true;
+                }
+            }
+            JournalRecord::Audit { .. } => {}
+        }
+    }
+
+    fn append(&self, rec: &JournalRecord) -> Result<(), AdminError> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let line = serde_json::to_string(rec)
+            .map_err(|e| AdminError::server(format!("soul journal serialize failed: {e}")))?;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(&self.journal_path)
+            .map_err(|e| AdminError::server(format!("soul journal open failed: {e}")))?;
+        writeln!(f, "{line}")
+            .map_err(|e| AdminError::server(format!("soul journal write failed: {e}")))?;
+        f.flush()
+            .map_err(|e| AdminError::server(format!("soul journal flush failed: {e}")))?;
+        f.sync_all()
+            .map_err(|e| AdminError::server(format!("soul journal sync failed: {e}")))?;
+        Ok(())
+    }
+
+    pub fn ensure_healthy(&self) -> Result<(), AdminError> {
+        match &self.corrupt {
+            Some(c) => Err(AdminError::server(format!(
+                "soul registry corrupted ({c}); refusing souls operations until journal is repaired"
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    pub fn is_corrupt(&self) -> bool {
+        self.corrupt.is_some()
+    }
+
+    fn audit(
+        &self,
+        now_ms: u64,
+        requester: &str,
+        action: &str,
+        outcome: &str,
+        detail: Value,
+    ) -> Result<(), AdminError> {
+        self.append(&JournalRecord::Audit {
+            at_ms: now_ms,
+            requester: requester.to_owned(),
+            action: action.to_owned(),
+            outcome: outcome.to_owned(),
+            detail: redact_value(&detail),
+        })
+    }
+
+    pub fn tenant_id(&self) -> &str {
+        &self.tenant_id
+    }
+
+    pub fn list_value_unchecked(&self) -> Value {
+        let souls: Vec<Value> = self.souls.values().map(|s| s.summary()).collect();
+        json!({ "default_soul_id": DEFAULT_SOUL_ID, "tenant_id": self.tenant_id, "souls": souls, "registry_corrupt": self.corrupt.is_some() })
+    }
+
+    pub fn list_value(&self) -> Result<Value, AdminError> {
+        self.ensure_healthy()?;
+        let souls: Vec<Value> = self.souls.values().map(|s| s.summary()).collect();
+        Ok(
+            json!({ "default_soul_id": DEFAULT_SOUL_ID, "tenant_id": self.tenant_id, "souls": souls }),
+        )
+    }
+
+    pub fn get_value(&self, soul_id: &str) -> Result<Value, AdminError> {
+        self.ensure_healthy()?;
+        match self.souls.get(soul_id) {
+            Some(s) => Ok(s.view()),
+            None => Err(err(
+                ERR_SOUL_NOT_FOUND,
+                format!("soul not found: {soul_id}"),
+            )),
+        }
+    }
+
+    fn known_soul(&self, soul_id: &str) -> Option<&SoulRecord> {
+        self.souls.get(soul_id).filter(|s| s.state != "tombstoned")
+    }
+
+    #[allow(dead_code)]
+    fn check_grant(
+        &self,
+        grant_id: Option<&str>,
+        bot: &str,
+        operation: &str,
+        now_ms: u64,
+    ) -> Result<Option<String>, AdminError> {
+        match grant_id {
+            None => Err(err(
+                ERR_SOUL_FORBIDDEN,
+                "grant required for bot soul management".to_owned(),
+            )),
+            Some(gid) => {
+                let g = self
+                    .grants
+                    .get(gid)
+                    .ok_or_else(|| err(ERR_GRANT_STALE, format!("unknown grant {gid}")))?;
+                if g.revoked
+                    || g.issued_by != "owner"
+                    || now_ms >= g.expires_at_ms
+                    || g.bot_soul_id != bot
+                    || !g.operations.iter().any(|o| o == operation)
+                {
+                    return Err(err(
+                        ERR_GRANT_STALE,
+                        format!("grant {gid} does not cover {operation} for {bot}"),
+                    ));
+                }
+                if operation == "create" && g.max_creates > 0 && g.creates_used >= g.max_creates {
+                    return Err(err(
+                        ERR_SOUL_BOUND,
+                        format!("grant {gid} create cap reached"),
+                    ));
+                }
+                if operation == "create" && g.rate_per_hour > 0 {
+                    let recent = self
+                        .grant_create_times
+                        .get(gid)
+                        .map(|ts| {
+                            ts.iter()
+                                .filter(|t| now_ms.saturating_sub(**t) < 3_600_000)
+                                .count()
+                        })
+                        .unwrap_or(0);
+                    if recent as u64 >= g.rate_per_hour {
+                        return Err(err(
+                            ERR_SOUL_BOUND,
+                            format!("grant {gid} create rate bound reached"),
+                        ));
+                    }
+                }
+                Ok(Some(gid.to_owned()))
+            }
+        }
+    }
+
+    pub fn create_soul(
+        &mut self,
+        p: &Value,
+        requester: &str,
+        is_owner_caller: bool,
+        now_ms: u64,
+    ) -> Result<Value, AdminError> {
+        self.ensure_healthy()?;
+        let idem = param_str(p, "idempotency_key")
+            .ok_or_else(|| AdminError::invalid_params("missing string param 'idempotency_key'"))?;
+        let idem_key = format!("{requester}|{idem}");
+        if let Some(existing_id) = self.create_idempotency.get(&idem_key).cloned()
+            && let Some(s) = self.souls.get(&existing_id)
+        {
+            let dup_hash = action_hash(
+                "create",
+                &existing_id,
+                param_str(p, "display_name").as_deref(),
+                &p.get("config_patch").cloned().unwrap_or_else(|| json!({})),
+                0,
+                requester,
+                &self.tenant_id,
+            );
+            if s.create_request_hash.is_some()
+                && s.create_request_hash.as_deref() != Some(dup_hash.as_str())
+            {
+                return Err(err(
+                    ERR_SOUL_BOUND,
+                    "idempotency key reused with different payload".to_owned(),
+                ));
+            }
+            return Ok(s.view());
+        }
+        let active_count = self
+            .souls
+            .values()
+            .filter(|s| s.state != "tombstoned")
+            .count();
+        if active_count >= MAX_SOULS_PER_TENANT {
+            self.audit(
+                now_ms,
+                requester,
+                "souls.create",
+                "refused_bound",
+                json!({ "reason": "max_souls" }),
+            )?;
+            return Err(err(
+                ERR_SOUL_BOUND,
+                "max souls per tenant reached".to_owned(),
+            ));
+        }
+        let times = self.create_times.entry(requester.to_owned()).or_default();
+        times.retain(|t| now_ms.saturating_sub(*t) < 3_600_000);
+        if times.len() as u64 >= CREATE_RATE_PER_HOUR {
+            self.audit(
+                now_ms,
+                requester,
+                "souls.create",
+                "refused_bound",
+                json!({ "reason": "create_rate" }),
+            )?;
+            return Err(err(ERR_SOUL_BOUND, "create rate bound reached".to_owned()));
+        }
+        let soul_id = match param_str(p, "soul_id") {
+            Some(id) => id,
+            None => {
+                let mut n = self.souls.len() + 1;
+                loop {
+                    let cand = format!("bot-{n}");
+                    if !self.souls.contains_key(&cand) {
+                        break cand;
+                    }
+                    n += 1;
+                }
+            }
+        };
+        let patch_for_hash = p.get("config_patch").cloned().unwrap_or_else(|| json!({}));
+        {
+            let (_allowed, dropped) = allowlist_patch(&patch_for_hash);
+            if !dropped.is_empty() {
+                return Err(AdminError::invalid_params(format!(
+                    "unsupported or invalid config fields: {}",
+                    dropped.join(",")
+                )));
+            }
+            if let Some(dn) = param_str(p, "display_name")
+                && (dn.is_empty() || dn.len() > 64 || dn.chars().any(|c| c.is_control()))
+            {
+                return Err(AdminError::invalid_params("invalid display_name"));
+            }
+        }
+        let hash = action_hash(
+            "create",
+            &soul_id,
+            param_str(p, "display_name").as_deref(),
+            &patch_for_hash,
+            0,
+            requester,
+            &self.tenant_id,
+        );
+        let grant_id = param_str(p, "grant_id");
+        if !is_owner_caller && param_str(p, "approval_id").is_none() {
+            self.check_grant_bound(
+                grant_id.as_deref(),
+                requester,
+                "create",
+                &soul_id,
+                &hash,
+                now_ms,
+                true,
+            )?;
+        } else if let Some(gid) = grant_id.as_deref() {
+            self.check_grant_bound(
+                Some(gid),
+                requester,
+                "create",
+                &soul_id,
+                &hash,
+                now_ms,
+                false,
+            )?;
+        }
+        if let Some(aid) = param_str(p, "approval_id") {
+            self.validate_approval(&aid, requester, "create", &soul_id, &hash, 0, now_ms)?;
+        }
+        if !valid_soul_id(&soul_id) {
+            return Err(AdminError::invalid_params(format!(
+                "invalid soul_id '{soul_id}'"
+            )));
+        }
+        if self.souls.contains_key(&soul_id) {
+            return Err(err(
+                ERR_SOUL_BOUND,
+                format!("soul_id already exists: {soul_id}"),
+            ));
+        }
+        let patch = p.get("config_patch").cloned().unwrap_or_else(|| json!({}));
+        let soul = SoulRecord {
+            soul_id: soul_id.clone(),
+            display_name: param_str(p, "display_name").unwrap_or_else(|| soul_id.clone()),
+            is_default: false,
+            state: "registered".to_owned(),
+            epoch: 1,
+            created_by: requester.to_owned(),
+            created_at_ms: now_ms,
+            grant_id: grant_id.clone(),
+            config_redacted: allowlist_patch(&patch).0,
+            create_idempotency_key: Some(idem.clone()),
+            approval_id: param_str(p, "approval_id"),
+            create_request_hash: Some(hash.clone()),
+        };
+        let rec = JournalRecord::SoulCreated { soul: soul.clone() };
+        self.append(&rec)?;
+        self.apply(rec);
+        Ok(soul.view())
+    }
+
+    pub fn update_soul(
+        &mut self,
+        p: &Value,
+        requester: &str,
+        is_owner_caller: bool,
+        now_ms: u64,
+    ) -> Result<Value, AdminError> {
+        self.ensure_healthy()?;
+        let soul_id = param_str(p, "soul_id")
+            .ok_or_else(|| AdminError::invalid_params("missing string param 'soul_id'"))?;
+        let expected = p
+            .get("expected_epoch")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| AdminError::invalid_params("missing integer param 'expected_epoch'"))?;
+        let soul = self
+            .known_soul(&soul_id)
+            .ok_or_else(|| err(ERR_SOUL_NOT_FOUND, format!("soul not found: {soul_id}")))?
+            .clone();
+        if soul.epoch != expected {
+            return Err(err(
+                ERR_GRANT_STALE,
+                format!(
+                    "epoch mismatch: current {}, expected {expected}",
+                    soul.epoch
+                ),
+            ));
+        }
+        let hash = action_hash(
+            "configure",
+            &soul_id,
+            param_str(p, "display_name").as_deref(),
+            &p.get("config_patch").cloned().unwrap_or_else(|| json!({})),
+            expected,
+            requester,
+            &self.tenant_id,
+        );
+        if !is_owner_caller && param_str(p, "approval_id").is_none() {
+            let gid = param_str(p, "grant_id");
+            self.check_grant_bound(
+                gid.as_deref(),
+                requester,
+                "configure",
+                &soul_id,
+                &hash,
+                now_ms,
+                true,
+            )?;
+        } else if let Some(gid) = param_str(p, "grant_id") {
+            self.check_grant_bound(
+                Some(&gid),
+                requester,
+                "configure",
+                &soul_id,
+                &hash,
+                now_ms,
+                false,
+            )?;
+        }
+        if let Some(aid) = param_str(p, "approval_id") {
+            self.validate_approval(
+                &aid,
+                requester,
+                "configure",
+                &soul_id,
+                &hash,
+                expected,
+                now_ms,
+            )?;
+        }
+        if let Some(pv) = p.get("config_patch") {
+            let (_a, dropped) = allowlist_patch(pv);
+            if !dropped.is_empty() {
+                return Err(AdminError::invalid_params(format!(
+                    "unsupported or invalid config fields: {}",
+                    dropped.join(",")
+                )));
+            }
+        }
+        if let Some(dn) = param_str(p, "display_name")
+            && (dn.is_empty() || dn.len() > 64 || dn.chars().any(|c| c.is_control()))
+        {
+            return Err(AdminError::invalid_params("invalid display_name"));
+        }
+        let patch = p.get("config_patch").cloned();
+        let new_epoch = soul.epoch + 1;
+        let rec = JournalRecord::SoulUpdated {
+            soul_id: soul_id.clone(),
+            approval_id: param_str(p, "approval_id"),
+            requester: requester.to_owned(),
+            display_name: param_str(p, "display_name"),
+            config_redacted: patch.as_ref().map(|v| allowlist_patch(v).0),
+            epoch: new_epoch,
+        };
+        self.append(&rec)?;
+        self.apply(rec);
+        Ok(self.souls.get(&soul_id).expect("updated soul").view())
+    }
+
+    pub fn delete_soul(
+        &mut self,
+        p: &Value,
+        requester: &str,
+        is_owner_caller: bool,
+        now_ms: u64,
+    ) -> Result<Value, AdminError> {
+        self.ensure_healthy()?;
+        let soul_id = param_str(p, "soul_id")
+            .ok_or_else(|| AdminError::invalid_params("missing string param 'soul_id'"))?;
+        if soul_id == DEFAULT_SOUL_ID {
+            self.audit(
+                now_ms,
+                requester,
+                "souls.delete",
+                "refused_default",
+                json!({ "soul_id": soul_id }),
+            )?;
+            return Err(err(
+                ERR_DEFAULT_UNDELETABLE,
+                "default soul Mono cannot be deleted".to_owned(),
+            ));
+        }
+        let expected = p
+            .get("expected_epoch")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| AdminError::invalid_params("missing integer param 'expected_epoch'"))?;
+        let soul = self
+            .known_soul(&soul_id)
+            .ok_or_else(|| err(ERR_SOUL_NOT_FOUND, format!("soul not found: {soul_id}")))?
+            .clone();
+        if soul.epoch != expected {
+            return Err(err(
+                ERR_GRANT_STALE,
+                format!(
+                    "epoch mismatch: current {}, expected {expected}",
+                    soul.epoch
+                ),
+            ));
+        }
+        let hash = action_hash(
+            "delete",
+            &soul_id,
+            None,
+            &json!({}),
+            expected,
+            requester,
+            &self.tenant_id,
+        );
+        if !is_owner_caller && param_str(p, "approval_id").is_none() {
+            let gid = param_str(p, "grant_id");
+            self.check_grant_bound(
+                gid.as_deref(),
+                requester,
+                "delete",
+                &soul_id,
+                &hash,
+                now_ms,
+                true,
+            )?;
+        } else if let Some(gid) = param_str(p, "grant_id") {
+            self.check_grant_bound(
+                Some(&gid),
+                requester,
+                "delete",
+                &soul_id,
+                &hash,
+                now_ms,
+                false,
+            )?;
+        }
+        if let Some(aid) = param_str(p, "approval_id") {
+            self.validate_approval(&aid, requester, "delete", &soul_id, &hash, expected, now_ms)?;
+        }
+        let new_epoch = soul.epoch + 1;
+        let rec = JournalRecord::SoulTombstoned {
+            soul_id: soul_id.clone(),
+            epoch: new_epoch,
+            approval_id: param_str(p, "approval_id"),
+            requester: requester.to_owned(),
+        };
+        self.append(&rec)?;
+        self.apply(rec);
+        Ok(self.souls.get(&soul_id).expect("tombstoned soul").view())
+    }
+
+    pub fn issue_grant(
+        &mut self,
+        p: &Value,
+        requester: &str,
+        now_ms: u64,
+    ) -> Result<Value, AdminError> {
+        self.ensure_healthy()?;
+        let bot = param_str(p, "bot_soul_id")
+            .ok_or_else(|| AdminError::invalid_params("missing string param 'bot_soul_id'"))?;
+        if self.known_soul(&bot).is_none() {
+            return Err(err(ERR_SOUL_NOT_FOUND, format!("soul not found: {bot}")));
+        }
+        let operations: Vec<String> = p
+            .get("operations")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if operations.is_empty() {
+            return Err(AdminError::invalid_params(
+                "missing non-empty array param 'operations'",
+            ));
+        }
+        self.grant_counter += 1;
+        let grant = GrantRecord {
+            grant_id: format!("grant-{}", self.grant_counter),
+            bot_soul_id: bot.clone(),
+            operations,
+            max_creates: p.get("max_creates").and_then(Value::as_u64).unwrap_or(0),
+            rate_per_hour: p
+                .get("rate_per_hour")
+                .and_then(Value::as_u64)
+                .unwrap_or(CREATE_RATE_PER_HOUR),
+            expires_at_ms: p
+                .get("expires_at_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(now_ms.saturating_add(3_600_000)),
+            revoked: false,
+            issued_by: requester.to_owned(),
+            diff_hash: param_str(p, "diff_hash"),
+            target_soul_id: param_str(p, "target_soul_id"),
+            creates_used: 0,
+        };
+        self.append(&JournalRecord::GrantIssued {
+            grant: grant.clone(),
+        })?;
+        self.grants.insert(grant.grant_id.clone(), grant.clone());
+        Ok(
+            json!({ "grant_id": grant.grant_id, "bot_soul_id": bot, "expires_at_ms": grant.expires_at_ms, "revoked": false }),
+        )
+    }
+
+    pub fn revoke_grant(
+        &mut self,
+        p: &Value,
+        requester: &str,
+        now_ms: u64,
+    ) -> Result<Value, AdminError> {
+        self.ensure_healthy()?;
+        let gid = param_str(p, "grant_id")
+            .ok_or_else(|| AdminError::invalid_params("missing string param 'grant_id'"))?;
+        if !self.grants.contains_key(&gid) {
+            return Err(err(ERR_GRANT_STALE, format!("unknown grant {gid}")));
+        }
+        let rec = JournalRecord::GrantRevoked {
+            grant_id: gid.clone(),
+            requester: requester.to_owned(),
+            revoked_at_ms: now_ms,
+        };
+        self.append(&rec)?;
+        if let Some(g) = self.grants.get_mut(&gid) {
+            g.revoked = true;
+        }
+        Ok(json!({ "grant_id": gid, "revoked": true }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_grant_bound(
+        &self,
+        grant_id: Option<&str>,
+        bot: &str,
+        operation: &str,
+        target: &str,
+        diff: &str,
+        now_ms: u64,
+        required: bool,
+    ) -> Result<Option<String>, AdminError> {
+        match grant_id {
+            None if required => Err(err(
+                ERR_SOUL_FORBIDDEN,
+                "grant required for bot soul management".to_owned(),
+            )),
+            None => Ok(None),
+            Some(gid) => {
+                let g = self
+                    .grants
+                    .get(gid)
+                    .ok_or_else(|| err(ERR_GRANT_STALE, format!("unknown grant {gid}")))?;
+                if g.revoked
+                    || g.issued_by != "owner"
+                    || now_ms >= g.expires_at_ms
+                    || g.bot_soul_id != bot
+                    || !g.operations.iter().any(|o| o == operation)
+                {
+                    return Err(err(
+                        ERR_GRANT_STALE,
+                        format!("grant {gid} does not cover {operation} for {bot}"),
+                    ));
+                }
+                if let Some(t) = g.target_soul_id.as_deref()
+                    && !target.is_empty()
+                    && t != target
+                {
+                    return Err(err(ERR_GRANT_STALE, format!("grant {gid} target mismatch")));
+                }
+                if let Some(dh) = g.diff_hash.as_deref()
+                    && dh != diff
+                {
+                    return Err(err(ERR_GRANT_STALE, format!("grant {gid} diff mismatch")));
+                }
+                if operation == "create" && g.max_creates > 0 && g.creates_used >= g.max_creates {
+                    return Err(err(
+                        ERR_SOUL_BOUND,
+                        format!("grant {gid} create cap reached"),
+                    ));
+                }
+                if operation == "create" && g.rate_per_hour > 0 {
+                    let recent = self
+                        .grant_create_times
+                        .get(gid)
+                        .map(|ts| {
+                            ts.iter()
+                                .filter(|t| now_ms.saturating_sub(**t) < 3_600_000)
+                                .count()
+                        })
+                        .unwrap_or(0);
+                    if recent as u64 >= g.rate_per_hour {
+                        return Err(err(
+                            ERR_SOUL_BOUND,
+                            format!("grant {gid} create rate bound reached"),
+                        ));
+                    }
+                }
+                Ok(Some(gid.to_owned()))
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn validate_approval(
+        &self,
+        approval_id: &str,
+        requester: &str,
+        operation: &str,
+        target: &str,
+        diff: &str,
+        epoch: u64,
+        now_ms: u64,
+    ) -> Result<(), AdminError> {
+        let a = self
+            .approvals
+            .get(approval_id)
+            .ok_or_else(|| err(ERR_GRANT_STALE, format!("unknown approval {approval_id}")))?;
+        if a.consumed
+            || now_ms >= a.expires_at_ms
+            || a.tenant_id != self.tenant_id
+            || a.requester != requester
+            || a.operation != operation
+            || a.target_soul_id != target
+            || a.diff_hash != diff
+            || a.epoch != epoch
+        {
+            return Err(err(
+                ERR_GRANT_STALE,
+                format!("approval {approval_id} does not bind this operation"),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn bind_approval(
+        &mut self,
+        p: &Value,
+        requester: &str,
+        now_ms: u64,
+    ) -> Result<Value, AdminError> {
+        self.ensure_healthy()?;
+        let operation = param_str(p, "operation")
+            .ok_or_else(|| AdminError::invalid_params("missing string param 'operation'"))?;
+        let target = param_str(p, "target_soul_id")
+            .ok_or_else(|| AdminError::invalid_params("missing string param 'target_soul_id'"))?;
+        let bound_requester = param_str(p, "requester").unwrap_or_else(|| requester.to_owned());
+        if self.known_soul(&bound_requester).is_none() && bound_requester != "owner" {
+            return Err(err(
+                ERR_SOUL_NOT_FOUND,
+                format!("requester soul not found: {bound_requester}"),
+            ));
+        }
+        let epoch = p.get("epoch").and_then(Value::as_u64).unwrap_or(0);
+        let diff = match param_str(p, "diff_hash") {
+            Some(d) => d,
+            None => action_hash(
+                &operation,
+                &target,
+                param_str(p, "display_name").as_deref(),
+                &p.get("config_patch").cloned().unwrap_or_else(|| json!({})),
+                epoch,
+                &bound_requester,
+                &self.tenant_id.clone(),
+            ),
+        };
+        let expires = p
+            .get("expires_at_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(now_ms.saturating_add(3_600_000));
+        self.approval_counter += 1;
+        let approval = BoundApproval {
+            approval_id: format!("appr-{}", self.approval_counter),
+            tenant_id: self.tenant_id.clone(),
+            requester: bound_requester,
+            operation,
+            target_soul_id: target,
+            diff_hash: diff,
+            epoch,
+            expires_at_ms: expires,
+            consumed: false,
+        };
+        self.append(&JournalRecord::ApprovalBound {
+            approval: approval.clone(),
+        })?;
+        self.approvals
+            .insert(approval.approval_id.clone(), approval.clone());
+        Ok(
+            json!({ "approval_id": approval.approval_id, "tenant_id": approval.tenant_id, "requester": approval.requester, "operation": approval.operation, "target_soul_id": approval.target_soul_id, "diff_hash": approval.diff_hash, "epoch": approval.epoch, "expires_at_ms": approval.expires_at_ms, "consumed": false }),
+        )
+    }
+
+    pub fn grant_list_value(&self) -> Result<Value, AdminError> {
+        self.ensure_healthy()?;
+        let grants: Vec<Value> = self.grants.values().map(|g| json!({ "grant_id": g.grant_id, "bot_soul_id": g.bot_soul_id, "operations": g.operations, "max_creates": g.max_creates, "creates_used": g.creates_used, "rate_per_hour": g.rate_per_hour, "expires_at_ms": g.expires_at_ms, "revoked": g.revoked, "issued_by": g.issued_by, "target_soul_id": g.target_soul_id, "diff_hash": g.diff_hash })).collect();
+        Ok(json!({ "grants": grants }))
+    }
+
+    /// Ids of all registered non-tombstoned souls (including default).
+    pub fn soul_ids(&self) -> Vec<String> {
+        self.souls
+            .values()
+            .filter(|r| r.state != "tombstoned")
+            .map(|r| r.soul_id.clone())
+            .collect()
+    }
+
+    /// `(read_categories, write)` for shared user memory. Absent config ⇒
+    /// least-privilege default: read profile+preference, no write.
+    pub fn user_memory_access(&self, soul_id: &str) -> (Vec<String>, bool) {
+        match self
+            .souls
+            .get(soul_id)
+            .and_then(|r| r.config_redacted.get("user_memory"))
+        {
+            Some(Value::Object(map)) => {
+                let read = map
+                    .get("read")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(ToOwned::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let write = map.get("write").and_then(Value::as_bool).unwrap_or(false);
+                (read, write)
+            }
+            _ => (vec!["profile".to_owned(), "preference".to_owned()], false),
+        }
+    }
+
+    pub fn soul_record(&self, soul_id: &str) -> Option<SoulRecord> {
+        self.souls.get(soul_id).cloned()
+    }
+
+    /// Static place→soul bindings from each live soul's `places` config.
+    /// A place claimed by two souls is ambiguous and omitted (fail-closed:
+    /// routing falls back to explicit tags/default only, never guesses).
+    pub fn place_bindings(&self) -> std::collections::BTreeMap<String, String> {
+        let mut out: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+        let mut ambiguous: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for rec in self.souls.values() {
+            if rec.state == "tombstoned" {
+                continue;
+            }
+            if let Some(places) = rec.config_redacted.get("places").and_then(Value::as_array) {
+                for p in places.iter().filter_map(Value::as_str) {
+                    match out.get(p) {
+                        Some(existing) if *existing != rec.soul_id => {
+                            ambiguous.insert(p.to_owned());
+                        }
+                        _ => {
+                            out.insert(p.to_owned(), rec.soul_id.clone());
+                        }
+                    }
+                }
+            }
+        }
+        for p in &ambiguous {
+            out.remove(p);
+        }
+        out
+    }
+
+    pub fn submit_delegation(
+        &mut self,
+        p: &Value,
+        requester: &str,
+        now_ms: u64,
+    ) -> Result<(DelegationTask, bool), AdminError> {
+        self.ensure_healthy()?;
+        let idem = param_str(p, "idempotency_key")
+            .ok_or_else(|| AdminError::invalid_params("missing string param 'idempotency_key'"))?;
+        let idem_key = format!("{requester}|{idem}");
+        if let Some(existing_id) = self.task_idempotency.get(&idem_key).cloned()
+            && let Some(t) = self.tasks.get(&existing_id)
+        {
+            let in_sender = param_str(p, "sender_soul_id").unwrap_or_default();
+            let in_receiver = param_str(p, "target_soul_id").unwrap_or_default();
+            let in_msg = p
+                .get("message")
+                .and_then(|m| m.get("text"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+                .or_else(|| param_str(p, "text"));
+            let in_reply = param_str(p, "reply_to_task_id");
+            if t.sender_soul_id != in_sender
+                || t.receiver_soul_id != in_receiver
+                || t.message_text != in_msg
+                || t.reply_to_task_id != in_reply
+            {
+                return Err(err(
+                    ERR_SOUL_BOUND,
+                    "idempotency key reused with different payload".to_owned(),
+                ));
+            }
+            return Ok((t.clone(), false));
+        }
+        if let Some(claimed) = param_str(p, "requester")
+            && claimed != requester
+        {
+            self.audit(
+                now_ms,
+                requester,
+                "delegations.submit",
+                "refused_spoof",
+                json!({ "claimed": claimed }),
+            )?;
+            return Err(err(
+                ERR_SOUL_FORBIDDEN,
+                "claimed requester does not match authenticated principal".to_owned(),
+            ));
+        }
+        let sender = param_str(p, "sender_soul_id")
+            .ok_or_else(|| AdminError::invalid_params("missing string param 'sender_soul_id'"))?;
+        let receiver = param_str(p, "target_soul_id")
+            .ok_or_else(|| AdminError::invalid_params("missing string param 'target_soul_id'"))?;
+        if param_str(p, "tenant_id").is_some_and(|t| t != self.tenant_id) {
+            return Err(err(ERR_TENANT_MISMATCH, "tenant mismatch".to_owned()));
+        }
+        if self.known_soul(&sender).is_none() {
+            return Err(err(
+                ERR_SOUL_NOT_FOUND,
+                format!("sender soul not found: {sender}"),
+            ));
+        }
+        if self.known_soul(&receiver).is_none() {
+            return Err(err(
+                ERR_SOUL_NOT_FOUND,
+                format!("target soul not found: {receiver}"),
+            ));
+        }
+        let grant_id = param_str(p, "grant_id");
+        let recv_epoch_early = self.known_soul(&receiver).map(|s| s.epoch).unwrap_or(0);
+        let dhash = action_hash(
+            "delegate",
+            &receiver,
+            None,
+            &json!({ "message": p.get("message").and_then(|m| m.get("text")).and_then(Value::as_str), "reply_to": param_str(p, "reply_to_task_id") }),
+            recv_epoch_early,
+            requester,
+            &self.tenant_id,
+        );
+        self.check_grant_bound(
+            grant_id.as_deref(),
+            &sender,
+            "delegate",
+            &receiver,
+            &dhash,
+            now_ms,
+            false,
+        )?;
+        if let Some(aid) = param_str(p, "approval_id") {
+            let recv_epoch = self.known_soul(&receiver).map(|s| s.epoch).unwrap_or(0);
+            self.validate_approval(
+                &aid, requester, "delegate", &receiver, &dhash, recv_epoch, now_ms,
+            )?;
+        }
+        let (mut hop, mut visited) = (1u64, vec![sender.clone()]);
+        if let Some(parent_id) = param_str(p, "reply_to_task_id") {
+            let parent = self
+                .tasks
+                .get(&parent_id)
+                .cloned()
+                .ok_or_else(|| err(ERR_TASK_NOT_FOUND, "task not found".to_owned()))?;
+            hop = parent.hop_count + 1;
+            visited = parent.visited_souls.clone();
+            if !visited.contains(&sender) {
+                visited.push(sender.clone());
+            }
+            if visited.contains(&receiver) {
+                self.audit(
+                    now_ms,
+                    requester,
+                    "delegations.submit",
+                    "refused_cycle",
+                    json!({ "receiver": receiver, "visited": visited }),
+                )?;
+                return Err(err(
+                    ERR_SOUL_BOUND,
+                    "delegation cycle: receiver already visited".to_owned(),
+                ));
+            }
+        }
+        if hop > MAX_DELEGATION_DEPTH {
+            self.audit(
+                now_ms,
+                requester,
+                "delegations.submit",
+                "refused_depth",
+                json!({ "hop_count": hop }),
+            )?;
+            return Err(err(
+                ERR_SOUL_BOUND,
+                "delegation depth bound reached".to_owned(),
+            ));
+        }
+        let message = p
+            .get("message")
+            .and_then(|m| m.get("text"))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+            .or_else(|| param_str(p, "text"));
+        if let Some(m) = message.as_deref()
+            && m.len() > MAX_MESSAGE_BYTES
+        {
+            return Err(AdminError::invalid_params("message exceeds maximum size"));
+        }
+        self.task_counter += 1;
+        let task = DelegationTask {
+            task_id: format!("task-{}", self.task_counter),
+            tenant_id: self.tenant_id.clone(),
+            sender_soul_id: sender.clone(),
+            receiver_soul_id: receiver.clone(),
+            requester: requester.to_owned(),
+            grant_id: grant_id.clone(),
+            approval_id: param_str(p, "approval_id"),
+            hop_count: hop,
+            visited_souls: visited,
+            state: "queued".to_owned(),
+            message_text: message.clone(),
+            result_summary: None,
+            error_code: None,
+            error_message: None,
+            idempotency_key: idem.clone(),
+            reply_to_task_id: param_str(p, "reply_to_task_id"),
+            cancel_requested: false,
+            routable: message.as_deref().is_some_and(|m| !m.trim().is_empty()),
+            created_at_ms: now_ms,
+            updated_at_ms: now_ms,
+        };
+        let rec = JournalRecord::TaskSubmitted { task: task.clone() };
+        self.append(&rec)?;
+        self.apply(rec);
+        Ok((task, true))
+    }
+
+    pub fn set_task_state(
+        &mut self,
+        task_id: &str,
+        state: &str,
+        now_ms: u64,
+        result_summary: Option<String>,
+        error_code: Option<String>,
+        error_message: Option<String>,
+    ) -> Result<(), AdminError> {
+        let cancel_requested = self
+            .tasks
+            .get(task_id)
+            .map(|t| t.cancel_requested)
+            .unwrap_or(false);
+        let rec = JournalRecord::TaskState {
+            task_id: task_id.to_owned(),
+            state: state.to_owned(),
+            updated_at_ms: now_ms,
+            result_summary,
+            error_code,
+            error_message,
+            cancel_requested,
+        };
+        self.append(&rec)?;
+        self.apply(rec);
+        Ok(())
+    }
+
+    fn visible_task(&self, task_id: &str, principal: &str) -> Result<DelegationTask, AdminError> {
+        match self.tasks.get(task_id) {
+            Some(t) if t.visible_to(principal) => Ok(t.clone()),
+            _ => Err(err(ERR_TASK_NOT_FOUND, "task not found".to_owned())),
+        }
+    }
+
+    pub fn get_task(&self, p: &Value, principal: &str) -> Result<Value, AdminError> {
+        let task_id = param_str(p, "task_id")
+            .ok_or_else(|| AdminError::invalid_params("missing string param 'task_id'"))?;
+        self.ensure_healthy()?;
+        let task = self.visible_task(&task_id, principal)?;
+        Ok(task.view(true))
+    }
+
+    pub fn list_tasks(&self, p: &Value, principal: &str) -> Result<Value, AdminError> {
+        self.ensure_healthy()?;
+        let limit = p
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(50)
+            .min(200) as usize;
+        let state_f = param_str(p, "state");
+        let soul_f = param_str(p, "soul_id");
+        let mut out: Vec<Value> = Vec::new();
+        for t in self.tasks.values() {
+            if !t.visible_to(principal) {
+                continue;
+            }
+            if let Some(s) = state_f.as_deref()
+                && t.state != s
+            {
+                continue;
+            }
+            if let Some(sid) = soul_f.as_deref()
+                && t.sender_soul_id != sid
+                && t.receiver_soul_id != sid
+            {
+                continue;
+            }
+            out.push(t.view(false));
+            if out.len() >= limit {
+                break;
+            }
+        }
+        Ok(json!({ "tasks": out }))
+    }
+
+    pub fn cancel_task(
+        &mut self,
+        p: &Value,
+        principal: &str,
+        now_ms: u64,
+    ) -> Result<Value, AdminError> {
+        let task_id = param_str(p, "task_id")
+            .ok_or_else(|| AdminError::invalid_params("missing string param 'task_id'"))?;
+        self.ensure_healthy()?;
+        let task = self.visible_task(&task_id, principal)?;
+        match task.state.as_str() {
+            "queued" => {
+                self.set_task_state(&task_id, "cancelled", now_ms, None, None, None)?;
+            }
+            "dispatched" | "running" => {
+                let rec = JournalRecord::TaskState {
+                    task_id: task_id.clone(),
+                    state: task.state.clone(),
+                    updated_at_ms: now_ms,
+                    result_summary: None,
+                    error_code: None,
+                    error_message: None,
+                    cancel_requested: true,
+                };
+                self.append(&rec)?;
+                self.apply(rec);
+            }
+            _ => {}
+        }
+        let current = self.visible_task(&task_id, principal)?;
+        Ok(current.view(false))
+    }
+
+    pub fn task_routable(&self, task_id: &str) -> Option<DelegationTask> {
+        self.tasks.get(task_id).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_registry(name: &str) -> (SoulRegistry, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("souls-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        (SoulRegistry::load(&dir, "Mono", "owner:alice", 1000), dir)
+    }
+
+    #[test]
+    fn registry_bootstraps_default_and_refuses_delete() {
+        let (mut reg, dir) = temp_registry("boot");
+        let list = reg.list_value().expect("list");
+        assert_eq!(list["default_soul_id"], "soul");
+        let denied = reg
+            .delete_soul(
+                &json!({"soul_id": "soul", "expected_epoch": 1}),
+                "owner",
+                true,
+                2000,
+            )
+            .expect_err("default delete must fail");
+        assert_eq!(denied.code, ERR_DEFAULT_UNDELETABLE);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bot_create_requires_grant_and_idempotency_holds() {
+        let (mut reg, dir) = temp_registry("grant");
+        let denied = reg
+            .create_soul(
+                &json!({"soul_id": "bot-a", "idempotency_key": "k1"}),
+                "bot-x",
+                false,
+                2000,
+            )
+            .expect_err("grantless bot create must fail");
+        assert_eq!(denied.code, ERR_SOUL_FORBIDDEN);
+        reg.create_soul(
+            &json!({"soul_id": "bot-x", "idempotency_key": "kx"}),
+            "owner",
+            true,
+            2000,
+        )
+        .expect("owner creates bot-x");
+        let grant = reg
+            .issue_grant(
+                &json!({"bot_soul_id": "bot-x", "operations": ["create"]}),
+                "owner",
+                3000,
+            )
+            .expect("issue grant");
+        let gid = grant["grant_id"].as_str().expect("grant id").to_owned();
+        let created = reg
+            .create_soul(
+                &json!({"soul_id": "bot-a", "idempotency_key": "k1", "grant_id": gid.clone()}),
+                "bot-x",
+                false,
+                4000,
+            )
+            .expect("granted create");
+        assert_eq!(created["soul_id"], "bot-a");
+        assert_eq!(created["state"], "registered");
+        let dup = reg
+            .create_soul(
+                &json!({"soul_id": "bot-a", "idempotency_key": "k1", "grant_id": gid}),
+                "bot-x",
+                false,
+                5000,
+            )
+            .expect("idempotent replay");
+        assert_eq!(dup["soul_id"], "bot-a");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delegations_duplicate_cancel_and_corrupt_journal() {
+        let (mut reg, dir) = temp_registry("del");
+        let (task, created) = reg.submit_delegation(&json!({"sender_soul_id": "soul", "target_soul_id": "soul", "idempotency_key": "d1", "message": {"text": "hello"}}), "owner", 2000).expect("submit");
+        assert!(created && task.state == "queued" && task.routable);
+        let (dup, created2) = reg.submit_delegation(&json!({"sender_soul_id": "soul", "target_soul_id": "soul", "idempotency_key": "d1", "message": {"text": "hello"}}), "owner", 3000).expect("duplicate");
+        assert!(!created2 && dup.task_id == task.task_id);
+        let cancelled = reg
+            .cancel_task(&json!({"task_id": task.task_id}), "owner", 4000)
+            .expect("cancel");
+        assert_eq!(cancelled["state"], "cancelled");
+        let foreign = reg
+            .get_task(&json!({"task_id": task.task_id}), "someone-else")
+            .expect_err("foreign get must fail");
+        assert_eq!(foreign.code, ERR_TASK_NOT_FOUND);
+        let _ = std::fs::remove_dir_all(&dir);
+        let dir2 = std::env::temp_dir().join(format!("souls-test-{}-corrupt", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir2);
+        std::fs::create_dir_all(&dir2).expect("corrupt dir");
+        std::fs::write(dir2.join("souls.jsonl"), "not json\n").expect("write corrupt");
+        let mut bad = SoulRegistry::load(&dir2, "Mono", "owner:alice", 1000);
+        assert!(bad.is_corrupt());
+        assert!(
+            bad.create_soul(
+                &json!({"soul_id": "bot-z", "idempotency_key": "kz"}),
+                "owner",
+                true,
+                2000
+            )
+            .is_err()
+        );
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn delegations_approval_reuse_restart_and_tenant_refusal() {
+        let (mut reg, dir) = temp_registry("appr");
+        reg.create_soul(
+            &json!({"soul_id": "bot-x", "idempotency_key": "kx"}),
+            "owner",
+            true,
+            2000,
+        )
+        .expect("bot-x");
+        let hash = action_hash(
+            "create",
+            "bot-a",
+            None,
+            &json!({}),
+            0,
+            "bot-x",
+            "tenant-local",
+        );
+        let bound = reg.bind_approval(&json!({"operation": "create", "target_soul_id": "bot-a", "requester": "bot-x", "diff_hash": hash, "epoch": 0, "expires_at_ms": 999999}), "owner", 3000).expect("bind");
+        let aid = bound["approval_id"]
+            .as_str()
+            .expect("approval id")
+            .to_owned();
+        reg.create_soul(
+            &json!({"soul_id": "bot-a", "idempotency_key": "ka", "approval_id": aid.clone()}),
+            "bot-x",
+            false,
+            4000,
+        )
+        .expect("approved create");
+        let reuse = reg
+            .create_soul(
+                &json!({"soul_id": "bot-b", "idempotency_key": "kb", "approval_id": aid.clone()}),
+                "bot-x",
+                false,
+                5000,
+            )
+            .expect_err("approval reuse must fail");
+        assert_eq!(reuse.code, ERR_GRANT_STALE);
+        let mismatch = reg.submit_delegation(&json!({"sender_soul_id": "soul", "target_soul_id": "bot-a", "idempotency_key": "d9", "tenant_id": "other-tenant", "message": {"text": "hi"}}), "owner", 6000).expect_err("tenant mismatch must fail");
+        assert_eq!(mismatch.code, ERR_TENANT_MISMATCH);
+        drop(reg);
+        let mut reg2 = SoulRegistry::load(&dir, "Mono", "owner:alice", 7000);
+        let reuse2 = reg2
+            .create_soul(
+                &json!({"soul_id": "bot-c", "idempotency_key": "kc", "approval_id": aid}),
+                "bot-x",
+                false,
+                8000,
+            )
+            .expect_err("consumed approval stays consumed after restart");
+        assert_eq!(reuse2.code, ERR_GRANT_STALE);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn souls_config_validation_rejects_unsupported_and_accepts_plugins() {
+        let (mut reg, dir) = temp_registry("cfg");
+        let bad = reg.create_soul(&json!({"soul_id": "bot-a", "idempotency_key": "k1", "config_patch": {"evil_secret": "x"}}), "owner", true, 2000).expect_err("unsupported key must reject");
+        assert_eq!(bad.code, -32602);
+        let bad2 = reg.create_soul(&json!({"soul_id": "bot-a", "idempotency_key": "k2", "config_patch": {"plugins": "chat"}}), "owner", true, 3000).expect_err("non-array plugins must reject");
+        assert_eq!(bad2.code, -32602);
+        let ok = reg.create_soul(&json!({"soul_id": "bot-a", "idempotency_key": "k3", "config_patch": {"plugins": ["chat-speak"], "model": "meta/muse-ember-1.1:free"}}), "owner", true, 4000).expect("valid plugins config");
+        assert_eq!(ok["config"]["plugins"], json!(["chat-speak"]));
+        let alt = reg.create_soul(&json!({"soul_id": "bot-b", "idempotency_key": "k4", "config_patch": {"model": "openai/gpt-4o"}}), "owner", true, 5000).expect("explicit authorized alternate model");
+        assert_eq!(alt["config"]["model"], "openai/gpt-4o");
+        let bad_model = reg.create_soul(&json!({"soul_id": "bot-c", "idempotency_key": "k5", "config_patch": {"model": "../etc/passwd"}}), "owner", true, 6000).expect_err("path-like model must reject");
+        assert_eq!(bad_model.code, -32602);
+        let bad_model2 = reg.create_soul(&json!({"soul_id": "bot-c", "idempotency_key": "k6", "config_patch": {"model": "noslash"}}), "owner", true, 7000).expect_err("slashless model must reject");
+        assert_eq!(bad_model2.code, -32602);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

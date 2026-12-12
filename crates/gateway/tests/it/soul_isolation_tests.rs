@@ -1,0 +1,764 @@
+//! Adversarial multi-soul isolation integration tests (slice 2 live routing):
+//! registered non-default souls process turns/delegations in their own store
+//! with their own doors, unknown souls and foreign task ids must not leak,
+//! unregistered-soul turns refuse before enqueue, registry survives restart.
+
+use std::sync::Arc;
+
+use monoharness_core::{CoreConfig, EventRecord, Input, MemStore, NoopDoors, Store};
+use monoharness_gateway::{
+    CueRecorder, DiagnosticSink, GatewayConfig, GatewayOptions, GatewayOwner, GatewayRuntime,
+    GatewaySeams, ModelProviderKind, OwnerMode, OwnerParams, PersonMappingConfig, PluginEnvContext,
+    PluginSupervisor, RestartPolicy, RunLog, SystemClock,
+};
+use monoharness_protocol::{ActorId, Audience, OpaquePayload, Percept, PlaceId, Time};
+use monoharness_reason::{
+    MessagePart, ModelCallFailure, ModelCallSuccess, ModelProvider, ModelRequest, ProviderSecrets,
+    ScriptedModelProvider, ScriptedReply, TokenUsage,
+};
+use monoharness_store::{SegmentedStore, StoreConfig};
+use serde_json::json;
+use tempfile::TempDir;
+
+fn soul_store_events(dir: &std::path::Path, sid: &str) -> Vec<EventRecord> {
+    let store = SegmentedStore::open(StoreConfig::new(dir.join("souls").join(sid)))
+        .expect("open soul store");
+    store.read_in_order(None, usize::MAX).unwrap_or_default()
+}
+
+fn test_dir() -> TempDir {
+    tempfile::Builder::new()
+        .prefix("soul-iso-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .expect("tempdir under target")
+}
+
+fn think_reply_json(thought: &str) -> String {
+    json!({
+        "protocol_version": { "major": 1, "minor": 0 },
+        "acts": [{
+            "act": "think",
+            "thought": thought,
+            "motivation": 4,
+            "confidence_0_20": 16,
+            "used_ids": [],
+            "importance": 0.5,
+            "basis": "observed",
+            "value": null,
+            "cost": null,
+            "domain": null
+        }]
+    })
+    .to_string()
+}
+
+/// Provider that captures every request (for user-memory injection asserts)
+/// and always answers with one valid think reply.
+struct CapturingProvider {
+    captured: Arc<std::sync::Mutex<Vec<ModelRequest>>>,
+}
+
+impl ModelProvider for CapturingProvider {
+    fn provider_name(&self) -> &str {
+        "capture-mock"
+    }
+    fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
+        self.captured
+            .lock()
+            .expect("captured")
+            .push(request.clone());
+        ScriptedModelProvider::from_replies([ScriptedReply::RawText {
+            text: think_reply_json("captured-ok"),
+            usage: TokenUsage {
+                input_tokens: 10,
+                output_tokens: 5,
+                cached_tokens: None,
+                reasoning_tokens: None,
+                total_tokens: 15,
+            },
+            latency_ms: 1,
+        }])
+        .invoke(request)
+    }
+}
+
+fn request_text(req: &ModelRequest) -> String {
+    req.messages
+        .iter()
+        .flat_map(|m| &m.parts)
+        .filter_map(|p| match p {
+            MessagePart::Text(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn chat_percept(
+    place: &str,
+    actor: &str,
+    audience: &[&str],
+    addressee: &str,
+    text: &str,
+    ts: u64,
+) -> Percept {
+    let mut p = Percept::minimal(
+        ActorId::new(actor),
+        PlaceId::new(place),
+        Audience::new(
+            audience
+                .iter()
+                .map(|a| ActorId::new(*a))
+                .collect::<Vec<_>>(),
+        ),
+        Time::from_millis(ts),
+        OpaquePayload::from_bytes(text.as_bytes()),
+    );
+    p.addressees = vec![ActorId::new(addressee)];
+    if actor == "per_owner" {
+        p.taint = monoharness_protocol::Taint::Trusted;
+    }
+    p
+}
+
+async fn boot(dir: &std::path::Path) -> (GatewayRuntime, Arc<GatewayOwner>) {
+    boot_inner(dir, Arc::new(ScriptedModelProvider::new())).await
+}
+
+async fn boot_inner(
+    dir: &std::path::Path,
+    provider: Arc<dyn ModelProvider>,
+) -> (GatewayRuntime, Arc<GatewayOwner>) {
+    let mut cfg = GatewayConfig::default();
+    cfg.model.provider = ModelProviderKind::Scripted;
+    cfg.model.model = "mock".to_owned();
+    cfg.data_dir = Some(dir.to_path_buf());
+    cfg.runtime.burst_debounce_ms = 0;
+    cfg.persons = vec![
+        PersonMappingConfig {
+            actor_id: ActorId::new("per_owner"),
+            name: Some("Owner".to_owned()),
+            is_owner: true,
+            accounts: vec![],
+            roles: vec![],
+        },
+        PersonMappingConfig {
+            actor_id: ActorId::new("per_alice"),
+            name: Some("Alice".to_owned()),
+            is_owner: false,
+            accounts: vec![],
+            roles: vec![],
+        },
+        PersonMappingConfig {
+            actor_id: ActorId::new("per_bob"),
+            name: Some("Bob".to_owned()),
+            is_owner: false,
+            accounts: vec![],
+            roles: vec![],
+        },
+    ];
+    let secrets = ProviderSecrets::default();
+    let core_cfg = CoreConfig {
+        sleep_idle_ms: 10,
+        ..CoreConfig::default()
+    };
+    let rt = GatewayRuntime::start(
+        cfg.clone(),
+        &secrets,
+        || Ok(MemStore::new()),
+        core_cfg,
+        NoopDoors,
+        GatewayOptions {
+            clock: Arc::new(SystemClock::new()),
+            provider: Some(provider),
+            diagnostics: DiagnosticSink::new(&secrets),
+            cues: CueRecorder::new(),
+            seams: GatewaySeams::default(),
+        },
+    )
+    .await
+    .expect("start gateway");
+    let handle = rt.handle();
+    let log = RunLog::new(
+        Arc::clone(handle.clock()),
+        handle.diagnostics().clone(),
+        None,
+    );
+    log.attach_diagnostics(handle.diagnostics());
+    let sup = PluginSupervisor::new(
+        handle.clone(),
+        PluginEnvContext {
+            config_dir: None,
+            data_dir: Some(dir.to_path_buf()),
+            rbac_enabled: false,
+            plugin_env: Default::default(),
+        },
+        Arc::new(SystemClock::new()),
+        log.clone(),
+        RestartPolicy::default(),
+        vec![],
+    );
+    let owner = Arc::new(GatewayOwner::new(OwnerParams {
+        handle,
+        supervisor: sup,
+        runlog: log,
+        mode: OwnerMode::Serve,
+        config: cfg,
+        config_path: dir.join("monoharness.toml"),
+        secrets_path: dir.join("secrets.toml"),
+        data_dir: dir.to_path_buf(),
+        owner_actor: ActorId::new("per_owner"),
+    }));
+    (rt, owner)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn non_default_delegation_delivers_in_own_store_and_default_delivers() {
+    let dir = test_dir();
+    let (rt, owner) = boot(dir.path()).await;
+    let created = owner
+        .souls_create(&json!({"soul_id": "bot-a", "idempotency_key": "iso-1"}))
+        .expect("create bot-a");
+    assert_eq!(created["state"], "registered");
+    assert_eq!(created["routable"], false);
+
+    let delegated = owner
+        .delegations_submit(&json!({"sender_soul_id": "soul", "target_soul_id": "bot-a", "idempotency_key": "d1", "message": {"text": "hello bot"}}))
+        .await
+        .expect("submit to bot");
+    assert_eq!(
+        delegated["state"], "running",
+        "registered non-default delivery must dispatch: {delegated}"
+    );
+    // The delivered percept lands in bot-a's own store, never Mono's.
+    let mut bot_events = Vec::new();
+    for _ in 0..50 {
+        bot_events = soul_store_events(dir.path(), "bot-a");
+        if bot_events
+            .iter()
+            .any(|e| e.payload.as_bytes().windows(9).any(|w| w == b"hello bot"))
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        bot_events
+            .iter()
+            .any(|e| e.payload.as_bytes().windows(9).any(|w| w == b"hello bot")),
+        "delegated percept recorded in bot-a store: {} events",
+        bot_events.len()
+    );
+
+    let delivered = owner
+        .delegations_submit(&json!({"sender_soul_id": "soul", "target_soul_id": "soul", "idempotency_key": "d2", "message": {"text": "hello self"}}))
+        .await
+        .expect("submit to default");
+    assert_eq!(delivered["state"], "running");
+
+    let mut p = Percept::minimal(
+        ActorId::new("per_owner"),
+        PlaceId::new("cli:terminal"),
+        Audience::new([ActorId::new("per_owner"), ActorId::new("ghost")]),
+        Time::from_millis(1_000_000),
+        OpaquePayload::from_bytes(b"ghost turn"),
+    );
+    p.addressees = vec![ActorId::new("ghost")];
+    let ghost = rt
+        .handle()
+        .submit_and_wait_to_soul("ghost", Input::Percept(Box::new(p)))
+        .await;
+    assert!(ghost.is_err(), "unknown soul turn must be refused");
+
+    let foreign = owner
+        .delegations_get(&json!({"task_id": "task-999"}))
+        .expect_err("unknown task must fail");
+    assert_eq!(foreign.code, -32020);
+
+    drop(owner);
+    drop(rt);
+
+    // Restart: registry journal persists; created soul remains registered (not active).
+    let (_rt2, owner2) = boot(dir.path()).await;
+    let list = owner2.souls_list().expect("list after restart");
+    let ids: Vec<String> = list["souls"]
+        .as_array()
+        .expect("souls array")
+        .iter()
+        .filter_map(|s| s["soul_id"].as_str().map(ToOwned::to_owned))
+        .collect();
+    assert!(
+        ids.iter().any(|id| id == "bot-a"),
+        "bot-a survives restart: {ids:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turn_submit_unknown_soul_refused_both_forms_registered_routes() {
+    let dir = test_dir();
+    let (rt, owner) = boot(dir.path()).await;
+    let lock = monoharness_gateway::acquire_data_dir_lock(dir.path()).expect("lock");
+    let _server = monoharness_gateway::AdminServer::start(&lock, dir.path(), Arc::clone(&owner))
+        .await
+        .expect("serve");
+    let mut client = monoharness_gateway::AdminClient::connect(dir.path())
+        .await
+        .expect("connect");
+    let before = rt
+        .handle()
+        .read_events()
+        .await
+        .expect("events before")
+        .len();
+    let text_err = client
+        .call(
+            "turn.submit",
+            json!({"text": "leak attempt", "soul_id": "bot-a"}),
+        )
+        .await
+        .expect_err("text form must refuse non-default soul");
+    assert_eq!(text_err.code, -32010);
+    let mut p = Percept::minimal(
+        ActorId::new("per_owner"),
+        PlaceId::new("cli:terminal"),
+        Audience::new([ActorId::new("per_owner"), ActorId::new("soul")]),
+        Time::from_millis(1_000_000),
+        OpaquePayload::from_bytes(b"leak attempt"),
+    );
+    p.addressees = vec![ActorId::new("soul")];
+    let percept_err = client
+        .call(
+            "turn.submit",
+            json!({"percept": serde_json::to_value(&p).expect("percept json"), "soul_id": "bot-a"}),
+        )
+        .await
+        .expect_err("percept form must refuse non-default soul");
+    assert_eq!(percept_err.code, -32010);
+    let after = rt.handle().read_events().await.expect("events after").len();
+    assert_eq!(
+        before, after,
+        "refused non-default turns must not mutate default soul"
+    );
+    let status = client.call("status", json!({})).await.expect("status");
+    assert_eq!(status["per_soul_turn_routing"], true);
+
+    // Once registered, the same text form routes to bot-a's own store and
+    // still leaves the default soul's log untouched.
+    owner
+        .souls_create(&json!({"soul_id": "bot-a", "idempotency_key": "iso-2"}))
+        .expect("create bot-a");
+    let before_registered = rt
+        .handle()
+        .read_events()
+        .await
+        .expect("events before registered turn")
+        .len();
+    let ok = client
+        .call(
+            "turn.submit",
+            json!({"text": "registered turn", "soul_id": "bot-a"}),
+        )
+        .await
+        .expect("registered soul text turn");
+    assert_eq!(ok["ok"], true, "{ok}");
+    let bot_events = soul_store_events(dir.path(), "bot-a");
+    assert!(
+        bot_events.iter().any(|e| e
+            .payload
+            .as_bytes()
+            .windows(15)
+            .any(|w| w == b"registered turn")),
+        "turn recorded in bot-a store: {} events",
+        bot_events.len()
+    );
+    let after_registered = rt
+        .handle()
+        .read_events()
+        .await
+        .expect("events after registered turn")
+        .len();
+    assert_eq!(
+        before_registered, after_registered,
+        "bot-a turn must not mutate default soul"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scoped_subscriptions_refuse_non_default_soul() {
+    let dir = test_dir();
+    let (_rt, owner) = boot(dir.path()).await;
+    let lock = monoharness_gateway::acquire_data_dir_lock(dir.path()).expect("lock");
+    let _server = monoharness_gateway::AdminServer::start(&lock, dir.path(), Arc::clone(&owner))
+        .await
+        .expect("serve");
+    for method in [
+        "logs.subscribe",
+        "cues.subscribe",
+        "plugins.subscribe",
+        "activity.subscribe",
+        "preview.subscribe",
+    ] {
+        let mut client = monoharness_gateway::AdminClient::connect(dir.path())
+            .await
+            .expect("connect");
+        let err = client
+            .call(method, json!({"soul_id": "bot-a"}))
+            .await
+            .expect_err("non-default subscribe must refuse");
+        assert_eq!(err.code, -32010, "{method}");
+    }
+    let mut client = monoharness_gateway::AdminClient::connect(dir.path())
+        .await
+        .expect("connect");
+    let ok = client
+        .call("preview.subscribe", json!({}))
+        .await
+        .expect("default preview subscribe");
+    assert!(ok.get("subscription").is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn differing_model_pin_refused_at_turn_no_default_mutation() {
+    let dir = test_dir();
+    let (rt, owner) = boot(dir.path()).await;
+    owner
+        .souls_create(&json!({"soul_id": "bot-pin", "idempotency_key": "pin-1", "config_patch": {"model": "openai/gpt-4o"}}))
+        .expect("create bot-pin with alternate model");
+    let before = rt
+        .handle()
+        .read_events()
+        .await
+        .expect("events before")
+        .len();
+    let mut p = Percept::minimal(
+        ActorId::new("per_owner"),
+        PlaceId::new("cli:terminal"),
+        Audience::new([ActorId::new("per_owner"), ActorId::new("bot-pin")]),
+        Time::from_millis(1_000_000),
+        OpaquePayload::from_bytes(b"pin turn"),
+    );
+    p.addressees = vec![ActorId::new("bot-pin")];
+    let res = rt
+        .handle()
+        .submit_and_wait_to_soul("bot-pin", Input::Percept(Box::new(p)))
+        .await;
+    let err = res.expect_err("differing model pin must refuse until executor keying registers it");
+    assert!(
+        format!("{err:?}").contains("model routing unavailable"),
+        "unexpected refusal: {err:?}"
+    );
+    let after = rt.handle().read_events().await.expect("events after").len();
+    assert_eq!(
+        before, after,
+        "refused pin turn must not mutate default soul"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tombstoned_live_bundle_refused_no_fallback() {
+    let dir = test_dir();
+    let (rt, owner) = boot(dir.path()).await;
+    owner
+        .souls_create(&json!({"soul_id": "bot-a", "idempotency_key": "tomb-1"}))
+        .expect("create bot-a");
+    let p1 = chat_percept(
+        "cli:terminal",
+        "per_owner",
+        &["per_owner", "bot-a"],
+        "bot-a",
+        "first turn",
+        1_000_100,
+    );
+    rt.handle()
+        .submit_and_wait_to_soul("bot-a", Input::Percept(Box::new(p1)))
+        .await
+        .expect("first turn creates live bundle");
+    let list = owner.souls_list().expect("list");
+    let epoch = list["souls"]
+        .as_array()
+        .expect("souls array")
+        .iter()
+        .find(|s| s["soul_id"] == "bot-a")
+        .expect("bot-a listed")["epoch"]
+        .as_u64()
+        .expect("epoch");
+    owner
+        .souls_delete(&json!({"soul_id": "bot-a", "expected_epoch": epoch}))
+        .expect("delete bot-a");
+    let before = rt
+        .handle()
+        .read_events()
+        .await
+        .expect("events before")
+        .len();
+    let p2 = chat_percept(
+        "cli:terminal",
+        "per_owner",
+        &["per_owner", "bot-a"],
+        "bot-a",
+        "after tombstone",
+        1_000_200,
+    );
+    let res = rt
+        .handle()
+        .submit_and_wait_to_soul("bot-a", Input::Percept(Box::new(p2)))
+        .await;
+    let err = res.expect_err("tombstoned soul must refuse even with a previously live bundle");
+    assert!(
+        format!("{err:?}").contains("tombstoned"),
+        "unexpected refusal: {err:?}"
+    );
+    let after = rt.handle().read_events().await.expect("events after").len();
+    assert_eq!(before, after, "refused turn must not land on default soul");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_first_turns_land_in_own_store() {
+    let dir = test_dir();
+    let (rt, owner) = boot(dir.path()).await;
+    owner
+        .souls_create(&json!({"soul_id": "bot-c", "idempotency_key": "conc-1"}))
+        .expect("create bot-c");
+    let pa = chat_percept(
+        "cli:terminal",
+        "per_owner",
+        &["per_owner", "bot-c"],
+        "bot-c",
+        "concurrent-alpha",
+        1_001_000,
+    );
+    let pb = chat_percept(
+        "cli:terminal",
+        "per_owner",
+        &["per_owner", "bot-c"],
+        "bot-c",
+        "concurrent-beta",
+        1_002_000,
+    );
+    let handle = rt.handle();
+    let (ra, rb) = tokio::join!(
+        handle.submit_and_wait_to_soul("bot-c", Input::Percept(Box::new(pa))),
+        handle.submit_and_wait_to_soul("bot-c", Input::Percept(Box::new(pb))),
+    );
+    ra.expect("first concurrent turn");
+    rb.expect("second concurrent turn");
+    let events = soul_store_events(dir.path(), "bot-c");
+    let has = |needle: &[u8]| {
+        events.iter().any(|e| {
+            e.payload
+                .as_bytes()
+                .windows(needle.len())
+                .any(|w| w == needle)
+        })
+    };
+    assert!(has(b"concurrent-alpha"), "alpha in bot-c store");
+    assert!(has(b"concurrent-beta"), "beta in bot-c store");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spoofed_addressee_refused_and_place_binding_routes() {
+    let dir = test_dir();
+    let (rt, owner) = boot(dir.path()).await;
+    owner
+        .souls_create(&json!({"soul_id": "bot-a", "idempotency_key": "spoof-1", "config_patch": {"places": ["ext:dm:9"]}}))
+        .expect("create bot-a bound to ext:dm:9");
+    let before = rt
+        .handle()
+        .read_events()
+        .await
+        .expect("events before")
+        .len();
+    // Untagged percept impersonating bot-a at an unbound place: refused,
+    // never recorded in Mono's log.
+    let spoof = chat_percept(
+        "cli:terminal",
+        "per_owner",
+        &["per_owner", "bot-a"],
+        "bot-a",
+        "spoof-payload",
+        1_003_000,
+    );
+    let res = rt
+        .handle()
+        .submit_and_wait(Input::Percept(Box::new(spoof)))
+        .await;
+    assert!(res.is_err(), "spoofed percept must refuse: {res:?}");
+    let after = rt.handle().read_events().await.expect("events after").len();
+    assert_eq!(
+        before, after,
+        "spoofed percept must not land on default soul"
+    );
+    // Same addressee at the bound place routes to bot-a.
+    let legit = chat_percept(
+        "ext:dm:9",
+        "per_owner",
+        &["per_owner", "bot-a"],
+        "bot-a",
+        "bound-place-turn",
+        1_004_000,
+    );
+    rt.handle()
+        .submit_and_wait(Input::Percept(Box::new(legit)))
+        .await
+        .expect("bound place turn routes to bot-a");
+    let bot_events = soul_store_events(dir.path(), "bot-a");
+    assert!(
+        bot_events.iter().any(|e| e
+            .payload
+            .as_bytes()
+            .windows(16)
+            .any(|w| w == b"bound-place-turn")),
+        "bound percept recorded in bot-a store"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shared_user_memory_injected_with_permissions_and_provenance() {
+    let dir = test_dir();
+    let captured = Arc::new(std::sync::Mutex::new(Vec::<ModelRequest>::new()));
+    let provider = Arc::new(CapturingProvider {
+        captured: Arc::clone(&captured),
+    });
+    let (rt, owner) = boot_inner(dir.path(), provider).await;
+    owner
+        .souls_create(&json!({"soul_id": "bot-a", "idempotency_key": "um-1", "config_patch": {"user_memory": {"read": ["fact", "preference"], "write": true}}}))
+        .expect("create bot-a with user memory access");
+    owner
+        .souls_create(&json!({"soul_id": "bot-b", "idempotency_key": "um-2", "config_patch": {"user_memory": {"read": [], "write": false}}}))
+        .expect("create bot-b without user memory access");
+    owner
+        .user_memory_record(&json!({"person_id": "per_alice", "category": "fact", "text": "User works with Rust", "origin_soul_id": "soul"}))
+        .expect("record user fact");
+    let listed = owner
+        .user_memory_list(&json!({"person_id": "per_alice"}))
+        .expect("list user facts");
+    assert_eq!(listed["facts"][0]["origin_soul_id"], "soul", "{listed}");
+    assert_eq!(
+        listed["facts"][0]["text"], "User works with Rust",
+        "{listed}"
+    );
+
+    async fn wait_for_request(
+        captured: &Arc<std::sync::Mutex<Vec<ModelRequest>>>,
+        from: usize,
+    ) -> String {
+        for _ in 0..150 {
+            let reqs = captured.lock().expect("captured");
+            if reqs.len() > from {
+                return request_text(&reqs[reqs.len() - 1]);
+            }
+            drop(reqs);
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("model request never arrived");
+    }
+
+    // bot-a (read allowed, alice in audience) sees the fact.
+    let before_a = captured.lock().expect("captured").len();
+    let pa = chat_percept(
+        "cli:terminal",
+        "per_owner",
+        &["per_owner", "per_alice", "bot-a"],
+        "bot-a",
+        "hello bot-a",
+        1_005_000,
+    );
+    rt.handle()
+        .submit_and_wait_to_soul("bot-a", Input::Percept(Box::new(pa)))
+        .await
+        .expect("bot-a turn");
+    let text_a = wait_for_request(&captured, before_a).await;
+    assert!(
+        text_a.contains("User works with Rust"),
+        "bot-a wake must include shared user fact: {text_a}"
+    );
+    assert!(
+        text_a.contains("SHARED USER MEMORY"),
+        "injection block labelled: {text_a}"
+    );
+
+    // bot-b (read denied) does not.
+    let before_b = captured.lock().expect("captured").len();
+    let pb = chat_percept(
+        "cli:terminal",
+        "per_owner",
+        &["per_owner", "per_alice", "bot-b"],
+        "bot-b",
+        "hello bot-b",
+        1_006_000,
+    );
+    rt.handle()
+        .submit_and_wait_to_soul("bot-b", Input::Percept(Box::new(pb)))
+        .await
+        .expect("bot-b turn");
+    let text_b = wait_for_request(&captured, before_b).await;
+    assert!(
+        !text_b.contains("User works with Rust"),
+        "bot-b must not see user fact without read permission: {text_b}"
+    );
+
+    // A different person (bob) does not pull alice's facts into bot-a's context.
+    let before_bob = captured.lock().expect("captured").len();
+    let pbob = chat_percept(
+        "cli:terminal",
+        "per_owner",
+        &["per_owner", "per_bob", "bot-a"],
+        "bot-a",
+        "hello bob",
+        1_007_000,
+    );
+    rt.handle()
+        .submit_and_wait_to_soul("bot-a", Input::Percept(Box::new(pbob)))
+        .await
+        .expect("bot-a bob turn");
+    let text_bob = wait_for_request(&captured, before_bob).await;
+    assert!(
+        !text_bob.contains("User works with Rust"),
+        "per-user isolation: bob audience must not include alice facts: {text_bob}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn extra_soul_state_survives_restart_and_resumes() {
+    let dir = test_dir();
+    let (rt, owner) = boot(dir.path()).await;
+    owner
+        .souls_create(&json!({"soul_id": "bot-a", "idempotency_key": "restart-1"}))
+        .expect("create bot-a");
+    let p1 = chat_percept(
+        "cli:terminal",
+        "per_owner",
+        &["per_owner", "bot-a"],
+        "bot-a",
+        "before-restart",
+        1_008_000,
+    );
+    rt.handle()
+        .submit_and_wait_to_soul("bot-a", Input::Percept(Box::new(p1)))
+        .await
+        .expect("turn before restart");
+    drop(owner);
+    drop(rt);
+
+    let (rt2, _owner2) = boot(dir.path()).await;
+    let p2 = chat_percept(
+        "cli:terminal",
+        "per_owner",
+        &["per_owner", "bot-a"],
+        "bot-a",
+        "after-restart",
+        1_009_000,
+    );
+    rt2.handle()
+        .submit_and_wait_to_soul("bot-a", Input::Percept(Box::new(p2)))
+        .await
+        .expect("turn after restart resumes bundle");
+    let events = soul_store_events(dir.path(), "bot-a");
+    let has = |needle: &[u8]| {
+        events
+            .iter()
+            .any(|e| e.payload.as_bytes().windows(needle.len()).any(|w| w == needle))
+    };
+    assert!(has(b"before-restart"), "pre-restart event replayed/persisted");
+    assert!(has(b"after-restart"), "post-restart event appended");
+}

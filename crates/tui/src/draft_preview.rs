@@ -12,6 +12,8 @@ use crate::theme::ThemePalette;
 /// The draft of the running turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Draft {
+    /// Owning soul of the draft (None = legacy/default subscription tag).
+    pub soul_id: Option<String>,
     /// Model request the draft belongs to.
     pub request_id: u64,
     pub text: String,
@@ -23,51 +25,72 @@ pub struct DraftState {
     pub draft: Option<Draft>,
     /// Subscription id at the gateway, when subscribed.
     pub subscription: Option<u64>,
+    /// Soul the current subscription was taken for (None = legacy/default).
+    pub subscription_soul: Option<String>,
     /// A subscribe/unsubscribe call is in flight.
     pub busy: bool,
-    /// Requests whose draft must not be shown again (cancelled, failed or resolved).
-    closed: Vec<u64>,
+    /// (soul, request) pairs whose draft must not be shown again (cancelled/failed/resolved).
+    closed: Vec<(Option<String>, u64)>,
 }
 
 impl DraftState {
     /// A draft update for the running turn. Ignored when no turn is running (`busy_turn`), for
     /// an already closed request, or for another request than the one being shown.
-    pub fn update(&mut self, request_id: u64, text: String, busy_turn: bool) {
-        if !busy_turn || self.closed.contains(&request_id) {
+    pub fn update(
+        &mut self,
+        soul_id: Option<String>,
+        request_id: u64,
+        text: String,
+        busy_turn: bool,
+    ) {
+        if !busy_turn || self.closed.contains(&(soul_id.clone(), request_id)) {
             return;
         }
         match &mut self.draft {
+            // Another soul's draft is on screen: never overwrite it with this soul's text.
+            Some(d) if d.soul_id != soul_id => {}
             Some(d) if d.request_id != request_id => {
                 // A newer call of the same turn (a retry inside the provider): start over.
-                *d = Draft { request_id, text };
+                *d = Draft {
+                    soul_id,
+                    request_id,
+                    text,
+                };
             }
             Some(d) => d.text = text,
-            None => self.draft = Some(Draft { request_id, text }),
+            None => {
+                self.draft = Some(Draft {
+                    soul_id,
+                    request_id,
+                    text,
+                })
+            }
         }
     }
 
     /// The streamed call ended without a result (`failed`/`cancelled`): the draft disappears.
     /// A completed call keeps it until the real outcome is known.
-    pub fn end(&mut self, request_id: u64, completed: bool) {
+    pub fn end(&mut self, soul_id: Option<&str>, request_id: u64, completed: bool) {
         if completed {
             return;
         }
-        self.close(request_id);
+        self.close(soul_id.map(ToOwned::to_owned), request_id);
     }
 
-    fn close(&mut self, request_id: u64) {
+    fn close(&mut self, soul_id: Option<String>, request_id: u64) {
         if self
             .draft
             .as_ref()
-            .is_some_and(|d| d.request_id == request_id)
+            .is_some_and(|d| d.request_id == request_id && d.soul_id == soul_id)
         {
             self.draft = None;
         }
-        if !self.closed.contains(&request_id) {
+        let key = (soul_id, request_id);
+        if !self.closed.contains(&key) {
             if self.closed.len() >= 64 {
                 self.closed.remove(0);
             }
-            self.closed.push(request_id);
+            self.closed.push(key);
         }
     }
 
@@ -75,7 +98,7 @@ impl DraftState {
     /// its request will not be shown again.
     pub fn resolve(&mut self) {
         if let Some(d) = self.draft.take() {
-            self.close(d.request_id);
+            self.close(d.soul_id.clone(), d.request_id);
         }
     }
 
@@ -129,24 +152,43 @@ mod tests {
     #[test]
     fn drafts_only_for_the_running_turn_and_close_for_good() {
         let mut s = DraftState::default();
-        s.update(7, "hel".into(), false);
+        s.update(None, 7, "hel".into(), false);
         assert!(s.draft.is_none(), "no running turn: ignored");
-        s.update(7, "hel".into(), true);
-        s.update(7, "hello".into(), true);
+        s.update(None, 7, "hel".into(), true);
+        s.update(None, 7, "hello".into(), true);
         assert_eq!(s.draft.as_ref().unwrap().text, "hello");
-        s.end(7, true);
+        s.end(None, 7, true);
         assert!(
             s.draft.is_some(),
             "a completed call keeps the draft until the outcome is known"
         );
-        s.end(7, false);
+        s.end(None, 7, false);
         assert!(s.draft.is_none());
-        s.update(7, "late".into(), true);
+        s.update(None, 7, "late".into(), true);
         assert!(s.draft.is_none(), "a closed request never shows again");
-        s.update(8, "new".into(), true);
+        s.update(None, 8, "new".into(), true);
         s.resolve();
         assert!(s.draft.is_none());
-        s.update(8, "again".into(), true);
+        s.update(None, 8, "again".into(), true);
         assert!(s.draft.is_none());
+    }
+
+    #[test]
+    fn drafts_are_isolated_per_soul() {
+        let mut s = DraftState::default();
+        s.update(None, 7, "default draft".into(), true);
+        // Another soul's draft never overwrites the visible one.
+        s.update(Some("bot-1".to_owned()), 7, "bot draft".into(), true);
+        assert_eq!(s.draft.as_ref().unwrap().text, "default draft");
+        // A failure End for another soul/request does not close this draft.
+        s.end(Some("bot-1"), 99, false);
+        assert!(s.draft.is_some());
+        s.resolve();
+        assert!(s.draft.is_none());
+        // Same request id under a different soul is a different draft.
+        s.update(None, 7, "late".into(), true);
+        assert!(s.draft.is_none(), "closed (default,7) stays closed");
+        s.update(Some("bot-1".to_owned()), 7, "bot now".into(), true);
+        assert_eq!(s.draft.as_ref().unwrap().text, "bot now");
     }
 }

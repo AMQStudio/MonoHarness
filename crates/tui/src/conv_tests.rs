@@ -577,14 +577,20 @@ fn draft_bubble_grows_then_is_replaced_by_the_reply() {
     let dir = target_tmp();
     let (mut state, _) = state_in(&dir);
     send(&mut state, "question");
-    state.conv_event(ConvEvent::Preview(PreviewEvent::Draft {
-        request_id: 4,
-        text: "Hal".into(),
-    }));
-    state.conv_event(ConvEvent::Preview(PreviewEvent::Draft {
-        request_id: 4,
-        text: "Halo dun".into(),
-    }));
+    state.conv_event(ConvEvent::Preview {
+        soul_id: None,
+        event: PreviewEvent::Draft {
+            request_id: 4,
+            text: "Hal".into(),
+        },
+    });
+    state.conv_event(ConvEvent::Preview {
+        soul_id: None,
+        event: PreviewEvent::Draft {
+            request_id: 4,
+            text: "Halo dun".into(),
+        },
+    });
     let s = screen(&state, 100, 30);
     assert!(s.contains("draft") && s.contains("Halo dun"), "{s}");
     reply_in_state(&mut state, "Halo dunia");
@@ -595,10 +601,13 @@ fn draft_bubble_grows_then_is_replaced_by_the_reply() {
     );
     assert!(s.contains("Halo dunia"));
     // A late draft of the finished turn does not come back.
-    state.conv_event(ConvEvent::Preview(PreviewEvent::Draft {
-        request_id: 4,
-        text: "Halo dunia!!".into(),
-    }));
+    state.conv_event(ConvEvent::Preview {
+        soul_id: None,
+        event: PreviewEvent::Draft {
+            request_id: 4,
+            text: "Halo dunia!!".into(),
+        },
+    });
     assert!(state.conv.preview.draft.is_none());
 }
 
@@ -607,10 +616,13 @@ fn valve_denial_replaces_the_draft_with_the_verdict_and_the_text_appears_nowhere
     let dir = target_tmp();
     let (mut state, _) = state_in(&dir);
     send(&mut state, "question");
-    state.conv_event(ConvEvent::Preview(PreviewEvent::Draft {
-        request_id: 4,
-        text: "SECRET-DRAFT-TEXT".into(),
-    }));
+    state.conv_event(ConvEvent::Preview {
+        soul_id: None,
+        event: PreviewEvent::Draft {
+            request_id: 4,
+            text: "SECRET-DRAFT-TEXT".into(),
+        },
+    });
     assert!(screen(&state, 100, 30).contains("SECRET-DRAFT-TEXT"));
 
     // The recorded door verdict drives the same path as the live event loop.
@@ -659,23 +671,32 @@ fn cancel_and_failure_remove_the_draft() {
     let dir = target_tmp();
     let (mut state, _) = state_in(&dir);
     send(&mut state, "question");
-    state.conv_event(ConvEvent::Preview(PreviewEvent::Draft {
-        request_id: 9,
-        text: "partial".into(),
-    }));
+    state.conv_event(ConvEvent::Preview {
+        soul_id: None,
+        event: PreviewEvent::Draft {
+            request_id: 9,
+            text: "partial".into(),
+        },
+    });
     state.conv_on_cancel_result(Ok(true));
     assert!(state.conv.preview.draft.is_none());
     assert!(!screen(&state, 100, 30).contains("partial"));
 
     send(&mut state, "again");
-    state.conv_event(ConvEvent::Preview(PreviewEvent::Draft {
-        request_id: 10,
-        text: "oops".into(),
-    }));
-    state.conv_event(ConvEvent::Preview(PreviewEvent::End {
-        request_id: 10,
-        outcome: PreviewEnd::Failed,
-    }));
+    state.conv_event(ConvEvent::Preview {
+        soul_id: None,
+        event: PreviewEvent::Draft {
+            request_id: 10,
+            text: "oops".into(),
+        },
+    });
+    state.conv_event(ConvEvent::Preview {
+        soul_id: None,
+        event: PreviewEvent::End {
+            request_id: 10,
+            outcome: PreviewEnd::Failed,
+        },
+    });
     assert!(state.conv.preview.draft.is_none());
 }
 
@@ -778,17 +799,19 @@ fn submit(h: &mut Hosted, text: &str) {
         "{TURN_CORRELATION_PREFIX}{turn}"
     )));
     tokio::spawn(async move {
-        match c.submit_turn(percept).await {
+        match c.submit_turn(percept, None).await {
             Ok(n) => {
                 let _ = tx.send(RuntimeEvent::TurnFinished {
                     turn,
                     effects_spawned: n,
+                    soul_id: None,
                 });
             }
             Err(e) => {
                 let _ = tx.send(RuntimeEvent::TurnError {
                     turn,
                     error: e.message,
+                    soul_id: None,
                 });
             }
         }
@@ -827,7 +850,7 @@ async fn interrupting_a_slow_turn_records_cancelled_by_owner_and_ends_busy() {
     press(&mut h.state, KeyCode::Esc, KeyModifiers::NONE);
     let actions = press(&mut h.state, KeyCode::Esc, KeyModifiers::NONE);
     assert_eq!(actions, vec![AppAction::Conv(ConvAction::CancelTurn)]);
-    let cancelled = tokio::time::timeout(Duration::from_secs(10), h.client.cancel_turn())
+    let cancelled = tokio::time::timeout(Duration::from_secs(10), h.client.cancel_turn(None))
         .await
         .expect("cancel in time")
         .expect("cancel call");
@@ -841,7 +864,7 @@ async fn interrupting_a_slow_turn_records_cancelled_by_owner_and_ends_busy() {
     let mut active = None;
     for _ in 0..200 {
         poll_new_gateway_events(&h.client, &mut h.state, &mut follower, &mut active).await;
-        let page = h.client.events_since(0).await.unwrap();
+        let page = h.client.events_since(None, 0).await.unwrap();
         let recorded = page.events.iter().any(|e| {
             matches!(&e.detail, Some(EventDetail::Failure { detail, .. }) if detail == "cancelled_by_owner")
         });
@@ -850,7 +873,7 @@ async fn interrupting_a_slow_turn_records_cancelled_by_owner_and_ends_busy() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let page = h.client.events_since(0).await.unwrap();
+    let page = h.client.events_since(None, 0).await.unwrap();
     assert!(page.events.iter().any(|e| {
         matches!(&e.detail, Some(EventDetail::Failure { detail, .. }) if detail == "cancelled_by_owner")
     }));
@@ -862,7 +885,7 @@ async fn interrupting_a_slow_turn_records_cancelled_by_owner_and_ends_busy() {
     );
 
     // A second cancel finds nothing in flight.
-    assert!(!h.client.cancel_turn().await.unwrap());
+    assert!(!h.client.cancel_turn(None).await.unwrap());
     release.store(true, Ordering::SeqCst);
     h.client.shutdown().await;
 }
@@ -968,7 +991,7 @@ async fn live_draft_streams_to_the_tui_then_the_real_reply_replaces_it() {
     // Subscribe the way `pump` does (setting on), then run a turn.
     let sub = h
         .client
-        .preview_subscribe(h.tx.clone())
+        .preview_subscribe(None, h.tx.clone())
         .await
         .expect("subscribe");
     h.state.conv.preview.subscription = Some(sub);
@@ -1053,4 +1076,56 @@ async fn setting_off_means_no_subscription_and_no_streamed_call() {
     );
     assert!(h.state.conv.preview.draft.is_none());
     h.client.shutdown().await;
+}
+
+#[test]
+fn preview_from_other_soul_never_shows() {
+    let dir = target_tmp();
+    let (mut state, _) = state_in(&dir);
+    state.apply_souls_page(crate::client::SoulListPage {
+        default_soul_id: "soul".to_owned(),
+        tenant_id: "tenant-local".to_owned(),
+        souls: vec![
+            crate::client::SoulSummary {
+                soul_id: "soul".to_owned(),
+                display_name: "Mono".to_owned(),
+                is_default: true,
+                state: "active".to_owned(),
+                epoch: 1,
+                created_by: "per_owner".to_owned(),
+            },
+            crate::client::SoulSummary {
+                soul_id: "bot-1".to_owned(),
+                display_name: "Helper".to_owned(),
+                is_default: false,
+                state: "active".to_owned(),
+                epoch: 1,
+                created_by: "per_owner".to_owned(),
+            },
+        ],
+    });
+    state.try_switch_soul("bot-1").expect("switch to bot-1");
+    send(&mut state, "question");
+    state.conv_event(ConvEvent::Preview {
+        soul_id: Some("soul".to_owned()),
+        event: PreviewEvent::Draft {
+            request_id: 3,
+            text: "other soul draft".into(),
+        },
+    });
+    assert!(
+        state.conv.preview.draft.is_none(),
+        "another soul's draft must never render in this soul's chat"
+    );
+    state.conv_event(ConvEvent::Preview {
+        soul_id: Some("bot-1".to_owned()),
+        event: PreviewEvent::Draft {
+            request_id: 3,
+            text: "my draft".into(),
+        },
+    });
+    assert_eq!(
+        state.conv.preview.draft.as_ref().map(|d| d.text.as_str()),
+        Some("my draft")
+    );
 }

@@ -11,6 +11,7 @@ pub mod people;
 pub mod policy;
 pub mod promises;
 pub mod rbac;
+pub mod souls;
 pub mod status;
 
 use std::collections::BTreeSet;
@@ -19,7 +20,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
-use serde_json::Value;
+use serde_json::{Value, json};
 use unicode_width::UnicodeWidthStr;
 
 use crate::render::{render_scrollbar, scroll_window};
@@ -40,6 +41,7 @@ pub enum Panel {
     Activity,
     Events,
     Status,
+    Souls,
 }
 
 impl Panel {
@@ -53,6 +55,7 @@ impl Panel {
             Self::Activity => "Adapter activity (read-only)",
             Self::Events => "Events",
             Self::Status => "Status",
+            Self::Souls => "Souls",
         }
     }
 }
@@ -77,6 +80,9 @@ pub enum GovTag {
     LabStart,
     LabJob,
     Promises,
+    SoulsList,
+    Delegations,
+    GrantsList,
 }
 
 /// One admin call the runtime performs for the TUI (carried by `AppAction::Gov`). `params` is
@@ -86,6 +92,8 @@ pub struct GovRequest {
     pub tag: GovTag,
     pub method: String,
     pub params: String,
+    /// Soul this request is scoped to (stamped by GovState; echoed on the response).
+    pub soul_id: Option<String>,
 }
 
 impl GovRequest {
@@ -95,6 +103,19 @@ impl GovRequest {
             tag,
             method: method.to_owned(),
             params: params.to_string(),
+            soul_id: None,
+        }
+    }
+
+    /// Scopes this request to a soul: stamps the field and inserts soul_id into params.
+    pub fn stamp(&mut self, soul_id: &Option<String>) {
+        if let Some(s) = soul_id {
+            self.soul_id = Some(s.clone());
+            let mut v = self.params_value();
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("soul_id".to_owned(), json!(s));
+            }
+            self.params = v.to_string();
         }
     }
 
@@ -110,6 +131,8 @@ impl GovRequest {
 pub struct GovResponse {
     pub tag: GovTag,
     pub result: Result<Value, String>,
+    /// Soul the request was stamped with (None for tenant-global requests).
+    pub soul_id: Option<String>,
 }
 
 /// Row tone.
@@ -202,6 +225,12 @@ pub enum PromptFor {
     PersonAddAccount { actor: String },
     PersonRoles { actor: String },
     PersonFromRecent { body: String, account: String },
+    SoulCreateName,
+    SoulCreateModel { name: String },
+    DelegationTarget { sender: String },
+    DelegationText { sender: String, target: String },
+    GrantOps { bot: String },
+    GrantHours { bot: String, ops: String },
 }
 
 /// A read-only text overlay (explain output, rule source, link instructions, job result).
@@ -239,6 +268,12 @@ pub struct GovState {
     pub events: events::EventsView,
     pub status: status::StatusView,
     pub promises: promises::PromisesView,
+    /// Souls panel state (registry, grants, delegations).
+    pub souls_panel: souls::SoulsPanelView,
+    /// Selected soul mirrored from app state before open/poll (request scoping).
+    pub selected_soul_id: Option<String>,
+    /// Mirrored routing support (explicit per_soul_turn_routing=true proven in status).
+    pub soul_scoping_supported: bool,
     /// Pending approvals (status-bar badge), kept fresh by polling even while no panel is open.
     pub pending_count: usize,
     pub detail: Option<Detail>,
@@ -326,19 +361,59 @@ impl GovState {
             Panel::Policy => vec![policy::request()],
             Panel::Activity => vec![activity::request()],
             Panel::Events => vec![self.events.query_request(now, false)],
-            Panel::Status => vec![status::request()],
+            Panel::Status => {
+                self.status.selected_soul_id = self.selected_soul_id.clone();
+                vec![status::request()]
+            }
             Panel::Promises => vec![promises::request()],
+            Panel::Souls => souls::SoulsPanelView::open_requests(),
         };
         self.mark_inflight(reqs)
     }
 
     fn mark_inflight(&mut self, reqs: Vec<GovRequest>) -> Vec<AppAction> {
         reqs.into_iter()
-            .map(|r| {
+            .map(|mut r| {
+                r.stamp(&self.selected_soul_id);
                 self.inflight.insert(r.tag);
                 AppAction::Gov(r)
             })
             .collect()
+    }
+
+    /// Drops every per-soul panel cache after a soul switch (no cross-soul bleed).
+    /// The souls registry rows and tenant grants stay; stale in-flight responses are
+    /// dropped by the soul tag check in apply.
+    pub fn on_soul_switch(&mut self) {
+        self.inflight.clear();
+        self.detail = None;
+        self.prompt = None;
+        self.approvals.items.clear();
+        self.approvals.confirm = None;
+        self.approvals.loaded = false;
+        self.approvals.nav = Nav::default();
+        self.pending_count = 0;
+        self.people.persons.clear();
+        self.people.links.clear();
+        self.people.recent.clear();
+        self.people.loaded = false;
+        self.people.confirm = None;
+        self.people.confirm_edit = None;
+        self.policy.report = None;
+        self.policy.toggles.clear();
+        self.policy.error = None;
+        self.activity.rows.clear();
+        self.activity.loaded = false;
+        self.activity.nav = Nav::default();
+        self.events.items.clear();
+        self.events.loaded = false;
+        self.events.nav = Nav::default();
+        self.events.trace_label = None;
+        self.status.raw = None;
+        self.status.nav = Nav::default();
+        self.promises.items.clear();
+        self.promises.nav = Nav::default();
+        self.souls_panel.on_soul_switch();
     }
 
     pub fn close(&mut self) {
@@ -362,11 +437,15 @@ impl GovState {
                 Some(Panel::Activity) => out.push(activity::request()),
                 Some(Panel::Status) => out.push(status::request()),
                 Some(Panel::Promises) => out.push(promises::request()),
+                Some(Panel::Souls) => out.extend(souls::SoulsPanelView::refresh_requests()),
                 _ => {}
             }
         }
         if self.tick.is_multiple_of(4) && self.events.job.as_ref().is_some_and(|j| j.running()) {
             out.push(self.events.job_request());
+        }
+        for r in &mut out {
+            r.stamp(&self.selected_soul_id);
         }
         out.retain(|r| self.inflight.insert(r.tag));
         out
@@ -375,6 +454,28 @@ impl GovState {
     /// Applies one response.
     pub fn apply(&mut self, resp: GovResponse) -> Vec<AppAction> {
         self.inflight.remove(&resp.tag);
+        // Stale-response guard: a reply stamped for another soul never lands after a
+        // switch. Tenant-global souls.list (soul_id None) always applies.
+        if resp.tag != GovTag::SoulsList
+            && resp.soul_id.is_some()
+            && self.selected_soul_id.is_some()
+            && resp.soul_id != self.selected_soul_id
+        {
+            return Vec::new();
+        }
+        // Fail-closed: unscoped data must not masquerade as a non-default soul's when
+        // the gateway has not proven per-soul scoping. souls.list/delegations stay
+        // available (registry/ledger scope themselves by soul_id param server-side).
+        let scoped_blocked = self.selected_soul_id.is_some()
+            && !self.soul_scoping_supported
+            && resp.soul_id.is_none()
+            && !matches!(
+                resp.tag,
+                GovTag::SoulsList | GovTag::Delegations | GovTag::GrantsList
+            );
+        if scoped_blocked {
+            return Vec::new();
+        }
         let now = self.now();
         let mut follow_up = Vec::new();
         match (resp.tag, resp.result) {
@@ -396,8 +497,21 @@ impl GovState {
                 self.events.set(&v, resp.tag == GovTag::EventsMore);
             }
             (GovTag::Trace, Ok(v)) => self.events.set_trace(&v),
-            (GovTag::Status, Ok(v)) => self.status.set(&v),
+            (GovTag::Status, Ok(v)) => {
+                self.status.selected_soul_id = resp.soul_id.clone();
+                self.status.set(&v);
+            }
             (GovTag::Promises, Ok(v)) => self.promises.set(&v, now),
+            (GovTag::SoulsList, Ok(v)) => {
+                if let Some(page) = self.souls_panel.set_page(&v) {
+                    follow_up.push(AppAction::ApplySoulsPage(page));
+                }
+            }
+            (GovTag::Delegations, Ok(v)) => self.souls_panel.set_tasks(&v),
+            (GovTag::GrantsList, Ok(v)) => self.souls_panel.set_grants(&v),
+            (GovTag::GrantsList, Err(_)) => {
+                self.souls_panel.grants_unavailable = true;
+            }
             (GovTag::Explain, Ok(v)) => {
                 let lines: Vec<String> = v
                     .get("lines")
@@ -529,6 +643,14 @@ impl GovState {
             }
             Panel::Status => self.status.handle_key(key, visible),
             Panel::Promises => self.promises.handle_key(key, visible, now),
+            Panel::Souls => self.souls_panel.handle_key(
+                key,
+                visible,
+                &mut self.prompt,
+                &mut self.detail,
+                self.selected_soul_id.clone(),
+                now,
+            ),
         };
         let mut acts = acts;
         if matches!(key.code, KeyCode::Esc)
@@ -539,6 +661,7 @@ impl GovState {
             let consumed = match panel {
                 Panel::Approvals => self.approvals.cancel_confirm(),
                 Panel::People => self.people.cancel_confirm(),
+                Panel::Souls => self.souls_panel.cancel_confirm(),
                 Panel::Events => {
                     let left = self.events.leave_trace();
                     if left {
@@ -553,8 +676,9 @@ impl GovState {
             }
         }
         let mut out = Vec::new();
-        for a in acts {
-            if let AppAction::Gov(r) = &a {
+        for mut a in acts {
+            if let AppAction::Gov(r) = &mut a {
+                r.stamp(&self.selected_soul_id);
                 self.inflight.insert(r.tag);
             }
             out.push(a);
@@ -625,9 +749,139 @@ impl GovState {
                     Vec::new()
                 }
             },
+            PromptFor::SoulCreateName => {
+                if text.is_empty() {
+                    self.detail = Some(Detail {
+                        title: "Souls".to_owned(),
+                        lines: vec!["Display name is required".to_owned()],
+                        offset: 0,
+                    });
+                    Vec::new()
+                } else {
+                    self.prompt = Some(Prompt {
+                        label: "Model (blank = gateway default)".to_owned(),
+                        text: String::new(),
+                        purpose: PromptFor::SoulCreateModel { name: text },
+                    });
+                    Vec::new()
+                }
+            }
+            PromptFor::SoulCreateModel { name } => {
+                if self.souls_panel.form_key.is_empty() {
+                    let now = self.now();
+                    self.souls_panel.mint_form_key(now);
+                }
+                let params = crate::client::CreateSoulParams {
+                    display_name: name,
+                    soul_id: None,
+                    config_patch: if text.is_empty() {
+                        None
+                    } else {
+                        Some(json!({ "model": { "model": text } }))
+                    },
+                    idempotency_key: self.souls_panel.form_key.clone(),
+                    grant_id: None,
+                    approval_id: None,
+                };
+                let a = AppAction::CreateSoul(params);
+                self.souls_panel.last_submit = Some(a.clone());
+                self.souls_panel.form_key.clear();
+                vec![a]
+            }
+            PromptFor::DelegationTarget { sender } => {
+                if text.is_empty() {
+                    self.detail = Some(Detail {
+                        title: "Souls".to_owned(),
+                        lines: vec!["Target soul_id is required".to_owned()],
+                        offset: 0,
+                    });
+                    Vec::new()
+                } else {
+                    self.prompt = Some(Prompt {
+                        label: "Delegation message".to_owned(),
+                        text: String::new(),
+                        purpose: PromptFor::DelegationText {
+                            sender,
+                            target: text,
+                        },
+                    });
+                    Vec::new()
+                }
+            }
+            PromptFor::DelegationText { sender, target } => {
+                if text.is_empty() {
+                    self.detail = Some(Detail {
+                        title: "Souls".to_owned(),
+                        lines: vec!["Message text is required".to_owned()],
+                        offset: 0,
+                    });
+                    Vec::new()
+                } else {
+                    if self.souls_panel.form_key.is_empty() {
+                        let now = self.now();
+                        self.souls_panel.mint_form_key(now);
+                    }
+                    let a = AppAction::SubmitDelegation(crate::client::SubmitDelegationParams {
+                        sender_soul_id: sender,
+                        target_soul_id: target,
+                        text,
+                        idempotency_key: self.souls_panel.form_key.clone(),
+                        grant_id: None,
+                        approval_id: None,
+                        reply_to_task_id: None,
+                    });
+                    self.souls_panel.last_submit = Some(a.clone());
+                    self.souls_panel.form_key.clear();
+                    vec![a]
+                }
+            }
+            PromptFor::GrantOps { bot } => {
+                let ops: Vec<String> = text
+                    .split(',')
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if ops.is_empty() {
+                    self.detail = Some(Detail {
+                        title: "Souls".to_owned(),
+                        lines: vec!["At least one operation is required".to_owned()],
+                        offset: 0,
+                    });
+                    Vec::new()
+                } else {
+                    self.prompt = Some(Prompt {
+                        label: "Grant duration hours (default 1)".to_owned(),
+                        text: "1".to_owned(),
+                        purpose: PromptFor::GrantHours {
+                            bot,
+                            ops: ops.join(","),
+                        },
+                    });
+                    Vec::new()
+                }
+            }
+            PromptFor::GrantHours { bot, ops } => {
+                let hours: u64 = text.parse::<u64>().ok().filter(|h| *h > 0).unwrap_or(1);
+                let operations: Vec<String> = ops
+                    .split(',')
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let a = AppAction::IssueGrant(crate::client::GrantSoulParams {
+                    bot_soul_id: bot,
+                    operations,
+                    max_creates: 6,
+                    rate_per_hour: 6,
+                    expires_at_ms: self.now().saturating_add(hours.saturating_mul(3_600_000)),
+                });
+                self.souls_panel.last_submit = Some(a.clone());
+                vec![a]
+            }
         };
-        for a in &reqs {
+        let mut reqs = reqs;
+        for a in &mut reqs {
             if let AppAction::Gov(r) = a {
+                r.stamp(&self.selected_soul_id);
                 self.inflight.insert(r.tag);
             }
         }
@@ -653,6 +907,7 @@ impl GovState {
             Some(Panel::Events) => self.events.nav.step(delta, total, visible),
             Some(Panel::Status) => self.status.nav.step(delta, total, visible),
             Some(Panel::Promises) => self.promises.nav.step(delta, total, visible),
+            Some(Panel::Souls) => self.souls_panel.scroll_by(delta, visible),
             _ => {}
         }
     }
@@ -668,6 +923,7 @@ impl GovState {
             Some(Panel::Events) => self.events.view(self.lab_mode),
             Some(Panel::Status) => self.status.view(),
             Some(Panel::Promises) => self.promises.view(now),
+            Some(Panel::Souls) => self.souls_panel.view(now, self.selected_soul_id.as_deref()),
             None => ViewModel {
                 title: String::new(),
                 header: String::new(),
@@ -694,6 +950,9 @@ fn tag_label(tag: GovTag) -> &'static str {
         GovTag::LinkInitiate | GovTag::LinkVerify | GovTag::LinkUnlink => "link",
         GovTag::LabStart | GovTag::LabJob => "lab",
         GovTag::Promises => "promises",
+        GovTag::SoulsList => "souls",
+        GovTag::Delegations => "delegations",
+        GovTag::GrantsList => "grants",
     }
 }
 
@@ -843,6 +1102,7 @@ pub fn spawn(
     let Some(c) = client.clone() else {
         let _ = tx.send(RuntimeEvent::Gov(GovResponse {
             tag: req.tag,
+            soul_id: req.soul_id.clone(),
             result: Err("no gateway connection".to_owned()),
         }));
         return;
@@ -854,6 +1114,7 @@ pub fn spawn(
             .map_err(|e| e.message);
         let _ = tx.send(RuntimeEvent::Gov(GovResponse {
             tag: req.tag,
+            soul_id: req.soul_id.clone(),
             result,
         }));
     });

@@ -22,6 +22,13 @@ pub struct ApprovalItem {
     pub reason: String,
     pub h_act: String,
     pub state_epoch: u64,
+    pub soul_id: String,
+    pub operation: String,
+    pub target_soul_id: String,
+    pub tenant_id: String,
+    pub diff_hash: String,
+    pub diff_summary: String,
+    pub grant_id: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -70,6 +77,21 @@ impl ApprovalsView {
                             .to_owned(),
                         h_act: jstr(e, "h_act"),
                         state_epoch: ju64(e, "state_epoch"),
+                        soul_id: jstr(e, "soul_id"),
+                        operation: jstr(e, "operation"),
+                        target_soul_id: jstr(e, "target_soul_id"),
+                        tenant_id: jstr(e, "tenant_id"),
+                        diff_hash: jstr(e, "redacted_diff_hash"),
+                        diff_summary: match e.get("diff_summary") {
+                            Some(Value::String(s)) => s.clone(),
+                            Some(Value::Array(a)) => a
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                            _ => String::new(),
+                        },
+                        grant_id: jstr(e, "grant_id"),
                     })
                     .collect()
             })
@@ -179,10 +201,15 @@ impl ApprovalsView {
             if i == self.nav.selected {
                 sel = Some(rows.len());
             }
+            let cap_label = if it.operation.is_empty() {
+                it.capability.clone()
+            } else {
+                format!("{}/{}", it.capability, it.operation)
+            };
             rows.push(Row::new(
                 format!(
                     "{:<18} {:<14} {:<18} {:<12} {:>4}",
-                    it.capability,
+                    cap_label,
                     it.places.first().map_or("-", String::as_str),
                     it.requester,
                     it.origin,
@@ -208,6 +235,24 @@ impl ApprovalsView {
                     Tone::Dim,
                 ));
                 rows.push(Row::new(format!("    h_act {}", it.h_act), Tone::Dim));
+                if !it.soul_id.is_empty() || !it.target_soul_id.is_empty() {
+                    rows.push(Row::new(
+                        format!(
+                            "    soul {}  target {}  tenant {}",
+                            it.soul_id, it.target_soul_id, it.tenant_id
+                        ),
+                        Tone::Dim,
+                    ));
+                }
+                if !it.diff_summary.is_empty() {
+                    rows.push(Row::new(format!("    diff {}", it.diff_summary), Tone::Dim));
+                }
+                if !it.diff_hash.is_empty() {
+                    rows.push(Row::new(
+                        format!("    diff_hash {}  grant {}", it.diff_hash, it.grant_id),
+                        Tone::Dim,
+                    ));
+                }
             }
         }
         let footer = match &self.confirm {

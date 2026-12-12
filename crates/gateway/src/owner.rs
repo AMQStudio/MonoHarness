@@ -142,6 +142,7 @@ pub struct GatewayOwner {
     approvals: Arc<tokio::sync::Mutex<ApprovalsCache>>,
     approvals_full_replays: Arc<std::sync::atomic::AtomicUsize>,
     interactions: crate::interactions::InteractionManager,
+    souls: Arc<Mutex<crate::souls::SoulRegistry>>,
     concierge_ready: tokio::sync::watch::Receiver<bool>,
     concierge_guard: Option<Arc<ConciergeShutdownGuard>>,
 }
@@ -161,6 +162,12 @@ impl GatewayOwner {
         let secrets_digest = secrets_toml_digest(&p.secrets_path);
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let (ready_tx, ready_rx) = tokio::sync::watch::channel(false);
+        let souls_registry = crate::souls::SoulRegistry::load(
+            &p.data_dir,
+            &p.config.soul.name.clone(),
+            p.owner_actor.as_str(),
+            p.handle.clock().now().as_millis(),
+        );
         let owner = Self {
             handle: p.handle,
             supervisor: p.supervisor,
@@ -176,6 +183,7 @@ impl GatewayOwner {
             approvals: Arc::new(tokio::sync::Mutex::new(ApprovalsCache::default())),
             approvals_full_replays: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             interactions: crate::interactions::InteractionManager::new(),
+            souls: Arc::new(Mutex::new(souls_registry)),
             concierge_ready: ready_rx,
             concierge_guard: Some(Arc::new(ConciergeShutdownGuard { shutdown_tx })),
         };
@@ -202,6 +210,7 @@ impl GatewayOwner {
             approvals: Arc::clone(&self.approvals),
             approvals_full_replays: Arc::clone(&self.approvals_full_replays),
             interactions: self.interactions.clone(),
+            souls: Arc::clone(&self.souls),
             concierge_ready: self.concierge_ready.clone(),
             concierge_guard: None,
         }
@@ -235,6 +244,271 @@ impl GatewayOwner {
             plugin_env,
             rbac_enabled,
         }
+    }
+
+    pub fn souls_grant_list(&self) -> Result<Value, AdminError> {
+        self.souls
+            .lock_unpoisoned("souls registry lock")
+            .grant_list_value()
+    }
+
+    pub fn souls_approval_bind(&self, params: &Value) -> Result<Value, AdminError> {
+        let now_ms = self.handle.clock().now().as_millis();
+        self.souls
+            .lock_unpoisoned("souls registry lock")
+            .bind_approval(params, "owner", now_ms)
+    }
+
+    /// Whether `sid` names a registered, non-tombstoned soul the dispatcher
+    /// will route turns to (default soul always known).
+    pub fn soul_routable_known(&self, sid: &str) -> bool {
+        if sid == crate::souls::DEFAULT_SOUL_ID {
+            return true;
+        }
+        let reg = self.souls.lock_unpoisoned("souls registry lock");
+        reg.soul_record(sid)
+            .is_some_and(|r| r.state != "tombstoned")
+    }
+
+    pub fn config_get_soul(&self, params: &Value) -> Result<Value, AdminError> {
+        match params.get("soul_id").and_then(Value::as_str) {
+            None | Some(crate::souls::DEFAULT_SOUL_ID) => self.config_get(),
+            Some(sid) => {
+                let rec = {
+                    let reg = self.souls.lock_unpoisoned("souls registry lock");
+                    reg.ensure_healthy()?;
+                    reg.soul_record(sid)
+                };
+                let rec = rec.ok_or_else(|| {
+                    AdminError::new(
+                        crate::souls::ERR_SOUL_NOT_FOUND,
+                        format!("soul not found: {sid}"),
+                    )
+                })?;
+                let mut base = self.config_get()?;
+                if let Some(obj) = base.as_object_mut() {
+                    obj.insert("soul_id".to_owned(), Value::String(sid.to_owned()));
+                    obj.insert("epoch".to_owned(), json!(rec.epoch));
+                    obj.insert("soul_config".to_owned(), rec.config_redacted.clone());
+                }
+                Ok(base)
+            }
+        }
+    }
+
+    pub fn souls_list(&self) -> Result<Value, AdminError> {
+        self.souls
+            .lock_unpoisoned("souls registry lock")
+            .list_value()
+    }
+
+    pub fn souls_get(&self, params: &Value) -> Result<Value, AdminError> {
+        let soul_id = params
+            .get("soul_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| AdminError::invalid_params("missing string param 'soul_id'"))?;
+        self.souls
+            .lock_unpoisoned("souls registry lock")
+            .get_value(soul_id)
+    }
+
+    pub fn souls_create(&self, params: &Value) -> Result<Value, AdminError> {
+        let now_ms = self.handle.clock().now().as_millis();
+        self.souls
+            .lock_unpoisoned("souls registry lock")
+            .create_soul(params, "owner", true, now_ms)
+    }
+
+    pub fn souls_update(&self, params: &Value) -> Result<Value, AdminError> {
+        let now_ms = self.handle.clock().now().as_millis();
+        self.souls
+            .lock_unpoisoned("souls registry lock")
+            .update_soul(params, "owner", true, now_ms)
+    }
+
+    pub fn souls_delete(&self, params: &Value) -> Result<Value, AdminError> {
+        let now_ms = self.handle.clock().now().as_millis();
+        self.souls
+            .lock_unpoisoned("souls registry lock")
+            .delete_soul(params, "owner", true, now_ms)
+    }
+
+    pub fn souls_grant(&self, params: &Value) -> Result<Value, AdminError> {
+        let now_ms = self.handle.clock().now().as_millis();
+        self.souls
+            .lock_unpoisoned("souls registry lock")
+            .issue_grant(params, "owner", now_ms)
+    }
+
+    pub fn souls_grant_revoke(&self, params: &Value) -> Result<Value, AdminError> {
+        let now_ms = self.handle.clock().now().as_millis();
+        self.souls
+            .lock_unpoisoned("souls registry lock")
+            .revoke_grant(params, "owner", now_ms)
+    }
+
+    pub async fn delegations_submit(&self, params: &Value) -> Result<Value, AdminError> {
+        let now_ms = self.handle.clock().now().as_millis();
+        let (task, created) = {
+            let mut reg = self.souls.lock_unpoisoned("souls registry lock");
+            reg.submit_delegation(params, "owner", now_ms)?
+        };
+        if created && task.routable {
+            {
+                let mut reg = self.souls.lock_unpoisoned("souls registry lock");
+                reg.set_task_state(&task.task_id, "dispatched", now_ms, None, None, None)?;
+            }
+            let text = task.message_text.clone().unwrap_or_default();
+            match self
+                .turn_submit_to_soul(
+                    &text,
+                    Some(&task.sender_soul_id),
+                    None,
+                    None,
+                    &task.receiver_soul_id,
+                )
+                .await
+            {
+                Ok(_) => {
+                    let mut reg = self.souls.lock_unpoisoned("souls registry lock");
+                    reg.set_task_state(
+                        &task.task_id,
+                        "running",
+                        self.handle.clock().now().as_millis(),
+                        None,
+                        None,
+                        None,
+                    )?;
+                }
+                Err(e) => {
+                    let mut reg = self.souls.lock_unpoisoned("souls registry lock");
+                    reg.set_task_state(
+                        &task.task_id,
+                        "failed",
+                        self.handle.clock().now().as_millis(),
+                        None,
+                        Some("delivery_failed".to_owned()),
+                        Some(e.message.clone()),
+                    )?;
+                }
+            }
+        }
+        let reg = self.souls.lock_unpoisoned("souls registry lock");
+        Ok(reg
+            .task_routable(&task.task_id)
+            .map(|t| t.view(true))
+            .unwrap_or_else(|| task.view(true)))
+    }
+
+    pub fn delegations_get(&self, params: &Value) -> Result<Value, AdminError> {
+        self.souls
+            .lock_unpoisoned("souls registry lock")
+            .get_task(params, "owner")
+    }
+
+    pub fn delegations_list(&self, params: &Value) -> Result<Value, AdminError> {
+        self.souls
+            .lock_unpoisoned("souls registry lock")
+            .list_tasks(params, "owner")
+    }
+
+    /// Records one shared user fact (owner socket only). Provenance is
+    /// mandatory: origin soul is validated against the registry when given.
+    pub fn user_memory_record(&self, params: &Value) -> Result<Value, AdminError> {
+        let um = self
+            .handle
+            .user_memory()
+            .clone()
+            .ok_or_else(|| AdminError::server("user memory store unavailable"))?;
+        let person_id = params
+            .get("person_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| AdminError::invalid_params("missing string param 'person_id'"))?
+            .to_owned();
+        let category = params
+            .get("category")
+            .and_then(Value::as_str)
+            .unwrap_or("fact")
+            .to_owned();
+        if !crate::user_memory::USER_MEMORY_CATEGORIES.contains(&category.as_str()) {
+            return Err(AdminError::invalid_params(format!(
+                "unknown user memory category '{category}'"
+            )));
+        }
+        let text = params
+            .get("text")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| AdminError::invalid_params("missing string param 'text'"))?
+            .to_owned();
+        let origin_soul_id = params
+            .get("origin_soul_id")
+            .and_then(Value::as_str)
+            .unwrap_or(crate::souls::DEFAULT_SOUL_ID)
+            .to_owned();
+        if !self.soul_routable_known(&origin_soul_id) {
+            return Err(AdminError::new(
+                crate::souls::ERR_SOUL_NOT_FOUND,
+                format!("soul not found: {origin_soul_id}"),
+            ));
+        }
+        um.record(&crate::user_memory::UserFact {
+            person_id,
+            category,
+            key: params
+                .get("key")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+            text,
+            origin_soul_id,
+            source_event_id: params.get("source_event_id").and_then(Value::as_u64),
+            created_ms: params
+                .get("created_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or_else(|| self.handle.clock().now().as_millis()),
+        })
+        .map_err(AdminError::server)?;
+        Ok(json!({ "ok": true }))
+    }
+
+    /// Lists current shared user facts for a person (owner socket only).
+    pub fn user_memory_list(&self, params: &Value) -> Result<Value, AdminError> {
+        let um = self
+            .handle
+            .user_memory()
+            .clone()
+            .ok_or_else(|| AdminError::server("user memory store unavailable"))?;
+        let person_id = params
+            .get("person_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| AdminError::invalid_params("missing string param 'person_id'"))?
+            .to_owned();
+        let categories: Vec<String> = params
+            .get("categories")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_else(|| {
+                crate::user_memory::USER_MEMORY_CATEGORIES
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect()
+            });
+        let facts = um.facts_for(&[person_id], &categories);
+        Ok(json!({ "facts": facts }))
+    }
+
+    pub fn delegations_cancel(&self, params: &Value) -> Result<Value, AdminError> {
+        let now_ms = self.handle.clock().now().as_millis();
+        self.souls
+            .lock_unpoisoned("souls registry lock")
+            .cancel_task(params, "owner", now_ms)
     }
 
     /// Lists active and recent surface-agnostic interactions (never containing secrets).
@@ -508,6 +782,8 @@ impl GatewayOwner {
             "bodies": self.handle.router().connected_bodies().iter().map(|b| b.as_str().to_owned()).collect::<Vec<_>>(),
             "queue_depth": self.handle.ingress().len(),
             "model_calls_in_flight": self.handle.in_flight_model_calls(),
+            "per_soul_turn_routing": true,
+            "souls": self.souls.lock_unpoisoned("souls registry lock").list_value_unchecked(),
             "budget": self.budget_json(),
         })
     }
@@ -1436,6 +1712,38 @@ impl GatewayOwner {
 
     /// `turn.submit`: sends `text` into the inbound door as a trusted percept from the owner
     /// (or `actor`) at `place` (default `cli:terminal`) and waits for the owner step.
+    pub async fn turn_submit_to_soul(
+        &self,
+        text: &str,
+        actor: Option<&str>,
+        place: Option<&str>,
+        channel: Option<&str>,
+        target_soul_id: &str,
+    ) -> Result<Value, AdminError> {
+        let actor = actor.map_or_else(|| self.owner_actor.clone(), ActorId::new);
+        let target = ActorId::new(target_soul_id);
+        let now = self.handle.clock().now();
+        let mut percept = Percept::minimal(
+            actor.clone(),
+            PlaceId::new(place.unwrap_or("cli:terminal")),
+            Audience::new([actor.clone(), target.clone()]),
+            now,
+            OpaquePayload::from_bytes(text.as_bytes()),
+        );
+        percept.addressees = vec![target];
+        percept.length = Some(text.len() as u64);
+        percept.channel = channel.map(ChannelId::new);
+        if let Some(pq) = self.handle.pre_queue_service() {
+            let _ = pq.enrich_percept_async(&mut percept).await;
+        }
+        let outcome = self
+            .handle
+            .submit_and_wait_to_soul(target_soul_id, Input::Percept(Box::new(percept)))
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))?;
+        Ok(json!({ "ok": true, "effects_spawned": outcome.effects_spawned }))
+    }
+
     pub async fn turn_submit(
         &self,
         text: &str,
@@ -1474,6 +1782,22 @@ impl GatewayOwner {
     /// `turn.submit` with a complete client-built percept (the TUI attaches files and lab
     /// actors). It still enters through the inbound door like any body's percept; the admin
     /// socket is owner-only, so the client is trusted to build it.
+    pub async fn turn_submit_percept_to_soul(
+        &self,
+        mut percept: Percept,
+        soul_id: &str,
+    ) -> Result<Value, AdminError> {
+        if let Some(pq) = self.handle.pre_queue_service() {
+            let _ = pq.enrich_percept_async(&mut percept).await;
+        }
+        let outcome = self
+            .handle
+            .submit_and_wait_to_soul(soul_id, Input::Percept(Box::new(percept)))
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))?;
+        Ok(json!({ "ok": true, "effects_spawned": outcome.effects_spawned }))
+    }
+
     pub async fn turn_submit_percept(&self, mut percept: Percept) -> Result<Value, AdminError> {
         if let Some(pq) = self.handle.pre_queue_service() {
             let _ = pq.enrich_percept_async(&mut percept).await;

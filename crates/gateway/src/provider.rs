@@ -39,12 +39,15 @@ pub(crate) struct PersistedModelUsage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cached_tokens: Option<u64>,
     pub total_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soul_id: Option<String>,
 }
 
 pub(crate) type UsageSink = mpsc::Sender<PersistedModelUsage>;
 
 pub(crate) fn emit_persisted_usage(
     sink: Option<&UsageSink>,
+    soul_id: Option<&str>,
     now: Time,
     purpose: ModelPurpose,
     provider: &str,
@@ -72,6 +75,7 @@ pub(crate) fn emit_persisted_usage(
             output_tokens: u.output_tokens,
             cached_tokens: u.cached_tokens,
             total_tokens: u.total_tokens,
+            soul_id: soul_id.map(ToOwned::to_owned),
         },
         "gateway.usage",
     );
@@ -292,8 +296,8 @@ fn build_catalog_provider(
             a_cfg.default_timeout_ms = config.runtime.model_timeout_ms.max(1);
             a_cfg.output_limits = config.model.output_limits.clone();
             a_cfg.profile_name = Some(config.model.model.clone());
-            let provider = MessagesModelProvider::new(a_cfg)
-                .map_err(|detail| ProviderInitError { detail })?;
+            let provider =
+                MessagesModelProvider::new(a_cfg).map_err(|detail| ProviderInitError { detail })?;
             Ok(Arc::new(provider))
         }
         Dialect::GenerateContentApi => {
@@ -479,6 +483,7 @@ struct Route {
 
 struct LiveRoutes {
     main: Route,
+    soul_routes: std::collections::BTreeMap<String, LiveRoutes>,
     purposes: HashMap<ModelPurpose, Route>,
 }
 
@@ -492,6 +497,7 @@ impl LiveRoutes {
         Self {
             main: wrap(r.main),
             purposes: r.purposes.into_iter().map(|(k, v)| (k, wrap(v))).collect(),
+            soul_routes: std::collections::BTreeMap::new(),
         }
     }
 
@@ -518,7 +524,9 @@ impl LiveModel {
 
     /// Swaps in new routes; in-flight calls keep the provider they started with.
     pub fn replace(&self, routes: ModelRoutes) {
-        *self.routes.lock_unpoisoned("live model lock") = Arc::new(LiveRoutes::from_routes(routes));
+        let mut next = LiveRoutes::from_routes(routes);
+        next.soul_routes = self.snapshot().soul_routes.clone();
+        *self.routes.lock_unpoisoned("live model lock") = Arc::new(next);
     }
 
     fn snapshot(&self) -> Arc<LiveRoutes> {
@@ -532,12 +540,51 @@ impl LiveModel {
     }
 
     /// Provider and model name currently used for `purpose` (the titler uses `Classify`).
+    /// Clones the current default routes as `soul_id`'s own routes (same tenant
+    /// provider credentials; the soul's model pin must already match the gateway
+    /// default — differing pins are refused at bundle creation in the runtime).
+    pub fn register_soul_from_default(&self, soul_id: &str) {
+        let mut guard = self.routes.lock_unpoisoned("live routes lock");
+        let mut next = (**guard).clone();
+        if next.soul_routes.contains_key(soul_id) {
+            return;
+        }
+        let mut soul = next.clone();
+        soul.soul_routes.clear();
+        next.soul_routes.insert(soul_id.to_owned(), soul);
+        *guard = Arc::new(next);
+    }
+
+    pub fn set_soul_routes(&self, soul_id: &str, routes: ModelRoutes) {
+        let mut guard = self.routes.lock_unpoisoned("live routes lock");
+        let mut next = (**guard).clone();
+        next.soul_routes
+            .insert(soul_id.to_owned(), LiveRoutes::from_routes(routes));
+        *guard = Arc::new(next);
+    }
+
+    fn route_for_soul(&self, soul_id: &str, purpose: ModelPurpose) -> Option<Route> {
+        let snap = Arc::clone(&self.routes.lock_unpoisoned("live routes lock"));
+        if soul_id == crate::souls::DEFAULT_SOUL_ID {
+            return Some(snap.route(purpose).clone());
+        }
+        snap.soul_routes
+            .get(soul_id)
+            .map(|lr| lr.route(purpose).clone())
+    }
+
     #[must_use]
     pub fn route_for(&self, purpose: ModelPurpose) -> (Arc<dyn ModelProvider>, String) {
         let snap = self.snapshot();
         let r = snap.route(purpose);
         (
-            Arc::clone(r.provider.0.0.as_ref().expect("provider present before drop")),
+            Arc::clone(
+                r.provider
+                    .0
+                    .0
+                    .as_ref()
+                    .expect("provider present before drop"),
+            ),
             r.model.clone(),
         )
     }
@@ -554,7 +601,13 @@ impl LiveModel {
     ) -> (Arc<dyn ModelProvider>, String) {
         let snap = self.snapshot();
         let r = snap.route(purpose);
-        let inner = Arc::clone(r.provider.0.0.as_ref().expect("provider present before drop"));
+        let inner = Arc::clone(
+            r.provider
+                .0
+                .0
+                .as_ref()
+                .expect("provider present before drop"),
+        );
         let metered: Arc<dyn ModelProvider> = Arc::new(MeteredModelProvider {
             inner,
             route_label: r.label.clone(),
@@ -594,6 +647,7 @@ impl MeteredModelProvider {
                 );
                 emit_persisted_usage(
                     self.usage_tx.as_ref(),
+                    None,
                     now,
                     request.purpose,
                     &self.route_label,
@@ -613,6 +667,7 @@ impl MeteredModelProvider {
                     );
                     emit_persisted_usage(
                         self.usage_tx.as_ref(),
+                        None,
                         now,
                         request.purpose,
                         &self.route_label,
@@ -653,7 +708,6 @@ impl ModelProvider for MeteredModelProvider {
     }
 }
 
-
 /// Reason code recorded in `Input::ModelFailure` when the owner cancels an in-flight turn.
 pub const CANCELLED_BY_OWNER: &str = "cancelled_by_owner";
 
@@ -665,6 +719,8 @@ struct InFlightCall {
     purpose: ModelPurpose,
     claimed: AtomicBool,
     cancelled: tokio::sync::Notify,
+    /// Origin soul for owner-cancel routing (internal tag, never from wire).
+    soul_id: Option<String>,
 }
 
 impl InFlightCall {
@@ -701,13 +757,19 @@ impl Drop for InFlightGuard {
 }
 
 impl TurnRegistry {
-    fn register(&self, request_id: EventId, purpose: ModelPurpose) -> (Arc<InFlightCall>, InFlightGuard) {
+    fn register(
+        &self,
+        request_id: EventId,
+        purpose: ModelPurpose,
+        soul_id: Option<String>,
+    ) -> (Arc<InFlightCall>, InFlightGuard) {
         let key = self.next_key.fetch_add(1, Ordering::Relaxed);
         let call = Arc::new(InFlightCall {
             request_id,
             purpose,
             claimed: AtomicBool::new(false),
             cancelled: tokio::sync::Notify::new(),
+            soul_id,
         });
         self.calls
             .lock_unpoisoned("turn registry lock")
@@ -730,7 +792,12 @@ impl TurnRegistry {
     /// Cancels every in-flight `Reason` model call that has not been settled yet: each one
     /// wins its claim, gets `Input::ModelFailure { reason: "cancelled_by_owner" }` submitted
     /// into `ingress`, and stops being awaited. Returns the cancelled request ids.
-    pub fn cancel_reasoning(&self, ingress: &IngressQueue, diagnostics: &DiagnosticSink, now: Time) -> Vec<EventId> {
+    pub fn cancel_reasoning(
+        &self,
+        ingress: &IngressQueue,
+        diagnostics: &DiagnosticSink,
+        now: Time,
+    ) -> Vec<EventId> {
         let candidates: Vec<Arc<InFlightCall>> = self
             .calls
             .lock_unpoisoned("turn registry lock")
@@ -743,10 +810,14 @@ impl TurnRegistry {
             if !call.try_claim() {
                 continue;
             }
-            match ingress.try_submit(Input::ModelFailure {
-                request_id: call.request_id,
-                reason: CANCELLED_BY_OWNER.to_owned(),
-            }) {
+            match ingress.try_submit_for_soul(
+                call.soul_id.clone(),
+                Input::ModelFailure {
+                    request_id: call.request_id,
+                    reason: CANCELLED_BY_OWNER.to_owned(),
+                },
+                None,
+            ) {
                 Ok(_) => {
                     diagnostics.log(
                         now,
@@ -824,7 +895,12 @@ impl RenderRuntimeConfig {
         let mut plugin_display_names = BTreeMap::new();
         let mut plugin_kinds = BTreeMap::new();
         for p in &config.plugins {
-            if let Some(name) = p.display_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(name) = p
+                .display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 plugin_display_names.insert(p.id.clone(), name.to_owned());
             }
             plugin_kinds.insert(p.id.clone(), p.kind.as_str().to_owned());
@@ -944,6 +1020,8 @@ pub struct GatewayModelExecutor {
     wait_places: Arc<Mutex<std::collections::HashMap<u64, monoharness_protocol::PlaceId>>>,
     render_cfg: Arc<RwLock<RenderRuntimeConfig>>,
     router: Option<crate::waist2::BodyRouter>,
+    user_memory: Option<Arc<crate::user_memory::UserMemoryStore>>,
+    user_memory_root: Option<std::path::PathBuf>,
     plugin_supervisor: Arc<RwLock<Option<crate::supervisor::PluginSupervisor>>>,
     last_wake_stats: Arc<Mutex<Option<LastWakeContextStats>>>,
 }
@@ -960,7 +1038,14 @@ impl GatewayModelExecutor {
         cues: CueRecorder,
         clock: Arc<dyn Clock>,
     ) -> Self {
-        Self::with_routes(ModelRoutes::single(provider, config), config, budget, diagnostics, cues, clock)
+        Self::with_routes(
+            ModelRoutes::single(provider, config),
+            config,
+            budget,
+            diagnostics,
+            cues,
+            clock,
+        )
     }
 
     /// Creates a model executor over explicit per-purpose `routes`.
@@ -991,9 +1076,21 @@ impl GatewayModelExecutor {
             wait_places: Arc::new(Mutex::new(std::collections::HashMap::new())),
             render_cfg: Arc::new(RwLock::new(RenderRuntimeConfig::from_config(config))),
             router: None,
+            user_memory: None,
+            user_memory_root: None,
             plugin_supervisor: Arc::new(RwLock::new(None)),
             last_wake_stats: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Attaches the shared user-memory store + registry root for wake injection.
+    pub(crate) fn attach_user_memory(
+        &mut self,
+        store: Arc<crate::user_memory::UserMemoryStore>,
+        data_root: std::path::PathBuf,
+    ) {
+        self.user_memory = Some(store);
+        self.user_memory_root = Some(data_root);
     }
 
     /// Attaches the live [`crate::waist2::BodyRouter`] so prompt rendering resolves data-driven
@@ -1061,7 +1158,9 @@ impl GatewayModelExecutor {
 
     /// Returns the owner-configured `[model].reasoning_effort` override (`None` = `auto`).
     #[must_use]
-    pub(crate) fn configured_reasoning_effort(&self) -> Option<monoharness_reason::ReasoningEffort> {
+    pub(crate) fn configured_reasoning_effort(
+        &self,
+    ) -> Option<monoharness_reason::ReasoningEffort> {
         self.render_cfg
             .read_unpoisoned("render cfg lock")
             .reasoning_effort
@@ -1074,6 +1173,67 @@ impl GatewayModelExecutor {
         purpose: ModelPurpose,
         plan: &ContextPlan,
         store: &dyn Store,
+    ) -> monoharness_reason::ModelRequest {
+        let route = self
+            .live
+            .route_for_soul(crate::souls::DEFAULT_SOUL_ID, purpose)
+            .expect("default soul route always resolves");
+        self.prepare_request_with_route(purpose, plan, store, &route)
+    }
+
+    pub(crate) fn prepare_request_for_soul(
+        &self,
+        soul_id: &str,
+        purpose: ModelPurpose,
+        plan: &ContextPlan,
+        store: &dyn Store,
+    ) -> Option<monoharness_reason::ModelRequest> {
+        let route = self.live.route_for_soul(soul_id, purpose)?;
+        let mut req = self.prepare_request_with_route(purpose, plan, store, &route);
+        // Shared user memory injection (Reason wakes only): facts for the
+        // persons visible in this plan, filtered by the soul's registry
+        // read categories. Private soul memory is never injected here.
+        if purpose == ModelPurpose::Reason
+            && let (Some(um), Some(root)) = (&self.user_memory, &self.user_memory_root)
+        {
+            let mut persons: Vec<String> = Vec::new();
+            if let Some(scope) = &plan.visible_scope {
+                for m in &scope.audience.members {
+                    persons.push(m.as_str().to_owned());
+                }
+            }
+            for card in &plan.sections.source_cards {
+                persons.push(card.actor_id.as_str().to_owned());
+            }
+            persons.sort();
+            persons.dedup();
+            let reg = crate::souls::SoulRegistry::load_readonly(root);
+            let (categories, _) = reg.user_memory_access(soul_id);
+            if !categories.is_empty() && !persons.is_empty() {
+                let facts = um.facts_for(&persons, &categories);
+                if !facts.is_empty() {
+                    let msg = monoharness_reason::ModelMessage::text(
+                        monoharness_reason::MessageRole::System,
+                        crate::user_memory::UserMemoryStore::format_block(&facts),
+                    );
+                    let at = if req.messages.len() > 1 {
+                        1
+                    } else {
+                        req.messages.len()
+                    };
+                    req.messages.insert(at, msg);
+                }
+            }
+        }
+        Some(req)
+    }
+
+    fn prepare_request_with_route(
+        &self,
+        purpose: ModelPurpose,
+        plan: &ContextPlan,
+        store: &dyn Store,
+        route: &Route,
     ) -> monoharness_reason::ModelRequest {
         let request_id = plan.trigger_event_id.unwrap_or(EventId::new(0));
         let mut extras = RenderExtras::default();
@@ -1210,10 +1370,7 @@ impl GatewayModelExecutor {
                 (None, None)
             };
 
-            if display_name.is_some()
-                || role_label.is_some()
-                || role_context.is_some()
-                || is_owner
+            if display_name.is_some() || role_label.is_some() || role_context.is_some() || is_owner
             {
                 extras.actor_labels.insert(
                     actor_id.clone(),
@@ -1277,9 +1434,7 @@ impl GatewayModelExecutor {
                 &provider_label,
                 &model_name,
             );
-            rt_snap.reasoning_effort = rcfg
-                .reasoning_effort
-                .map(|e| e.as_str().to_owned());
+            rt_snap.reasoning_effort = rcfg.reasoning_effort.map(|e| e.as_str().to_owned());
             let (used, limit) = self.budget.snapshot(self.clock.now());
             rt_snap.daily_tokens_used = Some(used);
             rt_snap.daily_token_limit = Some(limit);
@@ -1356,9 +1511,7 @@ impl GatewayModelExecutor {
                 model_id: model_name.clone(),
                 provider_id: provider_label,
             };
-            *self
-                .last_wake_stats
-                .lock_unpoisoned("last wake stats lock") = Some(stats);
+            *self.last_wake_stats.lock_unpoisoned("last wake stats lock") = Some(stats);
         }
 
         let mut req =
@@ -1378,11 +1531,11 @@ impl GatewayModelExecutor {
             })
             .map(|p| conversation_id_for(p.as_str()));
         req.temperature = self.temperature;
-        if let Some(place) = plan
-            .place
-            .as_ref()
-            .or_else(|| plan.visible_scope.as_ref().and_then(|s| s.target_place.as_ref()))
-            && let Ok(mut map) = self.wait_places.lock()
+        if let Some(place) = plan.place.as_ref().or_else(|| {
+            plan.visible_scope
+                .as_ref()
+                .and_then(|s| s.target_place.as_ref())
+        }) && let Ok(mut map) = self.wait_places.lock()
         {
             if map.len() > 1024 {
                 map.clear();
@@ -1430,20 +1583,44 @@ impl GatewayModelExecutor {
         &self,
         req: monoharness_reason::ModelRequest,
     ) -> Option<Input> {
+        self.execute_prepared_inner(req, None).await
+    }
+
+    /// Soul-scoped variant: usage is attributed to `soul_id` and the soul's own
+    /// registered route provides the provider (fail-closed upstream when absent:
+    /// `prepare_request_for_soul` returns `None` before this is reached).
+    pub(crate) async fn execute_prepared_cancellable_for_soul(
+        &self,
+        req: monoharness_reason::ModelRequest,
+        soul_id: &str,
+    ) -> Option<Input> {
+        self.execute_prepared_inner(req, Some(soul_id.to_owned()))
+            .await
+    }
+
+    async fn execute_prepared_inner(
+        &self,
+        req: monoharness_reason::ModelRequest,
+        soul_id: Option<String>,
+    ) -> Option<Input> {
         let request_id = req.request_id;
         let purpose = req.purpose;
         let model = req.model.clone();
         let timeout_ms = req.timeout_ms.max(1);
         let routes = self.live.snapshot();
-        let provider_ref = routes
-            .route(purpose)
+        let route = soul_id
+            .as_ref()
+            .and_then(|s| routes.soul_routes.get(s))
+            .map(|lr| lr.route(purpose))
+            .unwrap_or_else(|| routes.route(purpose));
+        let provider_ref = route
             .provider
             .0
             .0
             .as_ref()
             .expect("provider present before drop");
         let provider_name = provider_ref.provider_name().to_owned();
-        let route_label = routes.route(purpose).label.clone();
+        let route_label = route.label.clone();
         let started_at = self.clock.now();
 
         let wait_place = self
@@ -1460,7 +1637,7 @@ impl GatewayModelExecutor {
             self.progress_note_ms,
         );
 
-        let (call, _in_flight_guard) = self.turns.register(request_id, purpose);
+        let (call, _in_flight_guard) = self.turns.register(request_id, purpose, soul_id.clone());
         let (res_tx, mut res_rx) = tokio::sync::oneshot::channel::<(
             Option<String>,
             Result<ModelCallSuccess, ModelCallFailure>,
@@ -1479,6 +1656,7 @@ impl GatewayModelExecutor {
             && self.preview.take_eligible(request_id.as_u64())
             && self.preview.is_active())
         .then(|| self.preview.clone());
+        let soul_id_for_worker = soul_id.clone();
         let _detached = tokio::task::spawn_blocking(move || {
             let wall_start = std::time::Instant::now();
             let attempt1 = match &preview {
@@ -1492,7 +1670,10 @@ impl GatewayModelExecutor {
                             return;
                         }
                         if let Some(text) = extractor.push(delta) {
-                            hub.publish(&crate::preview::PreviewEvent::Draft { request_id: id, text });
+                            hub.publish(&crate::preview::PreviewEvent::Draft {
+                                request_id: id,
+                                text,
+                            });
                         }
                     };
                     provider.invoke_streaming(&req, &mut sink)
@@ -1523,6 +1704,7 @@ impl GatewayModelExecutor {
                         );
                         emit_persisted_usage(
                             usage_tx_for_worker.as_ref(),
+                            soul_id_for_worker.as_deref(),
                             attempt1_now,
                             purpose,
                             &route_label_for_worker,
@@ -1535,7 +1717,8 @@ impl GatewayModelExecutor {
                         let redacted_reason = diagnostics.redact(&first_err.to_string());
 
                         let repair_req = build_repair_request(&req, &first_err, fw, remaining_ms);
-                        let attempt2 = reject_plain_text_fallback(provider.invoke(&repair_req), purpose);
+                        let attempt2 =
+                            reject_plain_text_fallback(provider.invoke(&repair_req), purpose);
                         (Some(redacted_reason), attempt2)
                     } else {
                         (None, Err(first_err))
@@ -1562,6 +1745,7 @@ impl GatewayModelExecutor {
                         );
                         emit_persisted_usage(
                             usage_tx_for_worker.as_ref(),
+                            soul_id_for_worker.as_deref(),
                             attempt1_now,
                             purpose,
                             &route_label_for_worker,
@@ -1574,7 +1758,8 @@ impl GatewayModelExecutor {
                         let redacted_reason = diagnostics.redact(&first_err.to_string());
 
                         let repair_req = build_repair_request(&req, &first_err, fw, remaining_ms);
-                        let attempt2 = reject_plain_text_fallback(provider.invoke(&repair_req), purpose);
+                        let attempt2 =
+                            reject_plain_text_fallback(provider.invoke(&repair_req), purpose);
                         (Some(redacted_reason), attempt2)
                     } else {
                         (None, Err(first_err))
@@ -1610,6 +1795,7 @@ impl GatewayModelExecutor {
                         );
                         emit_persisted_usage(
                             usage_tx_for_worker.as_ref(),
+                            soul_id_for_worker.as_deref(),
                             late_now,
                             purpose,
                             &route_label_for_worker,
@@ -1627,6 +1813,7 @@ impl GatewayModelExecutor {
                         );
                         emit_persisted_usage(
                             usage_tx_for_worker.as_ref(),
+                            soul_id_for_worker.as_deref(),
                             late_now,
                             purpose,
                             &route_label_for_worker,
@@ -1640,7 +1827,10 @@ impl GatewayModelExecutor {
                     late_now,
                     LogLevel::Info,
                     "gateway.model",
-                    &format!("late result discarded (request {})", call_for_worker.request_id),
+                    &format!(
+                        "late result discarded (request {})",
+                        call_for_worker.request_id
+                    ),
                 );
             }
         });
@@ -1655,7 +1845,12 @@ impl GatewayModelExecutor {
             Err(_timed_out) => {
                 if call.try_claim() {
                     return Some(self.timeout_failure(
-                        request_id, purpose, provider_name, model, timeout_ms, started_at,
+                        request_id,
+                        purpose,
+                        provider_name,
+                        model,
+                        timeout_ms,
+                        started_at,
                     ));
                 }
                 // Lost the claim: either the owner cancelled, or the worker just delivered.
@@ -1715,6 +1910,7 @@ impl GatewayModelExecutor {
                         );
                         emit_persisted_usage(
                             self.usage_tx.as_ref(),
+                            soul_id.as_deref(),
                             now,
                             purpose,
                             &route_label,
@@ -1759,6 +1955,7 @@ impl GatewayModelExecutor {
                             );
                             emit_persisted_usage(
                                 self.usage_tx.as_ref(),
+                                soul_id.as_deref(),
                                 now,
                                 purpose,
                                 &route_label,
@@ -1914,4 +2111,35 @@ fn build_repair_request(
 #[must_use]
 pub fn conversation_id_for(key: &str) -> String {
     format!("conv_{}", &blake3::hash(key.as_bytes()).to_hex()[..32])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_routes(model: &str) -> ModelRoutes {
+        let mut cfg = GatewayConfig::default();
+        cfg.model.model = model.to_owned();
+        ModelRoutes::single(Arc::new(ScriptedModelProvider::new()), &cfg)
+    }
+
+    #[test]
+    fn soul_routes_are_fail_closed_and_isolated() {
+        let live = LiveModel::new(test_routes("meta/muse-ember-1.1:free"));
+        let default_route = live
+            .route_for_soul(crate::souls::DEFAULT_SOUL_ID, ModelPurpose::Reason)
+            .expect("default route");
+        assert_eq!(default_route.model, "meta/muse-ember-1.1:free");
+        assert!(live.route_for_soul("bot-a", ModelPurpose::Reason).is_none());
+        live.set_soul_routes("bot-a", test_routes("openai/gpt-4o"));
+        let bot_route = live
+            .route_for_soul("bot-a", ModelPurpose::Reason)
+            .expect("bot route");
+        assert_eq!(bot_route.model, "openai/gpt-4o");
+        let default_again = live
+            .route_for_soul(crate::souls::DEFAULT_SOUL_ID, ModelPurpose::Reason)
+            .expect("default still resolves");
+        assert_eq!(default_again.model, "meta/muse-ember-1.1:free");
+        assert!(live.route_for_soul("ghost", ModelPurpose::Reason).is_none());
+    }
 }

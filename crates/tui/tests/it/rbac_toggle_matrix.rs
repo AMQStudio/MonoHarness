@@ -11,7 +11,9 @@ use monoharness_tui::core::hitmap::{HitMap, HitTarget};
 use monoharness_tui::core::overlay::WidgetOutcome;
 use monoharness_tui::core::theme::{ThemePalette, ThemePreset};
 use monoharness_tui::settings_runtime::SettingsEvent;
-use monoharness_tui::views::rbac::catalog::{CapabilityCatalog, CapabilityEntry, CapabilityFlagsInfo};
+use monoharness_tui::views::rbac::catalog::{
+    CapabilityCatalog, CapabilityEntry, CapabilityFlagsInfo,
+};
 use monoharness_tui::views::rbac::matrix::{
     CUSTOM_DOMAIN_ID, apply_rbac_patch_to_toml, capability_state, evaluate_inspector, group_state,
     toggle_capability_patch_with_catalog, toggle_group_patch_with_catalog,
@@ -174,16 +176,33 @@ fn rbac_matrix_renders_detected_groups_status_dots_friendly_labels_and_locked_ro
             view.render(area, buf, &rbac, &palette, &mut hitmap);
         });
         let full = harness.buffer_text();
-        assert!(full.contains("Send Messages (chat.speak)"), "missing friendly cap at {w}x{h}:\n{full}");
-        assert!(full.contains("ALLOWED"), "missing Inspector verdict at {w}x{h}:\n{full}");
+        assert!(
+            full.contains("Send Messages (chat.speak)"),
+            "missing friendly cap at {w}x{h}:\n{full}"
+        );
+        assert!(
+            full.contains("ALLOWED"),
+            "missing Inspector verdict at {w}x{h}:\n{full}"
+        );
         if w >= 56 {
-            assert!(full.contains("● Core Agent"), "missing running dot at {w}x{h}:\n{full}");
-            assert!(full.contains("● WhatsApp [3/3]"), "missing whatsapp badge at {w}x{h}:\n{full}");
-            assert!(full.contains("○ Identity Admin [0/2]"), "missing stopped dot at {w}x{h}:\n{full}");
-            assert!(full.contains("Custom patterns"), "missing custom patterns at {w}x{h}:\n{full}");
+            assert!(
+                full.contains("● Core Agent"),
+                "missing running dot at {w}x{h}:\n{full}"
+            );
+            assert!(
+                full.contains("● WhatsApp [3/3]"),
+                "missing whatsapp badge at {w}x{h}:\n{full}"
+            );
+            assert!(
+                full.contains("○ Identity Admin [0/2]"),
+                "missing stopped dot at {w}x{h}:\n{full}"
+            );
+            assert!(
+                full.contains("Custom patterns"),
+                "missing custom patterns at {w}x{h}:\n{full}"
+            );
         }
     }
-
 
     // Narrow (80 cols): stacked layout (rail on top), matrix unclipped below.
     {
@@ -195,9 +214,18 @@ fn rbac_matrix_renders_detected_groups_status_dots_friendly_labels_and_locked_ro
             view.render(area, buf, &rbac, &palette, &mut hitmap);
         });
         let full = harness.buffer_text();
-        assert!(full.contains("Tier templates"), "stacked rail heading at 80 cols:\n{full}");
-        assert!(full.contains("Send Messages (chat.speak)"), "matrix row unclipped at 80 cols:\n{full}");
-        assert!(full.contains("editing role:"), "You/editing header at 80 cols:\n{full}");
+        assert!(
+            full.contains("Tier templates"),
+            "stacked rail heading at 80 cols:\n{full}"
+        );
+        assert!(
+            full.contains("Send Messages (chat.speak)"),
+            "matrix row unclipped at 80 cols:\n{full}"
+        );
+        assert!(
+            full.contains("editing role:"),
+            "You/editing header at 80 cols:\n{full}"
+        );
     }
 
     // Switch to Identity Admin group and verify sensitive capabilities default to OFF on guest
@@ -244,7 +272,10 @@ fn rbac_matrix_renders_detected_groups_status_dots_friendly_labels_and_locked_ro
         probe.draw_with(|area, buf| {
             view.render(area, buf, &rbac, &probe_palette, &mut probe_hit);
         });
-        if probe.buffer_text().contains("Inspector: Change Identity Mode") {
+        if probe
+            .buffer_text()
+            .contains("Inspector: Change Identity Mode")
+        {
             break;
         }
         view.handle_key(key_press(KeyCode::Down, KeyModifiers::NONE), &rbac);
@@ -253,7 +284,8 @@ fn rbac_matrix_renders_detected_groups_status_dots_friendly_labels_and_locked_ro
     match outcome {
         WidgetOutcome::Action(acts) => {
             assert!(
-                acts.iter().any(|a| matches!(a, RbacAction::ApplyPatch { .. })),
+                acts.iter()
+                    .any(|a| matches!(a, RbacAction::ApplyPatch { .. })),
                 "expected ApplyPatch when toggling sensitive capability: {acts:?}"
             );
         }
@@ -262,7 +294,8 @@ fn rbac_matrix_renders_detected_groups_status_dots_friendly_labels_and_locked_ro
 }
 
 #[test]
-fn unchecking_one_capability_from_wildcard_materializes_explicit_allow_without_hidden_deny_and_roundtrips() {
+fn unchecking_one_capability_from_wildcard_materializes_explicit_allow_without_hidden_deny_and_roundtrips()
+ {
     let rbac = parse_rbac_from_toml(sample_rbac_toml());
     let catalog = CapabilityCatalog::from_json_and_plugins(Some(&sample_caps_json()), &[]);
     let wa_group = catalog.group("whatsapp").expect("whatsapp group");
@@ -280,8 +313,14 @@ fn unchecking_one_capability_from_wildcard_materializes_explicit_allow_without_h
     let (new_allow, new_deny, patch) =
         toggle_capability_patch_with_catalog("guest", guest_role, delete_cap, wa_group, &catalog);
 
-    assert!(new_deny.is_empty(), "must never add hidden deny entry, got {new_deny:?}");
-    assert!(!new_allow.iter().any(|p| p == "chat.*"), "wildcard should expand, got {new_allow:?}");
+    assert!(
+        new_deny.is_empty(),
+        "must never add hidden deny entry, got {new_deny:?}"
+    );
+    assert!(
+        !new_allow.iter().any(|p| p == "chat.*"),
+        "wildcard should expand, got {new_allow:?}"
+    );
     assert!(new_allow.contains(&"agent.converse".to_owned()));
     assert!(new_allow.contains(&"chat.speak".to_owned()));
     assert!(new_allow.contains(&"chat.react".to_owned()));
@@ -311,7 +350,10 @@ fn unchecking_one_capability_from_wildcard_materializes_explicit_allow_without_h
     // toggling again when On clears all whatsapp caps without touching agent.converse.
     let (all_on_allow, _, on_patch) =
         toggle_group_patch_with_catalog("guest", updated_guest, wa_group, &catalog);
-    assert_eq!(all_on_allow, vec!["agent.converse".to_owned(), "chat.*".to_owned()]);
+    assert_eq!(
+        all_on_allow,
+        vec!["agent.converse".to_owned(), "chat.*".to_owned()]
+    );
     let on_toml = apply_rbac_patch_to_toml(&updated_toml, &on_patch).expect("apply group on");
     let on_rbac = parse_rbac_from_toml(&on_toml);
     let on_guest = on_rbac.roles.get("guest").unwrap();
@@ -322,11 +364,15 @@ fn unchecking_one_capability_from_wildcard_materializes_explicit_allow_without_h
     assert_eq!(off_allow, vec!["agent.converse".to_owned()]);
     let off_toml = apply_rbac_patch_to_toml(&on_toml, &off_patch).expect("apply group off");
     let off_rbac = parse_rbac_from_toml(&off_toml);
-    assert_eq!(group_state(off_rbac.roles.get("guest").unwrap(), wa_group), ToggleState::Off);
+    assert_eq!(
+        group_state(off_rbac.roles.get("guest").unwrap(), wa_group),
+        ToggleState::Off
+    );
 }
 
 #[test]
-fn rbac_filter_matches_friendly_label_and_id_and_custom_patterns_accepts_paste_without_search_leak() {
+fn rbac_filter_matches_friendly_label_and_id_and_custom_patterns_accepts_paste_without_search_leak()
+{
     let rbac = parse_rbac_from_toml(sample_rbac_toml());
     let caps = sample_caps_json();
     let mut view = RbacViewState::default();
@@ -347,8 +393,14 @@ fn rbac_filter_matches_friendly_label_and_id_and_custom_patterns_accepts_paste_w
         view.render(area, buf, &rbac, &palette, &mut hitmap);
     });
     let text = harness.buffer_text();
-    assert!(text.contains("Send Reactions (chat.react)"), "filter missed friendly match:\n{text}");
-    assert!(!text.contains("Delete Messages (chat.delete)"), "filter failed to hide non-match:\n{text}");
+    assert!(
+        text.contains("Send Reactions (chat.react)"),
+        "filter missed friendly match:\n{text}"
+    );
+    assert!(
+        !text.contains("Delete Messages (chat.delete)"),
+        "filter failed to hide non-match:\n{text}"
+    );
 
     // Escape closes filter bar cleanly and preserves matrix navigation.
     view.handle_key(key_press(KeyCode::Esc, KeyModifiers::NONE), &rbac);
@@ -367,7 +419,9 @@ fn rbac_filter_matches_friendly_label_and_id_and_custom_patterns_accepts_paste_w
         if row.contains("Custom patterns")
             && (0..32_u16).any(|x| matches!(hitmap.hit_test(x, y), Some(HitTarget::RailRow(_))))
         {
-            click_target = (0..32_u16).find(|&x| matches!(hitmap.hit_test(x, y), Some(HitTarget::RailRow(_)))).map(|x| (x, y));
+            click_target = (0..32_u16)
+                .find(|&x| matches!(hitmap.hit_test(x, y), Some(HitTarget::RailRow(_))))
+                .map(|x| (x, y));
             break;
         }
     }
@@ -439,12 +493,20 @@ approval = "default"
 allow = ["agent.converse", "chat.speak", "chat.react"]
 deny = []
 "#;
-    state.on_settings_event(SettingsEvent::ConfigLoaded(json!({
-        "path": paths.config_path.display().to_string(),
-        "toml": updated_toml,
-    })));
+    state.on_settings_event(SettingsEvent::ConfigLoaded {
+        soul_id: None,
+        value: json!({
+            "path": paths.config_path.display().to_string(),
+            "toml": updated_toml,
+        }),
+    });
     state.on_settings_event(SettingsEvent::RbacHints {
-        capabilities: vec!["chat.speak".into(), "chat.react".into(), "chat.delete".into()],
+        soul_id: None,
+        capabilities: vec![
+            "chat.speak".into(),
+            "chat.react".into(),
+            "chat.delete".into(),
+        ],
         capabilities_json: Some(sample_caps_json()),
         actors: vec!["wa:user:6285".into()],
     });
@@ -456,16 +518,25 @@ deny = []
     harness.draw_with(|r, buf| {
         hitmap.clear();
         let rbac_cfg = state.gateway_cfg.rbac.clone().unwrap_or_default();
-        state.settings.rbac.render(r, buf, &rbac_cfg, &palette, &mut hitmap);
+        state
+            .settings
+            .rbac
+            .render(r, buf, &rbac_cfg, &palette, &mut hitmap);
     });
     let screen = harness.buffer_text();
-    assert!(screen.contains("WhatsApp [2/3]"), "expected live synced count [2/3]:\n{screen}");
+    assert!(
+        screen.contains("WhatsApp [2/3]"),
+        "expected live synced count [2/3]:\n{screen}"
+    );
 
     // Typing `g` inside RBAC tab when `/` filter is NOT active does NOT leak into Settings search_query.
     state.settings.search_query.clear();
     state.settings.search_input.clear();
     let _ = state.handle_settings_paste("leak_check");
-    assert!(state.settings.search_query.is_empty(), "RBAC tab paste leaked to Settings search");
+    assert!(
+        state.settings.search_query.is_empty(),
+        "RBAC tab paste leaked to Settings search"
+    );
 }
 
 #[test]
@@ -522,7 +593,10 @@ fn rbac_open_defaults_to_current_role_and_header_labels_you_vs_editing() {
     let caps = sample_caps_json();
     let mut view = RbacViewState::default();
     view.sync_from_config(&rbac, Some(&caps), &[], &[], Some("member".to_owned()));
-    assert_eq!(view.selected_role, "member", "first sync defaults to current actor role");
+    assert_eq!(
+        view.selected_role, "member",
+        "first sync defaults to current actor role"
+    );
 
     let mut harness = TuiTestHarness::new(120, 30);
     let palette = ThemePalette::for_preset_with_no_color(ThemePreset::Titanium, false);
@@ -532,10 +606,22 @@ fn rbac_open_defaults_to_current_role_and_header_labels_you_vs_editing() {
         view.render(area, buf, &rbac, &palette, &mut hitmap);
     });
     let text = harness.buffer_text();
-    assert!(text.contains("editing role: member"), "header labels editing role:\n{text}");
-    assert!(text.contains("You: member"), "header labels current actor:\n{text}");
-    assert!(text.contains("Tier templates"), "grouped rail heading:\n{text}");
-    assert!(text.contains("Custom roles"), "grouped rail heading:\n{text}");
+    assert!(
+        text.contains("editing role: member"),
+        "header labels editing role:\n{text}"
+    );
+    assert!(
+        text.contains("You: member"),
+        "header labels current actor:\n{text}"
+    );
+    assert!(
+        text.contains("Tier templates"),
+        "grouped rail heading:\n{text}"
+    );
+    assert!(
+        text.contains("Custom roles"),
+        "grouped rail heading:\n{text}"
+    );
     assert!(text.contains("[fb] fallback"), "legend line:\n{text}");
 }
 
@@ -555,7 +641,10 @@ fn rbac_tier_delete_is_disabled_and_keyboard_delete_toasts_hint() {
         view.render(area, buf, &rbac, &palette, &mut hitmap);
     });
     let text = harness.buffer_text();
-    assert!(text.contains("Del Delete role"), "delete chip visible:\n{text}");
+    assert!(
+        text.contains("Del Delete role"),
+        "delete chip visible:\n{text}"
+    );
 
     // 'd' on a tier template toasts the tier hint instead of arming confirmation.
     let outcome = view.handle_key(key_press(KeyCode::Char('d'), KeyModifiers::NONE), &rbac);
@@ -590,10 +679,22 @@ fn rbac_matrix_filled_and_inspector_help_is_not_red() {
         view.render(area, buf, &rbac, &palette, &mut hitmap);
     });
     let text = harness.buffer_text();
-    assert!(text.contains("All in Core"), "group master rows present at open:\n{text}");
-    assert!(text.contains("Custom patterns"), "custom section present:\n{text}");
-    assert!(text.contains("guest — fallback role. Pick a domain"), "contextual help line:\n{text}");
-    assert!(text.contains("is the fallback: actors without an explicit role act as guest"), "plain summary:\n{text}");
+    assert!(
+        text.contains("All in Core"),
+        "group master rows present at open:\n{text}"
+    );
+    assert!(
+        text.contains("Custom patterns"),
+        "custom section present:\n{text}"
+    );
+    assert!(
+        text.contains("guest — fallback role. Pick a domain"),
+        "contextual help line:\n{text}"
+    );
+    assert!(
+        text.contains("is the fallback: actors without an explicit role act as guest"),
+        "plain summary:\n{text}"
+    );
 
     // The contextual help row must not be styled red.
     let buffer = harness.buffer().clone();

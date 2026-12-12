@@ -2,7 +2,7 @@
 //! format-preserving `monoharness.toml` edits (with `.bak`), `0600` `secrets.toml` writes,
 //! built-in plugin preset discovery, and generic dynamic `plugins/<id>.toml` editor.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use monoharness_gateway::{
@@ -307,6 +307,10 @@ pub struct TuiPreferences {
     #[serde(default = "default_autocomplete_limit")]
     #[schemars(range(min = 1, max = 10), extend("x-subsection" = "Chat & Status Line"))]
     pub autocomplete_limit: usize,
+    /// Last selected soul id (restart restore; validated against souls.list at boot).
+    /// Absent/unknown falls back to the Mono default with a visible notice.
+    #[serde(default)]
+    pub selected_soul_id: Option<String>,
 }
 
 impl Default for TuiPreferences {
@@ -330,6 +334,7 @@ impl Default for TuiPreferences {
             show_valve_badge: true,
             autocomplete_limit: 10,
             conv: crate::notify::ConvPrefs::default(),
+            selected_soul_id: None,
         }
     }
 }
@@ -407,6 +412,9 @@ pub struct LocalChatEntry {
     /// centroid for embedder-based topic-shift detection; empty without an embedder).
     #[serde(default)]
     pub topic_centroid_micros: Vec<i32>,
+    /// Owning soul (None until bound to the registry default at first souls load).
+    #[serde(default)]
+    pub soul_id: Option<String>,
 }
 
 impl LocalChatEntry {
@@ -456,6 +464,7 @@ impl LocalChatEntry {
             messages: Vec::new(),
             pinned: false,
             topic_centroid_micros: Vec::new(),
+            soul_id: None,
         }
     }
 }
@@ -466,6 +475,9 @@ pub struct LocalChatStore {
     pub chats: Vec<LocalChatEntry>,
     #[serde(default)]
     pub active_chat_id: String,
+    /// Last active chat per soul id (switch restore; additive, absent in older files).
+    #[serde(default)]
+    pub active_chat_id_by_soul: BTreeMap<String, String>,
 }
 
 impl Default for LocalChatStore {
@@ -475,6 +487,7 @@ impl Default for LocalChatStore {
         Self {
             chats: vec![direct],
             active_chat_id,
+            active_chat_id_by_soul: BTreeMap::new(),
         }
     }
 }
@@ -518,6 +531,11 @@ impl LocalChatStore {
         {
             self.active_chat_id = self.chats[0].id.clone();
         }
+        self.active_chat_id_by_soul.retain(|soul, chat_id| {
+            self.chats
+                .iter()
+                .any(|c| &c.id == chat_id && c.soul_id.as_deref() == Some(soul.as_str()))
+        });
     }
 
     /// Persists the chat store to `path`.
@@ -580,6 +598,7 @@ impl LocalChatStore {
             messages: Vec::new(),
             pinned: false,
             topic_centroid_micros: Vec::new(),
+            soul_id: None,
         };
         self.chats.push(entry);
         self.active_chat_id = id;
@@ -628,11 +647,77 @@ impl LocalChatStore {
             return false;
         };
         self.chats.remove(idx);
+        self.active_chat_id_by_soul.retain(|_, id| id != chat_id);
         if self.active_chat_id == chat_id {
             let next_idx = idx.min(self.chats.len().saturating_sub(1));
             self.active_chat_id = self.chats[next_idx].id.clone();
         }
         true
+    }
+
+    /// Owning soul of a chat (None until bound to the registry default at boot).
+    #[must_use]
+    pub fn chat_soul_id(&self, chat_id: &str) -> Option<String> {
+        self.chats
+            .iter()
+            .find(|c| c.id == chat_id)
+            .and_then(|c| c.soul_id.clone())
+    }
+
+    /// Binds a chat to a soul (idempotent; the chat keeps its place and messages).
+    pub fn bind_chat_to_soul(&mut self, chat_id: &str, soul_id: &str) {
+        if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
+            chat.soul_id = Some(soul_id.to_owned());
+        }
+    }
+
+    /// Creates a chat already bound to soul_id and selects it. Returns its id.
+    pub fn create_chat_for_soul(&mut self, soul_id: &str, name: Option<&str>) -> String {
+        let id = self.create_chat(name).id.clone();
+        self.bind_chat_to_soul(&id, soul_id);
+        self.active_chat_id_by_soul
+            .insert(soul_id.to_owned(), id.clone());
+        id
+    }
+
+    /// Makes chat_id the active chat for soul_id and selects it.
+    pub fn activate_chat_for_soul(&mut self, soul_id: &str, chat_id: &str) {
+        self.active_chat_id = chat_id.to_owned();
+        self.active_chat_id_by_soul
+            .insert(soul_id.to_owned(), chat_id.to_owned());
+    }
+
+    /// Ensures the active chat belongs to soul_id: the stored active chat for the soul,
+    /// else its first chat, else a fresh direct chat bound to the soul.
+    pub fn ensure_active_chat_for_soul(&mut self, soul_id: &str) -> String {
+        if self
+            .chats
+            .iter()
+            .any(|c| c.id == self.active_chat_id && c.soul_id.as_deref() == Some(soul_id))
+        {
+            self.active_chat_id_by_soul
+                .insert(soul_id.to_owned(), self.active_chat_id.clone());
+            return self.active_chat_id.clone();
+        }
+        if let Some(id) = self.active_chat_id_by_soul.get(soul_id).cloned()
+            && self
+                .chats
+                .iter()
+                .any(|c| c.id == id && c.soul_id.as_deref() == Some(soul_id))
+        {
+            self.active_chat_id = id.clone();
+            return id;
+        }
+        if let Some(chat) = self
+            .chats
+            .iter()
+            .find(|c| c.soul_id.as_deref() == Some(soul_id))
+        {
+            let id = chat.id.clone();
+            self.activate_chat_for_soul(soul_id, &id);
+            return id;
+        }
+        self.create_chat_for_soul(soul_id, None)
     }
 }
 
@@ -1147,7 +1232,7 @@ pub fn parse_dynamic_input(raw: &str, hint: Option<&DynamicTomlValue>) -> Dynami
 pub fn tui_settings_schema() -> Vec<SettingDescriptor> {
     let schema = schemars::schema_for!(TuiPreferences);
     let defaults = serde_json::to_value(TuiPreferences::default()).unwrap_or_default();
-    monoharness_gateway::descriptors_from_json_schema(
+    let mut descriptors = monoharness_gateway::descriptors_from_json_schema(
         &schema,
         &defaults,
         &monoharness_gateway::SchemaWalkOptions {
@@ -1157,7 +1242,11 @@ pub fn tui_settings_schema() -> Vec<SettingDescriptor> {
             compute_security_sensitive: false,
             ..monoharness_gateway::SchemaWalkOptions::default()
         },
-    )
+    );
+    // selected_soul_id is a runtime-managed preference (set by soul switching, restored
+    // at boot), not a user-editable setting; toml also drops it while None.
+    descriptors.retain(|d| d.key != "tui.selected_soul_id");
+    descriptors
 }
 
 fn build_plugin_table(spec: &PluginConfig) -> Table {

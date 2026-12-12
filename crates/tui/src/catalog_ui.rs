@@ -70,6 +70,26 @@ pub struct ModelChoice {
     pub provider_changed: bool,
 }
 
+/// Soul routing for catalog mutations/reads: default ctx (no soul) keeps the legacy
+/// default-soul paths; Some(non-default) goes through souls.update / scoped calls
+/// and fails closed when the gateway has not proven per-soul scoping.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CatalogSoulCtx {
+    pub soul_id: Option<String>,
+    pub expected_epoch: Option<u64>,
+    pub scoped_supported: bool,
+}
+
+fn catalog_idem_key() -> String {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    format!("tui-catalog-{ms}-{n}")
+}
+
 /// Requests to the gateway made by the `/model`, `/provider` and `/usage` screens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CatalogAction {
@@ -580,16 +600,48 @@ pub fn model_patch(choice: &ModelChoice) -> Value {
     json!({ "model": model })
 }
 
+/// Applies a config patch on the routed path: legacy config.apply for the default
+/// soul, audited souls.update (epoch-checked) for a non-default soul.
+async fn apply_patch(
+    client: &Arc<dyn GatewayClient>,
+    ctx: &CatalogSoulCtx,
+    patch: Value,
+) -> Result<Value, String> {
+    match &ctx.soul_id {
+        None => client.config_apply(patch).await.map_err(|e| e.message),
+        Some(id) => {
+            if !ctx.scoped_supported {
+                return Err("per-soul scoping unavailable on this gateway".to_owned());
+            }
+            let params = crate::client::UpdateSoulParams {
+                soul_id: id.clone(),
+                display_name: patch
+                    .pointer("/soul/name")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                config_patch: Some(patch),
+                expected_epoch: ctx.expected_epoch.unwrap_or(0),
+                idempotency_key: catalog_idem_key(),
+                grant_id: None,
+                approval_id: None,
+            };
+            match client.souls_update(params).await {
+                Ok(view) => Ok(serde_json::to_value(view).unwrap_or(Value::Null)),
+                Err(e) => Err(e.message),
+            }
+        }
+    }
+}
+
 async fn select_model(
     client: &Arc<dyn GatewayClient>,
     tx: &UnboundedSender<RuntimeEvent>,
+    ctx: &CatalogSoulCtx,
     choice: ModelChoice,
 ) {
-    let result = client
-        .config_apply(model_patch(&choice))
+    let result = apply_patch(client, ctx, model_patch(&choice))
         .await
-        .map(|_| ())
-        .map_err(|e| e.message);
+        .map(|_| ());
     let _ = tx.send(RuntimeEvent::Catalog(CatalogEvent::ModelSelected {
         choice,
         result,
@@ -599,16 +651,19 @@ async fn select_model(
 async fn save_key(
     client: &Arc<dyn GatewayClient>,
     tx: &UnboundedSender<RuntimeEvent>,
+    ctx: &CatalogSoulCtx,
     provider: String,
     key: &str,
     then: Option<ModelChoice>,
 ) {
     let result = if key.is_empty() {
         // A keyless local provider is "logged in" once the owner enables it.
-        enable_keyless(client, &provider).await
+        enable_keyless(client, ctx, &provider).await
+    } else if ctx.soul_id.is_some() && !ctx.scoped_supported {
+        Err("per-soul scoping unavailable on this gateway".to_owned())
     } else {
         client
-            .secrets_set(provider.clone(), key.to_owned())
+            .secrets_set(provider.clone(), key.to_owned(), ctx.soul_id.clone())
             .await
             .map(|_| ())
             .map_err(|e| e.message)
@@ -619,12 +674,16 @@ async fn save_key(
         result,
     }));
     if saved && let Some(choice) = then {
-        select_model(client, tx, choice).await;
+        select_model(client, tx, ctx, choice).await;
     }
 }
 
 /// Adds `provider` to `[providers] enabled` (keeping the ones already enabled).
-async fn enable_keyless(client: &Arc<dyn GatewayClient>, provider: &str) -> Result<(), String> {
+async fn enable_keyless(
+    client: &Arc<dyn GatewayClient>,
+    ctx: &CatalogSoulCtx,
+    provider: &str,
+) -> Result<(), String> {
     let list = client.providers_list().await.map_err(|e| e.message)?;
     let mut enabled: Vec<String> = parse_providers(&list)
         .into_iter()
@@ -634,11 +693,9 @@ async fn enable_keyless(client: &Arc<dyn GatewayClient>, provider: &str) -> Resu
     if !enabled.iter().any(|e| e == provider) {
         enabled.push(provider.to_owned());
     }
-    client
-        .config_apply(json!({ "providers": { "enabled": enabled } }))
+    apply_patch(client, ctx, json!({ "providers": { "enabled": enabled } }))
         .await
         .map(|_| ())
-        .map_err(|e| e.message)
 }
 
 /// The `config.apply` patch for a named custom provider.
@@ -664,6 +721,7 @@ pub async fn run_action(
     action: CatalogAction,
     client: Arc<dyn GatewayClient>,
     tx: UnboundedSender<RuntimeEvent>,
+    ctx: CatalogSoulCtx,
 ) {
     let send = |ev: CatalogEvent| {
         let _ = tx.send(RuntimeEvent::Catalog(ev));
@@ -738,7 +796,7 @@ pub async fn run_action(
                 result,
             });
             if ok {
-                save_key(&client, &tx, provider, &k, then).await;
+                save_key(&client, &tx, &ctx, provider, &k, then).await;
             }
         }
         CatalogAction::SaveKey {
@@ -747,7 +805,7 @@ pub async fn run_action(
             then,
         } => {
             let k = key.expose().trim().to_owned();
-            save_key(&client, &tx, provider, &k, then).await;
+            save_key(&client, &tx, &ctx, provider, &k, then).await;
         }
         CatalogAction::AddCustom {
             name,
@@ -757,14 +815,10 @@ pub async fn run_action(
         } => {
             let k = key.expose().trim().to_owned();
             let patch = custom_provider_patch(&name, &base_url, messages_api, k.is_empty());
-            let mut result = client
-                .config_apply(patch)
-                .await
-                .map(|_| ())
-                .map_err(|e| e.message);
+            let mut result = apply_patch(&client, &ctx, patch).await.map(|_| ());
             if result.is_ok() && !k.is_empty() {
                 result = client
-                    .secrets_set(name.clone(), k)
+                    .secrets_set(name.clone(), k, ctx.soul_id.clone())
                     .await
                     .map(|_| ())
                     .map_err(|e| e.message);
@@ -775,9 +829,19 @@ pub async fn run_action(
                 send(CatalogEvent::Providers(Ok(v)));
             }
         }
-        CatalogAction::SelectModel(choice) => select_model(&client, &tx, choice).await,
+        CatalogAction::SelectModel(choice) => select_model(&client, &tx, &ctx, choice).await,
         CatalogAction::LoadUsage => {
-            let res = client.usage_get().await.map_err(|e| e.message);
+            let res = if ctx.soul_id.is_some() && !ctx.scoped_supported {
+                Err(
+                    "usage for this soul is unavailable: gateway does not support per-soul scoping yet"
+                        .to_owned(),
+                )
+            } else {
+                client
+                    .usage_get(ctx.soul_id.clone())
+                    .await
+                    .map_err(|e| e.message)
+            };
             send(CatalogEvent::Usage(res));
         }
     }
@@ -1190,6 +1254,7 @@ mod gateway_tests {
             },
             Arc::clone(&client),
             tx.clone(),
+            CatalogSoulCtx::default(),
         )
         .await;
         let mut tested = None;
@@ -1243,7 +1308,7 @@ mod gateway_tests {
         assert_eq!(cached["models"].as_array().unwrap().len(), 2);
         let list = client.providers_list().await.unwrap();
         assert!(!list.to_string().contains("sk-test-key"));
-        let usage = client.usage_get().await.unwrap();
+        let usage = client.usage_get(None).await.unwrap();
         assert!(usage["purposes"].as_array().unwrap().is_empty());
         client.shutdown().await;
     }
