@@ -3046,6 +3046,7 @@ name = "monoharness-tui"
 version = "0.1.0"
 dependencies = [
  "a3s-tui",
+ "chrono",
  "crossterm 0.29.0",
  "monoharness-core",
  "monoharness-gateway",

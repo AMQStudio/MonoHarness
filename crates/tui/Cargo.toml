@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 a3s-tui = { version = "=0.2.0", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 crossterm = "0.29"
 monoharness-core = { workspace = true }
 monoharness-gateway = { workspace = true }

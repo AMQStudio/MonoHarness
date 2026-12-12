@@ -23,8 +23,8 @@ use crate::state::{
     ChatTimelineItem, HitRegions, PendingApprovalCard, TuiAppState, normalize_selection,
 };
 use crate::theme::ThemePalette;
-use crate::width::{chrome_label, fit_prefix, sanitize};
 use crate::widgets::scrollbar::render_vertical_scrollbar as widget_vertical_scrollbar;
+use crate::width::{chrome_label, fit_prefix, sanitize};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Below this width the sidebar is hidden and cannot open.
@@ -42,14 +42,7 @@ pub fn render_app(
     effects: &mut TuiEffects,
     hit: &mut HitRegions,
 ) {
-    render_to_buffer(
-        frame.area(),
-        frame.buffer_mut(),
-        state,
-        effects,
-        hit,
-        16,
-    );
+    render_to_buffer(frame.area(), frame.buffer_mut(), state, effects, hit, 16);
 }
 
 /// Pure buffer renderer (usable directly in headless `TestBackend` tests as well as live frames).
@@ -126,7 +119,8 @@ pub fn render_to_buffer(
             OverlayId::Governance => {
                 modal_rect = Some(area);
                 render_dimmed_backdrop(buf, area, &palette);
-                hit.hitmap.record(area, HitTarget::Backdrop(OverlayId::Governance));
+                hit.hitmap
+                    .record(area, HitTarget::Backdrop(OverlayId::Governance));
                 Clear.render(area, buf);
                 crate::views::draw(area, buf, &state.gov, &palette, state.prefs.icons);
                 record_gov_hitmap(area, buf, &state.gov, &palette, hit);
@@ -157,7 +151,13 @@ pub fn render_to_buffer(
             OverlayId::ResetModal => {
                 if let Some(modal) = &state.reset_modal {
                     modal_rect = Some(area);
-                    crate::reset_modal::render_reset_modal(area, buf, modal, &palette, state.chats.chats.len());
+                    crate::reset_modal::render_reset_modal(
+                        area,
+                        buf,
+                        modal,
+                        &palette,
+                        state.chats.chats.len(),
+                    );
                 }
             }
             OverlayId::ContextMenu => {
@@ -173,7 +173,14 @@ pub fn render_to_buffer(
     }
 
     if let Some(toast) = &state.toast {
-        render_toast(area, buf, &toast.text, toast.is_error, &palette, state.prefs.icons);
+        render_toast(
+            area,
+            buf,
+            &toast.text,
+            toast.is_error,
+            &palette,
+            state.prefs.icons,
+        );
     }
 
     let fx_area = modal_rect.unwrap_or(main_rect);
@@ -190,7 +197,8 @@ fn record_gov_hitmap(
     if area.width < 10 || area.height < crate::views::GOV_CHROME_ROWS + 1 {
         return;
     }
-    hit.hitmap.record(area, HitTarget::OverlayBody(OverlayId::Governance));
+    hit.hitmap
+        .record(area, HitTarget::OverlayBody(OverlayId::Governance));
     let visible = (area.height - crate::views::GOV_CHROME_ROWS) as usize;
     if let Some(d) = &gov.detail {
         let d_vis = visible.saturating_sub(1);
@@ -250,7 +258,12 @@ fn render_too_small(area: Rect, buf: &mut Buffer, palette: &ThemePalette) {
         }
         let w = line.width() as u16;
         let x = area.x + area.width.saturating_sub(w) / 2;
-        buf.set_string(x, y, line, Style::default().fg(palette.status_red).bg(palette.bg));
+        buf.set_string(
+            x,
+            y,
+            line,
+            Style::default().fg(palette.status_red).bg(palette.bg),
+        );
     }
 }
 
@@ -269,9 +282,20 @@ enum SidebarRow {
     Header(String),
     Empty(String),
     Spacer,
-    Chat { id: String, title: String, active: bool },
-    Plugin { id: String, kind: PluginKind, state: PluginUiState },
-    Actor { id: String, active: bool },
+    Chat {
+        id: String,
+        title: String,
+        active: bool,
+    },
+    Plugin {
+        id: String,
+        kind: PluginKind,
+        state: PluginUiState,
+    },
+    Actor {
+        id: String,
+        active: bool,
+    },
 }
 
 fn render_sidebar(
@@ -288,7 +312,9 @@ fn render_sidebar(
 
     // Thin right vertical separator `│`
     let sep_x = area.x + area.width - 1;
-    let sep_style = Style::default().fg(palette.separator).bg(palette.sidebar_bg);
+    let sep_style = Style::default()
+        .fg(palette.separator)
+        .bg(palette.sidebar_bg);
     for y in area.y..area.y.saturating_add(area.height) {
         if let Some(cell) = buf.cell_mut((sep_x, y)) {
             cell.set_symbol("│");
@@ -332,7 +358,9 @@ fn render_sidebar(
             area.y + 1,
             vec![Span::styled(
                 "─".repeat(inner_w),
-                Style::default().fg(palette.separator).bg(palette.sidebar_bg),
+                Style::default()
+                    .fg(palette.separator)
+                    .bg(palette.sidebar_bg),
             )],
         );
     }
@@ -352,7 +380,11 @@ fn render_sidebar(
     ) {
         rows.push(SidebarRow::Chat {
             id: chat.id.clone(),
-            title: if chat.pinned { format!("* {}", chat.title) } else { chat.title.clone() },
+            title: if chat.pinned {
+                format!("* {}", chat.title)
+            } else {
+                chat.title.clone()
+            },
             active: chat.id == state.chats.active_chat_id,
         });
     }
@@ -418,41 +450,50 @@ fn render_sidebar(
             SidebarRow::Chat { id, title, active } => {
                 let row_rect = Rect::new(area.x, y, area.width.saturating_sub(1), 1);
                 hit.sidebar_chats.push((row_rect, id.clone()));
-                hit.hitmap.record(row_rect, HitTarget::SidebarChat(id.clone()));
+                hit.hitmap
+                    .record(row_rect, HitTarget::SidebarChat(id.clone()));
                 let active_prefix = format!("{} ", glyphs.pointer);
-                let prefix = if *active { active_prefix.as_str() } else { "  " };
+                let prefix = if *active {
+                    active_prefix.as_str()
+                } else {
+                    "  "
+                };
                 let trunc_title = truncate_to_width(title, inner_w.saturating_sub(2));
                 let row_bg = if *active {
                     palette.selection_bg
                 } else {
                     palette.sidebar_bg
                 };
-                let row_fg = if *active {
-                    palette.accent
-                } else {
-                    palette.fg
-                };
+                let row_fg = if *active { palette.accent } else { palette.fg };
                 fill_bg(buf, row_rect, row_bg, row_fg);
                 put_line(
                     buf,
                     y,
                     vec![
-                        Span::styled(prefix.to_owned(), Style::default().fg(palette.accent).bg(row_bg)),
+                        Span::styled(
+                            prefix.to_owned(),
+                            Style::default().fg(palette.accent).bg(row_bg),
+                        ),
                         Span::styled(trunc_title, Style::default().fg(row_fg).bg(row_bg)),
                     ],
                 );
             }
-            SidebarRow::Plugin { id, kind, state: pstate } => {
+            SidebarRow::Plugin {
+                id,
+                kind,
+                state: pstate,
+            } => {
                 let row_rect = Rect::new(area.x, y, area.width.saturating_sub(1), 1);
                 hit.sidebar_plugins.push((row_rect, id.clone()));
-                hit.hitmap.record(row_rect, HitTarget::SidebarPlugin(id.clone()));
+                hit.hitmap
+                    .record(row_rect, HitTarget::SidebarPlugin(id.clone()));
                 let dot_color = match pstate {
                     PluginUiState::Running | PluginUiState::RunningElsewhere => {
                         palette.status_green
                     }
-                    PluginUiState::Starting | PluginUiState::Stopping | PluginUiState::NeedsSetup(_) => {
-                        palette.status_yellow
-                    }
+                    PluginUiState::Starting
+                    | PluginUiState::Stopping
+                    | PluginUiState::NeedsSetup(_) => palette.status_yellow,
                     PluginUiState::Stopped | PluginUiState::Failed(_) => palette.status_red,
                 };
                 let dot_glyph = pstate.dot_glyph();
@@ -484,7 +525,8 @@ fn render_sidebar(
             SidebarRow::Actor { id, active } => {
                 let row_rect = Rect::new(area.x, y, area.width.saturating_sub(1), 1);
                 hit.sidebar_actors.push((row_rect, id.clone()));
-                hit.hitmap.record(row_rect, HitTarget::SidebarActor(id.clone()));
+                hit.hitmap
+                    .record(row_rect, HitTarget::SidebarActor(id.clone()));
                 let prefix = if *active {
                     format!("{} ", glyphs.dot_on)
                 } else {
@@ -494,7 +536,10 @@ fn render_sidebar(
                     buf,
                     y,
                     vec![
-                        Span::styled(prefix, Style::default().fg(palette.accent).bg(palette.sidebar_bg)),
+                        Span::styled(
+                            prefix,
+                            Style::default().fg(palette.accent).bg(palette.sidebar_bg),
+                        ),
                         Span::styled(
                             truncate_to_width(id, inner_w.saturating_sub(2)),
                             Style::default().fg(palette.fg).bg(palette.sidebar_bg),
@@ -515,7 +560,9 @@ fn render_sidebar(
             avail_h,
             scroll,
             &mut hit.hitmap,
-            Style::default().fg(palette.separator).bg(palette.sidebar_bg),
+            Style::default()
+                .fg(palette.separator)
+                .bg(palette.sidebar_bg),
             Style::default().fg(palette.accent).bg(palette.sidebar_bg),
         );
     }
@@ -534,7 +581,11 @@ fn render_main_pane(
         .active_interaction
         .as_ref()
         .map_or(0, |c| c.desired_height(area.height));
-    let approval_height = if state.pending_approval.is_some() { 4 } else { 0 };
+    let approval_height = if state.pending_approval.is_some() {
+        4
+    } else {
+        0
+    };
     let busy_height = if state.is_busy() { 1 } else { 0 };
     let attachment_height = if state.composer.pending_attachments.is_empty() {
         0
@@ -550,8 +601,12 @@ fn render_main_pane(
         .clamp(1, max_composer_lines) as u16;
     // top rule + lines + bottom rule (+ footer hint unless the terminal is short)
     let composer_height = composer_lines + if compact_rows { 2 } else { 3 };
-    let fixed_rows =
-        interaction_height + approval_height + busy_height + 1 + attachment_height + composer_height;
+    let fixed_rows = interaction_height
+        + approval_height
+        + busy_height
+        + 1
+        + attachment_height
+        + composer_height;
     let autocomplete_height = if state.slash_menu_open() {
         (state.autocomplete_visible_rows() as u16).min(area.height.saturating_sub(fixed_rows + 1))
     } else {
@@ -575,7 +630,12 @@ fn render_main_pane(
     let mut feed_rect = chunks[0];
     if let Some(banner) = banner_lines(state, feed_rect.width as usize) {
         let bh = (banner.len() as u16).min(feed_rect.height.saturating_sub(1));
-        render_banner(Rect::new(feed_rect.x, feed_rect.y, feed_rect.width, bh), buf, &banner, palette);
+        render_banner(
+            Rect::new(feed_rect.x, feed_rect.y, feed_rect.width, bh),
+            buf,
+            &banner,
+            palette,
+        );
         feed_rect = Rect::new(
             feed_rect.x,
             feed_rect.y + bh,
@@ -627,12 +687,15 @@ fn render_main_pane(
 fn banner_lines(state: &TuiAppState, width: usize) -> Option<Vec<String>> {
     let inner = width.saturating_sub(2).max(1);
     if let Some(err) = &state.config_error {
-        let mut lines: Vec<String> = wrap_text_lines(&format!("Configuration error: {}", err.message), inner)
-            .into_iter()
-            .take(2)
-            .collect();
+        let mut lines: Vec<String> =
+            wrap_text_lines(&format!("Configuration error: {}", err.message), inner)
+                .into_iter()
+                .take(2)
+                .collect();
         let fix = match &err.key {
-            Some(key) => format!("Fix '{key}' in /settings, then /retry (Ctrl+R) to boot the gateway."),
+            Some(key) => {
+                format!("Fix '{key}' in /settings, then /retry (Ctrl+R) to boot the gateway.")
+            }
             None => "Fix the configuration in /settings, then /retry (Ctrl+R) to boot the gateway."
                 .to_owned(),
         };
@@ -649,7 +712,9 @@ fn render_banner(rect: Rect, buf: &mut Buffer, lines: &[String], palette: &Theme
     if rect.height == 0 {
         return;
     }
-    let style = Style::default().fg(palette.status_red).bg(palette.status_bg);
+    let style = Style::default()
+        .fg(palette.status_red)
+        .bg(palette.status_bg);
     for (i, line) in lines.iter().enumerate().take(rect.height as usize) {
         let y = rect.y + i as u16;
         for x in rect.x..rect.x + rect.width {
@@ -658,7 +723,12 @@ fn render_banner(rect: Rect, buf: &mut Buffer, lines: &[String], palette: &Theme
                 c.set_style(style);
             }
         }
-        buf.set_string(rect.x + 1, y, truncate_to_width(line, rect.width.saturating_sub(2) as usize), style);
+        buf.set_string(
+            rect.x + 1,
+            y,
+            truncate_to_width(line, rect.width.saturating_sub(2) as usize),
+            style,
+        );
     }
 }
 
@@ -792,7 +862,11 @@ fn render_chat_feed(
             ChatTimelineItem::AssistantMessage {
                 text, duration_ms, ..
             } => {
-                rendered_lines.extend(render_markdown_lines(&sanitize(text, true), content_w, palette));
+                rendered_lines.extend(render_markdown_lines(
+                    &sanitize(text, true),
+                    content_w,
+                    palette,
+                ));
                 if state.prefs.show_turn_duration
                     && let Some(ms) = duration_ms
                 {
@@ -832,10 +906,8 @@ fn render_chat_feed(
                     palette.muted
                 };
                 for wline in wrap_text_lines(text, content_w) {
-                    rendered_lines.push(Line::from(Span::styled(
-                        wline,
-                        Style::default().fg(color),
-                    )));
+                    rendered_lines
+                        .push(Line::from(Span::styled(wline, Style::default().fg(color))));
                 }
                 rendered_lines.push(Line::default());
             }
@@ -854,7 +926,9 @@ fn render_chat_feed(
             message_spans.push((item_start, rendered_lines.len(), item_idx));
         }
         crate::conv::mark_selected(&mut rendered_lines[item_start..], state, item_idx, palette);
-        rendered_lines.extend(crate::conv::summary_lines(state, item_idx, content_w, palette));
+        rendered_lines.extend(crate::conv::summary_lines(
+            state, item_idx, content_w, palette,
+        ));
     }
 
     // Live draft preview of the running turn (dim, never part of the timeline).
@@ -865,54 +939,66 @@ fn render_chat_feed(
     }
 
     if rendered_lines.is_empty() {
-        let glyphs = ChromeGlyphs::for_mode(state.prefs.icons);
-        let top_pad = (area.height as usize).saturating_sub(6) / 3;
-        for _ in 0..top_pad {
-            rendered_lines.push(Line::default());
-        }
-        let offline = state.gateway_offline && state.config_error.is_none();
-        let (header, header_fg, subtitle, tips) = if offline {
-            (
-                format!("  {} {} · offline", glyphs.dot_off, state.gateway_cfg.soul.name),
-                palette.status_yellow,
-                "  No provider configured yet — run /setup or /settings → Providers to connect",
-                format!(
-                    "  {} /setup · {} /settings · Ctrl+K palette · /chats · Ctrl+B/Ctrl+Left sidebar",
-                    glyphs.arrow_right, glyphs.tab_runtime
-                ),
-            )
+        if crate::greeting::hero_visible(&state.greeting, area.width, area.height) {
+            rendered_lines.extend(crate::greeting::hero_lines(
+                &state.greeting,
+                content_w,
+                area.height,
+                palette,
+            ));
         } else {
-            (
-                format!("  {} {} · ready", glyphs.tab_plugins, state.gateway_cfg.soul.name),
-                palette.accent,
-                "  Ready to chat — type a message, drop a file, or try /settings",
-                format!(
-                    "  {} Start chatting · /chats · /new · /settings · Ctrl+K palette · Ctrl+B/Ctrl+Left sidebar",
-                    glyphs.arrow_right
-                ),
-            )
-        };
-        rendered_lines.push(Line::from(Span::styled(
-            truncate_to_width(&header, content_w),
-            Style::default()
-                .fg(header_fg)
-                .add_modifier(Modifier::BOLD),
-        )));
-        for wline in wrap_text_lines(subtitle, content_w) {
+            let glyphs = ChromeGlyphs::for_mode(state.prefs.icons);
+            let top_pad = (area.height as usize).saturating_sub(6) / 3;
+            for _ in 0..top_pad {
+                rendered_lines.push(Line::default());
+            }
+            let offline = state.gateway_offline && state.config_error.is_none();
+            let (header, header_fg, subtitle, tips) = if offline {
+                (
+                    format!(
+                        "  {} {} · offline",
+                        glyphs.dot_off, state.gateway_cfg.soul.name
+                    ),
+                    palette.status_yellow,
+                    "  No provider configured yet — run /setup or /settings → Providers to connect",
+                    format!(
+                        "  {} /setup · {} /settings · Ctrl+K palette · /chats · Ctrl+B/Ctrl+Left sidebar",
+                        glyphs.arrow_right, glyphs.tab_runtime
+                    ),
+                )
+            } else {
+                (
+                    format!(
+                        "  {} {} · ready",
+                        glyphs.tab_plugins, state.gateway_cfg.soul.name
+                    ),
+                    palette.accent,
+                    "  Ready to chat — type a message, drop a file, or try /settings",
+                    format!(
+                        "  {} Start chatting · /chats · /new · /settings · Ctrl+K palette · Ctrl+B/Ctrl+Left sidebar",
+                        glyphs.arrow_right
+                    ),
+                )
+            };
             rendered_lines.push(Line::from(Span::styled(
-                wline,
-                Style::default().fg(palette.fg),
+                truncate_to_width(&header, content_w),
+                Style::default().fg(header_fg).add_modifier(Modifier::BOLD),
             )));
-        }
-        rendered_lines.push(Line::default());
-        for wline in wrap_text_lines(&tips, content_w) {
-            rendered_lines.push(Line::from(Span::styled(
-                wline,
-                Style::default().fg(palette.dim),
-            )));
+            for wline in wrap_text_lines(subtitle, content_w) {
+                rendered_lines.push(Line::from(Span::styled(
+                    wline,
+                    Style::default().fg(palette.fg),
+                )));
+            }
+            rendered_lines.push(Line::default());
+            for wline in wrap_text_lines(&tips, content_w) {
+                rendered_lines.push(Line::from(Span::styled(
+                    wline,
+                    Style::default().fg(palette.dim),
+                )));
+            }
         }
     }
-
     let visible_h = area.height as usize;
     let total = rendered_lines.len();
     let max_scroll = total.saturating_sub(visible_h);
@@ -936,7 +1022,12 @@ fn render_chat_feed(
         }
     }
 
-    for (row_idx, line) in rendered_lines.iter().skip(scroll).take(visible_h).enumerate() {
+    for (row_idx, line) in rendered_lines
+        .iter()
+        .skip(scroll)
+        .take(visible_h)
+        .enumerate()
+    {
         buf.set_line(
             area.x + pad_x,
             area.y + row_idx as u16,
@@ -969,7 +1060,11 @@ fn render_chat_feed(
 
     // Sleek vertical scrollbar on rightmost column of feed_rect
     let sb_rect = Rect::new(sb_x, area.y, 1, area.height);
-    hit.chat_scrollbar = if total > visible_h { Some(sb_rect) } else { None };
+    hit.chat_scrollbar = if total > visible_h {
+        Some(sb_rect)
+    } else {
+        None
+    };
     hit.chat_total_lines = total;
     hit.chat_visible_lines = visible_h;
     if total > visible_h {
@@ -1036,7 +1131,12 @@ fn render_approval_card(
                 .add_modifier(Modifier::BOLD),
         ),
     ]);
-    buf.set_line(area.x + 1, area.y, &title_line, area.width.saturating_sub(2));
+    buf.set_line(
+        area.x + 1,
+        area.y,
+        &title_line,
+        area.width.saturating_sub(2),
+    );
 
     if area.height >= 2 {
         let summary_line = Line::from(vec![
@@ -1046,7 +1146,12 @@ fn render_approval_card(
                 Style::default().fg(palette.fg),
             ),
         ]);
-        buf.set_line(area.x + 1, area.y + 1, &summary_line, area.width.saturating_sub(2));
+        buf.set_line(
+            area.x + 1,
+            area.y + 1,
+            &summary_line,
+            area.width.saturating_sub(2),
+        );
     }
 
     if area.height >= 3 {
@@ -1075,7 +1180,10 @@ fn render_approval_card(
             Span::styled(approve_lbl, approve_style),
             Span::raw("  "),
             Span::styled(deny_lbl, deny_style),
-            Span::styled("  (←/→ Enter, y/n, or click)", Style::default().fg(palette.dim)),
+            Span::styled(
+                "  (←/→ Enter, y/n, or click)",
+                Style::default().fg(palette.dim),
+            ),
         ]);
         buf.set_line(area.x + 1, btn_y, &line, area.width.saturating_sub(2));
 
@@ -1085,8 +1193,10 @@ fn render_approval_card(
         let deny_rect = Rect::new(deny_x, btn_y, deny_lbl.len() as u16, 1);
         hit.approval_approve = Some(approve_rect);
         hit.approval_deny = Some(deny_rect);
-        hit.hitmap
-            .record(approve_rect, HitTarget::Button("approval.approve".to_owned()));
+        hit.hitmap.record(
+            approve_rect,
+            HitTarget::Button("approval.approve".to_owned()),
+        );
         hit.hitmap
             .record(deny_rect, HitTarget::Button("approval.deny".to_owned()));
     }
@@ -1100,10 +1210,7 @@ fn render_busy_phase_line(
     palette: &ThemePalette,
 ) {
     // The status bar owns the spinner and elapsed time; this line only names the phase.
-    let mut spans = vec![Span::styled(
-        "   ",
-        Style::default().fg(palette.accent),
-    )];
+    let mut spans = vec![Span::styled("   ", Style::default().fg(palette.accent))];
     let phase = chrome_label(&state.thinking_phase, state.prefs.icons);
     for (idx, g) in phase.graphemes(true).enumerate() {
         let style = effects.shimmer_style(idx, state.prefs.shimmer, state.prefs.motion, palette);
@@ -1170,7 +1277,9 @@ fn render_status_bar(
     } else {
         spans.push(Span::styled(
             format!(" {} ", glyphs.dot_on),
-            Style::default().fg(palette.status_green).bg(palette.status_bg),
+            Style::default()
+                .fg(palette.status_green)
+                .bg(palette.status_bg),
         ));
     }
 
@@ -1445,9 +1554,7 @@ fn render_composer(
     buf.set_string(area.x, bottom_rule_y, &rule, rule_style);
 
     if has_footer {
-        let hint = if state.is_busy()
-            || state.slash_menu_open()
-        {
+        let hint = if state.is_busy() || state.slash_menu_open() {
             " esc cancel · enter send · / commands · ctrl+k palette · ctrl+b/ctrl+left sidebar · ctrl+v paste"
         } else {
             " esc clear · enter send · shift+enter newline · / commands · ctrl+k palette · ctrl+b/ctrl+left sidebar"
@@ -1472,14 +1579,25 @@ fn render_autocomplete(
     hit.autocomplete_area = area;
     let total = state.autocomplete.len();
     let visible = (area.height as usize).min(total);
-    let offset = scroll_window(state.autocomplete_idx, state.autocomplete_off, visible, total);
+    let offset = scroll_window(
+        state.autocomplete_idx,
+        state.autocomplete_off,
+        visible,
+        total,
+    );
     hit.autocomplete_total = total;
     hit.autocomplete_visible = visible;
     hit.autocomplete_offset = offset;
     let bar_w = u16::from(total > visible);
     let text_w = area.width.saturating_sub(bar_w);
     let col_left_w = 24usize.min((text_w as usize) / 2);
-    for (row, item) in state.autocomplete.iter().enumerate().skip(offset).take(visible) {
+    for (row, item) in state
+        .autocomplete
+        .iter()
+        .enumerate()
+        .skip(offset)
+        .take(visible)
+    {
         let y = area.y + (row - offset) as u16;
         let row_rect = Rect::new(area.x, y, text_w, 1);
         hit.autocomplete_rows.push((row_rect, row));
@@ -1505,7 +1623,10 @@ fn render_autocomplete(
         let line = Line::from(vec![
             Span::styled(padded_left, Style::default().fg(left_fg).bg(bg)),
             Span::styled(
-                truncate_to_width(&right_text, (text_w as usize).saturating_sub(col_left_w + 2)),
+                truncate_to_width(
+                    &right_text,
+                    (text_w as usize).saturating_sub(col_left_w + 2),
+                ),
                 Style::default().fg(palette.muted).bg(bg),
             ),
         ]);
@@ -1533,7 +1654,9 @@ fn render_toast(
     } else {
         format!("{} {}", glyphs.check_on, chrome_label(text, icons))
     };
-    let w = (prefixed.width() as u16 + 4).min(area.width.saturating_sub(4)).max(12);
+    let w = (prefixed.width() as u16 + 4)
+        .min(area.width.saturating_sub(4))
+        .max(12);
     let x = area.x + area.width.saturating_sub(w + 2);
     let y = area.y + 1;
     let rect = Rect::new(x, y, w, 1);
@@ -1638,7 +1761,9 @@ pub fn render_scrollbar(
     visible: usize,
     palette: &ThemePalette,
 ) {
-    render_vertical_scrollbar(buf, area, total, visible, offset, palette.bg, palette, false);
+    render_vertical_scrollbar(
+        buf, area, total, visible, offset, palette.bg, palette, false,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]

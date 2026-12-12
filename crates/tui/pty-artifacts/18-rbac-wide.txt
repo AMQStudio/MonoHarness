@@ -4,10 +4,10 @@
       │Settings                                                                                                  │
       │ ◐ Appearance   Ψ Soul & Brain   ¤ Model   ◆ Valve   # RBAC   ¬ Providers   + Plugins   ≡ Runtime         │
       │                                                                                                          │
-   + M│    ╭───────────────────────────────────────────────────────────────────────────────────────────────╮     │
-   Rea│    │RBAC Access Control — editing role: owner · You: owner                                         │     │
+      │    ╭───────────────────────────────────────────────────────────────────────────────────────────────╮     │
+      │    │RBAC Access Control — editing role: owner · You: owner                                         │     │
       │    │ Roles & Matrix [3]   Actors   Places & Bases                                                  │     │
-   » S│    │ROLES                      █│Owner is a tier role (base: owner). Approval: off — actions run wi│     │
+      │    │ROLES                      █│Owner is a tier role (base: owner). Approval: off — actions run wi│     │
       │    │Tier templates             █│Core Agent                                                       █│     │
       │    │   guest (guest) [fb]      █│  [✓] All in Core Agent (1/1)                                    █│     │
       │    │   admin (admin)           █│  [✓] Allow Conversation (agent.converse) [R0]                   ││     │

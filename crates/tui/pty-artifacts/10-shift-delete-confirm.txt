@@ -1,13 +1,13 @@
- + Mono  •                   │
+ + Mono  •                   │                                                                         hi hero check
  ────────────────────────────│                                                       ✓ Renamed & locked chat: Third
- » CHATS                     │
+ » CHATS                     │ Provider not configured yet. Open /settings -> Providers to set model_api_key.
  › New Chat                  │
    Third                     │
                              │
- ¤ PLUGINS                   │   ○ MonoHarness · offline
-   (none installed)          │   No provider configured yet — run /setup or /settings → Providers to connect
+ ¤ PLUGINS                   │
+   (none installed)          │
                              │
-                             │   » /setup · ≡ /settings · Ctrl+K palette · /chats · Ctrl+B/Ctrl+Left sidebar
+                             │
                              │
                              │
                              │

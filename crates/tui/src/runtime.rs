@@ -683,6 +683,7 @@ async fn run_tui_event_loop(
                         });
                     }
                 }
+                state.refresh_greeting();
                 if let Some(toast) = &mut state.toast {
                     toast.ticks_remaining = toast.ticks_remaining.saturating_sub(1);
                     if toast.ticks_remaining == 0 {
