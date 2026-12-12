@@ -236,7 +236,9 @@ pub fn validate_non_secret_file(
 }
 
 /// Loads [`ProviderSecrets`] from `secrets.toml` (if it exists) merged with environment lookup
-/// (environment variables take precedence over `secrets.toml`).
+/// (environment variables take precedence over `secrets.toml`). The injected lookup is
+/// additionally backed by a cwd `.env` file for canonical names it misses, so runtime
+/// settings and the lab resolve provider keys identically.
 pub fn load_provider_secrets<F>(
     secrets_path: Option<&Path>,
     env_lookup: F,
@@ -248,7 +250,12 @@ where
         Some(path) if path.exists() => load_secrets_toml_file(path)?,
         _ => ProviderSecrets::default(),
     };
-    let env_secrets = ProviderSecrets::from_lookup(env_lookup);
+    let dotenv = monoharness_reason::secrets::dotenv_map_from_cwd();
+    let env_secrets = ProviderSecrets::from_lookup(|key| {
+        env_lookup(key)
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| dotenv.get(key).cloned())
+    });
 
     Ok(ProviderSecrets {
         model_api_key: env_secrets.model_api_key.or(file_secrets.model_api_key),
