@@ -154,6 +154,11 @@ pub fn render_to_buffer(
                     crate::ui_global::render_help_overlay(area, buf, h, state, &palette, hit);
                 }
             }
+            OverlayId::ContextMenu => {
+                if let Some(menu) = &state.context_menu {
+                    crate::context_menu::render_context_menu(area, buf, menu, &palette, hit);
+                }
+            }
         }
     }
 

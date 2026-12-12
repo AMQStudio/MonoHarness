@@ -2,7 +2,7 @@
 //! (`Tab`, `ListRow`, `FooterChip`, `Scrollbar`, `Backdrop`), horizontal scroll drift
 //! filtering, and deterministic scrollbar click/drag offset projection.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use monoharness_gateway::{GatewayConfig, LogEntry, ResolvedPaths, RunLogLevel};
 use monoharness_protocol::ActorId;
 use monoharness_tui::catalog_ui::{ModelRow, ModelsEntry, ProviderRow, Screen};
@@ -20,7 +20,8 @@ use monoharness_tui::widgets::menu_list::{MenuItem, MenuRenderConfig, MenuSelect
 use monoharness_tui::widgets::scrollbar::render_vertical_scrollbar;
 use monoharness_tui::widgets::tab_bar::{TabBar, TabItem};
 use monoharness_tui::{
-    ChatTimelineItem, HitRegions, IconMode, LocalChatStore, MotionMode, SecretsUiSummary, TuiAppState,
+    ChatTimelineItem, HitRegions, IconMode, LocalChatStore, MotionMode, SecretsUiSummary, SidebarMode,
+    TuiAppState,
     TuiEffects, TuiPreferences, render_to_buffer,
 };
 use ratatui::layout::Rect;
@@ -660,4 +661,200 @@ fn terminal_colors_override_only_terminal_preset() {
         false,
     );
     assert_ne!(dark.bg, Color::Rgb(250, 249, 246), "named presets ignore queried colors");
+}
+
+fn mouse_down_right(col: u16, row: u16) -> MouseEvent {
+    MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Right),
+        column: col,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+fn two_chat_state(dir: &TempDir) -> (TuiAppState, String, String) {
+    let mut state = make_app_state(dir);
+    state.prefs.motion = MotionMode::Off;
+    state.prefs.sidebar = SidebarMode::Open;
+    let first_id = state.chats.active_chat_id.clone();
+    let second_id = state.chats.create_chat(Some("Second chat")).id.clone();
+    state.chats.active_chat_id = first_id.clone();
+    (state, first_id, second_id)
+}
+
+fn sidebar_row(hit: &HitRegions, chat_id: &str) -> Rect {
+    hit.sidebar_chats
+        .iter()
+        .find(|(_, id)| id == chat_id)
+        .map(|(rect, _)| *rect)
+        .expect("chat row recorded in hit regions")
+}
+
+#[test]
+fn right_click_chat_row_opens_clamped_menu() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let (mut state, _first_id, second_id) = two_chat_state(&dir);
+    let viewport = Rect::new(0, 0, 120, 24);
+    let (_, hit) = render_sidebar_probe(&state);
+    let row = sidebar_row(&hit, &second_id);
+
+    state.handle_mouse_event(mouse_down_right(row.x + 2, row.y), &hit, viewport);
+    let menu = state.context_menu.as_ref().expect("menu opens on right-click");
+    assert_eq!(menu.chat_id, second_id);
+    assert_eq!(menu.selected, 0);
+    let rect = monoharness_tui::context_menu::menu_rect(menu, viewport);
+    assert!(rect.right() <= viewport.right() && rect.bottom() <= viewport.bottom());
+    let (text, _) = render_sidebar_probe(&state);
+    assert!(text.contains("Rename chat") && text.contains("Delete chat"), "{text}");
+
+    // Pure geometry: anchor in the extreme bottom-right corner still clamps fully inside.
+    let corner = monoharness_tui::context_menu::ChatContextMenu::new(
+        second_id.clone(),
+        "A very long chat title for width".to_owned(),
+        119,
+        23,
+    );
+    let corner_rect = monoharness_tui::context_menu::menu_rect(&corner, viewport);
+    assert_eq!(corner_rect.right(), 120);
+    assert_eq!(corner_rect.bottom(), 24);
+    assert!(corner_rect.x < 119 && corner_rect.y < 23, "flipped inside: {corner_rect:?}");
+}
+
+#[test]
+fn context_menu_outside_click_and_esc_dismiss_without_side_effects() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let (mut state, first_id, second_id) = two_chat_state(&dir);
+    let viewport = Rect::new(0, 0, 120, 24);
+    let (_, hit) = render_sidebar_probe(&state);
+    let row = sidebar_row(&hit, &second_id);
+    let chat_count = state.chats.chats.len();
+
+    state.handle_mouse_event(mouse_down_right(row.x + 2, row.y), &hit, viewport);
+    assert!(state.context_menu.is_some());
+    state.handle_mouse_event(mouse_click(110, 5), &hit, viewport);
+    assert!(state.context_menu.is_none(), "outside click dismisses");
+    assert_eq!(state.chats.chats.len(), chat_count);
+    assert_eq!(state.chats.active_chat_id, first_id);
+
+    state.handle_mouse_event(mouse_down_right(row.x + 2, row.y), &hit, viewport);
+    assert!(state.context_menu.is_some());
+    state.handle_key_event(key_press(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(state.context_menu.is_none(), "Esc dismisses");
+    assert_eq!(state.chats.chats.len(), chat_count);
+}
+
+#[test]
+fn context_menu_delete_cancel_deletes_nothing() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let (mut state, _first_id, second_id) = two_chat_state(&dir);
+    let viewport = Rect::new(0, 0, 120, 24);
+    let (_, hit) = render_sidebar_probe(&state);
+    let row = sidebar_row(&hit, &second_id);
+
+    state.handle_mouse_event(mouse_down_right(row.x + 2, row.y), &hit, viewport);
+    state.handle_key_event(key_press(KeyCode::Down, KeyModifiers::NONE));
+    state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    let menu = state.context_menu.as_ref().expect("confirm step opens");
+    assert_eq!(menu.mode, monoharness_tui::context_menu::ContextMenuMode::ConfirmDelete);
+    assert_eq!(menu.selected, 1, "Cancel is preselected so stray Enter cannot delete");
+    let (text, _) = render_sidebar_probe(&state);
+    assert!(text.contains("Delete \"Second chat\"?"), "{text}");
+
+    state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(state.context_menu.is_none());
+    assert!(state.chats.chats.iter().any(|c| c.id == second_id), "cancel leaves chat intact");
+}
+
+#[test]
+fn context_menu_confirm_delete_removes_chat_via_existing_flow() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let (mut state, first_id, second_id) = two_chat_state(&dir);
+    let viewport = Rect::new(0, 0, 120, 24);
+    let (_, hit) = render_sidebar_probe(&state);
+    let row = sidebar_row(&hit, &second_id);
+    let chat_count = state.chats.chats.len();
+
+    state.handle_mouse_event(mouse_down_right(row.x + 2, row.y), &hit, viewport);
+    state.handle_key_event(key_press(KeyCode::Down, KeyModifiers::NONE));
+    state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    state.handle_key_event(key_press(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(state.context_menu.as_ref().expect("menu").selected, 0);
+    state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+
+    assert!(state.context_menu.is_none());
+    assert_eq!(state.chats.chats.len(), chat_count - 1);
+    assert!(!state.chats.chats.iter().any(|c| c.id == second_id), "deleted via conv_delete_chat");
+    assert_eq!(state.chats.active_chat_id, first_id);
+}
+
+#[test]
+fn context_menu_rename_inline_edit_commit_and_esc_backout() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let (mut state, first_id, second_id) = two_chat_state(&dir);
+    state.prefs.sidebar = SidebarMode::Open;
+    for ch in "draft".chars() {
+        state.handle_key_event(key_press(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    let viewport = Rect::new(0, 0, 120, 24);
+    let (_, hit) = render_sidebar_probe(&state);
+    let row = sidebar_row(&hit, &second_id);
+
+    state.handle_mouse_event(mouse_down_right(row.x + 2, row.y), &hit, viewport);
+    state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    let menu = state.context_menu.as_ref().expect("rename editor opens");
+    assert_eq!(menu.mode, monoharness_tui::context_menu::ContextMenuMode::EditTitle);
+    assert_eq!(menu.editor.as_ref().expect("editor").value, "Second chat");
+
+    // Esc backs out to the item list without renaming.
+    state.handle_key_event(key_press(KeyCode::Esc, KeyModifiers::NONE));
+    let menu = state.context_menu.as_ref().expect("menu stays after edit Esc");
+    assert_eq!(menu.mode, monoharness_tui::context_menu::ContextMenuMode::Items);
+
+    state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    for ch in " II".chars() {
+        state.handle_key_event(key_press(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(state.context_menu.is_none());
+    let renamed = state.chats.chats.iter().find(|c| c.id == second_id).expect("chat exists");
+    assert_eq!(renamed.title, "Second chat II");
+    assert!(renamed.title_locked);
+    assert_eq!(state.composer.text, "draft", "composer draft untouched by menu flows");
+    assert_eq!(state.chats.active_chat_id, first_id);
+}
+
+#[test]
+fn context_menu_suppresses_hover_and_right_click_gating() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let (mut state, _first_id, second_id) = two_chat_state(&dir);
+    state.prefs.sidebar = SidebarMode::Closed;
+    state.sidebar_hover = true;
+    let viewport = Rect::new(0, 0, 120, 24);
+    let (_, hit) = render_sidebar_probe(&state);
+
+    // Right-click on the main pane is a no-op.
+    state.handle_mouse_event(mouse_down_right(100, 5), &hit, viewport);
+    assert!(state.context_menu.is_none());
+
+    // While the menu is open, hover reveal is suppressed (overlay registered).
+    state.open_chat_context_menu(&second_id, 5, 5);
+    assert_eq!(
+        monoharness_tui::sidebar_anim::compute_layout(&state, 120),
+        monoharness_tui::sidebar_anim::SidebarLayout::Hidden,
+        "menu open suppresses hover sidebar"
+    );
+    state.close_chat_context_menu();
+    assert_eq!(
+        monoharness_tui::sidebar_anim::compute_layout(&state, 120),
+        monoharness_tui::sidebar_anim::SidebarLayout::Pinned(30),
+        "hover push applies again after menu closes"
+    );
+
+    // Under a modal, right-click on a sidebar row position opens nothing.
+    state.prefs.sidebar = SidebarMode::Open;
+    let (_, hit) = render_sidebar_probe(&state);
+    let row = sidebar_row(&hit, &second_id);
+    state.open_help();
+    state.handle_mouse_event(mouse_down_right(row.x + 2, row.y), &hit, viewport);
+    assert!(state.context_menu.is_none(), "modal keeps sole pointer ownership");
 }

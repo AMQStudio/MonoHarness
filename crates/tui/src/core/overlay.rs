@@ -13,6 +13,7 @@ pub enum OverlayId {
     Settings,
     Wizard,
     ConvModal,
+    ContextMenu,
 }
 
 /// Active keyboard focus target derived from the overlay stack.
