@@ -1,28 +1,28 @@
- + Mono  •                   │                                                                                         │
- ────────────────────────────│                                                       ✓ Renamed & locked chat: Third    │
- » CHATS                     │                                                                                         │
- › New Chat                  │                                                                                         │
-   Third                     │                                                                                         │
-                             │                                                                                         │
- ¤ PLUGINS                   │   ○ MonoHarness · offline                                                               │
-   (none installed)          │   No provider configured yet — run /setup or /settings → Providers to connect           │
-                             │                                                                                         │
-                             │   » /setup · ≡ /settings · Ctrl+K palette · /chats · Ctrl+B/Ctrl+Left sidebar           │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │                                                                                         │
-                             │ Delete chat 'New Chat'? y = delete, n = keep                                            │
+ + Mono  •                   │
+ ────────────────────────────│                                                       ✓ Renamed & locked chat: Third
+ » CHATS                     │
+ › New Chat                  │
+   Third                     │
+                             │
+ ¤ PLUGINS                   │   ○ MonoHarness · offline
+   (none installed)          │   No provider configured yet — run /setup or /settings → Providers to connect
+                             │
+                             │   » /setup · ≡ /settings · Ctrl+K palette · /chats · Ctrl+B/Ctrl+Left sidebar
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │ Delete chat 'New Chat'? y = delete, n = keep
                              │ ○ offline · no-model · » New Chat · /setup to configure
                              │──────────────────────────────────────────────────────────────────────────────────────────
                              │ > nav draft

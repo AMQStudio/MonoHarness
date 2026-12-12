@@ -963,7 +963,7 @@ fn render_chat_feed(
 
     // Sleek vertical scrollbar on rightmost column of feed_rect
     let sb_rect = Rect::new(sb_x, area.y, 1, area.height);
-    hit.chat_scrollbar = Some(sb_rect);
+    hit.chat_scrollbar = if total > visible_h { Some(sb_rect) } else { None };
     hit.chat_total_lines = total;
     hit.chat_visible_lines = visible_h;
     if total > visible_h {
@@ -977,17 +977,6 @@ fn render_chat_feed(
             &mut hit.hitmap,
             Style::default().fg(palette.separator).bg(palette.bg),
             Style::default().fg(palette.accent).bg(palette.bg),
-        );
-    } else {
-        render_vertical_scrollbar(
-            buf,
-            sb_rect,
-            total,
-            visible_h,
-            scroll,
-            palette.bg,
-            palette,
-            true,
         );
     }
 
