@@ -1,6 +1,6 @@
-//! `monoagens` CLI library implementing `chat`, `serve`, `log`, `replay`, `approvals`,
-//! `link`, `conformance`, `inspector`, and `export-learning` against `gateway`, `valve`,
-//! `conformance`, and `body-cli`.
+//! `monoagens` CLI library implementing `tui`, `serve`, `log`, `replay`, `approvals`,
+//! `link`, `conformance`, `inspector`, `plugin`, `pair`, `secret`, `update`, and
+//! `export-learning` against `gateway`, `valve`, and `conformance`.
 
 #![forbid(unsafe_code)]
 
@@ -14,10 +14,6 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use monoagens_conformance::ConformanceLevel;
 
 pub use commands::approvals::canonical_h_act_details;
-pub use commands::chat::{
-    ReplAction, ReplSessionState, build_repl_percept, format_decision_trace_summary,
-    parse_repl_command, run_chat_with_provider,
-};
 pub use commands::serve::{ServeBodyReport, ServeStartupReport, run_serve_with_provider};
 
 /// Top-level `monoagens` CLI arguments.
@@ -40,8 +36,6 @@ pub struct Cli {
 pub enum Commands {
     /// Launch the interactive terminal chat TUI (also the default when running `monoagens` in a TTY).
     Tui(TuiArgs),
-    /// Boot Gateway + Valve + body-cli for interactive or single-message chat (connects only `body-cli` by default; pass `--with-plugins` for capability plugins).
-    Chat(ChatArgs),
     /// Run a long-lived Gateway daemon connected to configured plugins (`[plugins.<id>]` / `[[bodies]]`).
     Serve(ServeArgs),
     /// Query event logs or explain a single gate decision (`--explain <id>`).
@@ -93,34 +87,6 @@ pub struct TuiArgs {
     #[arg(long)]
     pub lab: bool,
     /// Auto-start configured enabled plugins on TUI launch.
-    #[arg(long)]
-    pub with_plugins: bool,
-}
-
-#[derive(Debug, Default, Args)]
-pub struct ChatArgs {
-    /// Send one or more messages non-interactively instead of reading stdin lines.
-    #[arg(long = "message")]
-    pub messages: Vec<String>,
-    /// Optional data/store directory override for this session.
-    #[arg(long)]
-    pub data_dir: Option<PathBuf>,
-    /// Optional neural controller `.safetensors` model override (`soul.model_path`).
-    #[arg(long)]
-    pub model: Option<PathBuf>,
-    /// Starting place/room id (default `cli:terminal`).
-    #[arg(long)]
-    pub place: Option<String>,
-    /// Print per-turn neural brain decision summary (`[otak: ...]`) to stderr.
-    #[arg(long)]
-    pub show_brain: bool,
-    /// Force interactive line-by-line REPL mode even when stdin is not a TTY.
-    #[arg(long)]
-    pub interactive: bool,
-    /// Optional pre-registered simulated actors (REPL `/group` and `/as` also register live).
-    #[arg(long, value_delimiter = ',')]
-    pub actors: Vec<String>,
-    /// Connect configured enabled `kind = "capability"` plugins from `monoagens.toml` alongside `body-cli` (never starts `kind = "adapter"` messaging bodies).
     #[arg(long)]
     pub with_plugins: bool,
 }
@@ -452,7 +418,7 @@ pub fn execute_cli(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> CliOut
     let res = match cli.command {
         None => {
             if json_mode || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
-                Err("interactive TUI requires a TTY (without --json); pass a subcommand such as 'monoagens chat --message ...', 'monoagens serve', or 'monoagens --help'".to_owned())
+                Err("interactive TUI requires a TTY (without --json); pass a subcommand such as 'monoagens serve', or 'monoagens --help'".to_owned())
             } else {
                 monoagens_tui::run_tui(monoagens_tui::TuiLaunchOptions {
                     config_path: config_opt.map(Path::to_path_buf),
@@ -475,9 +441,6 @@ pub fn execute_cli(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> CliOut
                     with_plugins: args.with_plugins,
                 })
             }
-        }
-        Some(Commands::Chat(args)) => {
-            commands::chat::cmd_chat(config_opt, json_mode, args, None, out, err)
         }
         Some(Commands::Serve(args)) => commands::serve::cmd_serve(config_opt, json_mode, args, out, err),
         Some(Commands::Log(args)) => commands::inspect::cmd_log(config_opt, json_mode, args, out),

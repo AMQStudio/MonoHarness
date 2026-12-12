@@ -652,17 +652,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "body-cli"
-version = "0.1.0"
-dependencies = [
- "monoagens-body-kit",
- "monoagens-body-sdk",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
 name = "body-mcp-bridge"
 version = "0.1.0"
 dependencies = [
@@ -3328,7 +3317,6 @@ dependencies = [
 name = "monoagens-cli"
 version = "0.1.0"
 dependencies = [
- "body-cli",
  "clap",
  "monoagens-body-kit",
  "monoagens-body-sdk",

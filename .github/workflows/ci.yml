@@ -61,7 +61,7 @@ jobs:
       - name: Phase-3 Waist-2 Conformance Matrix
         run: |
           cargo build --bin monoagens-conformance --bin tck-core-harness \
-            --bin body-cli --bin body-mcp-bridge --bin body-sim-actuator \
+            --bin body-mcp-bridge --bin body-sim-actuator \
             --bin plugin-a2a-bridge --bin body-voice --bin cleanroom-body \
             --bin plugin-ros2-bridge
           for profile in neutral neural-mingru neural-gdn2; do
@@ -70,7 +70,7 @@ jobs:
               --target-arg --core-profile --target-arg "$profile" \
               --level should >/dev/null
           done
-          for bin in body-cli body-mcp-bridge body-sim-actuator body-voice cleanroom-body; do
+          for bin in body-mcp-bridge body-sim-actuator body-voice cleanroom-body; do
             ./target/debug/monoagens-conformance body --target "./target/debug/$bin" --level should >/dev/null
           done
           ./target/debug/monoagens-conformance body \

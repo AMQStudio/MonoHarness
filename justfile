@@ -40,7 +40,7 @@ test-crate crate:
 # Run Phase-3 Waist-2 Body & Core conformance matrix
 conformance:
     cargo build --bin monoagens-conformance --bin tck-core-harness \
-        --bin body-cli --bin body-mcp-bridge --bin body-sim-actuator \
+        --bin body-mcp-bridge --bin body-sim-actuator \
         --bin plugin-a2a-bridge --bin body-voice --bin cleanroom-body \
         --bin plugin-ros2-bridge
     for profile in neutral neural-mingru neural-gdn2; do \
@@ -49,13 +49,13 @@ conformance:
             --target-arg --core-profile --target-arg "$profile" \
             --level should >/dev/null; \
     done
-    for bin in body-cli body-mcp-bridge body-sim-actuator plugin-a2a-bridge body-voice cleanroom-body; do \
+    for bin in body-mcp-bridge body-sim-actuator plugin-a2a-bridge body-voice cleanroom-body; do \
         ./target/debug/monoagens-conformance body --target "./target/debug/$bin" --level should >/dev/null; \
     done
     ./target/debug/monoagens-conformance body \
         --target ./target/debug/plugin-ros2-bridge \
         --target-arg --mock-in-memory --level should >/dev/null
-    @echo "Conformance matrix PASS (3/3 Cores x 7/7 Bodies)"
+    @echo "Conformance matrix PASS (3/3 Cores x 6/6 Bodies)"
 
 # Valve Criterion microbenchmark (< 50 us budget)
 bench-valve:

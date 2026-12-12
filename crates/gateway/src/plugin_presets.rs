@@ -147,20 +147,6 @@ const BUILTIN_PLUGIN_SPECS: &[BuiltinPluginSpec] = &[
         build_hint: "cargo build -p body-mcp-bridge",
     },
     BuiltinPluginSpec {
-        id: "cli",
-        display_name: "CLI",
-        description: "Line-oriented terminal stdio chat adapter.",
-        kind: PluginKind::Adapter,
-        tier: PluginTier::Production,
-        binary: "body-cli",
-        default_args: &[],
-        dependencies: &[],
-        optional_dependencies: &[],
-        secret_hints: &[],
-        needs_pairing: false,
-        build_hint: "cargo build -p body-cli",
-    },
-    BuiltinPluginSpec {
         id: "a2a-bridge",
         display_name: "A2A Bridge",
         description: "Experimental Agent-to-Agent (A2A) federation capability bridge.",
@@ -352,13 +338,17 @@ mod tests {
     #[test]
     fn registry_contains_all_expected_production_and_experimental_presets() {
         let presets = all_plugin_presets();
-        assert_eq!(presets.len(), 11);
+        assert_eq!(presets.len(), 10);
 
         let ids: BTreeSet<&str> = presets.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids.len(), presets.len(), "preset IDs must be unique");
         assert!(
             !ids.contains("soul-tuning"),
             "removed soul-tuning plugin must not appear in presets"
+        );
+        assert!(
+            !ids.contains("cli"),
+            "retired body-cli plugin must not appear in presets"
         );
 
         let expected_production = [
@@ -368,7 +358,6 @@ mod tests {
             "workspace",
             "pdf-reader",
             "mcp-bridge",
-            "cli",
         ];
         for id in expected_production {
             let p = find_plugin_preset(id).unwrap_or_else(|| panic!("missing preset '{id}'"));
