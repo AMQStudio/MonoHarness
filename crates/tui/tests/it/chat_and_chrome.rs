@@ -417,6 +417,7 @@ fn inline_interaction_cards_secret_masking_paste_qr_rendering_and_cancel() {
         updated_at_ms: 1_700_000_000_000,
         result: None,
         auto_start_plugin: Some("telegram".to_owned()),
+        soul_id: None,
     };
     state.sync_interactions(&[secret_session]);
     assert!(state.active_interaction.is_some());
@@ -470,6 +471,7 @@ fn inline_interaction_cards_secret_masking_paste_qr_rendering_and_cancel() {
         updated_at_ms: 1_700_000_000_100,
         result: None,
         auto_start_plugin: None,
+        soul_id: None,
     };
     state.sync_interactions(&[qr_session]);
     let qr_view = render_text(&state, 100, 36);

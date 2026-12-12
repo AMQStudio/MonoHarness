@@ -74,6 +74,8 @@ pub(super) fn parse_plugins_and_bodies_sections(
                 "optional_dependencies",
                 &format!("{prefix}.optional_dependencies"),
             )?;
+            let sandbox =
+                get_opt_bool(tbl, "sandbox", &format!("{prefix}.sandbox"))?.unwrap_or(false);
             cfg.plugins.push(PluginConfig {
                 id: trimmed_id.to_owned(),
                 display_name,
@@ -82,6 +84,7 @@ pub(super) fn parse_plugins_and_bodies_sections(
                 transport,
                 dependencies,
                 optional_dependencies,
+                sandbox,
             });
         }
     }

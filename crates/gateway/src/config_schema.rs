@@ -862,6 +862,11 @@ mod projection {
         /// Plugins started before this plugin when they are configured.
         #[schemars(extend("x-section" = "plugins", "x-subsection" = "Configured & Catalog", "x-apply" = "live", "x-default" = [], "x-view" = "plugins"))]
         optional_dependencies: Vec<String>,
+        /// # Plugin Sandbox
+        /// Run this plugin under Landlock mediation (writes confined to its
+        /// state dir, network denied); spawn fails closed when unavailable.
+        #[schemars(extend("x-section" = "plugins", "x-subsection" = "Configured & Catalog", "x-tier" = "primary", "x-apply" = "live", "x-default" = false, "x-view" = "plugins"))]
+        sandbox: bool,
     }
 
     #[derive(JsonSchema)]

@@ -116,6 +116,9 @@ pub struct InteractionSession {
     /// Internal hint: plugin id to start/reload automatically after successful completion.
     #[serde(skip)]
     pub auto_start_plugin: Option<String>,
+    /// Owning soul when created in a soul-scoped context; `None` = default soul.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soul_id: Option<String>,
 }
 
 /// Standard NDJSON event emitted on stdout by any self-describing plugin setup subprocess.
@@ -211,11 +214,21 @@ impl InteractionManager {
             updated_at_ms: now_ms,
             result: None,
             auto_start_plugin,
+            soul_id: None,
         };
         store.order.push(id.clone());
         store.sessions.insert(id, session.clone());
         prune_closed(&mut store);
         session
+    }
+
+    /// Binds a session to its owning soul (creation-time tagging for
+    /// soul-scoped interaction flows; submissions must match).
+    pub fn set_soul(&self, id: &str, soul_id: Option<String>) {
+        let mut store = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(session) = store.sessions.get_mut(id) {
+            session.soul_id = soul_id;
+        }
     }
 
     /// Registers a cancellation channel for an attached background subprocess.

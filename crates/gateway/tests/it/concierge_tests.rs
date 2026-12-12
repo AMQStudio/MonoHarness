@@ -790,6 +790,7 @@ async fn config_inspect_and_status_diagnose_return_schema_readiness_and_zero_sec
         },
         dependencies: Vec::new(),
         optional_dependencies: Vec::new(),
+        sandbox: false,
     };
 
     let h = ConciergeHarness::boot(cfg, Some(&secrets_toml), vec![unready_telegram]).await;
@@ -1089,6 +1090,7 @@ async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settleme
         },
         dependencies: Vec::new(),
         optional_dependencies: Vec::new(),
+        sandbox: false,
     };
 
     let h = ConciergeHarness::boot(cfg, None, vec![unready_telegram]).await;

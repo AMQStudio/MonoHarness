@@ -353,6 +353,7 @@ fn cmd_plugin_install(
             transport,
             dependencies: resolved_deps,
             optional_dependencies: resolved_opt_deps,
+            sandbox: false,
         });
     }
 

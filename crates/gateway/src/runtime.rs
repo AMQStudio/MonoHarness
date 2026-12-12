@@ -160,6 +160,17 @@ impl IngressQueue {
         max_retries: usize,
         retry_delay: std::time::Duration,
     ) -> Result<QueueClass, GatewayError> {
+        self.submit_with_retry_for_soul(None, input, max_retries, retry_delay)
+            .await
+    }
+
+    pub async fn submit_with_retry_for_soul(
+        &self,
+        soul_id: Option<String>,
+        input: Input,
+        max_retries: usize,
+        retry_delay: std::time::Duration,
+    ) -> Result<QueueClass, GatewayError> {
         let class = input.queue_class();
         let mut opt_input = Some(input);
         for attempt in 0..=max_retries {
@@ -175,7 +186,7 @@ impl IngressQueue {
                         IngressEnvelope {
                             input: item,
                             ack: None,
-                            soul_id: None,
+                            soul_id,
                         },
                     )?;
                     drop(q);
@@ -1211,6 +1222,12 @@ impl GatewayRuntime {
     }
 }
 
+type SoulSupervisors = Arc<
+    std::sync::Mutex<
+        std::collections::BTreeMap<String, Arc<crate::supervisor::PluginSupervisor>>,
+    >,
+>;
+
 struct OwnerTaskContext<D: DoorController> {
     doors: DoorsSlot<D>,
     ingress: IngressQueue,
@@ -1245,11 +1262,7 @@ struct OwnerTaskContext<D: DoorController> {
     plugin_secrets_path: Option<std::path::PathBuf>,
     plugin_config_dir: Option<std::path::PathBuf>,
     plugin_rbac_enabled: bool,
-    soul_supervisors: Arc<
-        std::sync::Mutex<
-            std::collections::BTreeMap<String, Arc<crate::supervisor::PluginSupervisor>>,
-        >,
-    >,
+    soul_supervisors: SoulSupervisors,
 }
 
 /// One ownership record in the dispatcher's action index.
@@ -2056,11 +2069,7 @@ struct SoulBundleArgs {
     plugin_secrets_path: Option<std::path::PathBuf>,
     plugin_config_dir: Option<std::path::PathBuf>,
     plugin_rbac_enabled: bool,
-    supervisors: Arc<
-        std::sync::Mutex<
-            std::collections::BTreeMap<String, Arc<crate::supervisor::PluginSupervisor>>,
-        >,
-    >,
+    supervisors: SoulSupervisors,
 }
 
 impl SoulBundleArgs {
@@ -2186,8 +2195,8 @@ async fn ensure_soul_bundle<S: Store>(
     let Some(rec) = reg.soul_record(target) else {
         return Err(format!("soul not found: {target}"));
     };
-    if rec.state == "tombstoned" {
-        return Err(format!("soul tombstoned: {target}"));
+    if rec.state != "registered" && rec.state != "active" {
+        return Err(format!("soul not routable: {target} (state {})", rec.state));
     }
     let root = data_root.join("souls").join(target);
     let store = monoharness_store::SegmentedStore::open(monoharness_store::StoreConfig::new(root))
@@ -3128,7 +3137,7 @@ fn persist_model_usage<S: Store, D: DoorController>(
 /// global catalog (legacy/default behavior). Fail-closed on unknown soul.
 /// Merged capability view for one soul: bodies bound to a different soul are
 /// excluded (per-soul plugin instances never leak into another soul's view).
-fn capabilities_for_soul_view(
+pub(crate) fn capabilities_for_soul_view(
     router: &BodyRouter,
     soul_id: &str,
 ) -> Vec<monoharness_protocol::CapabilityDescriptor> {
@@ -3254,14 +3263,7 @@ fn soul_capability_view<D: DoorController>(
 /// still exist, be non-tombstoned, and match the live bundle's epoch.
 /// Mismatch evicts the bundle and refuses this envelope (fail-closed; the
 /// next envelope recreates the bundle fresh via `ensure_soul_bundle`).
-fn stop_soul_supervisor(
-    supervisors: &Arc<
-        std::sync::Mutex<
-            std::collections::BTreeMap<String, Arc<crate::supervisor::PluginSupervisor>>,
-        >,
-    >,
-    target: &str,
-) {
+fn stop_soul_supervisor(supervisors: &SoulSupervisors, target: &str) {
     let sup = {
         let mut map = supervisors.lock_unpoisoned("soul supervisors lock");
         map.remove(target)
@@ -3277,11 +3279,7 @@ fn revalidate_soul_bundle<S: Store>(
     bundles: &mut std::collections::BTreeMap<String, SoulBundle<S>>,
     data_root: &std::path::Path,
     target: &str,
-    supervisors: &Arc<
-        std::sync::Mutex<
-            std::collections::BTreeMap<String, Arc<crate::supervisor::PluginSupervisor>>,
-        >,
-    >,
+    supervisors: &SoulSupervisors,
 ) -> Result<(), String> {
     if target == crate::souls::DEFAULT_SOUL_ID {
         return Ok(());

@@ -829,6 +829,61 @@ async fn fail_and_backoff(
     }
 }
 
+/// Registers the sandbox restriction to run in the child after fork, before
+/// exec. Isolated so the single `unsafe` pre-exec registration (required by
+/// std) stays in one audited place.
+#[allow(unsafe_code)]
+fn apply_sandbox_pre_exec(cmd: &mut Command, write_root: Option<std::path::PathBuf>) {
+    // SAFETY: closure only issues landlock syscalls via the crate's restrict
+    // path before exec; it captures only the owned write-root path.
+    unsafe {
+        cmd.pre_exec(move || restrict_plugin_sandbox(write_root.as_deref()));
+    }
+}
+
+/// Applies Landlock mediation in the child before exec (pre-exec context):
+/// read/execute system trees, write only the plugin instance state dir (and
+/// `/dev/null`), network fully denied. Any failure aborts the spawn
+/// (fail-closed: the plugin is refused to start, never run unsandboxed).
+fn restrict_plugin_sandbox(write_root: Option<&std::path::Path>) -> std::io::Result<()> {
+    use landlock::*;
+    fn map_err(e: landlock::RulesetError) -> std::io::Error {
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("landlock sandbox unavailable: {e}"),
+        )
+    }
+    let abi = ABI::V5;
+    let mut write_paths: Vec<std::path::PathBuf> = vec![std::path::PathBuf::from("/dev/null")];
+    if let Some(root) = write_root {
+        write_paths.push(root.to_path_buf());
+    }
+    let status = Ruleset::default()
+        .handle_access(AccessFs::from_all(abi))
+        .map_err(map_err)?
+        .handle_access(AccessNet::from_all(abi))
+        .map_err(map_err)?
+        .set_compatibility(CompatLevel::HardRequirement)
+        .create()
+        .map_err(map_err)?
+        .add_rules(path_beneath_rules(
+            ["/", "/etc", "/dev"],
+            AccessFs::from_read(abi) | AccessFs::Execute,
+        ))
+        .map_err(map_err)?
+        .add_rules(path_beneath_rules(&write_paths, AccessFs::from_all(abi)))
+        .map_err(map_err)?
+        .restrict_self()
+        .map_err(map_err)?;
+    match status.ruleset {
+        RulesetStatus::NotEnforced => Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "landlock sandbox not enforced by kernel",
+        )),
+        RulesetStatus::FullyEnforced | RulesetStatus::PartiallyEnforced => Ok(()),
+    }
+}
+
 async fn run_once(
     inner: &Arc<SupInner>,
     config: &PluginConfig,
@@ -850,6 +905,17 @@ async fn run_once(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        if config.sandbox {
+            let write_root = inner
+                .env_ctx
+                .data_dir
+                .as_ref()
+                .map(|d| d.join("plugins").join(id));
+            if let Some(root) = &write_root {
+                let _ = std::fs::create_dir_all(root);
+            }
+            apply_sandbox_pre_exec(&mut cmd, write_root);
+        }
         let mut c = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => return Attempt::Failed(format!("spawn '{command}' failed: {e}")),

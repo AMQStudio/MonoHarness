@@ -4,7 +4,9 @@
 //! `EmbeddingGemma 2` + `Tool RAG` indexing, and honest `R-47` lifecycle cues into
 //! synchronous [`monoharness_core::Core`].
 
-#![forbid(unsafe_code)]
+// `deny` (not `forbid`) so the single audited pre-exec sandbox registration
+// in supervisor.rs can opt in with a local `#[allow(unsafe_code)]`.
+#![deny(unsafe_code)]
 
 pub mod admin;
 pub mod attachments;
