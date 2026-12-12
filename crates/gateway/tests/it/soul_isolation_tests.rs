@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use monoharness_core::{CoreConfig, EventRecord, Input, MemStore, NoopDoors, Store};
+use monoharness_gateway::governance::{build_valve_config, pending_approvals_with_router};
 use monoharness_gateway::{
     BodyTransportConfig, CueRecorder, DiagnosticSink, GatewayConfig, GatewayOptions, GatewayOwner,
     GatewayRuntime, GatewaySeams, ModelProviderKind, OwnerMode, OwnerParams, PersonMappingConfig,
@@ -13,14 +14,15 @@ use monoharness_gateway::{
     SystemClock,
 };
 use monoharness_protocol::{
-    Action, ActionId, ActorId, Audience, BodyId, CURRENT_PROTOCOL_VERSION, CapabilityId,
-    OpaquePayload, OriginActor, Percept, PlaceId, Taint, Time,
+    Action, ActionId, ActorId, ApprovalResolveParams, Audience, BodyId, CURRENT_PROTOCOL_VERSION,
+    CapabilityId, HAct, OpaquePayload, OriginActor, Percept, PlaceId, Taint, Time, Waist2Headers,
 };
 use monoharness_reason::{
     MessagePart, ModelCallFailure, ModelCallSuccess, ModelProvider, ModelRequest, ProviderSecrets,
     ScriptedModelProvider, ScriptedReply, TokenUsage,
 };
 use monoharness_store::{SegmentedStore, StoreConfig};
+use monoharness_valve::{default_test_approval_mac_key, sign_approval_resolution};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -791,6 +793,60 @@ async fn extra_soul_state_survives_restart_and_resumes() {
     assert!(has(b"after-restart"), "post-restart event appended");
 }
 
+/// Provider that emits a mandatory-approval `system.plugin_manage` enable act
+/// when the wake text carries a marker (distinct plugin id per marker).
+struct ActOnMarkerProvider;
+
+fn plugin_manage_act_json(plugin_id: &str) -> String {
+    let payload: Vec<u8> = json!({"action": "enable", "id": plugin_id})
+        .to_string()
+        .into_bytes();
+    json!({
+        "protocol_version": { "major": 1, "minor": 0 },
+        "acts": [{
+            "act": "act",
+            "capability_id": "system.plugin_manage",
+            "places": ["system:gateway"],
+            "people": ["per_owner"],
+            "payload": payload,
+            "motivation": 4,
+            "confidence_0_20": 18,
+            "used_ids": [],
+            "expected": null,
+            "domain": null
+        }]
+    })
+    .to_string()
+}
+
+impl ModelProvider for ActOnMarkerProvider {
+    fn provider_name(&self) -> &str {
+        "act-marker-mock"
+    }
+    fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
+        let text = request_text(request);
+        let reply = if text.contains("APPROVE_A") {
+            plugin_manage_act_json("fake-a")
+        } else if text.contains("APPROVE_B") {
+            plugin_manage_act_json("fake-b")
+        } else {
+            think_reply_json("plain-ok")
+        };
+        ScriptedModelProvider::from_replies([ScriptedReply::RawText {
+            text: reply,
+            usage: TokenUsage {
+                input_tokens: 10,
+                output_tokens: 5,
+                cached_tokens: None,
+                reasoning_tokens: None,
+                total_tokens: 15,
+            },
+            latency_ms: 1,
+        }])
+        .invoke(request)
+    }
+}
+
 fn fake_plugin_bin() -> std::path::PathBuf {
     let target = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
         .parent()
@@ -832,6 +888,7 @@ async fn per_soul_plugin_instance_bound_and_dispatch_isolated() {
         },
         dependencies: Vec::new(),
         optional_dependencies: Vec::new(),
+        sandbox: false,
     };
     let (rt, owner) = boot_inner_full(
         dir.path(),
@@ -931,4 +988,434 @@ async fn per_soul_plugin_instance_bound_and_dispatch_isolated() {
     }
     assert!(delivered, "aux dispatch must reach the aux-bound instance");
     rt.shutdown().await;
+}
+
+/// §6.1: a `sandbox = true` plugin runs under Landlock mediation (write only
+/// inside its state dir) or, where the kernel/LSM cannot enforce it, fails
+/// closed and never starts. Environment-adaptive by design.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sandbox_plugin_mediated_or_fail_closed() {
+    let dir = test_dir();
+    let record_outside = dir.path().join("record-outside.txt");
+    let record_inside = dir
+        .path()
+        .join("souls/bot-a/plugins/zfake/record-inside.txt");
+    let mk_cfg = |id: &str, record: &std::path::Path| PluginConfig {
+        id: id.to_owned(),
+        display_name: None,
+        enabled: true,
+        kind: PluginKind::Adapter,
+        transport: BodyTransportConfig::Stdio {
+            command: fake_plugin_bin().display().to_string(),
+            args: vec![
+                "--chat-place".to_owned(),
+                "fake:chat".to_owned(),
+                "--record-file".to_owned(),
+                record.display().to_string(),
+            ],
+        },
+        dependencies: Vec::new(),
+        optional_dependencies: Vec::new(),
+        sandbox: true,
+    };
+    let (rt, owner) = boot_inner_full(
+        dir.path(),
+        Arc::new(ScriptedModelProvider::new()),
+        vec![
+            mk_cfg("fake", &record_outside),
+            mk_cfg("zfake", &record_inside),
+        ],
+        None,
+    )
+    .await;
+    let handle = rt.handle();
+    owner
+        .souls_create(&json!({"soul_id": "bot-a", "idempotency_key": "sb-1", "config_patch": {"plugins": ["fake", "zfake"]}}))
+        .expect("create bot-a");
+    let p = chat_percept(
+        "cli:chat",
+        "per_owner",
+        &["per_owner", "bot-a"],
+        "bot-a",
+        "hello aux",
+        1_700_000_100_000,
+    );
+    handle
+        .submit_and_wait_to_soul("bot-a", Input::Percept(Box::new(p)))
+        .await
+        .expect("aux turn completes regardless of sandbox outcome");
+    let mut connected = false;
+    for _ in 0..60 {
+        if handle
+            .router()
+            .is_body_connected(&BodyId::new("zfake@bot-a"))
+        {
+            connected = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    if connected {
+        // Mediation path (bare-metal Linux): dispatch reaches the instance;
+        // writes land only inside the soul plugin state dir.
+        let action = Action {
+            protocol_version: CURRENT_PROTOCOL_VERSION,
+            action_id: ActionId::new("act-sandbox-1"),
+            capability_id: CapabilityId::new("chat.speak"),
+            places: vec![PlaceId::new("fake:chat")],
+            audience: Audience::new([ActorId::new("per_alice")]),
+            origin_actor: OriginActor::new(ActorId::new("soul")),
+            taint: Taint::Trusted,
+            payload: OpaquePayload::from_bytes(b"{\"text\":\"sandbox\"}"),
+            correlation_id: None,
+            expected_effect: None,
+            h_act: None,
+            timestamp_ms: Time::from_millis(1_700_000_102_000),
+        };
+        handle
+            .router()
+            .spawn_dispatch_action(action, Some("bot-a".to_owned()));
+        let mut inside = false;
+        for _ in 0..100 {
+            if record_inside.exists() {
+                inside = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(inside, "sandboxed plugin must write inside its state dir");
+        assert!(
+            !record_outside.exists(),
+            "sandboxed plugin must not write outside its state dir"
+        );
+    } else {
+        // Fail-closed path (e.g. WSL kernel without active Landlock LSM):
+        // the child was refused at spawn; nothing ran, nothing written.
+        assert!(
+            !record_outside.exists() && !record_inside.exists(),
+            "refused sandbox plugin must never run"
+        );
+    }
+    rt.shutdown().await;
+}
+
+/// §13.3/§13.5: approvals held in one soul's doors resolve only in that soul
+/// (origin routing via the `(action_id, h_act)` index). Cross-soul h_act
+/// collision attempts refuse; correct resolutions land in the origin store
+/// only — never the sibling soul's or Mono's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn approval_resolve_routes_to_origin_soul_and_collision_refused() {
+    let dir = test_dir();
+    let (rt, owner) =
+        boot_inner_full(dir.path(), Arc::new(ActOnMarkerProvider), Vec::new(), None).await;
+    let handle = rt.handle();
+    owner
+        .souls_create(&json!({"soul_id": "bot-a", "idempotency_key": "ar-1"}))
+        .expect("create bot-a");
+    owner
+        .souls_create(&json!({"soul_id": "bot-b", "idempotency_key": "ar-2"}))
+        .expect("create bot-b");
+
+    let valve_cfg = build_valve_config(&GatewayConfig::default());
+    let owner_actor = ActorId::new("per_owner");
+    let pendings_for = |sid: &str| {
+        let events = soul_store_events(dir.path(), sid);
+        pending_approvals_with_router(
+            &events,
+            &owner_actor,
+            &valve_cfg,
+            default_test_approval_mac_key(),
+            Some(handle.router()),
+            &std::collections::BTreeMap::new(),
+        )
+    };
+    for (sid, marker, ts) in [
+        ("bot-a", "APPROVE_A please", 1_700_000_300_000u64),
+        ("bot-b", "APPROVE_B please", 1_700_000_301_000u64),
+    ] {
+        let p = chat_percept(
+            "cli:terminal",
+            "per_owner",
+            &["per_owner", sid],
+            sid,
+            marker,
+            ts,
+        );
+        let submitted = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            handle.submit_and_wait_to_soul(sid, Input::Percept(Box::new(p))),
+        )
+        .await;
+        assert!(submitted.is_ok(), "turn submit to {sid} must complete");
+        let mut held = false;
+        for _ in 0..100 {
+            if !pendings_for(sid).is_empty() {
+                held = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(held, "{sid} must hold a pending approval");
+    }
+
+    let entry_a = pendings_for("bot-a")
+        .into_iter()
+        .next()
+        .expect("bot-a pending");
+    let entry_b = pendings_for("bot-b")
+        .into_iter()
+        .next()
+        .expect("bot-b pending");
+    // Per-core counters collide on action_id; h_act (payload-bound) differs.
+    assert_eq!(entry_a.action_id, entry_b.action_id);
+    assert_ne!(entry_a.h_act, entry_b.h_act);
+
+    let resolve = |action_id: &str, h_act: &str, epoch: u64| {
+        let action_id = ActionId::new(action_id);
+        let h_act = HAct::new(h_act.to_owned());
+        let resolved_at = Time::from_millis(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_millis() as u64,
+        );
+        let sig = sign_approval_resolution(
+            &default_test_approval_mac_key(),
+            &action_id,
+            &h_act,
+            epoch,
+            true,
+            resolved_at,
+        );
+        ApprovalResolveParams {
+            headers: Waist2Headers::new("resolve-scenario"),
+            action_id,
+            h_act,
+            state_epoch: epoch,
+            approved: true,
+            resolver: ActorId::new("per_owner"),
+            resolved_at_ms: resolved_at,
+            out_of_band_channel: true,
+            signature: Some(sig),
+        }
+    };
+
+    // Foreign h_act (validly signed for that pair, owned by no soul) must
+    // refuse: the index cannot disambiguate it to any origin soul.
+    let foreign = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        owner.approvals_resolve(resolve(
+            &entry_a.action_id,
+            &"00".repeat(32),
+            entry_a.state_epoch,
+        )),
+    )
+    .await
+    .expect("diagnostic timeout: foreign resolve");
+    assert!(
+        foreign.is_err(),
+        "foreign h_act must refuse, got: {foreign:?}"
+    );
+    assert_eq!(pendings_for("bot-a").len(), 1, "bot-a pending untouched");
+    assert_eq!(pendings_for("bot-b").len(), 1, "bot-b pending untouched");
+
+    // Same action_id in both souls: (act-1, h_b) is bot-b's pending identity
+    // and applies only there — bot-a's pending must stay untouched.
+    let resolved_b = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        owner.approvals_resolve(resolve(
+            &entry_b.action_id,
+            &entry_b.h_act,
+            entry_b.state_epoch,
+        )),
+    )
+    .await
+    .expect("diagnostic timeout: resolve bot-b")
+    .expect("resolve bot-b approval");
+    assert_eq!(resolved_b["applied"], true, "{resolved_b}");
+    for _ in 0..100 {
+        if pendings_for("bot-b").is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        pendings_for("bot-b").is_empty(),
+        "bot-b pending must clear after origin resolution"
+    );
+    assert_eq!(
+        pendings_for("bot-a").len(),
+        1,
+        "bot-b resolution must not touch bot-a pending"
+    );
+    let default_events = handle.read_events().await.expect("default events");
+    let default_pendings = pending_approvals_with_router(
+        &default_events,
+        &owner_actor,
+        &valve_cfg,
+        default_test_approval_mac_key(),
+        Some(handle.router()),
+        &std::collections::BTreeMap::new(),
+    );
+    assert!(
+        default_pendings.is_empty(),
+        "extra-soul resolutions must not land in Mono store"
+    );
+
+    // bot-a resolves independently afterwards.
+    let resolved_a = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        owner.approvals_resolve(resolve(
+            &entry_a.action_id,
+            &entry_a.h_act,
+            entry_a.state_epoch,
+        )),
+    )
+    .await
+    .expect("diagnostic timeout: resolve bot-a")
+    .expect("resolve bot-a approval");
+    assert_eq!(resolved_a["applied"], true, "{resolved_a}");
+    for _ in 0..100 {
+        if pendings_for("bot-a").is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        pendings_for("bot-a").is_empty(),
+        "bot-a pending must clear after origin resolution"
+    );
+    rt.shutdown().await;
+}
+
+/// §2.3: additive `soul_id` on commands.run (refuses unknown souls, filters
+/// capabilities per soul) and interactions.submit (session soul binding).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn commands_and_interactions_soul_scoping() {
+    let dir = test_dir();
+    let (rt, owner) = boot(dir.path()).await;
+    owner
+        .souls_create(&json!({"soul_id": "bot-a", "idempotency_key": "ci-1"}))
+        .expect("create bot-a");
+    owner
+        .souls_create(&json!({"soul_id": "bot-b", "idempotency_key": "ci-2"}))
+        .expect("create bot-b");
+
+    let ghost = owner
+        .command_run_soul("/help", None, None, Some("ghost"))
+        .await
+        .expect_err("unknown soul command_run must refuse");
+    assert_eq!(ghost.code, -32010);
+    let scoped = owner
+        .command_run_soul("/help", None, None, Some("bot-a"))
+        .await
+        .expect("known soul command_run");
+    assert!(scoped.get("outcome").is_some(), "{scoped}");
+    let legacy = owner
+        .command_run_soul("/help", None, None, None)
+        .await
+        .expect("absent soul_id defaults");
+    assert!(legacy.get("outcome").is_some(), "{legacy}");
+
+    let session = owner.interactions().create(
+        "Soul form",
+        "Fill me",
+        None,
+        monoharness_gateway::InteractionKind::Form { fields: vec![] },
+        None,
+        1_700_000_100_000,
+    );
+    owner
+        .interactions()
+        .set_soul(&session.id, Some("bot-a".to_owned()));
+    let wrong_soul = owner
+        .interactions_submit(&json!({"id": session.id, "soul_id": "bot-b", "values": {}}))
+        .await
+        .expect_err("cross-soul interaction submit must refuse");
+    assert_eq!(wrong_soul.code, -32011);
+    let ghost_submit = owner
+        .interactions_submit(&json!({"id": session.id, "soul_id": "ghost", "values": {}}))
+        .await
+        .expect_err("unknown soul interaction submit must refuse");
+    assert_eq!(ghost_submit.code, -32010);
+    let ok = owner
+        .interactions_submit(&json!({"id": session.id, "soul_id": "bot-a", "values": {"x": 1}}))
+        .await
+        .expect("origin soul interaction submit");
+    assert_eq!(ok["ok"], true, "{ok}");
+    rt.shutdown().await;
+}
+
+fn vm_rss_kib() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    status
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("VmRSS:")
+                .and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
+        })
+        .unwrap_or(0)
+}
+
+/// §9.2 reduced matrix (scripted zero-network provider, RBAC off, plugins
+/// off): souls 1/2/4/8 in one process, idle RSS + per-turn latency p95.
+/// Sequential in-process boots: RSS includes allocator retention across
+/// boots (methodology limitation recorded in tasks.md).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "measurement only: cargo test -- --ignored soul_matrix_measurement_reduced"]
+async fn soul_matrix_measurement_reduced() {
+    eprintln!("souls,idle_rss_kib,turns,turn_wall_ms_p50,turn_wall_ms_p95,turn_wall_ms_max");
+    // 8 total souls would need 7 creates > 6/hour/requester bound; 7 is max here.
+    for soul_count in [1usize, 2, 4, 7] {
+        let dir = test_dir();
+        let (rt, owner) = boot(dir.path()).await;
+        let handle = rt.handle();
+        let mut bots: Vec<String> = Vec::new();
+        for i in 0..soul_count.saturating_sub(1) {
+            let sid = format!("bot-{i}");
+            owner
+                .souls_create(
+                    &json!({"soul_id": sid, "idempotency_key": format!("mx-{soul_count}-{i}")}),
+                )
+                .expect("create matrix soul");
+            bots.push(sid);
+        }
+        let idle_rss = vm_rss_kib();
+        let mut lat_ms: Vec<u128> = Vec::new();
+        let turns = 10u64;
+        for round in 0..turns {
+            for sid in bots.iter().chain(std::iter::once(&"soul".to_string())) {
+                let p = chat_percept(
+                    "cli:terminal",
+                    "per_owner",
+                    &["per_owner", sid.as_str()],
+                    sid.as_str(),
+                    "matrix turn",
+                    1_700_000_400_000 + round * 1000,
+                );
+                let started = std::time::Instant::now();
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(10),
+                    handle.submit_and_wait_to_soul(sid, Input::Percept(Box::new(p))),
+                )
+                .await;
+                lat_ms.push(started.elapsed().as_millis());
+            }
+        }
+        lat_ms.sort_unstable();
+        let pick = |q: f64| {
+            let idx = ((lat_ms.len() as f64 * q).ceil() as usize)
+                .saturating_sub(1)
+                .min(lat_ms.len().saturating_sub(1));
+            lat_ms.get(idx).copied().unwrap_or(0)
+        };
+        eprintln!(
+            "{soul_count},{idle_rss},{},{},{},{}",
+            lat_ms.len(),
+            pick(0.50),
+            pick(0.95),
+            lat_ms.last().copied().unwrap_or(0)
+        );
+        rt.shutdown().await;
+    }
 }

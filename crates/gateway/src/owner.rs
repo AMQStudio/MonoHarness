@@ -267,7 +267,7 @@ impl GatewayOwner {
         }
         let reg = self.souls.lock_unpoisoned("souls registry lock");
         reg.soul_record(sid)
-            .is_some_and(|r| r.state != "tombstoned")
+            .is_some_and(|r| r.state == "registered" || r.state == "active")
     }
 
     pub fn config_get_soul(&self, params: &Value) -> Result<Value, AdminError> {
@@ -348,10 +348,21 @@ impl GatewayOwner {
     }
 
     pub async fn delegations_submit(&self, params: &Value) -> Result<Value, AdminError> {
+        self.delegations_submit_as(params, "owner").await
+    }
+
+    /// Delegation submit with an explicit authenticated principal (bot-envelope
+    /// path for in-process trusted callers). Non-owner principals may only send
+    /// as themselves; enforced in the registry with audited refusals.
+    pub async fn delegations_submit_as(
+        &self,
+        params: &Value,
+        principal: &str,
+    ) -> Result<Value, AdminError> {
         let now_ms = self.handle.clock().now().as_millis();
         let (task, created) = {
             let mut reg = self.souls.lock_unpoisoned("souls registry lock");
-            reg.submit_delegation(params, "owner", now_ms)?
+            reg.submit_delegation(params, principal, now_ms)?
         };
         if created && task.routable {
             {
@@ -536,6 +547,24 @@ impl GatewayOwner {
             return Err(AdminError::invalid_params(format!(
                 "interaction '{id}' is already closed"
             )));
+        }
+        if let Some(sid) = params.get("soul_id").and_then(Value::as_str) {
+            if !self.soul_routable_known(sid) {
+                return Err(AdminError::new(
+                    crate::souls::ERR_SOUL_NOT_FOUND,
+                    format!("soul not found: {sid}"),
+                ));
+            }
+            let session_soul = session
+                .soul_id
+                .as_deref()
+                .unwrap_or(crate::souls::DEFAULT_SOUL_ID);
+            if sid != session_soul {
+                return Err(AdminError::new(
+                    crate::souls::ERR_SOUL_FORBIDDEN,
+                    format!("interaction '{id}' belongs to soul '{session_soul}'"),
+                ));
+            }
         }
         let now_ms = self.handle.clock().now().as_millis();
         match &session.kind {
@@ -1384,9 +1413,45 @@ impl GatewayOwner {
     /// `{outcome:"forward",body_id,command,args}` or `{outcome:"unknown"}`.
     #[must_use]
     pub async fn command_run(&self, raw: &str, actor: Option<&str>, place: Option<&str>) -> Value {
+        self.command_run_inner(raw, actor, place, None).await
+    }
+
+    /// `commands.run` with additive `soul_id`: unknown/quarantined souls refuse
+    /// pre-enqueue; capability visibility filters to the selected soul's view.
+    pub async fn command_run_soul(
+        &self,
+        raw: &str,
+        actor: Option<&str>,
+        place: Option<&str>,
+        soul_id: Option<&str>,
+    ) -> Result<Value, AdminError> {
+        match soul_id {
+            None | Some(crate::souls::DEFAULT_SOUL_ID) => {
+                Ok(self.command_run(raw, actor, place).await)
+            }
+            Some(sid) => {
+                if !self.soul_routable_known(sid) {
+                    return Err(AdminError::new(
+                        crate::souls::ERR_SOUL_NOT_FOUND,
+                        format!("soul not found: {sid}"),
+                    ));
+                }
+                let caps = crate::runtime::capabilities_for_soul_view(self.handle.router(), sid);
+                Ok(self.command_run_inner(raw, actor, place, Some(caps)).await)
+            }
+        }
+    }
+
+    async fn command_run_inner(
+        &self,
+        raw: &str,
+        actor: Option<&str>,
+        place: Option<&str>,
+        caps_override: Option<Vec<monoharness_protocol::CapabilityDescriptor>>,
+    ) -> Value {
         let actor = actor.map_or_else(|| self.owner_actor.clone(), ActorId::new);
         let place = place.map(PlaceId::new);
-        let caps = self.handle.router().all_capabilities();
+        let caps = caps_override.unwrap_or_else(|| self.handle.router().all_capabilities());
         let rbac = self
             .config
             .lock_unpoisoned("owner config lock")

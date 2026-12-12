@@ -309,6 +309,11 @@ enum JournalRecord {
     SoulCreated {
         soul: SoulRecord,
     },
+    /// Pre-activation intent: replayed without a following activation the
+    /// soul stays quarantined (never routable), owner-visible for cleanup.
+    SoulCreateIntent {
+        soul: SoulRecord,
+    },
     SoulUpdated {
         soul_id: String,
         #[serde(default)]
@@ -520,6 +525,14 @@ impl SoulRegistry {
 
     fn apply(&mut self, rec: JournalRecord) {
         match rec {
+            JournalRecord::SoulCreateIntent { soul } => {
+                self.souls
+                    .entry(soul.soul_id.clone())
+                    .or_insert(SoulRecord {
+                        state: "quarantined".to_owned(),
+                        ..soul
+                    });
+            }
             JournalRecord::SoulCreated { soul } => {
                 if let Some(key) = soul.create_idempotency_key.clone() {
                     self.create_idempotency
@@ -743,7 +756,9 @@ impl SoulRegistry {
     }
 
     fn known_soul(&self, soul_id: &str) -> Option<&SoulRecord> {
-        self.souls.get(soul_id).filter(|s| s.state != "tombstoned")
+        self.souls
+            .get(soul_id)
+            .filter(|s| s.state == "registered" || s.state == "active")
     }
 
     #[allow(dead_code)]
@@ -934,10 +949,20 @@ impl SoulRegistry {
             )));
         }
         if self.souls.contains_key(&soul_id) {
-            return Err(err(
-                ERR_SOUL_BOUND,
-                format!("soul_id already exists: {soul_id}"),
-            ));
+            // Idempotent retry after a crash between intent and activation:
+            // same requester + key completes activation instead of refusing.
+            let retry_activation = matches!(
+                self.souls.get(&soul_id),
+                Some(s) if s.state == "quarantined"
+                    && s.create_idempotency_key.as_deref() == Some(idem.as_str())
+                    && s.created_by == requester
+            );
+            if !retry_activation {
+                return Err(err(
+                    ERR_SOUL_BOUND,
+                    format!("soul_id already exists: {soul_id}"),
+                ));
+            }
         }
         let patch = p.get("config_patch").cloned().unwrap_or_else(|| json!({}));
         let soul = SoulRecord {
@@ -954,6 +979,9 @@ impl SoulRegistry {
             approval_id: param_str(p, "approval_id"),
             create_request_hash: Some(hash.clone()),
         };
+        let intent = JournalRecord::SoulCreateIntent { soul: soul.clone() };
+        self.append(&intent)?;
+        self.apply(intent);
         let rec = JournalRecord::SoulCreated { soul: soul.clone() };
         self.append(&rec)?;
         self.apply(rec);
@@ -1087,6 +1115,12 @@ impl SoulRegistry {
             .ok_or_else(|| AdminError::invalid_params("missing integer param 'expected_epoch'"))?;
         let soul = self
             .known_soul(&soul_id)
+            .or_else(|| {
+                // Owner cleanup of a crash-quarantined intent-only soul.
+                self.souls
+                    .get(&soul_id)
+                    .filter(|s| s.state == "quarantined")
+            })
             .ok_or_else(|| err(ERR_SOUL_NOT_FOUND, format!("soul not found: {soul_id}")))?
             .clone();
         if soul.epoch != expected {
@@ -1544,6 +1578,21 @@ impl SoulRegistry {
                 format!("target soul not found: {receiver}"),
             ));
         }
+        // Bot-envelope sender authentication: a non-owner principal may only
+        // send as itself; the owner principal may submit on behalf of any soul.
+        if requester != "owner" && sender != requester {
+            self.audit(
+                now_ms,
+                requester,
+                "delegations.submit",
+                "refused_spoof",
+                json!({ "sender": sender, "claimed_sender": sender }),
+            )?;
+            return Err(err(
+                ERR_SOUL_FORBIDDEN,
+                "bot principal may only send delegations as itself".to_owned(),
+            ));
+        }
         let grant_id = param_str(p, "grant_id");
         let recv_epoch_early = self.known_soul(&receiver).map(|s| s.epoch).unwrap_or(0);
         let dhash = action_hash(
@@ -1837,6 +1886,157 @@ mod tests {
             )
             .expect("idempotent replay");
         assert_eq!(dup["soul_id"], "bot-a");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bot_principal_sender_authentication() {
+        let (mut reg, dir) = temp_registry("auth");
+        reg.create_soul(
+            &json!({"soul_id": "bot-a", "idempotency_key": "a1"}),
+            "owner",
+            true,
+            1000,
+        )
+        .expect("create bot-a");
+        reg.create_soul(
+            &json!({"soul_id": "bot-b", "idempotency_key": "b1"}),
+            "owner",
+            true,
+            1001,
+        )
+        .expect("create bot-b");
+        // Bot principal claiming another soul as sender: refused + audited.
+        let spoof = reg
+            .submit_delegation(
+                &json!({"sender_soul_id": "bot-b", "target_soul_id": "bot-a", "idempotency_key": "s1", "message": {"text": "hi"}}),
+                "bot-a",
+                2000,
+            )
+            .expect_err("bot spoofing sender must be refused");
+        assert_eq!(spoof.code, ERR_SOUL_FORBIDDEN);
+        // Bot principal sending as itself: accepted.
+        let own = reg
+            .submit_delegation(
+                &json!({"sender_soul_id": "bot-a", "target_soul_id": "bot-b", "idempotency_key": "s2", "message": {"text": "hi"}}),
+                "bot-a",
+                2001,
+            )
+            .expect("bot self-send");
+        assert!(own.1);
+        // Owner principal may submit on behalf of any soul.
+        let on_behalf = reg
+            .submit_delegation(
+                &json!({"sender_soul_id": "bot-b", "target_soul_id": "bot-a", "idempotency_key": "s3", "message": {"text": "hi"}}),
+                "owner",
+                2002,
+            )
+            .expect("owner on behalf");
+        assert!(on_behalf.1);
+        // Claimed-requester mismatch remains refused for bot principals.
+        let claimed = reg
+            .submit_delegation(
+                &json!({"sender_soul_id": "bot-a", "target_soul_id": "bot-b", "idempotency_key": "s4", "requester": "bot-b", "message": {"text": "hi"}}),
+                "bot-a",
+                2003,
+            )
+            .expect_err("claimed requester mismatch");
+        assert_eq!(claimed.code, ERR_SOUL_FORBIDDEN);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn create_intent_without_activation_quarantines_on_replay() {
+        let (mut reg, dir) = temp_registry("intent");
+        reg.create_soul(
+            &json!({"soul_id": "bot-a", "idempotency_key": "i1"}),
+            "owner",
+            true,
+            1000,
+        )
+        .expect("create bot-a");
+        // Simulate a crash after the intent appends but before activation:
+        // drop the SoulCreated (activation) journal line for bot-a.
+        let path = dir.join("souls.jsonl");
+        let content = std::fs::read_to_string(&path).expect("journal");
+        let mut lines: Vec<&str> = content.lines().collect();
+        let pos = lines
+            .iter()
+            .rposition(|l| l.contains("\"soul_created\"") && l.contains("bot-a"))
+            .expect("activation line present");
+        lines.remove(pos);
+        std::fs::write(&path, format!("{}\n", lines.join("\n"))).expect("rewrite journal");
+
+        let mut reg2 = SoulRegistry::load(&dir, "Mono", "owner:alice", 2000);
+        let rec = reg2
+            .soul_record("bot-a")
+            .expect("quarantined soul remains owner-visible");
+        assert_eq!(rec.state, "quarantined");
+        assert_eq!(rec.view()["routable"], false);
+        let refused = reg2
+            .submit_delegation(
+                &json!({"sender_soul_id": "bot-a", "target_soul_id": "soul", "idempotency_key": "q1", "message": {"text": "hi"}}),
+                "owner",
+                3000,
+            )
+            .expect_err("quarantined sender must refuse");
+        assert_eq!(refused.code, ERR_SOUL_NOT_FOUND);
+        // Idempotent retry with the same key completes activation.
+        let created = reg2
+            .create_soul(
+                &json!({"soul_id": "bot-a", "idempotency_key": "i1"}),
+                "owner",
+                true,
+                4000,
+            )
+            .expect("retry activates");
+        assert_eq!(created["state"], "registered");
+        assert_eq!(
+            reg2.soul_record("bot-a").expect("registered").state,
+            "registered"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn storage_append_failure_surfaces_honestly() {
+        // §6.2: no harness quota logic — a raw filesystem write failure must
+        // surface as an honest I/O error, never converted to quota refusal.
+        let (mut reg, dir) = temp_registry("fulldisk");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                dir.join("souls.jsonl"),
+                std::fs::Permissions::from_mode(0o400),
+            )
+            .expect("readonly journal file");
+        }
+        let err = reg
+            .create_soul(
+                &json!({"soul_id": "bot-a", "idempotency_key": "fd1"}),
+                "owner",
+                true,
+                1000,
+            )
+            .expect_err("journal append must surface the IO error");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(
+                dir.join("souls.jsonl"),
+                std::fs::Permissions::from_mode(0o600),
+            );
+        }
+        assert_ne!(
+            err.code, ERR_SOUL_BOUND,
+            "IO failure is not a bound refusal"
+        );
+        assert!(
+            err.message.contains("soul journal"),
+            "honest IO error expected, got: {}",
+            err.message
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

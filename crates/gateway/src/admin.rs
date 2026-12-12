@@ -742,13 +742,16 @@ async fn dispatch(owner: &GatewayOwner, method: &str, params: &Value) -> Result<
             owner.events_since(from).await
         }
         "commands.list" => Ok(owner.commands_list()),
-        "commands.run" => Ok(owner
-            .command_run(
-                param_str(params, "text")?,
-                params.get("actor").and_then(Value::as_str),
-                params.get("place").and_then(Value::as_str),
-            )
-            .await),
+        "commands.run" => {
+            owner
+                .command_run_soul(
+                    param_str(params, "text")?,
+                    params.get("actor").and_then(Value::as_str),
+                    params.get("place").and_then(Value::as_str),
+                    params.get("soul_id").and_then(Value::as_str),
+                )
+                .await
+        }
         "approvals.resolve" => {
             let p: ApprovalResolveParams = serde_json::from_value(params.clone())
                 .map_err(|e| AdminError::invalid_params(format!("invalid approval params: {e}")))?;

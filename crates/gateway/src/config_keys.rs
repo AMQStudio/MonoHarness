@@ -85,6 +85,7 @@ pub const CONFIG_KEYS: &[&str] = &[
     "plugins.<id>.socket_path",
     "plugins.<id>.dependencies",
     "plugins.<id>.optional_dependencies",
+    "plugins.<id>.sandbox",
     "bodies",
     "person.actor_id",
     "person.name",

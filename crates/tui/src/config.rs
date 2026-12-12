@@ -1307,6 +1307,7 @@ pub fn install_builtin_plugin(
         },
         dependencies: preset.dependencies,
         optional_dependencies: preset.optional_dependencies,
+        sandbox: false,
     };
     let spec_clone = spec.clone();
     mutate_monoharness_toml(config_path, secrets_path, |doc| {

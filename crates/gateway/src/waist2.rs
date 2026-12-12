@@ -107,6 +107,9 @@ struct PendingActionEntry {
     body_id: BodyId,
     capability_id: CapabilityId,
     h_act: Option<monoharness_protocol::HAct>,
+    /// Origin soul recorded at dispatch: receipts settle into this soul's
+    /// core even when action ids collide across souls (never index-retagged).
+    soul_id: Option<String>,
     cue_guard: Option<WaitCueGuard>,
     settled_notify: Arc<Notify>,
 }
@@ -142,6 +145,7 @@ impl ActionSettlementTracker {
         &self,
         action: &Action,
         body_id: BodyId,
+        soul_id: Option<String>,
         cue_guard: Option<WaitCueGuard>,
     ) -> Arc<Notify> {
         let notify = Arc::new(Notify::new());
@@ -152,6 +156,7 @@ impl ActionSettlementTracker {
                 body_id,
                 capability_id: action.capability_id.clone(),
                 h_act: action.h_act.clone(),
+                soul_id,
                 cue_guard,
                 settled_notify: Arc::clone(&notify),
             },
@@ -186,9 +191,23 @@ impl ActionSettlementTracker {
             .contains_key(action_id)
     }
 
+    /// Origin soul recorded for an in-flight action, if dispatch carried one.
+    pub fn pending_soul(&self, action_id: &ActionId) -> Option<String> {
+        self.state
+            .lock_unpoisoned("settlement lock")
+            .pending
+            .get(action_id)
+            .and_then(|e| e.soul_id.clone())
+    }
+
     /// Settles all pending actions belonging to `body_id` ONCE as `ReceiptOutcome::Unknown`
     /// when the body crashes or disconnects mid-action.
-    pub fn settle_crashed_body(&self, body_id: &BodyId, now: Time, reason: &str) -> Vec<Receipt> {
+    pub fn settle_crashed_body(
+        &self,
+        body_id: &BodyId,
+        now: Time,
+        reason: &str,
+    ) -> CrashedSettlements {
         let mut st = self.state.lock_unpoisoned("settlement lock");
         let target_ids: Vec<ActionId> = st
             .pending
@@ -215,7 +234,7 @@ impl ActionSettlementTracker {
                 );
                 st.settled.insert(action_id, receipt.clone());
                 entry.settled_notify.notify_waiters();
-                receipts.push(receipt);
+                receipts.push((receipt, entry.soul_id.clone()));
             }
         }
         receipts
@@ -421,6 +440,9 @@ struct RouterState {
     stopping: BTreeSet<BodyId>,
     children: Vec<Child>,
 }
+
+/// Receipts settled for a crashed/disconnected body with their origin souls.
+type CrashedSettlements = Vec<(Receipt, Option<String>)>;
 
 /// Parses the soul binding recorded in a per-soul instance body id `"{plugin}@{soul}"`.
 fn soul_binding_of(body_id: &BodyId) -> Option<String> {
@@ -1728,15 +1750,16 @@ impl BodyRouter {
             .ok();
         }
 
+        let origin_soul = self.settlement.pending_soul(&parsed.receipt.action_id);
         let recorded = match self
             .settlement
             .try_settle(&parsed.receipt.action_id, parsed.receipt.clone())
         {
             SettlementOutcome::SettledFirst(receipt) => {
                 let action_id = receipt.action_id.clone();
-                self.submit_reliable(
+                self.submit_receipt_tagged(
                     Input::Receipt(receipt),
-                    "gateway.receipt",
+                    origin_soul,
                     &format!("failed to enqueue receipt for action '{action_id}'"),
                 )
                 .await
@@ -1921,11 +1944,11 @@ impl BodyRouter {
     /// Async variant of [`Self::handle_body_disconnect`] using bounded retry on backpressure.
     pub async fn handle_body_disconnect_async(&self, body_id: &BodyId, reason: &str) {
         if let Some((unknown_receipts, stopped)) = self.prepare_body_disconnect(body_id, reason) {
-            for receipt in unknown_receipts {
+            for (receipt, soul_id) in unknown_receipts {
                 let action_id = receipt.action_id.clone();
-                self.submit_reliable(
+                self.submit_receipt_tagged(
                     Input::Receipt(receipt),
-                    "gateway.receipt",
+                    soul_id,
                     &format!("failed to submit crash unknown receipt for action '{action_id}'"),
                 )
                 .await;
@@ -1943,9 +1966,12 @@ impl BodyRouter {
     /// settles all its pending actions ONCE as `unknown`, and notifies Core (`BodyStatus::Stopped`).
     pub fn handle_body_disconnect(&self, body_id: &BodyId, reason: &str) {
         if let Some((unknown_receipts, stopped)) = self.prepare_body_disconnect(body_id, reason) {
-            for receipt in unknown_receipts {
+            for (receipt, soul_id) in unknown_receipts {
                 let action_id = receipt.action_id.clone();
-                if let Err(err) = self.ingress.try_submit(Input::Receipt(receipt)) {
+                if let Err(err) =
+                    self.ingress
+                        .try_submit_for_soul(soul_id, Input::Receipt(receipt), None)
+                {
                     self.diagnostics.log(
                         self.clock.now(),
                         LogLevel::Error,
@@ -1971,7 +1997,7 @@ impl BodyRouter {
         &self,
         body_id: &BodyId,
         reason: &str,
-    ) -> Option<(Vec<Receipt>, BodyState)> {
+    ) -> Option<(CrashedSettlements, BodyState)> {
         let (removed, intentional) = {
             let mut st = self.inner.lock_unpoisoned("router lock");
             let conn = st.bodies.remove(body_id);
@@ -2196,9 +2222,9 @@ impl BodyRouter {
                 self.clock.now(),
             );
             let action_id = receipt.action_id.clone();
-            self.submit_reliable(
+            self.submit_receipt_tagged(
                 Input::Receipt(receipt),
-                "gateway.receipt",
+                soul_id.map(str::to_owned),
                 &format!("failed to submit refusal receipt for action '{action_id}'"),
             )
             .await;
@@ -2225,9 +2251,12 @@ impl BodyRouter {
             self.working_cue_ms,
             self.progress_note_ms,
         );
-        let settled_notify =
-            self.settlement
-                .register_pending(&action, body_id.clone(), Some(cue_guard));
+        let settled_notify = self.settlement.register_pending(
+            &action,
+            body_id.clone(),
+            soul_id.map(str::to_owned),
+            Some(cue_guard),
+        );
 
         let params = ActionExecuteParams {
             headers: Waist2Headers::new(format!("exec-{}", action.action_id)),
@@ -2299,9 +2328,9 @@ impl BodyRouter {
                                     "gateway.action",
                                     &format!("action '{}' timed out after {}ms on body '{}'", action.action_id, timeout_ms, body_id),
                                 );
-                                self.submit_reliable(
+                                self.submit_receipt_tagged(
                                     Input::Receipt(r),
-                                    "gateway.receipt",
+                                    soul_id.map(str::to_owned),
                                     &format!("failed to submit timeout receipt for action '{}'", action.action_id),
                                 )
                                 .await;
@@ -2325,9 +2354,9 @@ impl BodyRouter {
                             action.action_id, timeout_ms, body_id
                         ),
                     );
-                    self.submit_reliable(
+                    self.submit_receipt_tagged(
                         Input::Receipt(r),
-                        "gateway.receipt",
+                        soul_id.map(str::to_owned),
                         &format!(
                             "failed to submit execute-timeout receipt for action '{}'",
                             action.action_id
@@ -2381,13 +2410,48 @@ impl BodyRouter {
         if std::env::var_os("MH_TRACE_AWAITS").is_some() {
             eprintln!("[trace-await] settle_and_submit action={action_id}");
         }
+        let soul_id = self.settlement.pending_soul(action_id);
         if let SettlementOutcome::SettledFirst(r) = self.settlement.try_settle(action_id, receipt) {
-            self.submit_reliable(
+            self.submit_receipt_tagged(
                 Input::Receipt(r),
-                "gateway.receipt",
+                soul_id,
                 &format!("failed to submit settled receipt for action '{action_id}'"),
             )
             .await;
+        }
+    }
+
+    /// Submits a receipt tagged with its origin soul when dispatch carried
+    /// one (settlement-recorded, never wire/index-derived); untagged receipts
+    /// keep the legacy ingress retag path.
+    async fn submit_receipt_tagged(
+        &self,
+        input: Input,
+        soul_id: Option<String>,
+        context: &str,
+    ) -> bool {
+        const INGRESS_SUBMIT_MAX_RETRIES: usize = 10;
+        const INGRESS_SUBMIT_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(5);
+        match self
+            .ingress
+            .submit_with_retry_for_soul(
+                soul_id,
+                input,
+                INGRESS_SUBMIT_MAX_RETRIES,
+                INGRESS_SUBMIT_RETRY_DELAY,
+            )
+            .await
+        {
+            Ok(_) => true,
+            Err(err) => {
+                self.diagnostics.log(
+                    self.clock.now(),
+                    LogLevel::Error,
+                    "gateway.receipt",
+                    &format!("{context}: {err}"),
+                );
+                false
+            }
         }
     }
 

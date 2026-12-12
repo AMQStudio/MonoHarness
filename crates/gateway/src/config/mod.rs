@@ -124,6 +124,9 @@ pub struct PluginConfig {
     pub transport: BodyTransportConfig,
     pub dependencies: Vec<String>,
     pub optional_dependencies: Vec<String>,
+    /// Run this out-of-process plugin inside a Landlock sandbox (mediated
+    /// fs/network); spawn fails closed when sandboxing is unavailable.
+    pub sandbox: bool,
 }
 
 impl From<BodyPluginConfig> for PluginConfig {
@@ -136,6 +139,7 @@ impl From<BodyPluginConfig> for PluginConfig {
             transport: body.transport,
             dependencies: Vec::new(),
             optional_dependencies: Vec::new(),
+            sandbox: false,
         }
     }
 }
@@ -150,6 +154,7 @@ impl From<&BodyPluginConfig> for PluginConfig {
             transport: body.transport.clone(),
             dependencies: Vec::new(),
             optional_dependencies: Vec::new(),
+            sandbox: false,
         }
     }
 }

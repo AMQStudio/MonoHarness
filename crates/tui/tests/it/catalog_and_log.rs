@@ -264,5 +264,6 @@ fn log_overlay_filters_sources_follow_toggle_and_doctor_config_error() {
         },
         dependencies: vec![],
         optional_dependencies: vec![],
+        sandbox: false,
     };
 }

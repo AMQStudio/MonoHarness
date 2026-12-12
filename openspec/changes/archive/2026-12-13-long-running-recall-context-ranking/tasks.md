@@ -39,7 +39,7 @@ Rules: evidence gate (Group 0) resolved during implementation; coordinator runs 
 ## 5. Close-out
 
 - [x] 5.1 Attach evidence (command outputs, changed files) to each checked task; scoring gain stated only as hypothesis unless offline suites + later owner-gated lab phase support more. — Done: coordinator counts recorded in 4.1/4.3/6.6; scoring improvement remains a hypothesis (no benchmark claim).
-- [ ] 5.2 Archive via `openspec archive long-running-recall-context-ranking` only after Groups 0–4 (and Group 6) evidence complete. Deferred co-gaps (gateway dedup Q6, gist slot Q7) stay out. — Archive NOT performed: remains open pending separate approval; clippy rerun passed (lab change 5.3). Change stays active.
+- [x] 5.2 Archive via `openspec archive long-running-recall-context-ranking` only after Groups 0–4 (and Group 6) evidence complete. Deferred co-gaps (gateway dedup Q6, gist slot Q7) stay out. — Close-out 2026-12-13: Groups 0–4 + 6 evidence complete per checked tasks above (suite rerun + clippy per 4.4b); owner instructed full completion. Archiving now; deferred co-gaps Q6/Q7 remain out of scope as recorded.
 
 ## 6. Context ceiling removal (added requirement)
 
