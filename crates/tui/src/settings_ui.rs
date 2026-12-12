@@ -246,11 +246,17 @@ impl TuiAppState {
     /// `plugins`, and `hints.actors`.
     pub fn sync_rbac_view(&mut self) {
         let rbac_cfg = self.current_rbac_config();
+        let current_actor = self.lab_session.current_actor.clone();
+        let current_role = rbac_cfg
+            .effective_roles(&current_actor)
+            .first()
+            .map(|r| r.name.clone());
         self.settings.rbac.sync_from_config(
             &rbac_cfg,
             self.settings.capabilities_json.as_ref(),
             &self.plugins,
             &self.settings.hints.actors,
+            current_role,
         );
     }
 
@@ -283,6 +289,9 @@ impl TuiAppState {
     /// Opens `/settings` on `tab`, syncing the RBAC view and requesting live snapshots when connected.
     pub fn open_settings_at(&mut self, tab: SettingsTab) -> Vec<AppAction> {
         self.settings.open_tab(tab);
+        if tab == SettingsTab::Rbac {
+            self.settings.rbac.selection_initialized = false;
+        }
         self.sync_rbac_view();
         let mut acts = Vec::new();
         if !self.gateway_link.is_empty() {
@@ -308,6 +317,9 @@ impl TuiAppState {
         self.settings.tab = tab;
         self.settings.close_subviews();
         self.reset_list_position();
+        if tab == SettingsTab::Rbac {
+            self.settings.rbac.selection_initialized = false;
+        }
         self.sync_rbac_view();
         let mut acts = Vec::new();
         if !self.gateway_link.is_empty() {

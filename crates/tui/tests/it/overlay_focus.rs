@@ -133,11 +133,13 @@ fn hub_frame_clears_background_keeps_footer_intact_and_switches_tabs() {
                 label: "Esc Close".to_owned(),
                 active: false,
                 danger: false,
+                enabled: true,
             },
             FooterChip {
                 label: "Tab Next".to_owned(),
                 active: true,
                 danger: false,
+                enabled: true,
             },
         ];
         let mut tab_bar = TabBar::new(tabs);

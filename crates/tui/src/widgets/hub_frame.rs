@@ -21,6 +21,7 @@ pub struct FooterChip {
     pub label: String,
     pub active: bool,
     pub danger: bool,
+    pub enabled: bool,
 }
 
 /// Content mode for the pinned 1-row hub footer strip.
@@ -344,7 +345,7 @@ fn render_footer(
                         if w > 0 {
                             let style = chip_style(chip, palette);
                             buf.set_line(cur_x, area.y, &Line::from(Span::styled(clipped, style)), w);
-                            hitmap.record(Rect::new(cur_x, area.y, w, 1), HitTarget::FooterChip(idx));
+                            if chip.enabled { hitmap.record(Rect::new(cur_x, area.y, w, 1), HitTarget::FooterChip(idx)); }
                         }
                     }
                     break;
@@ -358,7 +359,7 @@ fn render_footer(
                 let w = u16::try_from(chip_w).unwrap_or(area.width);
                 let style = chip_style(chip, palette);
                 buf.set_line(cur_x, area.y, &Line::from(Span::styled(text, style)), w);
-                hitmap.record(Rect::new(cur_x, area.y, w, 1), HitTarget::FooterChip(idx));
+                if chip.enabled { hitmap.record(Rect::new(cur_x, area.y, w, 1), HitTarget::FooterChip(idx)); }
                 cur_x = cur_x.saturating_add(w);
                 used_w += chip_w;
             }
@@ -444,7 +445,9 @@ fn render_footer(
 }
 
 fn chip_style(chip: &FooterChip, palette: &ThemePalette) -> Style {
-    if chip.danger {
+    if !chip.enabled {
+        Style::default().fg(palette.dim).bg(palette.modal_bg)
+    } else if chip.danger {
         if chip.active {
             Style::default()
                 .fg(palette.accent_fg)
@@ -639,11 +642,13 @@ mod tests {
                 label: "Save".to_owned(),
                 active: true,
                 danger: false,
+                enabled: true,
             },
             FooterChip {
                 label: "Delete".to_owned(),
                 active: false,
                 danger: true,
+                enabled: true,
             },
         ];
         let areas = render_hub_frame(

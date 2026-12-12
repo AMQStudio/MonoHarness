@@ -92,11 +92,13 @@ fn rendered_hub_frame_tab_bar_menu_list_and_scrollbar_record_accurate_hit_rects(
             label: "Toggle".to_owned(),
             active: true,
             danger: false,
+            enabled: true,
         },
         FooterChip {
             label: "Close".to_owned(),
             active: false,
             danger: false,
+            enabled: true,
         },
     ];
     let config = HubFrameConfig {

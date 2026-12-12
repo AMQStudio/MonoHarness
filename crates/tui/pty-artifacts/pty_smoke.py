@@ -280,7 +280,40 @@ def main():
     globals()["SESS"] = "mono-pty-smoke2"
     booted2 = wait_for("enter send", 25)
     print("second session booted:", booted2)
+    # --- RBAC screen (A7+A8): You vs editing, grouped rail, filled matrix ---
+    rbac_ok = rbac_narrow_ok = False
+    send_literal("/settings")
+    send("Enter")
+    time.sleep(1.2)
+    for _ in range(4):
+        send("Right")
+        time.sleep(0.35)
+    time.sleep(0.8)
+    rbac_text = capture()
+    save("18-rbac-wide.txt", rbac_text)
+    rbac_ok = (
+        "editing role:" in rbac_text
+        and "You:" in rbac_text
+        and "Tier templates" in rbac_text
+        and "All in" in rbac_text
+        and "pick a domain, then Space toggles" in rbac_text
+    )
+    print("rbac wide:", rbac_ok)
+    tmux("set-window-option", "-t", "mono-pty-smoke2", "window-size", "manual")
+    tmux("resize-window", "-t", "mono-pty-smoke2", "-x", "80", "-y", "24")
     time.sleep(1.0)
+    rbac80_text = capture()
+    save("19-rbac-narrow.txt", rbac80_text)
+    rbac_narrow_ok = "Tier templates" in rbac80_text and "All in" in rbac80_text
+    print("rbac narrow stacked:", rbac_narrow_ok)
+    tmux("resize-window", "-t", "mono-pty-smoke2", "-x", "120", "-y", "30")
+    time.sleep(0.8)
+    send("Escape")
+    time.sleep(0.5)
+    send("Escape")
+    time.sleep(0.5)
+
+    # --- RBAC screen (A7+A8): You vs editing, grouped rail, filled matrix ---
     send_literal("/reset")
     send("Enter")
     time.sleep(2.5)
@@ -317,7 +350,7 @@ def main():
     send("C-q")
     time.sleep(1.0)
     tmux("kill-session", "-t", SESS)
-    ok = booted and hover_ok and away_ok and pinned_ok and closed_ok and menu_ok and confirm_ok and deleted_ok and kb_switch_ok and kb_deleted_ok and boxed_ok and exported_ok and forked_ok and reset_ok and reset_done_ok
+    ok = booted and hover_ok and away_ok and pinned_ok and closed_ok and menu_ok and confirm_ok and deleted_ok and kb_switch_ok and kb_deleted_ok and boxed_ok and exported_ok and forked_ok and reset_ok and reset_done_ok and rbac_ok and rbac_narrow_ok
     print("SMOKE:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 
