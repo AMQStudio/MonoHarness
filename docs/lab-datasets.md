@@ -113,7 +113,7 @@ Notes:
 | `--extra-header NAME=ENV_VAR` (repeatable) | Reads the value from the environment and sends it on every soul/judge request (e.g. `--extra-header x-opencode-session=OPENCODE_SESSION_ID`). |
 | `--embed-endpoint URL` | Uses an already-running EmbeddingGemma 2 sidecar instead of spawning the pinned one. |
 | `--embed-model-path PATH` | Overrides the manifest-resolved embedder weights directory. |
-| `--allow-no-embedder` | Offline-only escape hatch; a category suite run without a semantic embedder otherwise refuses to start. |
+| embedder (always on) | Live/category benchmark runs always require the semantic EmbeddingGemma 2 embedder (GPU sidecar). Internal tests may substitute the deterministic test embedder via `MONOHARNESS_LAB_ALLOW_TEST_EMBEDDER=1`; there is no skip-embedding mode. |
 | `--runs-root DIR` | Root scanned by `--suite standard` for the latest per-category run records (default `lab/runs`). |
 | `--preflight-only` | Runs conversion + scripted cost preflight and writes `preflight.json`, without any paid call. |
 | `--pilot-items N` | Truncates the seeded R-54 sample to its first N items (pilot gate). |

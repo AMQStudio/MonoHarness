@@ -380,7 +380,7 @@ fn cli_benchmark_only_produces_partial_report_and_run_records() {
     save_manifest_to_path(&manifest, &manifest_path).unwrap();
 
     // Run `--only locomo` inside the memory category even though the other memory datasets are
-    // absent (passing --allow-no-embedder in this offline test without EmbeddingGemma 2 weights).
+    // absent (test embedder env in this offline test without EmbeddingGemma 2 weights).
     let out = Command::new(lab_bin())
         .args([
             "benchmark",
@@ -394,10 +394,10 @@ fn cli_benchmark_only_produces_partial_report_and_run_records() {
             "locomo",
             "--out-dir",
             out_dir.to_str().unwrap(),
-            "--allow-no-embedder",
             "--pareto",
             "--json",
         ])
+        .env("MONOHARNESS_LAB_ALLOW_TEST_EMBEDDER", "1")
         .output()
         .expect("run benchmark --only locomo");
     assert!(
@@ -1665,9 +1665,9 @@ fn cli_memory_suite_runs_only_memory_and_report_has_no_other_category() {
             "locomo",
             "--out-dir",
             out_dir.to_str().unwrap(),
-            "--allow-no-embedder",
             "--json",
         ])
+        .env("MONOHARNESS_LAB_ALLOW_TEST_EMBEDDER", "1")
         .output()
         .expect("run benchmark --suite memory");
     assert!(

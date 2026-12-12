@@ -788,7 +788,10 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
     let mut extra_headers_spec: Vec<String> = Vec::new();
     let mut embed_endpoint: Option<String> = None;
     let mut embed_model_path: Option<PathBuf> = None;
-    let mut allow_no_embedder = false;
+    // Embedding is mandatory for live/category runs. Internal tests may opt
+    // into the deterministic test embedder via this env var instead of the
+    // semantic EmbeddingGemma 2 sidecar; there is no user-facing skip flag.
+    let allow_test_embedder = std::env::var_os("MONOHARNESS_LAB_ALLOW_TEST_EMBEDDER").is_some();
     let mut preflight_only = false;
     let mut pilot_items: Option<usize> = None;
     let mut memory_phase = "0".to_owned();
@@ -978,7 +981,6 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
                     args.get(i).ok_or("--embed-model-path requires a path")?,
                 ));
             }
-            "--allow-no-embedder" => allow_no_embedder = true,
             "--preflight-only" => preflight_only = true,
             "--pilot-items" => {
                 i += 1;
@@ -1236,7 +1238,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
     let configured_embedder: Option<EmbeddingGemma2Embedder> = if should_enable_semantic_embedder(
         live,
         category_suite || memory_suite || smoke_suite,
-        allow_no_embedder,
+        allow_test_embedder,
         preflight_only,
     ) {
         if let Some(ep) = &embed_endpoint {
@@ -1328,7 +1330,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
         if render_dry_run && !live {
             if embedder.is_none() {
                 return Err(
-                    "render dry run requires EmbeddingGemma 2 embedder (cannot run with --allow-no-embedder)"
+                    "render dry run requires EmbeddingGemma 2 embedder (test embedder is not sufficient)"
                         .to_owned(),
                 );
             }
@@ -1447,7 +1449,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
         require_semantic_embedder: should_enable_semantic_embedder(
             live,
             category_suite || smoke_suite,
-            allow_no_embedder,
+            allow_test_embedder,
             preflight_only,
         ),
         probe_model_name: model_name,
@@ -2268,10 +2270,10 @@ fn extract_endpoint_host(endpoint: &str) -> Option<String> {
 fn should_enable_semantic_embedder(
     live: bool,
     suite_requires_embedder: bool,
-    allow_no_embedder: bool,
+    allow_test_embedder: bool,
     preflight_only: bool,
 ) -> bool {
-    (live || suite_requires_embedder) && !allow_no_embedder && !preflight_only
+    (live || suite_requires_embedder) && !allow_test_embedder && !preflight_only
 }
 
 fn usage() -> String {
