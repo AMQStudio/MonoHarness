@@ -341,6 +341,14 @@ pub struct PluginArgs {
 pub enum PluginSubcommand {
     /// List configured plugins in `monoagens.toml` and discovered built-in plugins.
     List,
+    /// Show the versioned official plugin catalog (read-only; no downloads or installs).
+    Catalog {
+        /// Locale for public copy (for example `id` or `en`); catalog default otherwise.
+        #[arg(long)]
+        locale: Option<String>,
+        /// Official catalog entry id (omit to list all entries).
+        id: Option<String>,
+    },
     /// Install one or more built-in or custom plugins into `monoagens.toml`.
     Install {
         /// Plugin id(s) to install (e.g. `telegram whatsapp web-search` or a custom id with `--command`/`--socket`).

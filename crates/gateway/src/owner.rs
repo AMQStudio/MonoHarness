@@ -1269,6 +1269,32 @@ impl GatewayOwner {
         json!({ "plugins": self.supervisor.list() })
     }
 
+    /// `marketplace.catalog`: versioned official catalog with computed approval flags.
+    pub fn marketplace_catalog(&self) -> Result<Value, AdminError> {
+        let catalog = crate::marketplace::official_catalog()
+            .map_err(|e| AdminError::server(e.to_string()))?;
+        Ok(catalog.to_query_value())
+    }
+
+    /// `marketplace.info`: one official catalog entry by canonical id,
+    /// with optional `locale` resolving beginner-friendly public copy.
+    pub fn marketplace_info(
+        &self,
+        id: &str,
+        locale: Option<&str>,
+    ) -> Result<Value, AdminError> {
+        let catalog = crate::marketplace::official_catalog()
+            .map_err(|e| AdminError::server(e.to_string()))?;
+        catalog
+            .info_query_value_for_locale(id, locale)
+            .map_err(|e| match e {
+                crate::marketplace::MarketplaceError::UnknownPlugin(_) => {
+                    AdminError::invalid_params(e.to_string())
+                }
+                _ => AdminError::server(e.to_string()),
+            })
+    }
+
     /// `plugins.start`.
     pub async fn plugins_start(&self, id: &str) -> Result<(), AdminError> {
         let outcome = self.supervisor.start(id).await?;
