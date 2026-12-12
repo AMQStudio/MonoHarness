@@ -12,7 +12,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Widget};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::config::{IconMode, MessageLayout};
+use crate::config::{IconMode, MessageLayout, MotionMode};
 use crate::core::hitmap::{HitTarget, ScrollId};
 use crate::core::overlay::OverlayId;
 use crate::core::theme::{ChromeGlyphs, render_dimmed_backdrop};
@@ -80,7 +80,12 @@ pub fn render_to_buffer(
 
     if let Some(sb_rect) = sidebar_rect {
         hit.sidebar_area = sb_rect;
-        render_sidebar(sb_rect, buf, state, &palette, hit);
+        let spinner_glyph = match state.prefs.motion {
+            MotionMode::Full => effects.spinner_glyph(MotionMode::Full),
+            MotionMode::Reduced => effects.spinner_glyph_reduced(state.turn.elapsed_ms()),
+            MotionMode::Off => effects.spinner_glyph(MotionMode::Off),
+        };
+        render_sidebar(sb_rect, buf, state, &palette, hit, spinner_glyph);
     }
 
     let feed_rect = render_main_pane(main_rect, buf, state, effects, &palette, hit);
@@ -286,6 +291,9 @@ enum SidebarRow {
         id: String,
         title: String,
         active: bool,
+        spinner: Option<String>,
+        badges: String,
+        due: Option<String>,
     },
     Plugin {
         id: String,
@@ -304,6 +312,7 @@ fn render_sidebar(
     state: &TuiAppState,
     palette: &ThemePalette,
     hit: &mut HitRegions,
+    spinner_glyph: &str,
 ) {
     if area.width < 4 || area.height < 4 {
         return;
@@ -371,13 +380,50 @@ fn render_sidebar(
         return;
     }
 
+    let fired = state.fired_promises_by_chat();
+    let fired_latest: std::collections::BTreeMap<String, u64> = fired
+        .iter()
+        .map(|(chat_id, (_, latest))| (chat_id.clone(), *latest))
+        .collect();
+    let future = state.future_promise_by_chat();
+    let busy = state.busy_chats();
+    let now_ms = state.gov.now();
+    let unmapped_fired = state.unmapped_fired_count();
     let mut rows: Vec<SidebarRow> = Vec::new();
-    rows.push(SidebarRow::Header(format!("{} CHATS", glyphs.arrow_right)));
-    for chat in crate::chat_search::visible_chats(
+    rows.push(SidebarRow::Header(format!(
+        "{} CHATS{}",
+        glyphs.arrow_right,
+        if unmapped_fired > 0 {
+            format!(" \u{25CF}{unmapped_fired}")
+        } else {
+            String::new()
+        }
+    )));
+    let mut fired_header_done = fired.is_empty();
+    for chat in crate::chat_search::visible_chats_ordered(
         &state.chats,
         &state.timelines,
         state.conv.chat_filter.as_deref(),
+        &fired_latest,
     ) {
+        if !fired_header_done && fired.contains_key(&chat.id) {
+            rows.push(SidebarRow::Header(format!(
+                "{} Perlu perhatian",
+                glyphs.arrow_right
+            )));
+            fired_header_done = true;
+        }
+        let badge_count = fired.get(&chat.id).map_or(0, |(n, _)| *n);
+        let badges = if badge_count == 0 {
+            String::new()
+        } else {
+            let circles = "\u{25CF}".repeat(badge_count.min(9));
+            if badge_count > 9 {
+                format!("{circles}+")
+            } else {
+                circles
+            }
+        };
         rows.push(SidebarRow::Chat {
             id: chat.id.clone(),
             title: if chat.pinned {
@@ -386,6 +432,11 @@ fn render_sidebar(
                 chat.title.clone()
             },
             active: chat.id == state.chats.active_chat_id,
+            spinner: busy.contains(&chat.id).then(|| spinner_glyph.to_owned()),
+            badges,
+            due: future.get(&chat.id).map(|item| {
+                crate::chat_search::due_label(item.due_ms, now_ms, state.utc_offset_minutes)
+            }),
         });
     }
     rows.push(SidebarRow::Spacer);
@@ -447,18 +498,33 @@ fn render_sidebar(
                 );
             }
             SidebarRow::Spacer => {}
-            SidebarRow::Chat { id, title, active } => {
+            SidebarRow::Chat {
+                id,
+                title,
+                active,
+                spinner,
+                badges,
+                due,
+            } => {
                 let row_rect = Rect::new(area.x, y, area.width.saturating_sub(1), 1);
                 hit.sidebar_chats.push((row_rect, id.clone()));
                 hit.hitmap
                     .record(row_rect, HitTarget::SidebarChat(id.clone()));
-                let active_prefix = format!("{} ", glyphs.pointer);
-                let prefix = if *active {
-                    active_prefix.as_str()
+                let prefix = if let Some(spin) = spinner {
+                    format!("{spin} ")
+                } else if *active {
+                    format!("{} ", glyphs.pointer)
                 } else {
-                    "  "
+                    "  ".to_owned()
                 };
-                let trunc_title = truncate_to_width(title, inner_w.saturating_sub(2));
+                let badges_w = UnicodeWidthStr::width(badges.as_str());
+                let due_w = due.as_ref().map_or(0, |d| {
+                    UnicodeWidthStr::width(d.as_str()) + 4 // " \u{25F7} " + label + trailing space
+                });
+                let title_budget = inner_w.saturating_sub(2 + badges_w + due_w);
+                let trunc_title = truncate_to_width(title, title_budget);
+                let title_w = UnicodeWidthStr::width(trunc_title.as_str());
+                let pad = inner_w.saturating_sub(2 + title_w + badges_w + due_w);
                 let row_bg = if *active {
                     palette.selection_bg
                 } else {
@@ -466,17 +532,28 @@ fn render_sidebar(
                 };
                 let row_fg = if *active { palette.accent } else { palette.fg };
                 fill_bg(buf, row_rect, row_bg, row_fg);
-                put_line(
-                    buf,
-                    y,
-                    vec![
-                        Span::styled(
-                            prefix.to_owned(),
-                            Style::default().fg(palette.accent).bg(row_bg),
-                        ),
-                        Span::styled(trunc_title, Style::default().fg(row_fg).bg(row_bg)),
-                    ],
-                );
+                let mut spans = vec![
+                    Span::styled(prefix, Style::default().fg(palette.accent).bg(row_bg)),
+                    Span::styled(trunc_title, Style::default().fg(row_fg).bg(row_bg)),
+                    Span::styled(" ".repeat(pad), Style::default().fg(row_fg).bg(row_bg)),
+                ];
+                if let Some(due_label) = due {
+                    spans.push(Span::styled(
+                        " \u{25F7} ".to_owned(),
+                        Style::default().fg(palette.accent).bg(row_bg),
+                    ));
+                    spans.push(Span::styled(
+                        format!("{due_label} "),
+                        Style::default().fg(palette.muted).bg(row_bg),
+                    ));
+                }
+                if !badges.is_empty() {
+                    spans.push(Span::styled(
+                        badges.clone(),
+                        Style::default().fg(palette.status_yellow).bg(row_bg),
+                    ));
+                }
+                put_line(buf, y, spans);
             }
             SidebarRow::Plugin {
                 id,

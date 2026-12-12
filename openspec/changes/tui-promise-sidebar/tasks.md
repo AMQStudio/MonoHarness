@@ -1,0 +1,5 @@
+- [x] 1.1 Gateway: PromiseListItem + builder + ListPromises command + promises.list RPC + tests
+- [x] 1.2 TUI: poll promises, busy set, ordering/badges/due labels, ack-on-open, toast/notify
+- [x] 1.3 Unit tests (ordering, ack, spinner modes, cap, due labels, snapshot removal)
+- [x] 1.4 PTY smoke spinner frames; full verify vs baseline
+- [x] 1.5 Commits: feat(gateway) promises.list, then feat(tui) sidebar spinner/promise ordering

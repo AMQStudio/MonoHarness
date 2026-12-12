@@ -16,13 +16,14 @@ use monoharness_tui::core::viewport::{
 use monoharness_tui::widgets::hub_frame::{
     FooterChip, FooterMode, HubFrameConfig, compute_hub_areas, render_hub_frame,
 };
-use monoharness_tui::widgets::menu_list::{MenuItem, MenuRenderConfig, MenuSelection, render_menu_list};
+use monoharness_tui::widgets::menu_list::{
+    MenuItem, MenuRenderConfig, MenuSelection, render_menu_list,
+};
 use monoharness_tui::widgets::scrollbar::render_vertical_scrollbar;
 use monoharness_tui::widgets::tab_bar::{TabBar, TabItem};
 use monoharness_tui::{
-    ChatTimelineItem, HitRegions, IconMode, LocalChatStore, MotionMode, SecretsUiSummary, SidebarMode,
-    TuiAppState,
-    TuiEffects, TuiPreferences, render_to_buffer,
+    ChatTimelineItem, HitRegions, IconMode, LocalChatStore, MotionMode, SecretsUiSummary,
+    SidebarMode, TuiAppState, TuiEffects, TuiPreferences, render_to_buffer,
 };
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
@@ -210,10 +211,7 @@ fn rendered_hub_frame_tab_bar_menu_list_and_scrollbar_record_accurate_hit_rects(
         }
     }
     assert!(found_row0, "expected ListRow(0) hit in {rail_area:?}");
-    assert!(
-        found_scrollbar,
-        "expected Scrollbar hit in {rail_area:?}"
-    );
+    assert!(found_scrollbar, "expected Scrollbar hit in {rail_area:?}");
     harness.assert_text_in_rect(rail_area, "Role 0");
 }
 
@@ -272,8 +270,7 @@ fn scrollbar_click_and_drag_project_deterministically_across_scroll_range() {
 
     // Middle click lands strictly inside (0, max_offset).
     let mid_click = mouse_click(20, track_y + track_height / 2);
-    let mid_offset =
-        offset_from_scrollbar_y(track_y, track_height, mid_click.row, total, visible);
+    let mid_offset = offset_from_scrollbar_y(track_y, track_height, mid_click.row, total, visible);
     assert!(
         mid_offset > 0 && mid_offset < max_offset,
         "mid_offset={mid_offset}"
@@ -283,8 +280,7 @@ fn scrollbar_click_and_drag_project_deterministically_across_scroll_range() {
     let mut prev = 0usize;
     for y in track_y..track_y + track_height {
         let drag_ev = mouse_drag(20, y);
-        let projected =
-            offset_from_scrollbar_y(track_y, track_height, drag_ev.row, total, visible);
+        let projected = offset_from_scrollbar_y(track_y, track_height, drag_ev.row, total, visible);
         assert!(projected >= prev && projected <= max_offset);
         prev = projected;
     }
@@ -389,7 +385,10 @@ fn help_overlay_wheel_clamps_selection_and_updates_offset() {
     }
     let h = state.ux.help.as_ref().expect("help open");
     assert!(h.sel > 0);
-    assert!(h.off > 0, "help scroll offset must advance on wheel down: {h:?}");
+    assert!(
+        h.off > 0,
+        "help scroll offset must advance on wheel down: {h:?}"
+    );
     let max_sel = h.sel;
     // Further wheel down clamps instead of overflowing past entries length.
     for _ in 0..20 {
@@ -473,7 +472,9 @@ fn model_picker_and_log_support_row_click_wheel_and_scrollbar_drag() {
             ..ModelsEntry::default()
         },
     );
-    let _ = state.catalog.open_picker(Some("openai".to_owned()), "gpt-model-00".to_owned());
+    let _ = state
+        .catalog
+        .open_picker(Some("openai".to_owned()), "gpt-model-00".to_owned());
     harness.draw_with(|area, buf| {
         render_to_buffer(area, buf, &state, &mut effects, &mut hit, 16);
     });
@@ -577,7 +578,10 @@ fn ctrl_left_toggles_sidebar_and_preserves_composer() {
     assert!(!state.sidebar_visible(120));
 
     state.handle_key_event(KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL));
-    assert!(state.sidebar_visible(120), "Ctrl+Left opens the pinned sidebar");
+    assert!(
+        state.sidebar_visible(120),
+        "Ctrl+Left opens the pinned sidebar"
+    );
     assert_eq!(state.composer.text, "draft text");
     assert_eq!(state.composer.cursor, cursor_before);
     let (shown, _) = render_sidebar_probe(&state);
@@ -613,8 +617,14 @@ fn edge_hover_reveals_overlay_then_hides_without_stealing_focus() {
         !during.contains("(none installed)offline"),
         "hover sidebar must clear underlying glyphs, not bleed through: {during}"
     );
-    assert!(during.contains("drop a file"), "main pane stays visible beside overlay: {during}");
-    assert_eq!(hit_during.chat_area.width, 90, "hover pushes like the pinned toggle (120 - 30 sidebar)");
+    assert!(
+        during.contains("drop a file"),
+        "main pane stays visible beside overlay: {during}"
+    );
+    assert_eq!(
+        hit_during.chat_area.width, 90,
+        "hover pushes like the pinned toggle (120 - 30 sidebar)"
+    );
     assert_eq!(state.composer.text, "keep me");
 
     state.handle_mouse_event(mouse_moved(80, 5), &hit_during, viewport);
@@ -654,7 +664,11 @@ fn terminal_colors_override_only_terminal_preset() {
     );
     assert_eq!(palette.bg, Color::Rgb(250, 249, 246));
     assert_eq!(palette.fg, Color::Rgb(10, 20, 30));
-    assert_eq!(palette.dim, Color::DarkGray, "light terminal bg keeps dim readable");
+    assert_eq!(
+        palette.dim,
+        Color::DarkGray,
+        "light terminal bg keeps dim readable"
+    );
     assert_eq!(palette.accent, Color::White, "non fg/bg tokens stay ANSI");
 
     let dark = monoharness_tui::theme::ThemePalette::for_preset_with_terminal_and_no_color(
@@ -662,7 +676,11 @@ fn terminal_colors_override_only_terminal_preset() {
         Some(queried),
         false,
     );
-    assert_ne!(dark.bg, Color::Rgb(250, 249, 246), "named presets ignore queried colors");
+    assert_ne!(
+        dark.bg,
+        Color::Rgb(250, 249, 246),
+        "named presets ignore queried colors"
+    );
 }
 
 fn mouse_down_right(col: u16, row: u16) -> MouseEvent {
@@ -701,14 +719,27 @@ fn right_click_chat_row_opens_clamped_menu() {
     let row = sidebar_row(&hit, &second_id);
 
     state.handle_mouse_event(mouse_down_right(row.x + 2, row.y), &hit, viewport);
-    let menu = state.context_menu.as_ref().expect("menu opens on right-click");
+    let menu = state
+        .context_menu
+        .as_ref()
+        .expect("menu opens on right-click");
     assert_eq!(menu.chat_id, second_id);
     assert_eq!(menu.selected, 0);
     let rect = monoharness_tui::context_menu::menu_rect(menu, viewport);
     assert!(rect.right() <= viewport.right() && rect.bottom() <= viewport.bottom());
     let (text, _) = render_sidebar_probe(&state);
-    assert!(text.contains("Export Conversation") && text.contains("Fork") && text.contains("Rename") && text.contains("Copy Conversation") && text.contains("Delete chat"), "{text}");
-    assert!(text.contains("Second chat") && text.contains("Enter select"), "boxed title + footer hint: {text}");
+    assert!(
+        text.contains("Export Conversation")
+            && text.contains("Fork")
+            && text.contains("Rename")
+            && text.contains("Copy Conversation")
+            && text.contains("Delete chat"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Second chat") && text.contains("Enter select"),
+        "boxed title + footer hint: {text}"
+    );
 
     // Pure geometry: anchor in the extreme bottom-right corner still clamps fully inside.
     let corner = monoharness_tui::context_menu::ChatContextMenu::new(
@@ -720,7 +751,10 @@ fn right_click_chat_row_opens_clamped_menu() {
     let corner_rect = monoharness_tui::context_menu::menu_rect(&corner, viewport);
     assert_eq!(corner_rect.right(), 120);
     assert_eq!(corner_rect.bottom(), 24);
-    assert!(corner_rect.x < 119 && corner_rect.y < 23, "flipped inside: {corner_rect:?}");
+    assert!(
+        corner_rect.x < 119 && corner_rect.y < 23,
+        "flipped inside: {corner_rect:?}"
+    );
 }
 
 #[test]
@@ -755,17 +789,28 @@ fn context_menu_delete_cancel_deletes_nothing() {
     let row = sidebar_row(&hit, &second_id);
 
     state.handle_mouse_event(mouse_down_right(row.x + 2, row.y), &hit, viewport);
-    for _ in 0..4 { state.handle_key_event(key_press(KeyCode::Down, KeyModifiers::NONE)); }
+    for _ in 0..4 {
+        state.handle_key_event(key_press(KeyCode::Down, KeyModifiers::NONE));
+    }
     state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
     let menu = state.context_menu.as_ref().expect("confirm step opens");
-    assert_eq!(menu.mode, monoharness_tui::context_menu::ContextMenuMode::ConfirmDelete);
-    assert_eq!(menu.selected, 1, "Cancel is preselected so stray Enter cannot delete");
+    assert_eq!(
+        menu.mode,
+        monoharness_tui::context_menu::ContextMenuMode::ConfirmDelete
+    );
+    assert_eq!(
+        menu.selected, 1,
+        "Cancel is preselected so stray Enter cannot delete"
+    );
     let (text, _) = render_sidebar_probe(&state);
     assert!(text.contains("Delete \"Second chat\"?"), "{text}");
 
     state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
     assert!(state.context_menu.is_none());
-    assert!(state.chats.chats.iter().any(|c| c.id == second_id), "cancel leaves chat intact");
+    assert!(
+        state.chats.chats.iter().any(|c| c.id == second_id),
+        "cancel leaves chat intact"
+    );
 }
 
 #[test]
@@ -778,7 +823,9 @@ fn context_menu_confirm_delete_removes_chat_via_existing_flow() {
     let chat_count = state.chats.chats.len();
 
     state.handle_mouse_event(mouse_down_right(row.x + 2, row.y), &hit, viewport);
-    for _ in 0..4 { state.handle_key_event(key_press(KeyCode::Down, KeyModifiers::NONE)); }
+    for _ in 0..4 {
+        state.handle_key_event(key_press(KeyCode::Down, KeyModifiers::NONE));
+    }
     state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
     state.handle_key_event(key_press(KeyCode::Up, KeyModifiers::NONE));
     assert_eq!(state.context_menu.as_ref().expect("menu").selected, 0);
@@ -786,7 +833,10 @@ fn context_menu_confirm_delete_removes_chat_via_existing_flow() {
 
     assert!(state.context_menu.is_none());
     assert_eq!(state.chats.chats.len(), chat_count - 1);
-    assert!(!state.chats.chats.iter().any(|c| c.id == second_id), "deleted via conv_delete_chat");
+    assert!(
+        !state.chats.chats.iter().any(|c| c.id == second_id),
+        "deleted via conv_delete_chat"
+    );
     assert_eq!(state.chats.active_chat_id, first_id);
 }
 
@@ -803,16 +853,27 @@ fn context_menu_rename_inline_edit_commit_and_esc_backout() {
     let row = sidebar_row(&hit, &second_id);
 
     state.handle_mouse_event(mouse_down_right(row.x + 2, row.y), &hit, viewport);
-    for _ in 0..2 { state.handle_key_event(key_press(KeyCode::Down, KeyModifiers::NONE)); }
+    for _ in 0..2 {
+        state.handle_key_event(key_press(KeyCode::Down, KeyModifiers::NONE));
+    }
     state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
     let menu = state.context_menu.as_ref().expect("rename editor opens");
-    assert_eq!(menu.mode, monoharness_tui::context_menu::ContextMenuMode::EditTitle);
+    assert_eq!(
+        menu.mode,
+        monoharness_tui::context_menu::ContextMenuMode::EditTitle
+    );
     assert_eq!(menu.editor.as_ref().expect("editor").value, "Second chat");
 
     // Esc backs out to the item list without renaming.
     state.handle_key_event(key_press(KeyCode::Esc, KeyModifiers::NONE));
-    let menu = state.context_menu.as_ref().expect("menu stays after edit Esc");
-    assert_eq!(menu.mode, monoharness_tui::context_menu::ContextMenuMode::Items);
+    let menu = state
+        .context_menu
+        .as_ref()
+        .expect("menu stays after edit Esc");
+    assert_eq!(
+        menu.mode,
+        monoharness_tui::context_menu::ContextMenuMode::Items
+    );
 
     state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
     for ch in " II".chars() {
@@ -820,10 +881,18 @@ fn context_menu_rename_inline_edit_commit_and_esc_backout() {
     }
     state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
     assert!(state.context_menu.is_none());
-    let renamed = state.chats.chats.iter().find(|c| c.id == second_id).expect("chat exists");
+    let renamed = state
+        .chats
+        .chats
+        .iter()
+        .find(|c| c.id == second_id)
+        .expect("chat exists");
     assert_eq!(renamed.title, "Second chat II");
     assert!(renamed.title_locked);
-    assert_eq!(state.composer.text, "draft", "composer draft untouched by menu flows");
+    assert_eq!(
+        state.composer.text, "draft",
+        "composer draft untouched by menu flows"
+    );
     assert_eq!(state.chats.active_chat_id, first_id);
 }
 
@@ -860,7 +929,10 @@ fn context_menu_suppresses_hover_and_right_click_gating() {
     let row = sidebar_row(&hit, &second_id);
     state.open_help();
     state.handle_mouse_event(mouse_down_right(row.x + 2, row.y), &hit, viewport);
-    assert!(state.context_menu.is_none(), "modal keeps sole pointer ownership");
+    assert!(
+        state.context_menu.is_none(),
+        "modal keeps sole pointer ownership"
+    );
 }
 
 #[test]
@@ -872,14 +944,26 @@ fn shift_arrows_cycle_chats_with_wrap_and_keep_draft() {
     }
     let shift = KeyModifiers::SHIFT;
     state.handle_key_event(KeyEvent::new(KeyCode::Down, shift));
-    assert_eq!(state.chats.active_chat_id, second_id, "Shift+Down next chat");
+    assert_eq!(
+        state.chats.active_chat_id, second_id,
+        "Shift+Down next chat"
+    );
     state.handle_key_event(KeyEvent::new(KeyCode::Down, shift));
-    assert_eq!(state.chats.active_chat_id, first_id, "Shift+Down wraps to first");
+    assert_eq!(
+        state.chats.active_chat_id, first_id,
+        "Shift+Down wraps to first"
+    );
     state.handle_key_event(KeyEvent::new(KeyCode::Up, shift));
-    assert_eq!(state.chats.active_chat_id, second_id, "Shift+Up wraps to last");
+    assert_eq!(
+        state.chats.active_chat_id, second_id,
+        "Shift+Up wraps to last"
+    );
     state.handle_key_event(KeyEvent::new(KeyCode::Up, shift));
     assert_eq!(state.chats.active_chat_id, first_id);
-    assert_eq!(state.composer.text, "draft", "composer draft preserved across switches");
+    assert_eq!(
+        state.composer.text, "draft",
+        "composer draft preserved across switches"
+    );
 }
 
 #[test]
@@ -894,17 +978,29 @@ fn shift_delete_arms_delete_confirm_only_with_sidebar_open() {
 
     // Shift+Delete with sidebar open arms the existing confirm for the active chat.
     state.handle_key_event(KeyEvent::new(KeyCode::Delete, shift));
-    assert_eq!(state.conv.delete_confirm.as_deref(), Some(first_id.as_str()));
+    assert_eq!(
+        state.conv.delete_confirm.as_deref(),
+        Some(first_id.as_str())
+    );
     state.handle_key_event(key_press(KeyCode::Char('n'), KeyModifiers::NONE));
     assert!(state.conv.delete_confirm.is_none());
-    assert!(state.chats.chats.iter().any(|c| c.id == first_id), "n keeps the chat");
+    assert!(
+        state.chats.chats.iter().any(|c| c.id == first_id),
+        "n keeps the chat"
+    );
 
     // Confirm with y deletes through the existing flow.
     state.handle_key_event(KeyEvent::new(KeyCode::Delete, shift));
     state.handle_key_event(key_press(KeyCode::Char('y'), KeyModifiers::NONE));
-    assert!(!state.chats.chats.iter().any(|c| c.id == first_id), "y deletes the active chat");
+    assert!(
+        !state.chats.chats.iter().any(|c| c.id == first_id),
+        "y deletes the active chat"
+    );
     assert!(state.chats.chats.iter().any(|c| c.id == second_id));
-    assert_eq!(state.chats.active_chat_id, second_id, "existing fallback applies");
+    assert_eq!(
+        state.chats.active_chat_id, second_id,
+        "existing fallback applies"
+    );
 }
 
 #[test]
@@ -916,16 +1012,28 @@ fn sidebar_nav_keys_are_inert_when_closed_or_modal_open() {
     state.prefs.sidebar = SidebarMode::Closed;
     state.sidebar_hover = false;
     state.handle_key_event(KeyEvent::new(KeyCode::Down, shift));
-    assert_eq!(state.chats.active_chat_id, first_id, "closed sidebar: no chat switching");
+    assert_eq!(
+        state.chats.active_chat_id, first_id,
+        "closed sidebar: no chat switching"
+    );
     state.handle_key_event(KeyEvent::new(KeyCode::Delete, shift));
-    assert!(state.conv.delete_confirm.is_none(), "closed sidebar: Shift+Delete is a no-op");
+    assert!(
+        state.conv.delete_confirm.is_none(),
+        "closed sidebar: Shift+Delete is a no-op"
+    );
 
     state.prefs.sidebar = SidebarMode::Open;
     state.open_help();
     state.handle_key_event(KeyEvent::new(KeyCode::Down, shift));
-    assert_eq!(state.chats.active_chat_id, first_id, "modal open: keys belong to the modal");
+    assert_eq!(
+        state.chats.active_chat_id, first_id,
+        "modal open: keys belong to the modal"
+    );
     state.handle_key_event(KeyEvent::new(KeyCode::Delete, shift));
-    assert!(state.conv.delete_confirm.is_none(), "modal open: no delete arming");
+    assert!(
+        state.conv.delete_confirm.is_none(),
+        "modal open: no delete arming"
+    );
 }
 
 #[test]
@@ -937,7 +1045,10 @@ fn capability_cards_render_cleanly_without_stray_bracket_lines() {
         ("running", ""),
         ("done", "registered preset workspace"),
         ("held", "waiting for approval"),
-        ("refused", "UNKNOWN_PLUGIN: plugin 'nope' is not registered yet"),
+        (
+            "refused",
+            "UNKNOWN_PLUGIN: plugin 'nope' is not registered yet",
+        ),
     ] {
         state.push_timeline_item(
             &active_id,
@@ -967,11 +1078,20 @@ fn capability_cards_render_cleanly_without_stray_bracket_lines() {
                 "width {width}: bracket-prefixed card line {line:?}\n{text}"
             );
         }
-        assert!(text.contains("UNKNOWN_PLUGIN"), "refusal detail surfaced on card at width {width}\n{text}");
+        assert!(
+            text.contains("UNKNOWN_PLUGIN"),
+            "refusal detail surfaced on card at width {width}\n{text}"
+        );
         for status in ["(running)", "(done)", "(held)", "(refused)"] {
-            assert!(text.contains(status), "width {width}: missing {status}\n{text}");
+            assert!(
+                text.contains(status),
+                "width {width}: missing {status}\n{text}"
+            );
         }
-        assert!(text.contains("system.plugin_manage"), "width {width}\n{text}");
+        assert!(
+            text.contains("system.plugin_manage"),
+            "width {width}\n{text}"
+        );
     }
 }
 
@@ -995,9 +1115,18 @@ fn chat_scrollbar_only_drawn_when_content_overflows() {
     harness.draw_with(|area, buf| {
         render_to_buffer(area, buf, &state, &mut effects, &mut hit, 16);
     });
-    assert!(hit.chat_total_lines <= hit.chat_visible_lines, "fixture fits viewport");
-    assert!(hit.chat_scrollbar.is_none(), "no scrollbar hit region when nothing to scroll");
-    assert!(!harness.buffer_text().contains('█'), "no thumb drawn when content fits");
+    assert!(
+        hit.chat_total_lines <= hit.chat_visible_lines,
+        "fixture fits viewport"
+    );
+    assert!(
+        hit.chat_scrollbar.is_none(),
+        "no scrollbar hit region when nothing to scroll"
+    );
+    assert!(
+        !harness.buffer_text().contains('█'),
+        "no thumb drawn when content fits"
+    );
     assert!(
         hit.hitmap.scrollbar_at(79, 5).is_none(),
         "no invisible scrollbar hit target at the right edge"
@@ -1022,7 +1151,10 @@ fn chat_scrollbar_only_drawn_when_content_overflows() {
         harness.draw_with(|area, buf| {
             render_to_buffer(area, buf, state, &mut effects, &mut hit, 16);
         });
-        assert!(hit.chat_scrollbar.is_some(), "scrollbar present on overflow");
+        assert!(
+            hit.chat_scrollbar.is_some(),
+            "scrollbar present on overflow"
+        );
         harness
             .buffer_text()
             .lines()
@@ -1034,7 +1166,10 @@ fn chat_scrollbar_only_drawn_when_content_overflows() {
     let top = thumb_row(&state);
     state.chat_scroll = 30;
     let mid = thumb_row(&state);
-    assert!(mid > top, "thumb moves down with scroll offset (top={top} mid={mid})");
+    assert!(
+        mid > top,
+        "thumb moves down with scroll offset (top={top} mid={mid})"
+    );
 }
 
 #[test]
@@ -1049,7 +1184,13 @@ fn context_menu_items_order_and_delete_danger_style() {
     );
     assert_eq!(
         menu.item_labels(),
-        ["Export Conversation", "Fork", "Rename", "Copy Conversation", "Delete chat"]
+        [
+            "Export Conversation",
+            "Fork",
+            "Rename",
+            "Copy Conversation",
+            "Delete chat"
+        ]
     );
     let viewport = Rect::new(0, 0, 120, 24);
     let palette = monoharness_tui::theme::ThemePalette::for_preset_with_no_color(
@@ -1063,10 +1204,22 @@ fn context_menu_items_order_and_delete_danger_style() {
     harness.draw_with(|area, buf| {
         monoharness_tui::context_menu::render_context_menu(area, buf, &menu, &palette, &mut hit);
     });
-    let delete_cell = harness.buffer().cell((rects[4].x + 2, rects[4].y)).expect("delete row cell");
-    assert_eq!(delete_cell.fg, palette.status_red, "Delete row is danger-styled");
-    let export_cell = harness.buffer().cell((rects[0].x + 2, rects[0].y)).expect("export row cell");
-    assert_ne!(export_cell.fg, palette.status_red, "Export row is not danger-styled");
+    let delete_cell = harness
+        .buffer()
+        .cell((rects[4].x + 2, rects[4].y))
+        .expect("delete row cell");
+    assert_eq!(
+        delete_cell.fg, palette.status_red,
+        "Delete row is danger-styled"
+    );
+    let export_cell = harness
+        .buffer()
+        .cell((rects[0].x + 2, rects[0].y))
+        .expect("export row cell");
+    assert_ne!(
+        export_cell.fg, palette.status_red,
+        "Export row is not danger-styled"
+    );
 }
 
 #[test]
@@ -1097,14 +1250,20 @@ fn context_menu_export_writes_markdown_file() {
     assert_eq!(files.len(), 1, "exactly one deterministic export file");
     let path = files[0].path();
     let name = path.file_name().unwrap().to_string_lossy();
-    assert!(name.ends_with(".md") && name.contains("second"), "deterministic slug name: {name}");
+    assert!(
+        name.ends_with(".md") && name.contains("second"),
+        "deterministic slug name: {name}"
+    );
     let content = std::fs::read_to_string(&path).expect("export readable");
     assert!(content.contains("# Second chat"), "{content}");
     assert!(content.contains("exportable hello"), "{content}");
     let expected = monoharness_tui::chat_search::export_markdown(
         "Second chat",
         &state.gateway_cfg.soul.name,
-        state.timelines.get(&second_id).map_or(&[][..], Vec::as_slice),
+        state
+            .timelines
+            .get(&second_id)
+            .map_or(&[][..], Vec::as_slice),
     );
     assert_eq!(content, expected);
 }
@@ -1130,7 +1289,10 @@ fn context_menu_fork_is_independent_copy() {
     state.handle_key_event(key_press(KeyCode::Down, KeyModifiers::NONE));
     state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
     assert!(state.context_menu.is_none());
-    assert_eq!(state.chats.active_chat_id, first_id, "source active chat stays active");
+    assert_eq!(
+        state.chats.active_chat_id, first_id,
+        "source active chat stays active"
+    );
 
     let fork = state
         .chats
@@ -1139,7 +1301,10 @@ fn context_menu_fork_is_independent_copy() {
         .find(|c| c.title == "Second chat (fork)")
         .expect("fork chat created")
         .clone();
-    assert_eq!(state.timelines.get(&fork.id).map_or(0, Vec::len), source_timeline_len);
+    assert_eq!(
+        state.timelines.get(&fork.id).map_or(0, Vec::len),
+        source_timeline_len
+    );
 
     let fork_id = fork.id.clone();
     state.chats.rename_chat(&fork_id, "Mutated fork");
@@ -1153,9 +1318,17 @@ fn context_menu_fork_is_independent_copy() {
         },
     );
     assert!(state.chats.delete_chat(&fork_id));
-    let source = state.chats.chats.iter().find(|c| c.id == second_id).expect("source intact");
+    let source = state
+        .chats
+        .chats
+        .iter()
+        .find(|c| c.id == second_id)
+        .expect("source intact");
     assert_eq!(source.title, "Second chat");
-    assert_eq!(state.timelines.get(&second_id).map_or(0, Vec::len), source_timeline_len);
+    assert_eq!(
+        state.timelines.get(&second_id).map_or(0, Vec::len),
+        source_timeline_len
+    );
 }
 
 #[test]
@@ -1174,7 +1347,10 @@ fn context_menu_copy_returns_export_text_action() {
     let expected = monoharness_tui::chat_search::export_markdown(
         "Second chat",
         &state.gateway_cfg.soul.name,
-        state.timelines.get(&second_id).map_or(&[][..], Vec::as_slice),
+        state
+            .timelines
+            .get(&second_id)
+            .map_or(&[][..], Vec::as_slice),
     );
     let viewport = Rect::new(0, 0, 120, 24);
     let (_, hit) = render_sidebar_probe(&state);
@@ -1186,7 +1362,9 @@ fn context_menu_copy_returns_export_text_action() {
     let actions = state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
     assert!(state.context_menu.is_none());
     assert!(
-        actions.iter().any(|a| matches!(a, monoharness_tui::AppAction::CopyToClipboard(t) if *t == expected)),
+        actions
+            .iter()
+            .any(|a| matches!(a, monoharness_tui::AppAction::CopyToClipboard(t) if *t == expected)),
         "copy action carries the export text: {actions:?}"
     );
 }
@@ -1229,7 +1407,10 @@ fn reset_modal_typed_confirmation_gating_and_cancel_preserves_draft() {
     // Default scope is Your Data; Enter opens its confirm stage.
     state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
     let modal = state.reset_modal.as_ref().expect("modal open");
-    assert_eq!(modal.stage, monoharness_tui::reset_modal::ResetStage::Confirm);
+    assert_eq!(
+        modal.stage,
+        monoharness_tui::reset_modal::ResetStage::Confirm
+    );
     assert_eq!(modal.required_confirmation().as_deref(), Some("YOUR DATA"));
     assert!(!modal.can_submit(), "empty typed text cannot submit");
 
@@ -1238,8 +1419,15 @@ fn reset_modal_typed_confirmation_gating_and_cancel_preserves_draft() {
     // Wrong full text stays inert on Enter.
     type_chars(&mut state, "X");
     let actions = state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(state.reset_modal.is_some(), "modal stays open on inert submit");
-    assert!(!actions.iter().any(|a| matches!(a, monoharness_tui::AppAction::Reset(_))));
+    assert!(
+        state.reset_modal.is_some(),
+        "modal stays open on inert submit"
+    );
+    assert!(
+        !actions
+            .iter()
+            .any(|a| matches!(a, monoharness_tui::AppAction::Reset(_)))
+    );
 
     // Fix the text (backspace the X, type A) and submit emits exactly one Forget.
     state.handle_key_event(key_press(KeyCode::Backspace, KeyModifiers::NONE));
@@ -1273,7 +1461,10 @@ fn reset_modal_person_flow_and_forged_success_local_chat_rules() {
     // Your Data default -> Down to person scope -> Persons list.
     state.handle_key_event(key_press(KeyCode::Down, KeyModifiers::NONE));
     state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
-    assert_eq!(state.reset_modal.as_ref().unwrap().stage, monoharness_tui::reset_modal::ResetStage::Persons);
+    assert_eq!(
+        state.reset_modal.as_ref().unwrap().stage,
+        monoharness_tui::reset_modal::ResetStage::Persons
+    );
     state.handle_key_event(key_press(KeyCode::Down, KeyModifiers::NONE));
     let actions = state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
     assert!(
@@ -1292,16 +1483,26 @@ fn reset_modal_person_flow_and_forged_success_local_chat_rules() {
     // Successful per-person wipe: local chats untouched.
     state.apply_reset_forged(
         "person",
-        Ok(monoharness_tui::reset_modal::ResetForgetReport { erased_events: 5, epoch: 1 }),
+        Ok(monoharness_tui::reset_modal::ResetForgetReport {
+            erased_events: 5,
+            epoch: 1,
+        }),
     );
     assert!(state.reset_modal.is_none());
-    assert_eq!(state.chats.chats.len(), chats_before, "per-person wipe leaves local chats");
+    assert_eq!(
+        state.chats.chats.len(),
+        chats_before,
+        "per-person wipe leaves local chats"
+    );
 
     // Successful Your Data wipe: local chats cleared to one fresh chat.
     open_reset_with_data(&mut state);
     state.apply_reset_forged(
         "yours",
-        Ok(monoharness_tui::reset_modal::ResetForgetReport { erased_events: 9, epoch: 2 }),
+        Ok(monoharness_tui::reset_modal::ResetForgetReport {
+            erased_events: 9,
+            epoch: 2,
+        }),
     );
     assert_eq!(state.chats.chats.len(), 1, "yours wipe clears local chats");
     assert!(state.timelines.is_empty() || state.timelines.values().all(|t| t.is_empty()));
@@ -1315,7 +1516,10 @@ fn reset_modal_paste_routes_to_typed_input_not_composer() {
     open_reset_with_data(&mut state);
     state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
     state.handle_paste("YOUR DATA");
-    assert_eq!(state.composer.text, "composer", "paste must not leak into composer");
+    assert_eq!(
+        state.composer.text, "composer",
+        "paste must not leak into composer"
+    );
     assert_eq!(state.reset_modal.as_ref().unwrap().typed.value, "YOUR DATA");
     assert!(state.reset_modal.as_ref().unwrap().can_submit());
 }
@@ -1328,13 +1532,28 @@ fn greeting_hero_renders_only_on_empty_timeline() {
     let expected = state.greeting.clone();
     assert!(!expected.is_empty());
     assert!(monoharness_tui::greeting::hero_visible(&expected, 80, 24));
-    assert!(!monoharness_tui::greeting::hero_visible(&expected, 20, 24), "below width threshold");
-    assert!(!monoharness_tui::greeting::hero_visible(&expected, 80, 8), "below height threshold");
-    assert!(!monoharness_tui::greeting::hero_visible("", 80, 24), "no greeting injected");
+    assert!(
+        !monoharness_tui::greeting::hero_visible(&expected, 20, 24),
+        "below width threshold"
+    );
+    assert!(
+        !monoharness_tui::greeting::hero_visible(&expected, 80, 8),
+        "below height threshold"
+    );
+    assert!(
+        !monoharness_tui::greeting::hero_visible("", 80, 24),
+        "no greeting injected"
+    );
 
     let (with_hero, _) = render_sidebar_probe(&state);
-    assert!(with_hero.contains(&expected), "greeting rendered on empty chat:\n{with_hero}");
-    assert!(with_hero.contains('⣿'), "symbol glyphs rendered:\n{with_hero}");
+    assert!(
+        with_hero.contains(&expected),
+        "greeting rendered on empty chat:\n{with_hero}"
+    );
+    assert!(
+        with_hero.contains('⣿'),
+        "symbol glyphs rendered:\n{with_hero}"
+    );
 
     let active_id = state.chats.active_chat_id.clone();
     state.push_timeline_item(
@@ -1347,6 +1566,75 @@ fn greeting_hero_renders_only_on_empty_timeline() {
         },
     );
     let (after, _) = render_sidebar_probe(&state);
-    assert!(!after.contains(&expected), "hero gone after first message:\n{after}");
-    assert!(!after.contains('⣿'), "symbol gone after first message:\n{after}");
+    assert!(
+        !after.contains(&expected),
+        "hero gone after first message:\n{after}"
+    );
+    assert!(
+        !after.contains('⣿'),
+        "symbol gone after first message:\n{after}"
+    );
+}
+
+#[test]
+fn sidebar_promise_badges_spinner_and_ack() {
+    use monoharness_gateway::PromiseListItem;
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let mut state = make_app_state(&dir);
+    state.chats.create_chat(Some("Beta"));
+    state.chats.chats[0].title = "Alpha".to_owned();
+    state.chats.chats[1].title = "Beta".to_owned();
+    let place_beta = state.chats.chats[1].place_id.clone();
+    let place_alpha = state.chats.chats[0].place_id.clone();
+    const NOW: u64 = 1_800_000_000_000;
+    state.gov.now_ms = NOW;
+    let mk = |id: &str, due_ms: u64, overdue: bool, places: Vec<String>| PromiseListItem {
+        id: id.to_owned(),
+        due_ms,
+        expiry_ms: due_ms + 999_000,
+        overdue,
+        due_woken: overdue,
+        places,
+        people: vec!["owner".to_owned()],
+        condition: "kirim laporan".to_owned(),
+    };
+    state.promises = vec![
+        mk("p-fired", NOW - 1_000, true, vec![place_beta]),
+        mk("p-future", NOW + 3 * 86_400_000, false, vec![place_alpha]),
+        mk(
+            "p-unmapped",
+            NOW - 500,
+            true,
+            vec!["nowhere-room".to_owned()],
+        ),
+    ];
+
+    state.prefs.sidebar = SidebarMode::Open;
+    state.turn.begin(&state.chats.chats[1].id.clone());
+    let (text, _) = render_sidebar_probe(&state);
+    assert!(
+        text.contains("Perlu perhatian"),
+        "fired group header:\n{text}"
+    );
+    assert!(text.contains('●'), "fired badges rendered:\n{text}");
+    assert!(text.contains('◷'), "future due glyph rendered:\n{text}");
+    assert!(text.contains('⠋'), "busy chat spinner glyph:\n{text}");
+    let beta_line = text.find("Beta").expect("beta row");
+    let alpha_line = text.find("Alpha").expect("alpha row");
+    assert!(
+        beta_line < alpha_line,
+        "fired chat pinned above others:\n{text}"
+    );
+
+    let beta_id = state.chats.chats[1].id.clone();
+    state.ack_promises_for_chat(&beta_id);
+    let (after, _) = render_sidebar_probe(&state);
+    assert!(
+        !after.contains("Perlu perhatian"),
+        "ack clears fired group (unmapped stays on header):\n{after}"
+    );
+    assert!(
+        after.contains('◷'),
+        "future link persists after ack:\n{after}"
+    );
 }

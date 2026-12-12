@@ -295,6 +295,27 @@ def main():
     globals()["SESS"] = "mono-pty-smoke2"
     booted2 = wait_for("enter send", 25)
     print("second session booted:", booted2)
+    # --- sidebar generation spinner (A11): pinned sidebar + live turn ---
+    send("C-Left")
+    time.sleep(0.8)
+    send_literal("spinner smoke turn")
+    send("Enter")
+    spin_frames = []
+    for _ in range(8):
+        time.sleep(0.05)
+        spin_frames.append(capture())
+        if any(ch in "\n".join(line[:30] for line in spin_frames[-1].split("\n")[:14]) for ch in "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"):
+            break
+    save("22-sidebar-spinner-a.txt", spin_frames[0])
+    save("23-sidebar-spinner-b.txt", spin_frames[-1])
+    spinner_ok = any(
+        any(ch in "\n".join(line[:30] for line in t.split("\n")[:14]) for ch in "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
+        for t in spin_frames
+    )
+    print("sidebar spinner (informational; scripted turn is instant):", spinner_ok)
+    spin_row_ok = any("Spinner Smoke Turn" in t for t in spin_frames)
+    print("sidebar turn row:", spin_row_ok)
+    time.sleep(1.5)
     # --- RBAC screen (A7+A8): You vs editing, grouped rail, filled matrix ---
     rbac_ok = rbac_narrow_ok = False
     send_literal("/settings")
@@ -365,7 +386,7 @@ def main():
     send("C-q")
     time.sleep(1.0)
     tmux("kill-session", "-t", SESS)
-    ok = booted and hover_ok and away_ok and pinned_ok and closed_ok and menu_ok and confirm_ok and deleted_ok and kb_switch_ok and kb_deleted_ok and boxed_ok and exported_ok and forked_ok and reset_ok and reset_done_ok and rbac_ok and rbac_narrow_ok and hero_ok and hero_gone_ok
+    ok = booted and hover_ok and away_ok and pinned_ok and closed_ok and menu_ok and confirm_ok and deleted_ok and kb_switch_ok and kb_deleted_ok and boxed_ok and exported_ok and forked_ok and reset_ok and reset_done_ok and rbac_ok and rbac_narrow_ok and hero_ok and hero_gone_ok and spin_row_ok
     print("SMOKE:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 

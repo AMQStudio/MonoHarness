@@ -1,16 +1,16 @@
-
-
-
-
-                               ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣠⣤⣴⣶⣶⣶⣤⣤⣀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣠⣤⣴⣶⣶⣶⣤⣄⡀⠀⠀⠀
-                               ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣠⣴⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣦⣄⠀⠀⠀⠀⠀⠀⠀⠀⢀⣤⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷⣄⠀
-                               ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣠⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷⣄⠀⠀⠀⠀⣀⣴⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷
-                               ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣠⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷⣄⣠⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
-                               ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣴⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+ + Mono  •                   │                                                                    spinner smoke turn
+ ────────────────────────────│
+ » CHATS                     │ Model call failed (invalid_output): scripted model provider queue exhausted with no
+ › Spinner Smoke Turn        │ fallback. See /log.
+                             │
+ ¤ PLUGINS                   │
+   (none installed)          │
+                             │
+                             │
                           ╭ Reset memory ────────────────────────────────────────────────────╮
                           │What should Mono forget? Erasure is permanent.                    │
                           │                                                                  │
-                          │  All — 8 events                                                  │
+                          │  All — 12 events                                                 │
                           │❯ Your Data — …                                                   │
                           │  A person's data — choose who                                    │
                           │                                                                  │
@@ -18,13 +18,13 @@
                           │                                                                  │
                           │↑↓ navigate · Enter select · Esc close                            │
                           ╰──────────────────────────────────────────────────────────────────╯
-
-
-
-
-
- ● scripted-smoke · ◆ Valve: enforcing ── 0% · » New Chat
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- > Message Mono or type / for commands…
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- esc clear · enter send · shift+enter newline · / commands · ctrl+k palette · ctrl+b/ctrl+left sidebar
+                             │
+                             │
+                             │
+                             │
+                             │
+                             │ ● scripted-smoke · ◆ Valve: enforcing ── 0% · » Spinner Smoke Turn
+                             │──────────────────────────────────────────────────────────────────────────────────────────
+                             │ > Message Mono or type / for commands…
+                             │──────────────────────────────────────────────────────────────────────────────────────────
+                             │ esc clear · enter send · shift+enter newline · / commands · ctrl+k palette · ctrl+b/ctrl…

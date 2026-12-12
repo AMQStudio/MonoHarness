@@ -46,6 +46,13 @@ impl TuiEffects {
         self.shimmer_phase = self.shimmer_phase.wrapping_add(1);
     }
 
+    /// Reduced-motion spinner: frame swaps at most once per second.
+    #[must_use]
+    pub fn spinner_glyph_reduced(&self, elapsed_ms: u64) -> &'static str {
+        let idx = ((elapsed_ms / 1000) as usize) % BRAILLE_FRAMES.len();
+        BRAILLE_FRAMES[idx]
+    }
+
     /// Returns the current braille spinner glyph (or static glyph when motion is `Off`).
     #[must_use]
     pub fn spinner_glyph(&self, motion: MotionMode) -> &'static str {
@@ -68,8 +75,10 @@ impl TuiEffects {
             MotionMode::Off => return,
         };
         let timer = EffectTimer::from_ms(ms, Interpolation::CubicOut);
-        self.manager
-            .add_unique_effect(EffectKey::MessageFadeIn, fx::fade_from_fg(palette.dim, timer));
+        self.manager.add_unique_effect(
+            EffectKey::MessageFadeIn,
+            fx::fade_from_fg(palette.dim, timer),
+        );
     }
 
     /// Triggers a `120 ms` modal dissolve-in effect.
@@ -149,5 +158,22 @@ impl TuiEffects {
             style = style.add_modifier(Modifier::BOLD);
         }
         style
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reduced_spinner_swaps_once_per_second() {
+        let fx = TuiEffects::new();
+        assert_eq!(fx.spinner_glyph_reduced(0), "\u{280B}");
+        assert_eq!(fx.spinner_glyph_reduced(999), "\u{280B}");
+        assert_eq!(fx.spinner_glyph_reduced(1_000), "\u{2819}");
+        assert_ne!(
+            fx.spinner_glyph_reduced(1_000),
+            fx.spinner_glyph_reduced(2_000)
+        );
     }
 }
