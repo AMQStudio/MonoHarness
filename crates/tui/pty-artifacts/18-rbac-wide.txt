@@ -10,13 +10,13 @@
       │    │ROLES                      █│Owner is a tier role (base: owner). Approval: off — actions run wi│     │
       │    │Tier templates             █│Core Agent                                                       █│     │
       │    │   guest (guest) [fb]      █│  [✓] All in Core Agent (1/1)                                    █│     │
-      │    │   admin (admin)           █│  [✓] Allow Conversation (agent.converse) [R0]                   ││     │
-      │    │  *owner (owner)           ││System Concierge                                                 ││     │
-      │    │Custom roles               ││  [✓] All in System Concierge (8/8)                              ││     │
-      │    │  + New role               ││  [✓] Inspect Settings (system.config_inspect) [R1]              ││     │
-      │    │DOMAINS                    ││  [✓] Change Settings (system.config_set) [R3]                   ││     │
-      │    │  ● Core Agent [1/1]       ││  [✓] Interactive User Prompt (system.interaction_request) [R3]  ││     │
-      │    │  ● System Concierge [8/8] ││  [✓] Manage People & Links (system.people_manage) [R3]          ││     │
+      │    │   admin (admin)           █│  [✓] Allow Conversation (agent.converse) [R0]                   █│     │
+      │    │  *owner (owner)           █│Telegram                                                         ││     │
+      │    │Custom roles               ││No capabilities in this domain                                   ││     │
+      │    │  + New role               ││WhatsApp                                                         ││     │
+      │    │DOMAINS                    ││No capabilities in this domain                                   ││     │
+      │    │  ● Core Agent [1/1]       ││Web Search                                                       ││     │
+      │    │  ○ Telegram [0/0]         ││No capabilities in this domain                                   ││     │
       │    │───────────────────────────────────────────────────────────────────────────────────────────────│     │
       │    │Inspector: role 'owner'                                                                        │     │
       │    │owner — pick a domain, then Space toggles a capability.                                        │     │
