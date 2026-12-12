@@ -27,10 +27,10 @@ pub mod owner;
 pub mod percept_commands;
 pub mod plugin_presets;
 pub mod plugins;
-pub mod preview;
 pub mod prequeue;
-pub mod readiness;
+pub mod preview;
 pub mod provider;
+pub mod readiness;
 pub mod runlog;
 pub mod runtime;
 pub mod seams;
@@ -39,7 +39,9 @@ pub mod supervisor;
 pub mod sync_util;
 pub mod waist2;
 
-pub use admin::{ADMIN_SOCKET_FILENAME, AdminClient, AdminServer, admin_socket_path, admin_socket_path_in};
+pub use admin::{
+    ADMIN_SOCKET_FILENAME, AdminClient, AdminServer, admin_socket_path, admin_socket_path_in,
+};
 pub use attachments::{
     AttachmentCustodyError, AttachmentMasterKey, AttachmentStore, DEFAULT_CUSTODY_TTL_MS,
     GatewayAttachmentBridge, HardForgetAttachmentReport, STAGING_TTL_MS,
@@ -59,33 +61,24 @@ pub use concierge::{
 pub use config::{
     BodyPluginConfig, BodyTransportConfig, CONFIG_FILENAME, CURRENT_CONFIG_VERSION, ConfigError,
     DEFAULT_OPENAI_ENDPOINT, EmbedBackendKind, EmbedConfig, GatewayConfig, IdentityConfig,
-    LegacyMigration, LoadedGatewayEnv, ModelConfig, ModelPrice, ModelProviderKind, PurposeModelConfig, PersonAccountConfig, PersonMappingConfig,
-    PluginConfig, PluginKind, ResolvedPaths, RuntimeConfig, SECRETS_FILENAME, SoulConfig,
-    ValveRuleToggles, ValveSectionConfig, default_config_document, extract_cli_config_arg,
-    load_config_file, load_or_init_gateway_env, parse_config_str, resolve_paths,
-    resolve_paths_with, update_config_with_backup, write_default_config,
+    LegacyMigration, LoadedGatewayEnv, ModelConfig, ModelPrice, ModelProviderKind,
+    PersonAccountConfig, PersonMappingConfig, PluginConfig, PluginKind, PurposeModelConfig,
+    ResolvedPaths, RuntimeConfig, SECRETS_FILENAME, SoulConfig, ValveRuleToggles,
+    ValveSectionConfig, default_config_document, extract_cli_config_arg, load_config_file,
+    load_or_init_gateway_env, parse_config_str, resolve_paths, resolve_paths_with,
+    update_config_with_backup, write_default_config,
 };
 pub use config_schema::{
-    ApplyMode, CONFIG_SCHEMA_VERSION, ConfigSchema, EnumOption, ExcludedSetting,
-    SchemaWalkOptions, SectionDescriptor, SettingDescriptor, SettingKind, SettingTier,
-    apply_mode_for_key, config_schema, descriptors_from_json_schema, find_setting,
-    json_value_at_key, restart_required_keys,
-};
-pub use governance::{build_valve_config, build_valve_snapshot};
-pub use plugin_presets::{
-    PluginPreset, PluginTier, all_plugin_presets, discover_builtin_binary,
-    discover_builtin_binary_by_id, find_plugin_preset, known_plugin_preset_ids,
-    resolve_builtin_command,
-};
-pub use marketplace::{
-    ArtifactKind, ArtifactMetadata, MarketplaceError, OFFICIAL_CATALOG_JSON,
-    OFFICIAL_CATALOG_SCHEMA_VERSION, OfficialCatalog, OfficialCatalogEntry, RequestedAccess,
-    LocalizedCopy, VerificationStatus, Waist2Compatibility, official_catalog,
+    ApplyMode, CONFIG_SCHEMA_VERSION, ConfigSchema, EnumOption, ExcludedSetting, SchemaWalkOptions,
+    SectionDescriptor, SettingDescriptor, SettingKind, SettingTier, apply_mode_for_key,
+    config_schema, descriptors_from_json_schema, find_setting, json_value_at_key,
+    restart_required_keys,
 };
 pub use cues::{
     CueRecorder, DEFAULT_PROGRESS_NOTE_MS, DEFAULT_WORKING_CUE_MS, LifecycleCueEvent,
     LifecycleCueKind, WaitCueGuard, spawn_wait_cue_monitor,
 };
+pub use governance::{build_valve_config, build_valve_snapshot};
 pub use identity::{
     ACTOR_ID_DOMAIN_PREFIX, ActiveActorLink, DEFAULT_LINK_CHALLENGE_TTL_S,
     DEFAULT_LINK_MAX_ATTEMPTS, GUEST_ACTOR_ID_DOMAIN_PREFIX, HEURISTIC_MERGE_ENABLED,
@@ -93,39 +86,44 @@ pub use identity::{
     IssuedLinkChallenge, LINK_NONCE_DOMAIN_PREFIX, OWNER_ESCALATION_GUARD, canonical_kappa,
     derive_guest_actor_id, derive_per_actor_id,
 };
-pub use sync_util::{
-    BoundedSendOutcome, DEFAULT_BOUNDED_QUEUE_CAP, UnpoisonedMutexExt, UnpoisonedRwLockExt,
-    lock_unpoisoned, read_unpoisoned, try_send_bounded, write_unpoisoned,
-};
-pub use notices::{
-    DEFAULT_SOUL_LANGUAGE, GatewayNoticeKind, SUPPORTED_SOUL_LANGUAGES, normalize_soul_language,
-    render_notice,
+pub use interactions::{
+    InteractionField, InteractionKind, InteractionManager, InteractionSession, InteractionState,
+    SetupStreamEvent, parse_setup_stream_line, spawn_setup_subprocess,
 };
 pub use lock::{
     DataDirLock, FileLock, GATEWAY_LOCK_FILENAME, LockError, LockHeld, acquire_data_dir_lock,
     acquire_file_lock, acquire_plugin_lock, read_data_dir_lock_pid,
 };
 pub use logging::{DiagnosticRecord, DiagnosticSink, LogLevel};
+pub use marketplace::{
+    ArtifactKind, ArtifactMetadata, LocalizedCopy, MarketplaceError, OFFICIAL_CATALOG_JSON,
+    OFFICIAL_CATALOG_SCHEMA_VERSION, OfficialCatalog, OfficialCatalogEntry, RequestedAccess,
+    VerificationStatus, Waist2Compatibility, official_catalog,
+};
+pub use notices::{
+    DEFAULT_SOUL_LANGUAGE, GatewayNoticeKind, SUPPORTED_SOUL_LANGUAGES, normalize_soul_language,
+    render_notice,
+};
 pub use owner::{
-    AdminError, GatewayOwner, OwnerMode, OwnerParams, ReloadReport, apply_config_patch_to_file, write_provider_key,
+    AdminError, GatewayOwner, OwnerMode, OwnerParams, ReloadReport, apply_config_patch_to_file,
+    write_provider_key,
+};
+pub use plugin_presets::{
+    PluginPreset, PluginTier, all_plugin_presets, discover_builtin_binary,
+    discover_builtin_binary_by_id, find_plugin_preset, known_plugin_preset_ids,
+    resolve_builtin_command,
 };
 pub use plugins::{
-    ENV_BODY_STATE_DIR, ENV_PLUGIN_CONFIG, ENV_PLUGIN_STATE_DIR, ENV_RBAC_ENABLED,
-    PluginBootPlan, PluginEnvContext, PluginStartupReport, SkippedPlugin, build_plugin_env,
+    ENV_BODY_STATE_DIR, ENV_PLUGIN_CONFIG, ENV_PLUGIN_STATE_DIR, ENV_RBAC_ENABLED, PluginBootPlan,
+    PluginEnvContext, PluginStartupReport, SkippedPlugin, build_plugin_env,
     resolve_plugin_boot_order,
 };
-pub use interactions::{
-    InteractionField, InteractionKind, InteractionManager, InteractionSession, InteractionState,
-    SetupStreamEvent, parse_setup_stream_line, spawn_setup_subprocess,
-};
-pub use readiness::{
-    PluginSetupStep, Readiness, check_readiness, describe_needs, env_names_from_args,
-    probe_plugin_setup,
-};
-pub use preview::{DraftExtractor, PreviewEnd, PreviewEvent, PreviewHub, PreviewSubscription, draft_text_of};
 pub use prequeue::{
     EmbedInitError, PreQueueEnrichReport, PreQueueService, ToolRagHit, ToolRagIndex,
     ToolRagQueryResult, build_embedder_from_config, build_embedder_from_config_async,
+};
+pub use preview::{
+    DraftExtractor, PreviewEnd, PreviewEvent, PreviewHub, PreviewSubscription, draft_text_of,
 };
 pub use provider::{
     CANCELLED_BY_OWNER, DailyBudgetTracker, GatewayModelExecutor, LastWakeContextStats, LiveModel,
@@ -133,12 +131,14 @@ pub use provider::{
     build_model_routes_async, build_provider_from_config, build_provider_from_config_async,
     conversation_id_for, purpose_from_name, purpose_name,
 };
-pub use runlog::{
-    LogBuffer, LogEntry, LogLevel as RunLogLevel, RunLog, RotatingLogFile,
+pub use readiness::{
+    PluginSetupStep, Readiness, check_readiness, describe_needs, env_names_from_args,
+    probe_plugin_setup,
 };
+pub use runlog::{LogBuffer, LogEntry, LogLevel as RunLogLevel, RotatingLogFile, RunLog};
 pub use runtime::{
-    BodyConnectOutcome, GatewayError, GatewayHandle, GatewayOptions, GatewayRuntime,
-    IngressQueue, OwnershipStats, TurnOutcome,
+    BodyConnectOutcome, GatewayError, GatewayHandle, GatewayOptions, GatewayRuntime, IngressQueue,
+    OwnershipStats, PromiseListItem, TurnOutcome, promise_list_items,
 };
 pub use seams::{
     AsyncGatewayHook, AttachmentCustodySeam, DoorController, DoorsAdapter, GatewaySeams,
@@ -146,16 +146,19 @@ pub use seams::{
 };
 pub use secrets::{
     ApprovalSecrets, AttachmentSecrets, ENV_APPROVAL_ATTESTATION_KEY, ENV_ATTACHMENT_MASTER_KEY,
-    GatewaySecrets, SecretPresence, SecretsLoadError, env_secret_presence,
-    is_forbidden_secret_key, load_approval_secrets, load_attachment_secrets, load_gateway_secrets,
-    load_plugin_env_secrets, load_provider_secrets, load_secrets_toml_file,
-    parse_plugin_env_secrets_str, parse_secrets_toml_str, resolve_approval_mac_key,
-    secret_presence_map, secret_presence_map_with_env, validate_no_inline_secrets_in_toml,
-    validate_non_secret_file,
+    GatewaySecrets, SecretPresence, SecretsLoadError, env_secret_presence, is_forbidden_secret_key,
+    load_approval_secrets, load_attachment_secrets, load_gateway_secrets, load_plugin_env_secrets,
+    load_provider_secrets, load_secrets_toml_file, parse_plugin_env_secrets_str,
+    parse_secrets_toml_str, resolve_approval_mac_key, secret_presence_map,
+    secret_presence_map_with_env, validate_no_inline_secrets_in_toml, validate_non_secret_file,
 };
 pub use supervisor::{
     FirstOutcome, PluginInfo, PluginState, PluginStateEvent, PluginSupervisor, RestartPolicy,
     SupervisorError,
+};
+pub use sync_util::{
+    BoundedSendOutcome, DEFAULT_BOUNDED_QUEUE_CAP, UnpoisonedMutexExt, UnpoisonedRwLockExt,
+    lock_unpoisoned, read_unpoisoned, try_send_bounded, write_unpoisoned,
 };
 pub use waist2::{
     ActionSettlementTracker, ApprovalPromptRequest, BodyConnection, BodyRouter, BodyRpcError,
