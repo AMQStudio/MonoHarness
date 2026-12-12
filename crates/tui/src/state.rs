@@ -793,6 +793,58 @@ impl TuiAppState {
         changed || was_animating
     }
 
+    /// Shift+Up/Down chat switching and Shift+Delete delete-confirm while
+    /// the sidebar is visible and no overlay is open. Returns `Some` only
+    /// when the key takes its chat meaning (sidebar visible, no modal);
+    /// otherwise `None` so closed-sidebar/modal behavior stays untouched.
+    /// Switching mirrors the sidebar click path exactly (composer draft
+    /// untouched). Shift+Delete arms the existing `delete_confirm` y/n
+    /// flow, which converges with the context menu on `conv_delete_chat`.
+    pub fn sidebar_chat_nav_key(&mut self, key: KeyEvent) -> Option<Vec<AppAction>> {
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let is_delete = key.code == KeyCode::Delete && shift;
+        let is_nav = matches!(key.code, KeyCode::Up | KeyCode::Down) && shift;
+        if !is_delete && !is_nav {
+            return None;
+        }
+        if !self.sidebar_effectively_visible(self.last_viewport.width)
+            || !self.effective_overlay_stack().is_empty()
+        {
+            return None;
+        }
+        if is_delete {
+            self.conv.delete_confirm = Some(self.chats.active_chat_id.clone());
+            self.sync_overlay_stack();
+            return Some(Vec::new());
+        }
+        let order: Vec<String> = crate::chat_search::visible_chats(
+            &self.chats,
+            &self.timelines,
+            self.conv.chat_filter.as_deref(),
+        )
+        .iter()
+        .map(|c| c.id.clone())
+        .collect();
+        if order.len() <= 1 {
+            return Some(Vec::new());
+        }
+        let current = order
+            .iter()
+            .position(|id| *id == self.chats.active_chat_id)
+            .unwrap_or(0);
+        let next = match key.code {
+            KeyCode::Down => (current + 1) % order.len(),
+            _ => current.checked_sub(1).unwrap_or(order.len() - 1),
+        };
+        let next_id = order[next].clone();
+        self.chats.active_chat_id = next_id.clone();
+        self.timelines.entry(next_id).or_default();
+        self.auto_scroll = true;
+        self.chat_scroll = usize::MAX;
+        self.persist_chats();
+        Some(Vec::new())
+    }
+
     /// Displays a transient toast notification.
     pub fn set_toast(&mut self, text: impl Into<String>, is_error: bool) {
         self.toast = Some(ToastMessage {
@@ -1694,6 +1746,9 @@ impl TuiAppState {
         self.selection = None;
 
         if let Some(actions) = self.handle_context_menu_key(key) {
+            return actions;
+        }
+        if let Some(actions) = self.sidebar_chat_nav_key(key) {
             return actions;
         }
 

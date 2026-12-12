@@ -858,3 +858,68 @@ fn context_menu_suppresses_hover_and_right_click_gating() {
     state.handle_mouse_event(mouse_down_right(row.x + 2, row.y), &hit, viewport);
     assert!(state.context_menu.is_none(), "modal keeps sole pointer ownership");
 }
+
+#[test]
+fn shift_arrows_cycle_chats_with_wrap_and_keep_draft() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let (mut state, first_id, second_id) = two_chat_state(&dir);
+    for ch in "draft".chars() {
+        state.handle_key_event(key_press(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    let shift = KeyModifiers::SHIFT;
+    state.handle_key_event(KeyEvent::new(KeyCode::Down, shift));
+    assert_eq!(state.chats.active_chat_id, second_id, "Shift+Down next chat");
+    state.handle_key_event(KeyEvent::new(KeyCode::Down, shift));
+    assert_eq!(state.chats.active_chat_id, first_id, "Shift+Down wraps to first");
+    state.handle_key_event(KeyEvent::new(KeyCode::Up, shift));
+    assert_eq!(state.chats.active_chat_id, second_id, "Shift+Up wraps to last");
+    state.handle_key_event(KeyEvent::new(KeyCode::Up, shift));
+    assert_eq!(state.chats.active_chat_id, first_id);
+    assert_eq!(state.composer.text, "draft", "composer draft preserved across switches");
+}
+
+#[test]
+fn shift_delete_arms_delete_confirm_only_with_sidebar_open() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let (mut state, first_id, second_id) = two_chat_state(&dir);
+    let shift = KeyModifiers::SHIFT;
+
+    // Plain Delete never arms chat deletion.
+    state.handle_key_event(key_press(KeyCode::Delete, KeyModifiers::NONE));
+    assert!(state.conv.delete_confirm.is_none());
+
+    // Shift+Delete with sidebar open arms the existing confirm for the active chat.
+    state.handle_key_event(KeyEvent::new(KeyCode::Delete, shift));
+    assert_eq!(state.conv.delete_confirm.as_deref(), Some(first_id.as_str()));
+    state.handle_key_event(key_press(KeyCode::Char('n'), KeyModifiers::NONE));
+    assert!(state.conv.delete_confirm.is_none());
+    assert!(state.chats.chats.iter().any(|c| c.id == first_id), "n keeps the chat");
+
+    // Confirm with y deletes through the existing flow.
+    state.handle_key_event(KeyEvent::new(KeyCode::Delete, shift));
+    state.handle_key_event(key_press(KeyCode::Char('y'), KeyModifiers::NONE));
+    assert!(!state.chats.chats.iter().any(|c| c.id == first_id), "y deletes the active chat");
+    assert!(state.chats.chats.iter().any(|c| c.id == second_id));
+    assert_eq!(state.chats.active_chat_id, second_id, "existing fallback applies");
+}
+
+#[test]
+fn sidebar_nav_keys_are_inert_when_closed_or_modal_open() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let (mut state, first_id, _second_id) = two_chat_state(&dir);
+    let shift = KeyModifiers::SHIFT;
+
+    state.prefs.sidebar = SidebarMode::Closed;
+    state.sidebar_hover = false;
+    state.handle_key_event(KeyEvent::new(KeyCode::Down, shift));
+    assert_eq!(state.chats.active_chat_id, first_id, "closed sidebar: no chat switching");
+    state.handle_key_event(KeyEvent::new(KeyCode::Delete, shift));
+    assert!(state.conv.delete_confirm.is_none(), "closed sidebar: Shift+Delete is a no-op");
+
+    state.prefs.sidebar = SidebarMode::Open;
+    state.open_help();
+    state.handle_key_event(KeyEvent::new(KeyCode::Down, shift));
+    assert_eq!(state.chats.active_chat_id, first_id, "modal open: keys belong to the modal");
+    state.handle_key_event(KeyEvent::new(KeyCode::Delete, shift));
+    assert!(state.conv.delete_confirm.is_none(), "modal open: no delete arming");
+}

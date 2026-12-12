@@ -117,3 +117,17 @@ consistent with other popups; actual hit-testing uses the D2 pure rects.
 - Deleting the active chat from the menu follows `conv_delete_chat`
   exactly, including its effect on the active timeline; the composer
   draft behavior is therefore inherited, not redefined.
+
+## Amendment: keyboard parity (Shift+Up/Down, Shift+Delete)
+
+While the sidebar is effectively visible (pinned or hover push) and the
+effective overlay stack is empty, the key handler intercepts Shift+Up /
+Shift+Down / Shift+Delete before composer routing (closed-sidebar and
+modal-open cases fall through untouched: Shift+Up keeps its composer
+history behavior, plain Delete never deletes). Navigation order follows
+`chat_search::visible_chats` (the sidebar display order), wraps at both
+ends, and switching mirrors the sidebar click path byte-for-byte
+(active id, timeline entry, scroll reset, persist; composer untouched).
+Shift+Delete sets `conv.delete_confirm` for the active chat, so the
+existing y/n/Esc prompt runs and both confirm UIs converge on the single
+`conv_delete_chat` execution path.
