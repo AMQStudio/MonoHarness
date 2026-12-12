@@ -3318,7 +3318,6 @@ name = "monoagens-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
- "monoagens-body-kit",
  "monoagens-body-sdk",
  "monoagens-conformance",
  "monoagens-core",

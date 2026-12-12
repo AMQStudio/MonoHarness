@@ -133,7 +133,26 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
     assert_eq!(ws["optional_dependencies"], serde_json::json!(["rbac"]));
 
     let catalog = list_json["catalog"].as_array().expect("catalog array");
-    assert!(catalog.len() >= 11);
+    let catalog_ids: std::collections::BTreeSet<&str> =
+        catalog.iter().filter_map(|c| c["id"].as_str()).collect();
+    let expected_catalog_ids: std::collections::BTreeSet<&str> = [
+        "telegram",
+        "whatsapp",
+        "web-search",
+        "workspace",
+        "pdf-reader",
+        "mcp-bridge",
+        "a2a-bridge",
+        "ros2-bridge",
+        "voice",
+        "sim-actuator",
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(
+        catalog_ids, expected_catalog_ids,
+        "catalog must list exactly the current built-in preset ids (cli retired)"
+    );
     assert!(!catalog.iter().any(|c| c["id"] == "soul-tuning"));
     let tg_cat = catalog.iter().find(|c| c["id"] == "telegram").unwrap();
     assert_eq!(tg_cat["installed"], true);

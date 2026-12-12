@@ -188,7 +188,6 @@ pub(crate) struct BootedGateway {
     pub store_dir: PathBuf,
     pub cfg: GatewayConfig,
     pub clock: Arc<SystemClock>,
-    pub cues: CueRecorder,
     pub _embed_sidecar: Option<LocalEmbedSidecar>,
 }
 
@@ -248,7 +247,6 @@ where
 
     let clock = Arc::new(SystemClock::new());
     let diagnostics = DiagnosticSink::new(&loaded.secrets);
-    let cues = CueRecorder::new();
     let attachments = monoagens_gateway::open_attachment_seam(
         &store_dir,
         Some(&loaded.paths.secrets_path),
@@ -265,7 +263,7 @@ where
             clock: clock.clone(),
             provider: params.provider_override,
             diagnostics,
-            cues: cues.clone(),
+            cues: CueRecorder::new(),
             seams: GatewaySeams {
                 attachments: Some(attachments),
                 ..GatewaySeams::default()
@@ -281,7 +279,6 @@ where
         store_dir,
         cfg,
         clock,
-        cues,
         _embed_sidecar: embed_sidecar,
     })
 }
