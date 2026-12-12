@@ -26,10 +26,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use crate::sync_util::{BoundedSendOutcome, DEFAULT_BOUNDED_QUEUE_CAP, try_send_bounded};
 use monoharness_protocol::{ApprovalResolveParams, BodyId, Percept};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use crate::sync_util::{BoundedSendOutcome, DEFAULT_BOUNDED_QUEUE_CAP, try_send_bounded};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{broadcast, mpsc};
@@ -103,10 +103,10 @@ impl AdminServer {
         // in-process starts (e.g. tests sharing XDG_RUNTIME_DIR) from colliding, while staying
         // within ADMIN_SOCKET_FILENAME's 12-byte budget for SUN_LEN safety.
         let seq = ADMIN_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = path
-            .parent()
-            .unwrap_or(data_dir)
-            .join(format!(".g{:x}.{:x}", std::process::id(), seq));
+        let tmp =
+            path.parent()
+                .unwrap_or(data_dir)
+                .join(format!(".g{:x}.{:x}", std::process::id(), seq));
         let _ = std::fs::remove_file(&tmp);
         let listener = UnixListener::bind(&tmp)?;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
@@ -121,9 +121,10 @@ impl AdminServer {
                 };
                 let allowed = stream.peer_cred().map(|c| c.uid() == uid).unwrap_or(false);
                 if !allowed {
-                    owner
-                        .runlog()
-                        .warn("gateway", "admin socket: refused connection from another uid");
+                    owner.runlog().warn(
+                        "gateway",
+                        "admin socket: refused connection from another uid",
+                    );
                     continue;
                 }
                 let owner = Arc::clone(&owner);
@@ -157,8 +158,7 @@ fn ok_line(id: &Value, result: Value) -> String {
 }
 
 fn err_line(id: &Value, code: i32, message: &str) -> String {
-    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
-        .to_string()
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }).to_string()
 }
 
 async fn read_limited_line<R: tokio::io::AsyncBufRead + Unpin>(
@@ -235,12 +235,14 @@ async fn serve_connection(stream: UnixStream, owner: Arc<GatewayOwner>) {
                         .connect_ndjson_body(reader.into_inner(), wr, Some(body_id.clone()))
                         .await
                     {
-                        Ok(_) => owner
-                            .runlog()
-                            .info("gateway", &format!("body '{body_id}' attached over the admin socket")),
-                        Err(e) => owner
-                            .runlog()
-                            .warn("gateway", &format!("body.attach for '{body_id}' failed: {e}")),
+                        Ok(_) => owner.runlog().info(
+                            "gateway",
+                            &format!("body '{body_id}' attached over the admin socket"),
+                        ),
+                        Err(e) => owner.runlog().warn(
+                            "gateway",
+                            &format!("body.attach for '{body_id}' failed: {e}"),
+                        ),
                     }
                     return;
                 }
@@ -276,7 +278,11 @@ fn check_body_attach(owner: &GatewayOwner, params: &Value) -> Result<BodyId, Adm
     let places: Vec<String> = params
         .get("places")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
         .unwrap_or_default();
     let router = owner.handle().router();
     if router.is_body_connected(&body_id) {
@@ -334,7 +340,11 @@ async fn handle_request(
         }
         for entry in snapshot {
             if matches!(
-                try_send_bounded(&out, notification("logs.entry", &entry), "gateway.admin.out"),
+                try_send_bounded(
+                    &out,
+                    notification("logs.entry", &entry),
+                    "gateway.admin.out"
+                ),
                 BoundedSendOutcome::Closed
             ) {
                 return;
@@ -593,11 +603,13 @@ async fn dispatch(owner: &GatewayOwner, method: &str, params: &Value) -> Result<
             owner.events_since(from).await
         }
         "commands.list" => Ok(owner.commands_list()),
-        "commands.run" => Ok(owner.command_run(
-            param_str(params, "text")?,
-            params.get("actor").and_then(Value::as_str),
-            params.get("place").and_then(Value::as_str),
-        )),
+        "commands.run" => Ok(owner
+            .command_run(
+                param_str(params, "text")?,
+                params.get("actor").and_then(Value::as_str),
+                params.get("place").and_then(Value::as_str),
+            )
+            .await),
         "approvals.resolve" => {
             let p: ApprovalResolveParams = serde_json::from_value(params.clone())
                 .map_err(|e| AdminError::invalid_params(format!("invalid approval params: {e}")))?;
@@ -620,7 +632,10 @@ async fn dispatch(owner: &GatewayOwner, method: &str, params: &Value) -> Result<
             owner
                 .models_discover(
                     param_str(params, "provider")?,
-                    params.get("refresh").and_then(Value::as_bool).unwrap_or(false),
+                    params
+                        .get("refresh")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
                 )
                 .await
         }
@@ -641,7 +656,10 @@ async fn dispatch(owner: &GatewayOwner, method: &str, params: &Value) -> Result<
         }
         "secrets.set" => {
             owner
-                .secrets_set(param_str(params, "provider")?, param_str(params, "api_key")?)
+                .secrets_set(
+                    param_str(params, "provider")?,
+                    param_str(params, "api_key")?,
+                )
                 .await
         }
         "usage.get" => Ok(owner.usage_get()),

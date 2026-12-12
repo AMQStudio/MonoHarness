@@ -950,11 +950,12 @@ impl GatewayClient for InProcessClient {
         place: Option<String>,
     ) -> Fut<'_, ClientResult<CommandReply>> {
         Box::pin(async move {
-            Ok(decode_command_reply(&self.owner.command_run(
-                &raw,
-                actor.as_deref(),
-                place.as_deref(),
-            )))
+            Ok(decode_command_reply(
+                &self
+                    .owner
+                    .command_run(&raw, actor.as_deref(), place.as_deref())
+                    .await,
+            ))
         })
     }
 
@@ -1076,7 +1077,7 @@ impl SocketClient {
     ) -> Result<Self, String> {
         let path = admin_socket_path(data_dir);
         let stream = UnixStream::connect(&path).await.map_err(|e| {
-            crate::locale::STRINGS_EN
+            crate::locale::strings(crate::locale::UiLocale::En)
                 .cannot_reach_owner(&path.display().to_string(), &e.to_string())
         })?;
         let (rd, wr) = stream.into_split();

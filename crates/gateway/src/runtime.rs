@@ -945,11 +945,13 @@ impl GatewayRuntime {
         router.set_command_context(crate::percept_commands::CommandContext::from_config(
             &config,
         ));
+        let promises_snapshot: Arc<Mutex<Vec<PromiseListItem>>> = Arc::new(Mutex::new(Vec::new()));
         router.set_command_runtime(crate::waist2::CommandRuntimeHandles {
             live_model: live_model.clone(),
             budget: budget.clone(),
             render_cfg: model_exec.render_cfg_handle(),
             last_wake_stats: Arc::clone(&last_wake_stats),
+            promises: Arc::clone(&promises_snapshot),
         });
         let (ready_tx, ready_rx) = oneshot::channel();
         let ownership_stats = OwnershipStats::default();
@@ -969,6 +971,7 @@ impl GatewayRuntime {
             burst_debounce_ms: config.runtime.burst_debounce_ms,
             burst_max_wait_ms: config.runtime.burst_max_wait_ms,
             soul_language: config.soul.language.clone(),
+            promises_snapshot: Arc::clone(&promises_snapshot),
         };
 
         let owner_join = tokio::spawn(async move {
@@ -1124,6 +1127,7 @@ struct OwnerTaskContext<D: DoorController> {
     burst_debounce_ms: u64,
     burst_max_wait_ms: u64,
     soul_language: String,
+    promises_snapshot: Arc<Mutex<Vec<PromiseListItem>>>,
 }
 
 struct IngressCloseGuard(IngressQueue);
@@ -1678,13 +1682,19 @@ fn handle_control_command<S: Store, D: DoorController>(
             false
         }
         ControlCommand::NextDue { reply } => {
+            let now_ms = ctx.clock.now().as_millis();
+            *ctx.promises_snapshot
+                .lock_unpoisoned("promises snapshot lock") =
+                promise_list_items(&core.state().expectation_book, now_ms);
             let _ = reply.send(core.next_due());
             false
         }
         ControlCommand::ListPromises { reply } => {
             let now_ms = ctx.clock.now().as_millis();
-            let res = Ok(promise_list_items(&core.state().expectation_book, now_ms));
-            let _ = reply.send(res);
+            let items = promise_list_items(&core.state().expectation_book, now_ms);
+            *ctx.promises_snapshot
+                .lock_unpoisoned("promises snapshot lock") = items.clone();
+            let _ = reply.send(Ok(items));
             false
         }
         ControlCommand::MemoryInventory { actors, reply } => {

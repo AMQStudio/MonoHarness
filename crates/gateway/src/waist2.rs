@@ -33,9 +33,9 @@ use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::clock::{Clock, run_with_clock_timeout};
 use crate::commands::{CommandRegistry, CommandSpec};
-use crate::percept_commands::{self, CommandContext};
 use crate::cues::{CueRecorder, WaitCueGuard, spawn_wait_cue_monitor};
 use crate::logging::{DiagnosticSink, LogLevel};
+use crate::percept_commands::{self, CommandContext};
 use crate::runtime::{ControlCommand, IngressQueue};
 use crate::seams::GatewaySeams;
 
@@ -391,6 +391,8 @@ pub(crate) struct CommandRuntimeHandles {
     pub budget: crate::provider::DailyBudgetTracker,
     pub render_cfg: Arc<RwLock<crate::provider::RenderRuntimeConfig>>,
     pub last_wake_stats: Arc<Mutex<Option<crate::provider::LastWakeContextStats>>>,
+    /// Owner-task refreshed promises snapshot for remote `/promises`.
+    pub promises: Arc<Mutex<Vec<crate::runtime::PromiseListItem>>>,
 }
 
 #[derive(Default)]
@@ -474,8 +476,12 @@ impl BodyRouter {
             .render_cfg
             .read_unpoisoned("render cfg lock")
             .clone();
-        let provider_id = handles.live_model.label_for(monoharness_core::ModelPurpose::Reason);
-        let (_, model_id) = handles.live_model.route_for(monoharness_core::ModelPurpose::Reason);
+        let provider_id = handles
+            .live_model
+            .label_for(monoharness_core::ModelPurpose::Reason);
+        let (_, model_id) = handles
+            .live_model
+            .route_for(monoharness_core::ModelPurpose::Reason);
         let model_context_window = crate::provider::lookup_cached_model_context_window(
             rcfg.model_cache_dir.as_deref(),
             &provider_id,
@@ -499,6 +505,11 @@ impl BodyRouter {
             .lock_unpoisoned("last wake stats lock")
             .clone();
         Some(percept_commands::CommandRuntimeSnapshot {
+            promises: handles
+                .promises
+                .lock_unpoisoned("promises snapshot lock")
+                .clone(),
+            now_ms: self.clock.now().as_millis(),
             provider_id,
             model_id,
             model_context_window,
@@ -523,7 +534,10 @@ impl BodyRouter {
     #[must_use]
     pub(crate) fn is_external_chat_place(&self, place: &PlaceId) -> bool {
         let p = place.as_str();
-        if p.starts_with("cli:") || p.starts_with("tui:") || p.starts_with("core:") || p == "unknown"
+        if p.starts_with("cli:")
+            || p.starts_with("tui:")
+            || p.starts_with("core:")
+            || p == "unknown"
         {
             return false;
         }
@@ -635,7 +649,9 @@ impl BodyRouter {
             action_id: ActionId::new(id),
             capability_id,
             places: vec![place],
-            audience: monoharness_protocol::Audience::new([monoharness_protocol::ActorId::new("soul")]),
+            audience: monoharness_protocol::Audience::new([monoharness_protocol::ActorId::new(
+                "soul",
+            )]),
             payload: monoharness_protocol::OpaquePayload::from_bytes(
                 payload_json.to_string().as_bytes(),
             ),
@@ -854,7 +870,8 @@ impl BodyRouter {
         command: &str,
         args: &[String],
     ) -> Result<BodyId, BodyRpcError> {
-        self.connect_stdio_process_with_env(command, args, &[]).await
+        self.connect_stdio_process_with_env(command, args, &[])
+            .await
     }
 
     /// Connects a child process speaking Waist-2 NDJSON over `stdin`/`stdout` with extra
@@ -883,7 +900,10 @@ impl BodyRouter {
             .stdout
             .take()
             .ok_or_else(|| BodyRpcError::Transport("child missing piped stdout".to_owned()))?;
-        self.inner.lock_unpoisoned("router lock").children.push(child);
+        self.inner
+            .lock_unpoisoned("router lock")
+            .children
+            .push(child);
         self.connect_ndjson_stream(stdout, stdin, None).await
     }
 
@@ -1270,7 +1290,11 @@ impl BodyRouter {
             capabilities: caps,
             timestamp_ms: self.clock.now(),
         };
-        if self.ingress.try_submit(Input::BodyState(body_state.clone())).is_err() {
+        if self
+            .ingress
+            .try_submit(Input::BodyState(body_state.clone()))
+            .is_err()
+        {
             let router_s = self.clone();
             let bid_s = body_id.clone();
             tokio::spawn(async move {
@@ -1344,7 +1368,9 @@ impl BodyRouter {
             };
             if let Some(id) = resp.id {
                 let key = RpcKey::from(&id);
-                let sender = pending_rpcs.lock_unpoisoned("pending_rpcs lock").remove(&key);
+                let sender = pending_rpcs
+                    .lock_unpoisoned("pending_rpcs lock")
+                    .remove(&key);
                 if let Some(tx) = sender {
                     let payload = match (resp.result, resp.error) {
                         (_, Some(err)) => Err(err),
@@ -1435,7 +1461,12 @@ impl BodyRouter {
         // stays monotonically ordered on one clock.
         if body_id.is_some() {
             let gw_now = self.clock.now();
-            if percept.timestamp_ms.as_millis().abs_diff(gw_now.as_millis()) > 2_000 {
+            if percept
+                .timestamp_ms
+                .as_millis()
+                .abs_diff(gw_now.as_millis())
+                > 2_000
+            {
                 percept.timestamp_ms = gw_now;
             }
         }
@@ -1785,11 +1816,7 @@ impl BodyRouter {
         ) {
             BoundedSendOutcome::Sent => {}
             BoundedSendOutcome::Full => {
-                return serialize_err_response(
-                    rpc_id,
-                    RPC_BACKPRESSURE,
-                    "control queue saturated",
-                );
+                return serialize_err_response(rpc_id, RPC_BACKPRESSURE, "control queue saturated");
             }
             BoundedSendOutcome::Closed => {
                 return serialize_err_response(rpc_id, RPC_BACKPRESSURE, "owner task exited");
@@ -1883,7 +1910,9 @@ impl BodyRouter {
                         self.clock.now(),
                         LogLevel::Error,
                         "gateway.receipt",
-                        &format!("failed to submit crash unknown receipt for action '{action_id}': {err}"),
+                        &format!(
+                            "failed to submit crash unknown receipt for action '{action_id}': {err}"
+                        ),
                     );
                 }
             }
@@ -2197,14 +2226,20 @@ impl BodyRouter {
                     self.submit_reliable(
                         Input::Receipt(r),
                         "gateway.receipt",
-                        &format!("failed to submit execute-timeout receipt for action '{}'", action.action_id),
+                        &format!(
+                            "failed to submit execute-timeout receipt for action '{}'",
+                            action.action_id
+                        ),
                     )
                     .await;
                 }
             }
             Err(BodyRpcError::Disconnected) | Err(BodyRpcError::Transport(_)) => {
-                self.handle_body_disconnect_async(&body_id, "body disconnected during action/execute")
-                    .await;
+                self.handle_body_disconnect_async(
+                    &body_id,
+                    "body disconnected during action/execute",
+                )
+                .await;
             }
             Err(BodyRpcError::Protocol(werr)) => {
                 let outcome = if werr.code == -32001 {
@@ -2256,7 +2291,11 @@ impl BodyRouter {
         const INGRESS_SUBMIT_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(5);
         match self
             .ingress
-            .submit_with_retry(input, INGRESS_SUBMIT_MAX_RETRIES, INGRESS_SUBMIT_RETRY_DELAY)
+            .submit_with_retry(
+                input,
+                INGRESS_SUBMIT_MAX_RETRIES,
+                INGRESS_SUBMIT_RETRY_DELAY,
+            )
             .await
         {
             Ok(_) => true,
