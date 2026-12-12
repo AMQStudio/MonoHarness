@@ -372,7 +372,7 @@ fn check_lock(data_dir: &Path, link: &str, strings: &crate::locale::UiStrings) -
         (None, _) => check(
             "lock",
             DoctorStatus::Pass,
-            strings.doctor_no_lock_holder,
+            strings.doctor_no_lock_holder.clone(),
             "",
         ),
     }

@@ -23,3 +23,12 @@ doctor_attached(pid), doctor_lock_last(pid,link).
 - OwnerGone: toast + disabled reason use `connection_lost`; the
   timeline notice appends restart guidance to it.
 - Client layer (client.rs cannot-reach) stays plain English Mono.
+
+## Amendment 13b: external locale files
+Catalog strings live in editable bundled TOML files
+(`crates/tui/locales/en.toml`, `id.toml`, flat keys, placeholders
+preserved literally), parsed once via `OnceLock` into owned
+`UiStrings`. Fallback per key: selected locale -> English ->
+emergency set (`mono_not_running` only); malformed files never panic.
+User-local override files deferred (no existing path helper to reuse
+trivially; bundled files are the phase-1 surface).

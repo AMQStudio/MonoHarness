@@ -1,0 +1,13 @@
+# English UI strings for Mono status text.
+# Keys are flat and must stay in parity with id.toml.
+mono_not_running = "Mono is not running"
+connection_lost = "connection to Mono lost"
+doctor_no_lock_holder = "no Mono lock holder recorded"
+gateway_offline_setup = "Mono offline — configure a provider in Setup Wizard"
+cannot_reach_owner = "cannot reach Mono at '{path}': {error}"
+boot_hint_key = "Fix '{key}' in /settings, then /retry (Ctrl+R) to activate Mono."
+boot_hint_plain = "Fix the configuration in /settings, then /retry (Ctrl+R) to activate Mono."
+attached_notice = "Connected to the running Mono (hosted by {who}). Closing this TUI leaves it running."
+doctor_hosts = "this TUI hosts Mono (pid {pid})"
+doctor_attached = "attached to Mono hosted by pid {pid}"
+doctor_lock_last = "Mono lock last taken by pid {pid} (link: {link})"
