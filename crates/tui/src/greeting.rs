@@ -206,21 +206,8 @@ pub fn hero_visible(greeting: &str, feed_width: u16, feed_height: u16) -> bool {
     !greeting.is_empty() && feed_width >= HERO_MIN_WIDTH && feed_height >= HERO_MIN_HEIGHT
 }
 
-/// Greeting with letter-spacing (one space between characters) — the
-/// terminal-safe way to make the greeting read larger without wide glyphs.
-fn spaced_greeting(greeting: &str) -> String {
-    let mut out = String::with_capacity(greeting.len() * 2);
-    for (i, ch) in greeting.chars().enumerate() {
-        if i > 0 {
-            out.push(' ');
-        }
-        out.push(ch);
-    }
-    out
-}
-
-/// Hero lines: small symbol beside the greeting when it fits (greeting
-/// letter-spaced when possible), otherwise stacked and centered.
+/// Hero lines: small symbol beside the plain greeting when it fits,
+/// otherwise stacked and centered.
 #[must_use]
 pub fn hero_lines(
     greeting: &str,
@@ -235,29 +222,16 @@ pub fn hero_lines(
         .fg(palette.accent)
         .add_modifier(ratatui::style::Modifier::BOLD);
     let logo_rows = SYMBOL_BRAILLE.len() / SYMBOL_COLS;
-    let spaced = spaced_greeting(greeting);
     let plain_w = unicode_width::UnicodeWidthStr::width(greeting);
-    let spaced_w = unicode_width::UnicodeWidthStr::width(spaced.as_str());
-    let fits_side = |text_w: usize| SYMBOL_COLS + 2 + text_w <= content_w;
-    let side_text = if fits_side(spaced_w) {
-        Some((spaced.clone(), spaced_w))
-    } else if fits_side(plain_w) {
-        Some((greeting.to_owned(), plain_w))
-    } else {
-        None
-    };
-    let block_rows = if side_text.is_some() {
-        logo_rows
-    } else {
-        logo_rows + 2
-    };
+    let fits_side = SYMBOL_COLS + 2 + plain_w <= content_w;
+    let block_rows = if fits_side { logo_rows } else { logo_rows + 2 };
     let top_pad = usize::from(area_height).saturating_sub(block_rows) / 2;
     let mut lines = Vec::new();
     for _ in 0..top_pad {
         lines.push(Line::default());
     }
-    if let Some((text, text_w)) = side_text {
-        let start_pad = content_w.saturating_sub(SYMBOL_COLS + 2 + text_w) / 2;
+    if fits_side {
+        let start_pad = content_w.saturating_sub(SYMBOL_COLS + 2 + plain_w) / 2;
         for row in 0..logo_rows {
             let mut spans = vec![Span::styled(
                 format!("{}{}", " ".repeat(start_pad), symbol_glyph_row(row)),
@@ -265,7 +239,7 @@ pub fn hero_lines(
             )];
             if row == 1 {
                 spans.push(Span::raw("  "));
-                spans.push(Span::styled(text.clone(), text_style));
+                spans.push(Span::styled(greeting.to_owned(), text_style));
             }
             lines.push(Line::from(spans));
         }
@@ -276,13 +250,8 @@ pub fn hero_lines(
             lines.push(Line::from(Span::styled(text, brand)));
         }
         lines.push(Line::default());
-        let (text, text_w) = if spaced_w <= content_w {
-            (spaced, spaced_w)
-        } else {
-            (greeting.to_owned(), plain_w)
-        };
-        let pad = content_w.saturating_sub(text_w) / 2;
-        let text = format!("{}{}", " ".repeat(pad), text);
+        let pad = content_w.saturating_sub(plain_w) / 2;
+        let text = format!("{}{}", " ".repeat(pad), greeting);
         lines.push(Line::from(Span::styled(text, text_style)));
     }
     lines
