@@ -21,6 +21,8 @@ fixture install/upgrade/rollback stays within those existing commands.
   followed by a technical detail line (id, Waist-2 range, pairing, verification).
 - **WHEN** the operator adds `--locale en`
 - **THEN** the English summary is shown instead of the Indonesian one.
+- **WHEN** the operator adds an unsupported explicit `--locale fr`
+- **THEN** the English summary is shown by fallback.
 
 #### Scenario: Showing one entry and rejecting an unknown ID
 - **WHEN** the operator runs `monoagens plugin catalog whatsapp`

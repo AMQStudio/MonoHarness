@@ -32,12 +32,16 @@ artifacts could be mistaken for approved ones.
 - Add `monoagens plugin catalog [id]` to the CLI: lists or shows official catalog entries (text
   or `--json`), reading the same embedded catalog the Gateway serves. It performs no downloads
   and no installs.
-- Catalog entries carry beginner-friendly localized public copy (`id` default, `en`
-  fallback) embedded as a validated snapshot; brand titles stay `Telegram`/`WhatsApp`
-  (never `Mono-Telegram`/`Mono-WhatsApp`, which are repository names only). The plugin
-  extraction change owns the source per-plugin metadata; a later ingestion path replaces
-  this snapshot without changing locale resolution (requested, catalog default, `en`,
-  preset copy). Default text output leads with the localized summary; Waist-2, IDs,
+- Catalog entries carry beginner-friendly localized public copy generated reproducibly
+  offline from the extraction-owned `plugin-metadata.json` manifests (telegram/whatsapp)
+  by `scripts/generate-official-catalog.py`: display names, summaries, descriptions,
+  setup guidance, permission text, capability labels, and capability ids are ingested
+  verbatim for `id` and `en`; the committed catalog embeds the generated snapshot with
+  no absolute paths and no runtime sibling-repo dependency. Brand titles stay
+  `Telegram`/`WhatsApp` (never `Mono-Telegram`/`Mono-WhatsApp`, repository names only).
+  Locale resolution: absent preference uses catalog default `id`; an explicit locale tries
+  its primary subtag, then `en`, then canonical preset copy. Default text output leads
+  with the localized summary; Waist-2, IDs,
   digests, and transport terms stay in technical detail or machine-readable JSON.
 - Prove install/upgrade/rollback offline with fixture-only packages through the existing
   reversible CLI path (install with an explicit local `--command` path, upgrade by

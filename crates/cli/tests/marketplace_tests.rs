@@ -94,12 +94,24 @@ fn cli_plugin_catalog_lists_official_entries_readonly() {
     assert_eq!(whatsapp["binary"], "body-whatsapp");
     assert_eq!(
         whatsapp["localized_copy"]["id"]["summary"],
-        "Hubungkan akun WhatsApp agar Mono bisa menerima dan membalas pesan."
+        "Ngobrol dengan agen Anda dari WhatsApp di ponsel yang sudah Anda bawa."
     );
-    assert_eq!(whatsapp["localized_copy"]["id"]["name"], "WhatsApp");
+    assert_eq!(whatsapp["localized_copy"]["id"]["display_name"], "WhatsApp");
+    assert_eq!(
+        whatsapp["localized_copy"]["id"]["labels"]["chat.speak"],
+        "Kirim Pesan"
+    );
+    assert!(
+        whatsapp["capabilities"]
+            .as_array()
+            .expect("capabilities array")
+            .iter()
+            .any(|capability| capability == "chat.speak"),
+        "whatsapp capabilities must come from its manifest: {whatsapp}"
+    );
     assert_eq!(
         telegram["localized_copy"]["id"]["summary"],
-        "Hubungkan Mono ke bot Telegram untuk menerima dan membalas pesan di chat pribadi dan grup."
+        "Ngobrol dengan agen Anda di chat pribadi dan grup Telegram."
     );
     assert_eq!(whatsapp["requested_access"]["pairing_required"], true);
     assert_eq!(whatsapp["approved_for_online_install"], false);
@@ -122,7 +134,7 @@ fn cli_plugin_catalog_lists_official_entries_readonly() {
         "text output: {text_out}"
     );
     assert!(
-        text_out.contains("Hubungkan akun WhatsApp agar Mono bisa menerima dan membalas pesan."),
+        text_out.contains("Ngobrol dengan agen Anda dari WhatsApp di ponsel yang sudah Anda bawa."),
         "default locale (id) summary must lead the text output: {text_out}"
     );
     assert!(
@@ -136,12 +148,11 @@ fn cli_plugin_catalog_lists_official_entries_readonly() {
     assert_success(&text_en, "plugin catalog whatsapp --locale en");
     let text_en_out = String::from_utf8_lossy(&text_en.stdout);
     assert!(
-        text_en_out
-            .contains("Connect your WhatsApp account so Mono can receive and reply to messages."),
+        text_en_out.contains("Talk with your agent from WhatsApp on the phone you already carry."),
         "en summary expected: {text_en_out}"
     );
     assert!(
-        !text_en_out.contains("Hubungkan akun WhatsApp"),
+        !text_en_out.contains("Ngobrol dengan agen Anda dari WhatsApp"),
         "en output must not fall back to id copy: {text_en_out}"
     );
 
@@ -150,10 +161,25 @@ fn cli_plugin_catalog_lists_official_entries_readonly() {
     ]);
     assert_success(&json_en, "plugin catalog whatsapp --locale en --json");
     let json_en_value: Value = serde_json::from_slice(&json_en.stdout).expect("en json");
-    assert_eq!(json_en_value["resolved_copy"]["name"], "WhatsApp");
+    assert_eq!(json_en_value["resolved_copy"]["display_name"], "WhatsApp");
     assert_eq!(
         json_en_value["resolved_copy"]["summary"],
-        "Connect your WhatsApp account so Mono can receive and reply to messages."
+        "Talk with your agent from WhatsApp on the phone you already carry."
+    );
+    assert_eq!(
+        json_en_value["resolved_copy"]["labels"]["chat.speak"],
+        "Send Messages"
+    );
+
+    // Explicit unsupported locale falls back to en (absent would use id default).
+    let text_fr = run_bin(&[
+        "--config", &cfg_arg, "plugin", "catalog", "whatsapp", "--locale", "fr",
+    ]);
+    assert_success(&text_fr, "plugin catalog whatsapp --locale fr");
+    let text_fr_out = String::from_utf8_lossy(&text_fr.stdout);
+    assert!(
+        text_fr_out.contains("Talk with your agent from WhatsApp on the phone you already carry."),
+        "fr must fall back to en copy: {text_fr_out}"
     );
 
     let unknown = run_bin(&["--config", &cfg_arg, "plugin", "catalog", "does-not-exist"]);

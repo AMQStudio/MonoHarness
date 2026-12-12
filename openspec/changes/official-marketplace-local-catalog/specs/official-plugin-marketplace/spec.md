@@ -30,26 +30,31 @@ names only, pairing requirement, network access), and artifact verification meta
   preset; any mismatch or duplicate ID fails validation.
 
 ### Requirement: Beginner-Friendly Multilingual Public Copy
-Each entry SHALL carry localized public copy (`name`, `summary`, optional `setup` and
-`permissions`) for `id` and `en`, with catalog `default_locale: "id"`. Resolution tries the
-requested locale (primary subtag), then the catalog default, then `en`, then preset copy.
-Titles are brand names only (`Telegram`, `WhatsApp`), never Mono-prefixed; empty copy and
-Mono-prefixed titles fail validation. The snapshot holds no copy for unintegrated plugins.
+Each entry SHALL carry localized copy (`display_name`, `summary`, `description`, optional
+`setup_guidance`/`permissions`, `labels`) for `id` and `en` from extraction manifests, with
+`default_locale: "id"` and entry `capabilities`. Absent locale uses the default; explicit
+locale tries primary subtag, then `en`, then preset copy. Titles are brand-only, never
+Mono-prefixed; empty copy fails validation. No absolute paths or runtime sibling needs.
 
-#### Scenario: Default Indonesian copy is canonical for the pilot entries
+#### Scenario: Default Indonesian copy comes from the extraction manifest
 - **WHEN** whatsapp copy is resolved without a locale
-- **THEN** the name is `WhatsApp` and the summary is the canonical Indonesian sentence
-  "Hubungkan akun WhatsApp agar Mono bisa menerima dan membalas pesan."
+- **THEN** the display name is `WhatsApp` and the summary is the manifest sentence
+  "Ngobrol dengan agen Anda dari WhatsApp di ponsel yang sudah Anda bawa."
 
-#### Scenario: English and unknown locales resolve by fallback
+#### Scenario: English and unsupported locales resolve by fallback
 - **WHEN** whatsapp copy is resolved for `en-US`
 - **THEN** the English summary is returned.
-- **WHEN** it is resolved for an unknown locale such as `fr`
-- **THEN** the catalog default (`id`) copy is returned.
+- **WHEN** it is resolved for an unsupported explicit locale such as `fr`
+- **THEN** the English copy is returned (not the `id` default).
 
 #### Scenario: Mono-prefixed titles are rejected
-- **WHEN** an entry locale name is `Mono-WhatsApp`
+- **WHEN** an entry locale display name is `Mono-WhatsApp`
 - **THEN** catalog validation fails.
+
+#### Scenario: Capability labels are exposed per locale
+- **WHEN** telegram copy is resolved for `id`
+- **THEN** label `chat.speak` reads "Kirim Pesan" and the entry `capabilities` list
+  includes `chat.send_buttons` from the manifest technical metadata.
 
 ### Requirement: Waist-2 Compatibility Is Declared And Checked
 Each catalog entry SHALL declare a Waist-2 compatibility range (minimum and maximum
