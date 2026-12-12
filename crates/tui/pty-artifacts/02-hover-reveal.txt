@@ -1,0 +1,30 @@
+ + Mono  •                   │                                                                                         │
+ ────────────────────────────│                                                                                         │
+ » CHATS                     │                                                                                         │
+ › New Chat                  │                                                                                         │
+                             │                                                                                         │
+ ¤ PLUGINS                   │                                                                                         │
+   (none installed)          │                                                                                         │
+                             │— run /setup or /settings → Providers to connect                                         │
+                             │                                                                                         │
+                             │rl+K palette · /chats · Ctrl+B/Ctrl+Left sidebar                                         │
+                             │                                                                                         │
+                             │                                                                                         │
+                             │                                                                                         │
+                             │                                                                                         │
+                             │                                                                                         │
+                             │                                                                                         │
+                             │                                                                                         │
+                             │                                                                                         │
+                             │                                                                                         │
+                             │                                                                                         │
+                             │                                                                                         │
+                             │                                                                                         │
+                             │                                                                                         │
+                             │                                                                                         │
+                             │                                                                                         │
+                             │Chat · /setup to configure
+                             │──────────────────────────────────────────────────────────────────────────────────────────
+                             │
+                             │──────────────────────────────────────────────────────────────────────────────────────────
+                             │t+enter newline · / commands · ctrl+k palette · ctrl+b/ctrl+left sidebar

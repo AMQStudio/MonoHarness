@@ -1,0 +1,30 @@
+                                                                                                                       │
+                                                                                                                       │
+                                                                                                                       │
+                                                                                                                       │
+                                                                                                                       │
+                                                                                                                       │
+   ○ MonoHarness · offline                                                                                             │
+   No provider configured yet — run /setup or /settings → Providers to connect                                         │
+                                                                                                                       │
+   » /setup · ≡ /settings · Ctrl+K palette · /chats · Ctrl+B/Ctrl+Left sidebar                                         │
+                                                                                                                       │
+                                                                                                                       │
+                                                                                                                       │
+                                                                                                                       │
+                                                                                                                       │
+                                                                                                                       │
+                                                                                                                       │
+                                                                                                                       │
+                                                                                                                       │
+                                                                                                                       │
+                                                                                                                       │
+                                                                                                                       │
+                                                                                                                       │
+                                                                                                                       │
+                                                                                                                       │
+ ○ offline · no-model · » New Chat · /setup to configure
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ >  Message Mono or type / for commands…
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ esc clear · enter send · shift+enter newline · / commands · ctrl+k palette · ctrl+b/ctrl+left sidebar

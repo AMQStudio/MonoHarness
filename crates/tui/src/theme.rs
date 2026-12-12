@@ -127,6 +127,44 @@ impl ThemePalette {
         Self::for_preset_with_no_color(preset, no_color_active())
     }
 
+    /// Builds a palette for `preset`; for `Terminal`, terminal-reported
+    /// fg/bg override `bg`/`fg` (other tokens stay ANSI). Honors `NO_COLOR`.
+    #[must_use]
+    pub fn for_preset_with_terminal(
+        preset: ThemePreset,
+        terminal: Option<crate::terminal_theme::TerminalColors>,
+    ) -> Self {
+        Self::for_preset_with_terminal_and_no_color(preset, terminal, no_color_active())
+    }
+
+    /// Deterministic variant of [`Self::for_preset_with_terminal`].
+    #[must_use]
+    pub fn for_preset_with_terminal_and_no_color(
+        preset: ThemePreset,
+        terminal: Option<crate::terminal_theme::TerminalColors>,
+        no_color: bool,
+    ) -> Self {
+        let mut palette = Self::for_preset_with_no_color(preset, no_color);
+
+        if palette.no_color || preset != ThemePreset::Terminal {
+            return palette;
+        }
+        if let Some(colors) = terminal {
+            if let Some(bg) = colors.background {
+                palette.bg = bg;
+                if crate::terminal_theme::is_light_color(bg) {
+                    palette.dim = Color::DarkGray;
+                    palette.muted = Color::DarkGray;
+                    palette.separator = Color::Gray;
+                }
+            }
+            if let Some(fg) = colors.foreground {
+                palette.fg = fg;
+            }
+        }
+        palette
+    }
+
     /// Builds a palette for `preset` with an explicit `no_color` flag (deterministic in tests).
     #[must_use]
     pub const fn for_preset_with_no_color(preset: ThemePreset, no_color: bool) -> Self {
