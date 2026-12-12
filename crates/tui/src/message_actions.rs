@@ -53,14 +53,21 @@ impl TurnSummary {
         let recorded = rows.iter().filter(|r| kind(r) == "model_call").count();
         let wakes = rows.iter().filter(|r| kind(r) == "wake_started").count();
         let model_calls = recorded.max(wakes);
-        let steps = rows.iter().filter(|r| kind(r) == "action").count();
+        // A routine chat.speak delivery is not displayed and not counted.
+        let steps = rows
+            .iter()
+            .filter(|r| kind(r) == "action" && !summary(r).starts_with("action chat.speak"))
+            .count();
         let verdicts = rows.iter().filter(|r| kind(r) == "door_verdict").count();
         let mut lines = Vec::new();
         for r in rows {
             match kind(r).as_str() {
                 "action" => {
-                    let valve = if verdicts == 0 { "valve: allowed" } else { "valve: see verdicts" };
-                    lines.push(format!("{}  ({valve})", summary(r)));
+                    let text = summary(r);
+                    if !text.starts_with("action chat.speak") {
+                        let valve = if verdicts == 0 { "valve: allowed" } else { "valve: see verdicts" };
+                        lines.push(format!("{text}  ({valve})"));
+                    }
                 }
                 "door_verdict" => lines.push(format!("valve  {}", summary(r))),
                 "withheld" | "failure" => lines.push(summary(r)),
@@ -252,16 +259,19 @@ mod tests {
             json!({"kind":"percept","summary":"percept"}),
             json!({"kind":"model_call","summary":"model_call"}),
             json!({"kind":"action","summary":"action chat.speak (act_1)"}),
+            json!({"kind":"action","summary":"action system.plugin_manage (act_2)"}),
         ];
         let mut s = TurnSummary::from_rows(1, Some(5), &rows, false);
-        assert_eq!((s.model_calls, s.steps, s.verdicts), (1, 1, 0));
+        assert_eq!((s.model_calls, s.steps, s.verdicts), (1, 1, 0), "steps counts displayed actions only");
         assert_eq!(s.lines().len(), 1);
         assert!(s.collapsed_line().contains("1 action · valve allowed"), "{}", s.collapsed_line());
         assert!(!s.collapsed_line().contains("model call"), "{}", s.collapsed_line());
+        assert!(!s.collapsed_line().contains("chat.speak"), "{}", s.collapsed_line());
         s.expanded = true;
         let l = s.lines();
-        assert_eq!(l.len(), 2, "header + action (no model-call row): {l:?}");
-        assert!(l[1].contains("chat.speak") && l[1].contains("valve: allowed"), "{l:?}");
+        assert_eq!(l.len(), 2, "header + displayed action only: {l:?}");
+        assert!(l[1].contains("system.plugin_manage") && l[1].contains("valve: allowed"), "{l:?}");
+        assert!(!l.iter().any(|x| x.contains("model call") || x.contains("chat.speak")), "{l:?}");
     }
 
     #[test]
