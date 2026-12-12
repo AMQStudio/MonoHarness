@@ -66,6 +66,33 @@ pub fn is_newer_version(latest_tag: &str, current: &str) -> bool {
     }
 }
 
+/// Single-quotes `value` for a POSIX shell pipeline (`bash -c "... | bash"`).
+#[cfg(any(not(windows), test))]
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// PowerShell single-quoted string literal (embedded quotes are doubled).
+#[cfg(any(windows, test))]
+fn ps_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+/// Error text for a non-zero installer exit, distinguishing an explicit
+/// source build from the default prebuilt path, where the installer fails
+/// closed on integrity failures instead of falling back to source.
+fn installer_failure_message(from_source: bool, code: i32) -> String {
+    if from_source {
+        format!("source-build updater exited with status {code}")
+    } else {
+        format!(
+            "updater exited with status {code}: prebuilt update failed (see installer output above); \
+             no implicit source fallback is performed on integrity failure -- \
+             re-run with --from-source to build from source"
+        )
+    }
+}
+
 fn fetch_latest_release(repo: &str) -> Result<Option<ReleaseInfo>, String> {
     let url = std::env::var("MONO_UPDATE_CHECK_URL").unwrap_or_else(|_| {
         format!("https://api.github.com/repos/{repo}/releases/latest")
@@ -182,7 +209,7 @@ pub fn cmd_update(
             "-ExecutionPolicy",
             "Bypass",
             "-Command",
-            &format!("irm '{installer_url}' | iex"),
+            &format!("irm {} | iex", ps_quote(&installer_url)),
         ]);
         if let Some(ver) = &args.version {
             cmd.env("MONO_VERSION", ver);
@@ -202,9 +229,12 @@ pub fn cmd_update(
         }
         if let Some(ver) = &args.version {
             script_args.push_str(" --version ");
-            script_args.push_str(ver);
+            script_args.push_str(&shell_quote(ver));
         }
-        let pipeline = format!("curl -fsSL '{installer_url}' | bash -s --{script_args}");
+        let pipeline = format!(
+            "curl -fsSL {} | bash -s --{script_args}",
+            shell_quote(&installer_url)
+        );
         Command::new("bash")
             .args(["-c", &pipeline])
             .status()
@@ -212,9 +242,9 @@ pub fn cmd_update(
     };
 
     if !status.success() {
-        return Err(format!(
-            "updater exited with status {}",
-            status.code().unwrap_or(1)
+        return Err(installer_failure_message(
+            args.from_source,
+            status.code().unwrap_or(1),
         ));
     }
 
@@ -245,6 +275,26 @@ mod tests {
         assert!(is_newer_version("v1.0.0", "0.9.9"));
         assert!(!is_newer_version("v0.1.0", "0.1.0"));
         assert!(!is_newer_version("v0.0.9", "0.1.0"));
+    }
+
+    #[test]
+    fn shell_and_ps_quoting_escape_embedded_quotes() {
+        assert_eq!(shell_quote("v1.2.3"), "'v1.2.3'");
+        assert_eq!(shell_quote("a'b"), "'a'\\''b'");
+        assert_eq!(shell_quote(""), "''");
+        assert_eq!(ps_quote("https://example.invalid/i.ps1"), "'https://example.invalid/i.ps1'");
+        assert_eq!(ps_quote("a'b"), "'a''b'");
+    }
+
+    #[test]
+    fn installer_failure_message_distinguishes_source_from_prebuilt() {
+        let source = installer_failure_message(true, 3);
+        assert!(source.contains("source-build"), "{source}");
+        assert!(source.contains("status 3"), "{source}");
+        let prebuilt = installer_failure_message(false, 2);
+        assert!(prebuilt.contains("status 2"), "{prebuilt}");
+        assert!(prebuilt.contains("--from-source"), "{prebuilt}");
+        assert!(!prebuilt.contains("source-build"), "{prebuilt}");
     }
 
     #[test]

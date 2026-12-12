@@ -32,6 +32,14 @@ function Add-ToUserPath($dir) {
     }
 }
 
+# Tri-state outcome, mirroring install.sh:
+#   $true  = prebuilt installed (checksum verified)
+#   $false = no prebuilt available (unknown release / asset download failed);
+#            the caller may fall back to a source build
+#   throw  = integrity failure (missing/invalid/mismatched checksum);
+#            aborts the script and NEVER falls back to a source build
+# SHA256SUMS.txt is unsigned, so checksum verification is integrity checking
+# over TLS only -- not signature or provenance verification.
 function Try-InstallPrebuilt {
     $tag = $Version
     if ($tag -eq "latest") {
@@ -52,35 +60,55 @@ function Try-InstallPrebuilt {
     try {
         $zipPath = Join-Path $tmp $asset
         Write-Info "Downloading $asset..."
-        Invoke-WebRequest -Uri "$baseUrl/$asset" -OutFile $zipPath -UseBasicParsing -TimeoutSec 60
-
         try {
-            $sumsPath = Join-Path $tmp "SHA256SUMS.txt"
-            Invoke-WebRequest -Uri "$baseUrl/SHA256SUMS.txt" -OutFile $sumsPath -UseBasicParsing -TimeoutSec 15
-            $line = Get-Content $sumsPath | Where-Object { $_ -match ([regex]::Escape($asset)) } | Select-Object -First 1
-            if ($line) {
-                $expected = ($line -split '\s+')[0].ToLowerInvariant()
-                $actual = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
-                if ($actual -ne $expected) {
-                    throw "SHA256 mismatch for $asset (expected $expected, got $actual)"
-                }
-                Write-Info "Checksum verified ($asset)."
-            }
+            Invoke-WebRequest -Uri "$baseUrl/$asset" -OutFile $zipPath -UseBasicParsing -TimeoutSec 60
         } catch {
-            Write-Warn "Skipping SHA256 check: $_"
+            Write-Warn "No prebuilt asset $asset available to download: $_"
+            return $false
         }
 
-        Expand-Archive -Path $zipPath -DestinationPath $tmp -Force
-        $exe = Get-ChildItem -Path $tmp -Recurse -Filter "monoagens.exe" | Select-Object -First 1
-        if (-not $exe) { return $false }
+        # Fail closed: a missing checksum manifest is an integrity failure.
+        $sumsPath = Join-Path $tmp "SHA256SUMS.txt"
+        try {
+            Invoke-WebRequest -Uri "$baseUrl/SHA256SUMS.txt" -OutFile $sumsPath -UseBasicParsing -TimeoutSec 15
+        } catch {
+            throw "Integrity check failed: could not download SHA256SUMS.txt for $tag. Aborting; refusing to install an unverified prebuilt artifact. ($_)"
+        }
 
-        New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-        Copy-Item $exe.FullName (Join-Path $InstallDir "monoagens.exe") -Force
-        Install-Aliases $InstallDir
+        $expected = $null
+        foreach ($sumsLine in (Get-Content $sumsPath)) {
+            $parts = @($sumsLine -split '\s+' | Where-Object { $_ -ne "" })
+            if ($parts.Count -ge 2 -and ($parts[1] -eq $asset -or $parts[1] -eq "*$asset")) {
+                $expected = $parts[0]
+                break
+            }
+        }
+        if (-not $expected) {
+            throw "Integrity check failed: no checksum entry for $asset in SHA256SUMS.txt. Aborting; refusing to install an unverified prebuilt artifact."
+        }
+        if ($expected -notmatch '^[0-9a-fA-F]{64}$') {
+            throw "Integrity check failed: malformed checksum entry for $asset in SHA256SUMS.txt. Aborting; refusing to install an unverified prebuilt artifact."
+        }
+        $actual = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
+        if ($actual -ne $expected.ToLowerInvariant()) {
+            throw "Integrity check failed: SHA256 mismatch for $asset (expected $($expected.ToLowerInvariant()), got $actual). Aborting."
+        }
+        Write-Info "Checksum verified ($asset)."
+
+        try {
+            Expand-Archive -Path $zipPath -DestinationPath $tmp -Force
+            $exe = Get-ChildItem -Path $tmp -Recurse -Filter "monoagens.exe" | Select-Object -First 1
+            if (-not $exe) { return $false }
+
+            New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+            Copy-Item $exe.FullName (Join-Path $InstallDir "monoagens.exe") -Force
+            Install-Aliases $InstallDir
+        } catch {
+            Write-Warn "Verified prebuilt archive could not be installed: $_"
+            return $false
+        }
         Write-Info "Installed MonoHarness $tag to $InstallDir (mono, monoharness, monoagens)."
         return $true
-    } catch {
-        return $false
     } finally {
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     }
