@@ -106,6 +106,27 @@ pub struct UiStrings {
     pub doctor_no_lock_holder: String,
     /// "Mono offline — configure a provider in Setup Wizard" / ID equivalent.
     pub gateway_offline_setup: String,
+    /// Promises tab title.
+    pub promises_title: String,
+    /// Promises group header: overdue.
+    pub promises_overdue: String,
+    /// Promises group header: due today.
+    pub promises_due_today: String,
+    /// Promises group header: upcoming.
+    pub promises_upcoming: String,
+    /// Promises group header: recently resolved.
+    pub promises_recently_resolved: String,
+    /// Promises empty-list text.
+    pub promises_empty: String,
+    /// Toast when a promise has no linked local chat.
+    pub promises_no_linked_chat: String,
+    /// Promises footer hint line.
+    pub promises_footer: String,
+    /// Relative due word for past-due promises.
+    pub due_overdue_word: String,
+    /// Relative due word for tomorrow.
+    pub due_tomorrow_word: String,
+    due_days_left_tpl: String,
     cannot_reach_owner_tpl: String,
     boot_hint_key_tpl: String,
     boot_hint_plain: String,
@@ -139,6 +160,12 @@ impl UiStrings {
         self.attached_notice_tpl.replace("{who}", who)
     }
 
+    /// "{n} days left" / "{n} hari lagi".
+    #[must_use]
+    pub fn due_days_left(&self, days: i64) -> String {
+        self.due_days_left_tpl.replace("{n}", &days.to_string())
+    }
+
     /// "this TUI hosts Mono (pid {pid})".
     #[must_use]
     pub fn doctor_hosts(&self, pid: u32) -> String {
@@ -165,7 +192,7 @@ const ID_SRC: &str = include_str!("../locales/id.toml");
 
 /// Catalog keys every locale file must provide (parity-tested).
 #[cfg(test)]
-const REQUIRED_KEYS: [&str; 11] = [
+const REQUIRED_KEYS: [&str; 22] = [
     "mono_not_running",
     "connection_lost",
     "doctor_no_lock_holder",
@@ -177,6 +204,17 @@ const REQUIRED_KEYS: [&str; 11] = [
     "doctor_hosts",
     "doctor_attached",
     "doctor_lock_last",
+    "promises_title",
+    "promises_overdue",
+    "promises_due_today",
+    "promises_upcoming",
+    "promises_recently_resolved",
+    "promises_empty",
+    "promises_no_linked_chat",
+    "promises_footer",
+    "due_overdue_word",
+    "due_tomorrow_word",
+    "due_days_left",
 ];
 
 type LocaleMap = std::collections::BTreeMap<String, String>;
@@ -193,6 +231,17 @@ fn emergency_strings() -> UiStrings {
         connection_lost: String::new(),
         doctor_no_lock_holder: String::new(),
         gateway_offline_setup: String::new(),
+        promises_title: String::new(),
+        promises_overdue: String::new(),
+        promises_due_today: String::new(),
+        promises_upcoming: String::new(),
+        promises_recently_resolved: String::new(),
+        promises_empty: String::new(),
+        promises_no_linked_chat: String::new(),
+        promises_footer: String::new(),
+        due_overdue_word: String::new(),
+        due_tomorrow_word: String::new(),
+        due_days_left_tpl: String::new(),
         cannot_reach_owner_tpl: String::new(),
         boot_hint_key_tpl: String::new(),
         boot_hint_plain: String::new(),
@@ -224,6 +273,17 @@ fn build_strings(primary: Option<&LocaleMap>, fallback: Option<&LocaleMap>) -> U
         connection_lost: get("connection_lost"),
         doctor_no_lock_holder: get("doctor_no_lock_holder"),
         gateway_offline_setup: get("gateway_offline_setup"),
+        promises_title: get("promises_title"),
+        promises_overdue: get("promises_overdue"),
+        promises_due_today: get("promises_due_today"),
+        promises_upcoming: get("promises_upcoming"),
+        promises_recently_resolved: get("promises_recently_resolved"),
+        promises_empty: get("promises_empty"),
+        promises_no_linked_chat: get("promises_no_linked_chat"),
+        promises_footer: get("promises_footer"),
+        due_overdue_word: get("due_overdue_word"),
+        due_tomorrow_word: get("due_tomorrow_word"),
+        due_days_left_tpl: get("due_days_left"),
         cannot_reach_owner_tpl: get("cannot_reach_owner"),
         boot_hint_key_tpl: get("boot_hint_key"),
         boot_hint_plain: get("boot_hint_plain"),

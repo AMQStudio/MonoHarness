@@ -1,0 +1,6 @@
+- [x] 1.1 Locale keys (en/id parity) for Promises tab + due labels
+- [x] 1.2 views/promises.rs: parse, grouping, relative labels + unit tests
+- [x] 1.3 Panel wiring: GovTag, open/poll/apply/keys/draw, slash + palette entry
+- [x] 1.4 Enter jump via AppAction::OpenPromiseChat + tests
+- [x] 1.5 PTY smoke tab capture; full verify vs baseline (settings_labels only)
+- [x] 1.6 Commit feat(tui): promises tab

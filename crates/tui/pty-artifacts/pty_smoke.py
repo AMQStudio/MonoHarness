@@ -325,9 +325,11 @@ def main():
     send("Enter")
     time.sleep(1.2)
     promises_text = capture()
-    save("25-promises.txt", promises_text)
-    promises_ok = "No promises" in promises_text
-    print("tui /promises via gateway:", promises_ok)
+    save("25-promises-tab.txt", promises_text)
+    promises_ok = "No promises" in promises_text and "Promises" in promises_text
+    print("tui /promises tab:", promises_ok)
+    send("Escape")
+    time.sleep(0.5)
     # --- RBAC screen (A7+A8): You vs editing, grouped rail, filled matrix ---
     rbac_ok = rbac_narrow_ok = False
     send_literal("/settings")

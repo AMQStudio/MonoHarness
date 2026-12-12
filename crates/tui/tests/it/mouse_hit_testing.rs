@@ -1755,3 +1755,51 @@ fn prefs_language_id_resolves_indonesian_strings() {
     assert_eq!(state.strings().mono_not_running, "Mono tidak berjalan");
     assert_eq!(state.strings().connection_lost, "koneksi ke Mono terputus");
 }
+
+#[test]
+fn promises_tab_groups_and_enter_jumps_or_toasts() {
+    use monoharness_tui::views::Panel;
+    use monoharness_tui::views::promises::PromiseItem;
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let mut state = make_app_state(&dir);
+    let first_place = state.chats.chats[0].place_id.clone();
+    let first_chat = state.chats.chats[0].id.clone();
+    let mk = |id: &str, places: Vec<String>| PromiseItem {
+        id: id.to_owned(),
+        condition: format!("janji {id}"),
+        counterpart: "per_bob".to_owned(),
+        due_ms: 1_800_000_000_000,
+        overdue: true,
+        resolved: String::new(),
+        places,
+    };
+    state.gov.promises.items = vec![
+        mk("p-mapped", vec![first_place]),
+        mk("p-free", vec!["nowhere-room".to_owned()]),
+    ];
+    state.open_gov(Panel::Promises);
+    let (text, _) = render_sidebar_probe(&state);
+    assert!(text.contains("Promises"), "tab title:\n{text}");
+    assert!(text.contains("janji p-mapped"), "grouped row:\n{text}");
+
+    state.open_promise_chat("p-mapped");
+    assert!(state.gov.panel.is_none(), "mapped jump closes the tab");
+    assert_eq!(
+        state.chats.active_chat_id, first_chat,
+        "jumped to linked chat"
+    );
+
+    state.open_gov(Panel::Promises);
+    state.open_promise_chat("p-free");
+    assert_eq!(
+        state.gov.panel,
+        Some(Panel::Promises),
+        "unmapped stays in tab"
+    );
+    let detail = state.gov.detail.as_ref().expect("no-linked detail");
+    assert!(
+        detail.lines.iter().any(|l| l.contains("No chat is linked")),
+        "localized no-linked toast: {:?}",
+        detail.lines
+    );
+}
