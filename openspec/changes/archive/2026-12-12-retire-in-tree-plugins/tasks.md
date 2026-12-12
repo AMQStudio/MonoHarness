@@ -55,7 +55,7 @@
 - [x] 6.3 Built-binary smoke from `Mono/` layout: preset discovery finds a
   sibling-built `body-mcp-bridge`; cleanroom conformance `--level must` passes;
   with siblings absent the harness still builds and presets report not-found
-- [ ] 6.4 Final state check: `ls Mono/`, harness has no `plugins/`, `orca repo list`
+- [x] 6.4 Final state check: `ls Mono/`, harness has no `plugins/`, `orca repo list`
   shows the Mono folder repo, `gortex status` tracks the new path, GitHub HEADs match
 
 ## 8. SDK cutover (sdk/ duplicates)
@@ -69,5 +69,5 @@
 
 ## 7. Commit and archive
 
-- [ ] 7.1 Commit harness changes (selective, eval commit namespace) and push `main`
-- [ ] 7.2 Archive `retire-in-tree-plugins` (specs sync), validate, commit and push
+- [x] 7.1 Commit harness changes (selective paths) and push `main` — `14b6dff9`
+- [x] 7.2 Archive `retire-in-tree-plugins` (specs sync), validate, commit and push
