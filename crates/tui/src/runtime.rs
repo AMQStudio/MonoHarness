@@ -509,6 +509,7 @@ async fn run_tui_event_loop(
     }
     state.gateway_offline = client.is_none();
 
+    state.terminal_colors = crate::terminal_theme::query_terminal_colors();
     let (key_tx, mut key_rx) = mpsc::unbounded_channel::<Event>();
     std::thread::spawn(move || {
         loop {
@@ -528,13 +529,15 @@ async fn run_tui_event_loop(
 
     let mut tick_interval = tokio::time::interval(Duration::from_millis(80));
     tick_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut frame_interval = tokio::time::interval(Duration::from_millis(16));
+    frame_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_draw = Instant::now();
     let mut active_turn_chat_id: Option<String> = None;
     let mut needs_redraw = true;
     let mut interaction_poll_tick: u32 = 0;
 
     loop {
-        if needs_redraw || effects.is_running() || state.is_busy() {
+        if needs_redraw || effects.is_running() || state.is_busy() || state.sidebar_is_animating() {
             let now = Instant::now();
             let elapsed_ms = now.duration_since(last_draw).as_millis().clamp(1, 250) as u32;
             last_draw = now;
@@ -638,6 +641,11 @@ async fn run_tui_event_loop(
                         &follower.tracker,
                         &mut client,
                     );
+                    needs_redraw = true;
+                }
+            }
+            _ = frame_interval.tick() => {
+                if state.tick_sidebar_animation() {
                     needs_redraw = true;
                 }
             }

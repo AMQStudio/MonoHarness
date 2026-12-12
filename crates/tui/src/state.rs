@@ -517,6 +517,11 @@ pub struct TuiAppState {
     pub settings: SettingsModalState,
     pub wizard: Option<SetupWizardState>,
     pub sidebar_scroll: usize,
+    /// Pointer at the left edge hover-revealing the unpinned sidebar.
+    pub sidebar_hover: bool,
+    /// Sidebar openness animator (a3s-tui `Transition` driven).
+    pub sidebar_anim: crate::sidebar_anim::SidebarAnimator,
+    pub terminal_colors: Option<crate::terminal_theme::TerminalColors>,
     pub chat_scroll: usize,
     pub auto_scroll: bool,
     pub dragging_chat_scrollbar: bool,
@@ -637,6 +642,9 @@ impl TuiAppState {
             settings,
             wizard: None,
             sidebar_scroll: 0,
+            sidebar_hover: false,
+            sidebar_anim: crate::sidebar_anim::SidebarAnimator::default(),
+            terminal_colors: None,
             chat_scroll: 0,
             auto_scroll: true,
             dragging_chat_scrollbar: false,
@@ -748,6 +756,39 @@ impl TuiAppState {
             SidebarMode::Open
         };
         self.persist_prefs();
+        if self.prefs.sidebar == SidebarMode::Open {
+            self.sidebar_anim.show(false, self.prefs.motion);
+        } else {
+            self.sidebar_anim.hide(self.prefs.motion);
+        }
+    }
+
+    /// Whether the sidebar should be treated as present for pointer routing:
+    /// pinned-open, hover-revealed, or mid-animation in either layout.
+    #[must_use]
+    pub fn sidebar_effectively_visible(&self, viewport_width: u16) -> bool {
+        crate::sidebar_anim::compute_layout(self, viewport_width).is_visible()
+    }
+
+    /// Whether a sidebar width transition is currently running.
+    #[must_use]
+    pub fn sidebar_is_animating(&self) -> bool {
+        self.sidebar_anim.is_animating()
+    }
+
+    /// Advances the sidebar animation one frame; syncs the target with the
+    /// logical visibility (prefs + hover). Returns true when a redraw is due.
+    pub fn tick_sidebar_animation(&mut self) -> bool {
+        let width = self.last_viewport.width;
+        let pinned = self.sidebar_visible(width);
+        let hover = !pinned
+            && self.sidebar_hover
+            && width >= crate::render::MIN_SIDEBAR_COLS
+            && !self.has_open_overlay();
+        let changed = self.sidebar_anim.sync(pinned || hover, hover, self.prefs.motion);
+        let was_animating = self.sidebar_anim.is_animating();
+        self.sidebar_anim.tick();
+        changed || was_animating
     }
 
     /// Displays a transient toast notification.
@@ -1598,10 +1639,16 @@ impl TuiAppState {
                 redraw: true,
                 clear: false,
             },
-            Event::Resize(..) => EventOutcome {
-                actions: Vec::new(),
-                redraw: true,
-                clear: false,
+            Event::Resize(..) => {
+                if viewport.width < crate::render::MIN_SIDEBAR_COLS {
+                    self.sidebar_hover = false;
+                    self.sidebar_anim.snap_hidden();
+                }
+                EventOutcome {
+                    actions: Vec::new(),
+                    redraw: true,
+                    clear: false,
+                }
             },
             Event::FocusGained => {
                 self.conv_focus(true);
@@ -1749,7 +1796,7 @@ impl TuiAppState {
             && let Some(card) = &mut self.pending_approval
         {
             match key.code {
-                KeyCode::Left => {
+                KeyCode::Left if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                     card.selected_approve = true;
                     return actions;
                 }
@@ -1844,7 +1891,7 @@ impl TuiAppState {
                 self.composer.backspace();
                 self.filter_autocomplete();
             }
-            KeyCode::Left => self.composer.move_left(),
+            KeyCode::Left if !key.modifiers.contains(KeyModifiers::CONTROL) => self.composer.move_left(),
             KeyCode::Right => self.composer.move_right(),
             KeyCode::Up => self.composer.history_up(),
             KeyCode::Down => self.composer.history_down(),
@@ -2551,6 +2598,20 @@ impl TuiAppState {
         let x = mouse.column;
         let y = mouse.row;
 
+        // Left-edge hover reveal (render-only; never touches keyboard focus).
+        // Hysteresis: enter within the edge columns, leave past the sidebar.
+        if matches!(mouse.kind, MouseEventKind::Moved) {
+            if self.sidebar_visible(viewport.width)
+                || viewport.width < crate::render::MIN_SIDEBAR_COLS
+                || self.has_open_overlay()
+            {
+                self.sidebar_hover = false;
+            } else if x < crate::sidebar_anim::HOVER_EDGE_COLS {
+                self.sidebar_hover = true;
+            } else if x >= crate::sidebar_anim::SIDEBAR_WIDTH + crate::sidebar_anim::HOVER_EDGE_COLS {
+                self.sidebar_hover = false;
+            }
+        }
         // Continue or finish an active scrollbar drag anywhere on screen.
         match mouse.kind {
             MouseEventKind::Drag(MouseButton::Left) => {
@@ -2683,7 +2744,7 @@ impl TuiAppState {
         match mouse.kind {
             MouseEventKind::ScrollUp => {
                 self.selection = None;
-                if self.sidebar_visible(viewport.width) && rect_contains(hit.sidebar_area, x, y) {
+                if self.sidebar_effectively_visible(viewport.width) && rect_contains(hit.sidebar_area, x, y) {
                     self.sidebar_scroll = self.sidebar_scroll.saturating_sub(2);
                 } else if rect_contains(hit.chat_area, x, y) || !rect_contains(hit.sidebar_area, x, y) {
                     self.auto_scroll = false;
@@ -2692,7 +2753,7 @@ impl TuiAppState {
             }
             MouseEventKind::ScrollDown => {
                 self.selection = None;
-                if self.sidebar_visible(viewport.width) && rect_contains(hit.sidebar_area, x, y) {
+                if self.sidebar_effectively_visible(viewport.width) && rect_contains(hit.sidebar_area, x, y) {
                     self.sidebar_scroll = (self.sidebar_scroll + 2).min(hit.sidebar_max_scroll);
                 } else if rect_contains(hit.chat_area, x, y) || !rect_contains(hit.sidebar_area, x, y) {
                     let max_scroll = hit.chat_total_lines.saturating_sub(hit.chat_visible_lines);
@@ -2757,8 +2818,8 @@ impl TuiAppState {
                     }
                 }
 
-                // Sidebar CHATS click
-                if self.sidebar_visible(viewport.width) {
+                // Sidebar CHATS click (pinned or hover-revealed)
+                if self.sidebar_effectively_visible(viewport.width) {
                     for (rect, chat_id) in &hit.sidebar_chats {
                         if rect_contains(*rect, x, y) {
                             self.selection = None;

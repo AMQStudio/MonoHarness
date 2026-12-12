@@ -62,7 +62,7 @@ pub fn render_to_buffer(
     elapsed_ms: u32,
 ) {
     hit.clear();
-    let palette = ThemePalette::for_preset(state.prefs.theme);
+    let palette = ThemePalette::for_preset_with_terminal(state.prefs.theme, state.terminal_colors);
     fill_bg(buf, area, palette.bg, palette.fg);
 
     if area.width < MIN_COLS || area.height < MIN_ROWS {
@@ -70,15 +70,19 @@ pub fn render_to_buffer(
         return;
     }
 
-    let show_sidebar = state.sidebar_visible(area.width);
-    let (sidebar_rect, main_rect) = if show_sidebar {
-        let chunks = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(30), Constraint::Min(20)])
-            .split(area);
-        (Some(chunks[0]), chunks[1])
-    } else {
-        (None, area)
+    let layout = crate::sidebar_anim::compute_layout(state, area.width);
+    let (sidebar_rect, main_rect) = match layout {
+        crate::sidebar_anim::SidebarLayout::Pinned(width) => {
+            let chunks = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([
+                    Constraint::Length(width),
+                    Constraint::Min(crate::sidebar_anim::MAIN_MIN_COLS),
+                ])
+                .split(area);
+            (Some(chunks[0]), chunks[1])
+        }
+        _ => (None, area),
     };
 
     if let Some(sb_rect) = sidebar_rect {
@@ -87,6 +91,19 @@ pub fn render_to_buffer(
     }
 
     let feed_rect = render_main_pane(main_rect, buf, state, effects, &palette, hit);
+
+    if let crate::sidebar_anim::SidebarLayout::Hover(width) = layout {
+        let sb_rect = Rect::new(area.x, area.y, width, area.height);
+        hit.sidebar_area = sb_rect;
+        for y in sb_rect.y..sb_rect.bottom() {
+            for x in sb_rect.x..sb_rect.right() {
+                if let Some(cell) = buf.cell_mut((x, y)) {
+                    cell.set_symbol(" ");
+                }
+            }
+        }
+        render_sidebar(sb_rect, buf, state, &palette, hit);
+    }
 
     let stack = state.effective_overlay_stack();
     let mut modal_rect = None;
@@ -866,7 +883,7 @@ fn render_chat_feed(
                 palette.status_yellow,
                 "  No provider configured yet — run /setup or /settings → Providers to connect",
                 format!(
-                    "  {} /setup · {} /settings · Ctrl+K palette · /chats · Ctrl+B sidebar",
+                    "  {} /setup · {} /settings · Ctrl+K palette · /chats · Ctrl+B/Ctrl+Left sidebar",
                     glyphs.arrow_right, glyphs.tab_runtime
                 ),
             )
@@ -876,7 +893,7 @@ fn render_chat_feed(
                 palette.accent,
                 "  Ready to chat — type a message, drop a file, or try /settings",
                 format!(
-                    "  {} Start chatting · /chats · /new · /settings · Ctrl+K palette · Ctrl+B sidebar",
+                    "  {} Start chatting · /chats · /new · /settings · Ctrl+K palette · Ctrl+B/Ctrl+Left sidebar",
                     glyphs.arrow_right
                 ),
             )
@@ -1448,9 +1465,9 @@ fn render_composer(
         let hint = if state.is_busy()
             || state.slash_menu_open()
         {
-            " esc cancel · enter send · / commands · ctrl+k palette · ctrl+b sidebar · ctrl+v paste"
+            " esc cancel · enter send · / commands · ctrl+k palette · ctrl+b/ctrl+left sidebar · ctrl+v paste"
         } else {
-            " esc clear · enter send · shift+enter newline · / commands · ctrl+k palette · ctrl+b sidebar"
+            " esc clear · enter send · shift+enter newline · / commands · ctrl+k palette · ctrl+b/ctrl+left sidebar"
         };
         buf.set_string(
             area.x,
