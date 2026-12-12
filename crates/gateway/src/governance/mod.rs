@@ -51,6 +51,8 @@ pub const GOVERNANCE_METHODS: &[&str] = &[
     "lab.export_learning",
     "lab.job",
     "lab.cancel",
+    "memory.inventory",
+    "memory.forget",
 ];
 
 fn p_str<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
@@ -100,6 +102,82 @@ fn with_resolver<T>(
     }
     let fallback = links::open_resolver(cfg, owner.data_dir()).map_err(AdminError::server)?;
     f(&fallback)
+}
+
+/// Actor ids linked to `person_actor` (transitive closure over active
+/// identity links, undirected), including the person actor itself.
+fn linked_actor_ids(
+    owner: &GatewayOwner,
+    cfg: &crate::config::GatewayConfig,
+    person_actor: &monoharness_protocol::ActorId,
+) -> Result<Vec<monoharness_protocol::ActorId>, AdminError> {
+    with_resolver(owner, cfg, |resolver| {
+        let mut set = std::collections::BTreeSet::new();
+        set.insert(person_actor.clone());
+        let links = resolver.active_links();
+        loop {
+            let mut grew = false;
+            for l in &links {
+                if set.contains(&l.from_actor) && set.insert(l.to_actor.clone()) {
+                    grew = true;
+                }
+                if set.contains(&l.to_actor) && set.insert(l.from_actor.clone()) {
+                    grew = true;
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        Ok(set.into_iter().collect())
+    })
+}
+
+/// Resolves a memory-reset scope to (actor ids, required confirmation).
+/// Scope resolution is server-side only; clients never supply actor lists.
+async fn resolve_memory_scope(
+    owner: &GatewayOwner,
+    scope: &str,
+    person_actor_id: Option<&str>,
+) -> Result<(Vec<monoharness_protocol::ActorId>, String), AdminError> {
+    let cfg = owner.config_snapshot();
+    match scope {
+        "all" => {
+            let actors = owner
+                .handle()
+                .list_store_actors()
+                .await
+                .map_err(|e| AdminError::server(e.to_string()))?;
+            Ok((actors, "RESET".to_owned()))
+        }
+        "yours" => {
+            let me = owner.owner_actor().clone();
+            let person = cfg
+                .persons
+                .iter()
+                .find(|p| p.actor_id == me)
+                .ok_or_else(|| {
+                    AdminError::invalid_params("current actor is not a configured person")
+                })?;
+            Ok((linked_actor_ids(owner, &cfg, &person.actor_id)?, "YOUR DATA".to_owned()))
+        }
+        "person" => {
+            let pid = person_actor_id
+                .ok_or_else(|| AdminError::invalid_params("missing person_id"))?;
+            let person = cfg
+                .persons
+                .iter()
+                .find(|p| p.actor_id.as_str() == pid)
+                .ok_or_else(|| AdminError::invalid_params("unknown person_id"))?;
+            let confirmation = person
+                .name
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| pid.to_owned());
+            Ok((linked_actor_ids(owner, &cfg, &person.actor_id)?, confirmation))
+        }
+        other => Err(AdminError::invalid_params(format!("unknown memory scope '{other}'"))),
+    }
 }
 
 /// Dispatches one governance method. Unknown names answer method-not-found.
@@ -282,6 +360,49 @@ pub async fn governance_call(
         }
         "lab.replay" | "lab.export_learning" | "lab.job" | "lab.cancel" => {
             jobs::lab_call(owner, method, params).await
+        }
+        "memory.inventory" => {
+            let scope = p_str(params, "scope").unwrap_or("yours");
+            let (actors, _) =
+                resolve_memory_scope(owner, scope, p_str(params, "person_id")).await?;
+            let events = if scope == "all" {
+                owner.handle().memory_inventory(None).await
+            } else {
+                owner.handle().memory_inventory(Some(actors.clone())).await
+            }
+            .map_err(|e| AdminError::server(e.to_string()))?;
+            Ok(json!({ "ok": true, "scope": scope, "actors": actors.len(), "events": events }))
+        }
+        "memory.forget" => {
+            let scope = p_str(params, "scope").unwrap_or("yours");
+            let confirmation = p_str(params, "confirmation").unwrap_or_default();
+            let (actors, expected) =
+                resolve_memory_scope(owner, scope, p_str(params, "person_id")).await?;
+            if confirmation != expected {
+                return Err(AdminError::invalid_params(
+                    "confirmation does not match this scope",
+                ));
+            }
+            let report = owner
+                .handle()
+                .hard_forget(actors.clone(), format!("memory_reset:{scope}"))
+                .await
+                .map_err(|e| AdminError::server(e.to_string()))?;
+            let mut attachments_wiped = false;
+            if let Some(att) = &owner.handle().seams().attachments {
+                let mut guard = att.lock().expect("attachment seam mutex poisoned");
+                attachments_wiped =
+                    guard.cascade_hard_forget(&report.erased_event_ids, &actors).is_ok();
+            }
+            Ok(json!({
+                "ok": true,
+                "scope": scope,
+                "actors": actors.len(),
+                "erased_events": report.erased_event_ids.len(),
+                "epoch": report.epoch,
+                "byte_scan_clean": report.byte_scan_clean,
+                "attachments_wiped": attachments_wiped,
+            }))
         }
         other => Err(AdminError::new(
             ERR_METHOD_NOT_FOUND,

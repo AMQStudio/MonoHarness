@@ -112,7 +112,8 @@ pub use neural::{
     neutral_outputs_with_actor,
 };
 pub use ports::{
-    ContextPlan, DoorDecision, Doors, ModelPurpose, NoopDoors, SnapshotCheckpoint, Store,
+    ContextPlan, DoorDecision, Doors, HardForgetReport, ModelPurpose, NoopDoors,
+    SnapshotCheckpoint, Store,
     StoreError,
 };
 pub use recall::{

@@ -88,6 +88,8 @@ pub enum RuntimeEvent {
     OwnerGone,
     /// Result of a `/model`, `/provider` or `/usage` request.
     Catalog(crate::catalog_ui::CatalogEvent),
+    /// Result of a `/reset` modal gateway call.
+    Reset(crate::reset_modal::ResetEvent),
     /// Result of a governance / observability admin call (`crate::views`).
     Gov(crate::views::GovResponse),
     /// Conversation features: draft preview, trace/explain results, editor, cancel.

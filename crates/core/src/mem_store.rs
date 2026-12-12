@@ -3,10 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Unbounded};
 
-use monoharness_protocol::{EmbeddingTag, EventId, TaggedEmbedding};
+use monoharness_protocol::{ActorId, EmbeddingTag, EventId, TaggedEmbedding, Time};
 
 use crate::event::{EventDetail, EventKind, EventRecord, LogSeq};
-use crate::ports::{SnapshotCheckpoint, Store, StoreError};
+use crate::ports::{HardForgetReport, SnapshotCheckpoint, Store, StoreError};
 
 /// Deterministic, ordered in-memory [`Store`] storing raw encoded event bytes keyed by [`LogSeq`].
 #[derive(Debug, Clone, Default)]
@@ -19,6 +19,7 @@ pub struct MemStore {
     next_seq: u64,
     fail_next_append: Option<String>,
     fail_next_append_kind: Option<(EventKind, String)>,
+    forget_epoch: u64,
 }
 
 impl MemStore {
@@ -34,6 +35,7 @@ impl MemStore {
             next_seq: 1,
             fail_next_append: None,
             fail_next_append_kind: None,
+            forget_epoch: 0,
         }
     }
 
@@ -111,6 +113,38 @@ impl MemStore {
 }
 
 impl Store for MemStore {
+    fn hard_forget_actors(
+        &mut self,
+        actors: &[ActorId],
+        _reason: &str,
+        _now: Time,
+    ) -> Result<HardForgetReport, StoreError> {
+        let set: BTreeSet<ActorId> = actors.iter().cloned().collect();
+        let mut erased = Vec::new();
+        for seq in self.raw_logs.keys().copied().collect::<Vec<_>>() {
+            let Some(raw) = self.raw_logs.get(&seq) else { continue };
+            let rec = self.decode_at(seq, raw)?;
+            if rec.kind == EventKind::ConfigLoaded {
+                continue;
+            }
+            if set.contains(&rec.actor) || set.contains(rec.origin_actor.actor_id()) {
+                erased.push(rec.id);
+            }
+        }
+        for id in &erased {
+            if let Some(seq) = self.id_to_seq.remove(id) {
+                self.raw_logs.remove(&seq);
+            }
+            self.vectors.remove(id);
+        }
+        self.forget_epoch += 1;
+        Ok(HardForgetReport {
+            epoch: self.forget_epoch,
+            erased_event_ids: erased,
+            byte_scan_clean: true,
+        })
+    }
+
     fn append(&mut self, mut record: EventRecord) -> Result<EventId, StoreError> {
         if let Some(reason) = self.fail_next_append.take() {
             return Err(StoreError::AppendFailed(reason));

@@ -484,6 +484,8 @@ pub enum AppAction {
     SubmitInteraction { id: String, payload: serde_json::Value },
     /// Cancel an inline `InteractionPrompt` card (`interactions.cancel`).
     CancelInteraction { id: String },
+    /// `/reset` modal gateway work (inventory loads and forget execution).
+    Reset(crate::reset_modal::ResetAction),
 }
 
 /// Result of feeding one terminal event to [`TuiAppState::handle_terminal_event`].
@@ -523,6 +525,7 @@ pub struct TuiAppState {
     pub sidebar_anim: crate::sidebar_anim::SidebarAnimator,
     pub terminal_colors: Option<crate::terminal_theme::TerminalColors>,
     pub context_menu: Option<crate::context_menu::ChatContextMenu>,
+    pub reset_modal: Option<crate::reset_modal::ResetModalState>,
     pub chat_scroll: usize,
     pub auto_scroll: bool,
     pub dragging_chat_scrollbar: bool,
@@ -647,6 +650,7 @@ impl TuiAppState {
             sidebar_anim: crate::sidebar_anim::SidebarAnimator::default(),
             terminal_colors: None,
             context_menu: None,
+            reset_modal: None,
             chat_scroll: 0,
             auto_scroll: true,
             dragging_chat_scrollbar: false,
@@ -975,6 +979,15 @@ impl TuiAppState {
                 description: "Search and switch between local chats".to_owned(),
                 current_value: Some(format!("{} chats", self.chats.chats.len())),
                 icon: "≡",
+                lab_only: false,
+                from_plugin: None,
+            },
+            SlashCommandItem {
+                name: "reset".to_owned(),
+                usage: "/reset".to_owned(),
+                description: "Erase memory by scope — All, Your Data, or a person".to_owned(),
+                current_value: Some("scoped, typed confirmation".to_owned()),
+                icon: "⌫",
                 lab_only: false,
                 from_plugin: None,
             },
@@ -1571,6 +1584,9 @@ impl TuiAppState {
             Some(OverlayId::ContextMenu) => {
                 self.context_menu.as_ref().is_some_and(|m| m.is_editing())
             }
+            Some(OverlayId::ResetModal) => {
+                self.reset_modal.as_ref().is_some_and(|m| m.is_confirm())
+            }
         }
     }
 
@@ -1621,6 +1637,12 @@ impl TuiAppState {
             }
             Some(OverlayId::ConvModal) => {
                 let _ = self.conv_paste(raw);
+                return Vec::new();
+            }
+            Some(OverlayId::ResetModal) => {
+                if let Some(m) = &mut self.reset_modal {
+                    let _ = m.typed.paste_text(raw);
+                }
                 return Vec::new();
             }
             Some(OverlayId::ContextMenu) => {
@@ -1746,6 +1768,9 @@ impl TuiAppState {
         self.selection = None;
 
         if let Some(actions) = self.handle_context_menu_key(key) {
+            return actions;
+        }
+        if let Some(actions) = self.handle_reset_key(key) {
             return actions;
         }
         if let Some(actions) = self.sidebar_chat_nav_key(key) {
@@ -2471,6 +2496,14 @@ impl TuiAppState {
                 self.set_toast("Created new chat", false);
                 Vec::new()
             }
+            "/reset" => {
+                self.open_reset_modal();
+                if self.gateway_offline {
+                    Vec::new()
+                } else {
+                    vec![AppAction::Reset(crate::reset_modal::ResetAction::Load)]
+                }
+            }
             "/rename" => {
                 let arg = rest.trim();
                 if arg.is_empty() {
@@ -2687,6 +2720,12 @@ impl TuiAppState {
         // Chat context menu owns all pointer input while open.
         if self.context_menu.is_some()
             && let Some(actions) = self.handle_context_menu_mouse(mouse, viewport)
+        {
+            return actions;
+        }
+        // Reset modal owns all pointer input while open (outside clicks swallowed).
+        if self.reset_modal.is_some()
+            && let Some(actions) = self.handle_reset_mouse(mouse, viewport)
         {
             return actions;
         }
@@ -3315,6 +3354,7 @@ fn reconcile_overlay_stack(state: &TuiAppState, stack: &mut OverlayStack) {
         (OverlayId::Palette, state.ux.palette.is_some(), true, true, true),
         (OverlayId::Help, state.ux.help.is_some(), true, true, false),
         (OverlayId::ContextMenu, state.context_menu.is_some(), true, false, state.context_menu.as_ref().is_some_and(|m| m.is_editing())),
+        (OverlayId::ResetModal, state.reset_modal.is_some(), true, true, state.reset_modal.as_ref().is_some_and(|m| m.is_confirm())),
     ];
 
     for (id, active, blocks_chat, dim_backdrop, sub_input_active) in specs {

@@ -250,6 +250,18 @@ pub(crate) enum ControlCommand {
     NextDue {
         reply: oneshot::Sender<Option<Time>>,
     },
+    MemoryInventory {
+        actors: Option<Vec<ActorId>>,
+        reply: oneshot::Sender<Result<u64, GatewayError>>,
+    },
+    ListStoreActors {
+        reply: oneshot::Sender<Result<Vec<ActorId>, GatewayError>>,
+    },
+    HardForget {
+        actors: Vec<ActorId>,
+        reason: String,
+        reply: oneshot::Sender<Result<monoharness_core::HardForgetReport, GatewayError>>,
+    },
     ResolveApproval {
         params: Box<ApprovalResolveParams>,
         from_in_band_body: Option<BodyId>,
@@ -538,6 +550,43 @@ impl GatewayHandle {
         rx.await.map_err(|_| GatewayError::OwnerExited)
     }
 
+
+    /// Erasable-event count for `actors` (`None` = all) via the owner task.
+    pub async fn memory_inventory(
+        &self,
+        actors: Option<Vec<ActorId>>,
+    ) -> Result<u64, GatewayError> {
+        let (tx, rx) = oneshot::channel();
+        self.control_tx
+            .send(ControlCommand::MemoryInventory { actors, reply: tx })
+            .await
+            .map_err(|_| GatewayError::OwnerExited)?;
+        rx.await.map_err(|_| GatewayError::OwnerExited)?
+    }
+
+    /// Distinct actors present in the store via the owner task.
+    pub async fn list_store_actors(&self) -> Result<Vec<ActorId>, GatewayError> {
+        let (tx, rx) = oneshot::channel();
+        self.control_tx
+            .send(ControlCommand::ListStoreActors { reply: tx })
+            .await
+            .map_err(|_| GatewayError::OwnerExited)?;
+        rx.await.map_err(|_| GatewayError::OwnerExited)?
+    }
+
+    /// Physical `hard_forget` scrub + core projection purge via the owner task.
+    pub async fn hard_forget(
+        &self,
+        actors: Vec<ActorId>,
+        reason: String,
+    ) -> Result<monoharness_core::HardForgetReport, GatewayError> {
+        let (tx, rx) = oneshot::channel();
+        self.control_tx
+            .send(ControlCommand::HardForget { actors, reason, reply: tx })
+            .await
+            .map_err(|_| GatewayError::OwnerExited)?;
+        rx.await.map_err(|_| GatewayError::OwnerExited)?
+    }
     /// Registers a `BodyId` as an attested out-of-band owner control channel for `approval/resolve`.
     pub fn register_out_of_band_control_body(&self, body_id: BodyId) {
         self.router.register_out_of_band_control_body(body_id);
@@ -1538,6 +1587,35 @@ fn handle_control_command<S: Store, D: DoorController>(
         }
         ControlCommand::NextDue { reply } => {
             let _ = reply.send(core.next_due());
+            false
+        }
+        ControlCommand::MemoryInventory { actors, reply } => {
+            let res = core
+                .store()
+                .inventory_events(actors.as_deref())
+                .map_err(GatewayError::from);
+            let _ = reply.send(res);
+            false
+        }
+        ControlCommand::ListStoreActors { reply } => {
+            let res = core.store().store_actors().map_err(GatewayError::from);
+            let _ = reply.send(res);
+            false
+        }
+        ControlCommand::HardForget { actors, reason, reply } => {
+            // Scrub first so the tombstone event appended by the core
+            // purge below survives even for an all-actors selector.
+            let now = ctx.clock.now();
+            let res = core
+                .store_mut()
+                .hard_forget_actors(&actors, &reason, now)
+                .map_err(GatewayError::from)
+                .and_then(|report| {
+                    core.hard_forget(Vec::new(), actors.clone(), reason.clone(), now)
+                        .map_err(GatewayError::from)
+                        .map(|_| report)
+                });
+            let _ = reply.send(res);
             false
         }
         ControlCommand::ResolveApproval {

@@ -1188,3 +1188,132 @@ fn context_menu_copy_returns_export_text_action() {
         "copy action carries the export text: {actions:?}"
     );
 }
+
+fn open_reset_with_data(state: &mut TuiAppState) {
+    state.open_reset_modal();
+    state.apply_reset_loaded(monoharness_tui::reset_modal::ResetLoadData {
+        all_events: Some(42),
+        yours_events: Some(7),
+        persons: vec![
+            monoharness_tui::reset_modal::ResetPersonRow {
+                actor_id: "per_owner".to_owned(),
+                name: "Owner".to_owned(),
+                is_owner: true,
+            },
+            monoharness_tui::reset_modal::ResetPersonRow {
+                actor_id: "per_alice".to_owned(),
+                name: "Alice".to_owned(),
+                is_owner: false,
+            },
+        ],
+        error: None,
+    });
+}
+
+fn type_chars(state: &mut TuiAppState, text: &str) {
+    for ch in text.chars() {
+        state.handle_key_event(key_press(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+}
+
+#[test]
+fn reset_modal_typed_confirmation_gating_and_cancel_preserves_draft() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let mut state = make_app_state(&dir);
+    type_chars(&mut state, "keep draft");
+    let chats_before = state.chats.chats.len();
+
+    open_reset_with_data(&mut state);
+    // Default scope is Your Data; Enter opens its confirm stage.
+    state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    let modal = state.reset_modal.as_ref().expect("modal open");
+    assert_eq!(modal.stage, monoharness_tui::reset_modal::ResetStage::Confirm);
+    assert_eq!(modal.required_confirmation().as_deref(), Some("YOUR DATA"));
+    assert!(!modal.can_submit(), "empty typed text cannot submit");
+
+    type_chars(&mut state, "YOUR DAT");
+    assert!(!state.reset_modal.as_ref().unwrap().can_submit());
+    // Wrong full text stays inert on Enter.
+    type_chars(&mut state, "X");
+    let actions = state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(state.reset_modal.is_some(), "modal stays open on inert submit");
+    assert!(!actions.iter().any(|a| matches!(a, monoharness_tui::AppAction::Reset(_))));
+
+    // Fix the text (backspace the X, type A) and submit emits exactly one Forget.
+    state.handle_key_event(key_press(KeyCode::Backspace, KeyModifiers::NONE));
+    type_chars(&mut state, "A");
+    assert!(state.reset_modal.as_ref().unwrap().can_submit());
+    let actions = state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(
+        actions.iter().any(|a| matches!(
+            a,
+            monoharness_tui::AppAction::Reset(monoharness_tui::reset_modal::ResetAction::Forget { scope, confirmation, .. })
+                if scope == "yours" && confirmation == "YOUR DATA"
+        )),
+        "{actions:?}"
+    );
+
+    // Esc cancels with zero changes: draft and chats intact.
+    state.reset_modal.as_mut().unwrap().busy = false;
+    state.handle_key_event(key_press(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(state.reset_modal.is_none());
+    assert_eq!(state.composer.text, "keep draft");
+    assert_eq!(state.chats.chats.len(), chats_before);
+}
+
+#[test]
+fn reset_modal_person_flow_and_forged_success_local_chat_rules() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let (mut state, _first_id, _second_id) = two_chat_state(&dir);
+    let chats_before = state.chats.chats.len();
+    open_reset_with_data(&mut state);
+
+    // Your Data default -> Down to person scope -> Persons list.
+    state.handle_key_event(key_press(KeyCode::Down, KeyModifiers::NONE));
+    state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(state.reset_modal.as_ref().unwrap().stage, monoharness_tui::reset_modal::ResetStage::Persons);
+    state.handle_key_event(key_press(KeyCode::Down, KeyModifiers::NONE));
+    let actions = state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(
+        actions.iter().any(|a| matches!(
+            a,
+            monoharness_tui::AppAction::Reset(monoharness_tui::reset_modal::ResetAction::LoadPerson(id))
+                if id == "per_alice"
+        )),
+        "{actions:?}"
+    );
+    state.apply_reset_person_inventory("per_alice", 5, 2);
+    let modal = state.reset_modal.as_ref().unwrap();
+    assert_eq!(modal.required_confirmation().as_deref(), Some("Alice"));
+    assert_eq!(modal.person_events, Some(5));
+
+    // Successful per-person wipe: local chats untouched.
+    state.apply_reset_forged(
+        "person",
+        Ok(monoharness_tui::reset_modal::ResetForgetReport { erased_events: 5, epoch: 1 }),
+    );
+    assert!(state.reset_modal.is_none());
+    assert_eq!(state.chats.chats.len(), chats_before, "per-person wipe leaves local chats");
+
+    // Successful Your Data wipe: local chats cleared to one fresh chat.
+    open_reset_with_data(&mut state);
+    state.apply_reset_forged(
+        "yours",
+        Ok(monoharness_tui::reset_modal::ResetForgetReport { erased_events: 9, epoch: 2 }),
+    );
+    assert_eq!(state.chats.chats.len(), 1, "yours wipe clears local chats");
+    assert!(state.timelines.is_empty() || state.timelines.values().all(|t| t.is_empty()));
+}
+
+#[test]
+fn reset_modal_paste_routes_to_typed_input_not_composer() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let mut state = make_app_state(&dir);
+    type_chars(&mut state, "composer");
+    open_reset_with_data(&mut state);
+    state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    state.handle_paste("YOUR DATA");
+    assert_eq!(state.composer.text, "composer", "paste must not leak into composer");
+    assert_eq!(state.reset_modal.as_ref().unwrap().typed.value, "YOUR DATA");
+    assert!(state.reset_modal.as_ref().unwrap().can_submit());
+}

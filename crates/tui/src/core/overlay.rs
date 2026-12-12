@@ -14,6 +14,8 @@ pub enum OverlayId {
     Wizard,
     ConvModal,
     ContextMenu,
+    /// `/reset` memory-erasure modal.
+    ResetModal,
 }
 
 /// Active keyboard focus target derived from the overlay stack.

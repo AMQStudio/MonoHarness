@@ -3,6 +3,7 @@
 use core::fmt;
 
 use monoharness_protocol::{
+    ActorId, Time,
     Action, Audience, EmbeddingTag, EventId, Percept, PlaceId, TaggedEmbedding, VisibleScope,
 };
 use serde::{Deserialize, Serialize};
@@ -110,6 +111,14 @@ impl ContextPlan {
 }
 
 /// Synchronous persistence and candidate-retrieval port implemented outside Core.
+/// Summary of a store-level physical `hard_forget` scrub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HardForgetReport {
+    pub epoch: u64,
+    pub erased_event_ids: Vec<EventId>,
+    pub byte_scan_clean: bool,
+}
+
 pub trait Store {
     /// Appends an event record durably before Core processes or acts on it.
     ///
@@ -139,6 +148,54 @@ pub trait Store {
     /// Loads the latest persisted snapshot checkpoint, if any exists.
     fn latest_checkpoint(&self) -> Result<Option<SnapshotCheckpoint>, StoreError>;
 
+    /// Physical erasure of all events matching `actors` (durable stores
+    /// override; the default refuses so in-memory/test stores fail closed).
+    fn hard_forget_actors(
+        &mut self,
+        _actors: &[ActorId],
+        _reason: &str,
+        _now: Time,
+    ) -> Result<HardForgetReport, StoreError> {
+        Err(StoreError::Backend(
+            "store does not support hard_forget".to_owned(),
+        ))
+    }
+
+
+    /// Distinct actor ids appearing as event actor or origin actor.
+    /// Default computes from the full log; durable stores override.
+    fn store_actors(&self) -> Result<Vec<ActorId>, StoreError> {
+        let mut actors = std::collections::BTreeSet::new();
+        for record in self.read_in_order(None, usize::MAX)? {
+            actors.insert(record.actor.clone());
+            actors.insert(record.origin_actor.actor_id().clone());
+        }
+        Ok(actors.into_iter().collect())
+    }
+
+    /// Erasable-event count for `actors` (`None` = all actors), using the
+    /// same matching and ConfigLoaded-protection rules as physical
+    /// erasure. Default computes from the full log; durable stores override.
+    fn inventory_events(&self, actors: Option<&[ActorId]>) -> Result<u64, StoreError> {
+        let set: Option<std::collections::BTreeSet<ActorId>> =
+            actors.map(|a| a.iter().cloned().collect());
+        let mut count = 0u64;
+        for record in self.read_in_order(None, usize::MAX)? {
+            if record.kind == crate::event::EventKind::ConfigLoaded {
+                continue;
+            }
+            let matched = match &set {
+                None => true,
+                Some(set) => {
+                    set.contains(&record.actor) || set.contains(record.origin_actor.actor_id())
+                }
+            };
+            if matched {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
     /// Returns candidate event ids ranked by vector similarity within the matching embedding tag.
     fn candidates_by_vector(
         &self,

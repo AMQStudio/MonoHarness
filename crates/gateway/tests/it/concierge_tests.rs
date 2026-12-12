@@ -1926,3 +1926,105 @@ async fn plugin_manage_auto_registers_unregistered_preset_on_setup_and_enable() 
 
     h.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn memory_inventory_and_forget_scopes_are_server_resolved_and_confirmed() {
+    let owner_person = PersonMappingConfig {
+        actor_id: ActorId::new(OWNER_ID),
+        name: Some("Owner".to_owned()),
+        is_owner: true,
+        accounts: vec![PersonAccountConfig {
+            body_id: BodyId::new("cli"),
+            account_id: "owner-cli".to_owned(),
+        }],
+        roles: Vec::new(),
+    };
+    let alice_person = PersonMappingConfig {
+        actor_id: ActorId::new("per_alice"),
+        name: Some("Alice".to_owned()),
+        is_owner: false,
+        accounts: Vec::new(),
+        roles: Vec::new(),
+    };
+    let cfg = GatewayConfig {
+        persons: vec![owner_person, alice_person],
+        rbac: Some(build_rbac_with_guest_and_admin(&[])),
+        ..Default::default()
+    };
+    let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
+
+    h.submit_percept("per_alice", OWNER_PLACE, Taint::Trusted, "alice secret memo")
+        .await;
+    h.submit_percept(OWNER_ID, OWNER_PLACE, Taint::Trusted, "owner memo")
+        .await;
+    let _ = h
+        .wait_for_events(|events| {
+            events
+                .iter()
+                .filter(|e| e.kind == EventKind::Percept)
+                .count()
+                >= 2
+        })
+        .await;
+
+    // Inventory resolves the person scope server-side.
+    let inv = monoharness_gateway::governance::governance_call(
+        &h.owner,
+        "memory.inventory",
+        &json!({ "scope": "person", "person_id": "per_alice" }),
+    )
+    .await
+    .expect("alice inventory");
+    assert_eq!(inv["scope"], "person");
+    assert!(inv["events"].as_u64().unwrap_or(0) >= 1, "alice events inventoried: {inv}");
+    assert!(inv["actors"].as_u64().unwrap_or(0) >= 1, "{inv}");
+
+    // Wrong confirmation is refused before anything is erased.
+    let wrong = monoharness_gateway::governance::governance_call(
+        &h.owner,
+        "memory.forget",
+        &json!({ "scope": "person", "person_id": "per_alice", "confirmation": "RESET" }),
+    )
+    .await;
+    assert!(wrong.is_err(), "wrong confirmation must refuse: {wrong:?}");
+    let inv2 = monoharness_gateway::governance::governance_call(
+        &h.owner,
+        "memory.inventory",
+        &json!({ "scope": "person", "person_id": "per_alice" }),
+    )
+    .await
+    .expect("alice inventory after refused forget");
+    assert_eq!(inv2["events"], inv["events"], "refused forget erased nothing");
+
+    // Correct typed name purges exactly Alice's linked actors.
+    let done = monoharness_gateway::governance::governance_call(
+        &h.owner,
+        "memory.forget",
+        &json!({ "scope": "person", "person_id": "per_alice", "confirmation": "Alice" }),
+    )
+    .await
+    .expect("alice forget");
+    assert_eq!(done["ok"], true, "{done}");
+    assert!(done["erased_events"].as_u64().unwrap_or(0) >= 1, "{done}");
+
+    let inv3 = monoharness_gateway::governance::governance_call(
+        &h.owner,
+        "memory.inventory",
+        &json!({ "scope": "person", "person_id": "per_alice" }),
+    )
+    .await
+    .expect("alice inventory after forget");
+    assert_eq!(inv3["events"], 0, "alice memory gone: {inv3}");
+
+    // Owner (Your Data resolution source) data survives Alice's purge.
+    let yours = monoharness_gateway::governance::governance_call(
+        &h.owner,
+        "memory.inventory",
+        &json!({ "scope": "yours" }),
+    )
+    .await
+    .expect("yours inventory");
+    assert!(yours["events"].as_u64().unwrap_or(0) >= 1, "owner events survive: {yours}");
+
+    h.shutdown().await;
+}

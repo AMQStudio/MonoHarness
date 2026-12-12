@@ -1,0 +1,30 @@
+
+
+
+
+
+
+   + MonoHarness · ready
+   Ready to chat — type a message, drop a file, or try /settings
+
+   » Start chatting · /cha╭ Reset memory ────────────────────────────────────────────────────╮
+                          │What should Mono forget? Erasure is permanent.                    │
+                          │                                                                  │
+                          │  All — 8 events                                                  │
+                          │❯ Your Data — …                                                   │
+                          │  A person's data — choose who                                    │
+                          │                                                                  │
+                          │current actor is not a configured person (-32602)                 │
+                          │                                                                  │
+                          │↑↓ navigate · Enter select · Esc close                            │
+                          ╰──────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+ ● scripted-smoke · ◆ Valve: enforcing ── 0% · » New Chat
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ > Message Mono or type / for commands…
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ esc clear · enter send · shift+enter newline · / commands · ctrl+k palette · ctrl+b/ctrl+left sidebar
