@@ -29,6 +29,7 @@ pub mod plugin_detail;
 pub mod palette;
 pub mod people_editor;
 pub mod render;
+pub mod reset_modal;
 pub mod runtime;
 pub mod selector;
 pub mod settings;

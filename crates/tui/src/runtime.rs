@@ -756,6 +756,31 @@ async fn run_tui_event_loop(
     Ok(0)
 }
 
+async fn load_reset_data(
+    client: Option<&dyn GatewayClient>,
+) -> crate::reset_modal::ResetLoadData {
+    use crate::reset_modal::{ResetLoadData, parse_inventory_response, parse_people_response};
+    let Some(client) = client else {
+        return ResetLoadData {
+            error: Some("Mono is not running".to_owned()),
+            ..ResetLoadData::default()
+        };
+    };
+    let all = client
+        .gov_call("memory.inventory".to_string(), serde_json::json!({ "scope": "all" }))
+        .await;
+    let yours = client
+        .gov_call("memory.inventory".to_string(), serde_json::json!({ "scope": "yours" }))
+        .await;
+    let people = client.gov_call("people.list".to_string(), serde_json::json!({})).await;
+    ResetLoadData {
+        all_events: all.as_ref().ok().and_then(|v| parse_inventory_response(v).0),
+        yours_events: yours.as_ref().ok().and_then(|v| parse_inventory_response(v).0),
+        persons: people.map_or_else(|_| Vec::new(), |v| parse_people_response(&v)),
+        error: all.err().map(|e| e.to_string()).or_else(|| yours.err().map(|e| e.to_string())),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_app_action(
     action: AppAction,
@@ -988,6 +1013,60 @@ async fn handle_app_action(
             });
         }
         AppAction::Gov(req) => crate::views::spawn(client, tx, req),
+        AppAction::Reset(action) => {
+            let client = client.clone();
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                use crate::reset_modal::{ResetAction, ResetEvent};
+                match action {
+                    ResetAction::Load => {
+                        let data = load_reset_data(client.as_deref()).await;
+                        let _ = tx.send(RuntimeEvent::Reset(ResetEvent::Loaded(data)));
+                    }
+                    ResetAction::LoadPerson(actor_id) => {
+                        let (events, actors) = match client.as_deref() {
+                            Some(c) => match c
+                                .gov_call(
+                                    "memory.inventory".to_string(),
+                                    serde_json::json!({ "scope": "person", "person_id": actor_id }),
+                                )
+                                .await
+                            {
+                                Ok(v) => {
+                                    let (e, a) = crate::reset_modal::parse_inventory_response(&v);
+                                    (e.unwrap_or(0), a.unwrap_or(0))
+                                }
+                                Err(_) => (0, 0),
+                            },
+                            None => (0, 0),
+                        };
+                        let _ = tx.send(RuntimeEvent::Reset(ResetEvent::PersonInventory {
+                            actor_id,
+                            events,
+                            actors,
+                        }));
+                    }
+                    ResetAction::Forget { scope, person_id, confirmation } => {
+                        let result = match client.as_deref() {
+                            Some(c) => {
+                                let mut params =
+                                    serde_json::json!({ "scope": scope, "confirmation": confirmation });
+                                if let Some(pid) = &person_id {
+                                    params["person_id"] = serde_json::json!(pid);
+                                }
+                                match c.gov_call("memory.forget".to_string(), params).await {
+                                    Ok(v) => Ok(crate::reset_modal::parse_forget_response(&v)),
+                                    Err(e) => Err(e.to_string()),
+                                }
+                            }
+                            None => Err("Mono is not running".to_owned()),
+                        };
+                        let _ = tx.send(RuntimeEvent::Reset(ResetEvent::Forged { scope, result }));
+                    }
+                }
+            });
+        }
+
         AppAction::Conv(conv_action) => {
             if crate::conv::run_action(conv_action, state, guard, client, tx).await {
                 needs_full_redraw = Redraw::ClearAndDrain;
@@ -1362,6 +1441,15 @@ pub(crate) fn handle_runtime_event(
                 state.persist_chats();
             }
         }
+        RuntimeEvent::Reset(ev) => match ev {
+            crate::reset_modal::ResetEvent::Loaded(data) => state.apply_reset_loaded(data),
+            crate::reset_modal::ResetEvent::PersonInventory { actor_id, events, actors } => {
+                state.apply_reset_person_inventory(&actor_id, events, actors)
+            }
+            crate::reset_modal::ResetEvent::Forged { scope, result } => {
+                state.apply_reset_forged(&scope, result)
+            }
+        },
         RuntimeEvent::Gov(_) => {}
         RuntimeEvent::Conv(ev) => state.conv_event(ev),
         RuntimeEvent::Log(entry) => state.on_log_entry(entry),

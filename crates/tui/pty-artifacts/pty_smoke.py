@@ -264,10 +264,60 @@ def main():
                 forked_ok = "Third (fork)" in forked_text
                 print("fork row appears:", forked_ok)
 
+    # --- /reset in a second isolated session with a scripted provider ---
+    reset_ok = reset_done_ok = False
+    HOME2 = "/tmp/mono-pty-home2"
+    shutil.rmtree(HOME2, ignore_errors=True)
+    cfg_dir = os.path.join(HOME2, ".config", "monoharness")
+    os.makedirs(cfg_dir, exist_ok=True)
+    with open(os.path.join(cfg_dir, "monoharness.toml"), "w") as f:
+        f.write('version = 1\n\n[model]\nprovider = "scripted"\nmodel = "scripted-smoke"\n')
+    tmux("kill-session", "-t", "mono-pty-smoke2")
+    r = tmux("new-session", "-d", "-s", "mono-pty-smoke2", "-x", "120", "-y", "30",
+             "-e", f"HOME={HOME2}", "-e", "NO_COLOR=", "-e", "TERM=xterm-256color",
+             f"{BIN} tui")
+    assert r.returncode == 0, r.stderr
+    globals()["SESS"] = "mono-pty-smoke2"
+    booted2 = wait_for("enter send", 25)
+    print("second session booted:", booted2)
+    time.sleep(1.0)
+    send_literal("/reset")
+    send("Enter")
+    time.sleep(2.5)
+    reset_text = capture()
+    save("15-reset-modal.txt", reset_text)
+    reset_ok = booted2 and "Reset memory" in reset_text and "Your Data" in reset_text and "events" in reset_text
+    print("reset modal + counts:", reset_ok)
+    send("Escape")
+    time.sleep(0.6)
+    cancel_text = capture()
+    reset_ok = reset_ok and "Reset memory" not in cancel_text and "Memory erased" not in cancel_text
+    print("reset Esc cancels, no wipe:", "Memory erased" not in cancel_text)
+    send("Escape")
+    time.sleep(0.3)
+    send_literal("/reset")
+    send("Enter")
+    time.sleep(2.5)
+    send("Up")
+    send("Enter")
+    time.sleep(0.8)
+    confirm_text = capture()
+    save("16-reset-confirm.txt", confirm_text)
+    send_literal("RESET")
+    time.sleep(0.4)
+    send("Enter")
+    time.sleep(3.0)
+    done_text = capture()
+    save("17-reset-done.txt", done_text)
+    reset_done_ok = "Memory erased" in done_text
+    print("reset All wipe completed:", reset_done_ok)
+    tmux("kill-session", "-t", "mono-pty-smoke2")
+    globals()["SESS"] = "mono-pty-smoke"
+
     send("C-q")
     time.sleep(1.0)
     tmux("kill-session", "-t", SESS)
-    ok = booted and hover_ok and away_ok and pinned_ok and closed_ok and menu_ok and confirm_ok and deleted_ok and kb_switch_ok and kb_deleted_ok and boxed_ok and exported_ok and forked_ok
+    ok = booted and hover_ok and away_ok and pinned_ok and closed_ok and menu_ok and confirm_ok and deleted_ok and kb_switch_ok and kb_deleted_ok and boxed_ok and exported_ok and forked_ok and reset_ok and reset_done_ok
     print("SMOKE:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 
