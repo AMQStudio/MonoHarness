@@ -1,87 +1,139 @@
-"""Out-of-process Zep / Graphiti BaselineAdapter (`getzep/graphiti` v0.29.3 API contract).
+"""Out-of-process Zep / Graphiti memory adapter (head-to-head, task 5.4).
 
-Uses `graphiti_core.Graphiti.add_episode(..., reference_time=sim_time)` and `EpisodeType.message`.
-Reports `sdk_verified = false` (UNVERIFIED) when `graphiti_core` is absent offline.
+Real `graphiti_core.Graphiti` over an embedded FalkorDB-lite driver
+(`redislite.AsyncFalkorDB`, in-process server file under the state dir — no
+Docker, Decision 6 Option A-lite), LLM via the Lab metering proxy and
+embeddings via the shared `/v1/embeddings` route. Ingestion unit per
+Decision 6: per-message `add_episode` (published protocol).
+Any construction failure surfaces as `sdk_verified=false` with the reason —
+never fabricated scores.
 """
 
 from __future__ import annotations
 
+import asyncio
+import datetime
 import os
 import sys
-from typing import Any, Dict
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from common import assert_no_oracle_labels, check_sealed_barrier, run_ndjson_loop
+from common import MemoryProtocol, run_ndjson_loop
 
 try:
-    from graphiti_core import Graphiti  # type: ignore[import-not-found]
-    from graphiti_core.nodes import EpisodeType  # type: ignore[import-not-found]
-    GRAPHITI_AVAILABLE = True
+    from graphiti_core import Graphiti
+    from graphiti_core.driver.falkordb_driver import FalkorDriver
+    from graphiti_core.embedder import OpenAIEmbedder, OpenAIEmbedderConfig
+    from graphiti_core.llm_client import LLMConfig, OpenAIClient
+    from graphiti_core.nodes import EpisodeType
+
     GRAPHITI_IMPORT_ERR = None
-except Exception as exc:
+except Exception as exc:  # pragma: no cover
     Graphiti = None
-    EpisodeType = None
-    GRAPHITI_AVAILABLE = False
-    GRAPHITI_IMPORT_ERR = f"graphiti_core Python package unavailable offline: {type(exc).__name__}: {exc}"
+    GRAPHITI_IMPORT_ERR = f"graphiti_core unavailable: {type(exc).__name__}: {exc}"
 
 
-class ZepGraphitiAdapter:
+def _parse_time(text: str) -> datetime.datetime:
+    try:
+        dt = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except Exception:
+        return datetime.datetime.now(datetime.timezone.utc)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt
+
+
+class GraphitiAdapter(MemoryProtocol):
+    name = "zep_graphiti"
+    unavailable_reason = GRAPHITI_IMPORT_ERR
+
     def __init__(self) -> None:
-        self.sim_time = ""
-        self.restart_epoch = 0
-        self.sealed_mode = False
-        self.ram_cleared_on_restart = False
+        super().__init__()
         self.graphiti = None
+        self._db = None
 
-    def handle(self, req: Dict[str, Any]) -> Dict[str, Any]:
-        op = req["op"]
-        if op == "init":
-            self.sim_time = req["sim_time_rfc3339"]
-            self.restart_epoch = int(req["restart_epoch"])
-            self.sealed_mode = bool(req.get("sealed_mode", False)) or os.environ.get("SEALED_MODE") == "1"
-            return {
-                "ok": True,
-                "adapter": "zep_graphiti",
-                "sdk_verified": GRAPHITI_AVAILABLE,
-                "unavailable_reason": GRAPHITI_IMPORT_ERR,
-            }
+    def configure(self) -> None:
+        if Graphiti is None:
+            raise RuntimeError(GRAPHITI_IMPORT_ERR or "graphiti unavailable")
+        import redislite
 
-        if op == "restart_epoch":
-            self.restart_epoch = int(req["restart_epoch"])
-            self.sim_time = req["sim_time_rfc3339"]
-            self.graphiti = None
-            self.ram_cleared_on_restart = True
-            return {
-                "ok": True,
-                "restart_epoch": self.restart_epoch,
-                "ram_cleared_on_restart": True,
-                "sdk_verified": GRAPHITI_AVAILABLE,
-            }
+        db_path = os.path.join(self.state_dir or "/tmp", "falkor.rdb")
+        os.makedirs(os.path.dirname(db_path), exist_ok=True)
+        self._db = redislite.AsyncFalkorDB(dbfilename=db_path)
+        driver = FalkorDriver(falkor_db=self._db)
+        llm = OpenAIClient(
+            config=LLMConfig(
+                base_url=self.proxy_url,
+                api_key=self.api_key or "unused",
+                model=self.model,
+            )
+        )
+        embedder = OpenAIEmbedder(
+            config=OpenAIEmbedderConfig(
+                api_key="unused",
+                base_url=self.embedder_url,
+                embedding_model="embeddinggemma-2",
+                embedding_dim=256,
+            )
+        )
+        self.graphiti = Graphiti(
+            graph_driver=driver, llm_client=llm, embedder=embedder
+        )
 
-        if op == "step":
-            self.sim_time = req["sim_time_rfc3339"]
-            self.restart_epoch = int(req["restart_epoch"])
-            percept = req["percept"]
-            assert_no_oracle_labels(percept)
-            check_sealed_barrier(self.sealed_mode, percept.get("content_payload_utf8", ""))
+        async def _indices():
+            await self.graphiti.build_indices_and_constraints()
 
-            if not GRAPHITI_AVAILABLE:
-                return {
-                    "ok": False,
-                    "adapter": "zep_graphiti",
-                    "sdk_verified": False,
-                    "unavailable_reason": GRAPHITI_IMPORT_ERR,
-                    "recorded_sim_time_rfc3339": self.sim_time,
-                    "restart_epoch": self.restart_epoch,
-                    "ram_cleared_on_restart": self.ram_cleared_on_restart,
-                    "noop_tool_exposed": True,
-                }
-            raise RuntimeError("Neo4j/Graphiti URI not configured for offline run")
+        asyncio.run(_indices())
 
-        if op == "shutdown":
-            return {"ok": True}
-        raise ValueError(f"unknown op: {op}")
+    def ingest_turns(self, conversation_id: str, turns: list) -> None:
+        async def _add_all():
+            for i, turn in enumerate(turns):
+                speaker = str(turn.get("speaker", "user"))
+                text = str(turn.get("text", ""))
+                ref = _parse_time(str(turn.get("sim_time_rfc3339", "")))
+                await self.graphiti.add_episode(
+                    name=f"{conversation_id}-{i}",
+                    episode_body=f"{speaker}: {text}",
+                    source_description="lab-memory-head-to-head",
+                    reference_time=ref,
+                    source=EpisodeType.message,
+                    group_id=conversation_id or "default",
+                )
+
+        asyncio.run(_add_all())
+
+    def answer_question(self, conversation_id: str, question: str):
+        async def _search():
+            results = await self.graphiti.search(
+                query=question,
+                group_ids=[conversation_id or "default"],
+                num_results=10,
+            )
+            recalled = []
+            for edge in results.edges or []:
+                fact = getattr(edge, "fact", None)
+                if fact:
+                    recalled.append(str(fact))
+            return recalled
+
+        recalled = asyncio.run(_search())
+        return self.recalled_answer(recalled, question), recalled
+
+    def reset_conversation(self, conversation_id: str) -> None:
+        # Per-conversation isolation is by group_id; dropping the whole
+        # embedded graph is the documented reset for this participant.
+        async def _clear():
+            driver = self.graphiti.graph_driver
+            await driver.delete_all_nodes(group_id=conversation_id or "default")
+
+        try:
+            asyncio.run(_clear())
+        except Exception:
+            # Older drivers without group-scoped delete: full clear.
+            async def _clear_all():
+                await self.graphiti.graph_driver.delete_all_nodes()
+
+            asyncio.run(_clear_all())
 
 
 if __name__ == "__main__":
-    run_ndjson_loop(ZepGraphitiAdapter().handle)
+    run_ndjson_loop(GraphitiAdapter().handle)

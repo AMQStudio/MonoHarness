@@ -13,13 +13,14 @@ use monoharness_core::{CoreConfig, MemStore, ReplayMode};
 use monoharness_lab::reason_seam::embed::{
     EmbedInput, Embedder, EmbeddingGemma2Config, EmbeddingGemma2Embedder, LocalEmbedSidecar,
 };
-use monoharness_lab::reason_seam::model::{OpenAiModelConfig, OpenAiModelProvider, ReasoningEffort};
+use monoharness_lab::reason_seam::model::{
+    OpenAiModelConfig, OpenAiModelProvider, ReasoningEffort,
+};
 use monoharness_lab::reason_seam::secrets::SecretString;
 use monoharness_lab::{
     BaselineKind, ParetoScorecardInput, Scenario, ScenarioSet, ScriptedActionRule, TestBody,
     TestBodySpec, aggregate_metrics_across_seeds, compute_convex_pareto, datasets,
-    ensure_not_sealed_path, format_metrics_table, load_scenarios_from_set,
-    replay_events_offline,
+    ensure_not_sealed_path, format_metrics_table, load_scenarios_from_set, replay_events_offline,
     run_baseline_adapter, run_benchmark_suite_with_options, run_scenario,
     standard_benchmark_registry,
 };
@@ -206,7 +207,9 @@ fn run_suite_cmd(args: &[String]) -> Result<ExitCode, String> {
             }
             "--config" | "--prior" => {
                 i += 1;
-                config_path = Some(PathBuf::from(args.get(i).ok_or("--config requires a path")?));
+                config_path = Some(PathBuf::from(
+                    args.get(i).ok_or("--config requires a path")?,
+                ));
             }
             "--seeds" => {
                 i += 1;
@@ -309,7 +312,9 @@ fn run_replay_cmd(args: &[String]) -> Result<ExitCode, String> {
             }
             "--config" | "--prior" => {
                 i += 1;
-                config_path = Some(PathBuf::from(args.get(i).ok_or("--config requires a path")?));
+                config_path = Some(PathBuf::from(
+                    args.get(i).ok_or("--config requires a path")?,
+                ));
             }
             "--seed" => {
                 i += 1;
@@ -333,8 +338,8 @@ fn run_replay_cmd(args: &[String]) -> Result<ExitCode, String> {
 
     let out = run_scenario(MemStore::new(), loaded_cfg.config, &scenario, seed)
         .map_err(|e| e.to_string())?;
-    let report = replay_events_offline(&out.events, ReplayMode::Pinned)
-        .map_err(|e| e.to_string())?;
+    let report =
+        replay_events_offline(&out.events, ReplayMode::Pinned).map_err(|e| e.to_string())?;
 
     if json {
         println!(
@@ -365,7 +370,8 @@ fn run_replay_cmd(args: &[String]) -> Result<ExitCode, String> {
 }
 
 fn run_test_body_stdio(args: &[String]) -> Result<ExitCode, String> {
-    let mut state_dir: Option<PathBuf> = env::var_os("MONOHARNESS_BODY_STATE_DIR").map(PathBuf::from);
+    let mut state_dir: Option<PathBuf> =
+        env::var_os("MONOHARNESS_BODY_STATE_DIR").map(PathBuf::from);
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -477,7 +483,9 @@ fn run_baseline_cmd(args: &[String]) -> Result<ExitCode, String> {
             }
             "--config" | "--prior" => {
                 i += 1;
-                config_path = Some(PathBuf::from(args.get(i).ok_or("--config requires a path")?));
+                config_path = Some(PathBuf::from(
+                    args.get(i).ok_or("--config requires a path")?,
+                ));
             }
             "--seed" => {
                 i += 1;
@@ -612,7 +620,9 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
             }
             "--config" | "--prior" => {
                 i += 1;
-                config_path = Some(PathBuf::from(args.get(i).ok_or("--config requires a path")?));
+                config_path = Some(PathBuf::from(
+                    args.get(i).ok_or("--config requires a path")?,
+                ));
             }
             "--profile" => {
                 i += 1;
@@ -857,9 +867,9 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
         );
     }
     let loaded_profile = match &profile_path {
-        Some(p) => {
-            Some(monoharness_lab::memory::RunProfile::load_from_path(p).map_err(|e| e.to_string())?)
-        }
+        Some(p) => Some(
+            monoharness_lab::memory::RunProfile::load_from_path(p).map_err(|e| e.to_string())?,
+        ),
         None => None,
     };
 
@@ -911,8 +921,10 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
         only_ids = Some(vec!["locomo".to_owned(), "longmemeval".to_owned()]);
     }
 
-    let mut extra_headers: Vec<(String, monoharness_lab::reason_seam::model::ExtraHeaderValue)> =
-        Vec::new();
+    let mut extra_headers: Vec<(
+        String,
+        monoharness_lab::reason_seam::model::ExtraHeaderValue,
+    )> = Vec::new();
     let mut extra_header_names: Vec<String> = Vec::new();
     for spec in &extra_headers_spec {
         let Some((hdr_name, env_var)) = spec.split_once('=') else {
@@ -978,6 +990,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
             cfg.extra_headers = extra_headers.clone();
             cfg.user_agent = Some(lab_ua.clone());
             cfg.max_retries = 5;
+            cfg.compat_fallback_on_400 = true;
             cfg.default_timeout_ms = 300_000;
             Some(OpenAiModelProvider::new(cfg)?)
         } else {
@@ -1003,6 +1016,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
             cfg.extra_headers = extra_headers;
             cfg.user_agent = Some(lab_ua);
             cfg.max_retries = 5;
+            cfg.compat_fallback_on_400 = true;
             cfg.default_timeout_ms = 300_000;
             Some(OpenAiModelProvider::new(cfg)?)
         } else {
@@ -1141,9 +1155,10 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
                 only_datasets: only_ids.clone(),
                 max_items_per_dataset: None,
                 reuse_from: Vec::new(),
+                adapter_scripts_dir: None,
             };
-            let outcome =
-                monoharness_lab::memory::run_memory_suite(&memory_opts).map_err(|e| e.to_string())?;
+            let outcome = monoharness_lab::memory::run_memory_suite(&memory_opts)
+                .map_err(|e| e.to_string())?;
             println!(
                 "memory render-dry-run run_dir={} summary={}",
                 outcome.run_dir.display(),
@@ -1164,12 +1179,13 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
                     .to_owned(),
             );
         }
-        let proxy_cfg = monoharness_lab::memory::MeteringProxyConfig::from_profile(
+        let mut proxy_cfg = monoharness_lab::memory::MeteringProxyConfig::from_profile(
             profile,
             proxy_api_key,
             run_dir.join("ledger.jsonl"),
         )
         .map_err(|e| e.to_string())?;
+        proxy_cfg.embedder_url = sidecar_guard.as_ref().map(|s| s.url().to_owned());
         let proxy =
             monoharness_lab::memory::MeteringProxy::start(proxy_cfg).map_err(|e| e.to_string())?;
         let memory_opts = monoharness_lab::memory::MemorySuiteOptions {
@@ -1192,6 +1208,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
             only_datasets: None,
             max_items_per_dataset: None,
             reuse_from: memory_reuse_from.clone(),
+            adapter_scripts_dir: None,
         };
         let outcome =
             monoharness_lab::memory::run_memory_suite(&memory_opts).map_err(|e| e.to_string())?;
@@ -1767,9 +1784,12 @@ fn run_report_cmd(args: &[String]) -> Result<ExitCode, String> {
         let target = out_dir
             .as_deref()
             .map(|d| d.join("CONVERSATION_SAMPLES.md"));
-        let samples_path =
-            datasets::generate_conversation_samples(&run_dir, target.as_deref(), samples_per_dataset)
-                .map_err(|e| e.to_string())?;
+        let samples_path = datasets::generate_conversation_samples(
+            &run_dir,
+            target.as_deref(),
+            samples_per_dataset,
+        )
+        .map_err(|e| e.to_string())?;
         if json {
             println!(
                 "{}",
@@ -1929,10 +1949,9 @@ fn run_smoke_id_cmd(args: &[String]) -> Result<ExitCode, String> {
 
     let mut sidecar_guard: Option<LocalEmbedSidecar> = None;
     let embedder: std::sync::Arc<dyn Embedder> = if offline_hash {
-        std::sync::Arc::new(monoharness_lab::reason_seam::embed::HashEmbedder::with_model_ver(
-            "egemma2-256",
-            256,
-        ))
+        std::sync::Arc::new(
+            monoharness_lab::reason_seam::embed::HashEmbedder::with_model_ver("egemma2-256", 256),
+        )
     } else if let Some(ep) = embed_endpoint {
         let mpath = embed_source_path
             .unwrap_or_else(|| ws_root.join("lab/datasets/embedder_models/embeddinggemma-2"));
@@ -1958,10 +1977,12 @@ fn run_smoke_id_cmd(args: &[String]) -> Result<ExitCode, String> {
             sidecar_guard = Some(sidecar);
             std::sync::Arc::new(emb)
         } else {
-            std::sync::Arc::new(monoharness_lab::reason_seam::embed::HashEmbedder::with_model_ver(
-                "egemma2-256",
-                256,
-            ))
+            std::sync::Arc::new(
+                monoharness_lab::reason_seam::embed::HashEmbedder::with_model_ver(
+                    "egemma2-256",
+                    256,
+                ),
+            )
         }
     };
 
@@ -1974,16 +1995,19 @@ fn run_smoke_id_cmd(args: &[String]) -> Result<ExitCode, String> {
             .ok_or("--live smoke-id requires --profile <path>")?;
         let prof = monoharness_lab::memory::RunProfile::load_from_path(profile)
             .map_err(|e| e.to_string())?;
-        let secrets =
-            datasets::load_lab_provider_secrets(secrets_path.as_deref()).map_err(|e| e.to_string())?;
+        let secrets = datasets::load_lab_provider_secrets(secrets_path.as_deref())
+            .map_err(|e| e.to_string())?;
         let key = secrets.model_api_key.clone();
         let mut cfg = OpenAiModelConfig::new(&prof.endpoint_url, key);
         apply_run_profile_to_openai_config(&mut cfg, &prof, true)?;
+        cfg.compat_fallback_on_400 = true;
         cfg.default_timeout_ms = 60_000;
         let prov = OpenAiModelProvider::new(cfg)?;
         (
             Some(std::sync::Arc::new(prov)
-                as std::sync::Arc<dyn monoharness_lab::reason_seam::model::ModelProvider>),
+                as std::sync::Arc<
+                    dyn monoharness_lab::reason_seam::model::ModelProvider,
+                >),
             prof.model,
         )
     } else {

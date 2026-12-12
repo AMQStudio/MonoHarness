@@ -1,8 +1,8 @@
 version = 1
 name = "openrouter-muse-ember"
 endpoint_url = "https://openrouter.ai/api/v1/chat/completions"
-model = "openrouter/meta/muse-ember-1.1:free"
-reasoning_effort = "none"
+model = "meta/muse-ember-1.1:free"
+reasoning_effort = "medium"
 output_limit_param = "max_tokens"
 
 [output_limits]

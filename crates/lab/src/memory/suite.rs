@@ -16,9 +16,12 @@ use monoharness_reason::model::{ModelProvider, OpenAiModelConfig, OpenAiModelPro
 use serde::{Deserialize, Serialize};
 
 use crate::LabError;
+use crate::baseline::{
+    MemoryAdapterConfig, MemoryAdapterHandle, MemoryTurn, format_sim_time_rfc3339,
+};
 use crate::datasets::framework::{
-    ConvertedDataset, Converter, GoldBook, JudgeExecutionConfig, SplitMix64, TranscriptRecord,
-    execute_external_item_with_embedder, load_or_convert_cached,
+    ConvertedDataset, Converter, ExternalPrediction, GoldBook, JudgeExecutionConfig, SplitMix64,
+    TranscriptRecord, execute_external_item_with_embedder, load_or_convert_cached,
 };
 use crate::datasets::manifest::{DatasetsManifest, load_and_validate_manifest};
 use crate::datasets::ops::verify_manifest_entry;
@@ -59,6 +62,10 @@ pub enum MemoryPhase {
     Pilot,
     /// All 10 LoCoMo conversations and all 500 LongMemEval-S questions.
     Full,
+    /// Head-to-head pilot: first LoCoMo conversation per participant, then stop.
+    HeadToHeadPilot,
+    /// Head-to-head rest: all LoCoMo conversations + seeded LongMemEval-S subset.
+    HeadToHeadFull,
 }
 
 impl MemoryPhase {
@@ -66,6 +73,8 @@ impl MemoryPhase {
     pub fn parse(value: &str) -> Result<Self, LabError> {
         match value {
             "pilot" => Ok(Self::Pilot),
+            "head-to-head-pilot" => Ok(Self::HeadToHeadPilot),
+            "head-to-head" => Ok(Self::HeadToHeadFull),
             "0" | "full" => Ok(Self::Full),
             other => Err(LabError::Protocol(format!(
                 "unknown memory phase '{other}' (expected 0)"
@@ -104,6 +113,8 @@ pub struct MemorySuiteOptions {
     pub max_items_per_dataset: Option<usize>,
     /// Earlier run directories whose finished items and judge results are reused.
     pub reuse_from: Vec<PathBuf>,
+    /// Override for adapter script root (tests); defaults to `lab/adapters`.
+    pub adapter_scripts_dir: Option<PathBuf>,
 }
 
 /// Per-dataset artifact references.
@@ -840,6 +851,20 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
         recorder: None,
     };
 
+    if matches!(
+        opts.phase,
+        MemoryPhase::HeadToHeadPilot | MemoryPhase::HeadToHeadFull
+    ) {
+        return run_head_to_head(
+            opts,
+            &manifest,
+            provider,
+            judge,
+            &judge_config,
+            &profile_model,
+        );
+    }
+
     let mut stopped_reason: Option<String> = None;
     // The Lab proxy ledger is the cost source of truth; the framework guard's internal price
     // table is only a coarse safety stop, so it is not given the run cap here.
@@ -1028,10 +1053,18 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
         // Read the ledger only after every participant and judge call for this dataset has landed.
         let dataset_ledger_path = opts.run_dir.join("ledger.jsonl");
         let all_ledger_entries = read_ledger_entries(&dataset_ledger_path);
-        let (ingest, _ingest_latencies) =
-            ledger_breakdown(&all_ledger_entries, "monoharness", dataset_id, Some("ingest"));
-        let (answer, mut answer_latencies) =
-            ledger_breakdown(&all_ledger_entries, "monoharness", dataset_id, Some("answer"));
+        let (ingest, _ingest_latencies) = ledger_breakdown(
+            &all_ledger_entries,
+            "monoharness",
+            dataset_id,
+            Some("ingest"),
+        );
+        let (answer, mut answer_latencies) = ledger_breakdown(
+            &all_ledger_entries,
+            "monoharness",
+            dataset_id,
+            Some("answer"),
+        );
         let (judge_usage, _) =
             ledger_breakdown(&all_ledger_entries, "judge", dataset_id, Some("judge"));
         let mut all_latencies = answer_latencies.clone();
@@ -1058,7 +1091,8 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
             "silence".to_owned(),
             BTreeMap::from([("silence_rate".to_owned(), score.silence_rate)]),
         );
-        let loaded_cfg = monoharness_store::LoadedCoreConfig::from_config(opts.core_config.clone())?;
+        let loaded_cfg =
+            monoharness_store::LoadedCoreConfig::from_config(opts.core_config.clone())?;
         let pinned_revision = manifest
             .get(dataset_id)
             .map(|e| {
@@ -1427,6 +1461,366 @@ fn count_runaways_by_purpose(ledger_path: &Path) -> BTreeMap<String, u64> {
 }
 
 /// Validates a single rendered dry-run request, blocking live runs on empty triggers or missing capabilities.
+/// Head-to-head participants (task 5.5): exactly five, in report order.
+const HEAD_TO_HEAD_PARTICIPANTS: [(&str, Option<&str>); 5] = [
+    ("monoharness", None),
+    ("mem0", Some("mem0")),
+    ("langmem", Some("langgraph_langmem")),
+    ("zep_graphiti", Some("zep_graphiti")),
+    ("letta", Some("letta")),
+];
+
+const HEAD_TO_HEAD_PARITY_DEVIATIONS: [&str; 4] = [
+    "Mem0 cannot set custom HTTP headers or reasoning_effort natively; metering proxy enforces model/effort/session headers for all participants (R-56).",
+    "Graphiti generic client does not emit reasoning_effort; proxy cannot inject it (R-56).",
+    "Letta reported as gap (Decision 6 Option C): deprecated V1 Docker server, no Docker on this host; never substituted.",
+    "MonoHarness answers through its core renderer (phase 0 prompt); framework adapters answer through the shared template over recalled context.",
+];
+
+#[allow(clippy::too_many_arguments)]
+fn run_head_to_head(
+    opts: &MemorySuiteOptions,
+    manifest: &DatasetsManifest,
+    provider: Arc<dyn ModelProvider>,
+    judge: Option<Arc<dyn JudgeRunner>>,
+    judge_config: &JudgeExecutionConfig<'_>,
+    profile_model: &str,
+) -> Result<MemorySuiteOutcome, LabError> {
+    let pilot = opts.phase == MemoryPhase::HeadToHeadPilot;
+    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let scripts_root = opts
+        .adapter_scripts_dir
+        .clone()
+        .unwrap_or_else(|| workspace_root.join("lab/adapters"));
+    let proxy_url = opts.provider_endpoint.clone().unwrap_or_default();
+    let embedder_url = proxy_url
+        .strip_suffix("/v1/chat/completions")
+        .map(|base| format!("{base}/v1/embeddings"))
+        .unwrap_or_default();
+
+    // Selected items per dataset (identical across participants).
+    let mut datasets_sel: Vec<(String, Vec<crate::datasets::ExternalItem>)> = Vec::new();
+    let converters: [(&str, Box<dyn Converter>, &str); 2] = [
+        ("locomo", Box::new(LocomoConverter), LOCOMO_ANSWER_FORMAT_V1),
+        (
+            "longmemeval",
+            Box::new(LongMemEvalConverter),
+            LONGMEMEVAL_ANSWER_FORMAT_V1,
+        ),
+    ];
+    for (dataset_id, converter, instruction) in &converters {
+        if *dataset_id == "longmemeval" && pilot {
+            continue;
+        }
+        if opts
+            .only_datasets
+            .as_ref()
+            .is_some_and(|ids| !ids.iter().any(|id| id == dataset_id))
+        {
+            continue;
+        }
+        let mut converted =
+            load_dataset(converter.as_ref(), &opts.datasets_dir, manifest, dataset_id)?;
+        apply_answer_format(&mut converted.items, instruction);
+        ensure_speak_capabilities(&mut converted.items);
+        converted.items.sort_by(|a, b| a.item_id.cmp(&b.item_id));
+        let selected: Vec<crate::datasets::ExternalItem> = if *dataset_id == "locomo" && pilot {
+            let first_cluster = converted
+                .items
+                .iter()
+                .map(|i| i.cluster_id.clone())
+                .min()
+                .unwrap_or_default();
+            converted
+                .items
+                .into_iter()
+                .filter(|i| i.cluster_id == first_cluster)
+                .collect()
+        } else if *dataset_id == "longmemeval" {
+            let keep =
+                select_pilot_longmemeval_ids(&converted.items, &converted.gold_book, 20, opts.seed);
+            converted
+                .items
+                .into_iter()
+                .filter(|i| keep.contains(&i.item_id))
+                .collect()
+        } else {
+            converted.items
+        };
+        let selected = match opts.max_items_per_dataset {
+            Some(max) => selected.into_iter().take(max).collect(),
+            None => selected,
+        };
+        datasets_sel.push(((*dataset_id).to_owned(), selected));
+        let _ = &converted.gold_book;
+    }
+
+    let mut guard = CostGuard::default();
+    let mut artifacts: Vec<DatasetArtifact> = Vec::new();
+    let mut gaps: Vec<String> = Vec::new();
+    let mut summary_rows: Vec<String> = Vec::new();
+
+    for (participant, slug) in HEAD_TO_HEAD_PARTICIPANTS {
+        let pdir = opts.run_dir.join("participants").join(participant);
+        fs::create_dir_all(pdir.join("items"))?;
+        let mut adapter: Option<MemoryAdapterHandle> = None;
+        if let Some(slug) = slug {
+            let script = scripts_root.join(slug).join("adapter.py");
+            let cfg = MemoryAdapterConfig {
+                participant: participant.to_owned(),
+                sim_time_rfc3339: "2024-01-01T00:00:00Z".to_owned(),
+                sealed_mode: false,
+                proxy_url: proxy_url.clone(),
+                model: profile_model.to_owned(),
+                embedder_url: embedder_url.clone(),
+                state_dir: pdir.join("adapter_state"),
+                step_timeout: std::time::Duration::from_secs(600),
+                extra_env: Vec::new(),
+            };
+            match MemoryAdapterHandle::start(&script, &cfg, &workspace_root) {
+                Ok(handle) if handle.sdk_verified => adapter = Some(handle),
+                Ok(handle) => {
+                    gaps.push(format!(
+                        "{participant}: {}",
+                        handle
+                            .unavailable_reason
+                            .clone()
+                            .unwrap_or_else(|| "sdk not verified".to_owned())
+                    ));
+                    let _ = handle.shutdown();
+                    continue;
+                }
+                Err(err) => {
+                    gaps.push(format!("{participant}: adapter failed to start: {err}"));
+                    continue;
+                }
+            }
+        }
+
+        for (dataset_id, items) in &datasets_sel {
+            let questions = gold_question_map(items);
+            let mut predictions: Vec<ExternalPrediction> = Vec::new();
+            if slug.is_none() {
+                // MonoHarness participant: the phase 0 execution path.
+                for item in items {
+                    let attribution = CallAttribution::new(
+                        "monoharness",
+                        dataset_id,
+                        item.item_id.clone(),
+                        "answer",
+                    );
+                    let exec = execute_external_item_with_embedder(
+                        item,
+                        &opts.core_config,
+                        opts.seed,
+                        provider.as_ref(),
+                        profile_model,
+                        opts.live,
+                        &mut guard,
+                        opts.embedder.as_deref(),
+                        Some(&attribution),
+                        Some(MEMORY_MODEL_TIMEOUT_MS),
+                        Some(MEMORY_MAX_OUTPUT_TOKENS),
+                    )?;
+                    predictions.extend(exec.predictions);
+                }
+            } else if let Some(handle) = adapter.as_mut() {
+                // Group items by conversation cluster: ingest once, answer all, reset.
+                let mut clusters: BTreeMap<String, Vec<&crate::datasets::ExternalItem>> =
+                    BTreeMap::new();
+                for item in items {
+                    clusters
+                        .entry(item.cluster_id.clone())
+                        .or_default()
+                        .push(item);
+                }
+                for (cluster_id, cluster_items) in &clusters {
+                    let turns: Vec<MemoryTurn> = cluster_items
+                        .first()
+                        .map(|it| {
+                            it.history
+                                .iter()
+                                .map(|p| MemoryTurn {
+                                    speaker: p.actor.as_str().to_owned(),
+                                    text: String::from_utf8_lossy(p.payload.as_bytes())
+                                        .into_owned(),
+                                    sim_time_rfc3339: format_sim_time_rfc3339(p.timestamp_ms),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if let Err(err) = handle.ingest(cluster_id, &turns) {
+                        gaps.push(format!(
+                            "{participant}/{dataset_id}/{cluster_id}: ingest failed: {err}"
+                        ));
+                        for item in cluster_items {
+                            for probe in &item.probes {
+                                predictions.push(ExternalPrediction {
+                                    item_id: item.item_id.clone(),
+                                    probe_id: probe.probe_id.clone(),
+                                    cluster_id: cluster_id.clone(),
+                                    spoke: false,
+                                    response_text: None,
+                                    action_turn_ms: None,
+                                    probe_gate_wakes: 0,
+                                    history_gate_wakes: 0,
+                                    tokens_in: 0,
+                                    tokens_out: 0,
+                                    cost_usd: 0.0,
+                                });
+                            }
+                        }
+                        continue;
+                    }
+                    for item in cluster_items {
+                        for probe in &item.probes {
+                            let question = questions
+                                .get(&(item.item_id.clone(), probe.probe_id.clone()))
+                                .cloned()
+                                .unwrap_or_default();
+                            let started = Instant::now();
+                            let (spoke, text) = match handle.answer(
+                                cluster_id,
+                                &question,
+                                &format_sim_time_rfc3339(probe.percept.timestamp_ms),
+                            ) {
+                                Ok(ans) => (!ans.answer.trim().is_empty(), Some(ans.answer)),
+                                Err(err) => {
+                                    gaps.push(format!(
+                                        "{participant}/{dataset_id}/{}: answer failed: {err}",
+                                        item.item_id
+                                    ));
+                                    (false, None)
+                                }
+                            };
+                            predictions.push(ExternalPrediction {
+                                item_id: item.item_id.clone(),
+                                probe_id: probe.probe_id.clone(),
+                                cluster_id: cluster_id.clone(),
+                                spoke,
+                                response_text: text,
+                                action_turn_ms: Some(started.elapsed().as_millis() as u64),
+                                probe_gate_wakes: 0,
+                                history_gate_wakes: 0,
+                                tokens_in: 0,
+                                tokens_out: 0,
+                                cost_usd: 0.0,
+                            });
+                        }
+                    }
+                    if let Err(err) = handle.reset(cluster_id) {
+                        gaps.push(format!(
+                            "{participant}/{dataset_id}/{cluster_id}: reset failed: {err}"
+                        ));
+                    }
+                }
+            }
+
+            // Gold book for scoring: reload conversion gold via loader helper state.
+            let converted = load_dataset(
+                if dataset_id == "locomo" {
+                    &LocomoConverter as &dyn Converter
+                } else {
+                    &LongMemEvalConverter as &dyn Converter
+                },
+                &opts.datasets_dir,
+                manifest,
+                dataset_id,
+            )?;
+            let empty_cache: BTreeMap<(String, String), MemoryItemScore> = BTreeMap::new();
+            let score_ctx = ScoreContext {
+                gold: &converted.gold_book,
+                questions: &questions,
+                cached_items: &empty_cache,
+                judge: judge.as_deref(),
+                judge_config,
+                project_root: &pdir,
+                seed: opts.seed,
+            };
+            let score = if dataset_id == "locomo" {
+                score_locomo(&predictions, &score_ctx)?
+            } else {
+                score_longmemeval(&predictions, &score_ctx)?
+            };
+            write_item_scores(&pdir, dataset_id, &score.items)?;
+            artifacts.push(DatasetArtifact {
+                dataset_id: dataset_id.clone(),
+                record_rel_path: format!(
+                    "participants/{participant}/items/{dataset_id}__scores.json"
+                ),
+                items_rel_path: format!(
+                    "participants/{participant}/items/{dataset_id}__scores.json"
+                ),
+                n_items: items.len(),
+            });
+            let metrics = score
+                .to_intervals()
+                .iter()
+                .map(|m| {
+                    format!(
+                        "{}={}",
+                        m.metric,
+                        m.value
+                            .map_or_else(|| "n/a".to_owned(), |v| format!("{v:.4}"))
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            summary_rows.push(format!("| {participant} | {dataset_id} | {metrics} |"));
+        }
+        if let Some(handle) = adapter {
+            let _ = handle.shutdown();
+        }
+    }
+
+    let mut report = String::new();
+    report.push_str("# Memory head-to-head report\n\n");
+    report.push_str(&format!(
+        "Mode: {} · model: `{}` · judge: `{}` · seed: {}\n\n",
+        if pilot {
+            "pilot (first LoCoMo conversation per participant, then stop)"
+        } else {
+            "full (all LoCoMo conversations + seeded LongMemEval-S subset of 20)"
+        },
+        profile_model,
+        judge_config.judge_model.unwrap_or("none"),
+        opts.seed
+    ));
+    report.push_str(
+        "## Participants\n\nExactly five: monoharness, mem0, langmem, zep_graphiti, letta.\n\n",
+    );
+    report.push_str("## Scores\n\n| Participant | Dataset | Metrics |\n|---|---|---|\n");
+    for row in &summary_rows {
+        report.push_str(row);
+        report.push('\n');
+    }
+    report.push_str("\n## Gaps\n\n");
+    if gaps.is_empty() {
+        report.push_str("(none)\n");
+    } else {
+        for gap in &gaps {
+            report.push_str(&format!("- {gap}\n"));
+        }
+    }
+    report.push_str("\n## Parity deviations\n\n");
+    for deviation in HEAD_TO_HEAD_PARITY_DEVIATIONS {
+        report.push_str(&format!("- {deviation}\n"));
+    }
+    let report_path = opts.run_dir.join("head_to_head_report.md");
+    fs::write(&report_path, report)?;
+
+    Ok(MemorySuiteOutcome {
+        run_dir: opts.run_dir.clone(),
+        datasets: artifacts,
+        pilot: None,
+        stopped_reason: pilot.then(|| {
+            "head-to-head pilot: stopped after first LoCoMo conversation per participant".to_owned()
+        }),
+        report_md: Some(report_path),
+        report_html: None,
+    })
+}
+
 pub fn validate_rendered_dry_run_request(
     purpose: &str,
     item_id: &str,

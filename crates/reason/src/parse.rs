@@ -282,6 +282,9 @@ fn tighten_classification_verdict_constraints(val: &mut Value) {
 fn tighten_object_schemas(val: &mut Value) {
     match val {
         Value::Object(map) => {
+            // `format` annotations (uint64/int64/...) are advisory for our
+            // parsers and rejected by some strict-schema providers.
+            map.remove("format");
             if let Some(Value::Object(props)) = map.get("properties") {
                 let mut req_keys: Vec<Value> =
                     props.keys().map(|k| Value::String(k.clone())).collect();
