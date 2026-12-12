@@ -158,6 +158,16 @@ pub fn render_owner_context(
         .as_ref()
         .map_or("none", monoharness_protocol::PlaceId::as_str);
     let digest_short = &s.static_prefix_digest_hex[..s.static_prefix_digest_hex.len().min(16)];
+    let budget_id = if s.bytes_budget == usize::MAX {
+        "tanpa batas".to_owned()
+    } else {
+        s.bytes_budget.to_string()
+    };
+    let budget_en = if s.bytes_budget == usize::MAX {
+        "unlimited".to_owned()
+    } else {
+        s.bytes_budget.to_string()
+    };
     match lang {
         "id" => format!(
             "Konteks wake terakhir ({}/{}):\n\
@@ -168,7 +178,7 @@ pub fn render_owner_context(
             s.provider_id,
             s.model_id,
             s.bytes_used,
-            s.bytes_budget,
+            budget_id,
             s.recalled_count,
             s.dropped_count,
         ),
@@ -181,7 +191,7 @@ pub fn render_owner_context(
             s.provider_id,
             s.model_id,
             s.bytes_used,
-            s.bytes_budget,
+            budget_en,
             s.recalled_count,
             s.dropped_count,
         ),

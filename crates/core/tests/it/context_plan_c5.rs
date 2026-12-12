@@ -368,6 +368,91 @@ fn static_prefix_digest_is_byte_identical_across_unrelated_wakes() -> Result<(),
 }
 
 #[test]
+fn long_input_over_32k_survives_default_budget_and_finite_overflow() -> Result<(), CoreError> {
+    let long_payload = format!("BEGINLONG{}ENDLONG", "L".repeat(40_000));
+
+    // Default config: no artificial ceiling, full trigger retained, store record intact.
+    let mut core = Core::open(MemStore::new(), unit_cfg_low_bar(21))?;
+    assert_eq!(core.config().max_context_bytes, usize::MAX);
+    let mut doors = NoopDoors;
+    core.step(
+        Input::Identity(owner_signed(OpaquePayload::from_bytes(b"id-long"), 100)),
+        t(100),
+        &mut doors,
+    )?;
+    let effects = core.step(
+        Input::Percept(Box::new(basic_percept(
+            "alice",
+            "room:main",
+            &["soul", "alice"],
+            &["soul"],
+            long_payload.as_bytes(),
+            2_000,
+            vec![],
+        ))),
+        t(2_000),
+        &mut doors,
+    )?;
+    let plan = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Model {
+                purpose: ModelPurpose::Reason,
+                plan,
+            } => Some(plan.clone()),
+            _ => None,
+        })
+        .expect("long-input plan");
+    let trigger = plan.sections.trigger.expect("trigger retained");
+    assert!(trigger.estimated_bytes > 32_768);
+    let trigger_id = trigger.event_id.expect("trigger id");
+    assert!(plan.dropped_items.iter().all(|d| d.event_id != Some(trigger_id)));
+    let rec = core.store().get(trigger_id)?.expect("stored trigger record");
+    assert_eq!(rec.payload.len(), long_payload.len());
+
+    // Finite tiny budget: trigger alone exceeds budget, still never dropped.
+    let mut cfg = unit_cfg_low_bar(22);
+    cfg.max_context_bytes = 1_024;
+    let mut core2 = Core::open(MemStore::new(), cfg)?;
+    core2.step(
+        Input::Identity(owner_signed(OpaquePayload::from_bytes(b"id-long2"), 100)),
+        t(100),
+        &mut doors,
+    )?;
+    let effects2 = core2.step(
+        Input::Percept(Box::new(basic_percept(
+            "alice",
+            "room:main",
+            &["soul", "alice"],
+            &["soul"],
+            long_payload.as_bytes(),
+            2_000,
+            vec![],
+        ))),
+        t(2_000),
+        &mut doors,
+    )?;
+    let plan2 = effects2
+        .iter()
+        .find_map(|e| match e {
+            Effect::Model {
+                purpose: ModelPurpose::Reason,
+                plan,
+            } => Some(plan.clone()),
+            _ => None,
+        })
+        .expect("overflow plan");
+    assert!(plan2.sections.trigger.is_some(), "trigger survives finite overflow");
+    assert!(plan2.sections.slot_0_anchor.is_some());
+    let trigger2_id = plan2.sections.trigger.expect("trigger2").event_id.expect("trigger2 id");
+    assert!(
+        plan2.dropped_items.iter().all(|d| d.event_id != Some(trigger2_id)),
+        "finite budget must never record a trigger drop"
+    );
+    Ok(())
+}
+
+#[test]
 fn monotonic_taint_propagation_unforgeable_origin_and_spotlighting() -> Result<(), CoreError> {
     let mut core = Core::open(MemStore::new(), unit_cfg_low_bar(11))?;
     let mut doors = NoopDoors;

@@ -64,7 +64,10 @@ pub struct CoreConfig {
     pub backlog_gap_ms: u64,
     /// Hard maximum wait patience horizon in ms (`> 0.0`).
     pub max_wait_ms: f32,
-    /// Context plan hard byte budget (`> 0`).
+    /// Context plan byte budget (`> 0`). Default `usize::MAX` means no artificial ceiling:
+    /// finite values remain an operator eviction budget for volatile sections only
+    /// (`enforce_context_budget` never drops Slot-0 or trigger segments). Physical
+    /// provider/model window limits still apply and fail explicitly at request time.
     pub max_context_bytes: usize,
     /// Maximum recalled memory items per query (`> 0`).
     pub max_recalled_memories: usize,
@@ -98,7 +101,7 @@ impl Default for CoreConfig {
             max_backlog_chunks_per_wake: 4,
             backlog_gap_ms: 60_000,
             max_wait_ms: 30_000.0,
-            max_context_bytes: 32_768,
+            max_context_bytes: usize::MAX,
             max_recalled_memories: 16,
             recall_vector_top_k: 40,
             recall_text_top_k: 20,
@@ -223,6 +226,22 @@ mod tests {
     fn default_core_config_is_valid() {
         let cfg = CoreConfig::default();
         assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn default_context_budget_has_no_artificial_ceiling() {
+        let cfg = CoreConfig::default();
+        assert_eq!(cfg.max_context_bytes, usize::MAX);
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn default_core_config_json_roundtrip_preserves_unlimited_budget() {
+        let cfg = CoreConfig::default();
+        let json = serde_json::to_string(&cfg).expect("serialize default config");
+        let decoded: CoreConfig = serde_json::from_str(&json).expect("deserialize default config");
+        assert_eq!(decoded, cfg);
+        assert_eq!(decoded.max_context_bytes, usize::MAX);
     }
 
     #[test]
