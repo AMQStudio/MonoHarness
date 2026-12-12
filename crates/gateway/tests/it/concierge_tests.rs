@@ -563,8 +563,12 @@ impl ConciergeHarness {
     }
 
     async fn shutdown(self) {
-        self.owner.shutdown().await;
-        self.rt.shutdown().await;
+        tokio::time::timeout(Duration::from_secs(10), self.owner.shutdown())
+            .await
+            .expect("diagnostic timeout: concierge owner shutdown");
+        tokio::time::timeout(Duration::from_secs(10), self.rt.shutdown())
+            .await
+            .expect("diagnostic timeout: concierge runtime shutdown");
     }
 }
 

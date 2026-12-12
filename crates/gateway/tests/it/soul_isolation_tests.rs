@@ -643,11 +643,17 @@ async fn shared_user_memory_injected_with_permissions_and_provenance() {
         from: usize,
     ) -> String {
         for _ in 0..150 {
-            let reqs = captured.lock().expect("captured");
-            if reqs.len() > from {
-                return request_text(&reqs[reqs.len() - 1]);
+            let found = {
+                let reqs = captured.lock().expect("captured");
+                if reqs.len() > from {
+                    Some(request_text(&reqs[reqs.len() - 1]))
+                } else {
+                    None
+                }
+            };
+            if let Some(t) = found {
+                return t;
             }
-            drop(reqs);
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         panic!("model request never arrived");

@@ -14,13 +14,19 @@ use monoharness_protocol::{
     OpaquePayload, OriginActor, Percept, PlaceId, ReceiptOutcome, Taint, Time,
 };
 use monoharness_reason::{
-    MessagePart, ModelCallFailure, ModelCallSuccess, ModelProvider, ModelRequest,
-    ProviderSecrets, ScriptedModelProvider, ScriptedReply, TokenUsage,
+    MessagePart, ModelCallFailure, ModelCallSuccess, ModelProvider, ModelRequest, ProviderSecrets,
+    ScriptedModelProvider, ScriptedReply, TokenUsage,
 };
 use serde_json::json;
 use tempfile::TempDir;
 
-fn make_chat_percept(place: &str, actor: &str, members: &[&str], ts_ms: u64, text: &str) -> Percept {
+fn make_chat_percept(
+    place: &str,
+    actor: &str,
+    members: &[&str],
+    ts_ms: u64,
+    text: &str,
+) -> Percept {
     let mut p = Percept::minimal(
         ActorId::new(actor),
         PlaceId::new(place),
@@ -127,7 +133,10 @@ impl ModelProvider for GatedProvider {
         let idx = self.calls_started.fetch_add(1, Ordering::SeqCst);
         let cur = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         self.max_in_flight.fetch_max(cur, Ordering::SeqCst);
-        self.captured.lock().expect("captured").push(request.clone());
+        self.captured
+            .lock()
+            .expect("captured")
+            .push(request.clone());
 
         if idx < self.block_first_n {
             let (lock, cvar) = &*self.gate;
@@ -333,7 +342,7 @@ async fn burst_on_same_place_records_all_percepts_and_serializes_coalesced_follo
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn external_chat_sliding_debounce_batches_three_bubbles_into_one_wake_and_cli_fires_immediately()
-{
+ {
     use monoharness_protocol::{
         BodyDiscoverResult, BodyId, CapabilityDescriptor, CapabilityFlags, CapabilitySchemaHash,
         PerceptEmitParams, RpcId, Waist2Headers, Waist2Method, Waist2Request, Waist2Response,
@@ -382,10 +391,13 @@ async fn external_chat_sliding_debounce_batches_three_bubbles_into_one_wake_and_
         2_000_000,
         "cli-instant-ping",
     );
-    handle
-        .submit_and_wait(Input::Percept(Box::new(cli_p)))
-        .await
-        .expect("submit cli percept");
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        handle.submit_and_wait(Input::Percept(Box::new(cli_p))),
+    )
+    .await
+    .expect("diagnostic timeout: debounce submit_and_wait")
+    .expect("submit cli percept");
     for _ in 0..100 {
         if provider.calls_started.load(Ordering::SeqCst) >= 1
             && provider.in_flight.load(Ordering::SeqCst) == 0
@@ -477,8 +489,14 @@ async fn external_chat_sliding_debounce_batches_three_bubbles_into_one_wake_and_
     //   t=3000   -> slides to 5500
     send_bubble(10, 2_000_000, "bubble-alpha-701", "idem-b1");
     for _ in 0..100 {
-        let evs = handle.read_events().await.unwrap();
-        if evs.iter().any(|e| e.payload.as_bytes() == b"bubble-alpha-701") {
+        let evs = tokio::time::timeout(Duration::from_secs(10), handle.read_events())
+            .await
+            .expect("diagnostic timeout: debounce read_events")
+            .unwrap();
+        if evs
+            .iter()
+            .any(|e| e.payload.as_bytes() == b"bubble-alpha-701")
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -486,8 +504,14 @@ async fn external_chat_sliding_debounce_batches_three_bubbles_into_one_wake_and_
     clock.advance_by(1_500);
     send_bubble(11, 2_001_500, "bubble-beta-702", "idem-b2");
     for _ in 0..100 {
-        let evs = handle.read_events().await.unwrap();
-        if evs.iter().any(|e| e.payload.as_bytes() == b"bubble-beta-702") {
+        let evs = tokio::time::timeout(Duration::from_secs(10), handle.read_events())
+            .await
+            .expect("diagnostic timeout: debounce read_events")
+            .unwrap();
+        if evs
+            .iter()
+            .any(|e| e.payload.as_bytes() == b"bubble-beta-702")
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -495,8 +519,14 @@ async fn external_chat_sliding_debounce_batches_three_bubbles_into_one_wake_and_
     clock.advance_by(1_500);
     send_bubble(12, 2_003_000, "bubble-gamma-703", "idem-b3");
     for _ in 0..100 {
-        let evs = handle.read_events().await.unwrap();
-        if evs.iter().any(|e| e.payload.as_bytes() == b"bubble-gamma-703") {
+        let evs = tokio::time::timeout(Duration::from_secs(10), handle.read_events())
+            .await
+            .expect("diagnostic timeout: debounce read_events")
+            .unwrap();
+        if evs
+            .iter()
+            .any(|e| e.payload.as_bytes() == b"bubble-gamma-703")
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -547,16 +577,24 @@ async fn external_chat_sliding_debounce_batches_three_bubbles_into_one_wake_and_
         .map(|off| trig_start + off)
         .expect("[/TRIGGER]");
     let trigger_block = &batched_text[trig_start..trig_end];
-    let p1 = trigger_block.find("bubble-alpha-701").expect("bubble 1 in [TRIGGER]");
-    let p2 = trigger_block.find("bubble-beta-702").expect("bubble 2 in [TRIGGER]");
-    let p3 = trigger_block.find("bubble-gamma-703").expect("bubble 3 in [TRIGGER]");
+    let p1 = trigger_block
+        .find("bubble-alpha-701")
+        .expect("bubble 1 in [TRIGGER]");
+    let p2 = trigger_block
+        .find("bubble-beta-702")
+        .expect("bubble 2 in [TRIGGER]");
+    let p3 = trigger_block
+        .find("bubble-gamma-703")
+        .expect("bubble 3 in [TRIGGER]");
     assert!(
         p1 < p2 && p2 < p3,
         "all 3 bubbles must appear chronologically in [TRIGGER]: {trigger_block}"
     );
 
     body_task.abort();
-    rt.shutdown().await;
+    tokio::time::timeout(Duration::from_secs(10), rt.shutdown())
+        .await
+        .expect("diagnostic timeout: debounce shutdown");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -593,7 +631,13 @@ async fn burst_across_different_places_or_audiences_does_not_coalesce() {
     .expect("start gateway");
     let handle = rt.handle();
 
-    let p_a = make_chat_percept("tg:dm:1", "per_alice", &["per_alice", "soul"], 1_000_000, "p_a");
+    let p_a = make_chat_percept(
+        "tg:dm:1",
+        "per_alice",
+        &["per_alice", "soul"],
+        1_000_000,
+        "p_a",
+    );
     let p_b = make_chat_percept("tg:dm:2", "per_bob", &["per_bob", "soul"], 1_000_010, "p_b");
     let p_c = make_chat_percept(
         "tg:dm:1",
@@ -655,7 +699,9 @@ async fn receipt_submission_retries_on_backpressure_and_logs_error_on_shutdown()
             h_act: None,
             timestamp_ms: Time::from_millis(1),
         };
-        queue.try_submit(Input::Receipt(receipt)).expect("fill queue");
+        queue
+            .try_submit(Input::Receipt(receipt))
+            .expect("fill queue");
     }
 
     let q_drain = queue.clone();
@@ -829,7 +875,13 @@ async fn daily_budget_persists_across_restart_including_repair_attempt_and_class
         .expect("start boot 1");
 
         let handle = rt.handle();
-        let p = make_chat_percept("cli:terminal", "per_owner", &["per_owner", "soul"], day1_ts, "hello");
+        let p = make_chat_percept(
+            "cli:terminal",
+            "per_owner",
+            &["per_owner", "soul"],
+            day1_ts,
+            "hello",
+        );
         handle
             .submit_and_wait(Input::Percept(Box::new(p)))
             .await
@@ -861,11 +913,13 @@ async fn daily_budget_persists_across_restart_including_repair_attempt_and_class
 
     // Boot #2 on same UTC day: tracker MUST seed at 70 (not 0!) and accumulate to 90.
     {
-        let provider2 = Arc::new(ScriptedModelProvider::from_replies([ScriptedReply::RawText {
-            text: valid_think,
-            usage: usage_20,
-            latency_ms: 1,
-        }]));
+        let provider2 = Arc::new(ScriptedModelProvider::from_replies([
+            ScriptedReply::RawText {
+                text: valid_think,
+                usage: usage_20,
+                latency_ms: 1,
+            },
+        ]));
         let clock2 = Arc::new(VirtualClock::new(Time::from_millis(day1_ts + 5_000)));
         let rt2 = GatewayRuntime::start_segmented(
             cfg.clone(),
@@ -888,16 +942,18 @@ async fn daily_budget_persists_across_restart_including_repair_attempt_and_class
         assert_eq!(handle2.budget().snapshot(clock2.now()), (70, 1_000));
         let rows = handle2.budget().usage_snapshot(clock2.now());
         assert_eq!(
-            rows.iter()
-                .find(|r| r.purpose == "reason")
-                .map(|r| (r.counts.calls, r.counts.input_tokens + r.counts.output_tokens)),
+            rows.iter().find(|r| r.purpose == "reason").map(|r| (
+                r.counts.calls,
+                r.counts.input_tokens + r.counts.output_tokens
+            )),
             Some((2, 40)),
             "rows: {rows:?}"
         );
         assert_eq!(
-            rows.iter()
-                .find(|r| r.purpose == "classify")
-                .map(|r| (r.counts.calls, r.counts.input_tokens + r.counts.output_tokens)),
+            rows.iter().find(|r| r.purpose == "classify").map(|r| (
+                r.counts.calls,
+                r.counts.input_tokens + r.counts.output_tokens
+            )),
             Some((1, 30)),
             "rows: {rows:?}"
         );
@@ -1070,7 +1126,13 @@ async fn soul_language_id_emits_indonesian_failure_notice_on_external_chat() {
         .await
         .expect("connect body-tg");
 
-    let p = make_chat_percept("tg:dm:10", "per_owner", &["per_owner", "soul"], 5_000_010, "halo");
+    let p = make_chat_percept(
+        "tg:dm:10",
+        "per_owner",
+        &["per_owner", "soul"],
+        5_000_010,
+        "halo",
+    );
     let req = Waist2Request::new(
         Some(RpcId::Int(1)),
         Waist2Method::PerceptEmit,
@@ -1091,7 +1153,9 @@ async fn soul_language_id_emits_indonesian_failure_notice_on_external_chat() {
         "expected Indonesian failure notice when [soul] language = 'id', got: {replies:?}"
     );
     body_task.abort();
-    rt.shutdown().await;
+    tokio::time::timeout(Duration::from_secs(10), rt.shutdown())
+        .await
+        .expect("diagnostic timeout: debounce shutdown");
 }
 
 #[tokio::test]
