@@ -92,19 +92,6 @@ pub fn render_to_buffer(
 
     let feed_rect = render_main_pane(main_rect, buf, state, effects, &palette, hit);
 
-    if let crate::sidebar_anim::SidebarLayout::Hover(width) = layout {
-        let sb_rect = Rect::new(area.x, area.y, width, area.height);
-        hit.sidebar_area = sb_rect;
-        for y in sb_rect.y..sb_rect.bottom() {
-            for x in sb_rect.x..sb_rect.right() {
-                if let Some(cell) = buf.cell_mut((x, y)) {
-                    cell.set_symbol(" ");
-                }
-            }
-        }
-        render_sidebar(sb_rect, buf, state, &palette, hit);
-    }
-
     let stack = state.effective_overlay_stack();
     let mut modal_rect = None;
     for entry in stack.iter_bottom_to_top() {

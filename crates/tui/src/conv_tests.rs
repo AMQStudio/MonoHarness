@@ -358,14 +358,14 @@ fn what_happened_line_expands_on_ctrl_o() {
         ]),
     });
     let collapsed = screen(&state, 100, 30);
-    assert!(collapsed.contains("1 model call · 1 action"), "{collapsed}");
+    assert!(collapsed.contains("1 action") && !collapsed.contains("model call"), "{collapsed}");
     press(&mut state, KeyCode::Char('o'), KeyModifiers::CONTROL);
     let expanded = screen(&state, 100, 30);
     assert!(expanded.contains("what happened"), "{expanded}");
-    assert!(expanded.contains("model call"), "{expanded}");
+    assert!(!expanded.contains("model call"), "{expanded}");
     assert!(expanded.contains("chat.speak") && expanded.contains("valve: allowed"), "{expanded}");
     press(&mut state, KeyCode::Char('o'), KeyModifiers::CONTROL);
-    assert!(screen(&state, 100, 30).contains("1 model call · 1 action"));
+    assert!(screen(&state, 100, 30).contains("1 action"));
 }
 
 // ------------------------------------------------------------------------------ chats
@@ -731,10 +731,10 @@ async fn what_happened_and_why_come_from_the_event_log_of_a_scripted_turn() {
     let rows = rows["events"].as_array().cloned().unwrap();
     h.state.conv_event(ConvEvent::Trace { request: req, result: Ok(rows) });
     let s = screen(&h.state, 120, 40);
-    assert!(s.contains("1 model call"), "{s}");
+    assert!(s.contains("1 action"), "{s}");
     press(&mut h.state, KeyCode::Char('o'), KeyModifiers::CONTROL);
     let s = screen(&h.state, 120, 40);
-    assert!(s.contains("model call") && s.contains("chat.speak"), "{s}");
+    assert!(s.contains("chat.speak") && !s.contains("model call"), "{s}");
 
     // /why: the overlay shows the same lines events.explain returns (the CLI's --explain text).
     let actions = h.state.execute_slash_command("/why");

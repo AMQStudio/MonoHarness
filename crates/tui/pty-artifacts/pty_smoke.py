@@ -76,7 +76,8 @@ def main():
     save("02-hover-reveal.txt", hover_text)
     hover_ok = ("(none installed)" in hover_text
                 and "(none installed)offline" not in hover_text
-                and "Providers to connect" in hover_text)
+                and "Providers to connect" in hover_text
+                and "pty draft" in hover_text)
     print("hover reveal:", hover_ok)
     send_literal("\x1b[<35;81;16M")
     time.sleep(0.6)
