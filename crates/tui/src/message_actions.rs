@@ -46,8 +46,18 @@ impl TurnSummary {
     /// Builds the summary from `events.trace` rows (`{kind, summary, ...}`, log order).
     #[must_use]
     pub fn from_rows(turn: u64, root_event: Option<u64>, rows: &[Value], expanded: bool) -> Self {
-        let kind = |r: &Value| r.get("kind").and_then(Value::as_str).unwrap_or("").to_owned();
-        let summary = |r: &Value| r.get("summary").and_then(Value::as_str).unwrap_or("").to_owned();
+        let kind = |r: &Value| {
+            r.get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned()
+        };
+        let summary = |r: &Value| {
+            r.get("summary")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned()
+        };
         // A reasoning call starts a wake (`wake_started`); a recorded `model_call` event, when a
         // build emits one, describes the same call.
         let recorded = rows.iter().filter(|r| kind(r) == "model_call").count();
@@ -65,7 +75,11 @@ impl TurnSummary {
                 "action" => {
                     let text = summary(r);
                     if !text.starts_with("action chat.speak") {
-                        let valve = if verdicts == 0 { "valve: allowed" } else { "valve: see verdicts" };
+                        let valve = if verdicts == 0 {
+                            "valve: allowed"
+                        } else {
+                            "valve: see verdicts"
+                        };
                         lines.push(format!("{text}  ({valve})"));
                     }
                 }
@@ -101,7 +115,10 @@ impl TurnSummary {
         } else {
             plural(self.verdicts, "valve verdict", "valve verdicts")
         };
-        format!("▸ {} · {valve}  (Ctrl+O)", plural(self.steps, "action", "actions"))
+        format!(
+            "▸ {} · {valve}  (Ctrl+O)",
+            plural(self.steps, "action", "actions")
+        )
     }
 
     /// The lines to show: the collapsed line, or the header plus one row per item.
@@ -134,9 +151,8 @@ pub fn quote_text(text: &str) -> String {
 #[must_use]
 pub fn message_text(item: &ChatTimelineItem) -> Option<&str> {
     match item {
-        ChatTimelineItem::UserMessage { text, .. } | ChatTimelineItem::AssistantMessage { text, .. } => {
-            Some(text.as_str())
-        }
+        ChatTimelineItem::UserMessage { text, .. }
+        | ChatTimelineItem::AssistantMessage { text, .. } => Some(text.as_str()),
         _ => None,
     }
 }
@@ -195,7 +211,11 @@ impl WhyOverlay {
         self.lines = result
             .get("lines")
             .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
             .unwrap_or_default();
         if self.lines.is_empty() {
             self.lines = vec!["No explanation recorded.".to_owned()];
@@ -214,8 +234,15 @@ pub fn render_why(area: Rect, buf: &mut Buffer, why: &WhyOverlay, palette: &Them
         return;
     }
     let w = area.width.saturating_sub(6).min(120);
-    let h = (why.lines.len() as u16 + 4).min(area.height.saturating_sub(2)).max(5);
-    let rect = Rect::new(area.x + (area.width - w) / 2, area.y + (area.height - h) / 2, w, h);
+    let h = (why.lines.len() as u16 + 4)
+        .min(area.height.saturating_sub(2))
+        .max(5);
+    let rect = Rect::new(
+        area.x + (area.width - w) / 2,
+        area.y + (area.height - h) / 2,
+        w,
+        h,
+    );
     let body = Style::default().fg(palette.fg).bg(palette.modal_bg);
     for y in rect.y..rect.y + rect.height {
         for x in rect.x..rect.x + rect.width {
@@ -262,16 +289,39 @@ mod tests {
             json!({"kind":"action","summary":"action system.plugin_manage (act_2)"}),
         ];
         let mut s = TurnSummary::from_rows(1, Some(5), &rows, false);
-        assert_eq!((s.model_calls, s.steps, s.verdicts), (1, 1, 0), "steps counts displayed actions only");
+        assert_eq!(
+            (s.model_calls, s.steps, s.verdicts),
+            (1, 1, 0),
+            "steps counts displayed actions only"
+        );
         assert_eq!(s.lines().len(), 1);
-        assert!(s.collapsed_line().contains("1 action · valve allowed"), "{}", s.collapsed_line());
-        assert!(!s.collapsed_line().contains("model call"), "{}", s.collapsed_line());
-        assert!(!s.collapsed_line().contains("chat.speak"), "{}", s.collapsed_line());
+        assert!(
+            s.collapsed_line().contains("1 action · valve allowed"),
+            "{}",
+            s.collapsed_line()
+        );
+        assert!(
+            !s.collapsed_line().contains("model call"),
+            "{}",
+            s.collapsed_line()
+        );
+        assert!(
+            !s.collapsed_line().contains("chat.speak"),
+            "{}",
+            s.collapsed_line()
+        );
         s.expanded = true;
         let l = s.lines();
         assert_eq!(l.len(), 2, "header + displayed action only: {l:?}");
-        assert!(l[1].contains("system.plugin_manage") && l[1].contains("valve: allowed"), "{l:?}");
-        assert!(!l.iter().any(|x| x.contains("model call") || x.contains("chat.speak")), "{l:?}");
+        assert!(
+            l[1].contains("system.plugin_manage") && l[1].contains("valve: allowed"),
+            "{l:?}"
+        );
+        assert!(
+            !l.iter()
+                .any(|x| x.contains("model call") || x.contains("chat.speak")),
+            "{l:?}"
+        );
     }
 
     #[test]

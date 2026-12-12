@@ -174,10 +174,7 @@ fn flush_code_block(
         out.push(Line::from(vec![
             Span::styled("╭─ ".to_owned(), border_style),
             Span::styled(trunc, label_style),
-            Span::styled(
-                format!(" {}", "─".repeat(top_dashes)),
-                border_style,
-            ),
+            Span::styled(format!(" {}", "─".repeat(top_dashes)), border_style),
         ]));
     }
 
@@ -264,9 +261,7 @@ fn parse_inline_spans(text: &str, base: Style, palette: &ThemePalette) -> Vec<Sp
     let code_style = if palette.no_color {
         Style::default().add_modifier(Modifier::REVERSED)
     } else {
-        Style::default()
-            .bg(palette.selection_bg)
-            .fg(palette.accent)
+        Style::default().bg(palette.selection_bg).fg(palette.accent)
     };
 
     let flush_plain = |buf: &mut String, out: &mut Vec<Span<'static>>| {
@@ -457,7 +452,12 @@ fn wrap_styled_spans(
         }
     }
 
-    if cur_spans.len() > if is_first_line { first_prefix.len() } else { cont_prefix.len() }
+    if cur_spans.len()
+        > if is_first_line {
+            first_prefix.len()
+        } else {
+            cont_prefix.len()
+        }
         || is_first_line
     {
         out.push(Line::from(cur_spans));

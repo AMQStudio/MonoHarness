@@ -1017,12 +1017,25 @@ fn render_chat_feed(
 
     if rendered_lines.is_empty() {
         if crate::greeting::hero_visible(&state.greeting, area.width, area.height) {
+            let chips = state.concierge_chips();
+            let chip_labels: Vec<String> = chips.iter().map(|c| c.label.clone()).collect();
             rendered_lines.extend(crate::greeting::hero_lines(
                 &state.greeting,
+                &chip_labels,
                 content_w,
                 area.height,
                 palette,
             ));
+            let first_row = crate::greeting::hero_chip_first_row(area.height, chip_labels.len());
+            for idx in 0..chip_labels.len() {
+                let y = area.y.saturating_add((first_row + idx) as u16);
+                if y < area.y.saturating_add(area.height) {
+                    hit.hitmap.record(
+                        Rect::new(area.x, y, area.width, 1),
+                        HitTarget::ConciergeChip(idx),
+                    );
+                }
+            }
         } else {
             let glyphs = ChromeGlyphs::for_mode(state.prefs.icons);
             let top_pad = (area.height as usize).saturating_sub(6) / 3;
@@ -1584,10 +1597,22 @@ fn render_composer(
             if composer_active {
                 spans.push(Span::styled(" ", cursor_style));
             }
-            spans.push(Span::styled(
-                "Message Mono or type / for commands…",
-                Style::default().fg(palette.dim),
-            ));
+            let placeholder = state
+                .lull_placeholder()
+                .unwrap_or_else(|| "Message Mono or type / for commands…".to_owned());
+            if state.lull_hint.is_some() {
+                let text_w =
+                    UnicodeWidthStr::width(placeholder.as_str()).min(line_render_w as usize);
+                let dismiss_x =
+                    area.x + 1 + 2 + u16::from(composer_active) + (text_w.saturating_sub(1)) as u16;
+                if dismiss_x < area.x + area.width {
+                    hit.hitmap.record(
+                        Rect::new(dismiss_x, y, 1, 1),
+                        HitTarget::ConciergeLullDismiss,
+                    );
+                }
+            }
+            spans.push(Span::styled(placeholder, Style::default().fg(palette.dim)));
             buf.set_line(area.x + 1, y, &Line::from(spans), line_render_w);
         } else if composer_active && abs_row == cursor_row && text_avail_w > 0 {
             let local_cursor = cursor_col_in_line_bytes.min(content.len());

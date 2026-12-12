@@ -119,9 +119,15 @@ pub fn format_apply_ok_toast(ok: &str, restart_required: &[String]) -> String {
     if restart_required.is_empty() {
         ok.to_owned()
     } else if ok.trim().is_empty() {
-        format!("Saved — restart required for: {}", restart_required.join(", "))
+        format!(
+            "Saved — restart required for: {}",
+            restart_required.join(", ")
+        )
     } else {
-        format!("{ok} — restart required for: {}", restart_required.join(", "))
+        format!(
+            "{ok} — restart required for: {}",
+            restart_required.join(", ")
+        )
     }
 }
 
@@ -304,9 +310,13 @@ pub async fn run_settings_action_without_client(
                         dialect.unwrap_or(monoharness_reason::model::catalog::Dialect::OpenAiChat),
                         secret.is_none(),
                     );
-                    monoharness_reason::model::discovery::list_models(&custom, secret.as_ref(), None)
-                        .map(|models| models.into_iter().map(|m| m.id).collect::<Vec<_>>())
-                        .map_err(|e| e.to_string())
+                    monoharness_reason::model::discovery::list_models(
+                        &custom,
+                        secret.as_ref(),
+                        None,
+                    )
+                    .map(|models| models.into_iter().map(|m| m.id).collect::<Vec<_>>())
+                    .map_err(|e| e.to_string())
                 } else {
                     Err(format!("unknown provider '{provider}'"))
                 }

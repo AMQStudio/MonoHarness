@@ -121,7 +121,18 @@ impl ItemEditor {
     /// List editor over `values`.
     #[must_use]
     pub fn list(target: &str, title: &str, values: &[String]) -> Self {
-        Self::build(target, title, false, values.iter().map(|v| Item { key: None, value: v.clone() }).collect())
+        Self::build(
+            target,
+            title,
+            false,
+            values
+                .iter()
+                .map(|v| Item {
+                    key: None,
+                    value: v.clone(),
+                })
+                .collect(),
+        )
     }
 
     /// Map editor over `(key, value)` pairs.
@@ -133,7 +144,10 @@ impl ItemEditor {
             true,
             entries
                 .iter()
-                .map(|(k, v)| Item { key: Some(k.clone()), value: v.clone() })
+                .map(|(k, v)| Item {
+                    key: Some(k.clone()),
+                    value: v.clone(),
+                })
                 .collect(),
         )
     }
@@ -171,7 +185,10 @@ impl ItemEditor {
     /// Adds `value` to a list unless already present (used by the picker).
     pub fn push_unique(&mut self, value: &str) {
         if !self.items.iter().any(|i| i.value == value) {
-            self.items.push(Item { key: None, value: value.to_owned() });
+            self.items.push(Item {
+                key: None,
+                value: value.to_owned(),
+            });
             self.sel = self.items.len() - 1;
         }
     }
@@ -189,7 +206,8 @@ impl ItemEditor {
 
     fn clamp(&mut self) {
         self.sel = self.sel.min(self.items.len().saturating_sub(1));
-        self.off = crate::render::scroll_window(self.sel, self.off, self.view_rows, self.items.len());
+        self.off =
+            crate::render::scroll_window(self.sel, self.off, self.view_rows, self.items.len());
     }
 
     /// Handles one key.
@@ -220,7 +238,9 @@ impl ItemEditor {
             KeyCode::Up => self.sel = self.sel.saturating_sub(1),
             KeyCode::Down => self.sel = (self.sel + 1).min(self.items.len().saturating_sub(1)),
             KeyCode::PageUp => self.sel = self.sel.saturating_sub(self.view_rows),
-            KeyCode::PageDown => self.sel = (self.sel + self.view_rows).min(self.items.len().saturating_sub(1)),
+            KeyCode::PageDown => {
+                self.sel = (self.sel + self.view_rows).min(self.items.len().saturating_sub(1))
+            }
             KeyCode::Char('a' | 'n') | KeyCode::Insert => {
                 self.mode = ItemMode::Edit {
                     index: None,
@@ -234,7 +254,11 @@ impl ItemEditor {
                 if let Some(item) = self.items.get(self.sel) {
                     self.mode = ItemMode::Edit {
                         index: Some(self.sel),
-                        buffer: if self.is_map { item.key.clone().unwrap_or_default() } else { item.value.clone() },
+                        buffer: if self.is_map {
+                            item.key.clone().unwrap_or_default()
+                        } else {
+                            item.value.clone()
+                        },
                         key: None,
                         editing_key: self.is_map,
                     };
@@ -252,7 +276,13 @@ impl ItemEditor {
     }
 
     fn edit_key(&mut self, key: KeyEvent) -> ItemOutcome {
-        let ItemMode::Edit { index, buffer, key: map_key, editing_key } = &mut self.mode else {
+        let ItemMode::Edit {
+            index,
+            buffer,
+            key: map_key,
+            editing_key,
+        } = &mut self.mode
+        else {
             return ItemOutcome::None;
         };
         match key.code {
@@ -268,7 +298,9 @@ impl ItemEditor {
                         self.error = Some("key must not be empty".to_owned());
                         return ItemOutcome::None;
                     }
-                    let existing = index.and_then(|i| self.items.get(i)).map(|it| it.value.clone());
+                    let existing = index
+                        .and_then(|i| self.items.get(i))
+                        .map(|it| it.value.clone());
                     *map_key = Some(text);
                     *editing_key = false;
                     *buffer = existing.unwrap_or_default();
@@ -278,7 +310,10 @@ impl ItemEditor {
                     self.error = Some("value must not be empty".to_owned());
                     return ItemOutcome::None;
                 }
-                let new = Item { key: map_key.take(), value: text };
+                let new = Item {
+                    key: map_key.take(),
+                    value: text,
+                };
                 match *index {
                     Some(i) if i < self.items.len() => self.items[i] = new,
                     _ => {
@@ -297,7 +332,13 @@ impl ItemEditor {
 }
 
 /// Draws the editor.
-pub fn render_item_editor(area: Rect, buf: &mut Buffer, ed: &ItemEditor, palette: &ThemePalette, hit: &mut HitRegions) {
+pub fn render_item_editor(
+    area: Rect,
+    buf: &mut Buffer,
+    ed: &ItemEditor,
+    palette: &ThemePalette,
+    hit: &mut HitRegions,
+) {
     let box_area = centered(72, 20.min(area.height), area);
     let inner = boxed(box_area, buf, &ed.title, palette);
     if inner.height < 5 || inner.width < 20 {
@@ -314,18 +355,39 @@ pub fn render_item_editor(area: Rect, buf: &mut Buffer, ed: &ItemEditor, palette
         crate::ui_util::trunc(hint, inner.width as usize),
         Style::default().fg(palette.dim).bg(palette.modal_bg),
     );
-    let list_area = Rect::new(inner.x, inner.y + 1, inner.width, inner.height.saturating_sub(3));
+    let list_area = Rect::new(
+        inner.x,
+        inner.y + 1,
+        inner.width,
+        inner.height.saturating_sub(3),
+    );
     let rows: Vec<ListRow> = ed
         .items
         .iter()
         .map(|i| match &i.key {
-            Some(k) => ListRow { left: k.clone(), right: i.value.clone(), dim: false },
-            None => ListRow { left: i.value.clone(), right: String::new(), dim: false },
+            Some(k) => ListRow {
+                left: k.clone(),
+                right: i.value.clone(),
+                dim: false,
+            },
+            None => ListRow {
+                left: i.value.clone(),
+                right: String::new(),
+                dim: false,
+            },
         })
         .collect();
     hit.overlay_area = list_area;
     let mut rows_hit = Vec::new();
-    let off = render_list(list_area, buf, &rows, ed.sel, ed.off, palette, &mut rows_hit);
+    let off = render_list(
+        list_area,
+        buf,
+        &rows,
+        ed.sel,
+        ed.off,
+        palette,
+        &mut rows_hit,
+    );
     hit.overlay_rows = rows_hit;
     hit.overlay_total = rows.len();
     hit.overlay_offset = off;
@@ -338,16 +400,44 @@ pub fn render_item_editor(area: Rect, buf: &mut Buffer, ed: &ItemEditor, palette
         );
     }
     let bottom = inner.y + inner.height - 1;
-    if let ItemMode::Edit { buffer, editing_key, .. } = &ed.mode {
-        let label = if ed.is_map && *editing_key { " Key: " } else { " Value: " };
+    if let ItemMode::Edit {
+        buffer,
+        editing_key,
+        ..
+    } = &ed.mode
+    {
+        let label = if ed.is_map && *editing_key {
+            " Key: "
+        } else {
+            " Value: "
+        };
         let line = Line::from(vec![
-            Span::styled(label, Style::default().fg(palette.accent).bg(palette.selection_bg).add_modifier(Modifier::BOLD)),
-            Span::styled(format!("{buffer}▏"), Style::default().fg(palette.fg).bg(palette.selection_bg)),
+            Span::styled(
+                label,
+                Style::default()
+                    .fg(palette.accent)
+                    .bg(palette.selection_bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("{buffer}▏"),
+                Style::default().fg(palette.fg).bg(palette.selection_bg),
+            ),
         ]);
-        crate::ui_util::fill(buf, Rect::new(inner.x, bottom, inner.width, 1), palette.selection_bg, palette.fg);
+        crate::ui_util::fill(
+            buf,
+            Rect::new(inner.x, bottom, inner.width, 1),
+            palette.selection_bg,
+            palette.fg,
+        );
         buf.set_line(inner.x, bottom, &line, inner.width);
     } else if let Some(err) = &ed.error {
-        buf.set_string(inner.x + 1, bottom, err, Style::default().fg(palette.status_red).bg(palette.modal_bg));
+        buf.set_string(
+            inner.x + 1,
+            bottom,
+            err,
+            Style::default().fg(palette.status_red).bg(palette.modal_bg),
+        );
     }
 }
 

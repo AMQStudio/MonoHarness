@@ -19,7 +19,9 @@ use toml_edit::{Array, DocumentMut, Item, Table, Value, value};
 use crate::theme::ThemePreset;
 
 /// Message layout mode for the main chat viewport.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageLayout {
     /// # Chat (Bubbles)
@@ -52,7 +54,9 @@ impl MessageLayout {
 }
 
 /// Sidebar visibility preference.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum SidebarMode {
     /// # Auto (>= 120 cols)
@@ -90,7 +94,9 @@ impl SidebarMode {
 }
 
 /// Motion/animation intensity preference.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum MotionMode {
     /// # Full
@@ -128,7 +134,9 @@ impl MotionMode {
 }
 
 /// Icon set used in UI chrome (status bar, hints, sidebar); chat content keeps its emoji.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum IconMode {
     /// # Symbols
@@ -161,7 +169,9 @@ impl IconMode {
 }
 
 /// Status-line thinking shimmer style.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ShimmerMode {
     /// # Classic
@@ -345,9 +355,8 @@ impl TuiPreferences {
     /// Persists preferences atomically to `path`.
     pub fn save_to_path(&self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                format!("failed to create directory '{}': {e}", parent.display())
-            })?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create directory '{}': {e}", parent.display()))?;
         }
         let body = toml::to_string_pretty(self)
             .map_err(|e| format!("failed to serialize tui.toml: {e}"))?;
@@ -398,8 +407,12 @@ impl LocalChatEntry {
     /// The stored topic centroid as floats (`None` when there is none).
     #[must_use]
     pub fn topic_centroid(&self) -> Option<Vec<f32>> {
-        (!self.topic_centroid_micros.is_empty())
-            .then(|| self.topic_centroid_micros.iter().map(|m| *m as f32 / 1_000_000.0).collect())
+        (!self.topic_centroid_micros.is_empty()).then(|| {
+            self.topic_centroid_micros
+                .iter()
+                .map(|m| *m as f32 / 1_000_000.0)
+                .collect()
+        })
     }
 
     /// Folds `embedding` into the stored centroid (running mean over `turns` user messages).
@@ -417,7 +430,10 @@ impl LocalChatEntry {
                 .collect(),
             _ => embedding.to_vec(),
         };
-        self.topic_centroid_micros = merged.iter().map(|v| (v * 1_000_000.0).round() as i32).collect();
+        self.topic_centroid_micros = merged
+            .iter()
+            .map(|v| (v * 1_000_000.0).round() as i32)
+            .collect();
     }
 
     /// Default seeded initial chat (`New Chat`) mapped to `cli:terminal`.
@@ -492,8 +508,7 @@ impl LocalChatStore {
                 chat.title = "New Chat".to_owned();
             }
         }
-        if self.active_chat_id.is_empty()
-            || !self.chats.iter().any(|c| c.id == self.active_chat_id)
+        if self.active_chat_id.is_empty() || !self.chats.iter().any(|c| c.id == self.active_chat_id)
         {
             self.active_chat_id = self.chats[0].id.clone();
         }
@@ -502,9 +517,8 @@ impl LocalChatStore {
     /// Persists the chat store to `path`.
     pub fn save_to_path(&self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                format!("failed to create directory '{}': {e}", parent.display())
-            })?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create directory '{}': {e}", parent.display()))?;
         }
         let body = serde_json::to_string_pretty(self)
             .map_err(|e| format!("failed to serialize tui_chats.json: {e}"))?;
@@ -681,10 +695,12 @@ pub fn save_monoharness_toml_field(
                 t.set_implicit(false);
                 Item::Table(t)
             });
-            cursor = entry.as_table_mut().ok_or_else(|| ConfigError::InvalidType {
-                key: seg.to_owned(),
-                expected: "TOML table",
-            })?;
+            cursor = entry
+                .as_table_mut()
+                .ok_or_else(|| ConfigError::InvalidType {
+                    key: seg.to_owned(),
+                    expected: "TOML table",
+                })?;
         }
         let leaf = key_path[key_path.len() - 1];
         match new_item {
@@ -723,7 +739,10 @@ pub fn write_or_update_gateway_config(
             })?;
         model_tbl.insert("provider", value(cfg.model.provider.as_str()));
         model_tbl.insert("model", value(cfg.model.model.as_str()));
-        model_tbl.insert("daily_token_budget", value(cfg.model.daily_token_budget as i64));
+        model_tbl.insert(
+            "daily_token_budget",
+            value(cfg.model.daily_token_budget as i64),
+        );
         Ok(())
     })
     .map_err(|e| e.to_string())
@@ -808,7 +827,9 @@ pub fn save_secret_env(secrets_path: &Path, key: &str, secret_val: &str) -> Resu
         return Err("secret value must not be empty".to_owned());
     }
     let mut doc = read_or_init_secrets_doc(secrets_path)?;
-    let env_item = doc.entry("env").or_insert_with(|| Item::Table(Table::new()));
+    let env_item = doc
+        .entry("env")
+        .or_insert_with(|| Item::Table(Table::new()));
     let env_tbl = env_item
         .as_table_like_mut()
         .ok_or_else(|| "secret section '[env]' must be a TOML table".to_owned())?;
@@ -991,9 +1012,8 @@ impl DynamicTomlDoc {
     /// Persists the TOML document atomically, creating parent directories if needed.
     pub fn save(&self) -> Result<(), String> {
         if let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                format!("failed to create directory '{}': {e}", parent.display())
-            })?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create directory '{}': {e}", parent.display()))?;
         }
         let body = self.doc.to_string();
         let tmp = self.path.with_extension("toml.tmp");
@@ -1005,11 +1025,7 @@ impl DynamicTomlDoc {
     }
 }
 
-fn collect_dynamic_entries(
-    table: &Table,
-    prefix: &str,
-    out: &mut Vec<DynamicTomlEntry>,
-) {
+fn collect_dynamic_entries(table: &Table, prefix: &str, out: &mut Vec<DynamicTomlEntry>) {
     for (k, item) in table.iter() {
         let full = if prefix.is_empty() {
             k.to_owned()
@@ -1071,12 +1087,14 @@ pub fn parse_dynamic_input(raw: &str, hint: Option<&DynamicTomlValue>) -> Dynami
                 || trimmed.eq_ignore_ascii_case("yes");
             DynamicTomlValue::Bool(b)
         }
-        Some(DynamicTomlValue::Int(_)) => trimmed
-            .parse::<i64>()
-            .map_or_else(|_| DynamicTomlValue::Str(trimmed.to_owned()), DynamicTomlValue::Int),
-        Some(DynamicTomlValue::Float(_)) => trimmed
-            .parse::<f64>()
-            .map_or_else(|_| DynamicTomlValue::Str(trimmed.to_owned()), DynamicTomlValue::Float),
+        Some(DynamicTomlValue::Int(_)) => trimmed.parse::<i64>().map_or_else(
+            |_| DynamicTomlValue::Str(trimmed.to_owned()),
+            DynamicTomlValue::Int,
+        ),
+        Some(DynamicTomlValue::Float(_)) => trimmed.parse::<f64>().map_or_else(
+            |_| DynamicTomlValue::Str(trimmed.to_owned()),
+            DynamicTomlValue::Float,
+        ),
         Some(DynamicTomlValue::StrArray(_)) => {
             let inner = trimmed
                 .strip_prefix('[')
@@ -1325,7 +1343,11 @@ mod schema_tests {
             .chain(tui_schema.iter().map(|d| d.key.clone()))
             .collect();
         for excl in &gw_schema.exclusions {
-            assert!(!excl.reason.trim().is_empty(), "empty exclusion reason for {}", excl.key);
+            assert!(
+                !excl.reason.trim().is_empty(),
+                "empty exclusion reason for {}",
+                excl.key
+            );
             all_schema_keys.insert(excl.key.clone());
         }
 

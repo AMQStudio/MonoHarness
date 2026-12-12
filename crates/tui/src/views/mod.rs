@@ -87,7 +87,11 @@ pub struct GovRequest {
 impl GovRequest {
     #[must_use]
     pub fn new(tag: GovTag, method: &str, params: &Value) -> Self {
-        Self { tag, method: method.to_owned(), params: params.to_string() }
+        Self {
+            tag,
+            method: method.to_owned(),
+            params: params.to_string(),
+        }
     }
 
     /// The parsed params.
@@ -125,7 +129,10 @@ pub struct Row {
 impl Row {
     #[must_use]
     pub fn new(text: impl Into<String>, tone: Tone) -> Self {
-        Self { text: text.into(), tone }
+        Self {
+            text: text.into(),
+            tone,
+        }
     }
 }
 
@@ -265,7 +272,10 @@ pub fn clock_label(ts_ms: u64) -> String {
 }
 
 pub(crate) fn jstr(v: &Value, key: &str) -> String {
-    v.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
+    v.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
 }
 
 pub(crate) fn ju64(v: &Value, key: &str) -> u64 {
@@ -280,7 +290,11 @@ impl GovState {
 
     #[must_use]
     pub fn now(&self) -> u64 {
-        if self.now_ms == 0 { system_now_ms() } else { self.now_ms }
+        if self.now_ms == 0 {
+            system_now_ms()
+        } else {
+            self.now_ms
+        }
     }
 
     fn visible(&self) -> usize {
@@ -380,9 +394,17 @@ impl GovState {
                 let lines: Vec<String> = v
                     .get("lines")
                     .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(|l| l.as_str().map(str::to_owned)).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|l| l.as_str().map(str::to_owned))
+                            .collect()
+                    })
                     .unwrap_or_default();
-                self.detail = Some(Detail { title: "Explain decision".to_owned(), lines, offset: 0 });
+                self.detail = Some(Detail {
+                    title: "Explain decision".to_owned(),
+                    lines,
+                    offset: 0,
+                });
             }
             (GovTag::LinkInitiate, Ok(v)) => {
                 self.detail = Some(people::initiate_instructions(&v));
@@ -409,7 +431,11 @@ impl GovState {
             (tag, Err(e)) => {
                 let msg = format!("{}: {e}", tag_label(tag));
                 match tag {
-                    GovTag::Approvals | GovTag::Status | GovTag::Activity | GovTag::People | GovTag::PeopleRecent
+                    GovTag::Approvals
+                    | GovTag::Status
+                    | GovTag::Activity
+                    | GovTag::People
+                    | GovTag::PeopleRecent
                         if self.panel.is_none() =>
                     {
                         // Background poll while no panel is open: stay quiet.
@@ -418,7 +444,11 @@ impl GovState {
                         self.events.job_failed(&e);
                     }
                     _ => {
-                        self.detail = Some(Detail { title: "Error".to_owned(), lines: vec![msg], offset: 0 });
+                        self.detail = Some(Detail {
+                            title: "Error".to_owned(),
+                            lines: vec![msg],
+                            offset: 0,
+                        });
                     }
                 }
             }
@@ -464,7 +494,9 @@ impl GovState {
                 KeyCode::Up => d.offset = d.offset.saturating_sub(1),
                 KeyCode::Down => d.offset = (d.offset + 1).min(d.lines.len().saturating_sub(1)),
                 KeyCode::PageUp => d.offset = d.offset.saturating_sub(page),
-                KeyCode::PageDown => d.offset = (d.offset + page).min(d.lines.len().saturating_sub(1)),
+                KeyCode::PageDown => {
+                    d.offset = (d.offset + page).min(d.lines.len().saturating_sub(1))
+                }
                 _ => {}
             }
             return Vec::new();
@@ -476,14 +508,24 @@ impl GovState {
         let now = self.now();
         let acts = match panel {
             Panel::Approvals => self.approvals.handle_key(key, visible, now),
-            Panel::People => self.people.handle_key(key, visible, &mut self.prompt, &mut self.detail),
+            Panel::People => {
+                self.people
+                    .handle_key(key, visible, &mut self.prompt, &mut self.detail)
+            }
             Panel::Policy => self.policy.handle_key(key, visible, &mut self.detail),
             Panel::Activity => self.activity.handle_key(key, visible, &mut self.prompt),
-            Panel::Events => self.events.handle_key(key, visible, now, self.lab_mode, &mut self.prompt),
+            Panel::Events => {
+                self.events
+                    .handle_key(key, visible, now, self.lab_mode, &mut self.prompt)
+            }
             Panel::Status => self.status.handle_key(key, visible),
         };
         let mut acts = acts;
-        if matches!(key.code, KeyCode::Esc) && acts.is_empty() && self.prompt.is_none() && self.detail.is_none() {
+        if matches!(key.code, KeyCode::Esc)
+            && acts.is_empty()
+            && self.prompt.is_none()
+            && self.detail.is_none()
+        {
             let consumed = match panel {
                 Panel::Approvals => self.approvals.cancel_confirm(),
                 Panel::People => self.people.cancel_confirm(),
@@ -515,15 +557,20 @@ impl GovState {
         let text = p.text.trim().to_owned();
         let reqs: Vec<AppAction> = match p.purpose {
             PromptFor::ActivitySearch => Vec::new(),
-            PromptFor::EventsPlace | PromptFor::EventsSource | PromptFor::EventsKind | PromptFor::EventsRange => {
-                match self.events.set_filter(&p.purpose, &text) {
-                    Ok(()) => vec![AppAction::Gov(self.events.query_request(now, false))],
-                    Err(e) => {
-                        self.detail = Some(Detail { title: "Filter".to_owned(), lines: vec![e], offset: 0 });
-                        Vec::new()
-                    }
+            PromptFor::EventsPlace
+            | PromptFor::EventsSource
+            | PromptFor::EventsKind
+            | PromptFor::EventsRange => match self.events.set_filter(&p.purpose, &text) {
+                Ok(()) => vec![AppAction::Gov(self.events.query_request(now, false))],
+                Err(e) => {
+                    self.detail = Some(Detail {
+                        title: "Filter".to_owned(),
+                        lines: vec![e],
+                        offset: 0,
+                    });
+                    Vec::new()
                 }
-            }
+            },
             PromptFor::EventsTrace => {
                 if text.is_empty() {
                     Vec::new()
@@ -535,7 +582,11 @@ impl GovState {
             PromptFor::LinkInitiate { primary } => match people::initiate_request(primary, &text) {
                 Ok(r) => vec![AppAction::Gov(r)],
                 Err(e) => {
-                    self.detail = Some(Detail { title: "Link".to_owned(), lines: vec![e], offset: 0 });
+                    self.detail = Some(Detail {
+                        title: "Link".to_owned(),
+                        lines: vec![e],
+                        offset: 0,
+                    });
                     Vec::new()
                 }
             },
@@ -545,14 +596,22 @@ impl GovState {
             | PromptFor::PersonFromRecent { .. }) => match self.people.prompt_request(&p, &text) {
                 Ok(r) => vec![AppAction::Gov(r)],
                 Err(e) => {
-                    self.detail = Some(Detail { title: "People".to_owned(), lines: vec![e], offset: 0 });
+                    self.detail = Some(Detail {
+                        title: "People".to_owned(),
+                        lines: vec![e],
+                        offset: 0,
+                    });
                     Vec::new()
                 }
             },
             PromptFor::LinkVerify => match people::verify_request(&text) {
                 Ok(r) => vec![AppAction::Gov(r)],
                 Err(e) => {
-                    self.detail = Some(Detail { title: "Link".to_owned(), lines: vec![e], offset: 0 });
+                    self.detail = Some(Detail {
+                        title: "Link".to_owned(),
+                        lines: vec![e],
+                        offset: 0,
+                    });
                     Vec::new()
                 }
             },
@@ -569,7 +628,10 @@ impl GovState {
     pub fn scroll_by(&mut self, delta: isize) {
         let visible = self.visible();
         if let Some(d) = &mut self.detail {
-            d.offset = d.offset.saturating_add_signed(delta).min(d.lines.len().saturating_sub(1));
+            d.offset = d
+                .offset
+                .saturating_add_signed(delta)
+                .min(d.lines.len().saturating_sub(1));
             return;
         }
         let total = self.view_model(self.now()).rows.len();
@@ -658,7 +720,10 @@ pub fn draw(
         area.x,
         area.y,
         pad(&chrome_label(&header, icons), w),
-        Style::default().fg(palette.accent).bg(palette.status_bg).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(palette.accent)
+            .bg(palette.status_bg)
+            .add_modifier(Modifier::BOLD),
     );
 
     let footer_text = if let Some(p) = &gov.prompt {
@@ -674,9 +739,18 @@ pub fn draw(
             area.x,
             area.y + 1,
             pad(&chrome_label(&format!(" {}", d.title), icons), w),
-            Style::default().fg(palette.accent).bg(palette.bg).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(palette.accent)
+                .bg(palette.bg)
+                .add_modifier(Modifier::BOLD),
         );
-        for (i, line) in d.lines.iter().skip(d.offset).take(visible.saturating_sub(1)).enumerate() {
+        for (i, line) in d
+            .lines
+            .iter()
+            .skip(d.offset)
+            .take(visible.saturating_sub(1))
+            .enumerate()
+        {
             buf.set_string(
                 area.x,
                 area.y + 2 + i as u16,
@@ -684,8 +758,20 @@ pub fn draw(
                 Style::default().fg(palette.fg).bg(palette.bg),
             );
         }
-        let sb = Rect::new(area.x + area.width - 1, area.y + 2, 1, visible.saturating_sub(1) as u16);
-        render_scrollbar(sb, buf, d.lines.len(), d.offset, visible.saturating_sub(1), palette);
+        let sb = Rect::new(
+            area.x + area.width - 1,
+            area.y + 2,
+            1,
+            visible.saturating_sub(1) as u16,
+        );
+        render_scrollbar(
+            sb,
+            buf,
+            d.lines.len(),
+            d.offset,
+            visible.saturating_sub(1),
+            palette,
+        );
     } else {
         let total = vm.rows.len();
         let offset = scroll_window(vm.selected.unwrap_or(0), vm.offset, visible, total);
@@ -749,7 +835,13 @@ pub fn spawn(
         return;
     };
     tokio::spawn(async move {
-        let result = c.gov_call(req.method.clone(), req.params_value()).await.map_err(|e| e.message);
-        let _ = tx.send(RuntimeEvent::Gov(GovResponse { tag: req.tag, result }));
+        let result = c
+            .gov_call(req.method.clone(), req.params_value())
+            .await
+            .map_err(|e| e.message);
+        let _ = tx.send(RuntimeEvent::Gov(GovResponse {
+            tag: req.tag,
+            result,
+        }));
     });
 }

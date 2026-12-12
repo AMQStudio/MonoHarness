@@ -42,9 +42,18 @@ impl UsageView {
         let Some(v) = &self.data else {
             return vec!["Loading…".to_owned()];
         };
-        let used = v.pointer("/budget/used").and_then(Value::as_u64).unwrap_or(0);
-        let limit = v.pointer("/budget/limit").and_then(Value::as_u64).unwrap_or(0);
-        let left = v.pointer("/budget/left").and_then(Value::as_u64).unwrap_or(0);
+        let used = v
+            .pointer("/budget/used")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let limit = v
+            .pointer("/budget/limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let left = v
+            .pointer("/budget/left")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
         let mut out = vec![
             format!("Daily token budget: {used} used of {limit}, {left} left"),
             String::new(),
@@ -53,7 +62,11 @@ impl UsageView {
                 "purpose", "provider / model", "calls", "tokens in", "tokens out", "cost"
             ),
         ];
-        let rows = v.get("purposes").and_then(Value::as_array).cloned().unwrap_or_default();
+        let rows = v
+            .get("purposes")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         if rows.is_empty() {
             out.push("(no model calls yet today)".to_owned());
         }
@@ -77,7 +90,9 @@ impl UsageView {
         out.push(String::new());
         out.push(match v.get("cost_usd").and_then(Value::as_f64) {
             Some(c) => format!("Cost today: {}", fmt_cost(c)),
-            None => "Cost today: unknown (no price for a model in use; see [model.prices])".to_owned(),
+            None => {
+                "Cost today: unknown (no price for a model in use; see [model.prices])".to_owned()
+            }
         });
         out
     }
@@ -97,8 +112,14 @@ impl CatalogUi {
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => self.screen = Screen::Closed,
             KeyCode::Up => self.usage.offset = self.usage.offset.saturating_sub(1),
-            KeyCode::Down => self.usage.offset = (self.usage.offset + 1).min(total.saturating_sub(1)),
-            KeyCode::Char('r') => return vec![AppAction::Catalog(crate::catalog_ui::CatalogAction::LoadUsage)],
+            KeyCode::Down => {
+                self.usage.offset = (self.usage.offset + 1).min(total.saturating_sub(1))
+            }
+            KeyCode::Char('r') => {
+                return vec![AppAction::Catalog(
+                    crate::catalog_ui::CatalogAction::LoadUsage,
+                )];
+            }
             _ => {}
         }
         Vec::new()
@@ -106,7 +127,13 @@ impl CatalogUi {
 }
 
 /// Draws the view.
-pub fn render(area: Rect, buf: &mut Buffer, ui: &CatalogUi, palette: &ThemePalette, icons: IconMode) {
+pub fn render(
+    area: Rect,
+    buf: &mut Buffer,
+    ui: &CatalogUi,
+    palette: &ThemePalette,
+    icons: IconMode,
+) {
     let mut hit = HitRegions::default();
     render_with_hit(area, buf, ui, palette, icons, &mut hit);
 }
@@ -156,5 +183,11 @@ pub fn render_with_hit(
             Style::default().fg(palette.accent).bg(palette.bg),
         );
     }
-    footer_bar(area, buf, " r refresh · ↑/↓ scroll · ⎋ close", palette, icons);
+    footer_bar(
+        area,
+        buf,
+        " r refresh · ↑/↓ scroll · ⎋ close",
+        palette,
+        icons,
+    );
 }

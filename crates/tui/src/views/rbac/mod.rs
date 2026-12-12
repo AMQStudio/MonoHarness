@@ -30,8 +30,8 @@ use crate::widgets::tab_bar::{TabBar, TabItem};
 use actors_places::{
     ActorRailItem, PlaceBaseRailItem, activate_place_base, actor_rail_items, actors_pane_data,
     apply, handle_actors_key, handle_places_bases_key, nav_delta, open_prompt, place_base_rows,
-    places_bases_pane_data, places_bases_rail_items, selected_actor, submit_prompt,
-    toast, toggle_actor_role,
+    places_bases_pane_data, places_bases_rail_items, selected_actor, submit_prompt, toast,
+    toggle_actor_role,
 };
 use catalog::{PaneData, PaneRow, move_idx, render_panes_and_inspector};
 use matrix::{
@@ -226,7 +226,12 @@ fn push_role_row(
 }
 
 fn role_summary_sentence(name: &str, def: &RoleDefinition, is_fallback: bool) -> String {
-    if let Some(ctx) = def.context.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(ctx) = def
+        .context
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         return ctx.to_owned();
     }
     let display = def
@@ -388,8 +393,8 @@ impl RbacViewState {
                 return WidgetOutcome::Consumed;
             }
             KeyCode::Right if self.focus == RbacPaneFocus::Actions => {
-                self.chip_idx = (self.chip_idx + 1)
-                    .min(self.footer_chips(rbac).len().saturating_sub(1));
+                self.chip_idx =
+                    (self.chip_idx + 1).min(self.footer_chips(rbac).len().saturating_sub(1));
                 return WidgetOutcome::Consumed;
             }
             KeyCode::Left => {
@@ -590,12 +595,12 @@ impl RbacViewState {
                 Some(rail_rect),
                 matrix_rect,
                 areas.inspector,
-            buf,
-            &data,
-            palette,
-            hitmap,
-        );
-        return;
+                buf,
+                &data,
+                palette,
+                hitmap,
+            );
+            return;
         }
         render_panes_and_inspector(
             self,
@@ -645,11 +650,17 @@ impl RbacViewState {
                 .position(|t| t.eq_ignore_ascii_case(name.as_str()))
                 .unwrap_or(usize::MAX)
         });
-        out.push((("Tier templates".into(), false, false), RoleRailEntry::Heading));
+        out.push((
+            ("Tier templates".into(), false, false),
+            RoleRailEntry::Heading,
+        ));
         for (name, def) in &tiers {
             push_role_row(&mut out, name, def, &self.selected_role, rbac);
         }
-        out.push((("Custom roles".into(), false, false), RoleRailEntry::Heading));
+        out.push((
+            ("Custom roles".into(), false, false),
+            RoleRailEntry::Heading,
+        ));
         for (name, def) in &customs {
             push_role_row(&mut out, name, def, &self.selected_role, rbac);
         }
@@ -683,7 +694,6 @@ impl RbacViewState {
         ));
         out
     }
-
 
     fn role_matrix_items(&self, rbac: &RbacConfig) -> Vec<(PaneRow, RoleMatrixRow)> {
         let role_def = rbac.roles.get(&self.selected_role);
@@ -751,7 +761,10 @@ impl RbacViewState {
             }
         }
         if !filtering || !custom_rows.is_empty() {
-            out.push((("Custom patterns".into(), false, false), RoleMatrixRow::Heading));
+            out.push((
+                ("Custom patterns".into(), false, false),
+                RoleMatrixRow::Heading,
+            ));
             out.extend(custom_rows);
             out.push((
                 ("+ Add pattern".into(), true, false),
@@ -766,7 +779,6 @@ impl RbacViewState {
         }
         out
     }
-
 
     fn rail_len(&self, rbac: &RbacConfig) -> usize {
         match self.sub_tab {
@@ -1128,7 +1140,8 @@ impl RbacViewState {
             enabled,
         };
         let selected_def = rbac.roles.get(&self.selected_role);
-        let tier_locked = selected_def.is_some_and(|d| is_tier_template_role(&self.selected_role, d));
+        let tier_locked =
+            selected_def.is_some_and(|d| is_tier_template_role(&self.selected_role, d));
         let mut chips = match self.sub_tab {
             RbacSubTab::Roles if self.selected_domain_id == CUSTOM_DOMAIN_ID => vec![
                 mk("+ Pattern", false, false, true),
@@ -1174,7 +1187,6 @@ impl RbacViewState {
         }
         chips
     }
-
 
     fn handle_chip_click(
         &mut self,
@@ -1272,8 +1284,12 @@ impl RbacViewState {
         };
         let header = Some(match role_def {
             Some(def) => {
-                let is_fallback = rbac.fallback_role.as_deref() == Some(self.selected_role.as_str());
-                format!("{}{filt}", role_summary_sentence(&self.selected_role, def, is_fallback))
+                let is_fallback =
+                    rbac.fallback_role.as_deref() == Some(self.selected_role.as_str());
+                format!(
+                    "{}{filt}",
+                    role_summary_sentence(&self.selected_role, def, is_fallback)
+                )
             }
             None => format!(
                 "Role: {} | Base: guest | Approval: {}{filt}",
@@ -1295,10 +1311,14 @@ impl RbacViewState {
                 } else {
                     pal.status_green
                 };
-                (format!("Verdict: {} — {}", v.status_label, v.detail), Some(color))
+                (
+                    format!("Verdict: {} — {}", v.status_label, v.detail),
+                    Some(color),
+                )
             }
             None => {
-                let is_fallback = rbac.fallback_role.as_deref() == Some(self.selected_role.as_str());
+                let is_fallback =
+                    rbac.fallback_role.as_deref() == Some(self.selected_role.as_str());
                 let text = if is_fallback {
                     format!(
                         "{} — fallback role. Pick a domain, then Space toggles a capability.",

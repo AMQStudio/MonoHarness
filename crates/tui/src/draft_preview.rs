@@ -56,7 +56,11 @@ impl DraftState {
     }
 
     fn close(&mut self, request_id: u64) {
-        if self.draft.as_ref().is_some_and(|d| d.request_id == request_id) {
+        if self
+            .draft
+            .as_ref()
+            .is_some_and(|d| d.request_id == request_id)
+        {
             self.draft = None;
         }
         if !self.closed.contains(&request_id) {
@@ -131,7 +135,10 @@ mod tests {
         s.update(7, "hello".into(), true);
         assert_eq!(s.draft.as_ref().unwrap().text, "hello");
         s.end(7, true);
-        assert!(s.draft.is_some(), "a completed call keeps the draft until the outcome is known");
+        assert!(
+            s.draft.is_some(),
+            "a completed call keeps the draft until the outcome is known"
+        );
         s.end(7, false);
         assert!(s.draft.is_none());
         s.update(7, "late".into(), true);

@@ -34,8 +34,8 @@ use crate::model_picker::ModelPicker;
 use crate::state::{AppAction, HitRegions};
 use crate::theme::ThemePalette;
 use crate::usage::UsageView;
-use crate::width::{chrome_label, fit_prefix, sanitize};
 use crate::widgets::scrollbar::render_vertical_scrollbar;
+use crate::width::{chrome_label, fit_prefix, sanitize};
 
 /// A secret typed by the user. `Debug` never prints it, so actions and events can be logged.
 #[derive(Clone, PartialEq, Eq)]
@@ -227,7 +227,11 @@ impl CatalogUi {
     /// Rows a list can show (never zero).
     #[must_use]
     pub fn rows(&self) -> usize {
-        if self.view_rows == 0 { 10 } else { self.view_rows }
+        if self.view_rows == 0 {
+            10
+        } else {
+            self.view_rows
+        }
     }
 
     /// Provider row by id.
@@ -253,7 +257,8 @@ impl CatalogUi {
     /// Display label of provider `id` (the id itself until the list is loaded).
     #[must_use]
     pub fn label_of(&self, id: &str) -> String {
-        self.provider(id).map_or_else(|| id.to_owned(), |p| p.label.clone())
+        self.provider(id)
+            .map_or_else(|| id.to_owned(), |p| p.label.clone())
     }
 
     /// Short key state of `current` for the `/provider` menu row.
@@ -262,7 +267,11 @@ impl CatalogUi {
         let row = self.provider(current?)?;
         Some(
             if row.keyless && !row.key_set {
-                if row.logged_in { "enabled" } else { "not enabled" }
+                if row.logged_in {
+                    "enabled"
+                } else {
+                    "not enabled"
+                }
             } else if row.key_set {
                 "key set"
             } else {
@@ -337,7 +346,10 @@ impl CatalogUi {
         if let Some(delta) = wheel {
             match self.screen {
                 Screen::Picker => {
-                    if matches!(hit.hit_test(mouse.column, mouse.row), Some(HitTarget::RailRow(_))) {
+                    if matches!(
+                        hit.hit_test(mouse.column, mouse.row),
+                        Some(HitTarget::RailRow(_))
+                    ) {
                         return self.move_left(delta.signum());
                     }
                     self.move_models(delta);
@@ -346,7 +358,8 @@ impl CatalogUi {
                     let total = self.login_rows().len();
                     if total > 0 {
                         self.login.sel = (self.login.sel as isize + delta)
-                            .clamp(0, (total - 1) as isize) as usize;
+                            .clamp(0, (total - 1) as isize)
+                            as usize;
                         self.login.off = scroll_offset_for_row(
                             self.login.sel,
                             self.login.off,
@@ -372,8 +385,11 @@ impl CatalogUi {
                 Some(HitTarget::ListRow(idx)) => match self.screen {
                     Screen::Picker => return self.click_model_row(*idx),
                     Screen::LoginList => {
-                        let rows_info: Vec<String> =
-                            self.login_rows().into_iter().map(|p| p.id.clone()).collect();
+                        let rows_info: Vec<String> = self
+                            .login_rows()
+                            .into_iter()
+                            .map(|p| p.id.clone())
+                            .collect();
                         if !rows_info.is_empty() {
                             let target = (*idx).min(rows_info.len() - 1);
                             if self.login.sel == target
@@ -403,7 +419,11 @@ impl CatalogUi {
 
     /// Mouse wheel.
     pub fn scroll_by(&mut self, delta: isize) {
-        let key = if delta < 0 { KeyCode::Up } else { KeyCode::Down };
+        let key = if delta < 0 {
+            KeyCode::Up
+        } else {
+            KeyCode::Down
+        };
         for _ in 0..delta.unsigned_abs() {
             let _ = self.handle_key(KeyEvent::from(key));
         }
@@ -423,7 +443,9 @@ impl CatalogUi {
                 }
                 self.on_providers_loaded();
             }
-            CatalogEvent::Providers(Err(e)) => self.set_toast(format!("Could not list providers: {e}"), true),
+            CatalogEvent::Providers(Err(e)) => {
+                self.set_toast(format!("Could not list providers: {e}"), true)
+            }
             CatalogEvent::Models {
                 provider,
                 refresh,
@@ -495,11 +517,14 @@ pub fn parse_providers(v: &Value) -> Vec<ProviderRow> {
                             .to_owned(),
                         keyless: p.get("keyless").and_then(Value::as_bool).unwrap_or(false),
                         key_set: p.get("key_set").and_then(Value::as_bool).unwrap_or(false),
-                        key_source: p.get("key_source").and_then(Value::as_str).map(str::to_owned),
+                        key_source: p
+                            .get("key_source")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
                         discovery: p.get("discovery").and_then(Value::as_bool).unwrap_or(true),
-                        logged_in: p.get("logged_in").and_then(Value::as_bool).unwrap_or_else(|| {
-                            p.get("key_set").and_then(Value::as_bool).unwrap_or(false)
-                        }),
+                        logged_in: p.get("logged_in").and_then(Value::as_bool).unwrap_or_else(
+                            || p.get("key_set").and_then(Value::as_bool).unwrap_or(false),
+                        ),
                         custom: p.get("custom").and_then(Value::as_bool).unwrap_or(false),
                         base_url: p.get("base_url").and_then(Value::as_str).map(str::to_owned),
                         enabled: p.get("enabled").and_then(Value::as_bool).unwrap_or(false),
@@ -520,16 +545,22 @@ pub fn parse_models(v: &Value) -> Vec<ModelRow> {
                 .filter_map(|m| {
                     Some(ModelRow {
                         id: m.get("id")?.as_str()?.to_owned(),
-                        display_name: m.get("display_name").and_then(Value::as_str).map(str::to_owned),
+                        display_name: m
+                            .get("display_name")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
                         context_length: m.get("context_length").and_then(Value::as_u64),
                         price_in_per_mtok: m.get("price_in_per_mtok").and_then(Value::as_f64),
                         price_out_per_mtok: m.get("price_out_per_mtok").and_then(Value::as_f64),
-                        supported_efforts: m.get("supported_efforts").and_then(Value::as_array).map(|arr| {
-                            arr.iter()
-                                .filter_map(Value::as_str)
-                                .map(str::to_owned)
-                                .collect()
-                        }),
+                        supported_efforts: m
+                            .get("supported_efforts")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_owned)
+                                    .collect()
+                            }),
                         supports_reasoning: m.get("supports_reasoning").and_then(Value::as_bool),
                     })
                 })
@@ -559,7 +590,10 @@ async fn select_model(
         .await
         .map(|_| ())
         .map_err(|e| e.message);
-    let _ = tx.send(RuntimeEvent::Catalog(CatalogEvent::ModelSelected { choice, result }));
+    let _ = tx.send(RuntimeEvent::Catalog(CatalogEvent::ModelSelected {
+        choice,
+        result,
+    }));
 }
 
 async fn save_key(
@@ -609,7 +643,12 @@ async fn enable_keyless(client: &Arc<dyn GatewayClient>, provider: &str) -> Resu
 
 /// The `config.apply` patch for a named custom provider.
 #[must_use]
-pub fn custom_provider_patch(name: &str, base_url: &str, messages_api: bool, keyless: bool) -> Value {
+pub fn custom_provider_patch(
+    name: &str,
+    base_url: &str,
+    messages_api: bool,
+    keyless: bool,
+) -> Value {
     let mut entry = json!({
         "base_url": base_url,
         "dialect": if messages_api { "messages_api" } else { "openai_chat" },
@@ -652,7 +691,9 @@ pub async fn run_action(
                     });
                 }
                 if let Some(cur) = current
-                    && rows.iter().any(|r| r.id == cur && r.configured() && r.discovery)
+                    && rows
+                        .iter()
+                        .any(|r| r.id == cur && r.configured() && r.discovery)
                 {
                     let result = client
                         .models_discover(cur.clone(), true)
@@ -678,7 +719,11 @@ pub async fn run_action(
                 result,
             });
         }
-        CatalogAction::TestKey { provider, key, then } => {
+        CatalogAction::TestKey {
+            provider,
+            key,
+            then,
+        } => {
             let k = key.expose().trim().to_owned();
             let arg = (!k.is_empty()).then(|| k.clone());
             let result = client
@@ -696,14 +741,27 @@ pub async fn run_action(
                 save_key(&client, &tx, provider, &k, then).await;
             }
         }
-        CatalogAction::SaveKey { provider, key, then } => {
+        CatalogAction::SaveKey {
+            provider,
+            key,
+            then,
+        } => {
             let k = key.expose().trim().to_owned();
             save_key(&client, &tx, provider, &k, then).await;
         }
-        CatalogAction::AddCustom { name, base_url, messages_api, key } => {
+        CatalogAction::AddCustom {
+            name,
+            base_url,
+            messages_api,
+            key,
+        } => {
             let k = key.expose().trim().to_owned();
             let patch = custom_provider_patch(&name, &base_url, messages_api, k.is_empty());
-            let mut result = client.config_apply(patch).await.map(|_| ()).map_err(|e| e.message);
+            let mut result = client
+                .config_apply(patch)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.message);
             if result.is_ok() && !k.is_empty() {
                 result = client
                     .secrets_set(name.clone(), k)
@@ -762,7 +820,9 @@ pub fn provider_failure_notice(component: &str, detail: &str) -> Option<String> 
     Some(match class.as_str() {
         "rate_limit" => format!("Rate limited by the provider{code}{message}. See /log."),
         "authentication" => {
-            format!("The provider rejected the API key{code}{message}. See /log, or run /provider to set a key.")
+            format!(
+                "The provider rejected the API key{code}{message}. See /log, or run /provider to set a key."
+            )
         }
         "timeout" => format!("The provider timed out{code}{message}. See /log."),
         other => format!("Model call failed ({other}){code}{message}. See /log."),
@@ -832,7 +892,8 @@ pub fn render_overlay_with_hit(
         return;
     }
     render_dimmed_backdrop(buf, area, palette);
-    hit.hitmap.record(area, HitTarget::Backdrop(OverlayId::Catalog));
+    hit.hitmap
+        .record(area, HitTarget::Backdrop(OverlayId::Catalog));
     Clear.render(area, buf);
     let bg = Style::default().fg(palette.fg).bg(palette.bg);
     for y in area.y..area.y + area.height {
@@ -843,7 +904,8 @@ pub fn render_overlay_with_hit(
             }
         }
     }
-    hit.hitmap.record(area, HitTarget::OverlayBody(OverlayId::Catalog));
+    hit.hitmap
+        .record(area, HitTarget::OverlayBody(OverlayId::Catalog));
     match ui.screen {
         Screen::Closed => {}
         Screen::Picker => crate::model_picker::render_with_hit(area, buf, ui, palette, icons, hit),
@@ -852,7 +914,8 @@ pub fn render_overlay_with_hit(
             let list_top = area.y + 2;
             let visible = (area.y + area.height - 1).saturating_sub(list_top) as usize;
             let rows = ui.login_rows();
-            let offset = crate::render::scroll_window(ui.login.sel, ui.login.off, visible, rows.len());
+            let offset =
+                crate::render::scroll_window(ui.login.sel, ui.login.off, visible, rows.len());
             let list_w = area.width.saturating_sub(1);
             for (i, _) in rows.iter().skip(offset).take(visible).enumerate() {
                 hit.hitmap.record(
@@ -905,7 +968,13 @@ pub(crate) fn put(
 }
 
 /// Title bar.
-pub(crate) fn title_bar(area: Rect, buf: &mut Buffer, text: &str, palette: &ThemePalette, icons: IconMode) {
+pub(crate) fn title_bar(
+    area: Rect,
+    buf: &mut Buffer,
+    text: &str,
+    palette: &ThemePalette,
+    icons: IconMode,
+) {
     put(
         buf,
         area.x,
@@ -921,7 +990,13 @@ pub(crate) fn title_bar(area: Rect, buf: &mut Buffer, text: &str, palette: &Them
 }
 
 /// Footer with the key hints.
-pub(crate) fn footer_bar(area: Rect, buf: &mut Buffer, text: &str, palette: &ThemePalette, icons: IconMode) {
+pub(crate) fn footer_bar(
+    area: Rect,
+    buf: &mut Buffer,
+    text: &str,
+    palette: &ThemePalette,
+    icons: IconMode,
+) {
     put(
         buf,
         area.x,
@@ -951,7 +1026,12 @@ pub fn fmt_price(p: f64) -> String {
     if p >= 10.0 {
         format!("${p:.0}")
     } else {
-        format!("${}", format!("{p:.2}").trim_end_matches('0').trim_end_matches('.'))
+        format!(
+            "${}",
+            format!("{p:.2}")
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+        )
     }
 }
 
@@ -976,7 +1056,9 @@ mod tests {
             "model call failed (authentication, model 'm', latency 5ms): HTTP 401: bad key",
         )
         .unwrap();
-        assert!(a.contains("rejected the API key") && a.contains("/provider") && a.contains("bad key"));
+        assert!(
+            a.contains("rejected the API key") && a.contains("/provider") && a.contains("bad key")
+        );
         let t = provider_failure_notice(
             "model",
             "model call timed out after 100ms (model 'm', purpose Reason)",
@@ -1076,7 +1158,8 @@ mod gateway_tests {
             data_dir: data_dir.clone(),
         };
         std::fs::write(&paths.config_path, &text).unwrap();
-        let config: GatewayConfig = parse_config_str(&text, &paths.config_path, &paths.secrets_path).unwrap();
+        let config: GatewayConfig =
+            parse_config_str(&text, &paths.config_path, &paths.secrets_path).unwrap();
         let loaded = LoadedGatewayEnv {
             config,
             secrets: ProviderSecrets::default(),
@@ -1089,7 +1172,9 @@ mod gateway_tests {
             ..TuiLaunchOptions::default()
         };
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let client = boot_gateway(&loaded, &options, None, tx.clone()).await.expect("host");
+        let client = boot_gateway(&loaded, &options, None, tx.clone())
+            .await
+            .expect("host");
         assert_eq!(client.kind(), ClientKind::Hosting);
 
         // Test + save in one action, as the key page does.
@@ -1129,18 +1214,32 @@ mod gateway_tests {
         assert!(t["latency_ms"].is_u64());
         assert!(saved);
         assert_eq!(selected.expect("model selected").model, "qwen-fake");
-        let mode = std::fs::metadata(&paths.secrets_path).unwrap().permissions().mode() & 0o777;
+        let mode = std::fs::metadata(&paths.secrets_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(mode, 0o600);
         let raw = std::fs::read_to_string(&paths.secrets_path).unwrap();
         assert!(raw.contains("[providers.ollama]") && raw.contains("sk-test-key"));
-        assert!(std::fs::read_to_string(&paths.config_path).unwrap().contains("qwen-fake"));
+        assert!(
+            std::fs::read_to_string(&paths.config_path)
+                .unwrap()
+                .contains("qwen-fake")
+        );
 
         // models.discover through the client trait: cache first (empty), then fresh.
-        let cached = client.models_discover("ollama".into(), false).await.unwrap();
+        let cached = client
+            .models_discover("ollama".into(), false)
+            .await
+            .unwrap();
         assert_eq!(cached["models"], json!([]));
         let fresh = client.models_discover("ollama".into(), true).await.unwrap();
         assert_eq!(fresh["models"].as_array().unwrap().len(), 2);
-        let cached = client.models_discover("ollama".into(), false).await.unwrap();
+        let cached = client
+            .models_discover("ollama".into(), false)
+            .await
+            .unwrap();
         assert_eq!(cached["models"].as_array().unwrap().len(), 2);
         let list = client.providers_list().await.unwrap();
         assert!(!list.to_string().contains("sk-test-key"));

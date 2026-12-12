@@ -1,0 +1,6 @@
+- [x] 1.1 concierge.rs: level enum, chip rules/pools, budgets + unit tests
+- [x] 1.2 ConvPrefs fields (level + retired_until) schema-wired
+- [x] 1.3 State: chips compute/activate, hero_dismissed, lull eval/touch/dismiss
+- [x] 1.4 Render: hero chip lines + hit rects, lull placeholder override
+- [x] 1.5 Tests + PTY smoke (chips visible, key 1 routes setup, level-off hides)
+- [x] 1.6 Commit feat(tui): state-aware concierge hints for arrival and chat lulls

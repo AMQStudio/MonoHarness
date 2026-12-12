@@ -20,13 +20,26 @@ pub struct PersonSpec {
 /// One change to the person table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PeopleEdit {
-    Create { actor_id: String, roles: Vec<String>, account: Option<(String, String)> },
+    Create {
+        actor_id: String,
+        roles: Vec<String>,
+        account: Option<(String, String)>,
+    },
     Delete(String),
     SetOwner(String),
     /// Creates the person when it does not exist yet.
-    AddAccount { actor_id: String, account: (String, String) },
-    RemoveAccount { actor_id: String, account: (String, String) },
-    SetRoles { actor_id: String, roles: Vec<String> },
+    AddAccount {
+        actor_id: String,
+        account: (String, String),
+    },
+    RemoveAccount {
+        actor_id: String,
+        account: (String, String),
+    },
+    SetRoles {
+        actor_id: String,
+        roles: Vec<String>,
+    },
 }
 
 fn valid_actor(id: &str) -> Result<(), String> {
@@ -38,7 +51,11 @@ fn valid_actor(id: &str) -> Result<(), String> {
 
 fn valid_roles(roles: &[String]) -> Result<(), String> {
     for r in roles {
-        if r.is_empty() || !r.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')) {
+        if r.is_empty()
+            || !r
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        {
             return Err(format!("role '{r}': use letters, digits, '_' or '-' only"));
         }
     }
@@ -72,7 +89,11 @@ fn account_holder<'a>(persons: &'a [PersonSpec], acct: &(String, String)) -> Opt
 pub fn apply(persons: &[PersonSpec], edit: &PeopleEdit) -> Result<Vec<PersonSpec>, String> {
     let mut out = persons.to_vec();
     match edit {
-        PeopleEdit::Create { actor_id, roles, account } => {
+        PeopleEdit::Create {
+            actor_id,
+            roles,
+            account,
+        } => {
             valid_actor(actor_id)?;
             valid_roles(roles)?;
             if out.iter().any(|p| &p.actor_id == actor_id) {
@@ -95,7 +116,9 @@ pub fn apply(persons: &[PersonSpec], edit: &PeopleEdit) -> Result<Vec<PersonSpec
                 return Err(format!("no person '{id}'"));
             };
             if out[pos].is_owner {
-                return Err("the owner cannot be deleted; make another person the owner first".to_owned());
+                return Err(
+                    "the owner cannot be deleted; make another person the owner first".to_owned(),
+                );
             }
             out.remove(pos);
         }
@@ -121,7 +144,10 @@ pub fn apply(persons: &[PersonSpec], edit: &PeopleEdit) -> Result<Vec<PersonSpec
             if let Some(holder) = account_holder(&out, account)
                 && holder != actor_id
             {
-                return Err(format!("{} {} already belongs to '{holder}'", account.0, account.1));
+                return Err(format!(
+                    "{} {} already belongs to '{holder}'",
+                    account.0, account.1
+                ));
             }
             if !out.iter().any(|p| &p.actor_id == actor_id) {
                 let owner = actor_id == IMPLICIT_OWNER && !owner_exists(&out);
@@ -180,11 +206,12 @@ pub fn patch(persons: &[PersonSpec]) -> Value {
             if !p.accounts.is_empty() {
                 o.insert(
                     "accounts".to_owned(),
-                    json!(p
-                        .accounts
-                        .iter()
-                        .map(|(b, a)| json!({ "body_id": b, "account_id": a }))
-                        .collect::<Vec<_>>()),
+                    json!(
+                        p.accounts
+                            .iter()
+                            .map(|(b, a)| json!({ "body_id": b, "account_id": a }))
+                            .collect::<Vec<_>>()
+                    ),
                 );
             }
             if !p.roles.is_empty() {
@@ -209,14 +236,20 @@ mod tests {
         let wa = acct("body-whatsapp", "wa:user:6285111242960@s.whatsapp.net");
         let out = apply(
             &[],
-            &PeopleEdit::AddAccount { actor_id: IMPLICIT_OWNER.to_owned(), account: wa.clone() },
+            &PeopleEdit::AddAccount {
+                actor_id: IMPLICIT_OWNER.to_owned(),
+                account: wa.clone(),
+            },
         )
         .unwrap();
         assert_eq!(out.len(), 1);
         assert!(out[0].is_owner && out[0].accounts == vec![wa]);
         let p = patch(&out);
         assert_eq!(p["person"][0]["owner"], json!(true));
-        assert_eq!(p["person"][0]["accounts"][0]["body_id"], json!("body-whatsapp"));
+        assert_eq!(
+            p["person"][0]["accounts"][0]["body_id"],
+            json!("body-whatsapp")
+        );
     }
 
     #[test]
@@ -243,9 +276,34 @@ mod tests {
         assert!(apply(&b, &PeopleEdit::Delete("per_b".to_owned())).is_err());
         assert!(apply(&b, &PeopleEdit::Delete("per_a".to_owned())).is_ok());
         let x = acct("tg", "1");
-        let c = apply(&b, &PeopleEdit::AddAccount { actor_id: "per_a".to_owned(), account: x.clone() }).unwrap();
-        assert!(apply(&c, &PeopleEdit::AddAccount { actor_id: "per_b".to_owned(), account: x }).is_err());
-        assert!(apply(&c, &PeopleEdit::SetRoles { actor_id: "per_a".to_owned(), roles: vec!["bad role".to_owned()] }).is_err());
+        let c = apply(
+            &b,
+            &PeopleEdit::AddAccount {
+                actor_id: "per_a".to_owned(),
+                account: x.clone(),
+            },
+        )
+        .unwrap();
+        assert!(
+            apply(
+                &c,
+                &PeopleEdit::AddAccount {
+                    actor_id: "per_b".to_owned(),
+                    account: x
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            apply(
+                &c,
+                &PeopleEdit::SetRoles {
+                    actor_id: "per_a".to_owned(),
+                    roles: vec!["bad role".to_owned()]
+                }
+            )
+            .is_err()
+        );
         assert_eq!(patch(&[]), json!({ "person": null }));
     }
 }

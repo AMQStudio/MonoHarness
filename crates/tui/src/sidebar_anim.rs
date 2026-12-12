@@ -92,7 +92,9 @@ impl SidebarAnimator {
     fn animate_to(&mut self, target: f64, motion: MotionMode) {
         self.target = target;
         match Self::duration_for(motion) {
-            Some(duration) => self.transition.animate_to(target, duration, Easing::EaseInOut),
+            Some(duration) => self
+                .transition
+                .animate_to(target, duration, Easing::EaseInOut),
             None => self.transition.set(target),
         }
     }

@@ -16,8 +16,8 @@ use crate::core::theme::render_dimmed_backdrop;
 use crate::render::scroll_window;
 use crate::state::{AppAction, HitRegions};
 use crate::theme::ThemePalette;
-use crate::width::{chrome_label, fit_prefix, sanitize};
 use crate::widgets::scrollbar::render_vertical_scrollbar;
+use crate::width::{chrome_label, fit_prefix, sanitize};
 use unicode_width::UnicodeWidthStr;
 
 /// Rows used by the overlay besides the entries (header and footer).
@@ -131,7 +131,12 @@ impl LogView {
     /// Distinct sources seen so far, sorted.
     #[must_use]
     pub fn sources(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.entries.snapshot().into_iter().map(|e| e.source).collect();
+        let mut v: Vec<String> = self
+            .entries
+            .snapshot()
+            .into_iter()
+            .map(|e| e.source)
+            .collect();
         v.sort();
         v.dedup();
         v
@@ -325,7 +330,8 @@ pub fn render_log_overlay(
             }
         }
     }
-    hit.hitmap.record(area, HitTarget::OverlayBody(OverlayId::Log));
+    hit.hitmap
+        .record(area, HitTarget::OverlayBody(OverlayId::Log));
     let all = view.filtered();
     let total = all.len();
     let visible = (area.height - LOG_CHROME_ROWS) as usize;
