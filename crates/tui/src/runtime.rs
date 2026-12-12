@@ -15,6 +15,7 @@ use crossterm::event::{
     EnableFocusChange, EnableMouseCapture, Event,
 };
 use crossterm::execute;
+use crossterm::style::Print;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
@@ -95,6 +96,9 @@ impl TerminalGuard {
             let _ = disable_raw_mode();
             return Err(format!("failed to enable mouse capture: {e}"));
         }
+        if mouse_enabled {
+            enable_any_event_mouse(&mut stdout);
+        }
         Ok(Self {
             mouse_enabled,
             active: true,
@@ -109,6 +113,7 @@ impl TerminalGuard {
         let mut stdout = io::stdout();
         if enabled {
             let _ = execute!(stdout, EnableMouseCapture);
+            enable_any_event_mouse(&mut stdout);
         } else {
             let _ = execute!(stdout, DisableMouseCapture);
         }
@@ -136,6 +141,7 @@ impl TerminalGuard {
         if self.mouse_enabled {
             execute!(stdout, EnableMouseCapture)
                 .map_err(|e| format!("failed to re-enable mouse capture: {e}"))?;
+            enable_any_event_mouse(&mut stdout);
         }
         self.active = true;
         Ok(())
@@ -149,6 +155,15 @@ impl Drop for TerminalGuard {
             self.active = false;
         }
     }
+}
+
+/// Re-asserts any-event mouse tracking (DECSET 1003) after capture enable.
+/// Crossterm requests it, but terminal backends/multiplexers can drop 1003
+/// during init or suspend/resume, which silently kills hover (Moved) events
+/// while clicks/drags keep working. DisableMouseCapture already writes
+/// 1003l, so only the enable side needs re-asserting.
+fn enable_any_event_mouse(stdout: &mut io::Stdout) {
+    let _ = execute!(stdout, Print("\x1b[?1003h"));
 }
 
 fn restore_terminal_raw() {
