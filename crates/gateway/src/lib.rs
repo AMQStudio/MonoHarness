@@ -21,6 +21,7 @@ pub mod identity;
 pub mod interactions;
 pub mod lock;
 pub mod logging;
+pub mod marketplace;
 pub mod notices;
 pub mod owner;
 pub mod percept_commands;
@@ -75,6 +76,11 @@ pub use plugin_presets::{
     PluginPreset, PluginTier, all_plugin_presets, discover_builtin_binary,
     discover_builtin_binary_by_id, find_plugin_preset, known_plugin_preset_ids,
     resolve_builtin_command,
+};
+pub use marketplace::{
+    ArtifactKind, ArtifactMetadata, MarketplaceError, OFFICIAL_CATALOG_JSON,
+    OFFICIAL_CATALOG_SCHEMA_VERSION, OfficialCatalog, OfficialCatalogEntry, RequestedAccess,
+    LocalizedCopy, VerificationStatus, Waist2Compatibility, official_catalog,
 };
 pub use cues::{
     CueRecorder, DEFAULT_PROGRESS_NOTE_MS, DEFAULT_WORKING_CUE_MS, LifecycleCueEvent,

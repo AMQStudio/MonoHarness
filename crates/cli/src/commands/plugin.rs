@@ -3,10 +3,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use monoagens_gateway::{
-    BodyTransportConfig, ConfigError, GatewayConfig, PluginConfig, PluginKind,
-    all_plugin_presets, discover_builtin_binary, find_plugin_preset, known_plugin_preset_ids,
-    load_plugin_env_secrets, resolve_builtin_command, update_config_with_backup,
-    write_default_config,
+    BodyTransportConfig, ConfigError, GatewayConfig, LocalizedCopy, OfficialCatalogEntry,
+    PluginConfig, PluginKind, all_plugin_presets, discover_builtin_binary, find_plugin_preset,
+    known_plugin_preset_ids, load_plugin_env_secrets, official_catalog, resolve_builtin_command,
+    update_config_with_backup, write_default_config,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -57,12 +57,9 @@ fn validate_plugin_id(id: &str) -> Result<String, String> {
 
 fn plugin_config_to_summary(plugin: &PluginConfig) -> ConfiguredPluginSummary {
     let (transport, command, socket_path, args) = match &plugin.transport {
-        BodyTransportConfig::Stdio { command, args } => (
-            "stdio",
-            Some(command.clone()),
-            None,
-            args.clone(),
-        ),
+        BodyTransportConfig::Stdio { command, args } => {
+            ("stdio", Some(command.clone()), None, args.clone())
+        }
         BodyTransportConfig::UnixSocket { path } => (
             "unix_socket",
             None,
@@ -168,8 +165,7 @@ fn cmd_plugin_list(
     let catalog: Vec<CatalogPluginSummary> = all_plugin_presets()
         .into_iter()
         .map(|preset| {
-            let discovered_path =
-                discover_builtin_binary(&preset).map(|p| p.display().to_string());
+            let discovered_path = discover_builtin_binary(&preset).map(|p| p.display().to_string());
             let installed = configured.iter().any(|c| c.id == preset.id);
             CatalogPluginSummary {
                 id: preset.id,
@@ -228,7 +224,11 @@ fn cmd_plugin_list(
 
     writeln!(out, "built-in catalog ({}):", catalog.len()).map_err(|e| e.to_string())?;
     for item in &catalog {
-        let status = if item.installed { "installed" } else { "available" };
+        let status = if item.installed {
+            "installed"
+        } else {
+            "available"
+        };
         let path_note = item.discovered_path.as_deref().unwrap_or("not built");
         writeln!(
             out,
@@ -426,11 +426,12 @@ fn cmd_plugin_set_enabled(
             .ok_or_else(|| ConfigError::MissingField {
                 key: format!("plugins.{id_clone}"),
             })?;
-        let plugin_item = plugins_tbl.get_mut(&id_clone).ok_or_else(|| {
-            ConfigError::MissingField {
-                key: format!("plugins.{id_clone}"),
-            }
-        })?;
+        let plugin_item =
+            plugins_tbl
+                .get_mut(&id_clone)
+                .ok_or_else(|| ConfigError::MissingField {
+                    key: format!("plugins.{id_clone}"),
+                })?;
         let tbl = plugin_item
             .as_table_like_mut()
             .ok_or_else(|| ConfigError::InvalidType {
@@ -513,6 +514,103 @@ fn cmd_plugin_remove(
     Ok(0)
 }
 
+fn format_catalog_entry(entry: &OfficialCatalogEntry, copy: &LocalizedCopy) -> String {
+    let range = entry.waist2_compatibility;
+    format!(
+        "{}\n    {}\n    Detail teknis: id={} publisher={} version={} platform={} kind={} tier={} bin={} waist2={}.{}.{}-{} secrets=[{}] pairing={} network={} artifact_kind={:?} verification={:?} approved_for_online_install={}",
+        copy.name,
+        copy.summary,
+        entry.id,
+        entry.publisher,
+        entry.version,
+        entry.platform,
+        entry.kind.as_str(),
+        entry.tier.as_str(),
+        entry.binary,
+        range.min_major,
+        range.min_minor,
+        range.max_major,
+        range.max_minor,
+        entry.requested_access.secrets.join(","),
+        entry.requested_access.pairing_required,
+        entry.requested_access.network_access,
+        entry.artifact.kind,
+        entry.artifact.verification_status,
+        entry.is_approved_for_online_install(),
+    )
+}
+
+fn cmd_plugin_catalog(
+    json_mode: bool,
+    locale: Option<String>,
+    id: Option<String>,
+    out: &mut dyn Write,
+) -> Result<u8, String> {
+    let catalog = official_catalog().map_err(|e| e.to_string())?;
+    let requested_locale = locale.as_deref().unwrap_or(catalog.default_locale.as_str());
+
+    if let Some(raw_id) = id {
+        let entry_id = validate_plugin_id(&raw_id)?;
+        let entry = catalog.find_entry(&entry_id).ok_or_else(|| {
+            let known: Vec<String> = catalog
+                .entries
+                .iter()
+                .map(|entry| entry.id.clone())
+                .collect();
+            format!(
+                "unknown official catalog entry '{}' (known entries: {})",
+                entry_id,
+                known.join(", ")
+            )
+        })?;
+        if json_mode {
+            let value = catalog
+                .info_query_value_for_locale(&entry_id, Some(requested_locale))
+                .map_err(|e| e.to_string())?;
+            write_json_pretty(out, &value)?;
+            return Ok(0);
+        }
+        writeln!(out, "official catalog entry:").map_err(|e| e.to_string())?;
+        writeln!(
+            out,
+            "  - {}",
+            format_catalog_entry(
+                entry,
+                &entry.copy_for_locale(requested_locale, &catalog.default_locale)
+            )
+        )
+        .map_err(|e| e.to_string())?;
+        return Ok(0);
+    }
+
+    if json_mode {
+        write_json_pretty(out, &catalog.to_query_value())?;
+        return Ok(0);
+    }
+
+    writeln!(
+        out,
+        "official catalog schema_version={} catalog_version={} publisher={} entries={}",
+        catalog.schema_version,
+        catalog.catalog_version,
+        catalog.publisher,
+        catalog.entries.len()
+    )
+    .map_err(|e| e.to_string())?;
+    for entry in &catalog.entries {
+        writeln!(
+            out,
+            "  - {}",
+            format_catalog_entry(
+                entry,
+                &entry.copy_for_locale(requested_locale, &catalog.default_locale)
+            )
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(0)
+}
+
 pub(crate) fn cmd_plugin(
     config_path: Option<&Path>,
     json_mode: bool,
@@ -522,6 +620,7 @@ pub(crate) fn cmd_plugin(
 ) -> Result<u8, String> {
     match args.action {
         PluginSubcommand::List => cmd_plugin_list(config_path, json_mode, out),
+        PluginSubcommand::Catalog { id, locale } => cmd_plugin_catalog(json_mode, locale, id, out),
         PluginSubcommand::Install {
             names,
             command,
@@ -557,9 +656,11 @@ pub(crate) fn cmd_pair(config_path: Option<&Path>, args: PairArgs) -> Result<u8,
     let plugin_id = validate_plugin_id(&args.plugin)?;
     let (cfg_opt, paths) = load_paths(config_path)?;
 
-    let configured_plugin = cfg_opt
-        .as_ref()
-        .and_then(|cfg| cfg.effective_plugins().into_iter().find(|p| p.id == plugin_id));
+    let configured_plugin = cfg_opt.as_ref().and_then(|cfg| {
+        cfg.effective_plugins()
+            .into_iter()
+            .find(|p| p.id == plugin_id)
+    });
 
     let binary = if let Some(plugin) = configured_plugin {
         match plugin.transport {

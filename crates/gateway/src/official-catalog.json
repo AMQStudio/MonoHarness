@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "catalog_version": "1.0.0",
+  "publisher": "MonoHarness",
+  "default_locale": "id",
+  "entries": [
+    {
+      "id": "telegram",
+      "display_name": "Telegram",
+      "description": "Telegram Bot API adapter for private chats and groups.",
+      "publisher": "MonoHarness",
+      "version": "0.1.0",
+      "platform": "any",
+      "kind": "adapter",
+      "tier": "production",
+      "binary": "body-telegram",
+      "waist2_compatibility": {
+        "min_major": 1,
+        "min_minor": 0,
+        "max_major": 1,
+        "max_minor": 0
+      },
+      "requested_access": {
+        "secrets": ["TELEGRAM_BOT_TOKEN"],
+        "pairing_required": false,
+        "network_access": true
+      },
+      "localized_copy": {
+        "id": {
+          "name": "Telegram",
+          "summary": "Hubungkan Mono ke bot Telegram untuk menerima dan membalas pesan di chat pribadi dan grup.",
+          "setup": "Siapkan bot Telegram, lalu simpan token bot di pengaturan rahasia Mono.",
+          "permissions": "Meminta nama token TELEGRAM_BOT_TOKEN dan akses jaringan ke Telegram. Nilai token tidak dicatat di katalog."
+        },
+        "en": {
+          "name": "Telegram",
+          "summary": "Connect Mono to your Telegram bot to receive and reply to messages in private chats and groups.",
+          "setup": "Create a Telegram bot, then store its token in Mono's secret settings.",
+          "permissions": "Requests the TELEGRAM_BOT_TOKEN name and network access to Telegram. Token values are never recorded in the catalog."
+        }
+      },
+      "artifact": {
+        "kind": "local_build",
+        "download_url": null,
+        "sha256": null,
+        "signature": null,
+        "verification_status": "unverified"
+      }
+    },
+    {
+      "id": "whatsapp",
+      "display_name": "WhatsApp",
+      "description": "WhatsApp Web multi-device adapter with QR/phone pairing.",
+      "publisher": "MonoHarness",
+      "version": "0.1.0",
+      "platform": "any",
+      "kind": "adapter",
+      "tier": "production",
+      "binary": "body-whatsapp",
+      "waist2_compatibility": {
+        "min_major": 1,
+        "min_minor": 0,
+        "max_major": 1,
+        "max_minor": 0
+      },
+      "requested_access": {
+        "secrets": [],
+        "pairing_required": true,
+        "network_access": true
+      },
+      "localized_copy": {
+        "id": {
+          "name": "WhatsApp",
+          "summary": "Hubungkan akun WhatsApp agar Mono bisa menerima dan membalas pesan.",
+          "setup": "Pindai kode QR atau selesaikan pemasangan nomor telepon saat Mono meminta.",
+          "permissions": "Meminta penyelesaian pemasangan (pairing) dan akses jaringan ke WhatsApp."
+        },
+        "en": {
+          "name": "WhatsApp",
+          "summary": "Connect your WhatsApp account so Mono can receive and reply to messages.",
+          "setup": "Scan the QR code or complete phone pairing when Mono asks.",
+          "permissions": "Requests pairing completion and network access to WhatsApp."
+        }
+      },
+      "artifact": {
+        "kind": "local_build",
+        "download_url": null,
+        "sha256": null,
+        "signature": null,
+        "verification_status": "unverified"
+      }
+    }
+  ]
+}

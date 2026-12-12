@@ -6,6 +6,7 @@
 //! so framing here is the same plain one-JSON-object-per-line convention, with a line cap.
 //!
 //! Methods: `status`, `config.schema`, `config.get`, `config.apply`, `config.reload`, `plugins.list`, `plugins.start`,
+//! `marketplace.catalog`, `marketplace.info`,
 //! `plugins.stop`, `plugins.restart`, `plugins.subscribe`, `logs.subscribe`, `cues.subscribe`,
 //! `turn.submit` (text, or a full client-built `percept`), `turn.cancel`, `events.since`,
 //! `commands.list`, `commands.run`, `approvals.resolve`, `providers.list`, `models.discover`,
@@ -574,6 +575,11 @@ async fn dispatch(owner: &GatewayOwner, method: &str, params: &Value) -> Result<
             owner.plugins_restart(param_str(params, "id")?).await?;
             Ok(json!({ "ok": true }))
         }
+        "marketplace.catalog" => owner.marketplace_catalog(),
+        "marketplace.info" => owner.marketplace_info(
+            param_str(params, "id")?,
+            params.get("locale").and_then(Value::as_str),
+        ),
         "turn.submit" if params.get("percept").is_some() => {
             let percept: Percept = serde_json::from_value(params["percept"].clone())
                 .map_err(|e| AdminError::invalid_params(format!("invalid percept: {e}")))?;
