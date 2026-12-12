@@ -1645,7 +1645,6 @@ async fn run_core_owner_task<S, F, D>(
             let ensure_err = if bundles.contains_key(&target_id) {
                 None
             } else {
-                Vec::new()
                 let args = SoulBundleArgs::from_ctx(&ctx, &core_config_template);
                 ensure_soul_bundle(&mut bundles, &args, &target_id)
                     .await
@@ -1665,6 +1664,7 @@ async fn run_core_owner_task<S, F, D>(
                 if let Some(ack) = env.ack {
                     let _ = ack.send(Err(GatewayError::Core(reason)));
                 }
+                continue;
             }
             if current_soul != target_id {
                 // Global doors belong to the default soul; extra souls swap in
