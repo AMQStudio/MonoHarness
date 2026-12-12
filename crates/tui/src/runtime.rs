@@ -723,6 +723,7 @@ async fn run_tui_event_loop(
                 state.utc_offset_minutes =
                     chrono::Local::now().offset().local_minus_utc() / 60;
                 state.refresh_greeting();
+                state.evaluate_lull();
                 if let Some(toast) = &mut state.toast {
                     toast.ticks_remaining = toast.ticks_remaining.saturating_sub(1);
                     if toast.ticks_remaining == 0 {

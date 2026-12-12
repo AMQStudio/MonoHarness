@@ -129,6 +129,15 @@ def main():
     save("20-greeting-hero.txt", hero_text)
     hero_ok = "⣿" in hero_text
     print("greeting hero on empty chat:", hero_ok)
+    concierge_ok = "Lanjutkan setup" in hero_text and "[1]" in hero_text
+    print("concierge chips on hero:", concierge_ok)
+    send_literal("3")
+    time.sleep(0.6)
+    prefill_text = capture()
+    save("24-concierge-prefill.txt", prefill_text)
+    starters = ["Bantu saya mulai hari ini", "Ada yang bisa saya layani?", "Mau mulai dari mana hari ini?", "Ada yang ingin kamu bereskan dulu?"]
+    prefill_ok = any(s in prefill_text for s in starters)
+    print("concierge chip 3 prefills starter:", prefill_ok)
     send_literal("hi hero check")
     send("Enter")
     time.sleep(1.2)
@@ -287,6 +296,8 @@ def main():
     os.makedirs(cfg_dir, exist_ok=True)
     with open(os.path.join(cfg_dir, "monoharness.toml"), "w") as f:
         f.write('version = 1\n\n[model]\nprovider = "scripted"\nmodel = "scripted-smoke"\n')
+    with open(os.path.join(cfg_dir, "tui.toml"), "w") as f:
+        f.write('[conv]\nconcierge_level = "off"\n')
     tmux("kill-session", "-t", "mono-pty-smoke2")
     r = tmux("new-session", "-d", "-s", "mono-pty-smoke2", "-x", "120", "-y", "30",
              "-e", f"HOME={HOME2}", "-e", "NO_COLOR=", "-e", "TERM=xterm-256color",
@@ -295,6 +306,9 @@ def main():
     globals()["SESS"] = "mono-pty-smoke2"
     booted2 = wait_for("enter send", 25)
     print("second session booted:", booted2)
+    level_off_text = capture()
+    level_off_ok = "Aktifkan plugin" not in level_off_text and "⣿" in level_off_text
+    print("concierge level off hides chips:", level_off_ok)
     # --- sidebar generation spinner (A11): pinned sidebar + live turn ---
     send("C-Left")
     time.sleep(0.8)
@@ -386,7 +400,7 @@ def main():
     send("C-q")
     time.sleep(1.0)
     tmux("kill-session", "-t", SESS)
-    ok = booted and hover_ok and away_ok and pinned_ok and closed_ok and menu_ok and confirm_ok and deleted_ok and kb_switch_ok and kb_deleted_ok and boxed_ok and exported_ok and forked_ok and reset_ok and reset_done_ok and rbac_ok and rbac_narrow_ok and hero_ok and hero_gone_ok and spin_row_ok
+    ok = booted and hover_ok and away_ok and pinned_ok and closed_ok and menu_ok and confirm_ok and deleted_ok and kb_switch_ok and kb_deleted_ok and boxed_ok and exported_ok and forked_ok and reset_ok and reset_done_ok and rbac_ok and rbac_narrow_ok and hero_ok and hero_gone_ok and spin_row_ok and concierge_ok and prefill_ok and level_off_ok
     print("SMOKE:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 

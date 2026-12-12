@@ -4,7 +4,9 @@
 use crossterm::event::{KeyCode, KeyEvent};
 use serde_json::{Value, json};
 
-use super::{GovRequest, GovTag, Nav, Prompt, PromptFor, Row, Tone, ViewModel, clock_label, jstr, ju64};
+use super::{
+    GovRequest, GovTag, Nav, Prompt, PromptFor, Row, Tone, ViewModel, clock_label, jstr, ju64,
+};
 use crate::state::AppAction;
 
 #[derive(Debug, Clone)]
@@ -40,7 +42,11 @@ pub fn request() -> GovRequest {
 fn cycle(cur: &Option<String>, all: &[String]) -> Option<String> {
     match cur {
         None => all.first().cloned(),
-        Some(c) => all.iter().position(|x| x == c).and_then(|i| all.get(i + 1)).cloned(),
+        Some(c) => all
+            .iter()
+            .position(|x| x == c)
+            .and_then(|i| all.get(i + 1))
+            .cloned(),
     }
 }
 
@@ -95,9 +101,12 @@ impl ActivityView {
             .filter(|r| self.outcome.as_deref().is_none_or(|o| r.outcome == o))
             .filter(|r| {
                 needle.is_empty()
-                    || format!("{} {} {} {} {}", r.plugin, r.place, r.actor, r.summary, r.outcome)
-                        .to_lowercase()
-                        .contains(&needle)
+                    || format!(
+                        "{} {} {} {} {}",
+                        r.plugin, r.place, r.actor, r.summary, r.outcome
+                    )
+                    .to_lowercase()
+                    .contains(&needle)
             })
             .collect()
     }
@@ -109,7 +118,12 @@ impl ActivityView {
         v
     }
 
-    pub fn handle_key(&mut self, key: KeyEvent, visible: usize, prompt: &mut Option<Prompt>) -> Vec<AppAction> {
+    pub fn handle_key(
+        &mut self,
+        key: KeyEvent,
+        visible: usize,
+        prompt: &mut Option<Prompt>,
+    ) -> Vec<AppAction> {
         let total = self.filtered().len();
         if self.nav.handle_key(key, total, visible) {
             return Vec::new();
@@ -193,13 +207,22 @@ impl ActivityView {
                 self.plugin.as_deref().unwrap_or("all"),
                 self.place.as_deref().unwrap_or("all"),
                 self.outcome.as_deref().unwrap_or("all"),
-                if self.search.is_empty() { String::new() } else { format!("  /{}", self.search) }
+                if self.search.is_empty() {
+                    String::new()
+                } else {
+                    format!("  /{}", self.search)
+                }
             ),
             rows,
             selected: Some(self.nav.selected),
             offset: self.nav.offset,
-            footer: " p plugin  l place  o outcome  / search  x clear  Enter explain  Esc close".to_owned(),
-            empty: if self.loaded { "No adapter activity yet.".to_owned() } else { "Loading...".to_owned() },
+            footer: " p plugin  l place  o outcome  / search  x clear  Enter explain  Esc close"
+                .to_owned(),
+            empty: if self.loaded {
+                "No adapter activity yet.".to_owned()
+            } else {
+                "Loading...".to_owned()
+            },
         }
     }
 }

@@ -1638,3 +1638,80 @@ fn sidebar_promise_badges_spinner_and_ack() {
         "future link persists after ack:\n{after}"
     );
 }
+
+#[test]
+fn concierge_chips_render_and_number_key_activates_setup() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let mut state = make_app_state(&dir);
+    state.refresh_greeting_at(9, 2026, 12, 12);
+    state.gateway_offline = true;
+    let (text, _) = render_sidebar_probe(&state);
+    assert!(text.contains("[1]"), "chip rendered:\n{text}");
+    assert!(text.contains("Lanjutkan setup"), "setup chip:\n{text}");
+
+    // Typing first fills the composer; number keys then type normally.
+    state.handle_key_event(key_press(KeyCode::Char('a'), KeyModifiers::NONE));
+    state.handle_key_event(key_press(KeyCode::Char('1'), KeyModifiers::NONE));
+    assert!(state.wizard.is_none(), "chip key must not fire with draft");
+    state.handle_key_event(key_press(KeyCode::Backspace, KeyModifiers::NONE));
+    state.handle_key_event(key_press(KeyCode::Backspace, KeyModifiers::NONE));
+
+    state.handle_key_event(key_press(KeyCode::Char('1'), KeyModifiers::NONE));
+    assert!(state.wizard.is_some(), "key 1 activates setup chip");
+    assert!(state.hero_dismissed, "activation clears the hero");
+}
+
+#[test]
+fn concierge_level_off_hides_chips_but_keeps_hero() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let mut state = make_app_state(&dir);
+    state.refresh_greeting_at(9, 2026, 12, 12);
+    state.gateway_offline = true;
+    state.prefs.conv.concierge_level = monoharness_tui::concierge::ConciergeLevel::Off;
+    let (text, _) = render_sidebar_probe(&state);
+    assert!(
+        !text.contains("Lanjutkan setup"),
+        "off hides chips:\n{text}"
+    );
+    let greeting = state.greeting.clone();
+    assert!(text.contains(greeting.as_str()), "hero remains:\n{text}");
+}
+
+#[test]
+fn lull_hint_fires_after_idle_and_esc_dismisses_type() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let mut state = make_app_state(&dir);
+    state.prefs.conv.concierge_level = monoharness_tui::concierge::ConciergeLevel::Lulls;
+    let active_id = state.chats.active_chat_id.clone();
+    state.push_timeline_item(
+        &active_id,
+        ChatTimelineItem::UserMessage {
+            sender: "me".to_owned(),
+            text: "halo".to_owned(),
+            timestamp_ms: 1,
+            is_group: false,
+        },
+    );
+    const T0: u64 = 1_800_000_000_000;
+    state.gov.now_ms = T0;
+    state.last_activity_ms = T0;
+    state.gov.now_ms = T0 + monoharness_tui::concierge::LULL_IDLE_MS - 1;
+    state.evaluate_lull();
+    assert!(state.lull_hint.is_none(), "not before threshold");
+    state.gov.now_ms = T0 + monoharness_tui::concierge::LULL_IDLE_MS;
+    state.evaluate_lull();
+    assert!(state.lull_hint.is_some(), "fires at threshold");
+    assert!(state.lull_placeholder().is_some());
+
+    let kind = state.lull_hint.as_ref().expect("hint").kind;
+    state.handle_key_event(key_press(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(state.lull_hint.is_none(), "Esc dismisses the hint");
+    assert!(
+        state.concierge_budgets.is_retired(
+            kind,
+            state.gov.now(),
+            &state.prefs.conv.concierge_retired_until
+        ),
+        "dismiss retires the type for the session"
+    );
+}

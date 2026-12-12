@@ -5,7 +5,10 @@
 use crossterm::event::{KeyCode, KeyEvent};
 use serde_json::{Value, json};
 
-use super::{Detail, GovRequest, GovTag, Nav, Prompt, PromptFor, Row, Tone, ViewModel, clock_label, jstr, ju64};
+use super::{
+    Detail, GovRequest, GovTag, Nav, Prompt, PromptFor, Row, Tone, ViewModel, clock_label, jstr,
+    ju64,
+};
 use crate::state::AppAction;
 
 #[derive(Debug, Clone)]
@@ -70,7 +73,9 @@ pub fn parse_relative(s: &str) -> Option<u64> {
 }
 
 fn parse_point(s: &str, now: u64) -> Option<u64> {
-    parse_relative(s).map(|d| now.saturating_sub(d)).or_else(|| s.trim().parse().ok())
+    parse_relative(s)
+        .map(|d| now.saturating_sub(d))
+        .or_else(|| s.trim().parse().ok())
 }
 
 /// `(since, until)` in epoch ms from the range text.
@@ -78,8 +83,16 @@ fn parse_point(s: &str, now: u64) -> Option<u64> {
 pub fn parse_range(text: &str, now: u64) -> Option<(Option<u64>, Option<u64>)> {
     match text.split_once("..") {
         Some((a, b)) => {
-            let since = if a.trim().is_empty() { None } else { Some(parse_point(a, now)?) };
-            let until = if b.trim().is_empty() { None } else { Some(parse_point(b, now)?) };
+            let since = if a.trim().is_empty() {
+                None
+            } else {
+                Some(parse_point(a, now)?)
+            };
+            let until = if b.trim().is_empty() {
+                None
+            } else {
+                Some(parse_point(b, now)?)
+            };
             Some((since, until))
         }
         None => Some((Some(parse_point(text, now)?), None)),
@@ -116,7 +129,15 @@ impl EventsView {
         if more && let Some(c) = self.next_cursor {
             p["cursor"] = json!(c);
         }
-        GovRequest::new(if more { GovTag::EventsMore } else { GovTag::Events }, "events.query", &p)
+        GovRequest::new(
+            if more {
+                GovTag::EventsMore
+            } else {
+                GovTag::Events
+            },
+            "events.query",
+            &p,
+        )
     }
 
     pub fn set(&mut self, v: &Value, append: bool) {
@@ -128,7 +149,10 @@ impl EventsView {
             self.nav = Nav::default();
         }
         self.next_cursor = v.get("next_cursor").and_then(Value::as_u64);
-        self.matching = v.get("matching").and_then(Value::as_u64).map_or(self.items.len(), |n| n as usize);
+        self.matching = v
+            .get("matching")
+            .and_then(Value::as_u64)
+            .map_or(self.items.len(), |n| n as usize);
         self.trace_label = None;
         self.loaded = true;
     }
@@ -164,16 +188,28 @@ impl EventsView {
     }
 
     pub fn set_filter(&mut self, which: &PromptFor, text: &str) -> Result<(), String> {
-        let val = if text.is_empty() { None } else { Some(text.to_owned()) };
+        let val = if text.is_empty() {
+            None
+        } else {
+            Some(text.to_owned())
+        };
         match which {
             PromptFor::EventsPlace => self.place = val,
             PromptFor::EventsSource => self.source = val,
             PromptFor::EventsKind => {
                 if let Some(k) = &val
-                    && !monoharness_core::EventKind::ALL.iter().any(|e| e.as_str() == k)
+                    && !monoharness_core::EventKind::ALL
+                        .iter()
+                        .any(|e| e.as_str() == k)
                 {
-                    let all: Vec<&str> = monoharness_core::EventKind::ALL.iter().map(|e| e.as_str()).collect();
-                    return Err(format!("unknown event kind '{k}'. Kinds: {}", all.join(", ")));
+                    let all: Vec<&str> = monoharness_core::EventKind::ALL
+                        .iter()
+                        .map(|e| e.as_str())
+                        .collect();
+                    return Err(format!(
+                        "unknown event kind '{k}'. Kinds: {}",
+                        all.join(", ")
+                    ));
                 }
                 self.kind = val;
             }
@@ -217,11 +253,33 @@ impl EventsView {
             purpose,
         };
         match key.code {
-            KeyCode::Char('p') => *prompt = Some(ask("place", self.place.as_ref(), PromptFor::EventsPlace)),
-            KeyCode::Char('s') => *prompt = Some(ask("source (actor)", self.source.as_ref(), PromptFor::EventsSource)),
-            KeyCode::Char('k') => *prompt = Some(ask("kind", self.kind.as_ref(), PromptFor::EventsKind)),
-            KeyCode::Char('w') => *prompt = Some(ask("time range (1h, 1h..10m, ms)", self.range.as_ref(), PromptFor::EventsRange)),
-            KeyCode::Char('T') => *prompt = Some(ask("trace (event id or text)", None, PromptFor::EventsTrace)),
+            KeyCode::Char('p') => {
+                *prompt = Some(ask("place", self.place.as_ref(), PromptFor::EventsPlace))
+            }
+            KeyCode::Char('s') => {
+                *prompt = Some(ask(
+                    "source (actor)",
+                    self.source.as_ref(),
+                    PromptFor::EventsSource,
+                ))
+            }
+            KeyCode::Char('k') => {
+                *prompt = Some(ask("kind", self.kind.as_ref(), PromptFor::EventsKind))
+            }
+            KeyCode::Char('w') => {
+                *prompt = Some(ask(
+                    "time range (1h, 1h..10m, ms)",
+                    self.range.as_ref(),
+                    PromptFor::EventsRange,
+                ))
+            }
+            KeyCode::Char('T') => {
+                *prompt = Some(ask(
+                    "trace (event id or text)",
+                    None,
+                    PromptFor::EventsTrace,
+                ))
+            }
             KeyCode::Char('x') => {
                 self.place = None;
                 self.source = None;
@@ -254,7 +312,11 @@ impl EventsView {
                 }
             }
             KeyCode::Char('R') if lab_mode => {
-                return vec![AppAction::Gov(GovRequest::new(GovTag::LabStart, "lab.replay", &json!({})))];
+                return vec![AppAction::Gov(GovRequest::new(
+                    GovTag::LabStart,
+                    "lab.replay",
+                    &json!({}),
+                ))];
             }
             KeyCode::Char('E') if lab_mode => {
                 return vec![AppAction::Gov(GovRequest::new(
@@ -278,7 +340,13 @@ impl EventsView {
     }
 
     pub fn job_started(&mut self, v: &Value) {
-        self.job = Some(JobView { id: ju64(v, "job"), kind: String::new(), state: "running".to_owned(), done: 0, total: 0 });
+        self.job = Some(JobView {
+            id: ju64(v, "job"),
+            kind: String::new(),
+            state: "running".to_owned(),
+            done: 0,
+            total: 0,
+        });
     }
 
     #[must_use]
@@ -341,8 +409,16 @@ impl EventsView {
                 ju64(&r, "state_epoch")
             )],
         };
-        let title = if jstr(v, "kind") == "replay" { "Replay (Lab, on a copy)" } else { "Export learning (Lab)" };
-        Some(Detail { title: title.to_owned(), lines, offset: 0 })
+        let title = if jstr(v, "kind") == "replay" {
+            "Replay (Lab, on a copy)"
+        } else {
+            "Export learning (Lab)"
+        };
+        Some(Detail {
+            title: title.to_owned(),
+            lines,
+            offset: 0,
+        })
     }
 
     #[must_use]
@@ -410,7 +486,11 @@ impl EventsView {
             selected: Some(self.nav.selected),
             offset: self.nav.offset,
             footer,
-            empty: if self.loaded { "No events match.".to_owned() } else { "Loading...".to_owned() },
+            empty: if self.loaded {
+                "No events match.".to_owned()
+            } else {
+                "Loading...".to_owned()
+            },
         }
     }
 }

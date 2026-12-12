@@ -13,8 +13,8 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
 use crate::catalog_ui::{
-    CatalogAction, CatalogUi, ModelChoice, ModelRow, Screen, fmt_context, fmt_price, footer_bar, pad,
-    put, title_bar,
+    CatalogAction, CatalogUi, ModelChoice, ModelRow, Screen, fmt_context, fmt_price, footer_bar,
+    pad, put, title_bar,
 };
 use crate::config::IconMode;
 use crate::core::hitmap::{HitTarget, ScrollId};
@@ -59,9 +59,15 @@ pub enum LeftRow {
 /// A row of the model pane.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RightRow {
-    Model { provider: String, info: ModelRow },
+    Model {
+        provider: String,
+        info: ModelRow,
+    },
     /// The typed text used as a model id.
-    Custom { provider: String, id: String },
+    Custom {
+        provider: String,
+        id: String,
+    },
 }
 
 impl CatalogUi {
@@ -112,11 +118,15 @@ impl CatalogUi {
         };
         let mut rows = Vec::new();
         for id in scope {
-            let Some(entry) = self.models.get(id) else { continue };
+            let Some(entry) = self.models.get(id) else {
+                continue;
+            };
             for m in &entry.models {
                 let hit = needle.is_empty()
                     || m.id.to_lowercase().contains(&needle)
-                    || m.display_name.as_deref().is_some_and(|n| n.to_lowercase().contains(&needle))
+                    || m.display_name
+                        .as_deref()
+                        .is_some_and(|n| n.to_lowercase().contains(&needle))
                     || id.to_lowercase().contains(&needle);
                 if hit {
                     rows.push(RightRow::Model {
@@ -128,7 +138,9 @@ impl CatalogUi {
         }
         // A typed id that is not listed can still be used (the provider may not list it).
         let typed = self.picker.search.trim();
-        let custom_provider = self.picker_provider().or_else(|| self.current_provider.clone());
+        let custom_provider = self
+            .picker_provider()
+            .or_else(|| self.current_provider.clone());
         if !typed.is_empty()
             && let Some(provider) = custom_provider
             && !rows.iter().any(|r| matches!(r, RightRow::Model { provider: p, info } if *p == provider && info.id == typed))
@@ -182,8 +194,12 @@ impl CatalogUi {
             self.picker.model_off = 0;
         } else {
             self.picker.model_sel = self.picker.model_sel.min(total - 1);
-            self.picker.model_off =
-                scroll_window(self.picker.model_sel, self.picker.model_off, self.rows(), total);
+            self.picker.model_off = scroll_window(
+                self.picker.model_sel,
+                self.picker.model_off,
+                self.rows(),
+                total,
+            );
         }
     }
 
@@ -211,7 +227,10 @@ impl CatalogUi {
     }
 
     fn force_refresh(&mut self) -> Vec<AppAction> {
-        let Some(id) = self.picker_provider().or_else(|| self.current_provider.clone()) else {
+        let Some(id) = self
+            .picker_provider()
+            .or_else(|| self.current_provider.clone())
+        else {
             return Vec::new();
         };
         let Some(row) = self.provider(&id) else {
@@ -243,7 +262,8 @@ impl CatalogUi {
             }
         }
         self.picker.left_sel = i as usize;
-        self.picker.left_off = scroll_window(i as usize, self.picker.left_off, self.rows(), rows.len());
+        self.picker.left_off =
+            scroll_window(i as usize, self.picker.left_off, self.rows(), rows.len());
         self.picker.model_sel = 0;
         self.picker.model_off = 0;
         self.ensure_refreshed()
@@ -259,7 +279,8 @@ impl CatalogUi {
         }
         self.picker.focus = Pane::Providers;
         self.picker.left_sel = idx;
-        self.picker.left_off = scroll_offset_for_row(idx, self.picker.left_off, self.rows(), rows.len());
+        self.picker.left_off =
+            scroll_offset_for_row(idx, self.picker.left_off, self.rows(), rows.len());
         self.picker.model_sel = 0;
         self.picker.model_off = 0;
         self.ensure_refreshed()
@@ -276,7 +297,8 @@ impl CatalogUi {
         }
         self.picker.focus = Pane::Models;
         self.picker.model_sel = target;
-        self.picker.model_off = scroll_offset_for_row(target, self.picker.model_off, self.rows(), total);
+        self.picker.model_off =
+            scroll_offset_for_row(target, self.picker.model_off, self.rows(), total);
         Vec::new()
     }
 
@@ -285,7 +307,11 @@ impl CatalogUi {
         if total == 0 {
             return;
         }
-        let next = self.picker.model_sel.saturating_add_signed(delta).min(total - 1);
+        let next = self
+            .picker
+            .model_sel
+            .saturating_add_signed(delta)
+            .min(total - 1);
         self.picker.model_sel = next;
         self.picker.model_off = scroll_window(next, self.picker.model_off, self.rows(), total);
     }
@@ -378,7 +404,9 @@ impl CatalogUi {
                 self.clamp_picker();
             }
             KeyCode::Char('r')
-                if !ctrl && self.picker.focus == Pane::Providers && self.picker.search.is_empty() =>
+                if !ctrl
+                    && self.picker.focus == Pane::Providers
+                    && self.picker.search.is_empty() =>
             {
                 return self.force_refresh();
             }
@@ -439,7 +467,13 @@ fn now_ms() -> u64 {
 }
 
 /// Draws the picker.
-pub fn render(area: Rect, buf: &mut Buffer, ui: &CatalogUi, palette: &ThemePalette, icons: IconMode) {
+pub fn render(
+    area: Rect,
+    buf: &mut Buffer,
+    ui: &CatalogUi,
+    palette: &ThemePalette,
+    icons: IconMode,
+) {
     let mut hit = HitRegions::default();
     render_with_hit(area, buf, ui, palette, icons, &mut hit);
 }
@@ -464,7 +498,13 @@ pub fn render_with_hit(
     } else {
         format!("{cur_label} / {}", ui.current_model)
     };
-    title_bar(area, buf, &format!(" Select model   now: {now}"), palette, icons);
+    title_bar(
+        area,
+        buf,
+        &format!(" Select model   now: {now}"),
+        palette,
+        icons,
+    );
 
     let left_w: u16 = if area.width >= 100 {
         30
@@ -486,14 +526,29 @@ pub fn render_with_hit(
 
     // Separator column.
     for y in body_top..detail_y {
-        buf.set_string(sep_x, y, "│", Style::default().fg(palette.separator).bg(palette.bg));
+        buf.set_string(
+            sep_x,
+            y,
+            "│",
+            Style::default().fg(palette.separator).bg(palette.bg),
+        );
     }
 
     // Left pane.
     let left_rows = ui.left_rows();
     let left_visible = detail_y.saturating_sub(body_top) as usize;
-    let left_off = scroll_window(ui.picker.left_sel, ui.picker.left_off, left_visible, left_rows.len());
-    for (i, row) in left_rows.iter().skip(left_off).take(left_visible).enumerate() {
+    let left_off = scroll_window(
+        ui.picker.left_sel,
+        ui.picker.left_off,
+        left_visible,
+        left_rows.len(),
+    );
+    for (i, row) in left_rows
+        .iter()
+        .skip(left_off)
+        .take(left_visible)
+        .enumerate()
+    {
         let y = body_top + i as u16;
         let idx = left_off + i;
         let selected = idx == ui.picker.left_sel;
@@ -528,7 +583,11 @@ pub fn render_with_hit(
         }
     }
     if ui.providers.is_empty() {
-        let msg = if ui.providers_loaded { "no providers" } else { " loading…" };
+        let msg = if ui.providers_loaded {
+            "no providers"
+        } else {
+            " loading…"
+        };
         put(buf, area.x, body_top + 1, left_w as usize, msg, dim, icons);
     }
 
@@ -543,7 +602,11 @@ pub fn render_with_hit(
     let search = format!(
         " Search: {}{}",
         ui.picker.search,
-        if ui.picker.focus == Pane::Models { "▏" } else { "" }
+        if ui.picker.focus == Pane::Models {
+            "▏"
+        } else {
+            ""
+        }
     );
     let status_w = status.chars().count() + 2;
     let search_w = right_w.saturating_sub(status_w);
@@ -560,11 +623,24 @@ pub fn render_with_hit(
         },
         icons,
     );
-    put(buf, right_x + search_w as u16, body_top, right_w - search_w, &format!(" {status}"), dim, icons);
+    put(
+        buf,
+        right_x + search_w as u16,
+        body_top,
+        right_w - search_w,
+        &format!(" {status}"),
+        dim,
+        icons,
+    );
 
     // Model list.
     let rows = ui.right_rows();
-    let offset = scroll_window(ui.picker.model_sel, ui.picker.model_off, visible, rows.len());
+    let offset = scroll_window(
+        ui.picker.model_sel,
+        ui.picker.model_off,
+        visible,
+        rows.len(),
+    );
     let list_w = right_w.saturating_sub(1);
     let all = sel_provider.is_none();
     for (i, row) in rows.iter().skip(offset).take(visible).enumerate() {
@@ -588,7 +664,11 @@ pub fn render_with_hit(
                     && ui.current_model == info.id;
                 (name, meta.join("  "), cur)
             }
-            RightRow::Custom { id, .. } => (format!("Use \"{id}\" as a custom model id"), String::new(), false),
+            RightRow::Custom { id, .. } => (
+                format!("Use \"{id}\" as a custom model id"),
+                String::new(),
+                false,
+            ),
         };
         let selected = idx == ui.picker.model_sel;
         let mut style = normal;
@@ -603,7 +683,15 @@ pub fn render_with_hit(
         let marker = if is_current { "✓ " } else { "  " };
         let meta_w = meta.chars().count();
         let name_w = list_w.saturating_sub(meta_w + 1);
-        let line = format!("{}{}", pad(&format!("{marker}{name}"), name_w), if meta.is_empty() { String::new() } else { format!(" {meta}") });
+        let line = format!(
+            "{}{}",
+            pad(&format!("{marker}{name}"), name_w),
+            if meta.is_empty() {
+                String::new()
+            } else {
+                format!(" {meta}")
+            }
+        );
         put(buf, right_x, y, list_w, &line, style, icons);
         hit.hitmap.record(
             Rect::new(right_x, y, list_w as u16, 1),
@@ -612,7 +700,15 @@ pub fn render_with_hit(
     }
     if rows.is_empty() {
         let msg = empty_message(ui);
-        put(buf, right_x, list_top, right_w, &format!(" {msg}"), dim, icons);
+        put(
+            buf,
+            right_x,
+            list_top,
+            right_w,
+            &format!(" {msg}"),
+            dim,
+            icons,
+        );
     }
     hit.overlay_area = Rect::new(right_x, list_top, right_w as u16, visible as u16);
     if right_w > 0 && visible > 0 {
@@ -640,7 +736,11 @@ pub fn render_with_hit(
                 parts.push(format!("context {} tokens", fmt_context(c)));
             }
             if let (Some(a), Some(b)) = (info.price_in_per_mtok, info.price_out_per_mtok) {
-                parts.push(format!("{} in / {} out per 1M tokens", fmt_price(a), fmt_price(b)));
+                parts.push(format!(
+                    "{} in / {} out per 1M tokens",
+                    fmt_price(a),
+                    fmt_price(b)
+                ));
             }
             if parts.len() == 1 {
                 parts.push("no further metadata listed".to_owned());
@@ -648,11 +748,22 @@ pub fn render_with_hit(
             parts.join(" · ")
         }
         Some(RightRow::Custom { provider, id }) => {
-            format!("Use \"{id}\" on {} without checking the provider's list", ui.label_of(provider))
+            format!(
+                "Use \"{id}\" on {} without checking the provider's list",
+                ui.label_of(provider)
+            )
         }
         None => String::new(),
     };
-    put(buf, area.x, detail_y, w, &format!(" {detail}"), Style::default().fg(palette.muted).bg(palette.bg), icons);
+    put(
+        buf,
+        area.x,
+        detail_y,
+        w,
+        &format!(" {detail}"),
+        Style::default().fg(palette.muted).bg(palette.bg),
+        icons,
+    );
 
     let footer = if w >= 78 {
         " ⏎ select · ↑/↓ · type to search · Tab providers · ^R refresh · ⎋ close"
@@ -672,7 +783,9 @@ fn empty_message(ui: &CatalogUi) -> String {
     };
     let label = ui.label_of(&id);
     match ui.provider(&id) {
-        Some(p) if !p.configured() => format!("No API key for {label}. Press ⏎ on the provider to add one."),
+        Some(p) if !p.configured() => {
+            format!("No API key for {label}. Press ⏎ on the provider to add one.")
+        }
         _ => match ui.models.get(&id) {
             Some(e) if e.refreshing => "Loading models…".to_owned(),
             Some(e) => match &e.error {

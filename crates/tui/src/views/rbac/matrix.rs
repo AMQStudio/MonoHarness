@@ -331,8 +331,10 @@ pub(super) fn cycle_role_approval(
 /// (`guest`/`member`/`trusted`/`admin`/`owner`); templates cannot be deleted.
 pub(super) fn is_tier_template_role(name: &str, def: &RoleDefinition) -> bool {
     let lower = name.to_lowercase();
-    matches!(lower.as_str(), "guest" | "member" | "trusted" | "admin" | "owner")
-        && def.base.as_str() == lower
+    matches!(
+        lower.as_str(),
+        "guest" | "member" | "trusted" | "admin" | "owner"
+    ) && def.base.as_str() == lower
 }
 
 pub(super) fn delete_role_with_confirm(
@@ -361,8 +363,18 @@ pub(super) fn delete_role_with_confirm(
     toast(format!("Press d again to delete '{role_name}'"), false)
 }
 
-fn verdict(allowed: bool, hold: bool, status_label: &'static str, detail: String) -> InspectorVerdict {
-    InspectorVerdict { allowed, hold, status_label, detail }
+fn verdict(
+    allowed: bool,
+    hold: bool,
+    status_label: &'static str,
+    detail: String,
+) -> InspectorVerdict {
+    InspectorVerdict {
+        allowed,
+        hold,
+        status_label,
+        detail,
+    }
 }
 
 /// Evaluates `cap` for `role_name` by calling [`RbacConfig::evaluate`] directly.
@@ -373,17 +385,32 @@ pub fn evaluate_inspector(
     cap: Option<&CapabilityEntry>,
 ) -> InspectorVerdict {
     let Some(cap) = cap else {
-        return verdict(false, false, "INFO", format!("Role '{role_name}' selected — choose a capability"));
+        return verdict(
+            false,
+            false,
+            "INFO",
+            format!("Role '{role_name}' selected — choose a capability"),
+        );
     };
-    let (actor, owner) = (ActorId::new("__rbac_insp_actor__"), ActorId::new("__rbac_insp_owner__"));
+    let (actor, owner) = (
+        ActorId::new("__rbac_insp_actor__"),
+        ActorId::new("__rbac_insp_owner__"),
+    );
     let mut cfg = rbac.clone();
     cfg.fallback_role = None;
     cfg.actor_roles.clear();
-    cfg.actor_roles.insert(actor.clone(), vec![role_name.into()]);
+    cfg.actor_roles
+        .insert(actor.clone(), vec![role_name.into()]);
     match cfg.evaluate(&actor, &owner, None, &cap.id) {
         RbacDecision::Allow => {
-            let pat = rbac.roles.get(role_name).and_then(|r| r.allow.iter().find(|p| matches_pattern(p, &cap.id)));
-            let d = pat.map_or_else(|| format!("permitted by '{role_name}' tier base"), |p| format!("matched allow '{p}' on '{role_name}'"));
+            let pat = rbac
+                .roles
+                .get(role_name)
+                .and_then(|r| r.allow.iter().find(|p| matches_pattern(p, &cap.id)));
+            let d = pat.map_or_else(
+                || format!("permitted by '{role_name}' tier base"),
+                |p| format!("matched allow '{p}' on '{role_name}'"),
+            );
             verdict(true, false, "ALLOWED", d)
         }
         RbacDecision::Hold { reason } => verdict(true, true, "ALLOWED (HOLD)", reason),

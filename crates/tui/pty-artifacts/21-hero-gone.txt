@@ -1,4 +1,4 @@
-                                                                                                       hi hero check
+                                                                     Ada yang ingin kamu bereskan dulu?hi hero check
 
  Provider not configured yet. Open /settings -> Providers to set model_api_key.
 

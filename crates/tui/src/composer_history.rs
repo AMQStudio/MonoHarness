@@ -57,7 +57,10 @@ impl HistorySearch {
 
     /// `Ctrl+R` again: the next older match (stays on the oldest one).
     pub fn older(&mut self, history: &[String]) {
-        let next = HistorySearch { skip: self.skip + 1, ..self.clone() };
+        let next = HistorySearch {
+            skip: self.skip + 1,
+            ..self.clone()
+        };
         if next.matched(history).is_some() {
             self.skip += 1;
         }
@@ -67,7 +70,9 @@ impl HistorySearch {
 /// Where the external-editor draft lives: `<data_dir>/cache/` (never `/tmp`).
 #[must_use]
 pub fn editor_draft_path(data_dir: &Path) -> PathBuf {
-    data_dir.join("cache").join(format!("draft-{}.md", std::process::id()))
+    data_dir
+        .join("cache")
+        .join(format!("draft-{}.md", std::process::id()))
 }
 
 /// Editor command from `$VISUAL`, else `$EDITOR`.
@@ -89,9 +94,11 @@ pub fn editor_command(visual: Option<&str>, editor: Option<&str>) -> Option<Stri
 pub fn run_external_editor(editor: &str, path: &Path, draft: &str) -> Result<String, String> {
     use std::os::unix::fs::PermissionsExt;
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create '{}': {e}", dir.display()))?;
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("cannot create '{}': {e}", dir.display()))?;
     }
-    std::fs::write(path, format!("{draft}\n")).map_err(|e| format!("cannot write '{}': {e}", path.display()))?;
+    std::fs::write(path, format!("{draft}\n"))
+        .map_err(|e| format!("cannot write '{}': {e}", path.display()))?;
     let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     let status = Command::new("sh")
         .arg("-c")
@@ -104,7 +111,8 @@ pub fn run_external_editor(editor: &str, path: &Path, draft: &str) -> Result<Str
         let _ = std::fs::remove_file(path);
         return Err(format!("'{editor}' exited with {status}"));
     }
-    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read the edited draft: {e}"))?;
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("cannot read the edited draft: {e}"))?;
     let _ = std::fs::remove_file(path);
     // Editors add a final newline; the composer does not want one.
     Ok(text.strip_suffix('\n').unwrap_or(&text).to_owned())
@@ -122,7 +130,11 @@ mod tests {
     fn finds_older_messages_and_walks_back() {
         let h = hist();
         let mut s = HistorySearch::start("draft");
-        assert_eq!(s.preview(&h), Some("alpine skiing"), "empty query: newest first");
+        assert_eq!(
+            s.preview(&h),
+            Some("alpine skiing"),
+            "empty query: newest first"
+        );
         for c in "alp".chars() {
             s.push(c);
         }
@@ -132,7 +144,11 @@ mod tests {
         s.older(&h);
         assert_eq!(s.preview(&h), Some("alpha"), "stays on the oldest match");
         s.push('h');
-        assert_eq!(s.preview(&h), Some("alpha"), "typing restarts from the newest match");
+        assert_eq!(
+            s.preview(&h),
+            Some("alpha"),
+            "typing restarts from the newest match"
+        );
         s.push('z');
         assert_eq!(s.preview(&h), None);
         assert_eq!(s.saved_text, "draft");
@@ -140,15 +156,26 @@ mod tests {
 
     #[test]
     fn editor_prefers_visual_and_skips_blank() {
-        assert_eq!(editor_command(Some("code -w"), Some("vi")).as_deref(), Some("code -w"));
-        assert_eq!(editor_command(Some("  "), Some("vi")).as_deref(), Some("vi"));
+        assert_eq!(
+            editor_command(Some("code -w"), Some("vi")).as_deref(),
+            Some("code -w")
+        );
+        assert_eq!(
+            editor_command(Some("  "), Some("vi")).as_deref(),
+            Some("vi")
+        );
         assert_eq!(editor_command(None, None), None);
     }
 
     #[test]
     fn script_editor_appends_a_line() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = { let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tui-unit-tests"); std::fs::create_dir_all(&base).unwrap(); base.join(format!("ed-{}", std::process::id())) };
+        let dir = {
+            let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/tui-unit-tests");
+            std::fs::create_dir_all(&base).unwrap();
+            base.join(format!("ed-{}", std::process::id()))
+        };
         std::fs::create_dir_all(&dir).unwrap();
         let script = dir.join("ed.sh");
         std::fs::write(&script, "#!/bin/sh\nprintf 'appended line\\n' >> \"$1\"\n").unwrap();

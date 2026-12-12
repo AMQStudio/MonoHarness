@@ -28,7 +28,10 @@ pub enum KeyPhase {
     #[default]
     Editing,
     Testing,
-    Done { ok: bool, message: String },
+    Done {
+        ok: bool,
+        message: String,
+    },
 }
 
 /// The key page for one provider.
@@ -137,11 +140,15 @@ impl CatalogUi {
                 self.login.off = scroll_window(self.login.sel, self.login.off, self.rows(), total);
             }
             KeyCode::PageUp if total > 0 => {
-                self.login.sel = self.login.sel.saturating_sub(self.rows().saturating_sub(1).max(1));
+                self.login.sel = self
+                    .login
+                    .sel
+                    .saturating_sub(self.rows().saturating_sub(1).max(1));
                 self.login.off = scroll_window(self.login.sel, self.login.off, self.rows(), total);
             }
             KeyCode::PageDown if total > 0 => {
-                self.login.sel = (self.login.sel + self.rows().saturating_sub(1).max(1)).min(total - 1);
+                self.login.sel =
+                    (self.login.sel + self.rows().saturating_sub(1).max(1)).min(total - 1);
                 self.login.off = scroll_window(self.login.sel, self.login.off, self.rows(), total);
             }
             KeyCode::Char('n') if ctrl => {
@@ -182,7 +189,10 @@ impl CatalogUi {
         if f.busy {
             return;
         }
-        for c in raw.chars().filter(|c| !c.is_control() && !c.is_whitespace()) {
+        for c in raw
+            .chars()
+            .filter(|c| !c.is_control() && !c.is_whitespace())
+        {
             match f.field {
                 0 if f.name.chars().count() < 64 => f.name.push(c),
                 1 if f.base_url.chars().count() < 300 => f.base_url.push(c),
@@ -244,10 +254,14 @@ impl CatalogUi {
         let name = self.custom.name.trim().to_owned();
         let base = self.custom.base_url.trim().trim_end_matches('/').to_owned();
         let name_ok = !name.is_empty()
-            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
         let err = if !name_ok {
             Some("Name: letters, digits, '-' and '_' only.".to_owned())
-        } else if monoharness_reason::model::catalog::entries().iter().any(|e| e.id == name)
+        } else if monoharness_reason::model::catalog::entries()
+            .iter()
+            .any(|e| e.id == name)
             || self.providers.iter().any(|p| p.id == name)
         {
             Some(format!("A provider named '{name}' already exists."))
@@ -289,7 +303,10 @@ impl CatalogUi {
         if matches!(e.phase, KeyPhase::Done { .. }) {
             e.phase = KeyPhase::Editing;
         }
-        for c in raw.chars().filter(|c| !c.is_control() && !c.is_whitespace()) {
+        for c in raw
+            .chars()
+            .filter(|c| !c.is_control() && !c.is_whitespace())
+        {
             if e.buffer.chars().count() < MAX_KEY_CHARS {
                 e.buffer.push(c);
             }
@@ -342,7 +359,8 @@ impl CatalogUi {
             }
             KeyCode::Char('s') if ctrl => {
                 let e = &mut self.login.entry;
-                if (e.buffer.trim().is_empty() && !keyless) || matches!(e.phase, KeyPhase::Testing) {
+                if (e.buffer.trim().is_empty() && !keyless) || matches!(e.phase, KeyPhase::Testing)
+                {
                     return Vec::new();
                 }
                 e.phase = KeyPhase::Testing;
@@ -387,11 +405,20 @@ impl CatalogUi {
             Ok(v) if v.get("ok").and_then(Value::as_bool) == Some(true) => {
                 let n = v.get("model_count").and_then(Value::as_u64).unwrap_or(0);
                 let ms = v.get("latency_ms").and_then(Value::as_u64).unwrap_or(0);
-                (true, format!("Connected: {n} models, {ms} ms. Saving the key..."))
+                (
+                    true,
+                    format!("Connected: {n} models, {ms} ms. Saving the key..."),
+                )
             }
             Ok(v) => {
-                let err = v.get("error").and_then(Value::as_str).unwrap_or("connection failed");
-                (false, format!("Test failed: {err}. Ctrl+S saves the key anyway."))
+                let err = v
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("connection failed");
+                (
+                    false,
+                    format!("Test failed: {err}. Ctrl+S saves the key anyway."),
+                )
             }
             Err(e) => (false, format!("Test failed: {e}")),
         };
@@ -416,7 +443,10 @@ impl CatalogUi {
                     e.buffer.clear();
                     e.saved = true;
                     let prev = match &e.phase {
-                        KeyPhase::Done { message, .. } => message.trim_end_matches("Saving the key...").trim().to_owned(),
+                        KeyPhase::Done { message, .. } => message
+                            .trim_end_matches("Saving the key...")
+                            .trim()
+                            .to_owned(),
                         _ => String::new(),
                     };
                     e.phase = KeyPhase::Done {
@@ -442,7 +472,13 @@ impl CatalogUi {
 }
 
 /// Draws the provider list.
-pub fn render_list(area: Rect, buf: &mut Buffer, ui: &CatalogUi, palette: &ThemePalette, icons: IconMode) {
+pub fn render_list(
+    area: Rect,
+    buf: &mut Buffer,
+    ui: &CatalogUi,
+    palette: &ThemePalette,
+    icons: IconMode,
+) {
     let w = area.width as usize;
     title_bar(area, buf, " Providers   API keys", palette, icons);
     let search = format!(" Search: {}▏", ui.login.search);
@@ -464,7 +500,11 @@ pub fn render_list(area: Rect, buf: &mut Buffer, ui: &CatalogUi, palette: &Theme
         let y = list_top + i as u16;
         let (dot, state, fg) = if p.keyless && !p.key_set {
             if p.logged_in {
-                ("●", "enabled (no key needed)".to_owned(), palette.status_green)
+                (
+                    "●",
+                    "enabled (no key needed)".to_owned(),
+                    palette.status_green,
+                )
             } else {
                 ("◌", "not enabled".to_owned(), palette.dim)
             }
@@ -504,7 +544,15 @@ pub fn render_list(area: Rect, buf: &mut Buffer, ui: &CatalogUi, palette: &Theme
         } else {
             " Loading providers…"
         };
-        put(buf, area.x, list_top, w, msg, Style::default().fg(palette.dim).bg(palette.bg), icons);
+        put(
+            buf,
+            area.x,
+            list_top,
+            w,
+            msg,
+            Style::default().fg(palette.dim).bg(palette.bg),
+            icons,
+        );
     }
     render_scrollbar(
         Rect::new(area.x + area.width - 1, list_top, 1, visible as u16),
@@ -514,11 +562,23 @@ pub fn render_list(area: Rect, buf: &mut Buffer, ui: &CatalogUi, palette: &Theme
         visible,
         palette,
     );
-    footer_bar(area, buf, " ⏎ set key / enable · ^N add custom provider · ↑/↓ · type to search · ⎋ close", palette, icons);
+    footer_bar(
+        area,
+        buf,
+        " ⏎ set key / enable · ^N add custom provider · ↑/↓ · type to search · ⎋ close",
+        palette,
+        icons,
+    );
 }
 
 /// Draws the key page.
-pub fn render_key_entry(area: Rect, buf: &mut Buffer, ui: &CatalogUi, palette: &ThemePalette, icons: IconMode) {
+pub fn render_key_entry(
+    area: Rect,
+    buf: &mut Buffer,
+    ui: &CatalogUi,
+    palette: &ThemePalette,
+    icons: IconMode,
+) {
     let w = area.width as usize;
     let e = &ui.login.entry;
     let label = ui.label_of(&e.provider);
@@ -528,7 +588,15 @@ pub fn render_key_entry(area: Rect, buf: &mut Buffer, ui: &CatalogUi, palette: &
     let normal = Style::default().fg(palette.fg).bg(palette.bg);
     let dim = Style::default().fg(palette.dim).bg(palette.bg);
     if let Some(choice) = &e.then {
-        put(buf, area.x, y, w, &format!(" Model to select afterwards: {}", choice.model), dim, icons);
+        put(
+            buf,
+            area.x,
+            y,
+            w,
+            &format!(" Model to select afterwards: {}", choice.model),
+            dim,
+            icons,
+        );
         y += 1;
     }
     y += 1;
@@ -540,7 +608,10 @@ pub fn render_key_entry(area: Rect, buf: &mut Buffer, ui: &CatalogUi, palette: &
         y,
         w,
         &format!(" Key: {dots}{}", if editing { "▏" } else { "" }),
-        Style::default().fg(palette.accent).bg(palette.bg).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(palette.accent)
+            .bg(palette.bg)
+            .add_modifier(Modifier::BOLD),
         icons,
     );
     y += 2;
@@ -566,7 +637,13 @@ pub fn render_key_entry(area: Rect, buf: &mut Buffer, ui: &CatalogUi, palette: &
     for (i, chunk) in wrap(&text, w).into_iter().take(4).enumerate() {
         put(buf, area.x, y + i as u16, w, &chunk, style, icons);
     }
-    footer_bar(area, buf, " ⏎ test & save · ^S save without test · ^U clear · ⎋ back", palette, icons);
+    footer_bar(
+        area,
+        buf,
+        " ⏎ test & save · ^S save without test · ^U clear · ⎋ back",
+        palette,
+        icons,
+    );
 }
 
 /// Greedy word wrap on display columns.
@@ -574,7 +651,11 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut cur = String::new();
     for word in text.split(' ') {
-        let add = if cur.is_empty() { word.to_owned() } else { format!("{cur} {word}") };
+        let add = if cur.is_empty() {
+            word.to_owned()
+        } else {
+            format!("{cur} {word}")
+        };
         if unicode_width::UnicodeWidthStr::width(add.as_str()) > width && !cur.is_empty() {
             lines.push(cur);
             cur = format!(" {word}");
@@ -589,12 +670,21 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 }
 
 /// Draws the "Add custom provider" form.
-pub fn render_custom_form(area: Rect, buf: &mut Buffer, ui: &CatalogUi, palette: &ThemePalette, icons: IconMode) {
+pub fn render_custom_form(
+    area: Rect,
+    buf: &mut Buffer,
+    ui: &CatalogUi,
+    palette: &ThemePalette,
+    icons: IconMode,
+) {
     let w = area.width as usize;
     let f = &ui.custom;
     title_bar(area, buf, " Add custom provider", palette, icons);
     let normal = Style::default().fg(palette.fg).bg(palette.bg);
-    let sel = Style::default().fg(palette.accent).bg(palette.bg).add_modifier(Modifier::BOLD);
+    let sel = Style::default()
+        .fg(palette.accent)
+        .bg(palette.bg)
+        .add_modifier(Modifier::BOLD);
     let dim = Style::default().fg(palette.dim).bg(palette.bg);
     let dots = "•".repeat(f.key_len().min(w.saturating_sub(16)));
     let lines = [
@@ -602,7 +692,11 @@ pub fn render_custom_form(area: Rect, buf: &mut Buffer, ui: &CatalogUi, palette:
         format!(" Base URL: {}", f.base_url),
         format!(
             " Dialect:  {} (Space toggles)",
-            if f.messages_api { "messages_api" } else { "openai_chat" }
+            if f.messages_api {
+                "messages_api"
+            } else {
+                "openai_chat"
+            }
         ),
         format!(" Key:      {dots}  (optional; empty = no key needed)"),
     ];
@@ -620,11 +714,33 @@ pub fn render_custom_form(area: Rect, buf: &mut Buffer, ui: &CatalogUi, palette:
     }
     let y = area.y + 11;
     if let Some(e) = &f.error {
-        put(buf, area.x, y, w, &format!(" ✗ {e}"), Style::default().fg(palette.status_red).bg(palette.bg), icons);
+        put(
+            buf,
+            area.x,
+            y,
+            w,
+            &format!(" ✗ {e}"),
+            Style::default().fg(palette.status_red).bg(palette.bg),
+            icons,
+        );
     } else if f.busy {
         put(buf, area.x, y, w, " Saving…", normal, icons);
     } else {
-        put(buf, area.x, y, w, " The key is stored only for this provider (secrets.toml, mode 0600).", dim, icons);
+        put(
+            buf,
+            area.x,
+            y,
+            w,
+            " The key is stored only for this provider (secrets.toml, mode 0600).",
+            dim,
+            icons,
+        );
     }
-    footer_bar(area, buf, " Tab next field · ⏎ next / save · ^S save · ⎋ back", palette, icons);
+    footer_bar(
+        area,
+        buf,
+        " Tab next field · ⏎ next / save · ^S save · ⎋ back",
+        palette,
+        icons,
+    );
 }

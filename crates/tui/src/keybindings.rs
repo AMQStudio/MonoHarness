@@ -22,53 +22,233 @@ pub struct ActionDef {
     pub rebindable: bool,
 }
 
-const fn a(id: &'static str, screen: &'static str, default_key: &'static str, description: &'static str, rebindable: bool) -> ActionDef {
-    ActionDef { id, screen, default_key, description, rebindable }
+const fn a(
+    id: &'static str,
+    screen: &'static str,
+    default_key: &'static str,
+    description: &'static str,
+    rebindable: bool,
+) -> ActionDef {
+    ActionDef {
+        id,
+        screen,
+        default_key,
+        description,
+        rebindable,
+    }
 }
 
 /// The action table.
 pub const ACTIONS: &[ActionDef] = &[
-    a("ui.help", "global", "f1", "Show this key list (also `?` on an empty composer)", true),
-    a("ui.palette", "global", "ctrl+k", "Command palette: commands, settings, chats", true),
+    a(
+        "ui.help",
+        "global",
+        "f1",
+        "Show this key list (also `?` on an empty composer)",
+        true,
+    ),
+    a(
+        "ui.palette",
+        "global",
+        "ctrl+k",
+        "Command palette: commands, settings, chats",
+        true,
+    ),
     a("ui.sidebar", "global", "ctrl+b", "Toggle the sidebar", true),
-    a("app.reset_display", "global", "alt+l", "Clear and repaint the terminal", true),
-    a("app.suspend", "global", "ctrl+z", "Suspend to the shell", true),
-    a("app.quit", "global", "ctrl+c", "Clear a draft; quit when empty (Ctrl+Q)", false),
+    a(
+        "app.reset_display",
+        "global",
+        "alt+l",
+        "Clear and repaint the terminal",
+        true,
+    ),
+    a(
+        "app.suspend",
+        "global",
+        "ctrl+z",
+        "Suspend to the shell",
+        true,
+    ),
+    a(
+        "app.quit",
+        "global",
+        "ctrl+c",
+        "Clear a draft; quit when empty (Ctrl+Q)",
+        false,
+    ),
     a("chat.send", "chat", "enter", "Send the message", false),
-    a("chat.newline", "chat", "shift+enter", "Insert a newline", false),
+    a(
+        "chat.newline",
+        "chat",
+        "shift+enter",
+        "Insert a newline",
+        false,
+    ),
     a("chat.clear", "chat", "esc", "Clear the composer", false),
-    a("chat.paste", "chat", "ctrl+v", "Paste text or an image", false),
-    a("chat.slash", "chat", "/", "Open the command menu (Tab completes, PgUp/PgDn page)", false),
-    a("chat.unqueue", "chat", "alt+up", "Pull the last queued message back", false),
-    a("chat.interrupt", "chat", "esc esc", "Interrupt the running turn (Esc, Esc)", false),
-    a("chat.retry", "chat", "f5", "Retry a failed or interrupted turn (F5, Alt+R)", false),
-    a("chat.retry_boot", "chat", "ctrl+r", "Config-error banner: retry the boot", false),
-    a("chat.history_search", "chat", "ctrl+r", "Search sent-message history (Enter, Esc)", false),
-    a("chat.editor", "chat", "ctrl+g", "Edit the draft in $EDITOR", false),
-    a("chat.select_message", "chat", "ctrl+up", "Select a message (Ctrl+Up/Down; c q w)", false),
-    a("chat.what_happened", "chat", "ctrl+o", "Expand the what-happened summary", false),
-    a("chat.find", "chat", "ctrl+f", "Filter this chat's messages", false),
-    a("chat.restore_draft", "chat", "up", "Restore a cleared draft (Up when empty)", false),
-    a("settings.tabs", "settings", "left", "Previous / next tab (left, right)", false),
-    a("settings.sections", "settings", "tab", "Jump to the next section", false),
-    a("settings.edit", "settings", "enter", "Edit the selected row (Space toggles)", false),
-    a("settings.back", "settings", "esc", "Back one level: editor, sub-page, search, overlay", false),
-    a("settings.search", "settings", "type", "Type to filter rows", false),
-    a("list.move", "list", "up", "Move the selection (up, down, PgUp, PgDn)", false),
-    a("list.pick", "list", "enter", "Pick the highlighted entry", false),
+    a(
+        "chat.paste",
+        "chat",
+        "ctrl+v",
+        "Paste text or an image",
+        false,
+    ),
+    a(
+        "chat.slash",
+        "chat",
+        "/",
+        "Open the command menu (Tab completes, PgUp/PgDn page)",
+        false,
+    ),
+    a(
+        "chat.unqueue",
+        "chat",
+        "alt+up",
+        "Pull the last queued message back",
+        false,
+    ),
+    a(
+        "chat.interrupt",
+        "chat",
+        "esc esc",
+        "Interrupt the running turn (Esc, Esc)",
+        false,
+    ),
+    a(
+        "chat.retry",
+        "chat",
+        "f5",
+        "Retry a failed or interrupted turn (F5, Alt+R)",
+        false,
+    ),
+    a(
+        "chat.retry_boot",
+        "chat",
+        "ctrl+r",
+        "Config-error banner: retry the boot",
+        false,
+    ),
+    a(
+        "chat.history_search",
+        "chat",
+        "ctrl+r",
+        "Search sent-message history (Enter, Esc)",
+        false,
+    ),
+    a(
+        "chat.editor",
+        "chat",
+        "ctrl+g",
+        "Edit the draft in $EDITOR",
+        false,
+    ),
+    a(
+        "chat.select_message",
+        "chat",
+        "ctrl+up",
+        "Select a message (Ctrl+Up/Down; c q w)",
+        false,
+    ),
+    a(
+        "chat.what_happened",
+        "chat",
+        "ctrl+o",
+        "Expand the what-happened summary",
+        false,
+    ),
+    a(
+        "chat.find",
+        "chat",
+        "ctrl+f",
+        "Filter this chat's messages",
+        false,
+    ),
+    a(
+        "chat.restore_draft",
+        "chat",
+        "up",
+        "Restore a cleared draft (Up when empty)",
+        false,
+    ),
+    a(
+        "settings.tabs",
+        "settings",
+        "left",
+        "Previous / next tab (left, right)",
+        false,
+    ),
+    a(
+        "settings.sections",
+        "settings",
+        "tab",
+        "Jump to the next section",
+        false,
+    ),
+    a(
+        "settings.edit",
+        "settings",
+        "enter",
+        "Edit the selected row (Space toggles)",
+        false,
+    ),
+    a(
+        "settings.back",
+        "settings",
+        "esc",
+        "Back one level: editor, sub-page, search, overlay",
+        false,
+    ),
+    a(
+        "settings.search",
+        "settings",
+        "type",
+        "Type to filter rows",
+        false,
+    ),
+    a(
+        "list.move",
+        "list",
+        "up",
+        "Move the selection (up, down, PgUp, PgDn)",
+        false,
+    ),
+    a(
+        "list.pick",
+        "list",
+        "enter",
+        "Pick the highlighted entry",
+        false,
+    ),
     a("list.search", "list", "type", "Type to search", false),
     a("editor.add", "editor", "a", "Add an item", false),
-    a("editor.delete", "editor", "d", "Delete the selected item", false),
-    a("editor.reorder", "editor", "alt+up", "Move the item up or down (Alt+Up / Alt+Down, K / J)", false),
-    a("editor.reveal", "editor", "ctrl+r", "Reveal or hide a secret while typing", false),
+    a(
+        "editor.delete",
+        "editor",
+        "d",
+        "Delete the selected item",
+        false,
+    ),
+    a(
+        "editor.reorder",
+        "editor",
+        "alt+up",
+        "Move the item up or down (Alt+Up / Alt+Down, K / J)",
+        false,
+    ),
+    a(
+        "editor.reveal",
+        "editor",
+        "ctrl+r",
+        "Reveal or hide a secret while typing",
+        false,
+    ),
 ];
 
 /// The fixed (not rebindable) chat shortcut that already uses `key`: global keys must not shadow
 /// the composer and conversation shortcuts.
 fn fixed_chat_clash(key: Key) -> Option<&'static ActionDef> {
-    ACTIONS
-        .iter()
-        .find(|o| o.screen == "chat" && !o.rebindable && parse_key(o.default_key).is_some_and(|k| k == key))
+    ACTIONS.iter().find(|o| {
+        o.screen == "chat" && !o.rebindable && parse_key(o.default_key).is_some_and(|k| k == key)
+    })
 }
 
 /// A parsed key.
@@ -86,7 +266,11 @@ pub fn parse_key(raw: &str) -> Option<Key> {
         return None;
     }
     let mut mods = KeyModifiers::NONE;
-    let parts: Vec<&str> = if lower == "+" { vec!["+"] } else { lower.split('+').collect() };
+    let parts: Vec<&str> = if lower == "+" {
+        vec!["+"]
+    } else {
+        lower.split('+').collect()
+    };
     let (last, mod_parts) = parts.split_last()?;
     for m in mod_parts {
         mods |= match *m {
@@ -178,7 +362,9 @@ impl KeyMap {
         let table = match raw.parse::<toml_edit::DocumentMut>() {
             Ok(t) => t,
             Err(e) => {
-                map.warnings.push(format!("keybindings.toml is not valid TOML, using defaults: {e}"));
+                map.warnings.push(format!(
+                    "keybindings.toml is not valid TOML, using defaults: {e}"
+                ));
                 return map;
             }
         };
@@ -186,26 +372,36 @@ impl KeyMap {
         for (id, item) in table.iter() {
             let val = item.as_str();
             let Some(def) = ACTIONS.iter().find(|d| d.id == id) else {
-                map.warnings.push(format!("keybindings.toml: unknown action '{id}' ignored"));
+                map.warnings
+                    .push(format!("keybindings.toml: unknown action '{id}' ignored"));
                 continue;
             };
             let Some(key_str) = val else {
-                map.warnings.push(format!("keybindings.toml: '{id}' must be a key string"));
+                map.warnings
+                    .push(format!("keybindings.toml: '{id}' must be a key string"));
                 continue;
             };
             if !def.rebindable {
-                map.warnings.push(format!("keybindings.toml: '{id}' is fixed and cannot be rebound"));
+                map.warnings.push(format!(
+                    "keybindings.toml: '{id}' is fixed and cannot be rebound"
+                ));
                 continue;
             }
             let Some(new_key) = parse_key(key_str) else {
-                map.warnings.push(format!("keybindings.toml: '{id}' has an unknown key '{key_str}'"));
+                map.warnings.push(format!(
+                    "keybindings.toml: '{id}' has an unknown key '{key_str}'"
+                ));
                 continue;
             };
             // Conflict: another global action already uses this key.
             let clash = ACTIONS.iter().find(|o| {
                 o.id != id
                     && o.screen == "global"
-                    && map.bindings.get(o.id).and_then(|k| parse_key(k)).is_some_and(|k| k == new_key)
+                    && map
+                        .bindings
+                        .get(o.id)
+                        .and_then(|k| parse_key(k))
+                        .is_some_and(|k| k == new_key)
             });
             if let Some(other) = clash.or_else(|| fixed_chat_clash(new_key)) {
                 map.warnings.push(format!(
@@ -214,7 +410,8 @@ impl KeyMap {
                 ));
                 continue;
             }
-            map.bindings.insert(id.to_owned(), key_str.trim().to_lowercase());
+            map.bindings
+                .insert(id.to_owned(), key_str.trim().to_lowercase());
         }
         map
     }
@@ -234,7 +431,12 @@ impl KeyMap {
         self.bindings
             .get(id)
             .cloned()
-            .or_else(|| ACTIONS.iter().find(|d| d.id == id).map(|d| d.default_key.to_owned()))
+            .or_else(|| {
+                ACTIONS
+                    .iter()
+                    .find(|d| d.id == id)
+                    .map(|d| d.default_key.to_owned())
+            })
             .unwrap_or_default()
     }
 
@@ -247,11 +449,15 @@ impl KeyMap {
     /// Rebinds `id`; refuses unknown/fixed actions, unparseable keys and keys another global
     /// action uses.
     pub fn set(&mut self, id: &str, key: &str) -> Result<(), String> {
-        let def = ACTIONS.iter().find(|d| d.id == id).ok_or_else(|| format!("unknown action '{id}'"))?;
+        let def = ACTIONS
+            .iter()
+            .find(|d| d.id == id)
+            .ok_or_else(|| format!("unknown action '{id}'"))?;
         if !def.rebindable {
             return Err(format!("'{id}' is fixed and cannot be rebound"));
         }
-        let parsed = parse_key(key).ok_or_else(|| format!("'{key}' is not a key (examples: ctrl+k, alt+l, f2)"))?;
+        let parsed = parse_key(key)
+            .ok_or_else(|| format!("'{key}' is not a key (examples: ctrl+k, alt+l, f2)"))?;
         if let Some(other) = ACTIONS
             .iter()
             .find(|o| {
@@ -263,14 +469,16 @@ impl KeyMap {
         {
             return Err(format!("'{key}' is already bound to '{}'", other.id));
         }
-        self.bindings.insert(id.to_owned(), key.trim().to_lowercase());
+        self.bindings
+            .insert(id.to_owned(), key.trim().to_lowercase());
         Ok(())
     }
 
     /// Restores the default key of `id`.
     pub fn reset(&mut self, id: &str) {
         if let Some(d) = ACTIONS.iter().find(|d| d.id == id) {
-            self.bindings.insert(id.to_owned(), d.default_key.to_owned());
+            self.bindings
+                .insert(id.to_owned(), d.default_key.to_owned());
         }
     }
 
@@ -286,7 +494,9 @@ impl KeyMap {
 
     /// Writes the overrides (keys that differ from the defaults) to `path`.
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        let mut out = String::from("# MonoHarness key bindings: action id = key. Delete a line to restore the default.\n");
+        let mut out = String::from(
+            "# MonoHarness key bindings: action id = key. Delete a line to restore the default.\n",
+        );
         for d in ACTIONS.iter().filter(|d| d.rebindable) {
             let k = self.key_of(d.id);
             if k != d.default_key {
@@ -310,7 +520,9 @@ impl KeyMap {
                 other if other.chars().count() == 1 => other.to_uppercase(),
                 other => {
                     let mut c = other.chars();
-                    c.next().map_or_else(String::new, |f| f.to_uppercase().collect::<String>() + c.as_str())
+                    c.next().map_or_else(String::new, |f| {
+                        f.to_uppercase().collect::<String>() + c.as_str()
+                    })
                 }
             })
             .collect::<Vec<_>>()
@@ -324,7 +536,13 @@ mod tests {
 
     #[test]
     fn parses_keys() {
-        assert_eq!(parse_key("ctrl+k"), Some(Key { code: KeyCode::Char('k'), mods: KeyModifiers::CONTROL }));
+        assert_eq!(
+            parse_key("ctrl+k"),
+            Some(Key {
+                code: KeyCode::Char('k'),
+                mods: KeyModifiers::CONTROL
+            })
+        );
         assert_eq!(parse_key("F1").map(|k| k.code), Some(KeyCode::F(1)));
         assert_eq!(parse_key("shift+tab").map(|k| k.code), Some(KeyCode::Tab));
         assert!(parse_key("ctrl+").is_none());
@@ -336,15 +554,27 @@ mod tests {
         let m = KeyMap::from_toml("\"ui.palette\" = \"ctrl+b\"\n");
         assert_eq!(m.key_of("ui.palette"), "ctrl+k");
         assert_eq!(m.warnings.len(), 1);
-        assert!(m.warnings[0].contains("ui.palette") && m.warnings[0].contains("ui.sidebar"), "{:?}", m.warnings);
+        assert!(
+            m.warnings[0].contains("ui.palette") && m.warnings[0].contains("ui.sidebar"),
+            "{:?}",
+            m.warnings
+        );
     }
 
     #[test]
     fn rebinding_and_unknown_ids() {
-        let m = KeyMap::from_toml("\"ui.palette\" = \"ctrl+p\"\n\"nope\" = \"f5\"\n\"app.quit\" = \"f9\"\n");
+        let m = KeyMap::from_toml(
+            "\"ui.palette\" = \"ctrl+p\"\n\"nope\" = \"f5\"\n\"app.quit\" = \"f9\"\n",
+        );
         assert_eq!(m.key_of("ui.palette"), "ctrl+p");
-        assert!(m.matches("ui.palette", &KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL)));
-        assert!(!m.matches("ui.palette", &KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL)));
+        assert!(m.matches(
+            "ui.palette",
+            &KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL)
+        ));
+        assert!(!m.matches(
+            "ui.palette",
+            &KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL)
+        ));
         assert_eq!(m.warnings.len(), 2, "{:?}", m.warnings);
     }
 

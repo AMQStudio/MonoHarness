@@ -1,4 +1,4 @@
- + Mono  •                   │                                                                         hi hero check
+ + Mono  •                   │                                       Ada yang ingin kamu bereskan dulu?hi hero check
  ────────────────────────────│                                                       ✓ Renamed & locked chat: Third
  » CHATS                     │ Provider not configured yet. Open /settings -> Providers to set model_api_key.
  › New Chat                  │

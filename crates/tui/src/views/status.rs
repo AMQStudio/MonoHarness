@@ -19,7 +19,6 @@ pub fn request() -> GovRequest {
     GovRequest::new(GovTag::Status, "status", &json!({}))
 }
 
-
 fn s(v: &Value, ptr: &str) -> String {
     match v.pointer(ptr) {
         Some(Value::String(x)) => x.clone(),
@@ -63,7 +62,14 @@ impl StatusView {
             rows.push(Row::new("Gateway", Tone::Head));
             rows.push(kv("owner pid", s(v, "/owner/pid")));
             rows.push(kv("mode", s(v, "/owner/mode")));
-            rows.push(kv("this TUI", if self.link.is_empty() { "-".to_owned() } else { self.link.clone() }));
+            rows.push(kv(
+                "this TUI",
+                if self.link.is_empty() {
+                    "-".to_owned()
+                } else {
+                    self.link.clone()
+                },
+            ));
             rows.push(kv("data dir", s(v, "/data_dir")));
             rows.push(kv("lock", s(v, "/lock_path")));
             rows.push(Row::new("Model", Tone::Head));
@@ -72,14 +78,27 @@ impl StatusView {
             rows.push(kv("embedder", s(v, "/embedder")));
             rows.push(Row::new("Load", Tone::Head));
             rows.push(kv("queue depth", s(v, "/queue_depth")));
-            let used = v.pointer("/budget/used").and_then(Value::as_u64).unwrap_or(0);
-            let limit = v.pointer("/budget/limit").and_then(Value::as_u64).unwrap_or(0);
+            let used = v
+                .pointer("/budget/used")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let limit = v
+                .pointer("/budget/limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
             rows.push(kv(
                 "budget",
-                format!("{used} used / {} left (limit {limit})", limit.saturating_sub(used)),
+                format!(
+                    "{used} used / {} left (limit {limit})",
+                    limit.saturating_sub(used)
+                ),
             ));
             rows.push(Row::new("Plugins", Tone::Head));
-            let plugins = v.get("plugins").and_then(Value::as_array).cloned().unwrap_or_default();
+            let plugins = v
+                .get("plugins")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
             if plugins.is_empty() {
                 rows.push(Row::new("  none", Tone::Dim));
             }
@@ -90,8 +109,15 @@ impl StatusView {
                     "failed" => Tone::Bad,
                     _ => Tone::Dim,
                 };
-                let reason = p.get("reason").and_then(Value::as_str).map(|r| format!(" ({r})")).unwrap_or_default();
-                rows.push(Row::new(format!("  {:<14} {state}{reason}", s(p, "/id")), tone));
+                let reason = p
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .map(|r| format!(" ({r})"))
+                    .unwrap_or_default();
+                rows.push(Row::new(
+                    format!("  {:<14} {state}{reason}", s(p, "/id")),
+                    tone,
+                ));
             }
         }
         ViewModel {
