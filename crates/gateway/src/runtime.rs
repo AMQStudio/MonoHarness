@@ -859,13 +859,35 @@ impl GatewayHandle {
     pub async fn shutdown(&self) {
         self.router.shutdown_all(self.shutdown_grace_ms).await;
         let (tx, rx) = oneshot::channel();
-        if self
-            .control_tx
-            .send(ControlCommand::Shutdown { reply: tx })
-            .await
-            .is_ok()
+        // Bounded real-time teardown: a wedged owner task must not hang
+        // lifecycle shutdown forever (diagnostic-logged, then proceed).
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            self.control_tx.send(ControlCommand::Shutdown { reply: tx }),
+        )
+        .await
         {
-            let _ = rx.await;
+            Ok(Ok(())) => {
+                if tokio::time::timeout(std::time::Duration::from_secs(2), rx)
+                    .await
+                    .is_err()
+                {
+                    self.diagnostics.log(
+                        self.clock.now(),
+                        LogLevel::Error,
+                        "gateway.shutdown",
+                        "owner task did not acknowledge shutdown within 2s",
+                    );
+                }
+            }
+            _ => {
+                self.diagnostics.log(
+                    self.clock.now(),
+                    LogLevel::Error,
+                    "gateway.shutdown",
+                    "failed to deliver shutdown control command within 2s",
+                );
+            }
         }
     }
 }
@@ -1169,7 +1191,12 @@ impl GatewayRuntime {
             cue_join.abort();
         }
         self.handle.shutdown().await;
-        if let Some(join) = self.owner_join.take() {
+        if let Some(mut join) = self.owner_join.take()
+            && tokio::time::timeout(std::time::Duration::from_secs(2), &mut join)
+                .await
+                .is_err()
+        {
+            join.abort();
             let _ = join.await;
         }
     }

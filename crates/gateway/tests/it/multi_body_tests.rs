@@ -8,15 +8,17 @@ use monoharness_gateway::{
 };
 use monoharness_protocol::{
     Action, ActionExecuteParams, ActionExecuteResult, ActionId, ActorId, Audience,
-    BodyDiscoverParams, BodyDiscoverResult, BodyId, CURRENT_PROTOCOL_VERSION,
-    CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash, OpaquePayload,
-    OriginActor, Percept, PerceptEmitParams, PlaceId, Receipt, ReceiptOutcome, RpcId, Taint,
-    TerminationReason, Time, Waist2Headers, Waist2Method, Waist2Request, Waist2Response,
+    BodyDiscoverParams, BodyDiscoverResult, BodyId, CURRENT_PROTOCOL_VERSION, CapabilityDescriptor,
+    CapabilityFlags, CapabilityId, CapabilitySchemaHash, OpaquePayload, OriginActor, Percept,
+    PerceptEmitParams, PlaceId, Receipt, ReceiptOutcome, RpcId, Taint, TerminationReason, Time,
+    Waist2Headers, Waist2Method, Waist2Request, Waist2Response,
 };
 use monoharness_reason::{ProviderSecrets, ScriptedModelProvider};
 use serde_json::Value;
 use tempfile::TempDir;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader as TokioBufReader};
+use tokio::io::{
+    AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader as TokioBufReader,
+};
 use tokio::net::UnixListener;
 use tokio::sync::mpsc;
 
@@ -252,10 +254,7 @@ fn send_percept_req(tx: &mpsc::UnboundedSender<String>, rpc_id: i64, percept: Pe
     let req = Waist2Request::new(
         Some(RpcId::Int(rpc_id)),
         Waist2Method::PerceptEmit,
-        PerceptEmitParams::from_percept(
-            Waist2Headers::new(format!("percept-{rpc_id}")),
-            percept,
-        ),
+        PerceptEmitParams::from_percept(Waist2Headers::new(format!("percept-{rpc_id}")), percept),
     );
     let line = serde_json::to_string(&req).expect("serialize percept req");
     tx.send(line).expect("send percept line");
@@ -299,9 +298,16 @@ async fn dynamic_place_routing_registers_on_percept_emit_and_dispatches_action()
     .await
     .expect("response timeout")
     .expect("response received");
-    assert!(resp.error.is_none(), "expected ok response, got {:?}", resp.error);
+    assert!(
+        resp.error.is_none(),
+        "expected ok response, got {:?}",
+        resp.error
+    );
     assert_eq!(
-        resp.result.as_ref().and_then(|v| v.get("accepted")).and_then(Value::as_bool),
+        resp.result
+            .as_ref()
+            .and_then(|v| v.get("accepted"))
+            .and_then(Value::as_bool),
         Some(true)
     );
 
@@ -346,6 +352,75 @@ async fn dynamic_place_routing_registers_on_percept_emit_and_dispatches_action()
     let _ = endpoint.task.await;
 }
 
+/// Regression (intermittent suite hang): a body that never answers
+/// `BodyShutdown`, with the test gateway's VirtualClock frozen during
+/// teardown — `shutdown_all` used to wait on the virtual deadline forever
+/// (the deadline only fires when someone advances the clock, and teardown
+/// is exactly when nobody does). Shutdown must complete in bounded real
+/// time regardless. Deterministic: the raw body below answers discover
+/// (so connect succeeds) and then never reads again.
+#[tokio::test]
+async fn shutdown_all_completes_when_body_never_answers_and_clock_frozen() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let (rt, _clock, _diag) = start_test_gateway().await;
+    let handle = rt.handle();
+    let (gw_stream, body_stream) = tokio::io::duplex(64 * 1024);
+    let (gw_read, gw_write) = tokio::io::split(gw_stream);
+    let (body_read, mut body_write) = tokio::io::split(body_stream);
+    let silent_body = tokio::spawn(async move {
+        let mut lines = BufReader::new(body_read).lines();
+        if let Ok(Some(line)) = lines.next_line().await
+            && let Ok(req) = serde_json::from_str::<Waist2Request<serde_json::Value>>(&line)
+        {
+            let res = BodyDiscoverResult {
+                body_id: BodyId::new("silent-body"),
+                protocol_version: CURRENT_PROTOCOL_VERSION,
+                places: vec![PlaceId::new("wa:dm:1")],
+                capabilities: vec![CapabilityDescriptor {
+                    id: CapabilityId::new("wa.send"),
+                    description: "send".to_owned(),
+                    places: vec![PlaceId::new("wa:dm:1")],
+                    flags: CapabilityFlags {
+                        communicative: true,
+                        identity_changing: false,
+                        irreversible: false,
+                        pin_static_core: false,
+                        gateway_internal: false,
+                    },
+                    typical_latency_ms: 10,
+                    capability_schema_hash: CapabilitySchemaHash::new("h-silent"),
+                    sensed_effect: None,
+                }],
+            };
+            let resp = Waist2Response::ok(
+                Some(req.id.unwrap_or(RpcId::Int(1))),
+                serde_json::to_value(res).unwrap(),
+            );
+            let mut bytes = serde_json::to_string(&resp).unwrap();
+            bytes.push('\n');
+            let _ = body_write.write_all(bytes.as_bytes()).await;
+            let _ = body_write.flush().await;
+        }
+        // Never respond again (in particular: no BodyShutdown reply).
+        std::future::pending::<()>().await;
+    });
+    handle
+        .connect_ndjson_body(gw_read, gw_write, Some(BodyId::new("silent-body")))
+        .await
+        .expect("connect silent body");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        handle.router().shutdown_all(500),
+    )
+    .await
+    .expect("shutdown_all must complete in bounded real time");
+    tokio::time::timeout(std::time::Duration::from_secs(15), rt.shutdown())
+        .await
+        .expect("runtime shutdown must complete in bounded real time");
+    silent_body.abort();
+}
+
 #[tokio::test]
 async fn dynamic_place_anti_hijack_guard_refuses_cross_body_claim() {
     let (rt, _clock, diag) = start_test_gateway().await;
@@ -381,13 +456,10 @@ async fn dynamic_place_anti_hijack_guard_refuses_cross_body_claim() {
         2,
         make_percept("per_mallory", shared_place, 1_000_020, b"spoofed"),
     );
-    let resp_b = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        ep_b.responses_rx.recv(),
-    )
-    .await
-    .expect("resp b timeout")
-    .expect("resp b");
+    let resp_b = tokio::time::timeout(std::time::Duration::from_secs(2), ep_b.responses_rx.recv())
+        .await
+        .expect("resp b timeout")
+        .expect("resp b");
 
     let err = resp_b.error.expect("expected JSON-RPC error for hijack");
     assert!(
@@ -440,7 +512,10 @@ async fn dynamic_place_cleaned_up_on_disconnect_and_reclaimable() {
     );
     let resp_a = ep_a.responses_rx.recv().await.expect("resp a");
     assert!(resp_a.error.is_none());
-    assert_eq!(handle.router().owned_places(&body_a), vec![PlaceId::new(place)]);
+    assert_eq!(
+        handle.router().owned_places(&body_a),
+        vec![PlaceId::new(place)]
+    );
 
     // Simulate Body A disconnecting unexpectedly.
     let _ = ep_a.shutdown_tx.send(());
@@ -460,8 +535,15 @@ async fn dynamic_place_cleaned_up_on_disconnect_and_reclaimable() {
         make_percept("per_alice", place, 1_000_020, b"reclaimed"),
     );
     let resp_b = ep_b.responses_rx.recv().await.expect("resp b");
-    assert!(resp_b.error.is_none(), "expected reclaim to succeed: {:?}", resp_b.error);
-    assert_eq!(handle.router().owned_places(&body_b), vec![PlaceId::new(place)]);
+    assert!(
+        resp_b.error.is_none(),
+        "expected reclaim to succeed: {:?}",
+        resp_b.error
+    );
+    assert_eq!(
+        handle.router().owned_places(&body_b),
+        vec![PlaceId::new(place)]
+    );
 
     let action = make_action("act-reclaim-1", "wa.send", place, 1_000_030);
     handle.router().dispatch_action(action.clone()).await;
@@ -521,7 +603,10 @@ async fn connect_configured_bodies_isolates_failing_plugin_from_valid_sibling() 
     accept_task.await.expect("accept task");
     let mut ep = ep_rx.await.expect("mock endpoint");
 
-    assert_eq!(handle.router().connected_bodies(), vec![BodyId::new("tg-body")]);
+    assert_eq!(
+        handle.router().connected_bodies(),
+        vec![BodyId::new("tg-body")]
+    );
     assert!(diag.records().iter().any(|r| {
         r.level == LogLevel::Warn
             && r.component == "gateway.body"
