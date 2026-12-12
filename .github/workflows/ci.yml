@@ -45,40 +45,26 @@ jobs:
       - name: Install cargo-nextest
         uses: taiki-e/install-action@nextest
 
-      - name: Clippy (workspace, sdk/rust, plugins/whatsapp)
+      - name: Clippy (workspace)
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
-          cargo clippy --manifest-path sdk/rust/Cargo.toml --all-targets -- -D warnings
-          cargo clippy --manifest-path plugins/whatsapp/Cargo.toml --all-targets -- -D warnings
 
-      - name: Test workspace, sdk/rust, and plugins/whatsapp
+      - name: Test workspace
         run: |
           cargo nextest run --workspace --exclude monoagens-lab
           cargo nextest run -p monoagens-lab --lib
-          cargo nextest run --manifest-path sdk/rust/Cargo.toml
-          cargo nextest run --manifest-path plugins/whatsapp/Cargo.toml
 
       - name: Phase-3 Waist-2 Conformance Matrix
         run: |
-          cargo build --bin monoagens-conformance --bin tck-core-harness \
-            --bin body-mcp-bridge --bin body-sim-actuator \
-            --bin plugin-a2a-bridge --bin body-voice --bin cleanroom-body \
-            --bin plugin-ros2-bridge
+          cargo build --bin monoagens-conformance --bin tck-core-harness
+          cargo build --manifest-path examples/cleanroom-body/Cargo.toml
           for profile in neutral neural-mingru neural-gdn2; do
             ./target/debug/monoagens-conformance core \
               --target ./target/debug/tck-core-harness \
               --target-arg --core-profile --target-arg "$profile" \
               --level should >/dev/null
           done
-          for bin in body-mcp-bridge body-sim-actuator body-voice cleanroom-body; do
-            ./target/debug/monoagens-conformance body --target "./target/debug/$bin" --level should >/dev/null
-          done
-          ./target/debug/monoagens-conformance body \
-            --target ./target/debug/plugin-a2a-bridge \
-            --target-arg --mock-in-memory --level should >/dev/null
-          ./target/debug/monoagens-conformance body \
-            --target ./target/debug/plugin-ros2-bridge \
-            --target-arg --mock-in-memory --level should >/dev/null
+          ./target/debug/monoagens-conformance body --target ./target/debug/cleanroom-body --level should >/dev/null
 
   security:
     name: Security (cargo-deny & gitleaks)

@@ -11,19 +11,8 @@ members = [
     "crates/conformance",
     "crates/tui",
     "crates/cli",
-    "plugins/kit",
-    "plugins/mcp-bridge",
-    "plugins/sim-actuator",
-    "plugins/a2a-bridge",
-    "plugins/ros2-bridge",
-    "plugins/voice",
-    "plugins/telegram",
-    "plugins/web-search",
-    "plugins/workspace",
-    "plugins/pdf-reader",
-    "examples/cleanroom-body",
 ]
-exclude = ["sdk/rust", "plugins/whatsapp", "fuzz"]
+exclude = ["fuzz", "examples/cleanroom-body"]
 
 [workspace.package]
 edition = "2024"
@@ -55,7 +44,6 @@ monoagens-store = { path = "crates/store" }
 monoagens-reason = { path = "crates/reason" }
 monoagens-gateway = { path = "crates/gateway" }
 monoagens-tui = { path = "crates/tui" }
-monoagens-body-kit = { path = "plugins/kit" }
 
 # Keep debug artifacts small on the 14 GiB / btrfs laptop: our own crates carry
 # line tables only, dependencies carry none. `profile.test` inherits `dev`.

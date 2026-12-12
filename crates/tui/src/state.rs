@@ -1361,7 +1361,7 @@ impl TuiAppState {
                 }
             } else {
                 self.set_toast(
-                    "PDF requires 'pdf-reader' (or 'workspace') plugin — start it from PLUGINS or /settings",
+                    "PDF requires 'workspace' plugin — start it from PLUGINS or /settings",
                     true,
                 );
             }
