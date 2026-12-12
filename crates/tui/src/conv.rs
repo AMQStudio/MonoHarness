@@ -986,7 +986,7 @@ pub async fn run_action(
     match action {
         ConvAction::CancelTurn => {
             let Some(c) = client.clone() else {
-                state.set_toast(state.strings().mono_not_running, true);
+                state.set_toast(state.strings().mono_not_running.as_str(), true);
                 return false;
             };
             let tx = tx.clone();

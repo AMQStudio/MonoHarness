@@ -1739,8 +1739,10 @@ fn prefs_language_id_resolves_indonesian_strings() {
         secrets_path: cfg_dir.join("secrets.toml"),
         data_dir,
     };
-    let mut prefs = TuiPreferences::default();
-    prefs.language = monoharness_tui::locale::LanguageSetting::Id;
+    let prefs = TuiPreferences {
+        language: monoharness_tui::locale::LanguageSetting::Id,
+        ..TuiPreferences::default()
+    };
     let state = TuiAppState::new(
         paths,
         GatewayConfig::default(),

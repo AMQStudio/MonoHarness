@@ -915,7 +915,7 @@ async fn handle_app_action(
             None => {
                 if !matches!(action, crate::catalog_ui::CatalogAction::LoadProviders) {
                     state.open_setup_wizard();
-                    state.set_toast(state.strings().gateway_offline_setup, false);
+                    state.set_toast(state.strings().gateway_offline_setup.as_str(), false);
                 }
             }
         },
@@ -1589,7 +1589,7 @@ pub(crate) fn handle_runtime_event(
                     &active,
                     ChatTimelineItem::SystemNotice {
                         text: {
-                            let lost = state.strings().connection_lost;
+                            let lost = state.strings().connection_lost.clone();
                             let mut notice =
                                 format!("{}. Restart the TUI to host Mono or attach again.", lost);
                             if let Some(first) = notice.chars().next() {
@@ -1603,7 +1603,7 @@ pub(crate) fn handle_runtime_event(
                         is_error: true,
                     },
                 );
-                state.set_toast(state.strings().connection_lost, true);
+                state.set_toast(state.strings().connection_lost.as_str(), true);
             }
         }
     }
