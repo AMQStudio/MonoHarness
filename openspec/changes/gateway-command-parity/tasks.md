@@ -1,0 +1,7 @@
+- [x] 1.1 Registry: specs, SlashData, /promises render, C fallback, structured actions + pending registry
+- [x] 1.2 Percept path: snapshot promises/now, B interceptors (doctor/usage/plugins/model)
+- [x] 1.3 Admin path: async command_run with promises + B texts from status
+- [x] 1.4 Owner-task promises snapshot refresh for remote path
+- [x] 1.5 Tests (scope, pagination callback, TTL/foreign/double-press, C fallback, reset deny) + smoke /promises
+- [x] 1.6 Telegram/WhatsApp forwarding inventory (report only)
+- [x] 1.7 Commits: feat(gateway) structured slash output/parity, feat(tui) smoke

@@ -24,7 +24,9 @@ use monoharness_valve::{
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader as TokioBufReader};
+use tokio::io::{
+    AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader as TokioBufReader,
+};
 use tokio::sync::mpsc;
 
 fn test_gateway_config() -> GatewayConfig {
@@ -145,7 +147,11 @@ accounts = [{ body_id = "telegram", account_id = "tg:user:456" }]
     );
     assert_eq!(tg.optional_dependencies, vec!["rbac"]);
 
-    let rag = cfg.plugins.iter().find(|p| p.id == "memory_rag").expect("rag");
+    let rag = cfg
+        .plugins
+        .iter()
+        .find(|p| p.id == "memory_rag")
+        .expect("rag");
     assert_eq!(rag.kind, PluginKind::Capability);
     assert_eq!(
         rag.transport,
@@ -181,14 +187,8 @@ accounts = [{ body_id = "telegram", account_id = "tg:user:456" }]
     assert_eq!(trusted_role.approval, Some(ApprovalMode::Strict));
     assert_eq!(trusted_role.label.as_deref(), Some("Trusted Member"));
     assert_eq!(trusted_role.context.as_deref(), Some("verified friend"));
-    assert_eq!(
-        trusted_role.settings.get("daily_quota"),
-        Some(&json!(50))
-    );
-    assert_eq!(
-        trusted_role.settings.get("can_search"),
-        Some(&json!(true))
-    );
+    assert_eq!(trusted_role.settings.get("daily_quota"), Some(&json!(50)));
+    assert_eq!(trusted_role.settings.get("can_search"), Some(&json!(true)));
 
     let place_rule = rbac
         .places
@@ -212,12 +212,7 @@ accounts = [{ body_id = "telegram", account_id = "tg:user:456" }]
     assert!(plain_cfg.rbac.is_none());
 }
 
-fn dummy_plugin(
-    id: &str,
-    enabled: bool,
-    deps: &[&str],
-    opt_deps: &[&str],
-) -> PluginConfig {
+fn dummy_plugin(id: &str, enabled: bool, deps: &[&str], opt_deps: &[&str]) -> PluginConfig {
     PluginConfig {
         id: id.to_owned(),
         display_name: None,
@@ -264,7 +259,10 @@ fn dependency_resolver_orders_topologically_and_isolates_missing_or_cyclic_plugi
     assert!(skipped_ids.contains(&"broken"));
     assert!(skipped_ids.contains(&"cyc_a"));
     assert!(skipped_ids.contains(&"cyc_b"));
-    assert!(!skipped_ids.contains(&"off"), "disabled plugin filtered cleanly");
+    assert!(
+        !skipped_ids.contains(&"off"),
+        "disabled plugin filtered cleanly"
+    );
     assert!(!skipped_ids.contains(&"independent"));
 
     // Requiring `"rbac"` fails if `"rbac"` is not in `builtin_features`, succeeds if present.
@@ -332,10 +330,7 @@ sleep 2"#;
     assert!(report.failed.is_empty());
     assert_eq!(report.connected.len(), 1);
     assert_eq!(report.connected[0].config_id, "echo-plugin");
-    assert_eq!(
-        report.connected[0].result,
-        Ok(BodyId::new("env-echo-body"))
-    );
+    assert_eq!(report.connected[0].result, Ok(BodyId::new("env-echo-body")));
 
     let caps = handle.router().all_capabilities();
     let echo_cap = caps
@@ -362,7 +357,7 @@ fn command_registry_help_and_execution_filter_by_rbac_without_llm() {
     let builtin_names: Vec<&str> = reg.all_commands().iter().map(|c| c.name.as_str()).collect();
     assert_eq!(
         builtin_names,
-        vec!["context", "help", "link", "roles", "status", "whoami"]
+        vec!["context", "doctor", "help", "link", "model", "plugins", "promises", "roles", "status", "usage", "whoami"]
     );
     assert!(reg.get("approve").is_none());
     assert!(reg.get("deny").is_none());
@@ -427,10 +422,14 @@ roles = ["guest"]
         CapabilityId::new("wallet.pay"),
     ];
 
-    let guest_help = match reg.try_handle_slash_command("/help", &guest, &owner, None, Some(rbac), &caps) {
-        Some(CommandOutcome::Handled { reply_text }) => reply_text,
-        other => panic!("expected Handled for guest /help, got {other:?}"),
-    };
+    let guest_help =
+        match reg.try_handle_slash_command("/help", &guest, &owner, None, Some(rbac), &caps) {
+            Some(CommandOutcome::Handled {
+                reply_text,
+                actions: _,
+            }) => reply_text,
+            other => panic!("expected Handled for guest /help, got {other:?}"),
+        };
     assert!(guest_help.contains("/help"));
     assert!(guest_help.contains("/whoami"));
     assert!(guest_help.contains("/status"));
@@ -441,10 +440,14 @@ roles = ["guest"]
     assert!(!guest_help.contains("/deny"));
     assert!(!guest_help.contains("/admin_reset"));
 
-    let owner_help = match reg.try_handle_slash_command("/help", &owner, &owner, None, Some(rbac), &caps) {
-        Some(CommandOutcome::Handled { reply_text }) => reply_text,
-        other => panic!("expected Handled for owner /help, got {other:?}"),
-    };
+    let owner_help =
+        match reg.try_handle_slash_command("/help", &owner, &owner, None, Some(rbac), &caps) {
+            Some(CommandOutcome::Handled {
+                reply_text,
+                actions: _,
+            }) => reply_text,
+            other => panic!("expected Handled for owner /help, got {other:?}"),
+        };
     assert!(owner_help.contains("/help"));
     assert!(owner_help.contains("/whoami"));
     assert!(owner_help.contains("/roles"));
@@ -466,9 +469,11 @@ roles = ["guest"]
     ));
 
     // Unauthorized command for guest is deterministically denied with zero LLM calls, while owner succeeds.
-    let denied_roles = reg.try_handle_slash_command("/roles", &guest, &owner, None, Some(rbac), &caps);
+    let denied_roles =
+        reg.try_handle_slash_command("/roles", &guest, &owner, None, Some(rbac), &caps);
     assert!(matches!(denied_roles, Some(CommandOutcome::Denied { .. })));
-    let owner_roles = reg.try_handle_slash_command("/roles", &owner, &owner, None, Some(rbac), &caps);
+    let owner_roles =
+        reg.try_handle_slash_command("/roles", &owner, &owner, None, Some(rbac), &caps);
     assert!(matches!(owner_roles, Some(CommandOutcome::Handled { .. })));
 
     // `/approve` and `/deny` are no longer built-in commands.
@@ -486,7 +491,8 @@ roles = ["guest"]
     );
 
     // Permitted plugin command returns ForwardToPlugin; admin-only plugin command is denied for guest.
-    let fwd = reg.try_handle_slash_command("/ping verbose", &guest, &owner, None, Some(rbac), &caps);
+    let fwd =
+        reg.try_handle_slash_command("/ping verbose", &guest, &owner, None, Some(rbac), &caps);
     assert_eq!(
         fwd,
         Some(CommandOutcome::ForwardToPlugin {
@@ -497,7 +503,10 @@ roles = ["guest"]
     );
     let denied_admin_reset =
         reg.try_handle_slash_command("/admin_reset", &guest, &owner, None, Some(rbac), &caps);
-    assert!(matches!(denied_admin_reset, Some(CommandOutcome::Denied { .. })));
+    assert!(matches!(
+        denied_admin_reset,
+        Some(CommandOutcome::Denied { .. })
+    ));
     let fwd_admin_reset =
         reg.try_handle_slash_command("/admin_reset now", &owner, &owner, None, Some(rbac), &caps);
     assert_eq!(
@@ -570,7 +579,9 @@ EMPTY_IGNORED = "   "
     let mut plugin_env = load_plugin_env_secrets(&secrets_path).expect("load [env] secrets");
     assert_eq!(plugin_env.len(), 2);
     assert_eq!(
-        plugin_env.get("TELEGRAM_BOT_TOKEN").map(SecretString::expose),
+        plugin_env
+            .get("TELEGRAM_BOT_TOKEN")
+            .map(SecretString::expose),
         Some("tg-bot-token-secret-12345")
     );
     assert_eq!(
