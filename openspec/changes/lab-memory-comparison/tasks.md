@@ -1,6 +1,6 @@
 # Tasks — `lab-memory-comparison`
 
-Applies after `lab-datasets` Group 11 (full-MonoAgens rule, per-category suites, cached-token
+Applies after `lab-datasets` Group 11 (full-MonoHarness rule, per-category suites, cached-token
 telemetry). Groups 1–3 serve phase 0 and are done first; Group 5 (head-to-head) waits for the
 owner's decision after memory has been improved. Machine rules for every worker: one cargo
 command at a time, never build in `/tmp`, targeted tests while iterating. Default tests stay
@@ -10,11 +10,11 @@ offline; never read `lab/scenarios/sealed/`. Facts: `research/findings/2026-11-1
 ## 1. Metering proxy
 
 - [x] 1.1 Add a Lab-local OpenAI-compatible metering proxy (Design 1) forwarding to OpenCode Go: sets model, `reasoning_effort`, User-Agent and a per-(participant, conversation) `x-opencode-session` (value never logged), retries transient errors, backs off on rate limits, and writes one ledger line per call (participant, dataset, conversation, phase, uncached input, cached read from `usage.opencode.tokens.cache_read` with fallback to `prompt_tokens_details.cached_tokens`, output, reasoning, latency, list and allowance cost, status). Verify with a loopback mock provider test: headers and effort reach upstream, both usage shapes are parsed, ledger lines carry attribution, and no header value or key appears in any written file.
-- [x] 1.2 Route MonoAgens' live provider and the judge through the proxy. Verify with a mock-provider run where MonoAgens and the judge make calls and the ledger totals equal the run record totals.
+- [x] 1.2 Route MonoHarness' live provider and the judge through the proxy. Verify with a mock-provider run where MonoHarness and the judge make calls and the ledger totals equal the run record totals.
 
 ## 2. Phase 0 suite, judge and scoring
 
-- [x] 2.1 Add `benchmark --suite memory-comparison --phase 0`: full MonoAgens only, LoCoMo all 10 conversations and LongMemEval-S all 500 questions, versioned question wording and answer-format instruction per benchmark (Design 2), one conversation/history at a time with its own session id, resumable, peak-hour warning, clean stop on allowance limits, `development_exposure` recorded per benchmark. Verify with a fixture run using the mock provider, including a resume after an interrupted conversation.
+- [x] 2.1 Add `benchmark --suite memory-comparison --phase 0`: full MonoHarness only, LoCoMo all 10 conversations and LongMemEval-S all 500 questions, versioned question wording and answer-format instruction per benchmark (Design 2), one conversation/history at a time with its own session id, resumable, peak-hour warning, clean stop on allowance limits, `development_exposure` recorded per benchmark. Verify with a fixture run using the mock provider, including a resume after an interrupted conversation.
 - [x] 2.2 Add the judge (Design 3): LoCoMo `ACCURACY_PROMPT` and the five LongMemEval-S prompts copied verbatim from `run-4-notes/R55_verbatim_prompts_and_tables.md`, prompt version recorded, one retry on an unparsable verdict then a recorded judge failure. Verify with mock-judge tests for each prompt type and for an unparsable verdict.
 - [x] 2.3 Score: LoCoMo token F1 (official) and `judge_acc` per category, categories 1–4 headline, category 5 with the official refusal check; LongMemEval-S `judge_acc` per question type with abstention apart; silence rate; cluster-bootstrap 95 % intervals by conversation. Verify on fixtures with known answers, including a silent answer.
 - [x] 2.4 Add the phase 0 pilot stop (Design 5): first LoCoMo conversation + 20 seeded stratified LongMemEval-S questions, then exit with measured tokens per call, cached share, silence rate, errors and projected cost of the rest. Verify with a fixture run that the pilot ids are a subset of the full-run ids and the run stops.
@@ -25,7 +25,7 @@ offline; never read `lab/scenarios/sealed/`. Facts: `research/findings/2026-11-1
 
 ## 4. Owner-gated live phase 0
 
-Owner approval (2026-11-18): phase 0 is approved in full, one round, to run straight after Groups 1–3 — the pilot still runs first and the coordinator checks it for sanity (no override of MonoAgens' prompt, answers parse, cached tokens recorded, cost in line with the estimate) before continuing without a further owner stop. Deliverable: a complete memory report for MonoAgens alone (per-category scores with intervals, F1 and judge metrics, token and cost tables, charts, failure examples, transcripts), in the style of published memory-benchmark papers but without other systems' numbers.
+Owner approval (2026-11-18): phase 0 is approved in full, one round, to run straight after Groups 1–3 — the pilot still runs first and the coordinator checks it for sanity (no override of MonoHarness' prompt, answers parse, cached tokens recorded, cost in line with the estimate) before continuing without a further owner stop. Deliverable: a complete memory report for MonoHarness alone (per-category scores with intervals, F1 and judge metrics, token and cost tables, charts, failure examples, transcripts), in the style of published memory-benchmark papers but without other systems' numbers.
 
 - [ ] 4.1 Owner-approved live phase 0 pilot (DeepSeek v4.1 Flash, effort `high`, outside peak hours); deliver the pilot report and stop.
 - [ ] 4.2 After owner approval: the rest of phase 0 with `--max-cost-usd`; deliver the phase 0 memory report.

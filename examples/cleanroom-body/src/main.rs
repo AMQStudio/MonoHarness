@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
-use monoagens_body_sdk::{
+use monoharness_body_sdk::{
     ActionCancelParams, ActionCancelResult, ActionExecuteParams, ActionExecuteResult, ActionId,
     ActionReceiptParams, ActionReceiptResult, ApprovalResolveParams, ApprovalResolveResult,
     Audience, BlobGetParams, BlobGetResult, BlobPutParams, BlobPutResult, BodyDiscoverParams,
@@ -305,7 +305,7 @@ fn dispatch(body: &mut CleanroomBody, req: Waist2Request<Value>) -> Result<Value
 
 fn main() -> io::Result<()> {
     let mut body = CleanroomBody::load(
-        env::var_os("MONOAGENS_BODY_STATE_DIR").map(|d| PathBuf::from(d).join("state.json")),
+        env::var_os("MONOHARNESS_BODY_STATE_DIR").map(|d| PathBuf::from(d).join("state.json")),
     );
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {

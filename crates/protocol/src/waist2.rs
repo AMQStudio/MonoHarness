@@ -1,4 +1,4 @@
-//! Waist 2 (`monoagens.body.v1`) stateless JSON-RPC 2.0 wire envelopes and typed errors.
+//! Waist 2 (`monoharness.body.v1`) stateless JSON-RPC 2.0 wire envelopes and typed errors.
 //!
 //! Transport headers (`idempotency_key`, `protocol_version`, reverse-DNS `_meta`,
 //! `traceparent`) are cleanly separated from the six Waist 1 domain facts.
@@ -82,7 +82,7 @@ impl Waist2Headers {
     }
 }
 
-/// The twelve stateless JSON-RPC 2.0 methods defining Waist 2 (`monoagens.body.v1`).
+/// The twelve stateless JSON-RPC 2.0 methods defining Waist 2 (`monoharness.body.v1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Waist2Method {

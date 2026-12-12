@@ -1,13 +1,13 @@
-//! Deterministic Cedar `Valve` implementing `monoagens_core::Doors` plus memory-write
+//! Deterministic Cedar `Valve` implementing `monoharness_core::Doors` plus memory-write
 //! enforcement, `PendingApproval` + `H_act`, 3-door taint quarantine, and quiet-hours digests.
 
 use std::collections::{BTreeSet, HashSet};
 
 use cedar_policy::Decision;
-use monoagens_core::{
+use monoharness_core::{
     ContextPlan, ContextSlotKind, DoorDecision, Doors, DroppedContextItem, EventRecord, LogSeq,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     Action, ActionId, ActorId, ApprovalResolveParams, Audience, CapabilityFlags, DeclassToken, EventId, HAct,
     OwnerSigned, Percept, PlaceId, Taint, Time, VisibleScope,
 };
@@ -40,7 +40,7 @@ use crate::verdict::{ValveAuditLog, ValveDoorKind};
 /// Inbound refusal reason recorded when a sender lacks `agent.converse`.
 pub const AGENT_NOT_PERMITTED: &str = "agent_not_permitted";
 
-/// Deterministic Gateway policy engine implementing [`monoagens_core::Doors`] and the
+/// Deterministic Gateway policy engine implementing [`monoharness_core::Doors`] and the
 /// memory-write door.
 pub struct Valve {
     bundle: PolicyBundle,
@@ -313,7 +313,7 @@ impl Valve {
     /// Synchronizes `item_audiences` (and scrubs `HardForget` targets) from a slice of events.
     pub fn sync_event_audiences(&mut self, events: &[EventRecord]) {
         for ev in events {
-            if let Some(monoagens_core::EventDetail::HardForget {
+            if let Some(monoharness_core::EventDetail::HardForget {
                 target_event_ids, ..
             }) = &ev.detail
             {
@@ -375,19 +375,19 @@ impl Valve {
         for ev in events {
             match (&ev.kind, &ev.detail) {
                 (
-                    monoagens_core::EventKind::ExpectationChanged,
-                    Some(monoagens_core::EventDetail::ExpectationTransition {
+                    monoharness_core::EventKind::ExpectationChanged,
+                    Some(monoharness_core::EventDetail::ExpectationTransition {
                         expectation_id,
                         action_id,
                         to_state:
-                            monoagens_core::ExpectationLifecycleState::Kept
-                            | monoagens_core::ExpectationLifecycleState::KeptLate
-                            | monoagens_core::ExpectationLifecycleState::Cancelled
-                            | monoagens_core::ExpectationLifecycleState::Released
-                            | monoagens_core::ExpectationLifecycleState::Answered
-                            | monoagens_core::ExpectationLifecycleState::Reached
-                            | monoagens_core::ExpectationLifecycleState::Rejected
-                            | monoagens_core::ExpectationLifecycleState::Expired,
+                            monoharness_core::ExpectationLifecycleState::Kept
+                            | monoharness_core::ExpectationLifecycleState::KeptLate
+                            | monoharness_core::ExpectationLifecycleState::Cancelled
+                            | monoharness_core::ExpectationLifecycleState::Released
+                            | monoharness_core::ExpectationLifecycleState::Answered
+                            | monoharness_core::ExpectationLifecycleState::Reached
+                            | monoharness_core::ExpectationLifecycleState::Rejected
+                            | monoharness_core::ExpectationLifecycleState::Expired,
                         ..
                     }),
                 ) => {
@@ -399,8 +399,8 @@ impl Valve {
                     }
                 }
                 (
-                    monoagens_core::EventKind::ExpectationChanged,
-                    Some(monoagens_core::EventDetail::ExpectationRevised {
+                    monoharness_core::EventKind::ExpectationChanged,
+                    Some(monoharness_core::EventDetail::ExpectationRevised {
                         expectation_id, ..
                     }),
                 ) => {
@@ -575,7 +575,7 @@ impl Valve {
         let place = plan.place.as_ref();
         let owner = self.snapshot.owner_actor_id.as_ref();
 
-        let is_cap_permitted = |cap: &monoagens_protocol::CapabilityDescriptor| -> bool {
+        let is_cap_permitted = |cap: &monoharness_protocol::CapabilityDescriptor| -> bool {
             if cap.flags.gateway_internal || cap.id.as_str() == "approval.prompt" {
                 return false;
             }
@@ -621,14 +621,14 @@ impl Valve {
 
         let removed_from_dynamic = dyn_before.saturating_sub(plan.sections.dynamic_caps.len());
         if removed_from_dynamic > 0 && !self.snapshot.capabilities.is_empty() {
-            let mut present: BTreeSet<monoagens_protocol::CapabilityId> = plan
+            let mut present: BTreeSet<monoharness_protocol::CapabilityId> = plan
                 .sections
                 .static_core_caps
                 .iter()
                 .chain(plan.sections.dynamic_caps.iter())
                 .map(|c| c.id.clone())
                 .collect();
-            let mut backfill: Vec<monoagens_protocol::CapabilityDescriptor> = self
+            let mut backfill: Vec<monoharness_protocol::CapabilityDescriptor> = self
                 .snapshot
                 .capabilities
                 .values()
@@ -1638,7 +1638,7 @@ impl Valve {
         &mut self,
         overrides: &[WideningOverride],
         target_event_id: Option<EventId>,
-        target_action_id: Option<monoagens_protocol::ActionId>,
+        target_action_id: Option<monoharness_protocol::ActionId>,
     ) {
         for ov in overrides {
             let synthetic = DoorDecision::Refuse {

@@ -50,10 +50,10 @@ fn parse_providers_section(
                     expected: "a non-empty base URL",
                 })?;
             let dialect = match get_opt_str(tbl, "dialect", &format!("{key}.dialect"))?.as_deref() {
-                None | Some("openai_chat") => monoagens_reason::model::catalog::Dialect::OpenAiChat,
-                Some("messages_api") => monoagens_reason::model::catalog::Dialect::MessagesApi,
+                None | Some("openai_chat") => monoharness_reason::model::catalog::Dialect::OpenAiChat,
+                Some("messages_api") => monoharness_reason::model::catalog::Dialect::MessagesApi,
                 Some("generate_content_api") => {
-                    monoagens_reason::model::catalog::Dialect::GenerateContentApi
+                    monoharness_reason::model::catalog::Dialect::GenerateContentApi
                 }
                 Some(other) => {
                     return Err(ConfigError::InvalidValue {
@@ -64,8 +64,8 @@ fn parse_providers_section(
                 }
             };
             let keyless = get_opt_bool(tbl, "keyless", &format!("{key}.keyless"))?.unwrap_or(false);
-            let entry = monoagens_reason::model::catalog::custom_entry(name, &base_url, dialect, keyless);
-            monoagens_reason::model::catalog::register_custom(entry.clone());
+            let entry = monoharness_reason::model::catalog::custom_entry(name, &base_url, dialect, keyless);
+            monoharness_reason::model::catalog::register_custom(entry.clone());
             cfg.custom_providers.push(entry);
         }
     }
@@ -102,7 +102,7 @@ fn parse_model_purposes(
             let catalog_provider = match get_opt_str(tbl, "provider", &format!("{key}.provider"))? {
                 None => None,
                 Some(p) => Some(
-                    monoagens_reason::model::catalog::find(&p)
+                    monoharness_reason::model::catalog::find(&p)
                         .map(|e| e.id.clone())
                         .ok_or_else(|| ConfigError::InvalidValue {
                             key: format!("{key}.provider"),
@@ -193,7 +193,7 @@ fn parse_model_section(
             if let Some(kind) = ModelProviderKind::parse(&prov) {
                 cfg.model.provider = kind;
                 cfg.model.catalog_provider = None;
-            } else if let Some(entry) = monoagens_reason::model::catalog::find(&prov) {
+            } else if let Some(entry) = monoharness_reason::model::catalog::find(&prov) {
                 cfg.model.provider = ModelProviderKind::OpenAiCompatible;
                 cfg.model.catalog_provider = Some(entry.id.clone());
             } else {
@@ -263,7 +263,7 @@ fn parse_model_section(
                 cfg.model.reasoning_effort = None;
             } else {
                 let parsed = trimmed
-                    .parse::<monoagens_reason::ReasoningEffort>()
+                    .parse::<monoharness_reason::ReasoningEffort>()
                     .map_err(|_| ConfigError::InvalidValue {
                         key: "model.reasoning_effort".to_owned(),
                         value: effort_raw,
@@ -313,7 +313,7 @@ fn parse_model_section(
         if let Some(hdr_tbl) = get_opt_table(model_tbl, "extra_headers")? {
             for (k, val) in hdr_tbl.iter() {
                 let valid_name =
-                    monoagens_reason::validate_extra_header_name(k).map_err(|_| {
+                    monoharness_reason::validate_extra_header_name(k).map_err(|_| {
                         ConfigError::InvalidValue {
                             key: format!("model.extra_headers.{k}"),
                             value: k.to_owned(),

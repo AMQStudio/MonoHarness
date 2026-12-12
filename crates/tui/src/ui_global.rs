@@ -125,13 +125,13 @@ impl TuiAppState {
             if matches!(row.value, crate::settings::SettingValueKind::ReadOnly(_)) {
                 continue;
             }
-            let tier_tag = if row.tier == monoagens_gateway::SettingTier::Advanced {
+            let tier_tag = if row.tier == monoharness_gateway::SettingTier::Advanced {
                 "[Advanced] "
             } else {
                 ""
             };
             let mode_tag = match row.apply_mode {
-                Some(monoagens_gateway::ApplyMode::RestartRequired) => "[Restart required]",
+                Some(monoharness_gateway::ApplyMode::RestartRequired) => "[Restart required]",
                 _ => "",
             };
             let detail = if mode_tag.is_empty() {
@@ -207,7 +207,7 @@ impl TuiAppState {
     /// Returns the explicit reasoning effort levels supported by the currently active model,
     /// discovered live from the provider's `/models` metadata and the cached `models.dev` registry.
     #[must_use]
-    pub fn active_model_supported_efforts(&self) -> Vec<monoagens_reason::ReasoningEffort> {
+    pub fn active_model_supported_efforts(&self) -> Vec<monoharness_reason::ReasoningEffort> {
         let model_id = &self.gateway_cfg.model.model;
         let provider = self.gateway_cfg.model.catalog_provider.as_deref();
         let row = self.catalog.model_row(provider, model_id);
@@ -215,7 +215,7 @@ impl TuiAppState {
             .catalog
             .effort_registry
             .as_ref()
-            .and_then(|reg| monoagens_reason::lookup_in_registry(reg, provider, model_id));
+            .and_then(|reg| monoharness_reason::lookup_in_registry(reg, provider, model_id));
 
         let advertised: Option<&[String]> = row
             .and_then(|r| r.supported_efforts.as_deref())
@@ -225,7 +225,7 @@ impl TuiAppState {
             .and_then(|r| r.supports_reasoning)
             .or_else(|| reg_meta.map(|m| m.supports_reasoning));
 
-        monoagens_reason::supported_efforts_for_model(advertised, supports_reasoning)
+        monoharness_reason::supported_efforts_for_model(advertised, supports_reasoning)
     }
 
     /// Opens an interactive selector for `[model].reasoning_effort` (`/effort`), showing only the
@@ -235,7 +235,7 @@ impl TuiAppState {
             .gateway_cfg
             .model
             .reasoning_effort
-            .map_or("auto", monoagens_reason::ReasoningEffort::as_str);
+            .map_or("auto", monoharness_reason::ReasoningEffort::as_str);
         let supported = self.active_model_supported_efforts();
         let mut choices: Vec<(&'static str, &'static str)> = vec![(
             "auto",
@@ -290,7 +290,7 @@ impl TuiAppState {
     /// Parses and applies `[model].reasoning_effort` validated against the active model's
     /// supported effort levels.
     pub(crate) fn apply_reasoning_effort_str(&mut self, raw: &str) -> Vec<AppAction> {
-        use monoagens_reason::ReasoningEffort;
+        use monoharness_reason::ReasoningEffort;
         let arg = raw.trim().to_ascii_lowercase();
         let supported = self.active_model_supported_efforts();
         let allowed_hint = || {
@@ -328,12 +328,12 @@ impl TuiAppState {
         let msg = format!("Reasoning effort set to {label}");
         if self.gateway_offline {
             if !self.paths.config_path.exists() {
-                let _ = monoagens_gateway::write_default_config(
+                let _ = monoharness_gateway::write_default_config(
                     &self.paths.config_path,
                     &self.gateway_cfg,
                 );
             }
-            match monoagens_gateway::apply_config_patch_to_file(
+            match monoharness_gateway::apply_config_patch_to_file(
                 &self.paths.config_path,
                 &self.paths.secrets_path,
                 &patch,

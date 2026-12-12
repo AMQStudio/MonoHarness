@@ -1,24 +1,24 @@
-//! Integration and conformance tests for `monoagens-store`.
+//! Integration and conformance tests for `monoharness-store`.
 
 use std::fs;
 use std::io::Write;
 
-use monoagens_core::{
+use monoharness_core::{
     ActivationTrace, Core, CoreConfig, CoreError, EventFormatError, EventKind, EventRecord,
     EventRecordV1, Input, LogSeq, NoopDoors, NumericFeatures, RecallQuery, ReplayMode, Store,
     StoreError, decay_exponent, replay_from_checkpoint,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, AttachmentHandle, Audience, EmbeddingTag, EventId, ModalitySlot, OpaquePayload,
     OriginActor, Percept, PlaceId, TaggedEmbedding, Taint, Time,
 };
-use monoagens_store::{
+use monoharness_store::{
     BruteForceFlatIndex, DEFAULT_FADE_THRESHOLD, FadeCandidate, ForgetSelector, HnswRsVectorIndex,
     IdBitmap, SegmentedStore, StoreConfig, SynchronousMode, VectorBackendConfig, VectorIndex,
     raw_byte_scan_dir, shards, snapshots, text,
 };
 #[cfg(feature = "usearch")]
-use monoagens_store::{UsearchQuantization, UsearchVectorIndex};
+use monoharness_store::{UsearchQuantization, UsearchVectorIndex};
 use proptest::prelude::*;
 use tempfile::TempDir;
 
@@ -122,7 +122,7 @@ fn hot_db_pragmas_transactional_append_and_ordered_scan_across_shards() {
 
     // Verify per-shard FTS5 has 'secure-delete'=1.
     {
-        let shard_conn = monoagens_store::schema::open_readonly_shard(&shard_path).unwrap();
+        let shard_conn = monoharness_store::schema::open_readonly_shard(&shard_path).unwrap();
         assert!(text::is_fts5_secure_delete_enabled(&shard_conn, "shard_fts").unwrap());
     }
 
@@ -326,12 +326,12 @@ fn default_backend_selection_and_reopen_vector_reload() {
     #[cfg(feature = "usearch")]
     assert!(matches!(
         store.vector_backend_kind(),
-        monoagens_store::VectorBackendKind::Usearch(_)
+        monoharness_store::VectorBackendKind::Usearch(_)
     ));
     #[cfg(not(feature = "usearch"))]
     assert_eq!(
         store.vector_backend_kind(),
-        monoagens_store::VectorBackendKind::HnswRs
+        monoharness_store::VectorBackendKind::HnswRs
     );
 
     let id = store
@@ -396,7 +396,7 @@ fn snapshot_round_trip_and_corruption_detection_with_core_open() {
             OpaquePayload::from_bytes(b"hello before snapshot"),
         );
         core.step(
-            monoagens_core::Input::Percept(Box::new(p1)),
+            monoharness_core::Input::Percept(Box::new(p1)),
             Time::from_millis(1_000),
             &mut NoopDoors,
         )
@@ -414,7 +414,7 @@ fn snapshot_round_trip_and_corruption_detection_with_core_open() {
             OpaquePayload::from_bytes(b"hello after snapshot"),
         );
         core.step(
-            monoagens_core::Input::Percept(Box::new(p2)),
+            monoharness_core::Input::Percept(Box::new(p2)),
             Time::from_millis(2_000),
             &mut NoopDoors,
         )
@@ -485,12 +485,12 @@ fn hard_forget_scrubs_all_files_zero_residue_and_no_resurrection() {
     let id_secret_in_hot = store.append(rec3.clone()).unwrap();
     rec3.id = id_secret_in_hot;
     rec3.seq = LogSeq::new(3);
-    let mut pre_state = monoagens_core::CoreState::new();
+    let mut pre_state = monoharness_core::CoreState::new();
     pre_state.apply_event(&rec3);
     let pre_bytes = pre_state.encode_snapshot();
-    let pre_blake3 = monoagens_core::blake3::hash(&pre_bytes);
+    let pre_blake3 = monoharness_core::blake3::hash(&pre_bytes);
     store
-        .snapshot(monoagens_core::SnapshotCheckpoint {
+        .snapshot(monoharness_core::SnapshotCheckpoint {
             snapshot_id: "pre_forget_with_unconsumed_secret".to_owned(),
             cursor: LogSeq::new(3),
             epoch: 0,
@@ -733,7 +733,7 @@ proptest! {
 
 #[test]
 fn config_loader_rejects_unknown_key_out_of_range_missing_path_and_preserves_formatting_digest() {
-    use monoagens_store::{
+    use monoharness_store::{
         ConfigLoadError, default_loaded_core_config, load_core_config_file,
         load_core_config_or_default,
     };
@@ -796,9 +796,9 @@ fn config_loader_rejects_unknown_key_out_of_range_missing_path_and_preserves_for
 
 #[test]
 fn hard_forget_never_erases_config_loaded_and_post_erasure_replay_uses_recorded_config() {
-    use monoagens_core::{Core, Input, NoopDoors};
-    use monoagens_protocol::{ActorId, Audience, OpaquePayload, Percept, PlaceId};
-    use monoagens_store::ForgetSelector;
+    use monoharness_core::{Core, Input, NoopDoors};
+    use monoharness_protocol::{ActorId, Audience, OpaquePayload, Percept, PlaceId};
+    use monoharness_store::ForgetSelector;
 
     let dir = TempDir::new().unwrap();
     let store = SegmentedStore::open(
@@ -910,7 +910,7 @@ fn hard_forget_never_erases_config_loaded_and_post_erasure_replay_uses_recorded_
 
 #[test]
 fn e2e_core_step_auto_indexes_vectors_paraphrase_recall_and_backfill_on_reopen() {
-    use monoagens_protocol::VisibleScope;
+    use monoharness_protocol::VisibleScope;
 
     let dir = TempDir::new().unwrap();
     let store_cfg = StoreConfig::new(dir.path());
@@ -1061,7 +1061,7 @@ fn e2e_core_step_auto_indexes_vectors_paraphrase_recall_and_backfill_on_reopen()
         Some(PlaceId::new("room:public")),
     ));
     q_bob.query_embeddings = vec![make_256(1.0, 0.0, 0.0)];
-    let bob_res = monoagens_core::run_recall(
+    let bob_res = monoharness_core::run_recall(
         core.store(),
         core.state(),
         &q_bob,
@@ -1092,7 +1092,7 @@ fn e2e_core_step_auto_indexes_vectors_paraphrase_recall_and_backfill_on_reopen()
         Default::default(),
         OpaquePayload::default(),
         Vec::new(),
-        Some(monoagens_core::EventDetail::VectorReleased {
+        Some(monoharness_core::EventDetail::VectorReleased {
             event_id: weather_id,
             base_level_b: -4.0,
             fade_threshold: -3.29,
@@ -1184,7 +1184,7 @@ fn e2e_core_step_auto_indexes_vectors_paraphrase_recall_and_backfill_on_reopen()
 
 #[test]
 fn e2e_segmented_store_recall_respects_vector_top_k_at_1000_memories() {
-    use monoagens_protocol::VisibleScope;
+    use monoharness_protocol::VisibleScope;
 
     let dir = TempDir::new().unwrap();
     let store = SegmentedStore::open(

@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use monoagens_protocol::{ActorId, BodyId, CapabilityDescriptor, CapabilityId, PlaceId};
-use monoagens_valve::{RbacConfig, RoleTier};
+use monoharness_protocol::{ActorId, BodyId, CapabilityDescriptor, CapabilityId, PlaceId};
+use monoharness_valve::{RbacConfig, RoleTier};
 use serde::{Deserialize, Serialize};
 
 /// Specification for a built-in or plugin-declared slash command.

@@ -12,7 +12,7 @@ use std::cell::Cell;
 use std::process::Stdio;
 use std::sync::Arc;
 
-use monoagens_gateway::{
+use monoharness_gateway::{
     BodyTransportConfig, GatewayConfig, ResolvedPaths, load_plugin_env_secrets,
 };
 use ratatui::buffer::Buffer;
@@ -40,7 +40,7 @@ pub struct PairCommand {
     pub env: Vec<(String, String)>,
 }
 
-/// Builds the pairing command of `plugin_id` (same resolution as `monoagens pair`).
+/// Builds the pairing command of `plugin_id` (same resolution as `monoharness pair`).
 pub fn pair_command(
     paths: &ResolvedPaths,
     cfg: &GatewayConfig,
@@ -89,7 +89,7 @@ pub fn pair_command(
     }
     let mut env = vec![
         (
-            "MONOAGENS_PLUGIN_CONFIG".to_owned(),
+            "MONOHARNESS_PLUGIN_CONFIG".to_owned(),
             cfg_dir
                 .join("plugins")
                 .join(format!("{plugin_id}.toml"))
@@ -97,11 +97,11 @@ pub fn pair_command(
                 .to_string(),
         ),
         (
-            "MONOAGENS_PLUGIN_STATE_DIR".to_owned(),
+            "MONOHARNESS_PLUGIN_STATE_DIR".to_owned(),
             state_dir.display().to_string(),
         ),
         (
-            "MONOAGENS_BODY_STATE_DIR".to_owned(),
+            "MONOHARNESS_BODY_STATE_DIR".to_owned(),
             state_dir.display().to_string(),
         ),
     ];

@@ -3,8 +3,8 @@
 
 use std::collections::BTreeSet;
 
-use monoagens_protocol::ActorId;
-use monoagens_valve::rbac::{
+use monoharness_protocol::ActorId;
+use monoharness_valve::rbac::{
     ApprovalMode, RbacConfig, RbacDecision, RoleDefinition, RoleTier, matches_pattern,
 };
 use serde_json::{Value, json};

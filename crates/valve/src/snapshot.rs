@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use monoagens_core::{DecisionOutcome, DecisionReason, EventDetail, EventKind, EventRecord, LogSeq};
-use monoagens_protocol::{
+use monoharness_core::{DecisionOutcome, DecisionReason, EventDetail, EventKind, EventRecord, LogSeq};
+use monoharness_protocol::{
     ActionId, ActorId, Audience, CapabilityDescriptor, CapabilityId, DeclassToken, EventId,
     OriginActor, OwnerSigned, PendingApproval, PlaceId, Taint, Time,
 };
@@ -209,7 +209,7 @@ impl ValveSnapshot {
             match rec.kind {
                 EventKind::ActorFacts => {
                     if let Ok(entry) =
-                        monoagens_core::state::decode_actor_facts_entry(rec.payload.as_bytes())
+                        monoharness_core::state::decode_actor_facts_entry(rec.payload.as_bytes())
                     {
                         if entry.automated_peer {
                             self.automated_actors.insert(rec.actor.clone());

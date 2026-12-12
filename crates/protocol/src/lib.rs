@@ -1,6 +1,6 @@
-//! MonoAgens Waist 1 and Waist 2 protocol contracts.
+//! MonoHarness Waist 1 and Waist 2 protocol contracts.
 //!
-//! `monoagens-protocol` defines the six Waist 1 domain facts (actor, place, audience,
+//! `monoharness-protocol` defines the six Waist 1 domain facts (actor, place, audience,
 //! event, capability, receipt), version compatibility rules, reasoning thought acts,
 //! and Waist 2 JSON-RPC 2.0 envelopes/errors without IO or transport dependencies.
 

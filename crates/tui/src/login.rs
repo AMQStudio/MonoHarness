@@ -247,7 +247,7 @@ impl CatalogUi {
             && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
         let err = if !name_ok {
             Some("Name: letters, digits, '-' and '_' only.".to_owned())
-        } else if monoagens_reason::model::catalog::entries().iter().any(|e| e.id == name)
+        } else if monoharness_reason::model::catalog::entries().iter().any(|e| e.id == name)
             || self.providers.iter().any(|p| p.id == name)
         {
             Some(format!("A provider named '{name}' already exists."))

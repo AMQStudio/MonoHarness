@@ -6,9 +6,9 @@ import numpy as np
 import pytest
 import torch
 
-from monoagens_train.augment import build_procedural_timing_shards
-from monoagens_train.model import MonoNeuralController, architecture_for_scale
-from monoagens_train.posttrain_preference import (
+from monoharness_train.augment import build_procedural_timing_shards
+from monoharness_train.model import MonoNeuralController, architecture_for_scale
+from monoharness_train.posttrain_preference import (
     Stage4PreferenceConfig,
     build_stage4_preference_targets,
     compute_asymmetric_kto_loss,
@@ -18,7 +18,7 @@ from monoagens_train.posttrain_preference import (
     measure_cfpo_jsd,
     run_stage4_preference_posttrain,
 )
-from monoagens_train.train_multitask import evaluate_multitask_model
+from monoharness_train.train_multitask import evaluate_multitask_model
 
 
 def test_stage4_losses_are_finite_and_kto_enforces_asymmetry():

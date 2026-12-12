@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use monoagens_core::ReplayMode;
+use monoharness_core::ReplayMode;
 use serde_json::{Value, json};
 
 use crate::owner::{AdminError, ERR_METHOD_NOT_FOUND, GatewayOwner};
@@ -85,9 +85,9 @@ fn job_json(id: u64, job: &Job) -> Value {
     })
 }
 
-fn spawn_job<F>(job: Arc<Job>, events: Vec<monoagens_core::EventRecord>, work: F)
+fn spawn_job<F>(job: Arc<Job>, events: Vec<monoharness_core::EventRecord>, work: F)
 where
-    F: FnOnce(&[monoagens_core::EventRecord], &JobCtl<'_>) -> Result<Value, String> + Send + 'static,
+    F: FnOnce(&[monoharness_core::EventRecord], &JobCtl<'_>) -> Result<Value, String> + Send + 'static,
 {
     tokio::task::spawn_blocking(move || {
         let progress_job = Arc::clone(&job);

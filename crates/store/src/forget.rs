@@ -5,11 +5,11 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use monoagens_core::{
+use monoharness_core::{
     CoreState, EventDetail, EventKind, EventRecord, LogSeq, NumericFeatures, SnapshotCheckpoint,
     StoreError,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, Audience, EventId, OpaquePayload, OriginActor, PlaceId, Taint, Time,
 };
 use rusqlite::{Connection, TransactionBehavior, params};

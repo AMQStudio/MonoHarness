@@ -2,20 +2,20 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::thread;
 
-use monoagens_core::{
+use monoharness_core::{
     AutoRecallTriggerState, CommitmentSlotItem, ContextPlan, ContextSections, ContextSegment,
     ContextSlotKind, Core, CoreConfig, CoreSelfCard, CoreSelfSnapshot, Effect, IdentityAnchor,
     Input, LogSeq, MemStore, MemoryBasis, ModelPurpose, NoopDoors, PrincipleDescriptor,
     PrincipleSeverity, ProcedureEntry, RecollectionConstraint, SourceLedgerCard, TrustSegmentKind,
     ValveSelfSnapshot, VisibleScopeSummary, self_guide_template_table,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActionId, ActorId, Audience, BodyId, BodyState, BodyStatus, CURRENT_PROTOCOL_VERSION,
     CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash, EventId, ExpectKind,
     OpaquePayload, OriginActor, OwnerSigned, Percept, PlaceId, Receipt, ReceiptOutcome, Taint,
     ThoughtAct, Time, VisibleScope,
 };
-use monoagens_reason::{
+use monoharness_reason::{
     CapabilityCatalogItem, ModelOutput, ModelProvider, OpenAiModelConfig, OpenAiModelProvider,
     ProcedureCatalogItem, RenderExtras, SELF_GUIDE_MAX_TOKENS, ScriptedModelProvider,
     ScriptedReply, SecretString, ToolSelectionBudget, apply_selected_tools,
@@ -112,7 +112,7 @@ fn sample_plan(with_guide: bool, with_valve: Option<ValveSelfSnapshot>) -> Conte
             required_cap_ids: vec![CapabilityId::new("calendar.lookup")],
             capability_schema_hash: CapabilitySchemaHash::new("h-cal-2"),
             audience: scope.audience.clone(),
-            domain: Some(monoagens_protocol::DomainId::new("ops")),
+            domain: Some(monoharness_protocol::DomainId::new("ops")),
             active: true,
             retired: false,
             owner_signed: true,
@@ -1151,7 +1151,7 @@ fn read_http_body(stream: &mut TcpStream) -> String {
 
 #[test]
 fn render_contract_reason_classify_and_consolidate_all_carry_trigger_and_capabilities() {
-    use monoagens_protocol::{ConsolidateOutput, EmbeddingTag, TaggedEmbedding};
+    use monoharness_protocol::{ConsolidateOutput, EmbeddingTag, TaggedEmbedding};
 
     let tag = EmbeddingTag {
         embed_model_ver: "gemma2-256".to_owned(),
@@ -1207,7 +1207,7 @@ fn render_contract_reason_classify_and_consolidate_all_carry_trigger_and_capabil
                 .iter()
                 .flat_map(|m| m.parts.iter())
                 .map(|p| match p {
-                    monoagens_reason::MessagePart::Text(s) => s.as_str(),
+                    monoharness_reason::MessagePart::Text(s) => s.as_str(),
                     _ => "",
                 })
                 .collect::<Vec<_>>()
@@ -1352,7 +1352,7 @@ fn render_contract_reason_classify_and_consolidate_all_carry_trigger_and_capabil
 
 #[test]
 fn classify_and_consolidate_tasks_render_their_question_material_and_labels() {
-    use monoagens_core::ModelTask;
+    use monoharness_core::ModelTask;
     let seg = |id: u64, text: &str| ContextSegment {
         slot: ContextSlotKind::Task,
         segment_kind: TrustSegmentKind::UntrustedQuoted,
@@ -1497,7 +1497,7 @@ fn recalled_renders_chronologically_and_skips_place_tail_duplicates() {
 
 #[test]
 fn render_unwraps_whatsapp_and_telegram_text_envelopes_while_preserving_media_json() {
-    use monoagens_core::{EventKind, EventRecord, MemStore, NumericFeatures, Store};
+    use monoharness_core::{EventKind, EventRecord, MemStore, NumericFeatures, Store};
 
     let mut store = MemStore::new();
     let wa_id = store
@@ -1613,7 +1613,7 @@ fn render_unwraps_whatsapp_and_telegram_text_envelopes_while_preserving_media_js
 
 #[test]
 fn recalled_wa_segment_in_tg_turn_preserves_place_provenance_timezone_and_anchor_hygiene() {
-    use monoagens_reason::{ActorRenderMeta, RuntimeRenderSnapshot, format_local_datetime};
+    use monoharness_reason::{ActorRenderMeta, RuntimeRenderSnapshot, format_local_datetime};
 
     // 2026-12-05T03:42:17.000Z = 1_796_442_137_000 ms -> 2026-12-05 10:42:17 WIB (+07:00, Saturday)
     let now_utc = t(1_796_442_137_000);
@@ -1729,8 +1729,8 @@ fn recalled_wa_segment_in_tg_turn_preserves_place_provenance_timezone_and_anchor
 
 #[test]
 fn static_prefix_and_digest_stay_byte_identical_across_places_budgets_and_non_owner_redaction() {
-    use monoagens_core::DroppedContextItem;
-    use monoagens_reason::RuntimeRenderSnapshot;
+    use monoharness_core::DroppedContextItem;
+    use monoharness_reason::RuntimeRenderSnapshot;
 
     let mut plan_a = sample_plan(
         true,
@@ -1863,7 +1863,7 @@ fn static_prefix_and_digest_stay_byte_identical_across_places_budgets_and_non_ow
 
 #[test]
 fn enriched_owner_runtime_card_preserves_static_prefix_and_isolates_non_owners() {
-    use monoagens_reason::{RuntimePluginStatus, RuntimeRenderSnapshot};
+    use monoharness_reason::{RuntimePluginStatus, RuntimeRenderSnapshot};
     use std::collections::BTreeMap;
 
     let plan = sample_plan(true, None);

@@ -1,4 +1,4 @@
-//! PTY test driver: spawns the real `monoagens` binary in a pseudo-terminal and parses the
+//! PTY test driver: spawns the real `monoharness` binary in a pseudo-terminal and parses the
 //! screen with a terminal emulator (`vt100`).
 
 use std::io::{Read, Write};
@@ -11,7 +11,7 @@ use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system}
 
 /// Creates a scripted-provider config in `home` and returns the config path.
 pub fn write_scripted_config(home: &Path) -> PathBuf {
-    let cfg_path = home.join("monoagens.toml");
+    let cfg_path = home.join("monoharness.toml");
     let data_dir = home.join("data");
     std::fs::create_dir_all(&data_dir).expect("mkdir data");
     let toml = format!(
@@ -27,7 +27,7 @@ pub fn write_scripted_config(home: &Path) -> PathBuf {
 /// `secrets.toml` next to it.
 pub fn write_fake_provider_config(home: &Path, base_url: &str, extra_toml: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
-    let cfg_path = home.join("monoagens.toml");
+    let cfg_path = home.join("monoharness.toml");
     let data_dir = home.join("data");
     std::fs::create_dir_all(&data_dir).expect("mkdir data");
     let toml = format!(

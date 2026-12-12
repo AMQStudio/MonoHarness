@@ -8,7 +8,7 @@
 
 use std::time::{Duration, Instant};
 
-use monoagens_protocol::ModalitySlot;
+use monoharness_protocol::ModalitySlot;
 use reqwest::blocking::Client;
 use serde::Deserialize;
 use serde_json::{Value, json};

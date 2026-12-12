@@ -6,7 +6,7 @@ pub mod skills;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use monoagens_protocol::{EventId, Taint, Time};
+use monoharness_protocol::{EventId, Taint, Time};
 use serde::{Deserialize, Serialize};
 
 use crate::config::CoreConfig;

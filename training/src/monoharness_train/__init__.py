@@ -1,4 +1,4 @@
-"""Offline training, calibration, and safetensors export for MonoAgens V2."""
+"""Offline training, calibration, and safetensors export for MonoHarness V2."""
 
 __all__ = [
     "augment",

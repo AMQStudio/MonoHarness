@@ -1,23 +1,23 @@
 [package]
-name = "monoagens-cli"
+name = "monoharness-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "monoagens"
+name = "monoharness"
 path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }
-monoagens-conformance = { path = "../../crates/conformance" }
-monoagens-core = { workspace = true }
-monoagens-gateway = { workspace = true }
-monoagens-protocol = { workspace = true }
-monoagens-reason = { workspace = true }
-monoagens-store = { workspace = true }
-monoagens-tui = { workspace = true }
-monoagens-valve = { path = "../../crates/valve" }
+monoharness-conformance = { path = "../../crates/conformance" }
+monoharness-core = { workspace = true }
+monoharness-gateway = { workspace = true }
+monoharness-protocol = { workspace = true }
+monoharness-reason = { workspace = true }
+monoharness-store = { workspace = true }
+monoharness-tui = { workspace = true }
+monoharness-valve = { path = "../../crates/valve" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "io-util", "sync", "time", "signal"] }

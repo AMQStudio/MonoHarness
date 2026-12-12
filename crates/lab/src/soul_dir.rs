@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use monoagens_store::{SegmentedStore, StoreConfig};
+use monoharness_store::{SegmentedStore, StoreConfig};
 use serde::{Deserialize, Serialize};
 
 use crate::LabError;

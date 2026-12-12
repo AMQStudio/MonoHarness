@@ -84,7 +84,7 @@ pub use report::{
 pub use runner::{
     BenchmarkExecutionOptions, CATEGORY_SUITES, DEFAULT_RUNS_ROOT, DatasetHandlerRegistry,
     ItemOutcomeSummary, JudgeConfig, JudgeSubstitutionPolicy, PreflightDatasetEstimate,
-    PreflightEstimate, build_standard_index, derive_monoagens_mode, estimate_live_preflight,
+    PreflightEstimate, build_standard_index, derive_monoharness_mode, estimate_live_preflight,
     execute_external_datasets, load_lab_provider_secrets, official_judge_model,
     resolve_judge_metric_name, resolve_manifest_path, suite_domain,
     verify_required_datasets_with_manifest,

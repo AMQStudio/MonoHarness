@@ -333,7 +333,7 @@ impl fmt::Display for HAct {
     }
 }
 
-/// Canonical input material used to derive `H_act = BLAKE3("monoagens.act.v1" || canonical_preimage)`.
+/// Canonical input material used to derive `H_act = BLAKE3("monoharness.act.v1" || canonical_preimage)`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ActionCanonicalInput {
@@ -359,7 +359,7 @@ impl ActionCanonicalInput {
         sorted_places.dedup();
 
         let mut out = Vec::with_capacity(64 + self.payload.len());
-        out.extend_from_slice(b"monoagens.act.v1");
+        out.extend_from_slice(b"monoharness.act.v1");
         push_len_prefixed(&mut out, self.capability_id.as_str().as_bytes());
         push_len_prefixed(&mut out, self.actor.as_str().as_bytes());
         let place_count = u32::try_from(sorted_places.len()).unwrap_or(u32::MAX);

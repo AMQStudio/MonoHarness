@@ -3,8 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use monoagens_core::{DecisionOutcome, EventDetail, EventKind, EventRecord};
-use monoagens_protocol::ReceiptOutcome;
+use monoharness_core::{DecisionOutcome, EventDetail, EventKind, EventRecord};
+use monoharness_protocol::ReceiptOutcome;
 use serde::Serialize;
 
 use super::approvals::{extract_event_place_owners, resolve_place_plugin};
@@ -78,7 +78,7 @@ pub fn activity_rows_with_router(
     let mut resolved_actions = std::collections::BTreeSet::new();
     for ev in events {
         if ev.kind == EventKind::DoorVerdict
-            && let Ok(monoagens_valve::ApprovalLogRecord::Resolved { action_id, .. }) =
+            && let Ok(monoharness_valve::ApprovalLogRecord::Resolved { action_id, .. }) =
                 serde_json::from_slice(ev.payload.as_bytes())
         {
             resolved_actions.insert(action_id.as_str().to_owned());
@@ -123,7 +123,7 @@ pub fn activity_rows_with_router(
                 _ => {}
             }
             if t.kind == EventKind::DoorVerdict
-                && let Ok(monoagens_valve::ApprovalLogRecord::Held { pending, .. }) =
+                && let Ok(monoharness_valve::ApprovalLogRecord::Held { pending, .. }) =
                     serde_json::from_slice(t.payload.as_bytes())
                 && !resolved_actions.contains(pending.action_id.as_str())
             {

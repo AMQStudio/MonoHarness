@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use monoagens_core::{CoreConfig, EventDetail, MemStore, NoopDoors};
-use monoagens_gateway::{
+use monoharness_core::{CoreConfig, EventDetail, MemStore, NoopDoors};
+use monoharness_gateway::{
     ApprovalPromptRequest, BodyTransportConfig, CAPABILITY_APPROVAL_PROMPT, Clock, CommandOutcome,
     CommandRegistry, CommandSpec, CueRecorder, DiagnosticSink, DoorsAdapter, GatewayConfig,
     GatewayOptions, GatewayRuntime, GatewaySeams, IdentityResolver, IdentitySeam, LogLevel,
@@ -9,7 +9,7 @@ use monoagens_gateway::{
     ValveDoorController, VirtualClock, build_plugin_env, load_plugin_env_secrets,
     load_provider_secrets, parse_config_str, resolve_plugin_boot_order,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActionExecuteParams, ActionExecuteResult, ActorId, ApprovalResolveParams,
     ApprovalResolveResult, Audience, BodyDiscoverParams, BodyDiscoverResult, BodyId,
     CURRENT_PROTOCOL_VERSION, CapabilityDescriptor, CapabilityFlags, CapabilityId,
@@ -17,8 +17,8 @@ use monoagens_protocol::{
     ReceiptOutcome, RpcId, Taint, TerminationReason, Time, Waist2Headers, Waist2Method,
     Waist2Request, Waist2Response,
 };
-use monoagens_reason::{ProviderSecrets, ScriptedModelProvider, ScriptedReply, SecretString};
-use monoagens_valve::{
+use monoharness_reason::{ProviderSecrets, ScriptedModelProvider, ScriptedReply, SecretString};
+use monoharness_valve::{
     ApprovalMode, RoleTier, Valve, ValveConfig, ValveSnapshot, derive_approval_mac_key,
     sign_approval_resolution,
 };
@@ -63,7 +63,7 @@ async fn start_test_gateway() -> (GatewayRuntime, Arc<VirtualClock>, DiagnosticS
 #[test]
 fn parses_unified_plugins_roles_places_person_roles_and_legacy_bodies() {
     let tmp = TempDir::new().expect("tempdir");
-    let cfg_path = tmp.path().join("monoagens.toml");
+    let cfg_path = tmp.path().join("monoharness.toml");
     let sec_path = tmp.path().join("secrets.toml");
 
     let toml = r#"
@@ -72,7 +72,7 @@ version = 1
 [plugins.telegram]
 enabled = true
 kind = "adapter"
-command = "monoagens-body-telegram"
+command = "monoharness-body-telegram"
 args = ["--stdio"]
 optional_dependencies = ["rbac"]
 
@@ -93,7 +93,7 @@ command = "legacy-tg-ignored"
 [[bodies]]
 id = "legacy-cli"
 transport = "stdio"
-command = "monoagens-body-cli"
+command = "monoharness-body-cli"
 
 [roles]
 fallback = "guest"
@@ -139,7 +139,7 @@ accounts = [{ body_id = "telegram", account_id = "tg:user:456" }]
     assert_eq!(
         tg.transport,
         BodyTransportConfig::Stdio {
-            command: "monoagens-body-telegram".to_owned(),
+            command: "monoharness-body-telegram".to_owned(),
             args: vec!["--stdio".to_owned()],
         }
     );
@@ -163,7 +163,7 @@ accounts = [{ body_id = "telegram", account_id = "tg:user:456" }]
     assert_eq!(
         eff_tg.transport,
         BodyTransportConfig::Stdio {
-            command: "monoagens-body-telegram".to_owned(),
+            command: "monoharness-body-telegram".to_owned(),
             args: vec!["--stdio".to_owned()],
         }
     );
@@ -289,7 +289,7 @@ async fn connect_configured_plugins_injects_plugin_config_state_and_rbac_env_var
 
     // POSIX shell micro-plugin that echoes injected env vars in body/discover capability description.
     let script = r#"IFS= read -r _line
-printf '{"jsonrpc":"2.0","id":1,"result":{"body_id":"env-echo-body","protocol_version":{"major":1,"minor":0},"capabilities":[{"id":"env.echo","description":"cfg=%s|state=%s|bstate=%s|rbac=%s","places":["env:place"],"flags":{"communicative":false,"identity_changing":false,"irreversible":false},"typical_latency_ms":5,"capability_schema_hash":"h1"}],"places":["env:place"]}}\n' "$MONOAGENS_PLUGIN_CONFIG" "$MONOAGENS_PLUGIN_STATE_DIR" "$MONOAGENS_BODY_STATE_DIR" "$MONOAGENS_RBAC_ENABLED"
+printf '{"jsonrpc":"2.0","id":1,"result":{"body_id":"env-echo-body","protocol_version":{"major":1,"minor":0},"capabilities":[{"id":"env.echo","description":"cfg=%s|state=%s|bstate=%s|rbac=%s","places":["env:place"],"flags":{"communicative":false,"identity_changing":false,"irreversible":false},"typical_latency_ms":5,"capability_schema_hash":"h1"}],"places":["env:place"]}}\n' "$MONOHARNESS_PLUGIN_CONFIG" "$MONOHARNESS_PLUGIN_STATE_DIR" "$MONOHARNESS_BODY_STATE_DIR" "$MONOHARNESS_RBAC_ENABLED"
 sleep 2"#;
 
     let plugins = vec![
@@ -414,7 +414,7 @@ owner = true
 actor_id = "alice"
 roles = ["guest"]
 "#,
-        &tmp.path().join("monoagens.toml"),
+        &tmp.path().join("monoharness.toml"),
         &tmp.path().join("secrets.toml"),
     )
     .expect("parse config");
@@ -777,7 +777,7 @@ where
                         Waist2Method::BodyShutdown => {
                             let resp = serde_json::to_string(&Waist2Response::ok(
                                 req.id,
-                                monoagens_protocol::BodyShutdownResult { accepted: true },
+                                monoharness_protocol::BodyShutdownResult { accepted: true },
                             ))
                             .unwrap();
                             let _ = writer.write_all(resp.as_bytes()).await;
@@ -816,7 +816,7 @@ owner = true
 body_id = "body-telegram"
 account_id = "tg:user:123"
 "#,
-        &tmp.path().join("monoagens.toml"),
+        &tmp.path().join("monoharness.toml"),
         &tmp.path().join("secrets.toml"),
     )
     .expect("parse cfg");
@@ -825,14 +825,14 @@ account_id = "tg:user:123"
     let mac_key = derive_approval_mac_key(b"wave2-approval-prompt-key");
     let clock = Arc::new(VirtualClock::new(Time::from_millis(5_000_000)));
 
-    let mut snap = ValveSnapshot::new(monoagens_core::LogSeq::ZERO, clock.now());
+    let mut snap = ValveSnapshot::new(monoharness_core::LogSeq::ZERO, clock.now());
     snap.owner_actor_id = Some(owner.clone());
     snap.known_actors.insert(owner.clone());
     snap.known_actors.insert(ActorId::new("soul"));
     snap.active_context_audience = Some(Audience::new([owner.clone(), ActorId::new("soul")]));
     snap.capability_risk_metadata.insert(
         CapabilityId::new("wallet.pay"),
-        monoagens_valve::ActionRiskMetadata {
+        monoharness_valve::ActionRiskMetadata {
             is_financial_or_credential: true,
             ..Default::default()
         },
@@ -1123,7 +1123,7 @@ command = "body-matrix"
     let tmp = TempDir::new().expect("tempdir");
     let parsed = parse_config_str(
         toml_src,
-        &tmp.path().join("monoagens.toml"),
+        &tmp.path().join("monoharness.toml"),
         &tmp.path().join("secrets.toml"),
     )
     .expect("parse plugin display_name");

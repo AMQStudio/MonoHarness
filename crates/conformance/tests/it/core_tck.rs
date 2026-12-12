@@ -3,7 +3,7 @@
 use std::fs;
 use std::process::Command;
 
-use monoagens_conformance::{
+use monoharness_conformance::{
     CheckStatus, CompatibilityReport, ConformanceLevel, run_core_conformance,
 };
 use serde_json::Value;
@@ -12,7 +12,7 @@ use tempfile::TempDir;
 #[test]
 fn core_tck_passes_c_must_and_c_should_and_is_byte_identical() {
     let harness = env!("CARGO_BIN_EXE_tck-core-harness");
-    let exe = env!("CARGO_BIN_EXE_monoagens-conformance");
+    let exe = env!("CARGO_BIN_EXE_monoharness-conformance");
     let tmp = TempDir::new().expect("tempdir");
     let report1_path = tmp.path().join("compat_core_1.json");
     let report2_path = tmp.path().join("compat_core_2.json");
@@ -84,7 +84,7 @@ fn core_tck_passes_c_must_and_c_should_and_is_byte_identical() {
 #[test]
 fn core_tck_fails_each_deliberately_broken_core_fixture_and_missing_target() {
     let harness = env!("CARGO_BIN_EXE_tck-core-harness");
-    let exe = env!("CARGO_BIN_EXE_monoagens-conformance");
+    let exe = env!("CARGO_BIN_EXE_monoharness-conformance");
     let tmp = TempDir::new().expect("tempdir");
 
     let cases = [
@@ -130,7 +130,7 @@ fn core_tck_fails_each_deliberately_broken_core_fixture_and_missing_target() {
     }
 
     // Missing target must exit non-zero naming the missing target on stderr
-    let missing_target = "/nonexistent/monoagens-missing-core-xyz";
+    let missing_target = "/nonexistent/monoharness-missing-core-xyz";
     let missing_out = Command::new(exe)
         .args(["core", "--target", missing_target, "--level", "must"])
         .output()

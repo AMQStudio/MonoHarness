@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use monoagens_protocol::{ApprovalResolveParams, BodyId, Percept};
+use monoharness_protocol::{ApprovalResolveParams, BodyId, Percept};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use crate::sync_util::{BoundedSendOutcome, DEFAULT_BOUNDED_QUEUE_CAP, try_send_bounded};
@@ -48,7 +48,7 @@ const ERR_INVALID_REQUEST: i32 = -32600;
 const MAX_SOCKET_PATH_BYTES: usize = 107;
 
 /// Returns the admin socket path of `data_dir`: `<data_dir>/gateway.sock`, or, when that would
-/// exceed the unix socket path limit, `<runtime dir>/monoagens-<hash of data_dir>.sock`
+/// exceed the unix socket path limit, `<runtime dir>/monoharness-<hash of data_dir>.sock`
 /// (`$XDG_RUNTIME_DIR`, else `/run/user/<uid>`; never `/tmp`). The choice is a pure function of
 /// the data dir and the environment, so the owner and every attaching client agree on it; the
 /// owner reports the actual path as `socket` in `status`.
@@ -78,7 +78,7 @@ pub fn admin_socket_path_in(data_dir: &Path, runtime_dir: Option<&Path>) -> Path
         return primary;
     };
     let hash = blake3::hash(data_dir.as_os_str().as_bytes()).to_hex();
-    runtime_dir.join(format!("monoagens-{}.sock", &hash.as_str()[..16]))
+    runtime_dir.join(format!("monoharness-{}.sock", &hash.as_str()[..16]))
 }
 
 /// Running admin socket server. Dropping it (or [`AdminServer::shutdown`]) removes the socket.

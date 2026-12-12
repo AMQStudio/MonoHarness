@@ -1,5 +1,5 @@
 [package]
-name = "monoagens-gateway"
+name = "monoharness-gateway"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,11 +9,11 @@ blake3 = { workspace = true }
 chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }
 getrandom = "0.4"
 jiff = "0.2.46"
-monoagens-core = { workspace = true }
-monoagens-protocol = { workspace = true }
-monoagens-reason = { workspace = true }
-monoagens-store = { workspace = true }
-monoagens-valve = { path = "../valve" }
+monoharness-core = { workspace = true }
+monoharness-protocol = { workspace = true }
+monoharness-reason = { workspace = true }
+monoharness-store = { workspace = true }
+monoharness-valve = { path = "../valve" }
 rusqlite = { workspace = true }
 schemars = "1.2"
 serde = { workspace = true }

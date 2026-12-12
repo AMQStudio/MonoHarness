@@ -2846,18 +2846,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "monoagens-cli"
+name = "monoharness-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
- "monoagens-conformance",
- "monoagens-core",
- "monoagens-gateway",
- "monoagens-protocol",
- "monoagens-reason",
- "monoagens-store",
- "monoagens-tui",
- "monoagens-valve",
+ "monoharness-conformance",
+ "monoharness-core",
+ "monoharness-gateway",
+ "monoharness-protocol",
+ "monoharness-reason",
+ "monoharness-store",
+ "monoharness-tui",
+ "monoharness-valve",
  "portable-pty",
  "serde",
  "serde_json",
@@ -2868,12 +2868,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "monoagens-conformance"
+name = "monoharness-conformance"
 version = "0.1.0"
 dependencies = [
- "monoagens-core",
- "monoagens-protocol",
- "monoagens-store",
+ "monoharness-core",
+ "monoharness-protocol",
+ "monoharness-store",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -2881,28 +2881,28 @@ dependencies = [
 ]
 
 [[package]]
-name = "monoagens-core"
+name = "monoharness-core"
 version = "0.1.0"
 dependencies = [
- "monoagens-protocol",
+ "monoharness-protocol",
  "safetensors",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "monoagens-gateway"
+name = "monoharness-gateway"
 version = "0.1.0"
 dependencies = [
  "blake3",
  "chacha20poly1305",
  "getrandom 0.4.3",
  "jiff",
- "monoagens-core",
- "monoagens-protocol",
- "monoagens-reason",
- "monoagens-store",
- "monoagens-valve",
+ "monoharness-core",
+ "monoharness-protocol",
+ "monoharness-reason",
+ "monoharness-store",
+ "monoharness-valve",
  "proptest",
  "rusqlite",
  "schemars 1.2.3",
@@ -2915,17 +2915,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "monoagens-lab"
+name = "monoharness-lab"
 version = "0.1.0"
 dependencies = [
  "criterion",
  "csv",
  "flate2",
  "jsonschema",
- "monoagens-core",
- "monoagens-protocol",
- "monoagens-reason",
- "monoagens-store",
+ "monoharness-core",
+ "monoharness-protocol",
+ "monoharness-reason",
+ "monoharness-store",
  "parquet",
  "postcard",
  "proptest",
@@ -2942,7 +2942,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "monoagens-protocol"
+name = "monoharness-protocol"
 version = "0.1.0"
 dependencies = [
  "jsonschema",
@@ -2952,15 +2952,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "monoagens-reason"
+name = "monoharness-reason"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "blake3",
  "jiff",
  "jsonschema",
- "monoagens-core",
- "monoagens-protocol",
+ "monoharness-core",
+ "monoharness-protocol",
  "reqwest",
  "serde",
  "serde_json",
@@ -2969,13 +2969,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "monoagens-store"
+name = "monoharness-store"
 version = "0.1.0"
 dependencies = [
  "blake3",
  "hnsw_rs",
- "monoagens-core",
- "monoagens-protocol",
+ "monoharness-core",
+ "monoharness-protocol",
  "postcard",
  "proptest",
  "rusqlite",
@@ -2986,16 +2986,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "monoagens-tui"
+name = "monoharness-tui"
 version = "0.1.0"
 dependencies = [
  "crossterm",
- "monoagens-core",
- "monoagens-gateway",
- "monoagens-protocol",
- "monoagens-reason",
- "monoagens-store",
- "monoagens-valve",
+ "monoharness-core",
+ "monoharness-gateway",
+ "monoharness-protocol",
+ "monoharness-reason",
+ "monoharness-store",
+ "monoharness-valve",
  "qrcode",
  "ratatui",
  "rustix",
@@ -3013,7 +3013,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "monoagens-valve"
+name = "monoharness-valve"
 version = "0.1.0"
 dependencies = [
  "blake3",
@@ -3021,8 +3021,8 @@ dependencies = [
  "cedar-policy-symcc",
  "criterion",
  "jiff",
- "monoagens-core",
- "monoagens-protocol",
+ "monoharness-core",
+ "monoharness-protocol",
  "proptest",
  "serde",
  "serde_json",

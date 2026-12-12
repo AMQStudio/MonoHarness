@@ -2,7 +2,7 @@
 
 #[allow(unused_imports)]
 use core::fmt;
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActionId, ActorId, BodyId, BodyStatus, CapabilityDescriptor,
     CapabilityFlags, CapabilityId, CapabilitySchemaHash, CatchupPolicy, ChannelId, CorrelationId, DomainId, EventId, ExpectKind, HAct, PlaceId, PromiseMeta, ReceiptOutcome,
     RecurrenceSchedule, RecurrenceSpec, SensedEffect, TerminationReason,

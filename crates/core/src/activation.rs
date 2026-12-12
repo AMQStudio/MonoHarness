@@ -5,7 +5,7 @@
 //! by `n > k && t_n > t_k` with a 1-minute floor (`1/60` hours), neutral `0` on `n = 0`,
 //! and cold-start pseudo-count shrinkage (`A-07`).
 
-use monoagens_protocol::Time;
+use monoharness_protocol::Time;
 
 /// Minimum age floor in hours (1 minute = `1/60` hours), preventing `0/0` and singularities.
 pub const MIN_AGE_HOURS: f64 = 1.0 / 60.0;
@@ -274,7 +274,7 @@ mod tests {
         ActivationTrace, MIN_AGE_HOURS, closeness_from_trace, context_base_level, decay_exponent,
         petrov_from_timestamps, petrov_summary, place_familiarity, sigmoid,
     };
-    use monoagens_protocol::Time;
+    use monoharness_protocol::Time;
 
     #[test]
     fn petrov_zero_history_is_neutral_zero_and_first_minute_avoids_nan() {

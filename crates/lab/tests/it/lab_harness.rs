@@ -3,13 +3,13 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Instant;
 
-use monoagens_core::{CoreConfig, DecisionOutcome, DecisionReason, EventKind, MemStore};
-use monoagens_lab::{
+use monoharness_core::{CoreConfig, DecisionOutcome, DecisionReason, EventKind, MemStore};
+use monoharness_lab::{
     CheckKind, ExpectationCheck, RunRecord, Scenario, ScenarioSet, ScriptedActionRule,
     ScriptedEvent, ScriptedEventKind, ScriptedFollowUpPercept, ScriptedModelResponse, SoulDir,
     TestBody, TestBodySpec, run_scenario, sha256_hex,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActionCancelParams, ActionCancelResult, ActionExecuteParams, ActionExecuteResult, ActionId,
     ActionReceiptParams, ActionReceiptResult, ActorId, ApprovalResolveParams,
     ApprovalResolveResult, Audience, BlobGetParams, BlobGetResult, BlobPutParams, BlobPutResult,
@@ -97,7 +97,7 @@ fn test_body_round_trips_all_12_waist2_envelopes_and_matches_schema_shapes() {
     let mut headers = Waist2Headers::new("idem-01");
     headers
         .meta
-        .insert("org.monoagens.lab".to_owned(), MetaValue::Bool(true));
+        .insert("org.monoharness.lab".to_owned(), MetaValue::Bool(true));
 
     // 1. body/discover (unsorted input caps come back deterministically sorted)
     let discover_params = BodyDiscoverParams {
@@ -440,7 +440,7 @@ fn test_body_round_trips_all_12_waist2_envelopes_and_matches_schema_shapes() {
         audience: None,
         timestamp_ms: Time::from_millis(850),
         payload: OpaquePayload::from_bytes(b"secret".as_slice()),
-        taint: monoagens_protocol::Taint::Untrusted,
+        taint: monoharness_protocol::Taint::Untrusted,
         addressees: Vec::new(),
         named: Vec::new(),
         orient: Vec::new(),
@@ -867,7 +867,7 @@ fn lab_cli_json_stdout_is_pure_json_and_errors_exit_nonzero_on_stderr() {
     )
     .expect("write scenario");
 
-    let exe = env!("CARGO_BIN_EXE_monoagens-lab");
+    let exe = env!("CARGO_BIN_EXE_monoharness-lab");
     let out = Command::new(exe)
         .args([
             "run",
@@ -878,7 +878,7 @@ fn lab_cli_json_stdout_is_pure_json_and_errors_exit_nonzero_on_stderr() {
             "--json",
         ])
         .output()
-        .expect("run monoagens-lab");
+        .expect("run monoharness-lab");
 
     assert!(
         out.status.success(),
@@ -895,7 +895,7 @@ fn lab_cli_json_stdout_is_pure_json_and_errors_exit_nonzero_on_stderr() {
     let err_out = Command::new(exe)
         .args(["run", "--scenario", "/nonexistent/missing.json", "--json"])
         .output()
-        .expect("run monoagens-lab missing");
+        .expect("run monoharness-lab missing");
     assert!(!err_out.status.success());
     assert!(err_out.stdout.is_empty());
     assert!(!err_out.stderr.is_empty());
@@ -942,7 +942,7 @@ fn sealed_set_redacts_checks_and_cost_guard_refuses_over_budget_wakes() {
         core_config: None,
         model_path: None,
         online_adaptation: None,
-        cost_guard: Some(monoagens_lab::CostGuardConfig {
+        cost_guard: Some(monoharness_lab::CostGuardConfig {
             max_tokens: Some(0),
             max_chain_wakes: None,
         }),

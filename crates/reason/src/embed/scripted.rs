@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 
-use monoagens_protocol::{EmbeddingTag, TaggedEmbedding};
+use monoharness_protocol::{EmbeddingTag, TaggedEmbedding};
 
 use crate::embed::{
     EmbedContent, EmbedError, EmbedInput, EmbedModality, Embedder, TaskPrefix, l2_normalize,

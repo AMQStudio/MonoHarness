@@ -2,13 +2,13 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-use monoagens_conformance::{run_body_conformance, run_core_conformance};
-use monoagens_core::{EventRecord, ReplayMode, Store};
-use monoagens_gateway::governance::{
+use monoharness_conformance::{run_body_conformance, run_core_conformance};
+use monoharness_core::{EventRecord, ReplayMode, Store};
+use monoharness_gateway::governance::{
     EventFilter, JobCtl, explain_decision, filter_events, inspector_trace_events,
     parse_event_kind, policy_report, replay_events,
 };
-use monoagens_store::{SegmentedStore, StoreConfig};
+use monoharness_store::{SegmentedStore, StoreConfig};
 use serde_json::json;
 
 use crate::common::{load_paths, open_store_readonly, write_json_pretty};

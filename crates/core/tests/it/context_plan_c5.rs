@@ -10,15 +10,15 @@
 
 use std::collections::BTreeSet;
 
-use monoagens_core::event::{EventDetail, EventKind, EventRecord};
-use monoagens_core::{
+use monoharness_core::event::{EventDetail, EventKind, EventRecord};
+use monoharness_core::{
     CapabilityCatalogEntry, Core, CoreConfig, CoreError, DoorDecision, Doors, Effect, Input,
     MemStore, ModelPurpose, NoopDoors, PrincipleDescriptor, PrincipleSeverity, ProcedureEntry,
     Store, ToolSelectionBudget, TrustSegmentKind, ValveSelfSnapshot, calibrate_confidence_0_20,
     classify_trust_segment, compute_report_threshold, select_tools_for_context,
     self_guide_template_table,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     Action, ActorFacts, ActorId, Audience, BodyId, BodyState, BodyStatus, CURRENT_PROTOCOL_VERSION,
     CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash, ConsolidateOutput,
     EventId, ExpectKind, OpaquePayload, OwnerSigned, Percept, PlaceId, PromiseMeta,
@@ -98,7 +98,7 @@ impl Doors for ValveAttachingDoors {
         DoorDecision::Allow
     }
 
-    fn context(&mut self, plan: &mut monoagens_core::ContextPlan) -> DoorDecision {
+    fn context(&mut self, plan: &mut monoharness_core::ContextPlan) -> DoorDecision {
         plan.valve_self_snapshot = self.snapshot.clone();
         DoorDecision::Allow
     }
@@ -132,7 +132,7 @@ fn slot_0_anchor_principles_trigger_and_overdue_commitments_survive_tight_budget
             blocked_capabilities: vec![],
             forbid_identity_change: true,
             forbid_untrusted_taint: false,
-            created_seq: monoagens_core::LogSeq::new(1),
+            created_seq: monoharness_core::LogSeq::new(1),
             owner_sig_hash: [7u8; 32],
         },
         1_001,
@@ -160,7 +160,7 @@ fn slot_0_anchor_principles_trigger_and_overdue_commitments_survive_tight_budget
             p.actor.clone(),
             p.place.clone(),
             p.audience.clone(),
-            monoagens_protocol::OriginActor::new(p.actor.clone()),
+            monoharness_protocol::OriginActor::new(p.actor.clone()),
             Taint::Provisional,
             Default::default(),
             p.payload.clone(),
@@ -169,17 +169,17 @@ fn slot_0_anchor_principles_trigger_and_overdue_commitments_survive_tight_budget
         );
         let id = core.store_mut().append(rec)?;
         if i % 20 == 0 {
-            let mut tr = monoagens_core::activation::ActivationTrace::default();
+            let mut tr = monoharness_core::activation::ActivationTrace::default();
             tr.record(p.timestamp_ms);
-            core.register_memory_entry(monoagens_core::MemoryEntry {
+            core.register_memory_entry(monoharness_core::MemoryEntry {
                 event_id: id,
                 source_ids: vec![id],
                 is_gist: false,
                 timestamp_ms: p.timestamp_ms,
                 place: p.place.clone(),
                 actor: p.actor.clone(),
-                origin_actor: monoagens_protocol::OriginActor::new(p.actor.clone()),
-                basis: monoagens_core::MemoryBasis::Observed,
+                origin_actor: monoharness_protocol::OriginActor::new(p.actor.clone()),
+                basis: monoharness_core::MemoryBasis::Observed,
                 taint: Taint::Provisional,
                 audience: p.audience.clone(),
                 attachments: Vec::new(),
@@ -401,7 +401,7 @@ fn monotonic_taint_propagation_unforgeable_origin_and_spotlighting() -> Result<(
     assert_eq!(
         classify_trust_segment(
             &ActorId::new("soul"),
-            &monoagens_protocol::OriginActor::new(ActorId::new("soul")),
+            &monoharness_protocol::OriginActor::new(ActorId::new("soul")),
             &ActorId::new("soul"),
             Taint::Trusted
         ),
@@ -498,7 +498,7 @@ fn monotonic_taint_propagation_unforgeable_origin_and_spotlighting() -> Result<(
         .state()
         .memory_entries
         .values()
-        .find(|m| m.basis == monoagens_core::MemoryBasis::Inferred)
+        .find(|m| m.basis == monoharness_core::MemoryBasis::Inferred)
         .expect("thought memory entry");
     assert_eq!(thought_mem.taint, Taint::Untrusted);
     assert_eq!(thought_mem.origin_actor.actor_id().as_str(), "alice");
@@ -532,7 +532,7 @@ fn pre_act_guards_block_anchor_principle_commit_citation_unknown_cap_and_immutab
             blocked_capabilities: vec![CapabilityId::new("danger.wipe")],
             forbid_identity_change: true,
             forbid_untrusted_taint: false,
-            created_seq: monoagens_core::LogSeq::new(1),
+            created_seq: monoharness_core::LogSeq::new(1),
             owner_sig_hash: [1u8; 32],
         },
         20,
@@ -827,7 +827,7 @@ fn report_control_formula_auto_recall_coarser_grain_and_allocated_vs_unallocated
     );
     p_unalloc.reply_to = Some(chain_id);
     p_unalloc.named = vec![ActorId::new("soul")];
-    p_unalloc.orient = vec![monoagens_protocol::OrientScore {
+    p_unalloc.orient = vec![monoharness_protocol::OrientScore {
         actor: ActorId::new("soul"),
         score: 0.2,
     }];
@@ -1649,7 +1649,7 @@ impl Doors for StrictScopeDoors {
         DoorDecision::Allow
     }
 
-    fn context(&mut self, plan: &mut monoagens_core::ContextPlan) -> DoorDecision {
+    fn context(&mut self, plan: &mut monoharness_core::ContextPlan) -> DoorDecision {
         let mut ids: BTreeSet<EventId> = plan.items.iter().copied().collect();
         for seg in plan
             .sections
@@ -1673,7 +1673,7 @@ impl Doors for StrictScopeDoors {
         }
     }
 
-    fn action(&mut self, _action: &mut monoagens_protocol::Action) -> DoorDecision {
+    fn action(&mut self, _action: &mut monoharness_protocol::Action) -> DoorDecision {
         DoorDecision::Allow
     }
 
@@ -1787,13 +1787,13 @@ fn non_communicative_tool_receipt_preserves_detail_and_wakes_follow_up_on_conver
 
     // Plugin refuses invalid payload with clear detail.
     let receipt_eff = core.step(
-        Input::Receipt(monoagens_protocol::Receipt {
+        Input::Receipt(monoharness_protocol::Receipt {
             action_id,
             capability_id: CapabilityId::new("web.search"),
-            outcome: monoagens_protocol::ReceiptOutcome::Refused,
+            outcome: monoharness_protocol::ReceiptOutcome::Refused,
             reason_code: Some("ERR_INVALID_PAYLOAD".to_owned()),
             detail: Some("invalid web.search payload: missing field 'query'".to_owned()),
-            termination_reason: Some(monoagens_protocol::TerminationReason::Normal),
+            termination_reason: Some(monoharness_protocol::TerminationReason::Normal),
             progress: Some(0.0),
             delivered_units: Some(0),
             h_act: None,
@@ -1990,13 +1990,13 @@ fn mixed_tool_and_communicative_batch_withholds_premature_speak_until_receipt_wa
 
     // Receipt for workspace.read triggers follow-up reasoning wake.
     let receipt_eff = core.step(
-        Input::Receipt(monoagens_protocol::Receipt {
+        Input::Receipt(monoharness_protocol::Receipt {
             action_id: tool_action_id,
             capability_id: CapabilityId::new("workspace.read"),
-            outcome: monoagens_protocol::ReceiptOutcome::Done,
+            outcome: monoharness_protocol::ReceiptOutcome::Done,
             reason_code: None,
             detail: Some("actual note content".to_owned()),
-            termination_reason: Some(monoagens_protocol::TerminationReason::Normal),
+            termination_reason: Some(monoharness_protocol::TerminationReason::Normal),
             progress: Some(1.0),
             delivered_units: Some(1),
             h_act: None,
@@ -2120,7 +2120,7 @@ fn line2_door_verdict_records_sorted_opaque_removed_ids_with_zero_payload_leakag
         fn inbound(&mut self, _percept: &mut Percept) -> DoorDecision {
             DoorDecision::Allow
         }
-        fn context(&mut self, _plan: &mut monoagens_core::ContextPlan) -> DoorDecision {
+        fn context(&mut self, _plan: &mut monoharness_core::ContextPlan) -> DoorDecision {
             DoorDecision::Strip {
                 removed_ids: self.strip_ids.clone(),
                 rule: "line2.visible_scope".to_owned(),
@@ -2179,7 +2179,7 @@ fn line2_door_verdict_records_sorted_opaque_removed_ids_with_zero_payload_leakag
             matches!(
                 &r.detail,
                 Some(EventDetail::DoorVerdict {
-                    door: monoagens_core::DoorKind::Context,
+                    door: monoharness_core::DoorKind::Context,
                     verdict,
                     ..
                 }) if verdict == "strip"

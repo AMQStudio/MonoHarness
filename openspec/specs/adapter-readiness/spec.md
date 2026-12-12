@@ -22,4 +22,4 @@ The gateway SHALL NOT start a plugin whose readiness check reports not ready (au
 
 #### Scenario: Becomes ready after pairing
 - **WHEN** pairing finishes successfully for an enabled adapter in `NeedsSetup`
-- **THEN** the readiness check passes and the gateway starts it without restarting MonoAgens.
+- **THEN** the readiness check passes and the gateway starts it without restarting MonoHarness.

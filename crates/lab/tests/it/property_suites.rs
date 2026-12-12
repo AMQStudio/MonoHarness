@@ -1,19 +1,19 @@
 //! Property-based `proptest` suites (Task 17.1) and payload-independence verification (Task 17.2).
 
-use monoagens_core::{
+use monoharness_core::{
     Core, CoreConfig, EventDetail, EventKind, MemStore, NoopDoors, ReplayMode, Store,
     petrov_from_timestamps, petrov_summary,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, Audience, BodyId, CapabilityDescriptor, CapabilityFlags, CapabilityId,
     CapabilitySchemaHash, EmbeddingTag, EventId, OpaquePayload, Percept, PlaceId,
     TaggedEmbedding, Time, VisibleScope,
 };
-use monoagens_store::{BruteForceFlatIndex, IdBitmap, SegmentedStore, StoreConfig, VectorIndex};
+use monoharness_store::{BruteForceFlatIndex, IdBitmap, SegmentedStore, StoreConfig, VectorIndex};
 use proptest::prelude::*;
 use tempfile::TempDir;
 
-use monoagens_lab::{
+use monoharness_lab::{
     Scenario, ScenarioSet, ScriptedEvent, ScriptedEventKind, TestBodySpec, replay_events_offline,
     run_scenario,
 };
@@ -169,7 +169,7 @@ proptest! {
                     values: shared_vec.clone(),
                 });
                 let prev = core_with_private.state().last_seq;
-                let _ = core_with_private.step(monoagens_core::Input::Percept(Box::new(p)), Time::from_millis(ts), &mut doors).unwrap();
+                let _ = core_with_private.step(monoharness_core::Input::Percept(Box::new(p)), Time::from_millis(ts), &mut doors).unwrap();
                 let appended = core_with_private.store().read_after_seq(Some(prev), 8).unwrap();
                 if let Some(ev) = appended.iter().find(|e| e.kind == EventKind::Percept) {
                     priv_ids.push(ev.id);
@@ -189,7 +189,7 @@ proptest! {
                 });
 
                 let prev_w = core_with_private.state().last_seq;
-                let _ = core_with_private.step(monoagens_core::Input::Percept(Box::new(p.clone())), Time::from_millis(ts), &mut doors).unwrap();
+                let _ = core_with_private.step(monoharness_core::Input::Percept(Box::new(p.clone())), Time::from_millis(ts), &mut doors).unwrap();
                 let app_w = core_with_private.store().read_after_seq(Some(prev_w), 8).unwrap();
                 for e in app_w {
                     if let Some(EventDetail::Decision { salience, threshold, probability, .. }) = e.detail {
@@ -198,7 +198,7 @@ proptest! {
                 }
 
                 let prev_e = core_empty_private.state().last_seq;
-                let _ = core_empty_private.step(monoagens_core::Input::Percept(Box::new(p)), Time::from_millis(ts), &mut doors).unwrap();
+                let _ = core_empty_private.step(monoharness_core::Input::Percept(Box::new(p)), Time::from_millis(ts), &mut doors).unwrap();
                 let app_e = core_empty_private.store().read_after_seq(Some(prev_e), 8).unwrap();
                 for e in app_e {
                     if let Some(EventDetail::Decision { salience, threshold, probability, .. }) = e.detail {
@@ -350,27 +350,27 @@ fn payload_independence_gate_expectations_and_recall_invariant() {
 
         let _ = core
             .step(
-                monoagens_core::Input::Percept(Box::new(p1)),
+                monoharness_core::Input::Percept(Box::new(p1)),
                 Time::from_millis(1_000),
                 &mut doors,
             )
             .unwrap();
         let _ = core
             .step(
-                monoagens_core::Input::Percept(Box::new(p2)),
+                monoharness_core::Input::Percept(Box::new(p2)),
                 Time::from_millis(2_000),
                 &mut doors,
             )
             .unwrap();
         let _ = core
             .step(
-                monoagens_core::Input::Percept(Box::new(p3)),
+                monoharness_core::Input::Percept(Box::new(p3)),
                 Time::from_millis(3_000),
                 &mut doors,
             )
             .unwrap();
 
-        let mut query = monoagens_core::RecallQuery::new(VisibleScope::new(aud, Some(place)));
+        let mut query = monoharness_core::RecallQuery::new(VisibleScope::new(aud, Some(place)));
         query.query_embeddings = vec![emb_a.clone()];
         query.limit = 5;
         let recall = core.recall(&query, Time::from_millis(4_000)).unwrap();

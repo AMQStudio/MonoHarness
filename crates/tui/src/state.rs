@@ -4,11 +4,11 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use monoagens_gateway::{
+use monoharness_gateway::{
     CommandSpec, ConfigSchema, GatewayConfig, PluginConfig, PluginPreset, PluginTier,
     ResolvedPaths, RunLogLevel,
 };
-use monoagens_protocol::{ActionId, ActorId, Audience, HAct, PlaceId};
+use monoharness_protocol::{ActionId, ActorId, Audience, HAct, PlaceId};
 use ratatui::layout::Rect;
 use unicode_width::UnicodeWidthChar;
 
@@ -466,7 +466,7 @@ pub enum AppAction {
     RunDoctor,
     /// `/retry` or `Ctrl+R` in the config-error state: reload the config and boot the gateway.
     RetryBoot,
-    /// `/reload`: reload `monoagens.toml`, RBAC, plugins, and provider live.
+    /// `/reload`: reload `monoharness.toml`, RBAC, plugins, and provider live.
     ReloadConfig,
     /// `Alt+L`: clear the terminal and repaint everything.
     ResetDisplay,
@@ -496,7 +496,7 @@ pub struct EventOutcome {
     pub clear: bool,
 }
 
-/// Root state for the interactive MonoAgens TUI.
+/// Root state for the interactive MonoHarness TUI.
 #[derive(Debug, Clone)]
 pub struct TuiAppState {
     pub prefs: TuiPreferences,
@@ -538,7 +538,7 @@ pub struct TuiAppState {
     pub gateway_cfg: GatewayConfig,
     /// Declarative configuration schema fetched from `config.schema` (or compiled-in default).
     pub config_schema: ConfigSchema,
-    /// Raw TOML snapshot of `monoagens.toml` for reading dynamically registered schema keys.
+    /// Raw TOML snapshot of `monoharness.toml` for reading dynamically registered schema keys.
     pub config_snapshot_toml: Option<toml::Value>,
     pub secrets_summary: SecretsUiSummary,
     /// `/log` overlay state and received runtime log entries.
@@ -609,7 +609,7 @@ impl TuiAppState {
         }
 
         let keymap = crate::keybindings::KeyMap::load(&crate::keybindings::KeyMap::path_for_config(&paths.config_path));
-        let config_schema = monoagens_gateway::config_schema();
+        let config_schema = monoharness_gateway::config_schema();
         let config_snapshot_toml = std::fs::read_to_string(&paths.config_path)
             .ok()
             .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok());
@@ -677,7 +677,7 @@ impl TuiAppState {
     }
 
     /// Updates the inline [`ActiveInteractionCard`] from Gateway's `interactions.list` snapshot.
-    pub fn sync_interactions(&mut self, sessions: &[monoagens_gateway::InteractionSession]) {
+    pub fn sync_interactions(&mut self, sessions: &[monoharness_gateway::InteractionSession]) {
         if let Some(open) = sessions.iter().find(|s| s.state.is_open()) {
             match &mut self.active_interaction {
                 Some(card) => card.sync_session(open.clone()),
@@ -692,13 +692,13 @@ impl TuiAppState {
             && let Some(closed) = sessions.iter().find(|s| s.id == prev.session.id)
         {
             match &closed.state {
-                monoagens_gateway::InteractionState::Completed { summary } => {
+                monoharness_gateway::InteractionState::Completed { summary } => {
                     self.set_toast(summary.clone(), false);
                 }
-                monoagens_gateway::InteractionState::Failed { error } => {
+                monoharness_gateway::InteractionState::Failed { error } => {
                     self.set_toast(format!("Setup failed: {error}"), true);
                 }
-                monoagens_gateway::InteractionState::Cancelled => {
+                monoharness_gateway::InteractionState::Cancelled => {
                     self.set_toast("Interaction cancelled", false);
                 }
                 _ => {}
@@ -812,7 +812,7 @@ impl TuiAppState {
     }
 
     /// Looks up a built-in plugin preset from the active `config_schema` (falling back to the
-    /// compiled-in `monoagens_gateway::plugin_presets` registry).
+    /// compiled-in `monoharness_gateway::plugin_presets` registry).
     #[must_use]
     pub fn find_plugin_preset(&self, id: &str) -> Option<PluginPreset> {
         self.config_schema
@@ -820,7 +820,7 @@ impl TuiAppState {
             .iter()
             .find(|p| p.id == id)
             .cloned()
-            .or_else(|| monoagens_gateway::find_plugin_preset(id))
+            .or_else(|| monoharness_gateway::find_plugin_preset(id))
     }
 
     /// Refreshes plugin entries from `gateway_cfg` while preserving live [`PluginUiState`].
@@ -891,7 +891,7 @@ impl TuiAppState {
                     self.gateway_cfg
                         .model
                         .reasoning_effort
-                        .map_or("auto", monoagens_reason::ReasoningEffort::as_str)
+                        .map_or("auto", monoharness_reason::ReasoningEffort::as_str)
                         .to_owned(),
                 ),
                 icon: "⚡",
@@ -1013,7 +1013,7 @@ impl TuiAppState {
             SlashCommandItem {
                 name: "reload".to_owned(),
                 usage: "/reload".to_owned(),
-                description: "Reload monoagens.toml, RBAC, plugins, and provider live".to_owned(),
+                description: "Reload monoharness.toml, RBAC, plugins, and provider live".to_owned(),
                 current_value: None,
                 icon: "⟳",
                 lab_only: false,
@@ -1082,7 +1082,7 @@ impl TuiAppState {
                 description: if self.lab_mode {
                     "Exit Lab mode back to normal chat".to_owned()
                 } else {
-                    "Quit MonoAgens TUI".to_owned()
+                    "Quit MonoHarness TUI".to_owned()
                 },
                 current_value: None,
                 icon: "⏻",
@@ -1719,8 +1719,8 @@ impl TuiAppState {
         if let Some(card) = &mut self.active_interaction {
             let needs_text_focus = matches!(
                 card.session.kind,
-                monoagens_gateway::InteractionKind::SecretInput { .. }
-                    | monoagens_gateway::InteractionKind::Form { .. }
+                monoharness_gateway::InteractionKind::SecretInput { .. }
+                    | monoharness_gateway::InteractionKind::Form { .. }
             );
             if needs_text_focus || self.composer.text.is_empty() {
                 match card.handle_key(key) {
@@ -2017,7 +2017,7 @@ impl TuiAppState {
     }
 
     /// Stores a runtime log entry; an error entry raises a toast pointing at `/log`.
-    pub fn on_log_entry(&mut self, entry: monoagens_gateway::LogEntry) {
+    pub fn on_log_entry(&mut self, entry: monoharness_gateway::LogEntry) {
         if let Some(toast) = self.log.push(entry) {
             self.set_toast(toast, true);
         }
@@ -3061,7 +3061,7 @@ impl TuiAppState {
 /// Builds the merged list of configured plugins and built-in catalog presets.
 #[must_use]
 pub fn build_plugin_entries(cfg: &GatewayConfig, paths: &ResolvedPaths) -> Vec<PluginUiEntry> {
-    let presets = monoagens_gateway::all_plugin_presets();
+    let presets = monoharness_gateway::all_plugin_presets();
     build_plugin_entries_with_presets(cfg, paths, &presets)
 }
 
@@ -3084,10 +3084,10 @@ pub fn build_plugin_entries_with_presets(
             .find(|pr| pr.id == p.id)
             .map_or(PluginTier::Production, |pr| pr.tier);
         let (command, socket_path) = match &p.transport {
-            monoagens_gateway::BodyTransportConfig::Stdio { command, .. } => {
+            monoharness_gateway::BodyTransportConfig::Stdio { command, .. } => {
                 (Some(command.clone()), None)
             }
-            monoagens_gateway::BodyTransportConfig::UnixSocket { path } => {
+            monoharness_gateway::BodyTransportConfig::UnixSocket { path } => {
                 (None, Some(path.display().to_string()))
             }
         };

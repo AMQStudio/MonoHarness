@@ -1,4 +1,4 @@
-//! Compile-time `schemars` auto-discovered configuration schema registry for `monoagens.toml`
+//! Compile-time `schemars` auto-discovered configuration schema registry for `monoharness.toml`
 //! and `secrets.toml`, consumed by Gateway (`config.schema` RPC + `ReloadReport::restart_required`),
 //! Concierge (`system.config_inspect` / `system.config_set`), and TUI (`/settings`).
 
@@ -148,7 +148,7 @@ pub struct SchemaWalkOptions {
     pub default_tier: SettingTier,
     /// Default [`ApplyMode`] when a field omits `x-apply` (fail-safe: `RestartRequired`).
     pub default_apply_mode: ApplyMode,
-    /// Whether to compute `security_sensitive` via `monoagens_valve::is_security_sensitive_config_key`.
+    /// Whether to compute `security_sensitive` via `monoharness_valve::is_security_sensitive_config_key`.
     pub compute_security_sensitive: bool,
 }
 
@@ -503,7 +503,7 @@ fn emit_leaf(
             .cloned()
     };
     let security_sensitive = if opts.compute_security_sensitive {
-        monoagens_valve::is_security_sensitive_config_key(key)
+        monoharness_valve::is_security_sensitive_config_key(key)
     } else {
         false
     };
@@ -525,7 +525,7 @@ fn emit_leaf(
 }
 
 // ============================================================================
-// Declarative `monoagens.toml` Schema Projection (compile-time `JsonSchema`)
+// Declarative `monoharness.toml` Schema Projection (compile-time `JsonSchema`)
 // ============================================================================
 
 #[allow(dead_code)]
@@ -934,7 +934,7 @@ fn secret_setting(
         default_value: None,
         optional: true,
         managed_by_view: managed_by_view.map(str::to_owned),
-        security_sensitive: monoagens_valve::is_security_sensitive_config_key(key),
+        security_sensitive: monoharness_valve::is_security_sensitive_config_key(key),
     }
 }
 
@@ -973,7 +973,7 @@ pub fn config_schema() -> ConfigSchema {
         default_value: None,
         optional: true,
         managed_by_view: Some("rbac".to_owned()),
-        security_sensitive: monoagens_valve::is_security_sensitive_config_key("roles.fallback"),
+        security_sensitive: monoharness_valve::is_security_sensitive_config_key("roles.fallback"),
     });
 
     // Isolated `secrets.toml` keys (never stored on `GatewayConfig`, never carry defaults).
@@ -995,7 +995,7 @@ pub fn config_schema() -> ConfigSchema {
             "API key for a remote embeddings backend stored in secrets.toml (masked).",
             "Embeddings Key",
             "top",
-            Some("MONOAGENS_EMBED_API_KEY"),
+            Some("MONOHARNESS_EMBED_API_KEY"),
             SettingTier::Advanced,
             ApplyMode::RestartRequired,
             None,
@@ -1023,15 +1023,15 @@ pub fn config_schema() -> ConfigSchema {
     settings.sort_by_key(|s| section_rank(&s.section));
 
     let exclusions = vec![
-        excl("version", "Schema version; changing it would make monoagens.toml unreadable."),
+        excl("version", "Schema version; changing it would make monoharness.toml unreadable."),
         excl("bodies", "Legacy [[bodies]] alias of [plugins.<id>]; plugins are managed on the Plugins tab."),
         excl("identity.heuristic_merge_enabled", "Invariant-locked to false (identity merges are never heuristic)."),
         excl("identity.owner_escalation_guard", "Invariant-locked to true (Absolute Line 1 guard against silent owner escalation)."),
         excl("identity.retroactive_merge", "Unwired: recall does not yet filter by historical link timestamps."),
         excl("person.id", "Legacy alias of person.actor_id; People and RBAC write actor_id."),
         excl("person.is_owner", "Legacy alias of person.owner; owner identity is managed via [[person]]."),
-        excl("attachment_master_key", "Generated encryption key; rotating it orphans stored attachments (set MONOAGENS_ATTACHMENT_MASTER_KEY)."),
-        excl("attestation_key", "Generated signing key; rotating it invalidates pending approvals (set MONOAGENS_APPROVAL_ATTESTATION_KEY)."),
+        excl("attachment_master_key", "Generated encryption key; rotating it orphans stored attachments (set MONOHARNESS_ATTACHMENT_MASTER_KEY)."),
+        excl("attestation_key", "Generated signing key; rotating it invalidates pending approvals (set MONOHARNESS_APPROVAL_ATTESTATION_KEY)."),
     ];
 
     ConfigSchema {
@@ -1296,7 +1296,7 @@ mod tests {
         for desc in &schema.settings {
             assert_eq!(
                 desc.security_sensitive,
-                monoagens_valve::is_security_sensitive_config_key(&desc.key),
+                monoharness_valve::is_security_sensitive_config_key(&desc.key),
                 "SettingDescriptor.security_sensitive drift on '{}'",
                 desc.key
             );

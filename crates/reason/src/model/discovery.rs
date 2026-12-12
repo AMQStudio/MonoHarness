@@ -461,7 +461,7 @@ fn normalize_effort_strings<'a>(
             "high" => Some("high"),
             "xhigh" | "x-high" | "extra_high" => Some("xhigh"),
             "max" => Some("max"),
-            // `default` is represented by MonoAgens's built-in `auto` choice.
+            // `default` is represented by MonoHarness's built-in `auto` choice.
             _ => None,
         };
         if let Some(c) = canonical {
@@ -663,7 +663,7 @@ pub fn read_effort_registry_cache(cache_dir: &Path) -> Option<EffortRegistry> {
 }
 
 /// Returns a fresh [`EffortRegistry`], fetching `https://models.dev/api.json` at most once per
-/// 24 hours (unless `MONOAGENS_DISABLE_MODELS_DEV=1`) and saving a compact extracted cache.
+/// 24 hours (unless `MONOHARNESS_DISABLE_MODELS_DEV=1`) and saving a compact extracted cache.
 /// On network error, returns the previous cached registry if available.
 #[must_use]
 pub fn refresh_effort_registry_if_stale(cache_dir: &Path) -> Option<EffortRegistry> {
@@ -674,7 +674,7 @@ pub fn refresh_effort_registry_if_stale(cache_dir: &Path) -> Option<EffortRegist
     {
         return cached;
     }
-    if std::env::var("MONOAGENS_DISABLE_MODELS_DEV").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
+    if std::env::var("MONOHARNESS_DISABLE_MODELS_DEV").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
         return cached;
     }
     let client = Client::builder()

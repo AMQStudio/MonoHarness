@@ -2,14 +2,14 @@ version = 1
 revision = 5
 requires-python = ">=3.12, <3.14"
 resolution-markers = [
-    "extra != 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda'",
-    "sys_platform != 'darwin' and extra == 'extra-15-monoagens-train-cpu' and extra != 'extra-15-monoagens-train-cuda'",
-    "sys_platform == 'darwin' and extra == 'extra-15-monoagens-train-cpu' and extra != 'extra-15-monoagens-train-cuda'",
-    "extra != 'extra-15-monoagens-train-cpu' and extra != 'extra-15-monoagens-train-cuda'",
+    "extra != 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda'",
+    "sys_platform != 'darwin' and extra == 'extra-15-monoharness-train-cpu' and extra != 'extra-15-monoharness-train-cuda'",
+    "sys_platform == 'darwin' and extra == 'extra-15-monoharness-train-cpu' and extra != 'extra-15-monoharness-train-cuda'",
+    "extra != 'extra-15-monoharness-train-cpu' and extra != 'extra-15-monoharness-train-cuda'",
 ]
 conflicts = [[
-    { package = "monoagens-train", extra = "cpu" },
-    { package = "monoagens-train", extra = "cuda" },
+    { package = "monoharness-train", extra = "cpu" },
+    { package = "monoharness-train", extra = "cuda" },
 ]]
 
 [[package]]
@@ -111,7 +111,7 @@ name = "cuda-bindings"
 version = "13.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cuda-pathfinder", marker = "extra != 'extra-15-monoagens-train-cpu' or extra == 'extra-15-monoagens-train-cuda'" },
+    { name = "cuda-pathfinder", marker = "extra != 'extra-15-monoharness-train-cpu' or extra == 'extra-15-monoharness-train-cuda'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b9/a6/13d14600381bdbfe55dfc35564e4bf4a208f169ee9f6cbeb356564268aff/cuda_bindings-13.5.0-cp312-cp312-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:40eadfad6ae1554f8c1aa456620a85a49a275fc902f2c6dd93ee8c488b2c5e9f", size = 7354398, upload-time = "2026-11-05T12:06:03.542Z" },
@@ -142,40 +142,40 @@ wheels = [
 
 [package.optional-dependencies]
 cublas = [
-    { name = "nvidia-cublas", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "nvidia-cuda-nvrtc", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
+    { name = "nvidia-cublas", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "nvidia-cuda-nvrtc", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
 ]
 cudart = [
-    { name = "nvidia-cuda-runtime", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
+    { name = "nvidia-cuda-runtime", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
 ]
 cufft = [
-    { name = "nvidia-cufft", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
+    { name = "nvidia-cufft", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
 ]
 cufile = [
-    { name = "nvidia-cufile", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
+    { name = "nvidia-cufile", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
 ]
 cupti = [
-    { name = "nvidia-cuda-cupti", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
+    { name = "nvidia-cuda-cupti", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
 ]
 cusolver = [
-    { name = "nvidia-cublas", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "nvidia-cusolver", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "nvidia-cusparse", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
+    { name = "nvidia-cublas", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "nvidia-cusolver", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "nvidia-cusparse", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
 ]
 cusparse = [
-    { name = "nvidia-cusparse", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
+    { name = "nvidia-cusparse", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
 ]
 nvjitlink = [
-    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
+    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
 ]
 nvrtc = [
-    { name = "nvidia-cuda-nvrtc", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
+    { name = "nvidia-cuda-nvrtc", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
 ]
 nvtx = [
-    { name = "nvidia-nvtx", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
+    { name = "nvidia-nvtx", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
 ]
 
 [[package]]
@@ -387,7 +387,7 @@ wheels = [
 ]
 
 [[package]]
-name = "monoagens-train"
+name = "monoharness-train"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
@@ -398,17 +398,17 @@ dependencies = [
     { name = "safetensors" },
     { name = "scipy" },
     { name = "sentence-transformers" },
-    { name = "torch", version = "2.15.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "extra != 'extra-15-monoagens-train-cpu' or extra == 'extra-15-monoagens-train-cuda'" },
-    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "extra != 'extra-15-monoharness-train-cpu' or extra == 'extra-15-monoharness-train-cuda'" },
+    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
     { name = "torchvision" },
     { name = "transformers" },
 ]
 
 [package.optional-dependencies]
 cpu = [
-    { name = "torch", version = "2.15.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
 ]
 cuda = [
     { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" } },
@@ -424,7 +424,7 @@ requires-dist = [
     { name = "scipy", specifier = ">=1.14" },
     { name = "sentence-transformers", specifier = ">=6.1.0" },
     { name = "torch", specifier = ">=2.10" },
-    { name = "torch", marker = "extra == 'cpu'", specifier = ">=2.10", index = "https://download.pytorch.org/whl/cpu", conflict = { package = "monoagens-train", extra = "cpu" } },
+    { name = "torch", marker = "extra == 'cpu'", specifier = ">=2.10", index = "https://download.pytorch.org/whl/cpu", conflict = { package = "monoharness-train", extra = "cpu" } },
     { name = "torch", marker = "extra == 'cuda'", specifier = ">=2.10" },
     { name = "torchvision", specifier = ">=0.20" },
     { name = "transformers", specifier = ">=5.18.0" },
@@ -493,7 +493,7 @@ name = "nvidia-cublas"
 version = "13.4.1.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cuda-nvrtc", marker = "extra != 'extra-15-monoagens-train-cpu' or extra == 'extra-15-monoagens-train-cuda'" },
+    { name = "nvidia-cuda-nvrtc", marker = "extra != 'extra-15-monoharness-train-cpu' or extra == 'extra-15-monoharness-train-cuda'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d0/a0/5cd9d4b08a8320f7ca150ee0d66c97e98092922e338336cb4b62da7500c3/nvidia_cublas-13.4.1.3-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:4eb1472bf92b741e7cf24da7978dde251b58ddec2092d9f6a04f3623eb4e9a15", size = 513048232, upload-time = "2026-07-16T09:45:07.751Z" },
@@ -547,7 +547,7 @@ name = "nvidia-cudnn-cu13"
 version = "9.26.0.51"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cublas", marker = "extra != 'extra-15-monoagens-train-cpu' or extra == 'extra-15-monoagens-train-cuda'" },
+    { name = "nvidia-cublas", marker = "extra != 'extra-15-monoharness-train-cpu' or extra == 'extra-15-monoharness-train-cuda'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/c5/1c/01e1dd3dec6ffe0baaff7e722b8946d867353d05a01301f128f1730fde0b/nvidia_cudnn_cu13-9.26.0.51-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:8e5b4f5eccff721416f70ecf4353172fc4d5cdd8ca869fe6f983a4a5b0147b20", size = 595329497, upload-time = "2026-09-10T16:45:39.945Z" },
@@ -560,7 +560,7 @@ name = "nvidia-cufft"
 version = "12.2.0.57"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-nvjitlink", marker = "extra != 'extra-15-monoagens-train-cpu' or extra == 'extra-15-monoagens-train-cuda'" },
+    { name = "nvidia-nvjitlink", marker = "extra != 'extra-15-monoharness-train-cpu' or extra == 'extra-15-monoharness-train-cuda'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/07/8d/f650e6d527f9d22b5ded906c000eaebb037721c06d4ecd906df62f300979/nvidia_cufft-12.2.0.57-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:1ed438568ae1088ba2c25789d10205d4104b8b140b7bd942e39a787947a0fb74", size = 218244742, upload-time = "2026-07-16T09:47:08.76Z" },
@@ -582,9 +582,9 @@ name = "nvidia-cusolver"
 version = "12.2.0.11"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cublas", marker = "extra != 'extra-15-monoagens-train-cpu' or extra == 'extra-15-monoagens-train-cuda'" },
-    { name = "nvidia-cusparse", marker = "extra != 'extra-15-monoagens-train-cpu' or extra == 'extra-15-monoagens-train-cuda'" },
-    { name = "nvidia-nvjitlink", marker = "extra != 'extra-15-monoagens-train-cpu' or extra == 'extra-15-monoagens-train-cuda'" },
+    { name = "nvidia-cublas", marker = "extra != 'extra-15-monoharness-train-cpu' or extra == 'extra-15-monoharness-train-cuda'" },
+    { name = "nvidia-cusparse", marker = "extra != 'extra-15-monoharness-train-cpu' or extra == 'extra-15-monoharness-train-cuda'" },
+    { name = "nvidia-nvjitlink", marker = "extra != 'extra-15-monoharness-train-cpu' or extra == 'extra-15-monoharness-train-cuda'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/60/df/9e6b603f1d64040ce3e076e9bce1b78e2d588d0aabc9783f351cecd861ab/nvidia_cusolver-12.2.0.11-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:8be097fca28de6be0990ab216ee9b804dd51077e1d1d83acf6c9850650bdc64d", size = 250383075, upload-time = "2026-07-16T09:50:16.355Z" },
@@ -597,7 +597,7 @@ name = "nvidia-cusparse"
 version = "12.7.10.12"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-nvjitlink", marker = "extra != 'extra-15-monoagens-train-cpu' or extra == 'extra-15-monoagens-train-cuda'" },
+    { name = "nvidia-nvjitlink", marker = "extra != 'extra-15-monoharness-train-cpu' or extra == 'extra-15-monoharness-train-cuda'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/60/35/abbd278fb6d039fcfb5175efa10a21007a11878bec59920d84854b47d766/nvidia_cusparse-12.7.10.12-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:597eff2cd83e3ab1d1e3a0dce9c9c879d77cf64ec2659bfdb5af6a5d02e7aaa9", size = 169043093, upload-time = "2026-07-16T09:51:37.058Z" },
@@ -640,7 +640,7 @@ name = "nvidia-nvshmem-cu13"
 version = "3.7.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cuda-cccl", marker = "extra != 'extra-15-monoagens-train-cpu' or extra == 'extra-15-monoagens-train-cuda'" },
+    { name = "nvidia-cuda-cccl", marker = "extra != 'extra-15-monoharness-train-cpu' or extra == 'extra-15-monoharness-train-cuda'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/81/11/1767ef120299972822a43aceffbc81ac813aad2089d817e36e4e12aa4c9c/nvidia_nvshmem_cu13-3.7.2-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:0e748308b9e0a8a8d81859353f3e6c98fbe85a85f652a915a2ba60149a0bd124", size = 135174619, upload-time = "2026-07-17T19:24:15.404Z" },
@@ -970,9 +970,9 @@ dependencies = [
     { name = "scikit-learn" },
     { name = "scipy" },
     { name = "tokenizers" },
-    { name = "torch", version = "2.15.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "extra != 'extra-15-monoagens-train-cpu' or extra == 'extra-15-monoagens-train-cuda'" },
-    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "extra != 'extra-15-monoharness-train-cpu' or extra == 'extra-15-monoharness-train-cuda'" },
+    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
     { name = "tqdm" },
     { name = "transformers" },
     { name = "typing-extensions" },
@@ -1056,13 +1056,13 @@ resolution-markers = [
     "sys_platform == 'darwin'",
 ]
 dependencies = [
-    { name = "filelock", marker = "(sys_platform == 'darwin' and extra == 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "fsspec", marker = "(sys_platform == 'darwin' and extra == 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "jinja2", marker = "(sys_platform == 'darwin' and extra == 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "networkx", marker = "(sys_platform == 'darwin' and extra == 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "setuptools", marker = "(sys_platform == 'darwin' and extra == 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "sympy", marker = "(sys_platform == 'darwin' and extra == 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "typing-extensions", marker = "(sys_platform == 'darwin' and extra == 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
+    { name = "filelock", marker = "(sys_platform == 'darwin' and extra == 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "fsspec", marker = "(sys_platform == 'darwin' and extra == 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "jinja2", marker = "(sys_platform == 'darwin' and extra == 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "networkx", marker = "(sys_platform == 'darwin' and extra == 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "setuptools", marker = "(sys_platform == 'darwin' and extra == 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "sympy", marker = "(sys_platform == 'darwin' and extra == 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "typing-extensions", marker = "(sys_platform == 'darwin' and extra == 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0-cp312-cp312-macosx_14_0_arm64.whl", hash = "sha256:593e5fd0c204284890d1c3dff643be34e549e1d24523e13402510f960d4da438", upload-time = "2026-10-28T13:17:02Z" },
@@ -1074,20 +1074,20 @@ name = "torch"
 version = "2.15.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cuda-bindings", marker = "(sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "cuda-toolkit", extra = ["cublas", "cudart", "cufft", "cufile", "cupti", "cusolver", "cusparse", "nvjitlink", "nvrtc", "nvtx"], marker = "(sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "filelock", marker = "extra != 'extra-15-monoagens-train-cpu' or extra == 'extra-15-monoagens-train-cuda'" },
-    { name = "fsspec", marker = "extra != 'extra-15-monoagens-train-cpu' or extra == 'extra-15-monoagens-train-cuda'" },
-    { name = "jinja2", marker = "extra != 'extra-15-monoagens-train-cpu' or extra == 'extra-15-monoagens-train-cuda'" },
-    { name = "networkx", marker = "extra != 'extra-15-monoagens-train-cpu' or extra == 'extra-15-monoagens-train-cuda'" },
-    { name = "nvidia-cudnn-cu13", marker = "(sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "nvidia-cusparselt-cu13", marker = "(sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "nvidia-nccl-cu13", marker = "(sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "nvidia-nvshmem-cu13", marker = "(sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "setuptools", marker = "extra != 'extra-15-monoagens-train-cpu' or extra == 'extra-15-monoagens-train-cuda'" },
-    { name = "sympy", marker = "extra != 'extra-15-monoagens-train-cpu' or extra == 'extra-15-monoagens-train-cuda'" },
-    { name = "triton", marker = "(sys_platform == 'linux' and extra != 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "typing-extensions", marker = "extra != 'extra-15-monoagens-train-cpu' or extra == 'extra-15-monoagens-train-cuda'" },
+    { name = "cuda-bindings", marker = "(sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "cuda-toolkit", extra = ["cublas", "cudart", "cufft", "cufile", "cupti", "cusolver", "cusparse", "nvjitlink", "nvrtc", "nvtx"], marker = "(sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "filelock", marker = "extra != 'extra-15-monoharness-train-cpu' or extra == 'extra-15-monoharness-train-cuda'" },
+    { name = "fsspec", marker = "extra != 'extra-15-monoharness-train-cpu' or extra == 'extra-15-monoharness-train-cuda'" },
+    { name = "jinja2", marker = "extra != 'extra-15-monoharness-train-cpu' or extra == 'extra-15-monoharness-train-cuda'" },
+    { name = "networkx", marker = "extra != 'extra-15-monoharness-train-cpu' or extra == 'extra-15-monoharness-train-cuda'" },
+    { name = "nvidia-cudnn-cu13", marker = "(sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "nvidia-cusparselt-cu13", marker = "(sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "nvidia-nccl-cu13", marker = "(sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "nvidia-nvshmem-cu13", marker = "(sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "setuptools", marker = "extra != 'extra-15-monoharness-train-cpu' or extra == 'extra-15-monoharness-train-cuda'" },
+    { name = "sympy", marker = "extra != 'extra-15-monoharness-train-cpu' or extra == 'extra-15-monoharness-train-cuda'" },
+    { name = "triton", marker = "(sys_platform == 'linux' and extra != 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "typing-extensions", marker = "extra != 'extra-15-monoharness-train-cpu' or extra == 'extra-15-monoharness-train-cuda'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/17/24/7b9b755e8c4dd2395c6a94bab6a4ed8aded1735ff2538bc63cbba8abeddd/torch-2.15.0-cp312-cp312-macosx_14_0_arm64.whl", hash = "sha256:593e5fd0c204284890d1c3dff643be34e549e1d24523e13402510f960d4da438", size = 138558517, upload-time = "2026-10-28T15:16:35.918Z" },
@@ -1108,13 +1108,13 @@ resolution-markers = [
     "sys_platform != 'darwin'",
 ]
 dependencies = [
-    { name = "filelock", marker = "(sys_platform != 'darwin' and extra == 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "fsspec", marker = "(sys_platform != 'darwin' and extra == 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "jinja2", marker = "(sys_platform != 'darwin' and extra == 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "networkx", marker = "(sys_platform != 'darwin' and extra == 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "setuptools", marker = "(sys_platform != 'darwin' and extra == 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "sympy", marker = "(sys_platform != 'darwin' and extra == 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "typing-extensions", marker = "(sys_platform != 'darwin' and extra == 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
+    { name = "filelock", marker = "(sys_platform != 'darwin' and extra == 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "fsspec", marker = "(sys_platform != 'darwin' and extra == 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "jinja2", marker = "(sys_platform != 'darwin' and extra == 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "networkx", marker = "(sys_platform != 'darwin' and extra == 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "setuptools", marker = "(sys_platform != 'darwin' and extra == 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "sympy", marker = "(sys_platform != 'darwin' and extra == 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "typing-extensions", marker = "(sys_platform != 'darwin' and extra == 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp312-cp312-linux_s390x.whl", hash = "sha256:29c74659a82483d9a9c5d7f9e1112973dfa2dce5b3956dba5d1b97381b94cfae", upload-time = "2026-10-28T13:18:25Z" },
@@ -1136,9 +1136,9 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
     { name = "pillow" },
-    { name = "torch", version = "2.15.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
-    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "extra != 'extra-15-monoagens-train-cpu' or extra == 'extra-15-monoagens-train-cuda'" },
-    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-15-monoagens-train-cpu') or (extra == 'extra-15-monoagens-train-cpu' and extra == 'extra-15-monoagens-train-cuda')" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "extra != 'extra-15-monoharness-train-cpu' or extra == 'extra-15-monoharness-train-cuda'" },
+    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-15-monoharness-train-cpu') or (extra == 'extra-15-monoharness-train-cpu' and extra == 'extra-15-monoharness-train-cuda')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/60/ec/ce97c46e5322b588b95be388f2c21878d014ca20838478e7aab59edd128a/torchvision-0.29.2-py3-none-macosx_14_0_arm64.whl", hash = "sha256:d412494ff011f24c884a3cffd33eba1cb45a0299d4e26c1e175113f9d3b3ebc7", size = 1823414, upload-time = "2026-10-28T15:21:31.892Z" },

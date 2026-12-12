@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     Action, ActionCancelParams, ActionCancelResult, ActionCanonicalInput, ActionExecuteParams,
     ActionExecuteResult, ActionId, ActionReceiptParams, ActionReceiptResult, ActorFacts, ActorId,
     ApprovalResolveParams, ApprovalResolveResult, AttachmentHandle, Audience, BlobGetParams,
@@ -308,7 +308,7 @@ fn thought_acts_and_strict_nullable_schemas_round_trip() {
 fn waist2_all_twelve_methods_round_trip() {
     let mut meta = BTreeMap::new();
     meta.insert(
-        "org.monoagens.vendor".to_owned(),
+        "org.monoharness.vendor".to_owned(),
         MetaValue::String("test-body".to_owned()),
     );
     let mut headers = Waist2Headers::new("idem-001");
@@ -795,7 +795,7 @@ fn h_act_canonical_form_is_stable() {
     let bytes_b = input_b.canonical_preimage();
     let bytes_c = input_c.canonical_preimage();
 
-    assert!(bytes_a.starts_with(b"monoagens.act.v1"));
+    assert!(bytes_a.starts_with(b"monoharness.act.v1"));
     assert_eq!(bytes_a, bytes_b);
     assert_ne!(bytes_a, bytes_c);
     round_trip(&input_a);

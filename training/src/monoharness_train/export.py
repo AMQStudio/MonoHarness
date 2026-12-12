@@ -9,7 +9,7 @@ from typing import Any, Sequence
 import numpy as np
 import torch
 
-from monoagens_train.model import MonoNeuralController
+from monoharness_train.model import MonoNeuralController
 
 
 def export_safetensors_with_metadata(

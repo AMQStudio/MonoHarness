@@ -1,5 +1,5 @@
 [package]
-name = "monoagens-store"
+name = "monoharness-store"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,8 +11,8 @@ usearch = ["dep:usearch"]
 [dependencies]
 blake3 = { workspace = true }
 hnsw_rs = { workspace = true }
-monoagens-core = { workspace = true }
-monoagens-protocol = { workspace = true }
+monoharness-core = { workspace = true }
+monoharness-protocol = { workspace = true }
 postcard = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }

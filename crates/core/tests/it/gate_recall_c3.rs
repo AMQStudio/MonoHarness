@@ -1,18 +1,18 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use monoagens_core::gate::DecisionReason;
-use monoagens_core::memory::{
+use monoharness_core::gate::DecisionReason;
+use monoharness_core::memory::{
     ContextMatchTag, ImportanceInputs, MemoryBasis, MemoryEntry, RecallQuery,
     RecollectionConstraint, compute_importance,
 };
-use monoagens_core::neural::NeuralModel;
-use monoagens_core::{
+use monoharness_core::neural::NeuralModel;
+use monoharness_core::{
     ActivationTrace, ContextPlan, Core, CoreConfig, DecisionOutcome, DoorDecision, Doors, Effect,
     EventDetail, EventKind, EventRecord, Input, MemStore, NoopDoors, ReplayMode, Store,
     replay_from_checkpoint,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     Action, ActorId, AttachmentHandle, Audience, CapabilityId, DeclassToken, EmbeddingTag, EventId,
     ModalitySlot, OpaquePayload, OriginActor, OwnerSigned, Percept, PlaceId, ReceiptOutcome,
     TaggedEmbedding, Taint, ThoughtAct, Time, VisibleScope,
@@ -1154,8 +1154,8 @@ fn cross_embedder_query_partition_non_mixing_and_text_partitioning() {
 
 #[test]
 fn automated_peer_turn_allocation_suppressed_after_two_consecutive_turns_and_human_resets() {
-    use monoagens_core::{CoreState, OPEN_WAIT_PEER_JITTER_MAX_MS, compute_open_wait_jitter_ms};
-    use monoagens_protocol::{ActorFacts, CURRENT_PROTOCOL_VERSION};
+    use monoharness_core::{CoreState, OPEN_WAIT_PEER_JITTER_MAX_MS, compute_open_wait_jitter_ms};
+    use monoharness_protocol::{ActorFacts, CURRENT_PROTOCOL_VERSION};
 
     let mut core = Core::open(MemStore::new(), CoreConfig::default(), None).expect("open core");
     let mut doors = NoopDoors;
@@ -1296,7 +1296,7 @@ fn automated_peer_turn_allocation_suppressed_after_two_consecutive_turns_and_hum
 
 #[test]
 fn open_wait_expertise_jitter_spreads_multibot_chorus_while_preserving_human_only_timing() {
-    use monoagens_protocol::{ActorFacts, CURRENT_PROTOCOL_VERSION};
+    use monoharness_protocol::{ActorFacts, CURRENT_PROTOCOL_VERSION};
 
     let wait_model = build_wait_neural_model();
     let mut doors = NoopDoors;

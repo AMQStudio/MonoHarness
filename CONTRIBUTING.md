@@ -91,7 +91,7 @@ If a PR violates a rule, a maintainer will note which rule was broken and how to
 
 If you want changes outside our scope, you are welcome to fork the Apache-2.0 licensed source code.
 
-That license covers the **source code only** — **Section 6 of Apache-2.0 explicitly excludes trademarks and brand assets**. The **Mono**, **MonoHarness**, **MonoAgens**, and **Harness** names, the **Continuum** symbol, wordmarks, lockups, and brand board in [`assets/Mono_Brand_Kit/`](assets/Mono_Brand_Kit/) are proprietary assets owned by **Abdul Muqsith (AMQStudio)** (All Rights Reserved).
+That license covers the **source code only** — **Section 6 of Apache-2.0 explicitly excludes trademarks and brand assets**. The **Mono**, **MonoHarness**, **MonoHarness**, and **Harness** names, the **Continuum** symbol, wordmarks, lockups, and brand board in [`assets/Mono_Brand_Kit/`](assets/Mono_Brand_Kit/) are proprietary assets owned by **Abdul Muqsith (AMQStudio)** (All Rights Reserved).
 
 Any public fork or derivative distribution **must remove the proprietary brand assets, use its own distinct name and logos, and make it unmistakably clear that it is unofficial and not affiliated with Abdul Muqsith (AMQStudio)**. Truthful, plain-text attribution is fine; see [`TRADEMARK.md`](TRADEMARK.md).
 
@@ -105,17 +105,17 @@ cd MonoHarness
 source "$HOME/.cargo/env"
 
 # Run targeted tests
-cargo test -p monoagens-core
-cargo test -p monoagens-gateway --lib
-cargo test -p monoagens-tui
-cargo test -p monoagens-cli
+cargo test -p monoharness-core
+cargo test -p monoharness-gateway --lib
+cargo test -p monoharness-tui
+cargo test -p monoharness-cli
 
 # Strict lint (must pass with zero warnings)
 cargo clippy --workspace --all-targets -- -D warnings
 
 # Build & run local release binary
-cargo build --release -p monoagens-cli
-./target/release/monoagens
+cargo build --release -p monoharness-cli
+./target/release/monoharness
 ```
 
 See [`AGENTS.md`](AGENTS.md) and [`docs/README.md`](docs/README.md) for workspace boundaries, OpenSpec commands, and conformance testing.

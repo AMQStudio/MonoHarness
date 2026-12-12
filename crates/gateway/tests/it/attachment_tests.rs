@@ -3,21 +3,21 @@ use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use monoagens_core::{DoorDecision, EventKind};
-use monoagens_gateway::{
+use monoharness_core::{DoorDecision, EventKind};
+use monoharness_gateway::{
     AttachmentCustodyError, AttachmentCustodySeam, AttachmentMasterKey, AttachmentStore, Clock,
     ConfigError, CueRecorder, DiagnosticSink, GatewayAttachmentBridge, GatewayConfig,
     GatewayOptions, GatewayRuntime, GatewaySeams, STAGING_TTL_MS, ScopedAttachmentBlobReader,
     VirtualClock, load_attachment_secrets, parse_config_str, sha256_hex,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, AttachmentHandle, Audience, BlobGetParams, BlobPutParams, BodyDiscoverParams,
     BodyDiscoverResult, BodyId, CURRENT_PROTOCOL_VERSION, EventId, FModal,
     MAX_INLINE_ATTACHMENT_BYTES, MetaValue, ModalitySlot, OpaquePayload, Percept,
     PerceptEmitParams, PlaceId, Time, VisibleScope, Waist2ErrorCode, Waist2Headers, Waist2Method,
     Waist2Request, Waist2Response,
 };
-use monoagens_reason::{
+use monoharness_reason::{
     AttachmentAccessContext, AttachmentError, ProviderSecrets, ScriptedModelProvider,
     resolve_authorized_attachment,
 };
@@ -396,10 +396,10 @@ fn cross_tenant_isolation_aead_tamper_and_hard_forget_zero_residue_byte_scan() {
 #[test]
 fn attachment_secrets_loading_rejects_inline_keys_and_scoped_reader_enforces_doors() {
     let tmp = TempDir::new().unwrap();
-    let cfg_path = tmp.path().join("monoagens.toml");
+    let cfg_path = tmp.path().join("monoharness.toml");
     let sec_path = tmp.path().join("secrets.toml");
 
-    // Inline attachment master key in monoagens.toml MUST be rejected.
+    // Inline attachment master key in monoharness.toml MUST be rejected.
     let err = parse_config_str(
         "version = 1\n[attachments]\nmaster_key = \"super-secret-inline\"\n",
         &cfg_path,
@@ -485,7 +485,7 @@ async fn gateway_waist2_strips_inline_media_and_handles_oob_blob_put_get() {
     let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
     let secrets = ProviderSecrets::default();
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = monoagens_gateway::ModelProviderKind::Scripted;
+    cfg.model.provider = monoharness_gateway::ModelProviderKind::Scripted;
 
     let store = Arc::new(Mutex::new(
         AttachmentStore::open(
@@ -507,9 +507,9 @@ async fn gateway_waist2_strips_inline_media_and_handles_oob_blob_put_get() {
     let rt = GatewayRuntime::start(
         cfg,
         &secrets,
-        || Ok(monoagens_core::MemStore::new()),
-        monoagens_core::CoreConfig::default(),
-        monoagens_core::NoopDoors,
+        || Ok(monoharness_core::MemStore::new()),
+        monoharness_core::CoreConfig::default(),
+        monoharness_core::NoopDoors,
         GatewayOptions {
             clock: clock.clone(),
             provider: Some(Arc::new(ScriptedModelProvider::new())),
@@ -574,7 +574,7 @@ async fn gateway_waist2_strips_inline_media_and_handles_oob_blob_put_get() {
                         Waist2Method::BodyShutdown => {
                             let resp = serde_json::to_string(&Waist2Response::ok(
                                 req.id,
-                                monoagens_protocol::BodyShutdownResult { accepted: true },
+                                monoharness_protocol::BodyShutdownResult { accepted: true },
                             )).unwrap();
                             let _ = body_write.write_all(resp.as_bytes()).await;
                             let _ = body_write.write_all(b"\n").await;
@@ -597,7 +597,7 @@ async fn gateway_waist2_strips_inline_media_and_handles_oob_blob_put_get() {
     let big_media = vec![0x99u8; MAX_INLINE_ATTACHMENT_BYTES + 1];
     let big_sha = sha256_hex(&big_media);
     let put_req = Waist2Request::new(
-        Some(monoagens_protocol::RpcId::Int(10)),
+        Some(monoharness_protocol::RpcId::Int(10)),
         Waist2Method::BlobPut,
         BlobPutParams {
             headers: Waist2Headers::new("oob-put"),
@@ -619,7 +619,7 @@ async fn gateway_waist2_strips_inline_media_and_handles_oob_blob_put_get() {
     let blob_ref = put_resp["result"]["blob_ref"].as_str().unwrap().to_owned();
 
     let get_req = Waist2Request::new(
-        Some(monoagens_protocol::RpcId::Int(11)),
+        Some(monoharness_protocol::RpcId::Int(11)),
         Waist2Method::BlobGet,
         BlobGetParams {
             headers: Waist2Headers::new("oob-get"),
@@ -657,7 +657,7 @@ async fn gateway_waist2_strips_inline_media_and_handles_oob_blob_put_get() {
         embed_model_ver: "egemma2-256".to_owned(),
     });
     let emit_oob = Waist2Request::new(
-        Some(monoagens_protocol::RpcId::Int(12)),
+        Some(monoharness_protocol::RpcId::Int(12)),
         Waist2Method::PerceptEmit,
         PerceptEmitParams::from_percept(Waist2Headers::new("emit-oob"), p_oob),
     );
@@ -674,7 +674,7 @@ async fn gateway_waist2_strips_inline_media_and_handles_oob_blob_put_get() {
         OpaquePayload::from_bytes(big_media),
     );
     let emit_over = Waist2Request::new(
-        Some(monoagens_protocol::RpcId::Int(13)),
+        Some(monoharness_protocol::RpcId::Int(13)),
         Waist2Method::PerceptEmit,
         PerceptEmitParams::from_percept(Waist2Headers::new("emit-over"), over_p),
     );
@@ -703,7 +703,7 @@ async fn gateway_waist2_strips_inline_media_and_handles_oob_blob_put_get() {
     );
     inline_p.f_modal = Some(FModal([1.0; 10]));
     let emit_inline = Waist2Request::new(
-        Some(monoagens_protocol::RpcId::Int(14)),
+        Some(monoharness_protocol::RpcId::Int(14)),
         Waist2Method::PerceptEmit,
         PerceptEmitParams::from_percept(Waist2Headers::new("emit-inline"), inline_p),
     );

@@ -14,11 +14,11 @@ TBD - created by archiving change tui-governance-observability. Update Purpose a
 - **THEN** `/approvals` lists it with the adapter's plugin id as origin.
 
 ### Requirement: Grant and Deny With Confirmation
-From the panel `g` and `d` SHALL ask for confirmation and then resolve the approval through `approvals.resolve` using the same path as `monoagens approvals grant` and `deny`.
+From the panel `g` and `d` SHALL ask for confirmation and then resolve the approval through `approvals.resolve` using the same path as `monoharness approvals grant` and `deny`.
 
 #### Scenario: Grant
 - **WHEN** the user selects a pending approval, presses `g` and confirms
-- **THEN** the approval leaves the list and the held action proceeds through the valve exactly as after `monoagens approvals grant`.
+- **THEN** the approval leaves the list and the held action proceeds through the valve exactly as after `monoharness approvals grant`.
 
 #### Scenario: Declined confirmation
 - **WHEN** the user presses `d` and declines the confirmation

@@ -8,9 +8,9 @@
 
 use core::fmt;
 
-use monoagens_core::Input;
-use monoagens_protocol::schema::generate_json_schema;
-use monoagens_protocol::{
+use monoharness_core::Input;
+use monoharness_protocol::schema::generate_json_schema;
+use monoharness_protocol::{
     CURRENT_PROTOCOL_VERSION, ClassificationVerdict, ConsolidateOutput, EventId, ProtocolVersion,
     ThoughtAct, ThoughtBatch, check_version,
 };
@@ -611,7 +611,7 @@ fn parse_single_act(
             let rubric = check_rubric_fields(obj, &prefix, idx, act_kind)?;
             check_u64_array(obj, &prefix, "used_ids", idx, act_kind)?;
             if let Some(exp) = obj.get("expected").filter(|v| !v.is_null()) {
-                validate_typed_subfield::<monoagens_protocol::SensedEffect>(
+                validate_typed_subfield::<monoharness_protocol::SensedEffect>(
                     exp,
                     &format!("{prefix}.expected"),
                     idx,
@@ -633,7 +633,7 @@ fn parse_single_act(
             Ok((act, Some(rubric)))
         }
         "expect" => {
-            validate_typed_subfield::<monoagens_protocol::ExpectKind>(
+            validate_typed_subfield::<monoharness_protocol::ExpectKind>(
                 &obj["expect_kind"],
                 &format!("{prefix}.expect_kind"),
                 idx,
@@ -646,7 +646,7 @@ fn parse_single_act(
             check_opt_u64(obj, &prefix, "due_ms", idx, act_kind)?;
             require_u64(obj, &prefix, "expiry_ms", idx, act_kind)?;
             if let Some(rec) = obj.get("recurrence").filter(|v| !v.is_null()) {
-                validate_typed_subfield::<monoagens_protocol::RecurrenceSpec>(
+                validate_typed_subfield::<monoharness_protocol::RecurrenceSpec>(
                     rec,
                     &format!("{prefix}.recurrence"),
                     idx,
@@ -654,7 +654,7 @@ fn parse_single_act(
                 )?;
             }
             if let Some(pm) = obj.get("promise_meta").filter(|v| !v.is_null()) {
-                validate_typed_subfield::<monoagens_protocol::PromiseMeta>(
+                validate_typed_subfield::<monoharness_protocol::PromiseMeta>(
                     pm,
                     &format!("{prefix}.promise_meta"),
                     idx,
@@ -670,7 +670,7 @@ fn parse_single_act(
         }
         "resolve" => {
             require_u64(obj, &prefix, "expectation_id", idx, act_kind)?;
-            validate_typed_subfield::<monoagens_protocol::ResolveOutcome>(
+            validate_typed_subfield::<monoharness_protocol::ResolveOutcome>(
                 &obj["outcome"],
                 &format!("{prefix}.outcome"),
                 idx,

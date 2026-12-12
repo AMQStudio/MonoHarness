@@ -7,8 +7,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use monoagens_core::{CoreConfig, Doors as _, EventDetail, EventKind, MemStore};
-use monoagens_gateway::{
+use monoharness_core::{CoreConfig, Doors as _, EventDetail, EventKind, MemStore};
+use monoharness_gateway::{
     AdminClient, AdminServer, BodyTransportConfig, CapabilityCache, CueRecorder, DiagnosticSink,
     DoorController as _, EmbedBackendKind, GatewayConfig, GatewayHandle, GatewayOptions,
     GatewayOwner, GatewayRuntime, GatewaySeams, ModelProviderKind, OwnerMode, OwnerParams,
@@ -16,15 +16,15 @@ use monoagens_gateway::{
     RunLog, SystemClock, ValveDoorController, VirtualClock, acquire_data_dir_lock,
     build_embedder_from_config, load_config_file,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActionExecuteParams, ActionExecuteResult, ActorId, Audience, BodyDiscoverParams,
     BodyDiscoverResult, BodyId, BodyShutdownResult, CURRENT_PROTOCOL_VERSION,
     CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash, OpaquePayload,
     Percept, PlaceId, Receipt, ReceiptOutcome, TerminationReason, Time, Waist2Method,
     Waist2Request, Waist2Response,
 };
-use monoagens_reason::{ProviderSecrets, ScriptedModelProvider};
-use monoagens_valve::{
+use monoharness_reason::{ProviderSecrets, ScriptedModelProvider};
+use monoharness_valve::{
     PERMISSION_AGENT_CONVERSE, RbacConfig, RoleDefinition, RoleTier, Valve, ValveConfig,
     ValveSnapshot,
 };
@@ -66,7 +66,7 @@ async fn controller(rbac: &RbacConfig) -> ValveDoorController {
 }
 
 fn build_controller(rbac: &RbacConfig) -> ValveDoorController {
-    let mut snap = ValveSnapshot::new(monoagens_core::LogSeq::ZERO, Time::from_millis(1_000_000));
+    let mut snap = ValveSnapshot::new(monoharness_core::LogSeq::ZERO, Time::from_millis(1_000_000));
     snap.owner_actor_id = Some(ActorId::new("per_owner"));
     snap.known_actors.insert(ActorId::new("per_owner"));
     snap.known_actors.insert(ActorId::new("soul"));
@@ -119,7 +119,7 @@ async fn start(rbac: &RbacConfig) -> (GatewayRuntime, GatewayHandle) {
     (rt, handle)
 }
 
-async fn wait_for<F: Fn(&[monoagens_core::EventRecord]) -> bool>(handle: &GatewayHandle, f: F) {
+async fn wait_for<F: Fn(&[monoharness_core::EventRecord]) -> bool>(handle: &GatewayHandle, f: F) {
     for _ in 0..400 {
         let events = handle.read_events().await.expect("events");
         if f(&events) {
@@ -130,7 +130,7 @@ async fn wait_for<F: Fn(&[monoagens_core::EventRecord]) -> bool>(handle: &Gatewa
     panic!("condition not reached within 10 s");
 }
 
-fn reply_texts(executed: &[monoagens_protocol::ActionExecuteParams]) -> Vec<String> {
+fn reply_texts(executed: &[monoharness_protocol::ActionExecuteParams]) -> Vec<String> {
     executed
         .iter()
         .map(|e| {
@@ -218,7 +218,7 @@ async fn guest_facts_are_rebuilt_from_events_after_a_restart() {
     );
     let tx = ctrl.wait_connected().await;
     let expected_guest =
-        monoagens_gateway::derive_guest_actor_id(&BodyId::new("body-whatsapp"), SENDER);
+        monoharness_gateway::derive_guest_actor_id(&BodyId::new("body-whatsapp"), SENDER);
     assert!(expected_guest.as_str().starts_with("guest_"));
     assert_eq!(expected_guest.as_str().len(), "guest_".len() + 16);
     mpsc_tx_handle::BodyControl::send_percept(&tx, 1, percept("halo"));
@@ -254,7 +254,7 @@ async fn guest_facts_are_rebuilt_from_events_after_a_restart() {
     let mut p = percept("halo again");
     p.actor = expected_guest.clone();
     p.audience = Audience::new([expected_guest, ActorId::new("soul")]);
-    assert_eq!(restarted.inbound(&mut p), monoagens_core::DoorDecision::Allow);
+    assert_eq!(restarted.inbound(&mut p), monoharness_core::DoorDecision::Allow);
 }
 
 #[tokio::test]
@@ -292,7 +292,7 @@ async fn guest_with_agent_converse_wakes_the_agent_and_gets_a_reply() {
         GatewayOptions {
             clock: Arc::new(VirtualClock::new(Time::from_millis(1_000_000))),
             provider: Some(Arc::new(ScriptedModelProvider::from_replies([
-                monoagens_reason::ScriptedReply::text(reply),
+                monoharness_reason::ScriptedReply::text(reply),
             ]))),
             diagnostics: DiagnosticSink::new(&secrets),
             cues: CueRecorder::new(),
@@ -315,7 +315,7 @@ async fn guest_with_agent_converse_wakes_the_agent_and_gets_a_reply() {
         events.iter().any(|e| {
             matches!(
                 &e.detail,
-                Some(EventDetail::Receipt { capability_id, outcome: monoagens_protocol::ReceiptOutcome::Done, .. })
+                Some(EventDetail::Receipt { capability_id, outcome: monoharness_protocol::ReceiptOutcome::Done, .. })
                     if capability_id.as_str() == "chat.speak"
             )
         })
@@ -527,7 +527,7 @@ async fn guest_dm_with_28_capabilities_and_no_embed_model_wakes_and_delivers_rep
         GatewayOptions {
             clock,
             provider: Some(Arc::new(ScriptedModelProvider::from_replies([
-                monoagens_reason::ScriptedReply::text(reply),
+                monoharness_reason::ScriptedReply::text(reply),
             ]))),
             diagnostics,
             cues: CueRecorder::new(),
@@ -687,7 +687,7 @@ fn test_owner(
         runlog: log,
         mode: OwnerMode::Serve,
         config: cfg,
-        config_path: dir.join("monoagens.toml"),
+        config_path: dir.join("monoharness.toml"),
         secrets_path: dir.join("secrets.toml"),
         data_dir: dir.to_path_buf(),
         owner_actor: ActorId::new("per_owner"),
@@ -865,7 +865,7 @@ async fn config_reload_applies_valid_disk_edits_and_fails_closed_on_invalid_toml
         .prefix("gw-reload-")
         .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
         .expect("tempdir");
-    let config_path = dir.path().join("monoagens.toml");
+    let config_path = dir.path().join("monoharness.toml");
     let secrets_path = dir.path().join("secrets.toml");
 
     let initial_toml = r#"version = 1
@@ -933,7 +933,7 @@ model = "mock"
         "{before_help:?}"
     );
 
-    // Edit monoagens.toml on disk and call config.reload over the admin socket.
+    // Edit monoharness.toml on disk and call config.reload over the admin socket.
     let updated_toml = r#"version = 1
 
 [valve]
@@ -959,7 +959,7 @@ model = "mock"
         .expect("config.reload");
     assert_eq!(reloaded["ok"], true);
     assert_eq!(reloaded["reloaded"]["valve"], true);
-    assert!(!dir.path().join("monoagens.toml.bak").exists());
+    assert!(!dir.path().join("monoharness.toml.bak").exists());
     assert_eq!(owner.config_snapshot().valve.mode, "partial");
 
     let after_help = owner.command_run("/help", Some(SENDER), Some(PLACE));
@@ -971,7 +971,7 @@ model = "mock"
         "{after_help:?}"
     );
 
-    // Invalid monoagens.toml fails closed and preserves prior live config.
+    // Invalid monoharness.toml fails closed and preserves prior live config.
     std::fs::write(&config_path, "version = 1\n[valve\nbroken").unwrap();
     let err = client
         .call("config.reload", json!({}))
@@ -983,7 +983,7 @@ model = "mock"
         owner.config_snapshot().rbac.as_ref().unwrap().roles["guest"].allow,
         vec!["agent.converse".to_owned(), "chat.speak".to_owned()]
     );
-    assert!(!dir.path().join("monoagens.toml.bak").exists());
+    assert!(!dir.path().join("monoharness.toml.bak").exists());
 
     // Invalid secrets.toml also fails closed without mutating live config.
     std::fs::write(&config_path, updated_toml).unwrap();
@@ -1011,7 +1011,7 @@ async fn whoami_reports_no_when_guest_access_is_false_and_skewed_timestamp_is_no
     cfg.valve.guest_access = false;
     cfg.rbac = Some(rbac.clone());
 
-    let mut snap = ValveSnapshot::new(monoagens_core::LogSeq::ZERO, Time::from_millis(1_000_000));
+    let mut snap = ValveSnapshot::new(monoharness_core::LogSeq::ZERO, Time::from_millis(1_000_000));
     snap.owner_actor_id = Some(ActorId::new("per_owner"));
     snap.known_actors.insert(ActorId::new("per_owner"));
     snap.known_actors.insert(ActorId::new("soul"));
@@ -1035,7 +1035,7 @@ async fn whoami_reports_no_when_guest_access_is_false_and_skewed_timestamp_is_no
         CoreConfig::default(),
         ctrl_valve,
         GatewayOptions {
-            clock: Arc::clone(&clock) as Arc<dyn monoagens_gateway::Clock>,
+            clock: Arc::clone(&clock) as Arc<dyn monoharness_gateway::Clock>,
             provider: Some(Arc::new(ScriptedModelProvider::new())),
             diagnostics: DiagnosticSink::new(&secrets),
             cues: CueRecorder::new(),
@@ -1120,7 +1120,7 @@ async fn working_cue_dispatches_chat_typing_and_tool_routes_by_capability() {
         CoreConfig::default(),
         controller(&rbac).await,
         GatewayOptions {
-            clock: Arc::clone(&clock) as Arc<dyn monoagens_gateway::Clock>,
+            clock: Arc::clone(&clock) as Arc<dyn monoharness_gateway::Clock>,
             provider: Some(Arc::new(ScriptedModelProvider::new())),
             diagnostics: DiagnosticSink::new(&secrets),
             cues: cues.clone(),
@@ -1156,8 +1156,8 @@ async fn working_cue_dispatches_chat_typing_and_tool_routes_by_capability() {
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     // 1. Emitting WorkingCue for PLACE must dispatch chat.typing to body-whatsapp.
-    cues.emit(monoagens_gateway::LifecycleCueEvent {
-        kind: monoagens_gateway::LifecycleCueKind::WorkingCue,
+    cues.emit(monoharness_gateway::LifecycleCueEvent {
+        kind: monoharness_gateway::LifecycleCueKind::WorkingCue,
         wait_id: "wait-1".to_owned(),
         place: Some(PlaceId::new(PLACE)),
         elapsed_ms: 1_000,
@@ -1167,14 +1167,14 @@ async fn working_cue_dispatches_chat_typing_and_tool_routes_by_capability() {
 
     // 2. Dispatching web.search with chat place PLACE must route to plugin-web-search
     //    and rewrite places to ["cap:web-search"].
-    let act = monoagens_protocol::Action {
+    let act = monoharness_protocol::Action {
         protocol_version: CURRENT_PROTOCOL_VERSION,
-        action_id: monoagens_protocol::ActionId::new("act-route-web"),
+        action_id: monoharness_protocol::ActionId::new("act-route-web"),
         capability_id: CapabilityId::new("web.search"),
         places: vec![PlaceId::new(PLACE)],
         audience: Audience::new([ActorId::new("per_owner"), ActorId::new("soul")]),
-        origin_actor: monoagens_protocol::OriginActor::new(ActorId::new("per_owner")),
-        taint: monoagens_protocol::Taint::Trusted,
+        origin_actor: monoharness_protocol::OriginActor::new(ActorId::new("per_owner")),
+        taint: monoharness_protocol::Taint::Trusted,
         payload: OpaquePayload::from_bytes(br#"{"query":"bitcoin"}"#),
         correlation_id: None,
         h_act: None,
@@ -1225,8 +1225,8 @@ async fn model_failure_delivers_user_visible_fallback_on_external_chat_place() {
         GatewayOptions {
             clock: Arc::new(VirtualClock::new(Time::from_millis(1_000_000))),
             provider: Some(Arc::new(ScriptedModelProvider::from_replies([
-                monoagens_reason::ScriptedReply::failure(
-                    monoagens_reason::ProviderFailureClass::Server,
+                monoharness_reason::ScriptedReply::failure(
+                    monoharness_reason::ProviderFailureClass::Server,
                     "HTTP 503 Service Unavailable",
                 ),
             ]))),
@@ -1266,8 +1266,8 @@ async fn model_failure_delivers_user_visible_fallback_on_external_chat_place() {
 #[tokio::test]
 async fn direct_reply_and_typing_action_ids_are_unique_across_restarts() {
     async fn run_gateway_once() -> (
-        monoagens_protocol::ActionExecuteParams,
-        monoagens_protocol::ActionExecuteParams,
+        monoharness_protocol::ActionExecuteParams,
+        monoharness_protocol::ActionExecuteParams,
     ) {
         let rbac = guest_rbac(&[PERMISSION_AGENT_CONVERSE, "chat.speak"]);
         let mut cfg = GatewayConfig::default();
@@ -1309,8 +1309,8 @@ async fn direct_reply_and_typing_action_ids_are_unique_across_restarts() {
         tokio::time::sleep(Duration::from_millis(50)).await;
 
         mpsc_tx_handle::BodyControl::send_percept(&tx, 1, percept("/whoami"));
-        cues.emit(monoagens_gateway::LifecycleCueEvent {
-            kind: monoagens_gateway::LifecycleCueKind::WorkingCue,
+        cues.emit(monoharness_gateway::LifecycleCueEvent {
+            kind: monoharness_gateway::LifecycleCueKind::WorkingCue,
             wait_id: "wait-restart-1".to_owned(),
             place: Some(PlaceId::new(PLACE)),
             elapsed_ms: 1_000,
@@ -1443,7 +1443,7 @@ async fn people_recent_reverse_resolves_pseudonymized_whatsapp_guest() {
     let tx = ctrl.wait_connected().await;
 
     let expected_guest =
-        monoagens_gateway::derive_guest_actor_id(&BodyId::new("body-whatsapp"), SENDER);
+        monoharness_gateway::derive_guest_actor_id(&BodyId::new("body-whatsapp"), SENDER);
     mpsc_tx_handle::BodyControl::send_percept(&tx, 1, percept("halo recent"));
     wait_for(&handle, |events| {
         events
@@ -1478,7 +1478,7 @@ async fn people_recent_reverse_resolves_pseudonymized_whatsapp_guest() {
 
 #[tokio::test]
 async fn owner_wake_gets_enriched_runtime_card_while_guest_wake_stays_isolated_and_secret_free() {
-    use monoagens_reason::{
+    use monoharness_reason::{
         MessagePart, ModelCallFailure, ModelCallSuccess, ModelProvider, ModelRequest,
         ScriptedReply, SecretString,
     };
@@ -1588,7 +1588,7 @@ async fn owner_wake_gets_enriched_runtime_card_while_guest_wake_stays_isolated_a
         runlog: log,
         mode: OwnerMode::Serve,
         config: cfg,
-        config_path: dir.path().join("monoagens.toml"),
+        config_path: dir.path().join("monoharness.toml"),
         secrets_path: dir.path().join("secrets.toml"),
         data_dir: dir.path().to_path_buf(),
         owner_actor: ActorId::new("per_owner"),
@@ -1604,7 +1604,7 @@ async fn owner_wake_gets_enriched_runtime_card_while_guest_wake_stays_isolated_a
     );
     owner_p.addressees = vec![ActorId::new("soul")];
     handle
-        .submit_and_wait(monoagens_core::Input::Percept(Box::new(owner_p)))
+        .submit_and_wait(monoharness_core::Input::Percept(Box::new(owner_p)))
         .await
         .expect("submit owner percept");
     tokio::time::timeout(Duration::from_secs(5), async {

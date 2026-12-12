@@ -1,19 +1,19 @@
 use std::sync::Arc;
 
-use monoagens_core::{CoreConfig, EventDetail, EventKind, MemStore, NoopDoors};
-use monoagens_gateway::{
+use monoharness_core::{CoreConfig, EventDetail, EventKind, MemStore, NoopDoors};
+use monoharness_gateway::{
     BodyPluginConfig, BodyTransportConfig, CueRecorder, DiagnosticSink, DoorsAdapter,
     GatewayConfig, GatewayHandle, GatewayOptions, GatewayRuntime, GatewaySeams, LogLevel,
     ModelProviderKind, VirtualClock,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     Action, ActionExecuteParams, ActionExecuteResult, ActionId, ActorId, Audience,
     BodyDiscoverParams, BodyDiscoverResult, BodyId, CURRENT_PROTOCOL_VERSION,
     CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash, OpaquePayload,
     OriginActor, Percept, PerceptEmitParams, PlaceId, Receipt, ReceiptOutcome, RpcId, Taint,
     TerminationReason, Time, Waist2Headers, Waist2Method, Waist2Request, Waist2Response,
 };
-use monoagens_reason::{ProviderSecrets, ScriptedModelProvider};
+use monoharness_reason::{ProviderSecrets, ScriptedModelProvider};
 use serde_json::Value;
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader as TokioBufReader};
@@ -206,7 +206,7 @@ where
                         Waist2Method::BodyShutdown => {
                             let resp = serde_json::to_string(&Waist2Response::ok(
                                 req.id,
-                                monoagens_protocol::BodyShutdownResult { accepted: true },
+                                monoharness_protocol::BodyShutdownResult { accepted: true },
                             ))
                             .unwrap();
                             let _ = writer.write_all(resp.as_bytes()).await;
@@ -405,7 +405,7 @@ async fn dynamic_place_anti_hijack_guard_refuses_cross_body_claim() {
     // Body A's turn keeps appending derived events (decision, thought, ...) in the background, so
     // compare percept events only: the spoofed one must never reach Core.
     let events_after = handle.read_events().await.expect("events after");
-    let percepts = |evs: &[monoagens_core::EventRecord]| {
+    let percepts = |evs: &[monoharness_core::EventRecord]| {
         evs.iter().filter(|e| e.kind == EventKind::Percept).count()
     };
     assert_eq!(
@@ -499,7 +499,7 @@ async fn connect_configured_bodies_isolates_failing_plugin_from_valid_sibling() 
         BodyPluginConfig {
             id: "broken-wa".to_owned(),
             transport: BodyTransportConfig::Stdio {
-                command: "/nonexistent/monoagens-body-bin".to_owned(),
+                command: "/nonexistent/monoharness-body-bin".to_owned(),
                 args: Vec::new(),
             },
         },

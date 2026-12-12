@@ -1,5 +1,5 @@
 //! Shared deterministic test doubles, `TestBackend` harness, and event constructors
-//! for the consolidated `monoagens-tui` integration contract tests.
+//! for the consolidated `monoharness-tui` integration contract tests.
 
 #![allow(dead_code)]
 
@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use monoagens_tui::core::input::{ClipboardPort, ClockPort};
+use monoharness_tui::core::input::{ClipboardPort, ClockPort};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;

@@ -4,8 +4,8 @@
 
 use std::collections::BTreeSet;
 
-use monoagens_protocol::{ActorId, CapabilityDescriptor, CapabilityId, Percept, PlaceId};
-use monoagens_valve::{RbacConfig, agent_converse_permitted};
+use monoharness_protocol::{ActorId, CapabilityDescriptor, CapabilityId, Percept, PlaceId};
+use monoharness_valve::{RbacConfig, agent_converse_permitted};
 use serde_json::Value;
 
 use crate::commands::{CommandOutcome, CommandRegistry};
@@ -135,7 +135,7 @@ fn link_text(ctx: &CommandContext, actor: &ActorId) -> String {
     } else {
         format!(
             "To link this account to a person, send the owner this account id: {}\n\
-             The owner adds it under /people (or runs `monoagens link`).",
+             The owner adds it under /people (or runs `monoharness link`).",
             actor.as_str()
         )
     }
@@ -148,7 +148,7 @@ fn status_text(
 ) -> String {
     let is_owner = ctx.owner.as_ref() == Some(actor);
     let soul_name = if ctx.soul_name.trim().is_empty() {
-        "MonoAgens"
+        "MonoHarness"
     } else {
         ctx.soul_name.as_str()
     };

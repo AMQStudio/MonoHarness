@@ -1,19 +1,19 @@
-//! Event-log views shared by `monoagens log` / `inspector` / `replay` and the TUI: filters,
+//! Event-log views shared by `monoharness log` / `inspector` / `replay` and the TUI: filters,
 //! decision explanation, causal traces and offline replay. Everything here is metadata only
 //! (ids, kinds, places, actors, timestamps and decision numbers); payload bytes are never
-//! returned, which is the same exposure `monoagens log` has.
+//! returned, which is the same exposure `monoharness log` has.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use monoagens_core::{
+use monoharness_core::{
     DecisionOutcome, DecisionTrace, EventDetail, EventKind, EventRecord, ReplayMode,
 };
-use monoagens_protocol::EventId;
+use monoharness_protocol::EventId;
 use serde::Serialize;
 
 use super::export::{JobCtl, build_mem_store};
 
-/// `monoagens log` filters.
+/// `monoharness log` filters.
 #[derive(Debug, Clone, Default)]
 pub struct EventFilter {
     pub place: Option<String>,
@@ -99,7 +99,7 @@ impl EventRow {
     }
 }
 
-/// Decision explanation (`monoagens log --explain`).
+/// Decision explanation (`monoharness log --explain`).
 #[derive(Debug, Clone, Serialize)]
 pub struct ExplainDecision {
     pub event_id: u64,
@@ -110,7 +110,7 @@ pub struct ExplainDecision {
     pub threshold: f64,
     pub probability: f64,
     pub draw: f64,
-    pub reason: Option<monoagens_core::DecisionReason>,
+    pub reason: Option<monoharness_core::DecisionReason>,
     pub trace: Option<DecisionTrace>,
     pub door_verdicts: Vec<DoorVerdictSummary>,
 }
@@ -196,7 +196,7 @@ pub fn explain_decision(events: &[EventRecord], query_id: u64) -> Result<Explain
 }
 
 impl ExplainDecision {
-    /// The exact lines `monoagens log --explain` prints without `--json`.
+    /// The exact lines `monoharness log --explain` prints without `--json`.
     #[must_use]
     pub fn text_lines(&self) -> Vec<String> {
         let mut lines = vec![format!(
@@ -232,7 +232,7 @@ impl ExplainDecision {
     }
 }
 
-/// `monoagens inspector --traceparent` semantics: relevant events whose serialised form
+/// `monoharness inspector --traceparent` semantics: relevant events whose serialised form
 /// contains the text (all relevant events when `traceparent` is `None`).
 #[must_use]
 pub fn inspector_trace_events(events: &[EventRecord], traceparent: Option<&str>) -> Vec<EventRow> {
@@ -288,16 +288,16 @@ fn event_action_ids(ev: &EventRecord) -> Vec<String> {
         out.push(action_id.as_str().to_owned());
     }
     if ev.kind == EventKind::DoorVerdict
-        && let Ok(rec) = serde_json::from_slice::<monoagens_valve::ApprovalLogRecord>(ev.payload.as_bytes())
+        && let Ok(rec) = serde_json::from_slice::<monoharness_valve::ApprovalLogRecord>(ev.payload.as_bytes())
     {
         match rec {
-            monoagens_valve::ApprovalLogRecord::Held { pending, .. } => {
+            monoharness_valve::ApprovalLogRecord::Held { pending, .. } => {
                 out.push(pending.action_id.as_str().to_owned());
             }
-            monoagens_valve::ApprovalLogRecord::Resolved { action_id, .. } => {
+            monoharness_valve::ApprovalLogRecord::Resolved { action_id, .. } => {
                 out.push(action_id.as_str().to_owned());
             }
-            monoagens_valve::ApprovalLogRecord::GrantConsumed { .. } => {}
+            monoharness_valve::ApprovalLogRecord::GrantConsumed { .. } => {}
         }
     }
     out
@@ -373,7 +373,7 @@ impl<'a> TraceIndex<'a> {
 }
 
 /// Events of the trace that `trace` names: a numeric event id (the trace containing it) or,
-/// like `monoagens inspector --traceparent`, text found in the serialised events.
+/// like `monoharness inspector --traceparent`, text found in the serialised events.
 #[must_use]
 pub fn trace_events(events: &[EventRecord], trace: &str) -> Vec<EventRow> {
     if let Ok(id) = trace.trim().parse::<u64>() {
@@ -388,7 +388,7 @@ pub fn trace_events(events: &[EventRecord], trace: &str) -> Vec<EventRow> {
     inspector_trace_events(events, Some(trace.trim()))
 }
 
-/// Result of an offline replay (`monoagens replay`).
+/// Result of an offline replay (`monoharness replay`).
 #[derive(Debug, Clone, Serialize)]
 pub struct ReplaySummary {
     /// `ok` when every decision reproduced, else `diverged`.
@@ -421,7 +421,7 @@ pub fn replay_events(
     if ctl.cancelled() {
         return Err("cancelled".to_owned());
     }
-    let report = monoagens_core::replay_log(&mem, mode, None)
+    let report = monoharness_core::replay_log(&mem, mode, None)
         .map_err(|e| format!("offline replay failed: {e}"))?;
     let replayed_events = report.recovery.replayed_events as u64;
     let matched_decisions = report.verified_decisions as u64;

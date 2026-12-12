@@ -2,14 +2,14 @@
 //! `PasteCollapseStore` collapse & submit expansion, and `ClipboardPort` injection.
 
 use crossterm::event::{Event, KeyCode, KeyModifiers};
-use monoagens_gateway::{GatewayConfig, ResolvedPaths};
-use monoagens_protocol::ActorId;
-use monoagens_tui::core::input::{
+use monoharness_gateway::{GatewayConfig, ResolvedPaths};
+use monoharness_protocol::ActorId;
+use monoharness_tui::core::input::{
     ClipboardPort, PasteCollapseStore, PasteTarget, TextInput, sanitize_paste,
 };
-use monoagens_tui::core::overlay::WidgetOutcome;
-use monoagens_tui::settings::{SetupWizardState, WizardStep};
-use monoagens_tui::{
+use monoharness_tui::core::overlay::WidgetOutcome;
+use monoharness_tui::settings::{SetupWizardState, WizardStep};
+use monoharness_tui::{
     AppAction, HitRegions, LocalChatStore, SecretsUiSummary, TuiAppState, TuiPreferences,
 };
 use ratatui::layout::Rect;
@@ -210,7 +210,7 @@ fn make_app_state(dir: &TempDir) -> TuiAppState {
     std::fs::create_dir_all(&cfg_dir).expect("cfg dir");
     std::fs::create_dir_all(&data_dir).expect("data dir");
     let paths = ResolvedPaths {
-        config_path: cfg_dir.join("monoagens.toml"),
+        config_path: cfg_dir.join("monoharness.toml"),
         secrets_path: cfg_dir.join("secrets.toml"),
         data_dir,
     };

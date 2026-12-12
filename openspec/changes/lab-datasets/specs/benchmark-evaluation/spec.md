@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Turns verified external datasets into `VisibleScope`-valid MonoAgens behavioral runs or `reason`
+Turns verified external datasets into `VisibleScope`-valid MonoHarness behavioral runs or `reason`
 embedder probes, guards `--live` runs with preflight budgets, and scores them by aligned official
 protocols (`research/findings/2026-11-17-run-3.md`, `R-52`–`R-54`) into a one-row-per-dataset
 scorecard with contamination metadata.
@@ -10,7 +10,7 @@ scorecard with contamination metadata.
 ## ADDED Requirements
 
 ### Requirement: A suite runs only on verified datasets
-`monoagens-lab benchmark --suite <category>` SHALL run only when every required dataset of that
+`monoharness-lab benchmark --suite <category>` SHALL run only when every required dataset of that
 category not marked `unavailable` verifies. It SHALL fail before any run, naming each dataset
 that is missing or unverified.
 
@@ -19,16 +19,16 @@ that is missing or unverified.
 - **THEN** no dataset is run, the command names that dataset and exits non-zero
 
 ### Requirement: A subset run is marked partial
-`monoagens-lab benchmark --only <ids>` SHALL run just the named verified datasets. Its report and
+`monoharness-lab benchmark --only <ids>` SHALL run just the named verified datasets. Its report and
 run records SHALL be marked `partial` and list the datasets left out, so a partial result is
 never read as the standard suite.
 
 #### Scenario: Running two datasets
-- **WHEN** the owner runs `monoagens-lab benchmark --only locomo,longmemeval`
+- **WHEN** the owner runs `monoharness-lab benchmark --only locomo,longmemeval`
 - **THEN** the report is marked partial and lists every other registered dataset as not run
 
 ### Requirement: Converters feed the soul only what a body could perceive
-Each behavioral dataset SHALL convert its units into valid 6-fact MonoAgens percepts and a separate `GoldBook`, without relaxing Core privacy (`probe.audience ⊆ evidence.audience` under `VisibleScope::allows`). Gold answers, `_abs`/`.trace` tags, and summaries SHALL NOT reach the soul. Multi-probe runs SHALL clone post-ingestion checkpoints, and missing timestamps, historical turns, or ToM visibility SHALL follow Run 3 `R-53` rules.
+Each behavioral dataset SHALL convert its units into valid 6-fact MonoHarness percepts and a separate `GoldBook`, without relaxing Core privacy (`probe.audience ⊆ evidence.audience` under `VisibleScope::allows`). Gold answers, `_abs`/`.trace` tags, and summaries SHALL NOT reach the soul. Multi-probe runs SHALL clone post-ingestion checkpoints, and missing timestamps, historical turns, or ToM visibility SHALL follow Run 3 `R-53` rules.
 
 #### Scenario: A question carries its gold answer
 - **WHEN** a converted item has a question and a gold answer
@@ -44,7 +44,7 @@ Each behavioral dataset SHALL convert its units into valid 6-fact MonoAgens perc
 
 #### Scenario: Non-conversational register datasets route to the reason Embedder probe lane
 - **WHEN** a dataset lacks actors, places, audiences, timestamps, and turns (`multilexnorm`, `indocollex`)
-- **THEN** it carries `core_applicability = "not_mappable"` for Core `run_scenario`, executes as a `monoagens-reason::Embedder` component probe (`twin_retrieval_r1_256d`) that rejects `HashEmbedder`, `NoneEmbedder`, and `ScriptedEmbedder` outside unit tests, and reports `not_scored` if local semantic weights are absent
+- **THEN** it carries `core_applicability = "not_mappable"` for Core `run_scenario`, executes as a `monoharness-reason::Embedder` component probe (`twin_retrieval_r1_256d`) that rejects `HashEmbedder`, `NoneEmbedder`, and `ScriptedEmbedder` outside unit tests, and reports `not_scored` if local semantic weights are absent
 
 ### Requirement: Conversion is deterministic and versioned
 A converter SHALL produce byte-identical output for the same verified input and converter version.
@@ -95,7 +95,7 @@ When a run uses fewer items than a dataset holds, it SHALL select them via a see
 The standard index SHALL emit **exactly one row per registered dataset**, taken from the latest per-category runs, in `ParetoScorecardInput` form carrying metrics, cost, `lane` (`core_behavioral` vs `embedder_probe`), `status` (`run`, `partial`, `not_scored`, `unavailable`, `not_mappable`, or `unverified`), and `contamination_risk`. Datasets without scores SHALL remain gaps and NEVER be imputed.
 
 #### Scenario: The standard index is built
-- **WHEN** `monoagens-lab benchmark --suite standard --pareto` runs after the category suites
+- **WHEN** `monoharness-lab benchmark --suite standard --pareto` runs after the category suites
 - **THEN** the output holds strictly one row per registered dataset (with `multilexnorm` and `indocollex` in `embedder_probe`), explicit status and `contamination_risk`, and a Pareto frontier computed from scored rows only
 
 ### Requirement: Default tests use committed fixtures only
@@ -104,7 +104,7 @@ dataset's real file format and committed to the repository. The fixtures SHALL c
 copied from a real dataset. Default tests SHALL open no network connection and call no paid model.
 
 #### Scenario: Running the test suite offline
-- **WHEN** `cargo test -p monoagens-lab` runs with no network
+- **WHEN** `cargo test -p monoharness-lab` runs with no network
 - **THEN** every converter, probe, and scorer test passes using only committed fixtures
 
 ### Requirement: Live benchmark runs need the owner's authorization and cost caps
@@ -114,16 +114,16 @@ Paid `--live` runs SHALL start only with `--live` plus an explicit `--max-cost-u
 - **WHEN** a suite runs without `--live`, or a `--live` preflight exceeds `--max-cost-usd`
 - **THEN** without `--live` model-dependent metrics report `not_scored`, and over-budget `--live` runs halt cleanly at `CostGuard` before exceeding the cap
 
-### Requirement: Live benchmark runs exercise the full MonoAgens
-A `--live` run reported as MonoAgens SHALL run the full MonoAgens: every percept, history included, goes through the core's own loop with the live model; prompts are rendered and model output parsed exactly as in production; answers are the core's dispatched actions; all mechanisms are on with the production prior, the semantic embedder and the real store. The Lab SHALL NOT replace or extend the soul's prompt. Run records SHALL carry `monoagens_mode = "full"`.
+### Requirement: Live benchmark runs exercise the full MonoHarness
+A `--live` run reported as MonoHarness SHALL run the full MonoHarness: every percept, history included, goes through the core's own loop with the live model; prompts are rendered and model output parsed exactly as in production; answers are the core's dispatched actions; all mechanisms are on with the production prior, the semantic embedder and the real store. The Lab SHALL NOT replace or extend the soul's prompt. Run records SHALL carry `monoharness_mode = "full"`.
 
 #### Scenario: A question is asked after a long history
 - **WHEN** a live probe asks about a turn far back in the history
 - **THEN** the soul's model call contains only what the core rendered, including the memories it recalled, and never the raw history transcript
 
-#### Scenario: A run deviates from the full MonoAgens
+#### Scenario: A run deviates from the full MonoHarness
 - **WHEN** any history percept is loaded with a scripted model, a mechanism is switched off, or the Lab alters a prompt
-- **THEN** the run record is marked invalid and its scores are not reported as MonoAgens results
+- **THEN** the run record is marked invalid and its scores are not reported as MonoHarness results
 
 #### Scenario: Time passes during a history
 - **WHEN** `Core::next_due()` falls before the next history percept or before the first question
@@ -148,7 +148,7 @@ two-party conversation each turn SHALL be addressed to the other party.
 - **THEN** neither fails and the cache holds one complete conversion
 
 ### Requirement: Suites are run and reported per category
-`monoagens-lab benchmark` SHALL run one category per suite (`memory`, `prospective`, `timing`, `group`, `tom`, `indonesian`, `security`), each in its own run directory with its own report containing only that category. `--suite standard` SHALL only index the latest per-category results and SHALL NOT mix categories in one results table.
+`monoharness-lab benchmark` SHALL run one category per suite (`memory`, `prospective`, `timing`, `group`, `tom`, `indonesian`, `security`), each in its own run directory with its own report containing only that category. `--suite standard` SHALL only index the latest per-category results and SHALL NOT mix categories in one results table.
 
 #### Scenario: Running the memory suite
 - **WHEN** the owner runs `benchmark --suite memory --live`
@@ -173,7 +173,7 @@ A suite run SHALL write a report into its `lab/runs/<run-id>/` directory: a repr
 - **THEN** its run directory holds the report (Markdown and HTML), CSV tables, chart images, and one transcript file per scored item, and every number in them traces to a run record
 
 ### Requirement: Behavioral runs use the soul's semantic embedder
-External behavioral runs SHALL embed every percept and probe with the configured semantic embedder (EmbeddingGemma 2, `256d`, with the task prefixes and `(embed_model_ver, dim_d, prompt_regime_id)` tags of `core-and-lab`) before the core sees it, and the run record SHALL name the embedder. A run without a semantic embedder SHALL be labelled `embedder = none` in every row, and SHALL NOT be reported as a MonoAgens result.
+External behavioral runs SHALL embed every percept and probe with the configured semantic embedder (EmbeddingGemma 2, `256d`, with the task prefixes and `(embed_model_ver, dim_d, prompt_regime_id)` tags of `core-and-lab`) before the core sees it, and the run record SHALL name the embedder. A run without a semantic embedder SHALL be labelled `embedder = none` in every row, and SHALL NOT be reported as a MonoHarness result.
 
 #### Scenario: A memory dataset runs with the semantic embedder
 - **WHEN** `locomo` runs with EmbeddingGemma 2 configured

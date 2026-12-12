@@ -2,7 +2,7 @@
 
 #[allow(unused_imports)]
 use core::fmt;
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, CapabilityId, CapabilitySchemaHash, ChannelId, CorrelationId, DomainId, EmbeddingTag, EventId, FModal, ModalitySlot, OrientScore, PlaceId, TaggedEmbedding, Taint,
     Time,
 };

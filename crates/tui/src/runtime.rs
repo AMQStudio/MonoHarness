@@ -18,11 +18,11 @@ use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
-use monoagens_core::{
+use monoharness_core::{
     ContextPlan, DecisionOutcome, DecisionReason, DecisionTrace, DoorDecision, Doors, EventDetail,
     EventKind, EventRecord, LogSeq,
 };
-use monoagens_gateway::{
+use monoharness_gateway::{
     AdminServer, BodyTransportConfig, CAPABILITY_APPROVAL_PROMPT, Clock, ConfigError, CueRecorder, DiagnosticSink,
     DoorController, EmbedBackendKind, GatewayConfig, GatewayOptions, GatewayOwner, GatewayRuntime,
     GatewaySeams, LoadedGatewayEnv, LockError, OwnerMode, OwnerParams, PluginEnvContext,
@@ -31,13 +31,13 @@ use monoagens_gateway::{
     load_approval_secrets, load_or_init_gateway_env, load_plugin_env_secrets,
     read_data_dir_lock_pid, resolve_approval_mac_key, resolve_paths, resolve_paths_with,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     Action, ActionId, ActorId, ApprovalResolveParams, Audience, CURRENT_PROTOCOL_VERSION,
     CapabilityDescriptor, ChannelId, CorrelationId, OpaquePayload, OriginActor, Percept, PlaceId,
     Receipt, Taint, Time, Waist2Error,
 };
-use monoagens_reason::{LocalEmbedSidecar, ModelProvider, ProviderSecrets};
-use monoagens_valve::{ApprovalLogRecord, Valve, sign_approval_resolution};
+use monoharness_reason::{LocalEmbedSidecar, ModelProvider, ProviderSecrets};
+use monoharness_valve::{ApprovalLogRecord, Valve, sign_approval_resolution};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use tokio::sync::mpsc;
@@ -174,7 +174,7 @@ fn install_panic_hook() {
     });
 }
 
-/// Launches the interactive MonoAgens TUI on the active terminal.
+/// Launches the interactive MonoHarness TUI on the active terminal.
 pub fn run_tui(options: TuiLaunchOptions) -> Result<u8, String> {
     run_tui_with_provider(options, None)
 }
@@ -191,13 +191,13 @@ pub fn config_error_key(err: &ConfigError) -> Option<String> {
     }
 }
 
-/// Launches the interactive MonoAgens TUI with an optional injected [`ModelProvider`].
+/// Launches the interactive MonoHarness TUI with an optional injected [`ModelProvider`].
 pub fn run_tui_with_provider(
     options: TuiLaunchOptions,
     provider_override: Option<Arc<dyn ModelProvider>>,
 ) -> Result<u8, String> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        return Err("monoagens TUI requires an interactive TTY (stdin/stdout)".to_owned());
+        return Err("monoharness TUI requires an interactive TTY (stdin/stdout)".to_owned());
     }
 
     // A configuration error no longer exits: the TUI opens on it (banner, /settings, /retry).
@@ -413,11 +413,11 @@ async fn connect_gateway(
     let effort_cache_dir = state.paths.data_dir.join("cache").join("models");
     if state.catalog.effort_registry.is_none() {
         state.catalog.effort_registry =
-            monoagens_reason::read_effort_registry_cache(&effort_cache_dir);
+            monoharness_reason::read_effort_registry_cache(&effort_cache_dir);
     }
     let tx_eff = inputs.tx.clone();
     tokio::task::spawn_blocking(move || {
-        if let Some(reg) = monoagens_reason::refresh_effort_registry_if_stale(&effort_cache_dir) {
+        if let Some(reg) = monoharness_reason::refresh_effort_registry_if_stale(&effort_cache_dir) {
             let _ = tx_eff.send(RuntimeEvent::Catalog(
                 crate::catalog_ui::CatalogEvent::EffortRegistry(reg),
             ));
@@ -1017,7 +1017,7 @@ async fn handle_app_action(
                     now,
                 );
                 let params = ApprovalResolveParams {
-                    headers: monoagens_protocol::Waist2Headers::new(format!(
+                    headers: monoharness_protocol::Waist2Headers::new(format!(
                         "tui-approval-{}",
                         action_id.as_str()
                     )),
@@ -1344,8 +1344,8 @@ pub(crate) fn handle_runtime_event(
         RuntimeEvent::Log(entry) => state.on_log_entry(entry),
         RuntimeEvent::Cue(cue) => {
             state.thinking_phase = match cue.kind {
-                monoagens_gateway::LifecycleCueKind::WorkingCue => "Working…".to_owned(),
-                monoagens_gateway::LifecycleCueKind::ProgressNote => "Still working…".to_owned(),
+                monoharness_gateway::LifecycleCueKind::WorkingCue => "Working…".to_owned(),
+                monoharness_gateway::LifecycleCueKind::ProgressNote => "Still working…".to_owned(),
             };
         }
         RuntimeEvent::Doctor(report) => {
@@ -1366,7 +1366,7 @@ pub(crate) fn handle_runtime_event(
                     state.gateway_cfg.model.provider_base_url = None;
                 }
                 state.gateway_cfg.model.catalog_provider = Some(sel.provider);
-                state.gateway_cfg.model.provider = monoagens_gateway::ModelProviderKind::OpenAiCompatible;
+                state.gateway_cfg.model.provider = monoharness_gateway::ModelProviderKind::OpenAiCompatible;
             }
             if let Some((text, is_error)) = state.catalog.take_toast() {
                 state.set_toast(text, is_error);
@@ -1475,7 +1475,7 @@ pub(crate) fn process_event(
                     },
                 );
             }
-            EventDetail::Failure { detail, .. } if detail == monoagens_gateway::CANCELLED_BY_OWNER => {
+            EventDetail::Failure { detail, .. } if detail == monoharness_gateway::CANCELLED_BY_OWNER => {
                 // The owner's own interrupt: the cancel result already ended the turn and
                 // showed "Interrupted."; this recorded failure must not end a later turn.
             }
@@ -1554,9 +1554,9 @@ fn format_decision_trace(trace: &DecisionTrace) -> String {
         DecisionOutcome::Processed => "Processed",
     };
     let tier = trace.neural.compute_tier.map_or("—", |t| match t {
-        monoagens_core::ComputeTier::Fast => "Fast",
-        monoagens_core::ComputeTier::Standard => "Standard",
-        monoagens_core::ComputeTier::Deep => "Deep",
+        monoharness_core::ComputeTier::Fast => "Fast",
+        monoharness_core::ComputeTier::Standard => "Standard",
+        monoharness_core::ComputeTier::Deep => "Deep",
     });
     let mut s = format!(
         "[brain: {outcome} | reason={:?} | tier={tier} | p_go={:.2}",
@@ -1627,7 +1627,7 @@ async fn host_gateway(
     options: &TuiLaunchOptions,
     provider_override: Option<Arc<dyn ModelProvider>>,
     tx: mpsc::UnboundedSender<RuntimeEvent>,
-    lock: monoagens_gateway::DataDirLock,
+    lock: monoharness_gateway::DataDirLock,
     store_dir: PathBuf,
     owner_actor: ActorId,
     mac_key: [u8; 32],
@@ -1662,7 +1662,7 @@ async fn host_gateway(
 
     let clock = Arc::new(SystemClock::new());
     let diagnostics = DiagnosticSink::new(&loaded.secrets);
-    let attachments = monoagens_gateway::open_attachment_seam(
+    let attachments = monoharness_gateway::open_attachment_seam(
         &store_dir,
         Some(&loaded.paths.secrets_path),
         clock.clone(),
@@ -1866,9 +1866,9 @@ fn run_interactive_pair_subprocess(
 
     let mut cmd = StdCommand::new(&binary);
     cmd.arg("pair").arg("--db").arg(&db_path);
-    cmd.env("MONOAGENS_PLUGIN_CONFIG", &plugin_config);
-    cmd.env("MONOAGENS_PLUGIN_STATE_DIR", &state_dir);
-    cmd.env("MONOAGENS_BODY_STATE_DIR", &state_dir);
+    cmd.env("MONOHARNESS_PLUGIN_CONFIG", &plugin_config);
+    cmd.env("MONOHARNESS_PLUGIN_STATE_DIR", &state_dir);
+    cmd.env("MONOHARNESS_BODY_STATE_DIR", &state_dir);
     for (k, secret) in &plugin_env {
         let v = secret.expose();
         if !v.is_empty() && std::env::var_os(k).is_none() {
@@ -1902,7 +1902,7 @@ fn maybe_start_embed_sidecar(cfg: &mut GatewayConfig) -> Result<Option<LocalEmbe
         .endpoint_url
         .as_deref()
         .is_some_and(|s| !s.trim().is_empty())
-        || std::env::var("MONOAGENS_EMBED_ENDPOINT").is_ok_and(|s| !s.trim().is_empty())
+        || std::env::var("MONOHARNESS_EMBED_ENDPOINT").is_ok_and(|s| !s.trim().is_empty())
     {
         return Ok(None);
     }
@@ -1952,7 +1952,7 @@ impl TuiDoorController {
 impl Doors for TuiDoorController {
     fn observe_item_audiences(
         &mut self,
-        items: &[(monoagens_protocol::EventId, monoagens_protocol::Audience)],
+        items: &[(monoharness_protocol::EventId, monoharness_protocol::Audience)],
     ) {
         self.inner.observe_item_audiences(items);
     }
@@ -2003,7 +2003,7 @@ impl DoorController for TuiDoorController {
     fn resolve_approval(
         &mut self,
         params: &ApprovalResolveParams,
-    ) -> Option<Result<monoagens_protocol::ApprovalResolveResult, Waist2Error>> {
+    ) -> Option<Result<monoharness_protocol::ApprovalResolveResult, Waist2Error>> {
         self.inner.resolve_approval(params)
     }
 
@@ -2039,7 +2039,7 @@ pub fn builtin_plugin_count() -> usize {
 mod tests {
     use super::*;
     use crate::config::LocalChatStore;
-    use monoagens_reason::{ScriptedModelProvider, ScriptedReply};
+    use monoharness_reason::{ScriptedModelProvider, ScriptedReply};
     use serde_json::json;
 
     fn target_tmp() -> tempfile::TempDir {
@@ -2073,7 +2073,7 @@ mod tests {
     fn migration_notice_is_announced_once() {
         let dir = target_tmp();
         let paths = ResolvedPaths {
-            config_path: dir.path().join("monoagens.toml"),
+            config_path: dir.path().join("monoharness.toml"),
             secrets_path: dir.path().join("secrets.toml"),
             data_dir: dir.path().join("data"),
         };
@@ -2082,7 +2082,7 @@ mod tests {
             secrets: ProviderSecrets::default(),
             paths: paths.clone(),
             created_default: false,
-            migration: Some(monoagens_gateway::LegacyMigration {
+            migration: Some(monoharness_gateway::LegacyMigration {
                 provider: "opencode-go".to_owned(),
                 created_custom: false,
                 key_moved: true,
@@ -2113,7 +2113,7 @@ mod tests {
         announce_migration(&mut first, &loaded);
         let shown = notices(&first);
         assert_eq!(shown.len(), 1, "{shown:?}");
-        assert!(shown[0].contains("opencode-go") && shown[0].contains("monoagens.toml.bak"), "{}", shown[0]);
+        assert!(shown[0].contains("opencode-go") && shown[0].contains("monoharness.toml.bak"), "{}", shown[0]);
 
         loaded.migration = None; // the next start: nothing left to migrate
         let mut second = new_state(&loaded);
@@ -2131,10 +2131,10 @@ mod tests {
         std::fs::create_dir_all(&cfg_dir).unwrap();
         std::fs::create_dir_all(&data_dir).unwrap();
         let mut config = GatewayConfig::default();
-        config.model.provider = monoagens_gateway::ModelProviderKind::Scripted;
+        config.model.provider = monoharness_gateway::ModelProviderKind::Scripted;
         config.runtime.model_timeout_ms = 20_000;
         let paths = ResolvedPaths {
-            config_path: cfg_dir.join("monoagens.toml"),
+            config_path: cfg_dir.join("monoharness.toml"),
             secrets_path: cfg_dir.join("secrets.toml"),
             data_dir: data_dir.clone(),
         };
@@ -2213,9 +2213,9 @@ mod tests {
         std::fs::create_dir_all(&cfg_dir).unwrap();
         std::fs::create_dir_all(&data_dir).unwrap();
         let mut config = GatewayConfig::default();
-        config.model.provider = monoagens_gateway::ModelProviderKind::Scripted;
+        config.model.provider = monoharness_gateway::ModelProviderKind::Scripted;
         let paths = ResolvedPaths {
-            config_path: cfg_dir.join("monoagens.toml"),
+            config_path: cfg_dir.join("monoharness.toml"),
             secrets_path: cfg_dir.join("secrets.toml"),
             data_dir: data_dir.clone(),
         };

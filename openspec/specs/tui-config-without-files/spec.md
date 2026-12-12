@@ -7,7 +7,7 @@ TBD - created by archiving change tui-settings-complete. Update Purpose after ar
 ## Requirements
 
 ### Requirement: Every Configuration Key Is Editable in the TUI
-Every key read from `monoagens.toml`, `tui.toml`, `secrets.toml` and `plugins/<id>.toml` SHALL be auto-discovered into `/settings` from Gateway's `config.schema` (plus TUI's local `tui.toml` schema descriptors and `DynamicTomlDoc` for `plugins/<id>.toml`), except keys on a documented exclusion list with a reason, and a test SHALL enforce this coverage.
+Every key read from `monoharness.toml`, `tui.toml`, `secrets.toml` and `plugins/<id>.toml` SHALL be auto-discovered into `/settings` from Gateway's `config.schema` (plus TUI's local `tui.toml` schema descriptors and `DynamicTomlDoc` for `plugins/<id>.toml`), except keys on a documented exclusion list with a reason, and a test SHALL enforce this coverage.
 
 #### Scenario: Coverage test catches a missing key
 - **WHEN** a new key is added to the config parser without a schema descriptor row or exclusion entry
@@ -32,8 +32,8 @@ Settings SHALL edit enums with a searchable selector, numbers with a range check
 Every settings edit SHALL be applied with the admin method `config.apply`, and secrets SHALL be written without being echoed back to the client, so an attached TUI edits the daemon's configuration the same way a hosting TUI does.
 
 #### Scenario: Attached TUI edits a toggle
-- **WHEN** a TUI attached to `monoagens serve` changes a valve toggle
-- **THEN** the daemon's `monoagens.toml` changes, a `.bak` is written, and the daemon's next turn uses the new value.
+- **WHEN** a TUI attached to `monoharness serve` changes a valve toggle
+- **THEN** the daemon's `monoharness.toml` changes, a `.bak` is written, and the daemon's next turn uses the new value.
 
 ### Requirement: Embeddings and Model Tabs Cover All Keys
 The Embeddings section SHALL edit backend, model path, endpoint, dimension and timeout, and the Model tab SHALL edit temperature, output limits, budget, `output_limit_param`, extra headers and usage paths (exposing technical tuning keys under the `Advanced` tier so they remain editable via `"Show Advanced"` or search).

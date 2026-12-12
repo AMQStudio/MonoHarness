@@ -14,7 +14,7 @@ SHALL NOT write global Cargo/sccache config, share a raw `target/` across worktr
 install tools, require nightly, or delete build artifacts.
 
 #### Scenario: Default lowres invocation is serial without incremental
-- **WHEN** the developer runs `scripts/lowres-cargo.sh test -p monoagens-gateway`
+- **WHEN** the developer runs `scripts/lowres-cargo.sh test -p monoharness-gateway`
   without job overrides
 - **THEN** Cargo receives `CARGO_BUILD_JOBS=1` and `CARGO_INCREMENTAL=0` in its process environment.
 

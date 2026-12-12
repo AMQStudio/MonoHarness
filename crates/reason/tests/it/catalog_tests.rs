@@ -1,6 +1,6 @@
 //! Catalog data tests (provider names live here and in `catalog.toml` only).
 
-use monoagens_reason::model::catalog::{self, Dialect, DiscoveryMode};
+use monoharness_reason::model::catalog::{self, Dialect, DiscoveryMode};
 
 #[test]
 fn catalog_lists_every_provider_with_dialect_and_base_url() {
@@ -83,7 +83,7 @@ fn endpoint_derivation_and_override() {
 
 #[test]
 fn models_dev_registry_auto_discovers_exact_and_consensus_efforts() {
-    use monoagens_reason::{
+    use monoharness_reason::{
         ReasoningEffort, lookup_in_registry, parse_models_dev_registry,
         supported_efforts_for_model,
     };

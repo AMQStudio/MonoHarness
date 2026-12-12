@@ -11,7 +11,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from monoagens_train.datasets import format_embedding_text
+from monoharness_train.datasets import format_embedding_text
 
 # Diverse, generic speech-act prototypes spanning EN + ID casual & technical registers.
 # Intentionally avoids any test/smoke-scenario phrases so generalization is genuine.

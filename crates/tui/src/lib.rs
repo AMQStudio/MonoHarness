@@ -1,4 +1,4 @@
-//! Interactive Ratatui + Crossterm + TachyonFX terminal UI for MonoAgens.
+//! Interactive Ratatui + Crossterm + TachyonFX terminal UI for MonoHarness.
 
 #![forbid(unsafe_code)]
 

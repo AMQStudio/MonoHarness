@@ -4,7 +4,7 @@
 //! internals or tunable formula constants exposed.
 
 use core::fmt;
-use monoagens_core::ValveSelfSnapshot;
+use monoharness_core::ValveSelfSnapshot;
 use serde::{Deserialize, Serialize};
 
 use crate::approvals::ApprovalManager;
@@ -84,7 +84,7 @@ impl fmt::Display for ValveReasonTag {
 
 /// Exhaustive `[SELF_GUIDE]` metadata entry paired with one [`ValveReasonTag`].
 ///
-/// Mirrors `monoagens_core::SelfGuideTemplateEntry` conventions without exposing Cedar
+/// Mirrors `monoharness_core::SelfGuideTemplateEntry` conventions without exposing Cedar
 /// policy internals or tunable threshold constants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ValveGuideEntry {

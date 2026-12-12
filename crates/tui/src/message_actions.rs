@@ -2,7 +2,7 @@
 //!
 //! The data comes from the event log of the turn's trace through the admin methods
 //! `events.trace` (rows of the trace) and `events.explain` (the valve/decision explanation that
-//! `monoagens log --explain` prints). Nothing here reads payload bytes.
+//! `monoharness log --explain` prints). Nothing here reads payload bytes.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -188,7 +188,7 @@ impl WhyOverlay {
     }
 
     /// Fills the overlay from an `events.explain` result (its `lines` are exactly what
-    /// `monoagens log --explain` prints).
+    /// `monoharness log --explain` prints).
     pub fn set_explain(&mut self, result: &Value) {
         self.loading = false;
         self.lines = result

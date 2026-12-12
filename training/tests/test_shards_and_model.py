@@ -8,13 +8,13 @@ import torch
 from safetensors.torch import load_file
 
 from _helpers import resolve_data_repo_root
-from monoagens_train.datasets import (
+from monoharness_train.datasets import (
     _when2speak_lab_eval_ids,
     build_phase1_episodes,
     load_cached_shards,
 )
-from monoagens_train.features import NUM_FEATURES, PerceptNumericInputs, build_x_num
-from monoagens_train.model import MonoNeuralController, architecture_for_scale
+from monoharness_train.features import NUM_FEATURES, PerceptNumericInputs, build_x_num
+from monoharness_train.model import MonoNeuralController, architecture_for_scale
 
 REPO_ROOT = resolve_data_repo_root(Path(__file__).resolve().parents[2])
 
@@ -95,7 +95,7 @@ def test_model_presets_and_safetensors_export_roundtrip(tmp_path: Path):
 
 
 def test_task_prefix_formatting_and_versioned_shard_paths(tmp_path: Path):
-    from monoagens_train.datasets import format_embedding_text, versioned_shard_cache_path
+    from monoharness_train.datasets import format_embedding_text, versioned_shard_cache_path
 
     assert format_embedding_text("hello world", "t_d") == "title: none | text: hello world"
     assert format_embedding_text("hello world", "raw") == "hello world"

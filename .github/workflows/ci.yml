@@ -51,20 +51,20 @@ jobs:
 
       - name: Test workspace
         run: |
-          cargo nextest run --workspace --exclude monoagens-lab
-          cargo nextest run -p monoagens-lab --lib
+          cargo nextest run --workspace --exclude monoharness-lab
+          cargo nextest run -p monoharness-lab --lib
 
       - name: Phase-3 Waist-2 Conformance Matrix
         run: |
-          cargo build --bin monoagens-conformance --bin tck-core-harness
+          cargo build --bin monoharness-conformance --bin tck-core-harness
           cargo build --manifest-path examples/cleanroom-body/Cargo.toml
           for profile in neutral neural-mingru neural-gdn2; do
-            ./target/debug/monoagens-conformance core \
+            ./target/debug/monoharness-conformance core \
               --target ./target/debug/tck-core-harness \
               --target-arg --core-profile --target-arg "$profile" \
               --level should >/dev/null
           done
-          ./target/debug/monoagens-conformance body --target ./target/debug/cleanroom-body --level should >/dev/null
+          ./target/debug/monoharness-conformance body --target ./target/debug/cleanroom-body --level should >/dev/null
 
   security:
     name: Security (cargo-deny & gitleaks)

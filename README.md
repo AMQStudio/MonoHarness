@@ -93,7 +93,7 @@ irm https://amqs.net/install.ps1 | iex
 irm https://raw.githubusercontent.com/AMQStudio/MonoHarness/main/scripts/install.ps1 | iex
 ```
 
-This installs `mono`, `monoharness`, and `monoagens` into `~/.local/bin` (`%LOCALAPPDATA%\MonoHarness\bin` on Windows) and verifies release checksums automatically.
+This installs `mono`, `monoharness`, and `monoharness` into `~/.local/bin` (`%LOCALAPPDATA%\MonoHarness\bin` on Windows) and verifies release checksums automatically.
 
 Then just run:
 
@@ -117,14 +117,14 @@ mono log --explain <id>       # See why the agent spoke, stayed silent, or block
 mono replay                   # Replay past sessions offline with zero API calls
 ```
 
-*(Every command works identically as `mono`, `monoharness`, or `monoagens`.)*
+*(Every command works identically as `mono`, `monoharness`, or `monoharness`.)*
 
 ### Everyday commands inside chat
 
 | What you want to do | In Terminal UI (`mono`) | In Telegram / WhatsApp (`mono serve`) |
 |---|---|---|
 | Configure settings, plugins, or RBAC | Just ask in chat, or `/settings` (`Ctrl+K`) | Just ask the agent in chat (owner) |
-| Provider &amp; API key setup | `/setup` or `/provider` | Configured once in `monoagens.toml` &amp; `secrets.toml` |
+| Provider &amp; API key setup | `/setup` or `/provider` | Configured once in `monoharness.toml` &amp; `secrets.toml` |
 | Switch AI model | `/model` | Ask in chat or `/model` (owner) |
 | Adjust reasoning depth | `/effort` (interactive model-aware picker) | `/effort <level>` (owner) |
 | See why the agent did something | `Ctrl+O` or `/log` | `mono log --explain <id>` |
@@ -163,12 +163,12 @@ git clone https://github.com/AMQStudio/MonoHarness.git
 cd MonoHarness
 source "$HOME/.cargo/env"
 
-cargo build --release -p monoagens-cli
-./target/release/monoagens
+cargo build --release -p monoharness-cli
+./target/release/monoharness
 
 # Run tests & strict lint
-cargo test -p monoagens-protocol -p monoagens-store -p monoagens-reason -p monoagens-core
-cargo test -p monoagens-valve -p monoagens-gateway -p monoagens-tui -p monoagens-cli
+cargo test -p monoharness-protocol -p monoharness-store -p monoharness-reason -p monoharness-core
+cargo test -p monoharness-valve -p monoharness-gateway -p monoharness-tui -p monoharness-cli
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
@@ -212,11 +212,11 @@ The **Figtree** font files in [`assets/Mono_Brand_Kit/03_Font/Figtree/`](assets/
 
 ## Trademarks and forks
 
-In accordance with **Section 6 of the Apache License 2.0**, the open-source license applies **only to the source code**. It does not grant any rights to **Abdul Muqsith (AMQStudio)**'s trademarks, branding, or trade dress — including the **Mono**, **MonoHarness**, **MonoAgens**, and **Harness** names, the **Continuum** symbol, wordmarks, lockups, and brand board under [`assets/Mono_Brand_Kit/`](assets/Mono_Brand_Kit/).
+In accordance with **Section 6 of the Apache License 2.0**, the open-source license applies **only to the source code**. It does not grant any rights to **Abdul Muqsith (AMQStudio)**'s trademarks, branding, or trade dress — including the **Mono**, **MonoHarness**, **MonoHarness**, and **Harness** names, the **Continuum** symbol, wordmarks, lockups, and brand board under [`assets/Mono_Brand_Kit/`](assets/Mono_Brand_Kit/).
 
 If you fork, redistribute, or build on MonoHarness's source code:
 
-- **Use your own branding.** Remove the brand kit assets and replace the Mono, MonoHarness, MonoAgens, and Harness names, wordmarks, and logos in any public fork, redistributed build, website, package, or app listing.
+- **Use your own branding.** Remove the brand kit assets and replace the Mono, MonoHarness, MonoHarness, and Harness names, wordmarks, and logos in any public fork, redistributed build, website, package, or app listing.
 - **Be explicitly clear that your project is unofficial.** Do not use our names, wordmarks, logos, or branding in a way that suggests official status, affiliation, or endorsement by Abdul Muqsith (AMQStudio).
 
 Using our trademarks or brand assets in a way that implies official status or affiliation is trademark infringement. See [`TRADEMARK.md`](TRADEMARK.md) and [`assets/Mono_Brand_Kit/LICENSE.md`](assets/Mono_Brand_Kit/LICENSE.md) for the full branding policy.

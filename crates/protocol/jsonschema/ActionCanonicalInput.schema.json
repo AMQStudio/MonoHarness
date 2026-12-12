@@ -14,7 +14,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Canonical input material used to derive `H_act = BLAKE3(\"monoagens.act.v1\" || canonical_preimage)`.",
+  "description": "Canonical input material used to derive `H_act = BLAKE3(\"monoharness.act.v1\" || canonical_preimage)`.",
   "properties": {
     "actor": {
       "$ref": "#/$defs/ActorId"

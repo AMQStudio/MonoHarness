@@ -7,13 +7,13 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
-use monoagens_core::{
+use monoharness_core::{
     AutoRecallTriggerState, CommitmentSlotItem, ContextPlan, ContextSections, ContextSegment,
     ContextSlotKind, CoreSelfCard, CoreSelfSnapshot, MemoryBasis, ModelPurpose, PrincipleSeverity,
     ProcedureEntry, SourceLedgerCard, Store, StoreError, TrustSegmentKind, ValveSelfSnapshot,
     self_guide_template_table,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, CapabilityDescriptor, CapabilityId, CapabilitySchemaHash, EventId, ExpectKind,
     PlaceId, Receipt, ReceiptOutcome, Time, sort_capabilities,
 };
@@ -377,7 +377,7 @@ impl RenderExtras {
                 plan.sections
                     .task
                     .iter()
-                    .flat_map(monoagens_core::ModelTask::segments),
+                    .flat_map(monoharness_core::ModelTask::segments),
             )
         {
             if !seg.is_reference_only
@@ -390,7 +390,7 @@ impl RenderExtras {
             if let Some(rec) = store.get(eid)? {
                 if !rec.payload.is_empty() {
                     let raw = String::from_utf8_lossy(rec.payload.as_bytes());
-                    let text = if matches!(rec.kind, monoagens_core::EventKind::Percept) {
+                    let text = if matches!(rec.kind, monoharness_core::EventKind::Percept) {
                         unwrap_chat_text_envelope(&raw).unwrap_or_else(|| raw.into_owned())
                     } else {
                         raw.into_owned()
@@ -459,7 +459,7 @@ pub fn apply_selected_tools(sections: &mut ContextSections, selected: &SelectedT
     sections.procedures = selected
         .procedures
         .iter()
-        .map(|p| monoagens_core::ProcedureEntry {
+        .map(|p| monoharness_core::ProcedureEntry {
             procedure_id: p.procedure_id,
             name: p.name.clone(),
             steps: p.steps.clone(),
@@ -854,19 +854,19 @@ fn procedure_schema_valid(
     if !proc_item.active || proc_item.retired || proc_item.required_cap_ids.is_empty() {
         return false;
     }
-    let mut pairs: Vec<(monoagens_protocol::CapabilityId, monoagens_protocol::CapabilitySchemaHash)> =
+    let mut pairs: Vec<(monoharness_protocol::CapabilityId, monoharness_protocol::CapabilitySchemaHash)> =
         Vec::with_capacity(proc_item.required_cap_ids.len());
     for req_id in &proc_item.required_cap_ids {
         match active_hashes.get(req_id.as_str()) {
             Some(&active_hash) => pairs.push((
                 req_id.clone(),
-                monoagens_protocol::CapabilitySchemaHash::new(active_hash.to_owned()),
+                monoharness_protocol::CapabilitySchemaHash::new(active_hash.to_owned()),
             )),
             None if require_known => return false,
             None => return true,
         }
     }
-    let computed = monoagens_core::compute_procedure_schema_hash(
+    let computed = monoharness_core::compute_procedure_schema_hash(
         pairs.iter().map(|(id, hash)| (id, hash)),
     );
     computed == proc_item.capability_schema_hash
@@ -1147,8 +1147,8 @@ fn render_place_tail(sections: &ContextSections, extras: &RenderExtras) -> Strin
 ///
 /// The wording and the accepted labels live here, never in Core; labels match what Core reads
 /// (`is_positive_verdict_label` and the gist verdict labels).
-fn render_task(task: &monoagens_core::ModelTask, extras: &RenderExtras) -> String {
-    use monoagens_core::ModelTask;
+fn render_task(task: &monoharness_core::ModelTask, extras: &RenderExtras) -> String {
+    use monoharness_core::ModelTask;
     let mut out = String::new();
     out.push_str("[TASK]\n");
     let quoted = |text: &str| escape_spotlight_payload(TrustSegmentKind::UntrustedQuoted, text);
@@ -1591,14 +1591,14 @@ pub fn render_segment(
         None => "unspecified",
     };
     let taint_str = match seg.taint {
-        monoagens_protocol::Taint::Untrusted => "untrusted",
-        monoagens_protocol::Taint::Provisional => "provisional",
-        monoagens_protocol::Taint::Trusted => "trusted",
+        monoharness_protocol::Taint::Untrusted => "untrusted",
+        monoharness_protocol::Taint::Provisional => "provisional",
+        monoharness_protocol::Taint::Trusted => "trusted",
     };
     let frame_str = match seg.taint {
-        monoagens_protocol::Taint::Trusted => "[OWNER_MEMORY]",
-        monoagens_protocol::Taint::Provisional => "[PROVISIONAL]",
-        monoagens_protocol::Taint::Untrusted => "[UNTRUSTED_PERCEPT]",
+        monoharness_protocol::Taint::Trusted => "[OWNER_MEMORY]",
+        monoharness_protocol::Taint::Provisional => "[PROVISIONAL]",
+        monoharness_protocol::Taint::Untrusted => "[UNTRUSTED_PERCEPT]",
     };
 
     let origin_actor_id = seg.origin_actor.actor_id();
@@ -1640,7 +1640,7 @@ pub fn render_segment(
         "id={id_str} by={by_label}{place_part} taint={taint_str} frame={frame_str} time={time_with_local} basis={basis_str}",
     );
 
-    if seg.slot == monoagens_core::ContextSlotKind::Recalled {
+    if seg.slot == monoharness_core::ContextSlotKind::Recalled {
         let memory_mode = if seg.recollection.is_some() {
             "recollected"
         } else {
@@ -1655,7 +1655,7 @@ pub fn render_segment(
         if let Some(c) = credence {
             let _ = write!(out, " credence={c:.3}");
         }
-    } else if seg.slot == monoagens_core::ContextSlotKind::PlaceTail
+    } else if seg.slot == monoharness_core::ContextSlotKind::PlaceTail
         && seg.label == "place_tail_thread"
     {
         out.push_str(" thread=active");

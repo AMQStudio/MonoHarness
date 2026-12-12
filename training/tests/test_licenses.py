@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from _helpers import resolve_data_repo_root
-from monoagens_train.licenses import (
+from monoharness_train.licenses import (
     assert_safe_path,
     audit_manifest,
     require_dataset_allowed,

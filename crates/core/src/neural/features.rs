@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, Audience, DomainId, EventId, ExpectKind, FModal, Percept, PlaceId, TaggedEmbedding,
     Time, VisibleScope,
 };
@@ -317,7 +317,7 @@ pub fn extract_features_from_state(
     let mut imminent_debt = 0.0_f64;
     for exp in state.expectation_book.expectations.values() {
         if !exp.is_active()
-            || !matches!(exp.kind, monoagens_protocol::ExpectKind::Promise)
+            || !matches!(exp.kind, monoharness_protocol::ExpectKind::Promise)
             || !scope.allows(&exp.audience, Some(exp.expectation_id), now)
         {
             continue;
@@ -1053,7 +1053,7 @@ pub fn zero_embedding() -> Vec<f32> {
 
 #[cfg(test)]
 mod tests {
-    use monoagens_protocol::{
+    use monoharness_protocol::{
         ActorId, Audience, EmbeddingTag, OpaquePayload, OriginActor, PlaceId, TaggedEmbedding,
         Taint,
     };
@@ -1128,8 +1128,8 @@ mod tests {
         let state_without_priv = CoreState::new();
 
         state_with_priv.upsert_memory_entry(MemoryEntry {
-            event_id: monoagens_protocol::EventId::new(99),
-            source_ids: vec![monoagens_protocol::EventId::new(99)],
+            event_id: monoharness_protocol::EventId::new(99),
+            source_ids: vec![monoharness_protocol::EventId::new(99)],
             timestamp_ms: Time::from_millis(500),
             place: PlaceId::new("dm:alice"),
             actor: ActorId::new("alice"),
@@ -1394,7 +1394,7 @@ mod tests {
                     effect_spec: None,
                     response_spec: Some(ResponsePredictionSpec {
                         action_id: None,
-                        medium: monoagens_protocol::ChannelId::new("chat"),
+                        medium: monoharness_protocol::ChannelId::new("chat"),
                         addressees: vec![ActorId::new("bob")],
                         accept_done_receipt: false,
                         act_embeddings: vec![TaggedEmbedding {

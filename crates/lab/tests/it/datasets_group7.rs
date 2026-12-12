@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use monoagens_core::CoreConfig;
-use monoagens_lab::benchmark::{BenchmarkSuiteReport, standard_benchmark_registry};
-use monoagens_lab::datasets::{
+use monoharness_core::CoreConfig;
+use monoharness_lab::benchmark::{BenchmarkSuiteReport, standard_benchmark_registry};
+use monoharness_lab::datasets::{
     BenchmarkExecutionOptions, CapaConverter, CapaScorer, ChecksumsRecorded, ConvertedDataset,
     Converter, DatasetAvailability, DatasetLane, DatasetManifestEntry, DynTomConverter,
     DynTomScorer, EXTRACTION_MARKER_FILE, EmbedderProbe, EmbedderProbeOutcome, ExploreTomConverter,
@@ -24,14 +24,14 @@ use monoagens_lab::datasets::{
     load_and_validate_manifest, run_optional_python_helper, sample_items_stratified,
     save_manifest_to_path,
 };
-use monoagens_lab::pareto::ScorecardStatus;
-use monoagens_lab::reason_seam::embed::{
+use monoharness_lab::pareto::ScorecardStatus;
+use monoharness_lab::reason_seam::embed::{
     EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder, NoneEmbedder, ScriptedEmbedder,
     TaskPrefix,
 };
-use monoagens_lab::reason_seam::model::{ModelProvider, ScriptedModelProvider, ScriptedReply};
-use monoagens_lab::{run_benchmark_suite_with_options, sha256_hex};
-use monoagens_protocol::{ActorId, VisibleScope};
+use monoharness_lab::reason_seam::model::{ModelProvider, ScriptedModelProvider, ScriptedReply};
+use monoharness_lab::{run_benchmark_suite_with_options, sha256_hex};
+use monoharness_protocol::{ActorId, VisibleScope};
 use tempfile::TempDir;
 
 fn workspace_root() -> PathBuf {
@@ -162,7 +162,7 @@ fn assert_items_contain_no_literal_gold_answers(conv: &ConvertedDataset, extra_f
     }
 }
 
-fn find_metric<'a>(rep: &'a ScorerReport, name: &str) -> &'a monoagens_lab::datasets::ScorerMetric {
+fn find_metric<'a>(rep: &'a ScorerReport, name: &str) -> &'a monoharness_lab::datasets::ScorerMetric {
     rep.metrics
         .iter()
         .find(|m| m.name == name)
@@ -835,7 +835,7 @@ fn embedder_probe_multilexnorm_and_indocollex_validation_and_scoring() {
     let none_emb = NoneEmbedder;
     let scripted_emb = ScriptedEmbedder::new("test-scripted-v1", 256);
     for emb in [
-        &hash_emb as &dyn monoagens_lab::reason_seam::embed::Embedder,
+        &hash_emb as &dyn monoharness_lab::reason_seam::embed::Embedder,
         &none_emb,
         &scripted_emb,
     ] {

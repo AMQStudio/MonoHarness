@@ -5,8 +5,8 @@
 
 use core::fmt;
 
-use monoagens_core::{FrozenDialogueActHead, sigmoid};
-use monoagens_protocol::{EmbeddingTag, TaggedEmbedding};
+use monoharness_core::{FrozenDialogueActHead, sigmoid};
+use monoharness_protocol::{EmbeddingTag, TaggedEmbedding};
 use serde::{Deserialize, Serialize};
 
 use crate::embed::{EmbedInput, Embedder, check_partition_match};

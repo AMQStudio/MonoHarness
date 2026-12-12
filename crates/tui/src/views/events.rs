@@ -1,4 +1,4 @@
-//! `/events`: the event log with the `monoagens log` filters (place, source, kind, time), paged
+//! `/events`: the event log with the `monoharness log` filters (place, source, kind, time), paged
 //! by cursor, with explain on Enter, a trace view, and (Lab mode only) replay and
 //! export-learning jobs that run on a copy of the log.
 
@@ -170,9 +170,9 @@ impl EventsView {
             PromptFor::EventsSource => self.source = val,
             PromptFor::EventsKind => {
                 if let Some(k) = &val
-                    && !monoagens_core::EventKind::ALL.iter().any(|e| e.as_str() == k)
+                    && !monoharness_core::EventKind::ALL.iter().any(|e| e.as_str() == k)
                 {
-                    let all: Vec<&str> = monoagens_core::EventKind::ALL.iter().map(|e| e.as_str()).collect();
+                    let all: Vec<&str> = monoharness_core::EventKind::ALL.iter().map(|e| e.as_str()).collect();
                     return Err(format!("unknown event kind '{k}'. Kinds: {}", all.join(", ")));
                 }
                 self.kind = val;

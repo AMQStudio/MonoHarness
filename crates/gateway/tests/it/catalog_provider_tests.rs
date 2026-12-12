@@ -6,12 +6,12 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use monoagens_core::ModelPurpose;
-use monoagens_gateway::{
+use monoharness_core::ModelPurpose;
+use monoharness_gateway::{
     GatewayConfig, ModelProviderKind, build_provider_from_config, parse_config_str,
 };
-use monoagens_protocol::EventId;
-use monoagens_reason::{ModelProvider, ModelRequest, ProviderSecrets, SecretString};
+use monoharness_protocol::EventId;
+use monoharness_reason::{ModelProvider, ModelRequest, ProviderSecrets, SecretString};
 
 type Seen = Arc<Mutex<Vec<(String, Vec<(String, String)>, String)>>>;
 
@@ -66,7 +66,7 @@ const MESSAGES_REPLY: &str = r#"{"model":"m","content":[{"type":"text","text":"{
 const GENERATE_CONTENT_REPLY: &str = r#"{"modelVersion":"m","candidates":[{"content":{"role":"model","parts":[{"text":"{\"acts\":[]}"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}"#;
 
 fn cfg(toml: &str) -> GatewayConfig {
-    parse_config_str(toml, Path::new("monoagens.toml"), Path::new(".")).expect("config")
+    parse_config_str(toml, Path::new("monoharness.toml"), Path::new(".")).expect("config")
 }
 
 fn invoke(provider: &dyn ModelProvider) {
@@ -101,7 +101,7 @@ fn catalog_id_config_parses_with_base_url_option_and_rejects_unknown() {
 
     let err = parse_config_str(
         "version = 1\n[model]\nprovider = \"no-such-provider\"\n",
-        Path::new("monoagens.toml"),
+        Path::new("monoharness.toml"),
         Path::new("."),
     )
     .expect_err("unknown provider");
@@ -133,7 +133,7 @@ fn catalog_provider_uses_per_provider_key_from_secrets_toml() {
     let c = cfg(&format!(
         "version = 1\n[model]\nprovider = \"groq\"\nmodel = \"m\"\n[model.provider_options]\nbase_url = \"{base}/v1\"\n"
     ));
-    let secrets = monoagens_gateway::parse_secrets_toml_str(
+    let secrets = monoharness_gateway::parse_secrets_toml_str(
         "model_api_key = \"legacy\"\n[providers.groq]\napi_key = \"per-provider\"\n",
         Path::new("secrets.toml"),
     )
@@ -151,7 +151,7 @@ fn messages_dialect_catalog_provider_uses_x_api_key() {
     let c = cfg(&format!(
         "version = 1\n[model]\nprovider = \"anthropic\"\nmodel = \"m\"\n[model.provider_options]\nbase_url = \"{base}/v1\"\n"
     ));
-    let secrets = monoagens_gateway::parse_secrets_toml_str(
+    let secrets = monoharness_gateway::parse_secrets_toml_str(
         "[providers.anthropic]\napi_key = \"k-ant\"\n",
         Path::new("secrets.toml"),
     )
@@ -172,7 +172,7 @@ fn named_custom_provider_uses_its_own_base_url_and_only_its_own_key() {
         "version = 1\n[providers.custom.my-gw]\nbase_url = \"{base}/v1\"\ndialect = \"openai_chat\"\n[model]\nprovider = \"my-gw\"\nmodel = \"m\"\n"
     ));
     assert_eq!(c.model.catalog_provider.as_deref(), Some("my-gw"));
-    let secrets = monoagens_gateway::parse_secrets_toml_str(
+    let secrets = monoharness_gateway::parse_secrets_toml_str(
         "model_api_key = \"legacy\"\n[providers.my-gw]\napi_key = \"gw-key\"\n[providers.groq]\napi_key = \"groq-key\"\n",
         Path::new("secrets.toml"),
     )
@@ -192,7 +192,7 @@ fn legacy_key_is_never_resolved_for_a_catalog_provider() {
         ..ProviderSecrets::default()
     };
     for id in ["openai", "anthropic", "groq", "opencode-go"] {
-        let entry = monoagens_reason::model::catalog::find(id).expect("entry");
+        let entry = monoharness_reason::model::catalog::find(id).expect("entry");
         assert!(secrets.api_key_for(entry, |_| None).is_none(), "{id}");
     }
 }
@@ -200,22 +200,22 @@ fn legacy_key_is_never_resolved_for_a_catalog_provider() {
 #[test]
 fn legacy_opencode_go_config_is_migrated_once_with_backups() {
     let dir = tempfile::tempdir().expect("tmp");
-    let cfg_path = dir.path().join("monoagens.toml");
+    let cfg_path = dir.path().join("monoharness.toml");
     let sec_path = dir.path().join("secrets.toml");
     let cfg_text = "version = 1\n[model]\nprovider = \"openai_compatible\"\nmodel = \"deepseek-v4.1-flash\"\n";
     let sec_text = "model_endpoint = \"https://opencode.ai/inference/go/openai/v1/chat/completions\"\nmodel_api_key = \"oc_sk_test_key\"\n";
     std::fs::write(&cfg_path, cfg_text).unwrap();
     std::fs::write(&sec_path, sec_text).unwrap();
 
-    let env = monoagens_gateway::load_or_init_gateway_env(Some(&cfg_path), |_| None).expect("load");
+    let env = monoharness_gateway::load_or_init_gateway_env(Some(&cfg_path), |_| None).expect("load");
     assert_eq!(env.config.model.catalog_provider.as_deref(), Some("opencode-go"));
     assert_eq!(env.config.model.model, "deepseek-v4.1-flash");
     let sec_after = std::fs::read_to_string(&sec_path).unwrap();
     assert!(!sec_after.contains("model_endpoint") && !sec_after.contains("model_api_key"), "{sec_after}");
     assert!(sec_after.contains("[providers.opencode-go]") && sec_after.contains("oc_sk_test_key"));
-    assert_eq!(std::fs::read_to_string(dir.path().join("monoagens.toml.bak")).unwrap(), cfg_text);
+    assert_eq!(std::fs::read_to_string(dir.path().join("monoharness.toml.bak")).unwrap(), cfg_text);
     assert_eq!(std::fs::read_to_string(dir.path().join("secrets.toml.bak")).unwrap(), sec_text);
-    let entry = monoagens_reason::model::catalog::find("opencode-go").unwrap();
+    let entry = monoharness_reason::model::catalog::find("opencode-go").unwrap();
     assert_eq!(
         entry.chat_endpoint(None),
         "https://opencode.ai/inference/go/openai/v1/chat/completions"
@@ -227,7 +227,7 @@ fn legacy_opencode_go_config_is_migrated_once_with_backups() {
 
     // Second load: nothing left to migrate, files unchanged.
     let cfg_after = std::fs::read_to_string(&cfg_path).unwrap();
-    monoagens_gateway::load_or_init_gateway_env(Some(&cfg_path), |_| None).expect("reload");
+    monoharness_gateway::load_or_init_gateway_env(Some(&cfg_path), |_| None).expect("reload");
     assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), cfg_after);
     assert_eq!(std::fs::read_to_string(&sec_path).unwrap(), sec_after);
 }
@@ -235,7 +235,7 @@ fn legacy_opencode_go_config_is_migrated_once_with_backups() {
 #[test]
 fn unknown_legacy_endpoint_becomes_a_host_named_custom_provider() {
     let dir = tempfile::tempdir().expect("tmp");
-    let cfg_path = dir.path().join("monoagens.toml");
+    let cfg_path = dir.path().join("monoharness.toml");
     let sec_path = dir.path().join("secrets.toml");
     std::fs::write(&cfg_path, "version = 1\n[model]\nprovider = \"openai_compatible\"\nmodel = \"m\"\n").unwrap();
     std::fs::write(
@@ -243,11 +243,11 @@ fn unknown_legacy_endpoint_becomes_a_host_named_custom_provider() {
         "model_endpoint = \"https://gw.example.com/v1/chat/completions\"\nmodel_api_key = \"k-1\"\n",
     )
     .unwrap();
-    let env = monoagens_gateway::load_or_init_gateway_env(Some(&cfg_path), |_| None).expect("load");
+    let env = monoharness_gateway::load_or_init_gateway_env(Some(&cfg_path), |_| None).expect("load");
     assert_eq!(env.config.model.catalog_provider.as_deref(), Some("gw-example-com"));
     assert_eq!(env.config.custom_providers.len(), 1);
     assert_eq!(env.config.custom_providers[0].base_url, "https://gw.example.com/v1");
-    let entry = monoagens_reason::model::catalog::find("gw-example-com").unwrap();
+    let entry = monoharness_reason::model::catalog::find("gw-example-com").unwrap();
     assert_eq!(entry.chat_endpoint(None), "https://gw.example.com/v1/chat/completions");
     assert_eq!(env.secrets.api_key_for(entry, |_| None).unwrap().expose(), "k-1");
 }
@@ -258,7 +258,7 @@ fn generate_content_dialect_catalog_and_custom_providers_use_native_wire() {
     let c = cfg(&format!(
         "version = 1\n[model]\nprovider = \"gemini\"\nmodel = \"m\"\n[model.provider_options]\nbase_url = \"{base}/v1beta\"\n"
     ));
-    let secrets = monoagens_gateway::parse_secrets_toml_str(
+    let secrets = monoharness_gateway::parse_secrets_toml_str(
         "[providers.gemini]\napi_key = \"k-gem\"\n",
         Path::new("secrets.toml"),
     )
@@ -270,7 +270,7 @@ fn generate_content_dialect_catalog_and_custom_providers_use_native_wire() {
     let custom_cfg = cfg(&format!(
         "version = 1\n[providers.custom.my-gc]\nbase_url = \"{base}/v1beta\"\ndialect = \"generate_content_api\"\n[model]\nprovider = \"my-gc\"\nmodel = \"m\"\n"
     ));
-    let custom_secrets = monoagens_gateway::parse_secrets_toml_str(
+    let custom_secrets = monoharness_gateway::parse_secrets_toml_str(
         "[providers.my-gc]\napi_key = \"k-custom\"\n",
         Path::new("secrets.toml"),
     )

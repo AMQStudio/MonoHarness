@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, AttachmentHandle, Audience, EmbeddingTag, EventId, OriginActor, PlaceId,
     TaggedEmbedding, Taint, Time, VisibleScope,
 };
@@ -685,7 +685,7 @@ pub(crate) fn memory_entry_from_record(
 mod tests {
     use super::*;
     use crate::MemStore;
-    use monoagens_protocol::{CURRENT_PROTOCOL_VERSION, EmbeddingTag};
+    use monoharness_protocol::{CURRENT_PROTOCOL_VERSION, EmbeddingTag};
     use safetensors::tensor::{Dtype, TensorView, serialize};
     use std::collections::HashMap;
 
@@ -1081,7 +1081,7 @@ mod tests {
                 OriginActor::new(ActorId::new("alice")),
                 Taint::Trusted,
                 Default::default(),
-                monoagens_protocol::OpaquePayload::from_bytes(format!("memory-{idx}").into_bytes()),
+                monoharness_protocol::OpaquePayload::from_bytes(format!("memory-{idx}").into_bytes()),
                 Vec::new(),
                 Some(EventDetail::PerceptMeta {
                     addressees: Vec::new(),

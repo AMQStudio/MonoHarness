@@ -6,15 +6,15 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use monoagens_core::{
+use monoharness_core::{
     Core, CoreConfig, DoorDecision, Input, MemStore, ModelPurpose, NoopDoors,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, AttachmentHandle, Audience, CapabilityDescriptor, CapabilityFlags, CapabilityId,
     CapabilitySchemaHash, EmbeddingTag, EventId, ExpectKind, ModalitySlot, OpaquePayload, Percept,
     PlaceId, ResolveOutcome, TaggedEmbedding, ThoughtAct, Time, VisibleScope,
 };
-use monoagens_reason::{
+use monoharness_reason::{
     AttachmentAccessContext, AttachmentError, CallOutcome, CapabilityCatalogItem, ConfigSourceKind,
     EMBEDDING_GEMMA_2_CTX_TOKENS, EMBEDDING_GEMMA_2_DIM, EMBEDDING_GEMMA_2_VER,
     EMBEDDING_GEMMA_300M_VER, EmbedError, EmbedInput, Embedder, EmbeddingGemma2Config,
@@ -1015,9 +1015,9 @@ fn secrets_rejected_in_scenario_or_soul_files_and_loaded_from_env_or_secrets_fil
 
     // Clean env lookup & separate secrets file.
     let mut env = BTreeMap::new();
-    env.insert("MONOAGENS_MODEL_API_KEY", "sk-env-secret-123456");
+    env.insert("MONOHARNESS_MODEL_API_KEY", "sk-env-secret-123456");
     env.insert(
-        "MONOAGENS_MODEL_ENDPOINT",
+        "MONOHARNESS_MODEL_ENDPOINT",
         "https://api.example.invalid/v1/chat/completions",
     );
     let loaded_env = ProviderSecrets::from_lookup(|k| env.get(k).map(|v| (*v).to_owned()));
@@ -1030,7 +1030,7 @@ fn secrets_rejected_in_scenario_or_soul_files_and_loaded_from_env_or_secrets_fil
     let secrets_file = tempfile::NamedTempFile::new().expect("temp secrets file");
     std::fs::write(
         secrets_file.path(),
-        "MONOAGENS_MODEL_API_KEY=sk-file-secret-abcdef\nMONOAGENS_MODEL_ENDPOINT=http://127.0.0.1:8080/v1\n",
+        "MONOHARNESS_MODEL_API_KEY=sk-file-secret-abcdef\nMONOHARNESS_MODEL_ENDPOINT=http://127.0.0.1:8080/v1\n",
     )
     .expect("write secrets file");
     let loaded_file =
@@ -1118,7 +1118,7 @@ fn tool_selection_respects_static_core_budget_and_excludes_schema_drifted_proced
 /// never `0`); `{conversation_id}` extra header travels on every request.
 #[test]
 fn configured_usage_paths_and_conversation_header_are_recorded() {
-    use monoagens_reason::{ExtraHeaderValue, UsageFieldPaths};
+    use monoharness_reason::{ExtraHeaderValue, UsageFieldPaths};
 
     let thought = json!({
         "acts": [{
@@ -1241,7 +1241,7 @@ fn configured_usage_paths_and_conversation_header_are_recorded() {
 
 #[test]
 fn extra_headers_support_literal_env_and_conversation_id_and_guard_protocol_headers() {
-    use monoagens_reason::ExtraHeaderValue;
+    use monoharness_reason::ExtraHeaderValue;
 
     for forbidden in ["Authorization", "content-type", "Content-Length", "HOST"] {
         let mut cfg = OpenAiModelConfig::new("http://127.0.0.1:1/v1/chat/completions", None);
@@ -1257,7 +1257,7 @@ fn extra_headers_support_literal_env_and_conversation_id_and_guard_protocol_head
         );
     }
 
-    let env_key = "MONOAGENS_TEST_EXTRA_HEADER_VAL";
+    let env_key = "MONOHARNESS_TEST_EXTRA_HEADER_VAL";
     // SAFETY: test-local env var set before provider construction in single-threaded test.
     #[allow(unsafe_code)]
     unsafe {
@@ -1438,7 +1438,7 @@ fn source_scan_provider_and_gateway_sources_are_provider_neutral() {
 
 #[test]
 fn output_limits_per_purpose_normal_at_limit_and_empty_at_limit() {
-    use monoagens_reason::{OutputLimitProfile, PRODUCT_DEFAULT_MAX_OUTPUT_TOKENS};
+    use monoharness_reason::{OutputLimitProfile, PRODUCT_DEFAULT_MAX_OUTPUT_TOKENS};
 
     assert_eq!(PRODUCT_DEFAULT_MAX_OUTPUT_TOKENS, 16_384);
     assert_eq!(OutputLimitProfile::default().reason, 16_384);
@@ -1654,7 +1654,7 @@ fn pilot_output_format_failure_fixtures_record_and_reject_in_strict_schema() {
         );
         let provider = ScriptedModelProvider::from_replies([ScriptedReply::RawText {
             text: payload.to_string(),
-            usage: monoagens_reason::TokenUsage::default(),
+            usage: monoharness_reason::TokenUsage::default(),
             latency_ms: 1,
         }]);
         let req = ModelRequest::text(
@@ -1690,7 +1690,7 @@ fn pilot_output_format_failure_fixtures_record_and_reject_in_strict_schema() {
     );
     let provider = ScriptedModelProvider::from_replies([ScriptedReply::RawText {
         text: classify_payload.to_string(),
-        usage: monoagens_reason::TokenUsage::default(),
+        usage: monoharness_reason::TokenUsage::default(),
         latency_ms: 1,
     }]);
     let req = ModelRequest::text(

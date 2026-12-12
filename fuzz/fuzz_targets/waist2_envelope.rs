@@ -1,7 +1,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use monoagens_protocol::{
+use monoharness_protocol::{
     CURRENT_PROTOCOL_VERSION, PerceptEmitParams, Waist2Headers, Waist2Request, Waist2Response,
 };
 

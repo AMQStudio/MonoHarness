@@ -5,7 +5,7 @@ use std::process::Command;
 use serde_json::Value;
 
 #[test]
-fn monoagens_core_depends_only_on_protocol_and_serde() {
+fn monoharness_core_depends_only_on_protocol_and_serde() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let workspace_manifest = manifest_dir
         .parent()
@@ -40,14 +40,14 @@ fn monoagens_core_depends_only_on_protocol_and_serde() {
 
     let core_pkg = packages
         .iter()
-        .find(|pkg| pkg["name"].as_str() == Some("monoagens-core"))
-        .expect("monoagens-core package not found in cargo metadata");
+        .find(|pkg| pkg["name"].as_str() == Some("monoharness-core"))
+        .expect("monoharness-core package not found in cargo metadata");
 
     let deps = core_pkg["dependencies"]
         .as_array()
-        .expect("monoagens-core.dependencies must be an array");
+        .expect("monoharness-core.dependencies must be an array");
 
-    let allowed: BTreeSet<&str> = ["monoagens-protocol", "safetensors", "serde"]
+    let allowed: BTreeSet<&str> = ["monoharness-protocol", "safetensors", "serde"]
         .into_iter()
         .collect();
     let mut forbidden = Vec::new();
@@ -68,12 +68,12 @@ fn monoagens_core_depends_only_on_protocol_and_serde() {
 
     assert!(
         forbidden.is_empty(),
-        "monoagens-core has forbidden non-dev dependencies: {forbidden:?} (allowed: {allowed:?})"
+        "monoharness-core has forbidden non-dev dependencies: {forbidden:?} (allowed: {allowed:?})"
     );
     assert!(
-        observed.contains("monoagens-protocol")
+        observed.contains("monoharness-protocol")
             && observed.contains("safetensors")
             && observed.contains("serde"),
-        "expected monoagens-protocol, safetensors, and serde in monoagens-core dependencies, got: {observed:?}"
+        "expected monoharness-protocol, safetensors, and serde in monoharness-core dependencies, got: {observed:?}"
     );
 }

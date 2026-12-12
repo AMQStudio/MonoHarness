@@ -32,13 +32,13 @@ pub(super) fn backup_file(path: &Path) -> Result<(), ConfigError> {
 
 /// One-time migration of the removed `openai_compatible` provider plus `model_endpoint` /
 /// `model_api_key` secrets to a catalog provider (matched by base URL) or a named custom
-/// provider. Writes `monoagens.toml.bak` and `secrets.toml.bak` first. Does nothing (and
+/// provider. Writes `monoharness.toml.bak` and `secrets.toml.bak` first. Does nothing (and
 /// returns `None`) when no legacy configuration is present or a file is not TOML.
 pub fn migrate_legacy_provider_files(
     config_path: &Path,
     secrets_path: &Path,
 ) -> Result<Option<LegacyMigration>, ConfigError> {
-    use monoagens_reason::model::catalog;
+    use monoharness_reason::model::catalog;
     let io = |p: &Path, e: std::io::Error| ConfigError::Io {
         path: p.display().to_string(),
         detail: e.to_string(),
@@ -133,8 +133,8 @@ pub fn migrate_legacy_provider_files(
         "endpoint",
         "openai_api_key",
         "openai_base_url",
-        "MONOAGENS_MODEL_API_KEY",
-        "MONOAGENS_MODEL_ENDPOINT",
+        "MONOHARNESS_MODEL_API_KEY",
+        "MONOHARNESS_MODEL_ENDPOINT",
         "OPENAI_API_KEY",
         "OPENAI_BASE_URL",
     ] {

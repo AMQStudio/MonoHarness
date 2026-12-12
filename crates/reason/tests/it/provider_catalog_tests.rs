@@ -1,12 +1,12 @@
 //! Anthropic dialect, discovery and error-classification tests against a local fake server.
 
-use monoagens_core::ModelPurpose;
-use monoagens_protocol::EventId;
-use monoagens_reason::model::catalog;
-use monoagens_reason::model::discovery::{
+use monoharness_core::ModelPurpose;
+use monoharness_protocol::EventId;
+use monoharness_reason::model::catalog;
+use monoharness_reason::model::discovery::{
     DiscoveryError, list_models, list_models_cached, read_cache,
 };
-use monoagens_reason::{
+use monoharness_reason::{
     GenerateContentModelConfig, GenerateContentModelProvider, MessagesModelConfig,
     MessagesModelProvider, ModelProvider, ModelRequest, OpenAiModelConfig, OpenAiModelProvider,
     ProviderFailureClass, SecretString, anyof_response_schema, strict_thought_batch_schema,
@@ -315,7 +315,7 @@ fn discovery_http_error_and_unsupported() {
     let err = list_models(entry, Some(&SecretString::new("k")), Some(&srv.url())).unwrap_err();
     assert!(matches!(err, DiscoveryError::Http { status: 401, .. }));
     let mut none = entry.clone();
-    none.discovery = monoagens_reason::model::DiscoveryMode::None;
+    none.discovery = monoharness_reason::model::DiscoveryMode::None;
     assert_eq!(list_models(&none, None, None).unwrap_err(), DiscoveryError::Unsupported);
 }
 

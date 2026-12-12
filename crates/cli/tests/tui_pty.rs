@@ -1,4 +1,4 @@
-//! PTY-driven tests of the real `monoagens` TUI binary (scripted provider, no network).
+//! PTY-driven tests of the real `monoharness` TUI binary (scripted provider, no network).
 
 mod support;
 
@@ -38,7 +38,7 @@ fn tui_boots_with_scripted_provider_and_shows_composer() {
     let cfg = write_scripted_config(home.path());
     let home_s = home.path().to_str().expect("utf8");
     let mut s = PtySession::spawn(
-        env!("CARGO_BIN_EXE_monoagens"),
+        env!("CARGO_BIN_EXE_monoharness"),
         &["--config", cfg.to_str().expect("utf8")],
         &[("HOME", home_s), ("XDG_CONFIG_HOME", home_s)],
         24,
@@ -56,7 +56,7 @@ fn spawn_tui(home: &tempfile::TempDir, rows: u16, cols: u16) -> PtySession {
     let cfg = write_scripted_config(home.path());
     let home_s = home.path().to_str().expect("utf8").to_owned();
     PtySession::spawn(
-        env!("CARGO_BIN_EXE_monoagens"),
+        env!("CARGO_BIN_EXE_monoharness"),
         &["--config", cfg.to_str().expect("utf8")],
         &[("HOME", &home_s), ("XDG_CONFIG_HOME", &home_s)],
         rows,

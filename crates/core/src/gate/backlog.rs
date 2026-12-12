@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use monoagens_protocol::{EventId, PlaceId, Time};
+use monoharness_protocol::{EventId, PlaceId, Time};
 use serde::{Deserialize, Serialize};
 
 use crate::config::CoreConfig;

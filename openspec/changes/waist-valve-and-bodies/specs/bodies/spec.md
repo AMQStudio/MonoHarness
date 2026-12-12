@@ -3,7 +3,7 @@
 ## Purpose
 
 Specifies canonical reference bodies and ecosystem bridges implementing Waist 2
-(`monoagens.body.v1`), including in-process `body-cli`, `body-mcp-bridge` (MCP `2026-07-28`),
+(`monoharness.body.v1`), including in-process `body-cli`, `body-mcp-bridge` (MCP `2026-07-28`),
 Phase 2–3 A2A/ROS-2 bridges, Phase-3 `body-sim-actuator`, `< 50 ms` voice barge-in, and honest
 multi-chunk delivery (`R-36`, `R-37`, `R-45`, `R-47`, `R-50`).
 
@@ -11,7 +11,7 @@ multi-chunk delivery (`R-36`, `R-37`, `R-45`, `R-47`, `R-50`).
 
 ### Requirement: Canonical body-cli runs local terminal chat with honest feedback
 The built-in `body-cli` SHALL register a terminal place, local account, and `chat.speak` capability,
-communicate via `monoagens.body.v1` message semantics, and render chunked replies with `0 ms`
+communicate via `monoharness.body.v1` message semantics, and render chunked replies with `0 ms`
 artificial delay (`d_art = 0 ms`) while displaying honest `1 s` `working_cue` and `10 s`
 `progress_note` indicators.
 
@@ -31,12 +31,12 @@ updates to `capability_schema_hash` changes.
 
 ### Requirement: A2A, ROS-2 bridges, and Phase-3 sim actuator obey Waist 2
 The `plugin-a2a-bridge` (A2A `v1.0.1`), `plugin-ros2-bridge` (ROS 2 `Lyrical Luth`), and Phase-3
-`body-sim-actuator` SHALL integrate exclusively via `monoagens.body.v1` methods and pass Body TCK
+`body-sim-actuator` SHALL integrate exclusively via `monoharness.body.v1` methods and pass Body TCK
 before production registration, keeping device credentials and RTOS control loops external to Core.
 
 #### Scenario: Sim actuator exposes motion capabilities behind Waist 2 only
 - **WHEN** `body-sim-actuator` registers continuous or physical capabilities in Phase 3
-- **THEN** it receives `action/execute` and reports Option A cancellation or `done` receipts strictly via `monoagens.body.v1`
+- **THEN** it receives `action/execute` and reports Option A cancellation or `done` receipts strictly via `monoharness.body.v1`
 
 ### Requirement: Embodied voice barge-in mutes playback within 50 ms on one receipt
 Speech-capable bodies SHALL combine `Silero VAD` (`WebRTC VAD` fallback), acoustic echo

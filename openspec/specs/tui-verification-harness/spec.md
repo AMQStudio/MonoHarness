@@ -24,7 +24,7 @@ The test support code SHALL provide a PTY driver that spawns the binary in a pse
 Key screens (chat, `/log`, plugin sidebar, config-error banner) SHALL have `insta` snapshot tests rendered with `TestBackend` at 80x24, 120x40 and 200x50.
 
 #### Scenario: Snapshot set exists
-- **WHEN** `cargo test -p monoagens-tui` runs
+- **WHEN** `cargo test -p monoharness-tui` runs
 - **THEN** one snapshot per screen per size is compared and a layout change fails the test until the snapshot is reviewed.
 
 ### Requirement: Fake Plugin and Fake Provider Server

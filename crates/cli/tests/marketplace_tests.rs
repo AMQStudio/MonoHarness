@@ -5,15 +5,15 @@ use std::process::{Command, Output};
 use serde_json::Value;
 use tempfile::TempDir;
 
-fn monoagens_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_monoagens")
+fn monoharness_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_monoharness")
 }
 
 fn run_bin(args: &[&str]) -> Output {
-    Command::new(monoagens_bin())
+    Command::new(monoharness_bin())
         .args(args)
         .output()
-        .expect("run monoagens binary")
+        .expect("run monoharness binary")
 }
 
 fn assert_success(output: &Output, context: &str) {
@@ -25,14 +25,14 @@ fn assert_success(output: &Output, context: &str) {
 }
 
 fn write_config(dir: &Path) -> PathBuf {
-    let cfg_path = dir.join("monoagens.toml");
+    let cfg_path = dir.join("monoharness.toml");
     let data_dir = dir.join("data");
     fs::create_dir_all(&data_dir).expect("mkdir data");
     let content = format!(
         "# Top-level operator comment\nversion = 1\ndata_dir = \"{}\"\n\n# Soul configuration\n[soul]\nname = \"MarketplaceTest\"\nseed = 7\n\n[model]\nprovider = \"scripted\"\nmodel = \"scripted-test\"\ndaily_token_budget = 10000\n\n[valve]\nmode = \"enforcing\"\nmax_chain_wakes = 8\n",
         data_dir.display()
     );
-    fs::write(&cfg_path, content).expect("write monoagens.toml");
+    fs::write(&cfg_path, content).expect("write monoharness.toml");
     cfg_path
 }
 
@@ -192,7 +192,7 @@ fn cli_plugin_catalog_lists_official_entries_readonly() {
     let after = fs::read_to_string(&cfg_path).expect("read config after");
     assert_eq!(
         after, before,
-        "catalog query must not modify monoagens.toml"
+        "catalog query must not modify monoharness.toml"
     );
 }
 
@@ -201,7 +201,7 @@ fn cli_plugin_fixture_install_upgrade_rollback_remove_offline() {
     let tmp = TempDir::new().expect("tempdir");
     let cfg_path = write_config(tmp.path());
     let cfg_arg = cfg_path.to_str().unwrap().to_owned();
-    let bak_path = tmp.path().join("monoagens.toml.bak");
+    let bak_path = tmp.path().join("monoharness.toml.bak");
 
     let fixture_v1 = write_fixture(tmp.path(), "body-telegram-fixture-v1", "fixture v1");
     let fixture_v2 = write_fixture(tmp.path(), "body-telegram-fixture-v2", "fixture v2");

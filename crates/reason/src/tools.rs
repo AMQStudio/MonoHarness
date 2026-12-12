@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     Audience, CapabilityDescriptor, CapabilityId, CapabilitySchemaHash, EventId, TaggedEmbedding,
     Time, VisibleScope, sort_capabilities,
 };

@@ -1,4 +1,4 @@
-//! `indocollex` (`haryoa/indo-collex`) `monoagens_reason::Embedder` probe (`R-53` / Task 7.5).
+//! `indocollex` (`haryoa/indo-collex`) `monoharness_reason::Embedder` probe (`R-53` / Task 7.5).
 //!
 //! Evaluates `twin_retrieval_r1_256d` over Indonesian colloquialism `(transformed, original-for)` pairs.
 //! Applies `R-54` default stratified sampling (`S=471`), rejects `Hash`/`None`/`Scripted`
@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use monoagens_reason::embed::{EmbedInput, Embedder};
+use monoharness_reason::embed::{EmbedInput, Embedder};
 use serde_json::Value;
 
 use crate::LabError;

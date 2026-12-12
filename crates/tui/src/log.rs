@@ -1,9 +1,9 @@
-//! `/log`: the runtime log overlay. Entries come from `monoagens_gateway::runlog` (the ring,
+//! `/log`: the runtime log overlay. Entries come from `monoharness_gateway::runlog` (the ring,
 //! rotating file, masking and subscription live there); this module holds the overlay state
 //! (filters, search, follow, scrolling) and draws it.
 
 use crossterm::event::{KeyCode, KeyEvent};
-use monoagens_gateway::{LogBuffer, LogEntry, RunLogLevel};
+use monoharness_gateway::{LogBuffer, LogEntry, RunLogLevel};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};

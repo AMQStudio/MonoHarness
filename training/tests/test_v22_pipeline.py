@@ -11,16 +11,16 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from monoagens_train.augment import (
+from monoharness_train.augment import (
     COMPUTE_TIER_DEEP,
     COMPUTE_TIER_FAST,
     COMPUTE_TIER_STANDARD,
     build_procedural_timing_shards,
     build_procedural_v22_shards,
 )
-from monoagens_train.datasets import build_v22_sea_episodes, load_multitask_shards
-from monoagens_train.export import export_golden_fixture
-from monoagens_train.features import (
+from monoharness_train.datasets import build_v22_sea_episodes, load_multitask_shards
+from monoharness_train.export import export_golden_fixture
+from monoharness_train.features import (
     FEATURE_NAMES_V2,
     NUM_FEATURES_V1,
     NUM_FEATURES_V2,
@@ -30,19 +30,19 @@ from monoagens_train.features import (
     build_x_num_v2,
     upgrade_x_num_v1_to_v2,
 )
-from monoagens_train.licenses import (
+from monoharness_train.licenses import (
     audit_manifest,
     audit_v22_registry,
     require_v22_dataset_allowed,
 )
-from monoagens_train.model import MonoNeuralController, architecture_for_scale
-from monoagens_train.posttrain_preference import (
+from monoharness_train.model import MonoNeuralController, architecture_for_scale
+from monoharness_train.posttrain_preference import (
     Stage4PreferenceConfig,
     build_stage4_preference_targets,
     measure_cfpo_jsd,
     run_stage4_preference_posttrain,
 )
-from monoagens_train.train_multitask import evaluate_multitask_model, train_multitask_model
+from monoharness_train.train_multitask import evaluate_multitask_model, train_multitask_model
 
 
 def test_x_num_v2_schema_layout_bounds_and_v1_compat():
@@ -577,7 +577,7 @@ def test_train_multitask_and_stage4_preference_v22_smoke(tmp_path: Path):
 
 
 def test_proactive_group_episodes_cover_questions_statements_and_clean_splits() -> None:
-    from monoagens_train.datasets import (
+    from monoharness_train.datasets import (
         GATE_GO,
         GATE_SILENT,
         GATE_WAIT,
@@ -613,8 +613,8 @@ def test_proactive_group_episodes_cover_questions_statements_and_clean_splits() 
 
 
 def test_v3_schema_world_head_info_gap_logistic_and_roundtrip(tmp_path: Path) -> None:
-    from monoagens_train.features import NUM_FEATURES_V3, PerceptNumericInputsV3, build_x_num_v3
-    from monoagens_train.info_gap_head import fit_logistic_info_gap
+    from monoharness_train.features import NUM_FEATURES_V3, PerceptNumericInputsV3, build_x_num_v3
+    from monoharness_train.info_gap_head import fit_logistic_info_gap
 
     x_v3 = build_x_num_v3(
         PerceptNumericInputsV3(

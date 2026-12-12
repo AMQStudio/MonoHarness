@@ -1,5 +1,5 @@
 //! Durable segmented event log, FTS5 text index, partitioned vector indices,
-//! `blake3`-checksummed `postcard` snapshots, and atomic `hard_forget` erasure for MonoAgens.
+//! `blake3`-checksummed `postcard` snapshots, and atomic `hard_forget` erasure for MonoHarness.
 
 #![forbid(unsafe_code)]
 
@@ -8,11 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::sync::{Mutex, RwLock};
 
-use monoagens_core::{
+use monoharness_core::{
     ActivationTrace, EventDetail, EventKind, EventRecord, LogSeq, SnapshotCheckpoint, Store,
     StoreError,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, Audience, EmbeddingTag, EventId, OriginActor, PlaceId, TaggedEmbedding, Taint, Time,
 };
 use rusqlite::Connection;
@@ -47,7 +47,7 @@ use crate::schema::{
     configure_hot_connection, init_hot_schema, map_io_err, map_sqlite_err, open_readonly_shard,
 };
 
-/// Durable segmented storage implementing [`monoagens_core::Store`] over WAL-mode `hot.db`,
+/// Durable segmented storage implementing [`monoharness_core::Store`] over WAL-mode `hot.db`,
 /// read-only sealed temporal shards, per-shard FTS5, pluggable [`VectorIndex`], and
 /// `blake3`-checksummed `postcard` snapshots.
 pub struct SegmentedStore {

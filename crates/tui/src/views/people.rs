@@ -1,6 +1,6 @@
 //! `/people`: persons with their platform accounts and roles, active links; initiate, verify
 //! and unlink (owner only; the gateway refuses anyone else). Same data and behaviour as
-//! `monoagens link`.
+//! `monoharness link`.
 
 use crossterm::event::{KeyCode, KeyEvent};
 use serde_json::{Value, json};

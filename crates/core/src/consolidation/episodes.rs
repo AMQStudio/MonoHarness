@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use monoagens_protocol::{ActorId, Audience, EventId, PlaceId, TaggedEmbedding, Taint, Time};
+use monoharness_protocol::{ActorId, Audience, EventId, PlaceId, TaggedEmbedding, Taint, Time};
 use serde::{Deserialize, Serialize};
 
 use crate::config::CoreConfig;
@@ -669,7 +669,7 @@ impl EpisodeBook {
                 continue;
             }
             let mut count = 0usize;
-            let mut tag_ref: Option<monoagens_protocol::EmbeddingTag> = None;
+            let mut tag_ref: Option<monoharness_protocol::EmbeddingTag> = None;
             let mut accum: Vec<f64> = Vec::new();
             for eid in &ep.event_ids {
                 let Some(entry) = memory_entries.get(eid) else {
@@ -837,7 +837,7 @@ fn normalize_vec(v: &[f32]) -> Vec<f32> {
 
 #[cfg(test)]
 mod tests {
-    use monoagens_protocol::{Audience, EmbeddingTag, OriginActor};
+    use monoharness_protocol::{Audience, EmbeddingTag, OriginActor};
 
     use super::*;
     use crate::activation::ActivationTrace;

@@ -1,21 +1,21 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use monoagens_core::gate::{
+use monoharness_core::gate::{
     BacklogEventInput, CommitmentInputs, DecisionReason, FrozenDialogueActHead, MAX_CHUNKS_PER_WAKE,
     PlaceHistoryEntry, decide_gate, is_backlog_event, schedule_backlog_chunks,
 };
-use monoagens_core::neural::{
+use monoharness_core::neural::{
     AdaptConfig, AdaptFeedback, GateArm, NeuralModel, PlaceAdaptState, cosine_similarity,
     extract_features_from_state,
 };
-use monoagens_core::{
+use monoharness_core::{
     ActivationTrace, Core, CoreConfig, CoreState, DecisionOutcome, EventDetail, EventKind,
     EventRecord, Input, MemStore, NoopDoors, NumericFeatures, ReplayMode, Store,
     closeness_from_trace, context_base_level, decay_exponent, petrov_from_timestamps,
     petrov_summary, place_familiarity, replay_from_checkpoint, sigmoid,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, Audience, EmbeddingTag, EventId, FModal, OpaquePayload, OriginActor, Percept, PlaceId,
     TaggedEmbedding, Taint, Time, VisibleScope,
 };
@@ -287,7 +287,7 @@ fn v2_x_num_feature_extraction_visiblescope_privacy_and_vectorless_degradation()
     // Private memory in narrow audience [per_bob] vs public room [per_alice, soul].
     let mut priv_act = ActivationTrace::default();
     priv_act.record(Time::from_millis(90_000));
-    state.upsert_memory_entry(monoagens_core::MemoryEntry {
+    state.upsert_memory_entry(monoharness_core::MemoryEntry {
         event_id: EventId::new(50),
         source_ids: vec![EventId::new(50)],
         is_gist: false,
@@ -295,14 +295,14 @@ fn v2_x_num_feature_extraction_visiblescope_privacy_and_vectorless_degradation()
         place: PlaceId::new("dm:bob"),
         actor: ActorId::new("per_bob"),
         origin_actor: OriginActor::new(ActorId::new("per_bob")),
-        basis: monoagens_core::MemoryBasis::Observed,
+        basis: monoharness_core::MemoryBasis::Observed,
         taint: Taint::Trusted,
         audience: Audience::new([ActorId::new("per_bob"), ActorId::new("soul")]),
         embeddings: vec![make_emb_256(0.0, 1.0)],
         attachments: Vec::new(),
         activation: priv_act,
         superseded_by: None,
-        importance: monoagens_core::ImportanceInputs {
+        importance: monoharness_core::ImportanceInputs {
             i_reason: 1.0,
             ..Default::default()
         },

@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use monoagens_core::{ContextPlan, Input, ModelPurpose, Store};
-use monoagens_protocol::{ActorId, BodyId, EventId, PlaceId, Time};
-use monoagens_reason::model::catalog::{self, Dialect};
-use monoagens_reason::{
+use monoharness_core::{ContextPlan, Input, ModelPurpose, Store};
+use monoharness_protocol::{ActorId, BodyId, EventId, PlaceId, Time};
+use monoharness_reason::model::catalog::{self, Dialect};
+use monoharness_reason::{
     ActorRenderMeta, CallOutcome, GenerateContentModelConfig, GenerateContentModelProvider,
     MessagesModelConfig, MessagesModelProvider, ModelCallFailure, ModelCallRecord,
     ModelCallSuccess, ModelOutput, ModelProvider, OpenAiModelConfig, OpenAiModelProvider,
@@ -27,7 +27,7 @@ use crate::cues::{CueRecorder, spawn_wait_cue_monitor};
 use crate::logging::{DiagnosticSink, LogLevel};
 use crate::runtime::IngressQueue;
 
-/// Persisted token usage payload stored on [`monoagens_core::EventKind::ModelCall`] events.
+/// Persisted token usage payload stored on [`monoharness_core::EventKind::ModelCall`] events.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PersistedModelUsage {
     pub timestamp_ms: u64,
@@ -49,12 +49,12 @@ pub(crate) fn emit_persisted_usage(
     purpose: ModelPurpose,
     provider: &str,
     model: &str,
-    usage: Option<monoagens_reason::TokenUsage>,
+    usage: Option<monoharness_reason::TokenUsage>,
 ) {
     let Some(tx) = sink else {
         return;
     };
-    let u = usage.unwrap_or(monoagens_reason::TokenUsage {
+    let u = usage.unwrap_or(monoharness_reason::TokenUsage {
         input_tokens: 0,
         output_tokens: 0,
         cached_tokens: None,
@@ -168,7 +168,7 @@ impl DailyBudgetTracker {
         purpose: ModelPurpose,
         provider: &str,
         model: &str,
-        usage: Option<monoagens_reason::TokenUsage>,
+        usage: Option<monoharness_reason::TokenUsage>,
     ) -> (u64, u64) {
         let out = self.record_tokens(now, usage.map_or(0, |u| u.total_tokens));
         let mut st = self.state.lock_unpoisoned("daily budget lock");
@@ -227,7 +227,7 @@ const fn utc_day_of(time: Time) -> u64 {
 fn openai_config(
     config: &GatewayConfig,
     endpoint: String,
-    key: Option<monoagens_reason::SecretString>,
+    key: Option<monoharness_reason::SecretString>,
 ) -> OpenAiModelConfig {
     let mut oa_cfg = OpenAiModelConfig::new(endpoint, key);
     oa_cfg.compat_fallback_on_400 = true;
@@ -241,7 +241,7 @@ fn openai_config(
         .model
         .extra_headers
         .iter()
-        .map(|(k, v)| (k.clone(), monoagens_reason::ExtraHeaderValue::parse(v)))
+        .map(|(k, v)| (k.clone(), monoharness_reason::ExtraHeaderValue::parse(v)))
         .collect();
     oa_cfg
 }
@@ -271,7 +271,7 @@ fn build_catalog_provider(
             let mut oa_cfg = openai_config(config, endpoint, key);
             // Catalog entry's limit parameter applies unless the user set one explicitly.
             if let Some(param) = &entry.output_limit_param
-                && config.model.output_limit_param == monoagens_reason::DEFAULT_OUTPUT_LIMIT_PARAM
+                && config.model.output_limit_param == monoharness_reason::DEFAULT_OUTPUT_LIMIT_PARAM
             {
                 oa_cfg.output_limit_param = param.clone();
             }
@@ -579,7 +579,7 @@ struct MeteredModelProvider {
 impl MeteredModelProvider {
     fn record_outcome(
         &self,
-        request: &monoagens_reason::ModelRequest,
+        request: &monoharness_reason::ModelRequest,
         res: &Result<ModelCallSuccess, ModelCallFailure>,
     ) {
         let now = self.clock.now();
@@ -635,7 +635,7 @@ impl ModelProvider for MeteredModelProvider {
 
     fn invoke(
         &self,
-        request: &monoagens_reason::ModelRequest,
+        request: &monoharness_reason::ModelRequest,
     ) -> Result<ModelCallSuccess, ModelCallFailure> {
         let res = self.inner.invoke(request);
         self.record_outcome(request, &res);
@@ -644,7 +644,7 @@ impl ModelProvider for MeteredModelProvider {
 
     fn invoke_streaming(
         &self,
-        request: &monoagens_reason::ModelRequest,
+        request: &monoharness_reason::ModelRequest,
         on_delta: &mut dyn FnMut(&str),
     ) -> Result<ModelCallSuccess, ModelCallFailure> {
         let res = self.inner.invoke_streaming(request, on_delta);
@@ -809,14 +809,14 @@ pub(crate) struct RenderRuntimeConfig {
     pub soul_language: String,
     pub soul_timezone: String,
     pub persons: Vec<PersonMappingConfig>,
-    pub rbac: Option<monoagens_valve::RbacConfig>,
+    pub rbac: Option<monoharness_valve::RbacConfig>,
     pub plugin_display_names: BTreeMap<String, String>,
     pub plugin_kinds: BTreeMap<String, String>,
     pub valve_mode: String,
     pub valve_guest_access: bool,
     pub valve_toggles: BTreeMap<String, bool>,
     pub model_cache_dir: Option<PathBuf>,
-    pub reasoning_effort: Option<monoagens_reason::ReasoningEffort>,
+    pub reasoning_effort: Option<monoharness_reason::ReasoningEffort>,
 }
 
 impl RenderRuntimeConfig {
@@ -904,7 +904,7 @@ pub(crate) fn lookup_cached_model_context_window(
     model_id: &str,
 ) -> Option<u64> {
     let dir = cache_dir?;
-    let list = monoagens_reason::model::discovery::read_cache(dir, provider_label)?;
+    let list = monoharness_reason::model::discovery::read_cache(dir, provider_label)?;
     list.models
         .iter()
         .find(|m| m.id == model_id)
@@ -928,7 +928,7 @@ pub struct GatewayModelExecutor {
     live: LiveModel,
     timeout_ms: u64,
     max_output_tokens: Option<u32>,
-    output_limits: monoagens_reason::OutputLimitProfile,
+    output_limits: monoharness_reason::OutputLimitProfile,
     temperature: Option<f32>,
     working_cue_ms: u64,
     progress_note_ms: u64,
@@ -941,7 +941,7 @@ pub struct GatewayModelExecutor {
     preview: crate::preview::PreviewHub,
     /// Conversation place of each prepared request, so model-wait cues (`working_cue` ->
     /// adapter `chat.typing`) know where the user is waiting.
-    wait_places: Arc<Mutex<std::collections::HashMap<u64, monoagens_protocol::PlaceId>>>,
+    wait_places: Arc<Mutex<std::collections::HashMap<u64, monoharness_protocol::PlaceId>>>,
     render_cfg: Arc<RwLock<RenderRuntimeConfig>>,
     router: Option<crate::waist2::BodyRouter>,
     plugin_supervisor: Arc<RwLock<Option<crate::supervisor::PluginSupervisor>>>,
@@ -1061,20 +1061,20 @@ impl GatewayModelExecutor {
 
     /// Returns the owner-configured `[model].reasoning_effort` override (`None` = `auto`).
     #[must_use]
-    pub(crate) fn configured_reasoning_effort(&self) -> Option<monoagens_reason::ReasoningEffort> {
+    pub(crate) fn configured_reasoning_effort(&self) -> Option<monoharness_reason::ReasoningEffort> {
         self.render_cfg
             .read_unpoisoned("render cfg lock")
             .reasoning_effort
     }
 
     /// Renders `plan` synchronously against `store` inside the Core owner task, returning a
-    /// self-contained [`monoagens_reason::ModelRequest`] ready to run asynchronously.
+    /// self-contained [`monoharness_reason::ModelRequest`] ready to run asynchronously.
     pub fn prepare_request(
         &self,
         purpose: ModelPurpose,
         plan: &ContextPlan,
         store: &dyn Store,
-    ) -> monoagens_reason::ModelRequest {
+    ) -> monoharness_reason::ModelRequest {
         let request_id = plan.trigger_event_id.unwrap_or(EventId::new(0));
         let mut extras = RenderExtras::default();
         if let Err(err) = extras.populate_payloads_from_store(plan, store) {
@@ -1129,7 +1129,7 @@ impl GatewayModelExecutor {
                     plan.sections
                         .task
                         .iter()
-                        .flat_map(monoagens_core::ModelTask::segments),
+                        .flat_map(monoharness_core::ModelTask::segments),
                 )
             {
                 if let Some(p) = &seg.place {
@@ -1173,7 +1173,7 @@ impl GatewayModelExecutor {
                 plan.sections
                     .task
                     .iter()
-                    .flat_map(monoagens_core::ModelTask::segments),
+                    .flat_map(monoharness_core::ModelTask::segments),
             )
         {
             visible_actors.insert(seg.origin_actor.actor_id().clone());
@@ -1333,7 +1333,7 @@ impl GatewayModelExecutor {
             rt_snap.valve_toggles = Some(rcfg.valve_toggles.clone());
             rt_snap.rbac_fallback_role = rcfg.rbac.as_ref().and_then(|r| r.fallback_role.clone());
             let synthetic_guest = ActorId::new("__guest_probe__");
-            rt_snap.rbac_guest_can_converse = Some(monoagens_valve::agent_converse_permitted(
+            rt_snap.rbac_guest_can_converse = Some(monoharness_valve::agent_converse_permitted(
                 rcfg.rbac.as_ref(),
                 Some(&owner_actor),
                 &synthetic_guest,
@@ -1414,7 +1414,7 @@ impl GatewayModelExecutor {
     /// which submits the `ModelFailure` itself) this returns the same cancel failure; callers
     /// that submit the returned input must use [`Self::execute_prepared_cancellable`] instead
     /// to avoid submitting it twice.
-    pub async fn execute_prepared(&self, req: monoagens_reason::ModelRequest) -> Input {
+    pub async fn execute_prepared(&self, req: monoharness_reason::ModelRequest) -> Input {
         let request_id = req.request_id;
         match self.execute_prepared_cancellable(req).await {
             Some(input) => input,
@@ -1432,7 +1432,7 @@ impl GatewayModelExecutor {
     /// compare-and-set, so exactly one of them submits an input for the request.
     pub async fn execute_prepared_cancellable(
         &self,
-        req: monoagens_reason::ModelRequest,
+        req: monoharness_reason::ModelRequest,
     ) -> Option<Input> {
         let request_id = req.request_id;
         let purpose = req.purpose;
@@ -1840,8 +1840,8 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
-fn plain_text_fallback_failure(ok: monoagens_reason::ModelCallSuccess) -> ModelCallFailure {
-    let fw = monoagens_reason::FailedWake::new(
+fn plain_text_fallback_failure(ok: monoharness_reason::ModelCallSuccess) -> ModelCallFailure {
+    let fw = monoharness_reason::FailedWake::new(
         "output",
         "expected strict ThoughtBatch JSON object matching the schema, got plain text",
     );
@@ -1858,9 +1858,9 @@ fn plain_text_fallback_failure(ok: monoagens_reason::ModelCallSuccess) -> ModelC
 }
 
 fn reject_plain_text_fallback(
-    res: Result<monoagens_reason::ModelCallSuccess, ModelCallFailure>,
+    res: Result<monoharness_reason::ModelCallSuccess, ModelCallFailure>,
     purpose: ModelPurpose,
-) -> Result<monoagens_reason::ModelCallSuccess, ModelCallFailure> {
+) -> Result<monoharness_reason::ModelCallSuccess, ModelCallFailure> {
     match res {
         Ok(ok)
             if matches!(purpose, ModelPurpose::Reason | ModelPurpose::Consolidate)
@@ -1873,11 +1873,11 @@ fn reject_plain_text_fallback(
 }
 
 fn build_repair_request(
-    req: &monoagens_reason::ModelRequest,
+    req: &monoharness_reason::ModelRequest,
     failure: &ModelCallFailure,
-    fw: &monoagens_reason::FailedWake,
+    fw: &monoharness_reason::FailedWake,
     remaining_ms: u64,
-) -> monoagens_reason::ModelRequest {
+) -> monoharness_reason::ModelRequest {
     let mut repair = req.clone();
     repair.timeout_ms = remaining_ms;
     let assistant_text = failure
@@ -1902,12 +1902,12 @@ fn build_repair_request(
          Return corrected JSON matching the schema with no commentary.",
         fw.field, fw.reason, act_hint
     );
-    repair.messages.push(monoagens_reason::ModelMessage::text(
-        monoagens_reason::MessageRole::Assistant,
+    repair.messages.push(monoharness_reason::ModelMessage::text(
+        monoharness_reason::MessageRole::Assistant,
         assistant_text,
     ));
-    repair.messages.push(monoagens_reason::ModelMessage::text(
-        monoagens_reason::MessageRole::User,
+    repair.messages.push(monoharness_reason::ModelMessage::text(
+        monoharness_reason::MessageRole::User,
         user_prompt,
     ));
     repair

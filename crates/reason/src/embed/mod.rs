@@ -7,7 +7,7 @@
 use core::fmt;
 use std::collections::BTreeSet;
 
-use monoagens_protocol::{EmbeddingTag, EventId, TaggedEmbedding};
+use monoharness_protocol::{EmbeddingTag, EventId, TaggedEmbedding};
 use serde::{Deserialize, Serialize};
 
 pub mod embeddinggemma2;

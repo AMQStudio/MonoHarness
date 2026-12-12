@@ -1,7 +1,7 @@
 //! ModelFailure, Tick, deferred-act flushing, and due-expectation wake scheduling.
 
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActionId, ActorId, Audience, CatchupPolicy, EventId, ExpectKind, OpaquePayload, OriginActor,
     PlaceId, Taint, Time,
 };

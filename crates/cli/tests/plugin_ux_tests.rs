@@ -6,19 +6,19 @@ use std::process::{Command, Stdio};
 use serde_json::Value;
 use tempfile::TempDir;
 
-fn monoagens_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_monoagens")
+fn monoharness_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_monoharness")
 }
 
 fn write_commented_config(dir: &Path) -> std::path::PathBuf {
-    let cfg_path = dir.join("monoagens.toml");
+    let cfg_path = dir.join("monoharness.toml");
     let data_dir = dir.join("data");
     fs::create_dir_all(&data_dir).expect("mkdir data");
     let content = format!(
         "# Top-level operator comment\nversion = 1\ndata_dir = \"{}\"\n\n# Soul configuration\n[soul]\nname = \"MonoUxTest\"\nseed = 7\n\n[model]\nprovider = \"scripted\"\nmodel = \"scripted-test\"\ndaily_token_budget = 10000\n\n[valve]\nmode = \"enforcing\"\nmax_chain_wakes = 8\n",
         data_dir.display()
     );
-    fs::write(&cfg_path, content).expect("write commented monoagens.toml");
+    fs::write(&cfg_path, content).expect("write commented monoharness.toml");
     cfg_path
 }
 
@@ -26,10 +26,10 @@ fn write_commented_config(dir: &Path) -> std::path::PathBuf {
 fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_backup() {
     let tmp = TempDir::new().expect("tempdir");
     let cfg_path = write_commented_config(tmp.path());
-    let bak_path = tmp.path().join("monoagens.toml.bak");
+    let bak_path = tmp.path().join("monoharness.toml.bak");
 
     // 1. Install a custom plugin with explicit transport, kind, args, deps, and opt-deps.
-    let install_custom = Command::new(monoagens_bin())
+    let install_custom = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -68,7 +68,7 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
     assert!(after_custom.contains("[plugins.custom-tool]"));
 
     // 2. Install multiple built-in presets in a single command.
-    let install_builtins = Command::new(monoagens_bin())
+    let install_builtins = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -86,7 +86,7 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
     );
 
     // 3. List plugins in JSON mode and inspect configured + catalog entries.
-    let list_out = Command::new(monoagens_bin())
+    let list_out = Command::new(monoharness_bin())
         .args(["--config", cfg_path.to_str().unwrap(), "--json", "plugin", "list"])
         .output()
         .expect("run plugin list --json");
@@ -157,7 +157,7 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
     assert_eq!(tg_cat["installed"], true);
 
     // 4. Disable, then re-enable `custom-tool`.
-    let disable_out = Command::new(monoagens_bin())
+    let disable_out = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -176,7 +176,7 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
     assert!(disabled_raw.contains("# Top-level operator comment"));
     assert!(disabled_raw.contains("enabled = false"));
 
-    let enable_out = Command::new(monoagens_bin())
+    let enable_out = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -187,7 +187,7 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
         .output()
         .expect("run plugin enable");
     assert!(enable_out.status.success());
-    let enabled_list = Command::new(monoagens_bin())
+    let enabled_list = Command::new(monoharness_bin())
         .args(["--config", cfg_path.to_str().unwrap(), "--json", "plugin", "list"])
         .output()
         .expect("run plugin list after enable");
@@ -201,7 +201,7 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
     assert_eq!(custom_after["enabled"], true);
 
     // 5. Remove `custom-tool` and verify comments + sibling plugins remain intact.
-    let remove_out = Command::new(monoagens_bin())
+    let remove_out = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -228,7 +228,7 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
     ] {
         let mut full_args = vec!["--config", cfg_path.to_str().unwrap()];
         full_args.extend(args);
-        let res = Command::new(monoagens_bin())
+        let res = Command::new(monoharness_bin())
             .args(&full_args)
             .output()
             .expect("run failing plugin cmd");
@@ -242,9 +242,9 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
 #[test]
 fn cli_plugin_install_bootstraps_default_config_when_missing() {
     let tmp = TempDir::new().expect("tempdir");
-    let cfg_path = tmp.path().join("fresh/monoagens.toml");
+    let cfg_path = tmp.path().join("fresh/monoharness.toml");
 
-    let out = Command::new(monoagens_bin())
+    let out = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -270,7 +270,7 @@ fn cli_plugin_install_bootstraps_default_config_when_missing() {
 #[test]
 fn cli_secret_set_list_unset_never_prints_values_and_enforces_0600_unix() {
     let tmp = TempDir::new().expect("tempdir");
-    let cfg_path = tmp.path().join("monoagens.toml");
+    let cfg_path = tmp.path().join("monoharness.toml");
     let secrets_path = tmp.path().join("secrets.toml");
 
     let secret_a = "sk-top-secret-value-alpha-111";
@@ -278,7 +278,7 @@ fn cli_secret_set_list_unset_never_prints_values_and_enforces_0600_unix() {
     let secret_c = "tavily-stdin-secret-gamma-333";
 
     // 1. Set top-level secret via `--value`.
-    let set_a = Command::new(monoagens_bin())
+    let set_a = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -297,7 +297,7 @@ fn cli_secret_set_list_unset_never_prints_values_and_enforces_0600_unix() {
     );
 
     // 2. Set `[env]` secret via `--from-env`.
-    let set_b = Command::new(monoagens_bin())
+    let set_b = Command::new(monoharness_bin())
         .env("SRC_TG_TOKEN", secret_b)
         .args([
             "--config",
@@ -318,7 +318,7 @@ fn cli_secret_set_list_unset_never_prints_values_and_enforces_0600_unix() {
     );
 
     // 3. Set `[env]` secret via `--stdin`.
-    let mut child = Command::new(monoagens_bin())
+    let mut child = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -357,13 +357,13 @@ fn cli_secret_set_list_unset_never_prints_values_and_enforces_0600_unix() {
     }
 
     // 4. List in both human and JSON modes, asserting values NEVER appear.
-    let list_plain = Command::new(monoagens_bin())
+    let list_plain = Command::new(monoharness_bin())
         .args(["--config", cfg_path.to_str().unwrap(), "secret", "list"])
         .output()
         .expect("secret list");
     assert!(list_plain.status.success());
 
-    let list_json_out = Command::new(monoagens_bin())
+    let list_json_out = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -394,7 +394,7 @@ fn cli_secret_set_list_unset_never_prints_values_and_enforces_0600_unix() {
     );
 
     // 5. Unset secrets and verify removal.
-    let unset_c = Command::new(monoagens_bin())
+    let unset_c = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -407,7 +407,7 @@ fn cli_secret_set_list_unset_never_prints_values_and_enforces_0600_unix() {
         .expect("secret unset --env");
     assert!(unset_c.status.success());
 
-    let unset_a = Command::new(monoagens_bin())
+    let unset_a = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -419,7 +419,7 @@ fn cli_secret_set_list_unset_never_prints_values_and_enforces_0600_unix() {
         .expect("secret unset top-level");
     assert!(unset_a.status.success());
 
-    let list_after = Command::new(monoagens_bin())
+    let list_after = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -437,7 +437,7 @@ fn cli_secret_set_list_unset_never_prints_values_and_enforces_0600_unix() {
     );
 
     // Unsetting missing key fails cleanly.
-    let unset_missing = Command::new(monoagens_bin())
+    let unset_missing = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -470,11 +470,11 @@ import sys
 
 record = {{
     "argv": sys.argv[1:],
-    "plugin_config": os.environ.get("MONOAGENS_PLUGIN_CONFIG"),
-    "plugin_state_dir": os.environ.get("MONOAGENS_PLUGIN_STATE_DIR"),
-    "body_state_dir": os.environ.get("MONOAGENS_BODY_STATE_DIR"),
+    "plugin_config": os.environ.get("MONOHARNESS_PLUGIN_CONFIG"),
+    "plugin_state_dir": os.environ.get("MONOHARNESS_PLUGIN_STATE_DIR"),
+    "body_state_dir": os.environ.get("MONOHARNESS_BODY_STATE_DIR"),
     "pair_env_secret": os.environ.get("PAIR_TEST_SECRET"),
-    "state_dir_exists": os.path.isdir(os.environ.get("MONOAGENS_PLUGIN_STATE_DIR", "")),
+    "state_dir_exists": os.path.isdir(os.environ.get("MONOHARNESS_PLUGIN_STATE_DIR", "")),
 }}
 with open({log_path:?}, "w", encoding="utf-8") as f:
     json.dump(record, f)
@@ -490,8 +490,8 @@ if "--exit-code" in sys.argv:
     fs::set_permissions(&mock_bin, fs::Permissions::from_mode(0o755))
         .expect("chmod +x mock-pair-bin");
 
-    // Install the mock plugin into monoagens.toml and add a [env] secret.
-    let install = Command::new(monoagens_bin())
+    // Install the mock plugin into monoharness.toml and add a [env] secret.
+    let install = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -505,7 +505,7 @@ if "--exit-code" in sys.argv:
         .expect("install mock-wa");
     assert!(install.status.success());
 
-    let set_secret = Command::new(monoagens_bin())
+    let set_secret = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -520,8 +520,8 @@ if "--exit-code" in sys.argv:
         .expect("set PAIR_TEST_SECRET");
     assert!(set_secret.status.success());
 
-    // 1. Run `monoagens pair mock-wa --phone +15551234567`.
-    let pair_out = Command::new(monoagens_bin())
+    // 1. Run `monoharness pair mock-wa --phone +15551234567`.
+    let pair_out = Command::new(monoharness_bin())
         .env_remove("PAIR_TEST_SECRET")
         .args([
             "--config",
@@ -532,7 +532,7 @@ if "--exit-code" in sys.argv:
             "+15551234567",
         ])
         .output()
-        .expect("run monoagens pair");
+        .expect("run monoharness pair");
     assert!(
         pair_out.status.success(),
         "stderr={}",
@@ -578,7 +578,7 @@ if "--exit-code" in sys.argv:
 
     // 2. Verify `--db` override and non-zero exit code propagation.
     let custom_db = tmp.path().join("custom.db");
-    let pair_custom = Command::new(monoagens_bin())
+    let pair_custom = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -590,7 +590,7 @@ if "--exit-code" in sys.argv:
             "7",
         ])
         .output()
-        .expect("run monoagens pair with --db and --exit-code");
+        .expect("run monoharness pair with --db and --exit-code");
     assert_eq!(pair_custom.status.code(), Some(7));
 
     let recorded2: Value =
@@ -608,14 +608,14 @@ if "--exit-code" in sys.argv:
     );
 
     // 3. Unknown plugin and unix_socket plugin fail cleanly on `pair`.
-    let pair_unknown = Command::new(monoagens_bin())
+    let pair_unknown = Command::new(monoharness_bin())
         .args(["--config", cfg_path.to_str().unwrap(), "pair", "unknown-plugin"])
         .output()
         .expect("pair unknown plugin");
     assert!(!pair_unknown.status.success());
 
     let sock_path = tmp.path().join("mock.sock");
-    let install_sock = Command::new(monoagens_bin())
+    let install_sock = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -629,7 +629,7 @@ if "--exit-code" in sys.argv:
         .expect("install unix_socket plugin");
     assert!(install_sock.status.success());
 
-    let pair_sock = Command::new(monoagens_bin())
+    let pair_sock = Command::new(monoharness_bin())
         .args(["--config", cfg_path.to_str().unwrap(), "pair", "sock-plugin"])
         .output()
         .expect("pair unix_socket plugin");

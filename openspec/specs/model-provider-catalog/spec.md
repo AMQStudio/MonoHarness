@@ -7,14 +7,14 @@ TBD - created by archiving change model-provider-catalog. Update Purpose after a
 ## Requirements
 
 ### Requirement: Data-Driven Provider Catalog
-MonoAgens SHALL ship its model providers as an embedded data catalog where each entry gives id, label, wire dialect, base URL, API-key environment names, keyless flag and discovery mode, covering the 27 providers in `design.md` D6 plus a `custom` entry.
+MonoHarness SHALL ship its model providers as an embedded data catalog where each entry gives id, label, wire dialect, base URL, API-key environment names, keyless flag and discovery mode, covering the 27 providers in `design.md` D6 plus a `custom` entry.
 
 #### Scenario: Catalog lists the D6 providers
 - **WHEN** the catalog is loaded in a test
 - **THEN** it contains every provider id in the D6 table, each with a dialect and a base URL (except `custom`).
 
 ### Requirement: Per-Provider Keys with Fixed Lookup Order
-MonoAgens SHALL resolve a provider's key from `secrets.toml [providers.<id>]`, then the catalog's environment names, then the legacy `model_api_key`, and SHALL never write a key to the log.
+MonoHarness SHALL resolve a provider's key from `secrets.toml [providers.<id>]`, then the catalog's environment names, then the legacy `model_api_key`, and SHALL never write a key to the log.
 
 #### Scenario: Lookup order
 - **WHEN** `secrets.toml` has a key for `groq` and `GROQ_API_KEY` is also set to a different value
@@ -49,7 +49,7 @@ The `anthropic_messages` dialect SHALL send `POST {base}/messages` with `x-api-k
 - **THEN** both yield the same model output and the same token usage.
 
 ### Requirement: Model Discovery with Cache
-For providers with discovery MonoAgens SHALL list models (`GET {base}/models`, Anthropic's models endpoint, or Gemini's native list with the `models/` prefix removed) within a 10 s timeout, cache the result per provider with its fetch time, return the cache immediately and refresh in the background.
+For providers with discovery MonoHarness SHALL list models (`GET {base}/models`, Anthropic's models endpoint, or Gemini's native list with the `models/` prefix removed) within a 10 s timeout, cache the result per provider with its fetch time, return the cache immediately and refresh in the background.
 
 #### Scenario: Gemini prefix stripped
 - **WHEN** the fake server returns Gemini-style ids `models/gemini-x`

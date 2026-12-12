@@ -30,5 +30,5 @@ TBD - created by archiving change v3-synaptic-active-inference. Update Purpose a
 The Python training pipeline SHALL support `feature_schema_version = 3` (`36d`), train the optional `head.world_pred` predictive-coding auxiliary head over turn transitions alongside multi-task + Stage-4 calibration and real `EmbeddingGemma 2` `t_clf` fitting of `head.dialogue_act_gap`, export Rust-parity `safetensors`, and pass Python unit tests, Rust workspace tests/clippy, and offline Lab comparison/smoke checks.
 
 #### Scenario: V3 model passes Python-to-Rust numerical parity and offline E2E checks
-- **WHEN** a schema-v3 `safetensors` checkpoint with `head.dialogue_act_gap` and `head.world_pred` is trained and loaded into `monoagens-core`
-- **THEN** Rust `forward_step_with_actor` matches PyTorch logits within floating-point tolerance (`< 1e-4`), Lab offline ablations show zero regressions, and `monoagens-lab smoke-id` passes `3/3`
+- **WHEN** a schema-v3 `safetensors` checkpoint with `head.dialogue_act_gap` and `head.world_pred` is trained and loaded into `monoharness-core`
+- **THEN** Rust `forward_step_with_actor` matches PyTorch logits within floating-point tolerance (`< 1e-4`), Lab offline ablations show zero regressions, and `monoharness-lab smoke-id` passes `3/3`

@@ -21,8 +21,8 @@ Toggling a plugin group header SHALL switch all non-owner-only capabilities of t
 - **THEN** `roles.guest.allow` is updated via `config.apply` to the explicit list of remaining `chat.*` capabilities without `chat.delete` and without creating an unexpected `deny` entry.
 
 ### Requirement: Actors, Places, and Gateway-Synchronized Config Reads
-RBAC Actor role assignments and Place rules SHALL use the same 2-pane `HubFrame` toggle/pattern UX with zero nested popup stacking. When connected to a gateway (`!gateway_link.is_empty()`), the TUI SHALL synchronize configuration reads through `GatewayClient::config_get()` rather than reading `monoagens.toml` directly off disk bypassing the daemon.
+RBAC Actor role assignments and Place rules SHALL use the same 2-pane `HubFrame` toggle/pattern UX with zero nested popup stacking. When connected to a gateway (`!gateway_link.is_empty()`), the TUI SHALL synchronize configuration reads through `GatewayClient::config_get()` rather than reading `monoharness.toml` directly off disk bypassing the daemon.
 
 #### Scenario: Attached TUI reflects daemon config via `config.get`
-- **WHEN** an attached TUI connects to a running `monoagens serve` daemon and opens Settings -> RBAC
+- **WHEN** an attached TUI connects to a running `monoharness serve` daemon and opens Settings -> RBAC
 - **THEN** the displayed roles and toggles reflect the daemon's `config.get` response.

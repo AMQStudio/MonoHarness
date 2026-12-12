@@ -4,7 +4,7 @@
 //! Resolution precedence (strictly deterministic, zero heuristic merging):
 //! 1. Configured `[[person]]` owner/static mapping (`C_person`)
 //! 2. Active non-revoked append-only link (`E_link`: `actor_linked` / `actor_unlinked`)
-//! 3. Length-prefixed `per_<hex32(BLAKE3("monoagens.actor.v1" || κ(b, a)))>`
+//! 3. Length-prefixed `per_<hex32(BLAKE3("monoharness.actor.v1" || κ(b, a)))>`
 
 use crate::sync_util::UnpoisonedRwLockExt;
 use core::fmt;
@@ -14,20 +14,20 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use monoagens_protocol::{ActorId, BodyId, PrincipalLink, PrincipalLinkStatus, Time};
+use monoharness_protocol::{ActorId, BodyId, PrincipalLink, PrincipalLinkStatus, Time};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{GatewayConfig, IdentityConfig, PersonMappingConfig};
 use crate::seams::IdentitySeam;
 
 /// Domain separation prefix for canonical `per_` actor ID derivation.
-pub const ACTOR_ID_DOMAIN_PREFIX: &[u8] = b"monoagens.actor.v1";
+pub const ACTOR_ID_DOMAIN_PREFIX: &[u8] = b"monoharness.actor.v1";
 
 /// Domain separation prefix for pseudonymized `guest_` actor ID derivation.
-pub const GUEST_ACTOR_ID_DOMAIN_PREFIX: &[u8] = b"monoagens.guest.v1";
+pub const GUEST_ACTOR_ID_DOMAIN_PREFIX: &[u8] = b"monoharness.guest.v1";
 
 /// Domain separation prefix for bilateral link nonce commitments.
-pub const LINK_NONCE_DOMAIN_PREFIX: &[u8] = b"monoagens.link.nonce.v1";
+pub const LINK_NONCE_DOMAIN_PREFIX: &[u8] = b"monoharness.link.nonce.v1";
 
 /// Heuristic cross-body merging is permanently disabled (`T_μ = +∞`, `R-44`).
 pub const HEURISTIC_MERGE_ENABLED: bool = false;
@@ -63,7 +63,7 @@ pub fn canonical_kappa(body_id: &str, account_id: &str) -> Vec<u8> {
     out
 }
 
-/// Derives deterministic `per_<hex32(BLAKE3("monoagens.actor.v1" || κ(b, a)))>`.
+/// Derives deterministic `per_<hex32(BLAKE3("monoharness.actor.v1" || κ(b, a)))>`.
 #[must_use]
 pub fn derive_per_actor_id(body_id: &BodyId, account_id: &str) -> ActorId {
     let kappa = canonical_kappa(body_id.as_str(), account_id);
@@ -74,7 +74,7 @@ pub fn derive_per_actor_id(body_id: &BodyId, account_id: &str) -> ActorId {
     ActorId::new(format!("per_{}", &hex[..32]))
 }
 
-/// Derives deterministic `guest_<hex16(BLAKE3("monoagens.guest.v1" || κ(b, a)))>` for
+/// Derives deterministic `guest_<hex16(BLAKE3("monoharness.guest.v1" || κ(b, a)))>` for
 /// unmapped guest accounts (domain-separated from `per_<hex32>`).
 #[must_use]
 pub fn derive_guest_actor_id(body_id: &BodyId, account_id: &str) -> ActorId {
@@ -485,7 +485,7 @@ impl IdentityResolver {
     }
 
     /// Resolves `(body_id, account_id)` in strict precedence order:
-    /// `[[person]]` config -> non-revoked `actor_linked` -> `per_<hex32(BLAKE3("monoagens.actor.v1" || κ(b, a)))>`.
+    /// `[[person]]` config -> non-revoked `actor_linked` -> `per_<hex32(BLAKE3("monoharness.actor.v1" || κ(b, a)))>`.
     #[must_use]
     pub fn resolve(&self, body_id: &BodyId, account_id: &str) -> ActorId {
         let st = self.inner.read_unpoisoned("identity lock");
@@ -686,7 +686,7 @@ impl IdentityResolver {
         }
 
         let mut ev_hasher = blake3::Hasher::new();
-        ev_hasher.update(b"monoagens.link.evidence.v1");
+        ev_hasher.update(b"monoharness.link.evidence.v1");
         ev_hasher.update(challenge_id.as_bytes());
         ev_hasher.update(nonce1_hash.as_bytes());
         ev_hasher.update(nonce2_hash.as_bytes());
@@ -1120,7 +1120,7 @@ mod guest_pseudonym_tests {
         assert_ne!(&g1.as_str()[6..], &per.as_str()[4..20]);
 
         let tmp = std::env::temp_dir().join(format!(
-            "monoagens-guest-alias-test-{}",
+            "monoharness-guest-alias-test-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&tmp);

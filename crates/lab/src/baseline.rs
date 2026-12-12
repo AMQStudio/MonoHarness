@@ -10,8 +10,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use monoagens_core::{CoreConfig, DecisionOutcome, EventDetail, MemStore};
-use monoagens_protocol::{Percept, Time};
+use monoharness_core::{CoreConfig, DecisionOutcome, EventDetail, MemStore};
+use monoharness_protocol::{Percept, Time};
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 
@@ -192,7 +192,7 @@ pub struct AdapterStepRecord {
     pub cost_usd: f64,
 }
 
-/// Complete report from running one `BaselineAdapter` against a scenario alongside MonoAgens parity.
+/// Complete report from running one `BaselineAdapter` against a scenario alongside MonoHarness parity.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BaselineRunReport {
     pub adapter: String,
@@ -206,8 +206,8 @@ pub struct BaselineRunReport {
     pub total_e_tok: f64,
     pub mean_c_share: f64,
     pub noop_llm_wakes: usize,
-    pub monoagens_zero_llm_gate_suppressions: usize,
-    pub monoagens_gate_llm_tokens: u64,
+    pub monoharness_zero_llm_gate_suppressions: usize,
+    pub monoharness_gate_llm_tokens: u64,
 }
 
 /// Formats virtual millisecond timestamp cleanly into RFC-3339 UTC string without host clock access.
@@ -245,7 +245,7 @@ pub fn format_sim_time_rfc3339(ts: Time) -> String {
 /// - Optional mid-run `restart_epoch` RAM eviction (`restart_at_percept_idx`)
 /// - `SEALED_MODE=1` isolation (aborts on any leaked payload/prompt on disk or stdout)
 /// - `step_wall_timeout_s` per-step timeout guard
-/// - Symmetric MonoAgens comparison confirming zero LLM tokens on Gate-suppressed turns
+/// - Symmetric MonoHarness comparison confirming zero LLM tokens on Gate-suppressed turns
 #[allow(clippy::too_many_arguments)]
 pub fn run_baseline_adapter(
     kind: BaselineKind,
@@ -265,7 +265,7 @@ pub fn run_baseline_adapter(
         )));
     }
 
-    // Run MonoAgens on the exact same scenario for symmetric NOOP token parity.
+    // Run MonoHarness on the exact same scenario for symmetric NOOP token parity.
     let mono_out = run_scenario(MemStore::new(), config.clone(), scenario, seed)?;
     let mono_gate_suppressions = mono_out
         .events
@@ -585,8 +585,8 @@ pub fn run_baseline_adapter(
         total_e_tok,
         mean_c_share,
         noop_llm_wakes,
-        monoagens_zero_llm_gate_suppressions: mono_gate_suppressions,
-        monoagens_gate_llm_tokens: 0,
+        monoharness_zero_llm_gate_suppressions: mono_gate_suppressions,
+        monoharness_gate_llm_tokens: 0,
     })
 }
 

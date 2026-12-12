@@ -6,8 +6,8 @@ use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
-use monoagens_gateway::DEFAULT_CUSTODY_TTL_MS;
-use monoagens_protocol::{AttachmentHandle, ModalitySlot, Time};
+use monoharness_gateway::DEFAULT_CUSTODY_TTL_MS;
+use monoharness_protocol::{AttachmentHandle, ModalitySlot, Time};
 
 /// Safe inline payload ceiling (`240 KiB`) keeping well below Gateway's `256 KiB` limit.
 pub const MAX_TUI_PERCEPT_INLINE_BYTES: usize = 240 * 1024;

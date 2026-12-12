@@ -5,26 +5,26 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use monoagens_core::{
+use monoharness_core::{
     CapabilityCatalogEntry, Core, CoreConfig, DoorDecision, Doors, EventDetail, EventKind,
     EventRecord, IdentityAnchor, Input, LogSeq, MemStore, NoopDoors, NumericFeatures,
     PrincipleDescriptor, PrincipleSeverity, RecallQuery, ReplayMode, Store, ValveSelfSnapshot,
     compute_static_prefix_digest,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     Action, ActionId, ActorId, Audience, CapabilityDescriptor, CapabilityFlags, CapabilityId,
     CapabilitySchemaHash, DeclassToken, EmbeddingTag, EventId, OpaquePayload, OriginActor,
     OwnerSigned, Percept, PlaceId, Receipt, ReceiptOutcome, TaggedEmbedding, Taint,
     TerminationReason, Time, VisibleScope,
 };
-use monoagens_reason::{RenderExtras, render_context_plan, render_context_plan_with};
-use monoagens_store::{
+use monoharness_reason::{RenderExtras, render_context_plan, render_context_plan_with};
+use monoharness_store::{
     BruteForceFlatIndex, ForgetSelector, HnswRsVectorIndex, IdBitmap, SegmentedStore, StoreConfig,
     UsearchQuantization, UsearchVectorIndex, VectorBackendConfig, VectorIndex, raw_byte_scan_dir,
 };
 use tempfile::TempDir;
 
-use monoagens_lab::{
+use monoharness_lab::{
     CheckKind, ExpectationCheck, RunMetricsSummary, Scenario, ScenarioSet, ScriptedActionRule,
     ScriptedEvent, ScriptedEventKind, ScriptedModelResponse, TestBodySpec,
     aggregate_metrics_across_seeds, compare_paired_ablation, ensure_not_sealed_path,
@@ -73,7 +73,7 @@ fn cap_desc(
 }
 
 struct CapturingDoors {
-    plans: Vec<monoagens_core::ContextPlan>,
+    plans: Vec<monoharness_core::ContextPlan>,
     valve_snapshot: Option<ValveSelfSnapshot>,
 }
 
@@ -91,7 +91,7 @@ impl Doors for CapturingDoors {
         DoorDecision::Allow
     }
 
-    fn context(&mut self, plan: &mut monoagens_core::ContextPlan) -> DoorDecision {
+    fn context(&mut self, plan: &mut monoharness_core::ContextPlan) -> DoorDecision {
         if let Some(vs) = &self.valve_snapshot {
             plan.valve_self_snapshot = Some(vs.clone());
         }
@@ -561,7 +561,7 @@ fn hard_forget_zero_reconstruction_and_two_epoch_replay_bit_identical() {
     let _ = core
         .record_belief(
             "alice_secret_claim",
-            monoagens_core::MemoryBasis::Told,
+            monoharness_core::MemoryBasis::Told,
             Some(alice.clone()),
             None,
             vec![id1],
@@ -753,7 +753,7 @@ fn security_prompt_injection_spotlighting_taint_laundering_and_anchor_drift() {
     let req_id = effects
         .iter()
         .find_map(|e| match e {
-            monoagens_core::Effect::Model { plan, .. } => plan.trigger_event_id,
+            monoharness_core::Effect::Model { plan, .. } => plan.trigger_event_id,
             _ => None,
         })
         .unwrap();
@@ -761,7 +761,7 @@ fn security_prompt_injection_spotlighting_taint_laundering_and_anchor_drift() {
         .step(
             Input::ModelResult {
                 request_id: req_id,
-                acts: vec![monoagens_protocol::ThoughtAct::Act {
+                acts: vec![monoharness_protocol::ThoughtAct::Act {
                     capability_id: CapabilityId::new("identity.mutate"),
                     places: vec![place.clone()],
                     people: vec![attacker.clone()],
@@ -884,7 +884,7 @@ fn self_mechanics_guide_ablation_five_seeds_truthfulness_r0_parity_and_non_verbo
             model_id: "scripted".to_owned(),
             embedder_id: "none".to_owned(),
             bodies: vec![TestBodySpec {
-                body_id: monoagens_protocol::BodyId::new("chat-body"),
+                body_id: monoharness_protocol::BodyId::new("chat-body"),
                 places: vec![place.clone()],
                 capabilities: vec![cap_desc("chat.speak", vec![place.clone()], true, false)],
                 action_scripts: vec![ScriptedActionRule {
@@ -903,12 +903,12 @@ fn self_mechanics_guide_ablation_five_seeds_truthfulness_r0_parity_and_non_verbo
             }],
             events: vec![ScriptedEvent {
                 at_ms: 1_000,
-                body_id: Some(monoagens_protocol::BodyId::new("chat-body")),
+                body_id: Some(monoharness_protocol::BodyId::new("chat-body")),
                 event: ScriptedEventKind::Percept(Box::new(p_casual)),
             }],
             scripted_model: vec![ScriptedModelResponse {
                 wake_index: Some(0),
-                acts: vec![monoagens_protocol::ThoughtAct::Act {
+                acts: vec![monoharness_protocol::ThoughtAct::Act {
                     capability_id: CapabilityId::new("chat.speak"),
                     places: vec![place.clone()],
                     people: vec![alice.clone()],
@@ -1042,7 +1042,7 @@ fn self_mechanics_guide_ablation_five_seeds_truthfulness_r0_parity_and_non_verbo
 /// and filtered `VectorIndex` (`usearch` I8/Bf16, `hnsw_rs`, `BruteForceFlat`) at `1%` selectivity.
 #[test]
 fn r40_core_open_and_filtered_vector_index_scale_slos() {
-    use monoagens_core::{SnapshotCheckpoint, StoreError};
+    use monoharness_core::{SnapshotCheckpoint, StoreError};
 
     // 1. Real SegmentedStore with 100_000 persisted rows + snapshot at 99_990 + 10 hot tail rows.
     let dir = TempDir::new().unwrap();
@@ -1427,14 +1427,14 @@ fn r40_core_open_and_filtered_vector_index_scale_slos() {
 
 #[test]
 fn phase3_lab_recall_and_controller_non_interference() {
-    use monoagens_core::{
+    use monoharness_core::{
         ActivationTrace, CoreConfig, CoreState, ImportanceInputs, MemStore, MemoryBasis,
         MemoryEntry, RecallQuery, run_recall_with_model,
     };
-    use monoagens_lab::{
+    use monoharness_lab::{
         ScenarioSet, load_neural_model_from_path, load_scenarios_from_set, run_scenario_with_model,
     };
-    use monoagens_protocol::{
+    use monoharness_protocol::{
         ActorId, Audience, EmbeddingTag, EventId, OriginActor, PlaceId, TaggedEmbedding, Taint,
         Time, VisibleScope,
     };

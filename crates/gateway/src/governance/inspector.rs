@@ -1,6 +1,6 @@
-//! Policy inspector data: the single source behind `monoagens inspector` and `policy.get`.
+//! Policy inspector data: the single source behind `monoharness inspector` and `policy.get`.
 
-use monoagens_valve::{DEFAULT_CEDAR_POLICIES, PolicyBundle, SymccProofReport, ValveReasonTag};
+use monoharness_valve::{DEFAULT_CEDAR_POLICIES, PolicyBundle, SymccProofReport, ValveReasonTag};
 use serde::Serialize;
 
 use crate::config::{GatewayConfig, ValveRuleToggles};
@@ -10,7 +10,7 @@ use super::approvals::build_valve_config;
 /// One Cedar rule: its stable CLI identifier and source text.
 #[derive(Debug, Clone, Serialize)]
 pub struct CedarRule {
-    /// `default_cedar_rule_NN_permit|forbid`, the identifier `monoagens inspector` prints.
+    /// `default_cedar_rule_NN_permit|forbid`, the identifier `monoharness inspector` prints.
     pub id: String,
     pub kind: String,
     /// Source text of the statement.
@@ -60,7 +60,7 @@ pub fn extract_cedar_rules(policy_src: &str) -> Vec<CedarRule> {
     rules
 }
 
-/// Inspector payload (`monoagens inspector --json` fields plus rule sources and RBAC summary).
+/// Inspector payload (`monoharness inspector --json` fields plus rule sources and RBAC summary).
 #[derive(Debug, Clone, Serialize)]
 pub struct PolicyReport {
     pub valve_mode: String,

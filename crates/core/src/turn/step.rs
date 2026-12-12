@@ -1,6 +1,6 @@
 //! Sans-IO cognitive loop turn dispatcher delegating to `inbound`, `receipts`, `actions`, and `wake`.
 
-use monoagens_protocol::Time;
+use monoharness_protocol::Time;
 
 use crate::ports::{Doors, Store};
 use crate::{Core, CoreError, Effect, Input};

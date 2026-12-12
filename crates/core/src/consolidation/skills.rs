@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, Audience, BodyId, CapabilityId, CapabilitySchemaHash, DomainId, EventId, PlaceId,
     ReceiptOutcome, TaggedEmbedding, Taint, TerminationReason, Time, VisibleScope,
 };

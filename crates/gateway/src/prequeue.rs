@@ -7,12 +7,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
-use monoagens_core::CapabilityCatalogEntry;
-use monoagens_protocol::{
+use monoharness_core::CapabilityCatalogEntry;
+use monoharness_protocol::{
     Audience, BodyId, CapabilityDescriptor, CapabilityId, CapabilitySchemaHash, EmbeddingTag,
     ModalitySlot, Percept, TaggedEmbedding, Time,
 };
-use monoagens_reason::{
+use monoharness_reason::{
     EMBEDDING_GEMMA_2_CTX_TOKENS, EmbedError, EmbedInput, Embedder, EmbeddingGemma2Backend,
     EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder, InfoGapClassifier, NoneEmbedder,
     OpenAiEmbedConfig, OpenAiEmbedder, ProviderSecrets, TaskPrefix, default_mime_for_modality,
@@ -78,7 +78,7 @@ pub fn build_embedder_from_config(
                 .clone()
                 .or_else(|| secrets.embed_endpoint.clone())
                 .ok_or_else(|| EmbedInitError {
-                    detail: "embeddinggemma2_http requires embed.endpoint_url or MONOAGENS_EMBED_ENDPOINT"
+                    detail: "embeddinggemma2_http requires embed.endpoint_url or MONOHARNESS_EMBED_ENDPOINT"
                         .to_owned(),
                 })?;
             let cfg = EmbeddingGemma2Config {
@@ -799,7 +799,7 @@ fn enrich_percept_with_embedder(
     let text_opt = if !percept.payload.is_empty() {
         std::str::from_utf8(percept.payload.as_bytes())
             .ok()
-            .map(|_| monoagens_store::text::extract_indexable_text(percept.payload.as_bytes()))
+            .map(|_| monoharness_store::text::extract_indexable_text(percept.payload.as_bytes()))
     } else {
         None
     };
@@ -962,8 +962,8 @@ fn asymmetric_q_to_d_cosine(query: &TaggedEmbedding, doc: &TaggedEmbedding) -> O
 #[cfg(test)]
 mod envelope_embed_tests {
     use super::*;
-    use monoagens_protocol::{ActorId, Audience, OpaquePayload, PlaceId};
-    use monoagens_reason::{EmbedError, EmbedInput, Embedder};
+    use monoharness_protocol::{ActorId, Audience, OpaquePayload, PlaceId};
+    use monoharness_reason::{EmbedError, EmbedInput, Embedder};
 
     struct CapturingEmbedder {
         seen: Arc<Mutex<Vec<String>>>,
@@ -986,8 +986,8 @@ mod envelope_embed_tests {
             Some(512)
         }
 
-        fn supported_modalities(&self) -> &'static [monoagens_reason::EmbedModality] {
-            &[monoagens_reason::EmbedModality::Text]
+        fn supported_modalities(&self) -> &'static [monoharness_reason::EmbedModality] {
+            &[monoharness_reason::EmbedModality::Text]
         }
 
         fn tag_for(&self, _task: TaskPrefix) -> Option<EmbeddingTag> {
@@ -995,7 +995,7 @@ mod envelope_embed_tests {
         }
 
         fn embed(&self, input: &EmbedInput<'_>) -> Result<Option<TaggedEmbedding>, EmbedError> {
-            if let monoagens_reason::EmbedContent::Text(s) = input.content {
+            if let monoharness_reason::EmbedContent::Text(s) = input.content {
                 self.seen.lock_unpoisoned("seen").push(s.to_owned());
             }
             Ok(None)
@@ -1008,7 +1008,7 @@ mod envelope_embed_tests {
         let emb = CapturingEmbedder {
             seen: Arc::clone(&seen),
         };
-        let secrets = monoagens_reason::ProviderSecrets::default();
+        let secrets = monoharness_reason::ProviderSecrets::default();
         let diag = DiagnosticSink::new(&secrets);
         let mut percept = Percept::minimal(
             ActorId::new("per_owner"),

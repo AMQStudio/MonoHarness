@@ -6,16 +6,16 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use monoagens_cli::{ServeArgs, run_serve_with_provider};
-use monoagens_core::{EventKind, Store};
-use monoagens_reason::{ScriptedModelProvider, ScriptedReply};
-use monoagens_store::{SegmentedStore, StoreConfig};
+use monoharness_cli::{ServeArgs, run_serve_with_provider};
+use monoharness_core::{EventKind, Store};
+use monoharness_reason::{ScriptedModelProvider, ScriptedReply};
+use monoharness_store::{SegmentedStore, StoreConfig};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::oneshot;
 
-fn monoagens_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_monoagens")
+fn monoharness_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_monoharness")
 }
 
 fn write_mock_stdio_body_script(dir: &Path) -> PathBuf {
@@ -93,10 +93,10 @@ for raw in sys.stdin:
         log_event({
             "type": "discover",
             "body_id": args.body_id,
-            "plugin_config": os.environ.get("MONOAGENS_PLUGIN_CONFIG"),
-            "plugin_state_dir": os.environ.get("MONOAGENS_PLUGIN_STATE_DIR"),
-            "body_state_dir": os.environ.get("MONOAGENS_BODY_STATE_DIR"),
-            "rbac_enabled": os.environ.get("MONOAGENS_RBAC_ENABLED"),
+            "plugin_config": os.environ.get("MONOHARNESS_PLUGIN_CONFIG"),
+            "plugin_state_dir": os.environ.get("MONOHARNESS_PLUGIN_STATE_DIR"),
+            "body_state_dir": os.environ.get("MONOHARNESS_BODY_STATE_DIR"),
+            "rbac_enabled": os.environ.get("MONOHARNESS_RBAC_ENABLED"),
             "env": {k: os.environ.get(k) for k in args.log_env},
         })
         discover_result = {
@@ -196,7 +196,7 @@ fn read_mock_log(path: &Path) -> Vec<Value> {
 }
 
 fn write_serve_config(dir: &Path, bodies_toml: &str, extra_toml: &str) -> (PathBuf, PathBuf) {
-    let cfg_path = dir.join("monoagens.toml");
+    let cfg_path = dir.join("monoharness.toml");
     let data_dir = dir.join("data");
     fs::create_dir_all(&data_dir).expect("mkdir data");
     let toml = format!(
@@ -212,7 +212,7 @@ fn cli_serve_rejects_empty_bodies_without_allow_empty() {
     let tmp = TempDir::new().expect("tempdir");
     let (cfg_path, _data_dir) = write_serve_config(tmp.path(), "", "");
 
-    let out = Command::new(monoagens_bin())
+    let out = Command::new(monoharness_bin())
         .args(["--config", cfg_path.to_str().unwrap(), "serve"])
         .output()
         .expect("run serve");
@@ -227,7 +227,7 @@ fn cli_serve_allow_empty_starts_and_exits_cleanly() {
     let tmp = TempDir::new().expect("tempdir");
     let (cfg_path, _data_dir) = write_serve_config(tmp.path(), "", "");
 
-    let out = Command::new(monoagens_bin())
+    let out = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -264,7 +264,7 @@ fn cli_serve_unknown_body_filter_exits_nonzero() {
     );
     let (cfg_path, _data_dir) = write_serve_config(tmp.path(), &bodies_toml, "");
 
-    let out = Command::new(monoagens_bin())
+    let out = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -299,7 +299,7 @@ accounts = [
 [[bodies]]
 id = "broken-wa"
 transport = "stdio"
-command = "/nonexistent/monoagens-body-bin"
+command = "/nonexistent/monoharness-body-bin"
 args = []
 
 [[bodies]]
@@ -314,7 +314,7 @@ args = ["{}", "--body-id", "wa-mock-body", "--log-file", "{}", "--emit-place", "
 
     let (cfg_path, data_dir) = write_serve_config(tmp.path(), &bodies_toml, extra_toml);
 
-    let out = Command::new(monoagens_bin())
+    let out = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -324,7 +324,7 @@ args = ["{}", "--body-id", "wa-mock-body", "--log-file", "{}", "--emit-place", "
             "500",
         ])
         .output()
-        .expect("run monoagens serve");
+        .expect("run monoharness serve");
 
     assert!(
         out.status.success(),
@@ -401,7 +401,7 @@ args = ["{}", "--body-id", "b-mock", "--log-file", "{}"]
     );
     let (cfg_path, _data_dir) = write_serve_config(tmp.path(), &bodies_toml, "");
 
-    let out = Command::new(monoagens_bin())
+    let out = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -457,19 +457,19 @@ args = ["{}", "--body-id", "wa-sigterm", "--log-file", "{}"]
     );
     let (cfg_path, _data_dir) = write_serve_config(tmp.path(), &bodies_toml, "");
 
-    let mut child = Command::new(monoagens_bin())
+    let mut child = Command::new(monoharness_bin())
         .args(["--config", cfg_path.to_str().unwrap(), "serve"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn monoagens serve");
+        .expect("spawn monoharness serve");
 
     let stdout = child.stdout.take().expect("stdout");
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
     reader.read_line(&mut line).expect("read startup line");
     assert!(
-        line.contains("monoagens serve running"),
+        line.contains("monoharness serve running"),
         "unexpected startup line: {line}"
     );
 
@@ -650,7 +650,7 @@ args = ["{}", "--body-id", "cap-missing-mock", "--cap-id", "missing.run", "--log
 
     let (cfg_path, data_dir) = write_serve_config(tmp.path(), "", &extra_toml);
 
-    let out = Command::new(monoagens_bin())
+    let out = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -660,7 +660,7 @@ args = ["{}", "--body-id", "cap-missing-mock", "--cap-id", "missing.run", "--log
             "300",
         ])
         .output()
-        .expect("run monoagens serve with [plugins.*] and [roles]");
+        .expect("run monoharness serve with [plugins.*] and [roles]");
 
     assert!(
         out.status.success(),
@@ -754,7 +754,7 @@ args = ["{}", "--body-id", "cap-missing-mock", "--cap-id", "missing.run", "--log
 
     // Verify `--plugin` CLI flag selects a single `[plugins.<id>]` entry identically to `--body`.
     let filtered_log = tmp.path().join("tg_filtered.jsonl");
-    let single_out = Command::new(monoagens_bin())
+    let single_out = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -809,7 +809,7 @@ args = ["{}", "--body-id", "env-mock", "--log-file", "{}", "--log-env", "TEST_PL
     )
     .expect("write secrets.toml");
 
-    let out = Command::new(monoagens_bin())
+    let out = Command::new(monoharness_bin())
         .env_remove("TEST_PLUGIN_TOKEN")
         .env("TEST_OVERRIDE_VAR", "from-process-env")
         .args([
@@ -856,7 +856,7 @@ fn cli_serve_refuses_a_second_host_on_the_same_data_dir_naming_the_holder_pid() 
     let tmp = TempDir::new().expect("tempdir");
     let (cfg_path, _data_dir) = write_serve_config(tmp.path(), "", "");
 
-    let mut first = Command::new(monoagens_bin())
+    let mut first = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -873,9 +873,9 @@ fn cli_serve_refuses_a_second_host_on_the_same_data_dir_naming_the_holder_pid() 
     BufReader::new(first.stdout.as_mut().expect("stdout"))
         .read_line(&mut line)
         .expect("first serve startup line");
-    assert!(line.contains("monoagens serve running"), "line={line}");
+    assert!(line.contains("monoharness serve running"), "line={line}");
 
-    let second = Command::new(monoagens_bin())
+    let second = Command::new(monoharness_bin())
         .args(["--config", cfg_path.to_str().unwrap(), "serve", "--allow-empty"])
         .output()
         .expect("run second serve");
@@ -891,7 +891,7 @@ fn cli_serve_refuses_a_second_host_on_the_same_data_dir_naming_the_holder_pid() 
     // The lock dies with its holder, and a new serve boots normally.
     first.kill().expect("kill first");
     first.wait().expect("reap first");
-    let third = Command::new(monoagens_bin())
+    let third = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),

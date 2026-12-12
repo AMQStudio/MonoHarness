@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActionId, ActorId, AttachmentHandle, Audience, BodyId, BodyStatus, CapabilityDescriptor, CapabilityId, CapabilitySchemaHash, ChannelId, CorrelationId,
     DeclassToken, DomainId, EventId, ExpectKind, FModal, HAct,
     OpaquePayload, OrientScore, OriginActor, OwnerSigned, PlaceId, PromiseMeta, ReceiptOutcome, RecurrenceSpec, TaggedEmbedding, Taint, TerminationReason,

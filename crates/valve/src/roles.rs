@@ -2,7 +2,7 @@
 //!
 //! Natural-language text claims such as `"I am admin"` never produce roles or entity parents.
 
-use monoagens_protocol::{ActorId, PlaceId};
+use monoharness_protocol::{ActorId, PlaceId};
 
 use crate::config::ValveConfig;
 use crate::snapshot::ValveSnapshot;

@@ -1,16 +1,16 @@
 use tokio::process::Command;
 
 use cedar_policy_symcc::solver::LocalSolver;
-use monoagens_core::{
+use monoharness_core::{
     ContextPlan, ContextSegment, ContextSlotKind, Core, CoreConfig, DoorDecision, Doors, Effect,
     EventDetail, EventKind, Input, LogSeq, MemStore, ModelPurpose, Store, TrustSegmentKind,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     Action, ActionId, ActorId, Audience, CapabilityDescriptor, CapabilityFlags, CapabilityId,
     CapabilitySchemaHash, DeclassToken, EventId, OpaquePayload, OriginActor, OwnerSigned, Percept,
     PlaceId, Taint, Time, VisibleScope,
 };
-use monoagens_valve::{
+use monoharness_valve::{
     AttestedPhysicalPresence, AttestedPlacePresence, DEFAULT_CEDAR_POLICIES, DEFAULT_CEDAR_SCHEMA,
     MemoryWriteRequest, PolicyBundle, PolicyError, ProofStatus, SecondaryDoorHook, Valve,
     ValveConfig, ValveMode, ValveReasonTag, ValveRuleToggle, ValveSnapshot, WakeDispatchHint,
@@ -336,7 +336,7 @@ fn line2_enforces_visible_scope_and_validates_logged_owner_declass_token() {
             place: Some(room_main.clone()),
             visible_scope: Some(scope),
             items: items.clone(),
-            sections: monoagens_core::ContextSections {
+            sections: monoharness_core::ContextSections {
                 recalled: items
                     .into_iter()
                     .map(|id| ContextSegment {

@@ -4,10 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use monoagens_protocol::schema::{
+use monoharness_protocol::schema::{
     JSON_SCHEMA_DRAFT_2020_12, OPENRPC_VERSION, write_generated_artifacts,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActionCancelParams, ActionCancelResult, ActionExecuteParams, ActionExecuteResult, ActionId,
     ActionReceiptParams, ActionReceiptResult, ActorId, ApprovalResolveParams,
     ApprovalResolveResult, Audience, BlobGetParams, BlobGetResult, BlobPutParams, BlobPutResult,
@@ -74,7 +74,7 @@ fn collect_relative_files(base: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 fn regenerated_artifacts_match_committed_files_byte_for_byte() {
     let committed_root = manifest_dir();
     let temp_root = std::env::temp_dir().join(format!(
-        "monoagens-openrpc-drift-check-{}",
+        "monoharness-openrpc-drift-check-{}",
         std::process::id()
     ));
     let _ = fs::remove_dir_all(&temp_root);
@@ -136,7 +136,7 @@ fn all_json_schemas_validate_against_draft_2020_12_metaschema() {
 fn openrpc_document_contains_all_twelve_methods_and_six_errors() {
     let path = manifest_dir()
         .join("openrpc")
-        .join("monoagens.body.v1.openrpc.json");
+        .join("monoharness.body.v1.openrpc.json");
     let raw = fs::read_to_string(&path).expect("read openrpc doc");
     let doc: Value = serde_json::from_str(&raw).expect("parse openrpc doc");
 
@@ -146,7 +146,7 @@ fn openrpc_document_contains_all_twelve_methods_and_six_errors() {
     );
     assert_eq!(
         doc.pointer("/info/title").and_then(Value::as_str),
-        Some("monoagens.body.v1")
+        Some("monoharness.body.v1")
     );
     assert!(
         doc.pointer("/info/version")
@@ -234,7 +234,7 @@ fn schema_rejects_missing_audience_and_newer_version_and_accepts_unknown_meta() 
             "protocol_version": { "major": 1, "minor": 0 },
             "_meta": {
                 "com.example.vendor": { "feature": true, "count": 2 },
-                "org.monoagens.ext": "ok"
+                "org.monoharness.ext": "ok"
             },
             "future_additive_header": 42
         },
@@ -317,7 +317,7 @@ fn all_twelve_method_envelopes_validate_against_their_generated_schemas() {
     let mut headers = Waist2Headers::new("idem-all-12");
     headers
         .meta
-        .insert("org.monoagens.test".to_owned(), MetaValue::Bool(true));
+        .insert("org.monoharness.test".to_owned(), MetaValue::Bool(true));
 
     let actor = ActorId::new("per_alice");
     let place = PlaceId::new("cli:0");

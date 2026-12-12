@@ -161,7 +161,7 @@ impl Default for KeyMap {
 }
 
 impl KeyMap {
-    /// `<config_dir>/keybindings.toml` next to `monoagens.toml`.
+    /// `<config_dir>/keybindings.toml` next to `monoharness.toml`.
     #[must_use]
     pub fn path_for_config(config_path: &Path) -> PathBuf {
         let dir = config_path
@@ -286,7 +286,7 @@ impl KeyMap {
 
     /// Writes the overrides (keys that differ from the defaults) to `path`.
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        let mut out = String::from("# MonoAgens key bindings: action id = key. Delete a line to restore the default.\n");
+        let mut out = String::from("# MonoHarness key bindings: action id = key. Delete a line to restore the default.\n");
         for d in ACTIONS.iter().filter(|d| d.rebindable) {
             let k = self.key_of(d.id);
             if k != d.default_key {

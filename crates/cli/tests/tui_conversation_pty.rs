@@ -1,4 +1,4 @@
-//! PTY tests of the conversation keys of the real `monoagens` TUI binary (scripted provider,
+//! PTY tests of the conversation keys of the real `monoharness` TUI binary (scripted provider,
 //! no network): the external editor and the composer history search.
 
 mod support;
@@ -21,7 +21,7 @@ fn spawn_tui(home: &tempfile::TempDir, editor: Option<&str>) -> PtySession {
         env.push(("VISUAL", ""));
     }
     PtySession::spawn(
-        env!("CARGO_BIN_EXE_monoagens"),
+        env!("CARGO_BIN_EXE_monoharness"),
         &["--config", cfg.to_str().expect("utf8")],
         &env,
         24,
@@ -67,7 +67,7 @@ fn ctrl_g_without_an_editor_shows_a_toast() {
     let cfg = write_scripted_config(home.path());
     let home_s = home.path().to_str().expect("utf8").to_owned();
     let mut s = PtySession::spawn(
-        env!("CARGO_BIN_EXE_monoagens"),
+        env!("CARGO_BIN_EXE_monoharness"),
         &["--config", cfg.to_str().expect("utf8")],
         &[
             ("HOME", home_s.as_str()),

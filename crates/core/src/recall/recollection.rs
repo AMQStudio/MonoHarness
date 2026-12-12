@@ -1,6 +1,6 @@
 //! Dual-process familiarity (`F`), episodic recollection (`R`), and provenance monitoring (`A-09`, `R-16`, `R-17`).
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, AttachmentHandle, Audience, EventId, OriginActor, PlaceId, TaggedEmbedding, Taint,
     Time,
 };

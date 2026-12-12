@@ -7,7 +7,7 @@ TBD - created by archiving change messaging-bodies-telegram-whatsapp. Update Pur
 ## Requirements
 
 ### Requirement: Telegram Waist-2 Body (`body-telegram`)
-The system SHALL provide a pure-Rust Waist-2 (`monoagens.body.v1`) body binary `body-telegram` in `bodies/body-telegram` that translates between the Telegram Bot API and Waist-2 facts while passing `monoagens-conformance body --level must` (`B-MUST-01..07`).
+The system SHALL provide a pure-Rust Waist-2 (`monoharness.body.v1`) body binary `body-telegram` in `bodies/body-telegram` that translates between the Telegram Bot API and Waist-2 facts while passing `monoharness-conformance body --level must` (`B-MUST-01..07`).
 
 #### Scenario: Native Telegram capability discovery and dispatch
 - **WHEN** Gateway invokes `body/discover` on `body-telegram`
@@ -20,10 +20,10 @@ The system SHALL provide a pure-Rust Waist-2 (`monoagens.body.v1`) body binary `
 
 #### Scenario: Conformance and offline startup without live credentials
 - **WHEN** `body-telegram` is started without `TELEGRAM_BOT_TOKEN` (or with `--offline`)
-- **THEN** it runs cleanly in Waist-2 NDJSON `stdio` mode without printing non-JSON output to `stdout` and passes `monoagens-conformance body --level must`.
+- **THEN** it runs cleanly in Waist-2 NDJSON `stdio` mode without printing non-JSON output to `stdout` and passes `monoharness-conformance body --level must`.
 
 ### Requirement: WhatsApp Waist-2 Body (`body-whatsapp`)
-The system SHALL provide a pure-Rust Waist-2 (`monoagens.body.v1`) body binary `body-whatsapp` in `bodies/body-whatsapp` powered by `oxidezap/whatsapp-rust` (`whatsapp-rust 0.7`) that translates between WhatsApp Web E2EE sessions and Waist-2 facts while passing `monoagens-conformance body --level must` (`B-MUST-01..07`).
+The system SHALL provide a pure-Rust Waist-2 (`monoharness.body.v1`) body binary `body-whatsapp` in `bodies/body-whatsapp` powered by `oxidezap/whatsapp-rust` (`whatsapp-rust 0.7`) that translates between WhatsApp Web E2EE sessions and Waist-2 facts while passing `monoharness-conformance body --level must` (`B-MUST-01..07`).
 
 #### Scenario: Native WhatsApp capability discovery and dispatch
 - **WHEN** Gateway invokes `body/discover` on `body-whatsapp`
@@ -36,7 +36,7 @@ The system SHALL provide a pure-Rust Waist-2 (`monoagens.body.v1`) body binary `
 
 #### Scenario: Conformance and offline startup without paired session
 - **WHEN** `body-whatsapp` is started without `--live` / paired SQLite session (or with `--offline`)
-- **THEN** it runs cleanly in Waist-2 NDJSON `stdio` mode without printing non-JSON output to `stdout` and passes `monoagens-conformance body --level must`.
+- **THEN** it runs cleanly in Waist-2 NDJSON `stdio` mode without printing non-JSON output to `stdout` and passes `monoharness-conformance body --level must`.
 
 ### Requirement: Unmapped WhatsApp Guests Are Pseudonymized and `wa:system` Rejects Live Speech
 In live mode, `body-whatsapp` SHALL refuse non-probe `chat.speak` actions addressed to `wa:system` with `ReceiptOutcome::Refused`, and unmapped WhatsApp guest phone numbers SHALL be deterministically pseudonymized to `guest_<hex>` in `events.actor` while gateway local state retains a reverse-lookup map for `people.recent` promotion and `/whoami`.
@@ -64,7 +64,7 @@ When an in-flight wait crosses `working_cue_ms` or `progress_note_ms` for a plac
 - **THEN** `auto_mark_read` is `true`.
 
 ### Requirement: Text Envelope Unwrapping, Timestamp Normalization, and Identity Doc Alignment
-Prompt rendering SHALL unwrap plain messaging-adapter JSON text envelopes (`{"type":"text",...,"text":"..."}`) into clean human message text for the model. Live adapter `percept/emit` timestamps skewed beyond tolerance relative to the Gateway clock SHALL be normalized to Gateway time. `docs/messaging-bodies.md` §2 SHALL accurately document guest account ID persistence alongside `monoagens link resolve` `per_<hex>` derivation.
+Prompt rendering SHALL unwrap plain messaging-adapter JSON text envelopes (`{"type":"text",...,"text":"..."}`) into clean human message text for the model. Live adapter `percept/emit` timestamps skewed beyond tolerance relative to the Gateway clock SHALL be normalized to Gateway time. `docs/messaging-bodies.md` §2 SHALL accurately document guest account ID persistence alongside `monoharness link resolve` `per_<hex>` derivation.
 
 #### Scenario: WhatsApp JSON text envelope renders as plain text to the model
 - **WHEN** a percept payload is `{"type":"text","message_id":"M1","text":"Halo Mono"}`

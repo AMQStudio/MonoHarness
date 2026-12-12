@@ -80,7 +80,7 @@ pub struct CoreConfig {
     pub online_adaptation: bool,
     /// Bounded adaptation equalizer hyperparameters.
     pub adapt: AdaptConfig,
-    /// Optional `.safetensors` model path metadata (IO happens strictly outside `monoagens-core`).
+    /// Optional `.safetensors` model path metadata (IO happens strictly outside `monoharness-core`).
     pub model_path: Option<String>,
     /// Optional expected `BLAKE3` digest for the configured `.safetensors` artifact.
     pub expected_blake3: Option<[u8; 32]>,

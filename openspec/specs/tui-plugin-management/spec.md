@@ -35,7 +35,7 @@ Pairing an adapter that supports it SHALL be shown on a page inside the TUI with
 - **THEN** the page shows the code, then shows status paired, and the TUI never leaves the alternate screen.
 
 ### Requirement: Guided Install and Confirmed Remove
-Installing a catalog plugin SHALL consume the unified built-in plugin preset registry from `crates/gateway` (shared with `monoagens plugin` CLI), run a guided flow (command path detection, kind, enable) and show a build hint when the binary is missing, and removing a plugin SHALL ask for confirmation.
+Installing a catalog plugin SHALL consume the unified built-in plugin preset registry from `crates/gateway` (shared with `monoharness plugin` CLI), run a guided flow (command path detection, kind, enable) and show a build hint when the binary is missing, and removing a plugin SHALL ask for confirmation.
 
 #### Scenario: Missing binary
 - **WHEN** the user installs a catalog plugin whose binary is not found

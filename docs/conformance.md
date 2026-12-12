@@ -1,8 +1,8 @@
-# Waist-1 & Waist-2 Conformance (`monoagens-conformance`)
+# Waist-1 & Waist-2 Conformance (`monoharness-conformance`)
 
-> Source of truth: [`crates/conformance/src/lib.rs`](../crates/conformance/src/lib.rs), [`crates/conformance/src/main.rs`](../crates/conformance/src/main.rs), [`crates/conformance/tests/it/body_tck.rs`](../crates/conformance/tests/it/body_tck.rs), and [`crates/conformance/tests/it/core_tck.rs`](../crates/conformance/tests/it/core_tck.rs). (`15/15` tests passing in `monoagens-conformance`: `11` in `body_tck.rs`, `2` in `conformance_runner.rs`, `2` in `core_tck.rs`.)
+> Source of truth: [`crates/conformance/src/lib.rs`](../crates/conformance/src/lib.rs), [`crates/conformance/src/main.rs`](../crates/conformance/src/main.rs), [`crates/conformance/tests/it/body_tck.rs`](../crates/conformance/tests/it/body_tck.rs), and [`crates/conformance/tests/it/core_tck.rs`](../crates/conformance/tests/it/core_tck.rs). (`15/15` tests passing in `monoharness-conformance`: `11` in `body_tck.rs`, `2` in `conformance_runner.rs`, `2` in `core_tck.rs`.)
 
-`monoagens-conformance` is a black-box conformance runner that spawns a compiled Body or Core harness as a subprocess over real NDJSON `stdio` JSON-RPC 2.0 (with zero in-memory shortcuts), passes an isolated `MONOAGENS_BODY_STATE_DIR` or `MONOAGENS_CORE_STATE_DIR` temporary directory, and writes a deterministic `CompatibilityReport` JSON file.
+`monoharness-conformance` is a black-box conformance runner that spawns a compiled Body or Core harness as a subprocess over real NDJSON `stdio` JSON-RPC 2.0 (with zero in-memory shortcuts), passes an isolated `MONOHARNESS_BODY_STATE_DIR` or `MONOHARNESS_CORE_STATE_DIR` temporary directory, and writes a deterministic `CompatibilityReport` JSON file.
 
 ---
 
@@ -11,8 +11,8 @@
 Defined in [`crates/conformance/src/main.rs`](../crates/conformance/src/main.rs):
 
 ```sh
-monoagens-conformance body --target <cmd> [--target-arg <arg>...] [--level must|should|may] [--json-report <path>]
-monoagens-conformance core --target <cmd> [--target-arg <arg>...] [--level must|should|may] [--json-report <path>]
+monoharness-conformance body --target <cmd> [--target-arg <arg>...] [--level must|should|may] [--json-report <path>]
+monoharness-conformance core --target <cmd> [--target-arg <arg>...] [--level must|should|may] [--json-report <path>]
 ```
 
 - **Exit `0`**: Every check required at `--level` passed (`--level must`: all `*-MUST-*` `pass`; `--level should`: all `*-MUST-*` and `*-SHOULD-*` `pass`; `--level may`: all `*-MUST-*`/`*-SHOULD-*` `pass` and no `*-MAY-*` `fail`).
@@ -23,7 +23,7 @@ monoagens-conformance core --target <cmd> [--target-arg <arg>...] [--level must|
 
 ## 2. Check Suites
 
-### Body TCK (`monoagens-conformance body`)
+### Body TCK (`monoharness-conformance body`)
 
 | ID | Level | Title |
 |---|---|---|
@@ -39,9 +39,9 @@ monoagens-conformance core --target <cmd> [--target-arg <arg>...] [--level must|
 | `B-SHOULD-03` | `should` | `percept/emit` and `action/execute` reject omitted/empty audience with `-32006 ERR_UNDECLARED_AUDIENCE` |
 | `B-MAY-01` | `may` | Optional extended body hints (currently emits `skip`, non-failing at `--level may`) |
 
-### Core TCK (`monoagens-conformance core`)
+### Core TCK (`monoharness-conformance core`)
 
-Tested live against `target/debug/tck-core-harness` (`cargo test -p monoagens-conformance --test core_tck`):
+Tested live against `target/debug/tck-core-harness` (`cargo test -p monoharness-conformance --test core_tck`):
 
 | ID | Level | Title |
 |---|---|---|
@@ -99,14 +99,14 @@ Repeated runs against a conforming body produce byte-identical JSON output (`bod
 
 ## 5. Clean-Room External Adapter Proof (`examples/cleanroom-body`)
 
-[`examples/cleanroom-body/`](../examples/cleanroom-body/) implements a minimal external Waist-2 body (`cleanroom-body`, `181` LOC in [`src/main.rs`](../examples/cleanroom-body/src/main.rs)) using **only** [`sdk/rust`](../sdk/rust/Cargo.toml) (`monoagens-body-sdk`), `serde`, and `serde_json` (without depending on `monoagens-body-kit` or internal workspace crates).
+[`examples/cleanroom-body/`](../examples/cleanroom-body/) implements a minimal external Waist-2 body (`cleanroom-body`, `181` LOC in [`src/main.rs`](../examples/cleanroom-body/src/main.rs)) using **only** [`sdk/rust`](../sdk/rust/Cargo.toml) (`monoharness-body-sdk`), `serde`, and `serde_json` (without depending on `monoharness-body-kit` or internal workspace crates).
 
 Build and verify:
 
 ```sh
 wc -l examples/cleanroom-body/src/*.rs
-cargo build -p cleanroom-body -p monoagens-conformance
-./target/debug/monoagens-conformance body \
+cargo build -p cleanroom-body -p monoharness-conformance
+./target/debug/monoharness-conformance body \
   --target target/debug/cleanroom-body \
   --level must \
   --json-report /tmp/cleanroom.json

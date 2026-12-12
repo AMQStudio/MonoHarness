@@ -2,15 +2,15 @@
 
 ## Purpose
 
-Defines Waist 2 (`monoagens.body.v1`), the tiny stateless JSON-RPC 2.0 wire contract between
-`monoagens-gateway` and all in-process or out-of-process bodies (`TestBody`, CLI, chat, voice,
+Defines Waist 2 (`monoharness.body.v1`), the tiny stateless JSON-RPC 2.0 wire contract between
+`monoharness-gateway` and all in-process or out-of-process bodies (`TestBody`, CLI, chat, voice,
 robotics, MCP/A2A/ROS-2 bridges), preserving the six domain facts, Option A preemption receipts,
 and out-of-band attachment transfer (`R-36`, `R-37`, `R-45`, `R-50`).
 
 ## ADDED Requirements
 
 ### Requirement: Twelve stateless JSON-RPC methods define Waist 2
-The Waist-2 protocol (`monoagens.body.v1`) SHALL expose at most twelve stateless JSON-RPC 2.0
+The Waist-2 protocol (`monoharness.body.v1`) SHALL expose at most twelve stateless JSON-RPC 2.0
 methods over NDJSON `stdio` or Unix socket: `body/discover`, `body/heartbeat`, `body/shutdown`,
 `percept/emit`, `action/execute`, `action/cancel`, `action/receipt`, `approval/resolve`,
 `question/answer`, `state/query`, `blob/put`, and `blob/get`, generated from `OpenRPC 1.4.1` and

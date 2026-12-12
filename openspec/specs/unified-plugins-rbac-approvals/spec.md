@@ -14,11 +14,11 @@ TBD - created by archiving change unified-plugins-rbac-approvals. Update Purpose
 - **THEN** `Valve` deterministically refuses the action while continuing to allow `owner` and permitted capabilities, and `ApprovalMode::Strict` holds permitted non-R3 actions as `PendingApproval`.
 
 ### Requirement: Unified `[plugins.<id>]` Configuration, Dependencies, and Self-Managed Plugin Configs
-Gateway SHALL parse `[plugins.<id>]` (`kind = "adapter" | "capability"`, preserving `[[bodies]]` as an adapter alias), topologically resolve `dependencies` and `optional_dependencies` (including built-in `"rbac"`), skip only plugins with missing required dependencies without stopping sibling plugins, and inject `MONOAGENS_PLUGIN_CONFIG` and `MONOAGENS_PLUGIN_STATE_DIR` into spawned plugin processes.
+Gateway SHALL parse `[plugins.<id>]` (`kind = "adapter" | "capability"`, preserving `[[bodies]]` as an adapter alias), topologically resolve `dependencies` and `optional_dependencies` (including built-in `"rbac"`), skip only plugins with missing required dependencies without stopping sibling plugins, and inject `MONOHARNESS_PLUGIN_CONFIG` and `MONOHARNESS_PLUGIN_STATE_DIR` into spawned plugin processes.
 
 #### Scenario: Missing dependency isolates only the broken plugin and injects plugin config paths
 - **WHEN** Gateway boots plugins where plugin A has a missing required dependency and plugin B has `optional_dependencies = ["rbac"]`
-- **THEN** plugin A is skipped with a diagnostic warning, plugin B connects cleanly with `MONOAGENS_PLUGIN_CONFIG` pointing to `<config_dir>/plugins/<id>.toml` and `MONOAGENS_PLUGIN_STATE_DIR` pointing to `<data_dir>/plugins/<id>`, and plugin B owns creating and reading its own config file.
+- **THEN** plugin A is skipped with a diagnostic warning, plugin B connects cleanly with `MONOHARNESS_PLUGIN_CONFIG` pointing to `<config_dir>/plugins/<id>.toml` and `MONOHARNESS_PLUGIN_STATE_DIR` pointing to `<data_dir>/plugins/<id>`, and plugin B owns creating and reading its own config file.
 
 ### Requirement: Gateway Command Registry and RBAC-Filtered `/help`
 Gateway SHALL maintain a `CommandRegistry` indexing built-in commands (`/help`, `/whoami`, `/roles`, `/approve`, `/deny`) and plugin-declared commands from `discover._meta.commands`, answering `/help` and authorized slash commands without invoking the reasoning model while filtering visible and executable commands by the sender's RBAC tier.
@@ -32,7 +32,7 @@ Gateway SHALL support dispatching the generic `approval.prompt` capability to an
 
 #### Scenario: Telegram renders native inline buttons and WhatsApp renders native emoji-reaction prompts
 - **WHEN** Gateway dispatches `approval.prompt` for any held action to `body-telegram` or `body-whatsapp`
-- **THEN** `body-telegram` sends native `inline_keyboard` Approve/Deny buttons and translates button `callback_query` events into `approval/resolve`, while `body-whatsapp` sends a prompt message and translates matching inbound emoji reactions into `approval/resolve`, and both bodies still pass `monoagens-conformance body --level should`.
+- **THEN** `body-telegram` sends native `inline_keyboard` Approve/Deny buttons and translates button `callback_query` events into `approval/resolve`, while `body-whatsapp` sends a prompt message and translates matching inbound emoji reactions into `approval/resolve`, and both bodies still pass `monoharness-conformance body --level should`.
 
 ### Requirement: RBAC-First Action Gating and Per-Turn Taint Evaluation
 When RBAC evaluates an action to `RbacDecision::Allow`, Valve SHALL execute it without spurious taint or `RiskTier::R2` holds, while still enforcing non-owner `identity_changing` (Line 1), cross-audience isolation (Line 2), `RbacDecision::Deny`/`Hold`, taint quarantine on `identity_changing` actions, and mandatory out-of-band `PendingApproval` on security-sensitive concierge mutations. Turn taint SHALL be computed strictly per `ContextPlan`.

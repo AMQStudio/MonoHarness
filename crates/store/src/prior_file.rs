@@ -1,6 +1,6 @@
 //! Host-side `CoreConfig` file loading, strict validation, and canonical BLAKE3 digest computation.
 //!
-//! Lives outside `monoagens-core` to keep core free of filesystem IO and `serde_json`
+//! Lives outside `monoharness-core` to keep core free of filesystem IO and `serde_json`
 //! dependencies (`core-and-lab` Decision 20).
 
 use core::fmt;
@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use monoagens_core::{ConfigError, CoreConfig};
+use monoharness_core::{ConfigError, CoreConfig};
 
 /// Validated [`CoreConfig`] paired with its canonical BLAKE3 hex digest.
 #[derive(Debug, Clone, PartialEq)]

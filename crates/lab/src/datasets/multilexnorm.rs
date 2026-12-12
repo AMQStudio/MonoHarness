@@ -1,4 +1,4 @@
-//! `multilexnorm` (`ind` + `ind_eng`) `monoagens_reason::Embedder` probe (`R-53` / Task 7.5).
+//! `multilexnorm` (`ind` + `ind_eng`) `monoharness_reason::Embedder` probe (`R-53` / Task 7.5).
 //!
 //! Evaluates `twin_retrieval_r1_256d` over lexical-normalization twin pairs `(slang, canonical)`.
 //! Rejects `Hash`/`None`/`Scripted` outside explicit unit/fixture tests and returns
@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use monoagens_reason::embed::{EmbedInput, Embedder};
+use monoharness_reason::embed::{EmbedInput, Embedder};
 use serde_json::Value;
 
 use crate::LabError;

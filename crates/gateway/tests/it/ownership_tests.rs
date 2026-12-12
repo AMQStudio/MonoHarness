@@ -6,21 +6,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use monoagens_core::{
+use monoharness_core::{
     ContextPlan, CoreConfig, DoorDecision, Doors, EventKind, Input, MemStore, NoopDoors, ReplayMode,
     Store,
 };
-use monoagens_gateway::{
+use monoharness_gateway::{
     AdminClient, AdminServer, BodyTransportConfig, Clock, CueRecorder, DiagnosticSink,
     DoorController, FirstOutcome, GatewayConfig, GatewayHandle, GatewayOptions, GatewayOwner,
     GatewayRuntime, GatewaySeams, LockError, ModelProviderKind, OwnerMode, OwnerParams,
     PluginConfig, PluginEnvContext, PluginKind, PluginState, PluginSupervisor, RestartPolicy,
     RunLog, RunLogLevel, SystemClock, VirtualClock, acquire_data_dir_lock, acquire_plugin_lock,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     Action, ActorId, Audience, CURRENT_PROTOCOL_VERSION, OpaquePayload, Percept, PlaceId, Time,
 };
-use monoagens_reason::{
+use monoharness_reason::{
     CallOutcome, ModelCallFailure, ModelCallRecord, ModelCallSuccess, ModelProvider, ModelRequest,
     ProviderSecrets,
 };
@@ -229,7 +229,7 @@ async fn start_owner(
     dir: &Path,
     configs: Vec<PluginConfig>,
     config_text: Option<&str>,
-) -> (Booted, Arc<GatewayOwner>, PluginSupervisor, RunLog, monoagens_gateway::DataDirLock) {
+) -> (Booted, Arc<GatewayOwner>, PluginSupervisor, RunLog, monoharness_gateway::DataDirLock) {
     let booted = boot_with(NoopDoors, None).await;
     let log = runlog_for(&booted.handle);
     let sup = supervisor(
@@ -239,7 +239,7 @@ async fn start_owner(
         &log,
         configs,
     );
-    let config_path = dir.join("monoagens.toml");
+    let config_path = dir.join("monoharness.toml");
     if let Some(text) = config_text {
         std::fs::write(&config_path, text).unwrap();
     }
@@ -262,7 +262,7 @@ async fn start_owner(
 async fn admin_socket_is_0600_replaces_stale_socket_and_answers_status_and_unknown_method() {
     use std::os::unix::fs::PermissionsExt;
     let dir = test_dir();
-    let sock_path = monoagens_gateway::admin_socket_path(dir.path());
+    let sock_path = monoharness_gateway::admin_socket_path(dir.path());
     // A leftover socket file from a dead holder.
     drop(std::os::unix::net::UnixListener::bind(&sock_path).unwrap());
     assert!(sock_path.exists());
@@ -291,7 +291,7 @@ async fn admin_socket_is_0600_replaces_stale_socket_and_answers_status_and_unkno
 
 #[test]
 fn admin_socket_path_falls_back_to_the_runtime_dir_for_long_data_dirs() {
-    use monoagens_gateway::admin_socket_path_in;
+    use monoharness_gateway::admin_socket_path_in;
     let runtime = Path::new("/run/user/1000");
     let short = Path::new("/home/u/data");
     assert_eq!(admin_socket_path_in(short, Some(runtime)), short.join("gateway.sock"));
@@ -312,7 +312,7 @@ async fn admin_socket_works_with_a_data_dir_longer_than_the_unix_socket_limit() 
     std::fs::create_dir_all(&long).unwrap();
     let primary = long.join("gateway.sock");
     assert!(primary.as_os_str().len() > 107, "the data dir must be too long");
-    let sock = monoagens_gateway::admin_socket_path(&long);
+    let sock = monoharness_gateway::admin_socket_path(&long);
     if sock == primary {
         eprintln!("no runtime dir in this environment: skipping");
         return;
@@ -425,9 +425,9 @@ async fn autostart_orders_by_dependency_and_isolates_failures() {
 // ---------------------------------------------------------------- 4.2 crash / backoff
 
 async fn next_event_where(
-    rx: &mut tokio::sync::broadcast::Receiver<monoagens_gateway::PluginStateEvent>,
-    mut pred: impl FnMut(&monoagens_gateway::PluginStateEvent) -> bool,
-) -> monoagens_gateway::PluginStateEvent {
+    rx: &mut tokio::sync::broadcast::Receiver<monoharness_gateway::PluginStateEvent>,
+    mut pred: impl FnMut(&monoharness_gateway::PluginStateEvent) -> bool,
+) -> monoharness_gateway::PluginStateEvent {
     loop {
         let ev = tokio::time::timeout(Duration::from_secs(10), rx.recv())
             .await
@@ -551,7 +551,7 @@ async fn user_stop_cancels_the_restart_loop() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn body_rpc_disconnect_is_treated_like_an_exit() {
-    use monoagens_protocol::{BodyDiscoverResult, BodyId};
+    use monoharness_protocol::{BodyDiscoverResult, BodyId};
     let dir = test_dir();
     let booted = boot_with(NoopDoors, None).await;
     let log = runlog_for(&booted.handle);
@@ -685,14 +685,14 @@ async fn config_apply_writes_bak_preserves_comments_and_reloads_valve() {
     let booted = boot_with(probe, None).await;
     let log = runlog_for(&booted.handle);
     let sup = supervisor(&booted.handle, dir.path(), Arc::new(SystemClock::new()), &log, vec![]);
-    let config_path = dir.path().join("monoagens.toml");
+    let config_path = dir.path().join("monoharness.toml");
     std::fs::write(&config_path, CONFIG_TEXT).unwrap();
     let owner = GatewayOwner::new(OwnerParams {
         handle: booted.handle.clone(),
         supervisor: sup,
         runlog: log.clone(),
         mode: OwnerMode::Tui,
-        config: monoagens_gateway::load_config_file(&config_path, &dir.path().join("secrets.toml"))
+        config: monoharness_gateway::load_config_file(&config_path, &dir.path().join("secrets.toml"))
             .unwrap(),
         config_path: config_path.clone(),
         secrets_path: dir.path().join("secrets.toml"),
@@ -709,7 +709,7 @@ async fn config_apply_writes_bak_preserves_comments_and_reloads_valve() {
     assert!(report.restart_required.is_empty());
     assert_eq!(modes.lock().unwrap().as_slice(), ["off".to_owned()]);
 
-    let bak = std::fs::read_to_string(dir.path().join("monoagens.toml.bak")).unwrap();
+    let bak = std::fs::read_to_string(dir.path().join("monoharness.toml.bak")).unwrap();
     assert_eq!(bak, CONFIG_TEXT);
     let new = std::fs::read_to_string(&config_path).unwrap();
     assert!(new.contains("mode = \"off\""));
@@ -826,9 +826,9 @@ impl ModelProvider for SlowProvider {
                 outcome: CallOutcome::Success,
                 strict_schema: true,
             },
-            output: monoagens_reason::ModelOutput::ThoughtActs(monoagens_reason::ParsedModelActs {
+            output: monoharness_reason::ModelOutput::ThoughtActs(monoharness_reason::ParsedModelActs {
                 protocol_version: CURRENT_PROTOCOL_VERSION,
-                acts: vec![monoagens_protocol::ThoughtAct::Think {
+                acts: vec![monoharness_protocol::ThoughtAct::Think {
                     thought: "too late".to_owned(),
                     motivation: 3,
                     confidence_0_20: 14,
@@ -879,7 +879,7 @@ async fn turn_cancel_records_one_failure_discards_the_late_result_and_replays_id
         runlog: log.clone(),
         mode: OwnerMode::Serve,
         config: test_config(),
-        config_path: dir.path().join("monoagens.toml"),
+        config_path: dir.path().join("monoharness.toml"),
         secrets_path: dir.path().join("secrets.toml"),
         data_dir: dir.path().to_path_buf(),
         owner_actor: ActorId::new("per_owner"),
@@ -925,7 +925,7 @@ async fn turn_cancel_records_one_failure_discards_the_late_result_and_replays_id
     assert_eq!(failures.len(), 1, "exactly one ModelFailure");
     assert!(matches!(
         &failures[0].detail,
-        Some(monoagens_core::EventDetail::Failure { detail, .. }) if detail == "cancelled_by_owner"
+        Some(monoharness_core::EventDetail::Failure { detail, .. }) if detail == "cancelled_by_owner"
     ));
     assert!(
         !events.iter().any(|e| e.kind == EventKind::Thought),
@@ -933,12 +933,12 @@ async fn turn_cancel_records_one_failure_discards_the_late_result_and_replays_id
     );
     assert_eq!(handle.in_flight_model_calls(), 0);
 
-    // `monoagens replay` machinery: the recorded log reproduces identical decisions.
+    // `monoharness replay` machinery: the recorded log reproduces identical decisions.
     let mut mem = MemStore::new();
     for rec in &events {
         mem.append(rec.clone()).expect("append to replay store");
     }
-    let report = monoagens_core::replay_log(&mem, ReplayMode::Unpinned, None).expect("replay");
+    let report = monoharness_core::replay_log(&mem, ReplayMode::Unpinned, None).expect("replay");
     assert!(report.is_exact(), "replay diverged: {:?}", report.mismatches.first());
 
     // Silence unused-import lints for helper types used only in other tests.
@@ -996,7 +996,7 @@ async fn admin_serves_events_commands_and_full_percept_submits() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn body_attach_turns_the_connection_into_a_body_and_refuses_taken_ids_and_places() {
-    use monoagens_protocol::{BodyDiscoverResult, BodyId};
+    use monoharness_protocol::{BodyDiscoverResult, BodyId};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     let dir = test_dir();
@@ -1175,19 +1175,19 @@ async fn start_and_enable_are_refused_with_the_reason_while_the_adapter_needs_se
     assert_eq!(sup.info("fake").unwrap().state, PluginState::NeedsSetup);
     sup.stop("fake").await.unwrap();
 
-    let before = std::fs::read_to_string(dir.path().join("monoagens.toml")).unwrap();
+    let before = std::fs::read_to_string(dir.path().join("monoharness.toml")).unwrap();
     let err = owner
         .config_apply(&json!({ "plugins": { "fake": { "enabled": true } } }))
         .await
         .unwrap_err();
     assert!(err.message.contains("cannot enable 'fake'") && err.message.contains("needs FAKE_TOKEN"), "{}", err.message);
-    assert_eq!(std::fs::read_to_string(dir.path().join("monoagens.toml")).unwrap(), before);
+    assert_eq!(std::fs::read_to_string(dir.path().join("monoharness.toml")).unwrap(), before);
     booted.rt.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn config_schema_rpc_roundtrips_and_matches_reload_restart_required_parity() {
-    use monoagens_gateway::{ApplyMode, ConfigSchema, SettingKind, config_schema};
+    use monoharness_gateway::{ApplyMode, ConfigSchema, SettingKind, config_schema};
 
     let dir = test_dir();
     let booted = boot_with(NoopDoors, None).await;
@@ -1199,11 +1199,11 @@ async fn config_schema_rpc_roundtrips_and_matches_reload_restart_required_parity
         &log,
         vec![],
     );
-    let config_path = dir.path().join("monoagens.toml");
+    let config_path = dir.path().join("monoharness.toml");
     let secrets_path = dir.path().join("secrets.toml");
     std::fs::write(&config_path, CONFIG_TEXT).expect("write config");
     let initial_cfg =
-        monoagens_gateway::load_config_file(&config_path, &secrets_path).expect("load config");
+        monoharness_gateway::load_config_file(&config_path, &secrets_path).expect("load config");
     let owner = Arc::new(GatewayOwner::new(OwnerParams {
         handle: booted.handle.clone(),
         supervisor: sup,

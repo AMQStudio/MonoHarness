@@ -4,13 +4,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use monoagens_gateway::{
+use monoharness_gateway::{
     AdminServer, Clock, GatewayOwner, LockError, OwnerMode, OwnerParams, PluginConfig,
     PluginEnvContext, PluginKind, PluginState, PluginSupervisor, RestartPolicy, RunLog,
     acquire_data_dir_lock, load_plugin_env_secrets, resolve_plugin_boot_order,
 };
-use monoagens_protocol::{ActorId, BodyId};
-use monoagens_reason::ModelProvider;
+use monoharness_protocol::{ActorId, BodyId};
+use monoharness_reason::ModelProvider;
 use serde::Serialize;
 use tokio::sync::oneshot;
 
@@ -20,7 +20,7 @@ use crate::common::{
     write_json_pretty,
 };
 
-/// Per-plugin startup outcome reported by `monoagens serve`.
+/// Per-plugin startup outcome reported by `monoharness serve`.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ServeBodyReport {
     pub config_id: String,
@@ -33,7 +33,7 @@ pub struct ServeBodyReport {
     pub error: Option<String>,
 }
 
-/// Startup summary emitted by `monoagens serve` after connecting configured plugins.
+/// Startup summary emitted by `monoharness serve` after connecting configured plugins.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ServeStartupReport {
     pub status: &'static str,
@@ -120,7 +120,7 @@ pub(crate) fn cmd_serve(
     run_serve_with_provider(config_path, json_mode, args, None, None, out, err)
 }
 
-/// Executes `monoagens serve` with an optional injected [`ModelProvider`] and optional external
+/// Executes `monoharness serve` with an optional injected [`ModelProvider`] and optional external
 /// shutdown signal (used by integration tests).
 pub fn run_serve_with_provider(
     config_path: Option<&Path>,
@@ -146,7 +146,7 @@ pub fn run_serve_with_provider(
     }
     if selected_plugins.is_empty() && !args.allow_empty {
         return Err(
-            "no plugins or [[bodies]] configured (declare [plugins.<id>] or [[bodies]] in monoagens.toml or pass --allow-empty)"
+            "no plugins or [[bodies]] configured (declare [plugins.<id>] or [[bodies]] in monoharness.toml or pass --allow-empty)"
                 .to_owned(),
         );
     }
@@ -354,7 +354,7 @@ pub fn run_serve_with_provider(
                         status: "skipped",
                         body_id: None,
                         places: Vec::new(),
-                        error: Some("running in another MonoAgens (plugin lock held)".to_owned()),
+                        error: Some("running in another MonoHarness (plugin lock held)".to_owned()),
                     }
                 }
                 PluginState::NeedsSetup => {
@@ -425,7 +425,7 @@ pub fn run_serve_with_provider(
         } else {
             writeln!(
                 out,
-                "monoagens serve running (connected={}, failed={}, skipped={}, rbac={}, data_dir={})",
+                "monoharness serve running (connected={}, failed={}, skipped={}, rbac={}, data_dir={})",
                 report.connected_count,
                 report.failed_count,
                 report.skipped_count,
@@ -483,7 +483,7 @@ pub fn run_serve_with_provider(
         admin.shutdown();
         runtime.shutdown().await;
         if !json_mode {
-            let _ = writeln!(err, "monoagens serve shut down cleanly");
+            let _ = writeln!(err, "monoharness serve shut down cleanly");
             let _ = err.flush();
         }
         Ok(0)

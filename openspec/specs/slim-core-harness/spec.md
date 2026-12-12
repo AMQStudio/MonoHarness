@@ -1,7 +1,7 @@
 # slim-core-harness Specification
 
 ## Purpose
-Defines the minimal deterministic cognitive harness for MonoAgens V2, preserving safety, privacy, explicit commitments, self-echo filtering, and trace-pinned replay while retiring the 22 hand-crafted V1 cognitive mechanisms and 184-field `Prior`.
+Defines the minimal deterministic cognitive harness for MonoHarness V2, preserving safety, privacy, explicit commitments, self-echo filtering, and trace-pinned replay while retiring the 22 hand-crafted V1 cognitive mechanisms and 184-field `Prior`.
 
 ## Requirements
 
@@ -98,18 +98,18 @@ The Core harness SHALL apply `PlaceAdaptState` mutations strictly through event-
 - **THEN** the reconstructed `PlaceAdaptState` for every place matches the live run bit-identically
 
 ### Requirement: Reproducible Markdown export of learned state
-The CLI SHALL provide a zero-API offline command (`monoagens export-learning`) that replays the event log deterministically and exports learned state (`PlaceAdaptState`, `SkillBook` procedures and lessons, `BeliefBook`, and `EpisodeBook` gists) into a canonically ordered Markdown file with a `BLAKE3` audit digest, excluding private-audience items unless `--include-private` is explicitly passed and containing zero traces of `hard_forget`-erased events or actors.
+The CLI SHALL provide a zero-API offline command (`monoharness export-learning`) that replays the event log deterministically and exports learned state (`PlaceAdaptState`, `SkillBook` procedures and lessons, `BeliefBook`, and `EpisodeBook` gists) into a canonically ordered Markdown file with a `BLAKE3` audit digest, excluding private-audience items unless `--include-private` is explicitly passed and containing zero traces of `hard_forget`-erased events or actors.
 
 #### Scenario: Repeated exports over the same log are bit-identical
-- **WHEN** `monoagens export-learning --out <path>` is executed twice against the same store or `--log-json` input
+- **WHEN** `monoharness export-learning --out <path>` is executed twice against the same store or `--log-json` input
 - **THEN** both exported Markdown files are byte-for-byte identical and report the same `BLAKE3` digest
 
 #### Scenario: Private-audience items are excluded by default and included only with explicit opt-in
-- **WHEN** `monoagens export-learning` runs against a log containing both multi-party group items and private DM items
+- **WHEN** `monoharness export-learning` runs against a log containing both multi-party group items and private DM items
 - **THEN** default invocation omits private-audience items from the Markdown output, while `--include-private` includes them with explicit `Audience` labels
 
 #### Scenario: Hard-forgotten events and actors leave zero traces in Markdown export
-- **WHEN** an event or actor has been erased via `EventKind::HardForget` and `monoagens export-learning --include-private` is run
+- **WHEN** an event or actor has been erased via `EventKind::HardForget` and `monoharness export-learning --include-private` is run
 - **THEN** zero bytes or identifiers from the erased event, actor, lesson, procedure, or gist appear in the exported Markdown file
 
 ### Requirement: Streaming 3W multi-topic disentanglement in EpisodeBook and place tail

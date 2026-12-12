@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use monoagens_protocol::{ActorId, Audience, EventId, PlaceId, VisibleScope};
+use monoharness_protocol::{ActorId, Audience, EventId, PlaceId, VisibleScope};
 use serde::Deserialize;
 
 use crate::LabError;

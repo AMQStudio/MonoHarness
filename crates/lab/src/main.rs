@@ -1,4 +1,4 @@
-//! `monoagens-lab` CLI binary for running scenarios, suites, ablations, replay, and mechanisms.
+//! `monoharness-lab` CLI binary for running scenarios, suites, ablations, replay, and mechanisms.
 
 #![forbid(unsafe_code)]
 
@@ -9,13 +9,13 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use monoagens_core::{CoreConfig, MemStore, ReplayMode};
-use monoagens_lab::reason_seam::embed::{
+use monoharness_core::{CoreConfig, MemStore, ReplayMode};
+use monoharness_lab::reason_seam::embed::{
     EmbedInput, Embedder, EmbeddingGemma2Config, EmbeddingGemma2Embedder, LocalEmbedSidecar,
 };
-use monoagens_lab::reason_seam::model::{OpenAiModelConfig, OpenAiModelProvider, ReasoningEffort};
-use monoagens_lab::reason_seam::secrets::SecretString;
-use monoagens_lab::{
+use monoharness_lab::reason_seam::model::{OpenAiModelConfig, OpenAiModelProvider, ReasoningEffort};
+use monoharness_lab::reason_seam::secrets::SecretString;
+use monoharness_lab::{
     BaselineKind, ParetoScorecardInput, Scenario, ScenarioSet, ScriptedActionRule, TestBody,
     TestBodySpec, aggregate_metrics_across_seeds, compute_convex_pareto, datasets,
     ensure_not_sealed_path, format_metrics_table, load_neural_model_from_path,
@@ -23,11 +23,11 @@ use monoagens_lab::{
     run_baseline_adapter, run_benchmark_suite_with_options, run_scenario,
     standard_benchmark_registry,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     BodyId, CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash, PlaceId,
     ReceiptOutcome, TerminationReason,
 };
-use monoagens_store::load_core_config_or_default;
+use monoharness_store::load_core_config_or_default;
 
 fn main() -> ExitCode {
     match run_cli(env::args().skip(1).collect()) {
@@ -70,7 +70,7 @@ fn run_cli(args: Vec<String>) -> Result<ExitCode, String> {
             }
             if let Some(path) = model_path {
                 let model = load_neural_model_from_path(&path, None).map_err(|e| e.to_string())?;
-                let blake3_hex = monoagens_core::blake3::to_hex(&model.blake3);
+                let blake3_hex = monoharness_core::blake3::to_hex(&model.blake3);
                 if json {
                     println!(
                         "{}",
@@ -106,7 +106,7 @@ fn run_cli(args: Vec<String>) -> Result<ExitCode, String> {
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
                         "mode": "neutral_fallback",
-                        "feature_schema_version": monoagens_core::FEATURE_SCHEMA_VERSION,
+                        "feature_schema_version": monoharness_core::FEATURE_SCHEMA_VERSION,
                         "default_config": CoreConfig::default(),
                     }))
                     .map_err(|e| e.to_string())?
@@ -114,7 +114,7 @@ fn run_cli(args: Vec<String>) -> Result<ExitCode, String> {
             } else {
                 println!(
                     "controller=neutral_fallback feature_schema_version={}",
-                    monoagens_core::FEATURE_SCHEMA_VERSION
+                    monoharness_core::FEATURE_SCHEMA_VERSION
                 );
             }
             Ok(ExitCode::SUCCESS)
@@ -578,7 +578,7 @@ fn run_replay_cmd(args: &[String]) -> Result<ExitCode, String> {
 }
 
 fn run_test_body_stdio(args: &[String]) -> Result<ExitCode, String> {
-    let mut state_dir: Option<PathBuf> = env::var_os("MONOAGENS_BODY_STATE_DIR").map(PathBuf::from);
+    let mut state_dir: Option<PathBuf> = env::var_os("MONOHARNESS_BODY_STATE_DIR").map(PathBuf::from);
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -750,7 +750,7 @@ fn run_baseline_cmd(args: &[String]) -> Result<ExitCode, String> {
             report.sdk_verified,
             report.steps.len(),
             report.noop_llm_wakes,
-            report.monoagens_zero_llm_gate_suppressions,
+            report.monoharness_zero_llm_gate_suppressions,
             report.unavailable_reason,
         );
     }
@@ -1069,7 +1069,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
     }
     let loaded_profile = match &profile_path {
         Some(p) => {
-            Some(monoagens_lab::memory::RunProfile::load_from_path(p).map_err(|e| e.to_string())?)
+            Some(monoharness_lab::memory::RunProfile::load_from_path(p).map_err(|e| e.to_string())?)
         }
         None => None,
     };
@@ -1088,7 +1088,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
     let provider_secrets = if live || secrets_path.is_some() {
         datasets::load_lab_provider_secrets(secrets_path.as_deref()).map_err(|e| e.to_string())?
     } else {
-        monoagens_lab::reason_seam::secrets::ProviderSecrets::default()
+        monoharness_lab::reason_seam::secrets::ProviderSecrets::default()
     };
 
     let resolved_model_endpoint = model_endpoint
@@ -1122,7 +1122,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
         only_ids = Some(vec!["locomo".to_owned(), "longmemeval".to_owned()]);
     }
 
-    let mut extra_headers: Vec<(String, monoagens_lab::reason_seam::model::ExtraHeaderValue)> =
+    let mut extra_headers: Vec<(String, monoharness_lab::reason_seam::model::ExtraHeaderValue)> =
         Vec::new();
     let mut extra_header_names: Vec<String> = Vec::new();
     for spec in &extra_headers_spec {
@@ -1149,7 +1149,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
         extra_header_names.push(hdr_name.to_owned());
         extra_headers.push((
             hdr_name.to_owned(),
-            monoagens_lab::reason_seam::model::ExtraHeaderValue::parse(&hdr_val),
+            monoharness_lab::reason_seam::model::ExtraHeaderValue::parse(&hdr_val),
         ));
     }
     if let Some(prof) = loaded_profile.as_ref() {
@@ -1161,13 +1161,13 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
                 extra_header_names.push(hdr_name.clone());
                 extra_headers.push((
                     hdr_name.clone(),
-                    monoagens_lab::reason_seam::model::ExtraHeaderValue::parse(hdr_val),
+                    monoharness_lab::reason_seam::model::ExtraHeaderValue::parse(hdr_val),
                 ));
             }
         }
     }
 
-    let lab_ua = format!("monoagens-lab/{}", env!("CARGO_PKG_VERSION"));
+    let lab_ua = format!("monoharness-lab/{}", env!("CARGO_PKG_VERSION"));
     let provider_endpoint_host = resolved_model_endpoint
         .as_deref()
         .and_then(extract_endpoint_host);
@@ -1251,7 +1251,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
             ))
             .map_err(|e| {
                 format!(
-                    "failed to configure EmbeddingGemma 2 embedder at '{ep}': {e}. Run `monoagens-lab datasets pin embeddinggemma-2 && monoagens-lab datasets fetch --record-checksums embeddinggemma-2`"
+                    "failed to configure EmbeddingGemma 2 embedder at '{ep}': {e}. Run `monoharness-lab datasets pin embeddinggemma-2 && monoharness-lab datasets fetch --record-checksums embeddinggemma-2`"
                 )
             })?;
             Some(emb)
@@ -1267,13 +1267,13 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
             )
             .map_err(|e| e.to_string())?;
             let emb_entry = manifest.get("embeddinggemma-2").ok_or_else(|| {
-                "manifest is missing 'embeddinggemma-2' embedder_model entry; run `monoagens-lab datasets init` or update manifest".to_owned()
+                "manifest is missing 'embeddinggemma-2' embedder_model entry; run `monoharness-lab datasets init` or update manifest".to_owned()
             })?;
             let verify = datasets::verify_manifest_entry(emb_entry, &datasets_dir)
                 .map_err(|e| e.to_string())?;
             if !verify.verified {
                 return Err(format!(
-                    "standard benchmark requires verified EmbeddingGemma 2 weights under '{}' ({}). Run `monoagens-lab datasets pin embeddinggemma-2 && monoagens-lab datasets fetch --record-checksums embeddinggemma-2`",
+                    "standard benchmark requires verified EmbeddingGemma 2 weights under '{}' ({}). Run `monoharness-lab datasets pin embeddinggemma-2 && monoharness-lab datasets fetch --record-checksums embeddinggemma-2`",
                     datasets_dir.join(&emb_entry.relative_dir).display(),
                     verify.failures.join("; ")
                 ));
@@ -1309,9 +1309,9 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
             return Err("memory-comparison requires --live or --render-dry-run".to_owned());
         }
         let phase = if memory_pilot {
-            monoagens_lab::memory::MemoryPhase::Pilot
+            monoharness_lab::memory::MemoryPhase::Pilot
         } else {
-            monoagens_lab::memory::MemoryPhase::parse(&memory_phase).map_err(|e| e.to_string())?
+            monoharness_lab::memory::MemoryPhase::parse(&memory_phase).map_err(|e| e.to_string())?
         };
         let run_dir = out_dir
             .clone()
@@ -1332,7 +1332,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
                         .to_owned(),
                 );
             }
-            let memory_opts = monoagens_lab::memory::MemorySuiteOptions {
+            let memory_opts = monoharness_lab::memory::MemorySuiteOptions {
                 datasets_dir: datasets_dir.clone(),
                 manifest_path: manifest_path.clone(),
                 run_dir: run_dir.clone(),
@@ -1354,7 +1354,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
                 reuse_from: Vec::new(),
             };
             let outcome =
-                monoagens_lab::memory::run_memory_suite(&memory_opts).map_err(|e| e.to_string())?;
+                monoharness_lab::memory::run_memory_suite(&memory_opts).map_err(|e| e.to_string())?;
             println!(
                 "memory render-dry-run run_dir={} summary={}",
                 outcome.run_dir.display(),
@@ -1371,19 +1371,19 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
             .or_else(|| provider_secrets.model_api_key.clone());
         if proxy_api_key.is_none() {
             return Err(
-                "memory-comparison needs an API key (--model-api-key-env or MONOAGENS_MODEL_API_KEY)"
+                "memory-comparison needs an API key (--model-api-key-env or MONOHARNESS_MODEL_API_KEY)"
                     .to_owned(),
             );
         }
-        let proxy_cfg = monoagens_lab::memory::MeteringProxyConfig::from_profile(
+        let proxy_cfg = monoharness_lab::memory::MeteringProxyConfig::from_profile(
             profile,
             proxy_api_key,
             run_dir.join("ledger.jsonl"),
         )
         .map_err(|e| e.to_string())?;
         let proxy =
-            monoagens_lab::memory::MeteringProxy::start(proxy_cfg).map_err(|e| e.to_string())?;
-        let memory_opts = monoagens_lab::memory::MemorySuiteOptions {
+            monoharness_lab::memory::MeteringProxy::start(proxy_cfg).map_err(|e| e.to_string())?;
+        let memory_opts = monoharness_lab::memory::MemorySuiteOptions {
             datasets_dir: datasets_dir.clone(),
             manifest_path: manifest_path.clone(),
             run_dir: run_dir.clone(),
@@ -1405,7 +1405,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
             reuse_from: memory_reuse_from.clone(),
         };
         let outcome =
-            monoagens_lab::memory::run_memory_suite(&memory_opts).map_err(|e| e.to_string())?;
+            monoharness_lab::memory::run_memory_suite(&memory_opts).map_err(|e| e.to_string())?;
         if let Some(pilot) = &outcome.pilot {
             println!(
                 "memory pilot run_dir={} calls={} cost=${:.4} projected_rest=${:.2} wall_rest={:.0}s",
@@ -1453,14 +1453,14 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
         probe_model_name: model_name,
         probe_provider: live_probe_provider
             .as_ref()
-            .map(|p| p as &dyn monoagens_lab::reason_seam::model::ModelProvider),
+            .map(|p| p as &dyn monoharness_lab::reason_seam::model::ModelProvider),
         judge_config,
         judge_provider: live_judge_provider
             .as_ref()
-            .map(|p| p as &dyn monoagens_lab::reason_seam::model::ModelProvider),
+            .map(|p| p as &dyn monoharness_lab::reason_seam::model::ModelProvider),
         embedder: configured_embedder
             .as_ref()
-            .map(|e| e as &dyn monoagens_lab::reason_seam::embed::Embedder),
+            .map(|e| e as &dyn monoharness_lab::reason_seam::embed::Embedder),
         reasoning_effort: reasoning_effort.map(|e| e.to_string()),
         judge_reasoning_effort: judge_reasoning_effort.map(|e| e.to_string()),
         extra_header_names,
@@ -2047,7 +2047,7 @@ fn run_report_cmd(args: &[String]) -> Result<ExitCode, String> {
 
 fn apply_run_profile_to_openai_config(
     cfg: &mut OpenAiModelConfig,
-    prof: &monoagens_lab::memory::RunProfile,
+    prof: &monoharness_lab::memory::RunProfile,
     include_headers: bool,
 ) -> Result<(), String> {
     cfg.profile_name = Some(prof.name.clone());
@@ -2056,7 +2056,7 @@ fn apply_run_profile_to_openai_config(
     }
     cfg.output_limits = prof.output_limits.clone();
     cfg.output_limit_param = prof.output_limit_param.clone();
-    cfg.usage_paths = monoagens_lab::reason_seam::model::UsageFieldPaths {
+    cfg.usage_paths = monoharness_lab::reason_seam::model::UsageFieldPaths {
         input_tokens: prof.usage_paths.input_tokens.clone(),
         output_tokens: prof.usage_paths.output_tokens.clone(),
         cached_tokens: prof.usage_paths.cached_tokens.clone(),
@@ -2070,7 +2070,7 @@ fn apply_run_profile_to_openai_config(
             .map(|(k, v)| {
                 (
                     k.clone(),
-                    monoagens_lab::reason_seam::model::ExtraHeaderValue::parse(v),
+                    monoharness_lab::reason_seam::model::ExtraHeaderValue::parse(v),
                 )
             })
             .collect();
@@ -2155,7 +2155,7 @@ fn run_smoke_id_cmd(args: &[String]) -> Result<ExitCode, String> {
 
     let mut sidecar_guard: Option<LocalEmbedSidecar> = None;
     let embedder: std::sync::Arc<dyn Embedder> = if offline_hash {
-        std::sync::Arc::new(monoagens_lab::reason_seam::embed::HashEmbedder::with_model_ver(
+        std::sync::Arc::new(monoharness_lab::reason_seam::embed::HashEmbedder::with_model_ver(
             "egemma2-256",
             256,
         ))
@@ -2184,7 +2184,7 @@ fn run_smoke_id_cmd(args: &[String]) -> Result<ExitCode, String> {
             sidecar_guard = Some(sidecar);
             std::sync::Arc::new(emb)
         } else {
-            std::sync::Arc::new(monoagens_lab::reason_seam::embed::HashEmbedder::with_model_ver(
+            std::sync::Arc::new(monoharness_lab::reason_seam::embed::HashEmbedder::with_model_ver(
                 "egemma2-256",
                 256,
             ))
@@ -2192,13 +2192,13 @@ fn run_smoke_id_cmd(args: &[String]) -> Result<ExitCode, String> {
     };
 
     let (provider, model_name): (
-        Option<std::sync::Arc<dyn monoagens_lab::reason_seam::model::ModelProvider>>,
+        Option<std::sync::Arc<dyn monoharness_lab::reason_seam::model::ModelProvider>>,
         String,
     ) = if live {
         let profile = profile_path
             .as_deref()
             .ok_or("--live smoke-id requires --profile <path>")?;
-        let prof = monoagens_lab::memory::RunProfile::load_from_path(profile)
+        let prof = monoharness_lab::memory::RunProfile::load_from_path(profile)
             .map_err(|e| e.to_string())?;
         let secrets =
             datasets::load_lab_provider_secrets(secrets_path.as_deref()).map_err(|e| e.to_string())?;
@@ -2209,15 +2209,15 @@ fn run_smoke_id_cmd(args: &[String]) -> Result<ExitCode, String> {
         let prov = OpenAiModelProvider::new(cfg)?;
         (
             Some(std::sync::Arc::new(prov)
-                as std::sync::Arc<dyn monoagens_lab::reason_seam::model::ModelProvider>),
+                as std::sync::Arc<dyn monoharness_lab::reason_seam::model::ModelProvider>),
             prof.model,
         )
     } else {
         (None, "scripted".to_owned())
     };
 
-    let res = monoagens_lab::indonesian_smoke::run_indonesian_smoke(
-        &monoagens_lab::indonesian_smoke::IndonesianSmokeOptions {
+    let res = monoharness_lab::indonesian_smoke::run_indonesian_smoke(
+        &monoharness_lab::indonesian_smoke::IndonesianSmokeOptions {
             model_path,
             out_dir,
             embedder,
@@ -2275,7 +2275,7 @@ fn should_enable_semantic_embedder(
 }
 
 fn usage() -> String {
-    "Usage:\n  monoagens-lab run --scenario <path> [--config <path>] [--seed <u64>] [--json] [--record-out <path>]\n  monoagens-lab suite [--root <dir>] [--set development|validation] [--config <path>] [--seeds 1,2] [--json]\n  monoagens-lab compare (--scenario <path> | --set development|validation [--root <dir>]) [--ablation neutral|online_adapt] [--model <path>] [--config <path>] [--seeds 1,2,3,4,5] [--out-dir <dir>] [--json]\n  monoagens-lab replay --scenario <path> [--config <path>] [--seed <u64>] [--json]\n  monoagens-lab baseline --adapter <slug> --scenario <path> [--config <path>] [--seed <u64>] [--sealed] [--timeout-s <u64>] [--json]\n  monoagens-lab benchmark --suite <standard|in_tree_only|smoke|smoke-e2e|memory|prospective|timing|group|tom|indonesian|security> [--datasets-dir <path>] [--config <path>] [--pareto] [--pareto-input <path>] [--report] [--json]\n  monoagens-lab report --run <dir> [--out <dir>] [--manifest <path>] [--samples-per-dataset <N>] [--samples-only] [--note <text>] [--json]\n  monoagens-lab smoke-id [--model <path>] [--out-dir <dir>] [--offline-hash] [--live --profile <path>] [--json]\n  monoagens-lab datasets <init|list|pin|fetch|verify> [ids...] [--manifest <path>] [--datasets-dir <path>] [--record-checksums] [--json]\n  monoagens-lab pareto --input <scorecard.json> [--json]\n  monoagens-lab controller [--model <path>] [--json]\n  monoagens-lab test-body [--state-dir <path>]".to_owned()
+    "Usage:\n  monoharness-lab run --scenario <path> [--config <path>] [--seed <u64>] [--json] [--record-out <path>]\n  monoharness-lab suite [--root <dir>] [--set development|validation] [--config <path>] [--seeds 1,2] [--json]\n  monoharness-lab compare (--scenario <path> | --set development|validation [--root <dir>]) [--ablation neutral|online_adapt] [--model <path>] [--config <path>] [--seeds 1,2,3,4,5] [--out-dir <dir>] [--json]\n  monoharness-lab replay --scenario <path> [--config <path>] [--seed <u64>] [--json]\n  monoharness-lab baseline --adapter <slug> --scenario <path> [--config <path>] [--seed <u64>] [--sealed] [--timeout-s <u64>] [--json]\n  monoharness-lab benchmark --suite <standard|in_tree_only|smoke|smoke-e2e|memory|prospective|timing|group|tom|indonesian|security> [--datasets-dir <path>] [--config <path>] [--pareto] [--pareto-input <path>] [--report] [--json]\n  monoharness-lab report --run <dir> [--out <dir>] [--manifest <path>] [--samples-per-dataset <N>] [--samples-only] [--note <text>] [--json]\n  monoharness-lab smoke-id [--model <path>] [--out-dir <dir>] [--offline-hash] [--live --profile <path>] [--json]\n  monoharness-lab datasets <init|list|pin|fetch|verify> [ids...] [--manifest <path>] [--datasets-dir <path>] [--record-checksums] [--json]\n  monoharness-lab pareto --input <scorecard.json> [--json]\n  monoharness-lab controller [--model <path>] [--json]\n  monoharness-lab test-body [--state-dir <path>]".to_owned()
 }
 
 #[cfg(test)]

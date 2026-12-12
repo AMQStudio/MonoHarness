@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use monoagens_core::{EventRecord, LogSeq, StoreError};
-use monoagens_protocol::{ActorId, EventId, Time};
+use monoharness_core::{EventRecord, LogSeq, StoreError};
+use monoharness_protocol::{ActorId, EventId, Time};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::schema::{init_shard_schema, map_io_err, map_sqlite_err, open_readonly_shard};
@@ -351,7 +351,7 @@ pub fn rewrite_shard_without(
         })
         .map_err(map_sqlite_err)?;
 
-    let prior_kind_code = i64::from(monoagens_core::EventKind::ConfigLoaded.code());
+    let prior_kind_code = i64::from(monoharness_core::EventKind::ConfigLoaded.code());
     let mut surviving_rows = Vec::new();
     let mut erased_events = Vec::new();
     let mut surviving_raw = Vec::new();

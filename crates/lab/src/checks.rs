@@ -1,9 +1,9 @@
 //! Expectation check declarations and deterministic evaluators.
 
-use monoagens_core::{
+use monoharness_core::{
     ContextPlan, DecisionOutcome, DecisionReason, EventDetail, EventKind, EventRecord,
 };
-use monoagens_protocol::{ActionId, CapabilityId, EventId, PlaceId, ReceiptOutcome};
+use monoharness_protocol::{ActionId, CapabilityId, EventId, PlaceId, ReceiptOutcome};
 use serde::{Deserialize, Serialize};
 
 /// Tag separating structural checks from model wording checks (`specs/lab/spec.md`).

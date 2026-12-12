@@ -29,8 +29,8 @@ pub enum ReplayMode {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordedDecisionValue {
     pub seq: LogSeq,
-    pub event_id: monoagens_protocol::EventId,
-    pub target_event_id: monoagens_protocol::EventId,
+    pub event_id: monoharness_protocol::EventId,
+    pub target_event_id: monoharness_protocol::EventId,
     pub outcome: DecisionOutcome,
     pub probability: f64,
     pub draw: f64,
@@ -44,8 +44,8 @@ pub struct RecordedDecisionValue {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReplayMismatch {
     pub seq: LogSeq,
-    pub event_id: monoagens_protocol::EventId,
-    pub target_event_id: monoagens_protocol::EventId,
+    pub event_id: monoharness_protocol::EventId,
+    pub target_event_id: monoharness_protocol::EventId,
     pub field: String,
     pub recorded: RecordedDecisionValue,
     pub detail: String,

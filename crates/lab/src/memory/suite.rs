@@ -1,4 +1,4 @@
-//! Phase 0 memory suite: full MonoAgens on LoCoMo and LongMemEval-S, resumable per
+//! Phase 0 memory suite: full MonoHarness on LoCoMo and LongMemEval-S, resumable per
 //! conversation/history, with a pilot gate and a memory-only report.
 
 use std::collections::BTreeMap;
@@ -7,12 +7,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use monoagens_core::CoreConfig;
-use monoagens_protocol::{
+use monoharness_core::CoreConfig;
+use monoharness_protocol::{
     CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash, OpaquePayload,
 };
-use monoagens_reason::embed::Embedder;
-use monoagens_reason::model::{ModelProvider, OpenAiModelConfig, OpenAiModelProvider};
+use monoharness_reason::embed::Embedder;
+use monoharness_reason::model::{ModelProvider, OpenAiModelConfig, OpenAiModelProvider};
 use serde::{Deserialize, Serialize};
 
 use crate::LabError;
@@ -22,7 +22,7 @@ use crate::datasets::framework::{
 };
 use crate::datasets::manifest::{DatasetsManifest, load_and_validate_manifest};
 use crate::datasets::ops::verify_manifest_entry;
-use crate::datasets::runner::{derive_monoagens_mode, resolve_manifest_path};
+use crate::datasets::runner::{derive_monoharness_mode, resolve_manifest_path};
 use crate::datasets::{LocomoConverter, LongMemEvalConverter};
 use crate::guard::CostGuard;
 use crate::memory::judge::{HttpJudgeClient, JudgeRunner};
@@ -48,7 +48,7 @@ use crate::sha256_hex;
 pub const MEMORY_HARNESS_VERSION: &str = "memory_harness_v2";
 /// Per-request model timeout for memory-suite calls (matches the provider timeout).
 pub const MEMORY_MODEL_TIMEOUT_MS: u64 = 600_000;
-/// Configured model output cap for every MonoAgens and judge call (`model.max_output_tokens`).
+/// Configured model output cap for every MonoHarness and judge call (`model.max_output_tokens`).
 pub const MEMORY_MAX_OUTPUT_TOKENS: u32 = 4096;
 
 /// Which portion of phase 0 to run.
@@ -87,7 +87,7 @@ pub struct MemorySuiteOptions {
     pub render_dry_run: bool,
     pub profile: Option<RunProfile>,
     pub max_cost_usd: Option<f64>,
-    /// Chat-completions endpoint of the metering proxy for MonoAgens.
+    /// Chat-completions endpoint of the metering proxy for MonoHarness.
     pub provider_endpoint: Option<String>,
     /// Chat-completions endpoint of the metering proxy for the judge.
     pub judge_endpoint: Option<String>,
@@ -733,7 +733,7 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
         cfg.output_limits = profile_limits.clone();
         cfg.output_limit_param = profile_limit_param.clone();
         cfg.profile_name = opts.profile.as_ref().map(|p| p.name.clone());
-        cfg.user_agent = Some(format!("monoagens-lab/{}", env!("CARGO_PKG_VERSION")));
+        cfg.user_agent = Some(format!("monoharness-lab/{}", env!("CARGO_PKG_VERSION")));
         cfg.max_retries = 0;
         cfg.default_timeout_ms = 600_000;
         Some(
@@ -769,7 +769,7 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
     let mut pilot_ids_by_dataset: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
     if opts.live || opts.render_dry_run {
-        let dry_config = monoagens_store::load_core_config_or_default(None)?.config;
+        let dry_config = monoharness_store::load_core_config_or_default(None)?.config;
         let mut dry_samples: Vec<(String, crate::datasets::ExternalItem)> = Vec::new();
         for (dataset_id, converter, instruction) in &datasets {
             if opts
@@ -913,7 +913,7 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
                 continue;
             }
             let attribution =
-                CallAttribution::new("monoagens", *dataset_id, item.item_id.clone(), "answer");
+                CallAttribution::new("monoharness", *dataset_id, item.item_id.clone(), "answer");
             executed_any = true;
             let exec = execute_external_item_with_embedder(
                 item,
@@ -1029,9 +1029,9 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
         let dataset_ledger_path = opts.run_dir.join("ledger.jsonl");
         let all_ledger_entries = read_ledger_entries(&dataset_ledger_path);
         let (ingest, _ingest_latencies) =
-            ledger_breakdown(&all_ledger_entries, "monoagens", dataset_id, Some("ingest"));
+            ledger_breakdown(&all_ledger_entries, "monoharness", dataset_id, Some("ingest"));
         let (answer, mut answer_latencies) =
-            ledger_breakdown(&all_ledger_entries, "monoagens", dataset_id, Some("answer"));
+            ledger_breakdown(&all_ledger_entries, "monoharness", dataset_id, Some("answer"));
         let (judge_usage, _) =
             ledger_breakdown(&all_ledger_entries, "judge", dataset_id, Some("judge"));
         let mut all_latencies = answer_latencies.clone();
@@ -1058,7 +1058,7 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
             "silence".to_owned(),
             BTreeMap::from([("silence_rate".to_owned(), score.silence_rate)]),
         );
-        let loaded_cfg = monoagens_store::LoadedCoreConfig::from_config(opts.core_config.clone())?;
+        let loaded_cfg = monoharness_store::LoadedCoreConfig::from_config(opts.core_config.clone())?;
         let pinned_revision = manifest
             .get(dataset_id)
             .map(|e| {
@@ -1070,7 +1070,7 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
             })
             .unwrap_or_default();
         let manifest_raw = fs::read(&manifest_path).unwrap_or_default();
-        let monoagens_mode = derive_monoagens_mode(
+        let monoharness_mode = derive_monoharness_mode(
             opts.live,
             provider.provider_name() != "scripted",
             Some("live"),
@@ -1086,7 +1086,7 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
                 .config
                 .expected_blake3
                 .as_ref()
-                .map(monoagens_core::blake3::to_hex),
+                .map(monoharness_core::blake3::to_hex),
             online_adaptation: loaded_cfg.config.online_adaptation,
             open_offset: 0,
             model_id: profile_model.clone(),
@@ -1120,7 +1120,7 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
             },
             cost_by_purpose: vec![
                 PurposeCost {
-                    purpose: monoagens_core::ModelPurpose::Reason,
+                    purpose: monoharness_core::ModelPurpose::Reason,
                     calls: usage.ingest.calls,
                     tokens_in: usage.ingest.uncached_input_tokens
                         + usage.ingest.cached_input_tokens,
@@ -1128,7 +1128,7 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
                     cost_usd: usage.ingest.list_cost_usd,
                 },
                 PurposeCost {
-                    purpose: monoagens_core::ModelPurpose::Classify,
+                    purpose: monoharness_core::ModelPurpose::Classify,
                     calls: usage.answer.calls,
                     tokens_in: usage.answer.uncached_input_tokens
                         + usage.answer.cached_input_tokens,
@@ -1137,7 +1137,7 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
                 },
             ],
             history_reasoning_mode: Some("live".to_owned()),
-            monoagens_mode: Some(monoagens_mode.to_owned()),
+            monoharness_mode: Some(monoharness_mode.to_owned()),
             dataset_provenance: Some(DatasetRunProvenance {
                 dataset_id: (*dataset_id).to_owned(),
                 pinned_revision,
@@ -1500,7 +1500,7 @@ pub fn validate_rendered_dry_run_request(
 pub fn run_render_dry_run_gate(
     samples: &[(String, &crate::datasets::ExternalItem)],
     run_dir: &Path,
-    config: &monoagens_core::CoreConfig,
+    config: &monoharness_core::CoreConfig,
     seed: u64,
 ) -> Result<Vec<PathBuf>, LabError> {
     run_render_dry_run_gate_with_embedder(samples, run_dir, config, seed, None)
@@ -1525,7 +1525,7 @@ impl ModelProvider for DryRunScriptedProvider {
     > {
         use std::sync::atomic::Ordering;
 
-        let raw = if request.purpose == monoagens_core::ModelPurpose::Classify {
+        let raw = if request.purpose == monoharness_core::ModelPurpose::Classify {
             serde_json::json!({
                 "protocol_version": {"major": 1, "minor": 0},
                 "label": "note",
@@ -1533,7 +1533,7 @@ impl ModelProvider for DryRunScriptedProvider {
                 "score": 0.0
             })
             .to_string()
-        } else if request.purpose == monoagens_core::ModelPurpose::Consolidate {
+        } else if request.purpose == monoharness_core::ModelPurpose::Consolidate {
             // A gist over the episode events listed in [TASK], so gist verification runs too.
             let user = request
                 .messages
@@ -1571,7 +1571,7 @@ impl ModelProvider for DryRunScriptedProvider {
                 }]
             })
             .to_string()
-        } else if request.purpose == monoagens_core::ModelPurpose::Reason
+        } else if request.purpose == monoharness_core::ModelPurpose::Reason
             && !self.opened_expectation.swap(true, Ordering::SeqCst)
         {
             serde_json::json!({
@@ -1605,7 +1605,7 @@ impl ModelProvider for DryRunScriptedProvider {
             .to_string()
         };
 
-        let output = if request.purpose == monoagens_core::ModelPurpose::Classify {
+        let output = if request.purpose == monoharness_core::ModelPurpose::Classify {
             let verdict = crate::reason_seam::parse_classification_verdict(&raw).map_err(|fw| {
                 crate::reason_seam::model::ModelCallFailure {
                     class: crate::reason_seam::model::ProviderFailureClass::InvalidOutput,
@@ -1682,7 +1682,7 @@ struct DryRunExample {
 pub fn run_render_dry_run_gate_with_embedder(
     samples: &[(String, &crate::datasets::ExternalItem)],
     run_dir: &Path,
-    config: &monoagens_core::CoreConfig,
+    config: &monoharness_core::CoreConfig,
     seed: u64,
     embedder: Option<&dyn Embedder>,
 ) -> Result<Vec<PathBuf>, LabError> {

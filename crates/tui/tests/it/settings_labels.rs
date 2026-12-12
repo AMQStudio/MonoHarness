@@ -3,12 +3,12 @@
 //! routing, live gateway snapshot sync, and `40x12`/`80x24` footer & backdrop integrity.
 
 use crossterm::event::{KeyCode, KeyModifiers};
-use monoagens_gateway::{ResolvedPaths, load_config_file};
-use monoagens_protocol::ActorId;
-use monoagens_tui::core::hitmap::HitMap;
-use monoagens_tui::core::theme::{ThemePalette, ThemePreset};
-use monoagens_tui::settings_runtime::SettingsEvent;
-use monoagens_tui::{
+use monoharness_gateway::{ResolvedPaths, load_config_file};
+use monoharness_protocol::ActorId;
+use monoharness_tui::core::hitmap::HitMap;
+use monoharness_tui::core::theme::{ThemePalette, ThemePreset};
+use monoharness_tui::settings_runtime::SettingsEvent;
+use monoharness_tui::{
     HitRegions, LocalChatStore, SecretsUiSummary, SettingsTab, TuiAppState, TuiPreferences,
 };
 use ratatui::buffer::Buffer;
@@ -25,11 +25,11 @@ fn make_state_with(dir: &TempDir, config: &str) -> TuiAppState {
     std::fs::create_dir_all(&cfg_dir).expect("create config dir");
     std::fs::create_dir_all(&data_dir).expect("create data dir");
     let paths = ResolvedPaths {
-        config_path: cfg_dir.join("monoagens.toml"),
+        config_path: cfg_dir.join("monoharness.toml"),
         secrets_path: cfg_dir.join("secrets.toml"),
         data_dir,
     };
-    std::fs::write(&paths.config_path, config).expect("write monoagens.toml");
+    std::fs::write(&paths.config_path, config).expect("write monoharness.toml");
     let cfg = load_config_file(&paths.config_path, &paths.secrets_path).expect("load config");
     TuiAppState::new(
         paths,
@@ -223,7 +223,7 @@ fn live_config_snapshot_and_mouse_scroll_and_tab_clicks_work_cleanly() {
 
     // Live ConfigLoaded snapshot updates Valve & RBAC without touching local disk.
     state.on_settings_event(SettingsEvent::ConfigLoaded(json!({
-        "path": "/remote/monoagens.toml",
+        "path": "/remote/monoharness.toml",
         "toml": "version = 1\n[valve]\nguest_access = true\nquiet_hours = true\n"
     })));
     assert!(state.gateway_cfg.valve.guest_access);
@@ -260,7 +260,7 @@ fn live_config_snapshot_and_mouse_scroll_and_tab_clicks_work_cleanly() {
         .find(|&x| {
             matches!(
                 hitmap.hit_test(x, tab_row),
-                Some(monoagens_tui::core::hitmap::HitTarget::Tab(7))
+                Some(monoharness_tui::core::hitmap::HitTarget::Tab(7))
             )
         })
         .expect("Runtime tab hit rect");
@@ -270,11 +270,11 @@ fn live_config_snapshot_and_mouse_scroll_and_tab_clicks_work_cleanly() {
 
 #[test]
 fn every_config_key_has_a_settings_row_editor_or_documented_exclusion() {
-    use monoagens_tui::settings::{RowsCtx, all_settings_rows};
-    use monoagens_tui::settings_fields::{schema_exclusions, tui_keys};
+    use monoharness_tui::settings::{RowsCtx, all_settings_rows};
+    use monoharness_tui::settings_fields::{schema_exclusions, tui_keys};
     let dir = TempDir::new().expect("temp dir");
     let state = make_state(&dir);
-    let providers: Vec<monoagens_tui::settings::ProviderSummary> = Vec::new();
+    let providers: Vec<monoharness_tui::settings::ProviderSummary> = Vec::new();
     let bindings = Vec::new();
     let ctx = RowsCtx {
         prefs: &state.prefs,
@@ -291,11 +291,11 @@ fn every_config_key_has_a_settings_row_editor_or_documented_exclusion() {
     };
     let row_ids: Vec<String> = all_settings_rows(&ctx).into_iter().map(|(_, r)| r.id).collect();
     let exclusions = schema_exclusions(&state.config_schema);
-    let mut keys: Vec<String> = monoagens_gateway::config_keys::CONFIG_KEYS
+    let mut keys: Vec<String> = monoharness_gateway::config_keys::CONFIG_KEYS
         .iter()
         .map(|k| (*k).to_owned())
         .collect();
-    keys.extend(monoagens_gateway::config_keys::SECRET_KEYS.iter().map(|k| (*k).to_owned()));
+    keys.extend(monoharness_gateway::config_keys::SECRET_KEYS.iter().map(|k| (*k).to_owned()));
     keys.extend(tui_keys());
 
     let mut missing = Vec::new();
@@ -331,7 +331,7 @@ fn patch_to_file_preserves_comments_writes_bak_and_keybindings_help_and_conv_pre
     let dir = TempDir::new().expect("temp dir");
     let mut state = make_state_with(&dir, "# user comment\nversion = 1\n");
 
-    monoagens_gateway::apply_config_patch_to_file(
+    monoharness_gateway::apply_config_patch_to_file(
         &state.paths.config_path,
         &state.paths.secrets_path,
         &json!({ "valve": { "quiet_hours": true } }),
@@ -343,7 +343,7 @@ fn patch_to_file_preserves_comments_writes_bak_and_keybindings_help_and_conv_pre
 
     // Invalid range is rejected cleanly without corrupting file.
     assert!(
-        monoagens_gateway::apply_config_patch_to_file(
+        monoharness_gateway::apply_config_patch_to_file(
             &state.paths.config_path,
             &state.paths.secrets_path,
             &json!({ "runtime": { "hook_timeout_ms": 999_999 } }),
@@ -454,7 +454,7 @@ fn two_tier_primary_advanced_toggle_and_plugin_tiers_work_via_keyboard_and_mouse
         for x in hit.settings_area.x..hit.settings_area.right() {
             if matches!(
                 hitmap.hit_test(x, y),
-                Some(monoagens_tui::core::hitmap::HitTarget::Button(id)) if id == "settings.toggle_advanced"
+                Some(monoharness_tui::core::hitmap::HitTarget::Button(id)) if id == "settings.toggle_advanced"
             ) {
                 btn_coord = Some((x, y));
                 break;
@@ -539,7 +539,7 @@ fn slash_search_and_ctrl_k_palette_auto_reveal_advanced_settings_and_render_appl
 
 #[test]
 fn typed_editors_and_dynamic_schema_descriptor_work_without_hand_coded_rows() {
-    use monoagens_gateway::{ApplyMode, SettingDescriptor, SettingKind, SettingTier};
+    use monoharness_gateway::{ApplyMode, SettingDescriptor, SettingKind, SettingTier};
     let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("temp dir");
     let mut state = make_state(&dir);
 
@@ -596,13 +596,13 @@ fn typed_editors_and_dynamic_schema_descriptor_work_without_hand_coded_rows() {
     state.handle_key_event(key_press(KeyCode::Esc, KeyModifiers::NONE));
 
     // 5. Guided plugin install uses unified Gateway build_hint when binary is missing.
-    state.config_schema.plugin_presets.push(monoagens_gateway::PluginPreset {
+    state.config_schema.plugin_presets.push(monoharness_gateway::PluginPreset {
         id: "missing-test-plugin".to_owned(),
         display_name: "Missing Test".to_owned(),
         description: "Test preset".to_owned(),
-        kind: monoagens_gateway::PluginKind::Capability,
-        tier: monoagens_gateway::PluginTier::Production,
-        binary: "definitely-nonexistent-monoagens-bin".to_owned(),
+        kind: monoharness_gateway::PluginKind::Capability,
+        tier: monoharness_gateway::PluginTier::Production,
+        binary: "definitely-nonexistent-monoharness-bin".to_owned(),
         default_args: Vec::new(),
         dependencies: Vec::new(),
         optional_dependencies: Vec::new(),
@@ -677,7 +677,7 @@ fn offline_gateway_locks_runtime_tabs_and_keeps_appearance_and_providers_editabl
         assert!(toast.text.contains("Gateway offline"), "{toast:?}");
     }
 
-    // 4. Config error unlocks runtime tabs so malformed monoagens.toml can still be repaired.
+    // 4. Config error unlocks runtime tabs so malformed monoharness.toml can still be repaired.
     state.set_config_error("bad value".to_owned(), Some("soul.language".to_owned()));
     assert!(!state.is_runtime_settings_locked());
     state.open_settings_row(SettingsTab::SoulBrain, "soul.language");

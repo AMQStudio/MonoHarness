@@ -1,17 +1,17 @@
 use std::collections::BTreeMap;
 
-use monoagens_gateway::{
+use monoharness_gateway::{
     ConfigError, CueRecorder, DiagnosticSink, GatewayConfig, GatewayOptions, GatewayRuntime,
     GatewaySeams, HEURISTIC_MERGE_ENABLED, HEURISTIC_MERGE_THRESHOLD_MU, IdentityError,
     IdentityResolver, IdentitySeam, OWNER_ESCALATION_GUARD, PersonAccountConfig,
     PersonMappingConfig, VirtualClock, canonical_kappa, derive_per_actor_id, parse_config_str,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, Audience, BodyDiscoverParams, BodyDiscoverResult, BodyId, CURRENT_PROTOCOL_VERSION,
     OpaquePayload, Percept, PerceptEmitParams, PlaceId, Time, Waist2Headers, Waist2Method,
     Waist2Request, Waist2Response,
 };
-use monoagens_reason::{ProviderSecrets, ScriptedModelProvider};
+use monoharness_reason::{ProviderSecrets, ScriptedModelProvider};
 use proptest::prelude::*;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -76,7 +76,7 @@ fn colon_dot_empty_adversarial_pairs_never_collide() {
 #[test]
 fn config_person_precedence_and_invariant_locks() {
     let tmp = TempDir::new().unwrap();
-    let cfg_path = tmp.path().join("monoagens.toml");
+    let cfg_path = tmp.path().join("monoharness.toml");
     let sec_path = tmp.path().join("secrets.toml");
 
     // Heuristic merge = true MUST be rejected.
@@ -334,7 +334,7 @@ async fn gateway_waist2_percept_emit_resolves_canonical_kappa_actors() {
     let clock = std::sync::Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
     let secrets = ProviderSecrets::default();
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = monoagens_gateway::ModelProviderKind::Scripted;
+    cfg.model.provider = monoharness_gateway::ModelProviderKind::Scripted;
     cfg.persons.push(PersonMappingConfig {
         actor_id: ActorId::new("per_owner"),
         name: None,
@@ -356,9 +356,9 @@ async fn gateway_waist2_percept_emit_resolves_canonical_kappa_actors() {
     let rt = GatewayRuntime::start(
         cfg,
         &secrets,
-        || Ok(monoagens_core::MemStore::new()),
-        monoagens_core::CoreConfig::default(),
-        monoagens_core::NoopDoors,
+        || Ok(monoharness_core::MemStore::new()),
+        monoharness_core::CoreConfig::default(),
+        monoharness_core::NoopDoors,
         GatewayOptions {
             clock: clock.clone(),
             provider: Some(std::sync::Arc::new(ScriptedModelProvider::new())),
@@ -415,7 +415,7 @@ async fn gateway_waist2_percept_emit_resolves_canonical_kappa_actors() {
                         Waist2Method::BodyShutdown => {
                             let resp = serde_json::to_string(&Waist2Response::ok(
                                 req.id,
-                                monoagens_protocol::BodyShutdownResult { accepted: true },
+                                monoharness_protocol::BodyShutdownResult { accepted: true },
                             )).unwrap();
                             let _ = body_write.write_all(resp.as_bytes()).await;
                             let _ = body_write.write_all(b"\n").await;
@@ -444,7 +444,7 @@ async fn gateway_waist2_percept_emit_resolves_canonical_kappa_actors() {
             OpaquePayload::from_bytes(b"hello"),
         );
         let req = Waist2Request::new(
-            Some(monoagens_protocol::RpcId::Int(rpc_id)),
+            Some(monoharness_protocol::RpcId::Int(rpc_id)),
             Waist2Method::PerceptEmit,
             PerceptEmitParams::from_percept(Waist2Headers::new(format!("p-{rpc_id}")), p),
         );
@@ -455,7 +455,7 @@ async fn gateway_waist2_percept_emit_resolves_canonical_kappa_actors() {
         let evs = handle.read_events().await.unwrap();
         let percepts: Vec<_> = evs
             .iter()
-            .filter(|e| e.kind == monoagens_core::EventKind::Percept)
+            .filter(|e| e.kind == monoharness_core::EventKind::Percept)
             .collect();
         if percepts.len() == 2 {
             // An unregistered sender is a guest and keeps its own account id.
@@ -478,8 +478,8 @@ async fn gateway_waist2_percept_emit_resolves_canonical_kappa_actors() {
 
 #[tokio::test]
 async fn linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from_guests() {
-    use monoagens_protocol::Taint;
-    use monoagens_reason::{
+    use monoharness_protocol::Taint;
+    use monoharness_reason::{
         ModelCallFailure, ModelCallSuccess, ModelProvider, ModelRequest, ScriptedReply, TokenUsage,
     };
     use serde_json::json;
@@ -530,7 +530,7 @@ async fn linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from
     }
 
     async fn spawn_mock_chat_body(
-        handle: &monoagens_gateway::GatewayHandle,
+        handle: &monoharness_gateway::GatewayHandle,
         body_id: &str,
         place: &str,
     ) -> (
@@ -582,7 +582,7 @@ async fn linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from
                             Waist2Method::BodyShutdown => {
                                 let resp = serde_json::to_string(&Waist2Response::ok(
                                     req.id,
-                                    monoagens_protocol::BodyShutdownResult { accepted: true },
+                                    monoharness_protocol::BodyShutdownResult { accepted: true },
                                 ))
                                 .unwrap();
                                 let _ = body_write.write_all(resp.as_bytes()).await;
@@ -604,7 +604,7 @@ async fn linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from
     }
 
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = monoagens_gateway::ModelProviderKind::Scripted;
+    cfg.model.provider = monoharness_gateway::ModelProviderKind::Scripted;
     cfg.runtime.burst_debounce_ms = 0;
     cfg.persons = vec![PersonMappingConfig {
         actor_id: ActorId::new("per_owner"),
@@ -638,9 +638,9 @@ async fn linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from
     let rt = GatewayRuntime::start(
         cfg,
         &secrets,
-        || Ok(monoagens_core::MemStore::new()),
-        monoagens_core::CoreConfig::default(),
-        monoagens_core::NoopDoors,
+        || Ok(monoharness_core::MemStore::new()),
+        monoharness_core::CoreConfig::default(),
+        monoharness_core::NoopDoors,
         GatewayOptions {
             clock: clock.clone(),
             provider: Some(provider),
@@ -671,7 +671,7 @@ async fn linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from
     wa_p.taint = Taint::Trusted;
     wa_p.addressees = vec![ActorId::new("soul")];
     let wa_req = Waist2Request::new(
-        Some(monoagens_protocol::RpcId::Int(1)),
+        Some(monoharness_protocol::RpcId::Int(1)),
         Waist2Method::PerceptEmit,
         PerceptEmitParams::from_percept(Waist2Headers::new("wa-name-1"), wa_p),
     );
@@ -696,7 +696,7 @@ async fn linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from
     tg_p.taint = Taint::Trusted;
     tg_p.addressees = vec![ActorId::new("soul")];
     let tg_req = Waist2Request::new(
-        Some(monoagens_protocol::RpcId::Int(2)),
+        Some(monoharness_protocol::RpcId::Int(2)),
         Waist2Method::PerceptEmit,
         PerceptEmitParams::from_percept(Waist2Headers::new("tg-ask-1"), tg_p),
     );
@@ -726,7 +726,7 @@ async fn linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from
     guest_p.taint = Taint::Trusted;
     guest_p.addressees = vec![ActorId::new("soul")];
     let guest_req = Waist2Request::new(
-        Some(monoagens_protocol::RpcId::Int(3)),
+        Some(monoharness_protocol::RpcId::Int(3)),
         Waist2Method::PerceptEmit,
         PerceptEmitParams::from_percept(Waist2Headers::new("tg-guest-1"), guest_p),
     );
@@ -754,14 +754,14 @@ async fn linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from
 
 #[tokio::test]
 async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_commands() {
-    use monoagens_protocol::{
+    use monoharness_protocol::{
         ActionExecuteParams, ActionExecuteResult, CapabilityDescriptor, CapabilityFlags,
         CapabilityId, CapabilitySchemaHash, OriginActor, Taint,
     };
-    use monoagens_reason::{
+    use monoharness_reason::{
         ModelCallFailure, ModelCallSuccess, ModelProvider, ModelRequest, ScriptedReply, TokenUsage,
     };
-    use monoagens_valve::{RbacConfig, RoleDefinition, RoleTier};
+    use monoharness_valve::{RbacConfig, RoleDefinition, RoleTier};
     use serde_json::json;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -808,7 +808,7 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
     }
 
     async fn spawn_custom_body(
-        handle: &monoagens_gateway::GatewayHandle,
+        handle: &monoharness_gateway::GatewayHandle,
         body_id: &str,
         display_name: &str,
         place: &str,
@@ -896,7 +896,7 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
                             Waist2Method::BodyShutdown => {
                                 let resp = serde_json::to_string(&Waist2Response::ok(
                                     req.id,
-                                    monoagens_protocol::BodyShutdownResult { accepted: true },
+                                    monoharness_protocol::BodyShutdownResult { accepted: true },
                                 ))
                                 .unwrap();
                                 let _ = body_write.write_all(resp.as_bytes()).await;
@@ -944,7 +944,7 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
     cfg.soul.name = "Mono".to_owned();
     cfg.soul.language = "id".to_owned();
     cfg.soul.timezone = "Asia/Jakarta".to_owned();
-    cfg.model.provider = monoagens_gateway::ModelProviderKind::Scripted;
+    cfg.model.provider = monoharness_gateway::ModelProviderKind::Scripted;
     cfg.model.model = "gpt-4o-mini".to_owned();
     cfg.runtime.burst_debounce_ms = 0;
     cfg.persons = vec![PersonMappingConfig {
@@ -996,9 +996,9 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
     let rt = GatewayRuntime::start(
         cfg,
         &secrets,
-        || Ok(monoagens_core::MemStore::new()),
-        monoagens_core::CoreConfig::default(),
-        monoagens_core::NoopDoors,
+        || Ok(monoharness_core::MemStore::new()),
+        monoharness_core::CoreConfig::default(),
+        monoharness_core::NoopDoors,
         GatewayOptions {
             clock: clock.clone(),
             provider: Some(provider),
@@ -1027,7 +1027,7 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
     mx_p.taint = Taint::Trusted;
     mx_p.addressees = vec![ActorId::new("soul")];
     let mx_req = Waist2Request::new(
-        Some(monoagens_protocol::RpcId::Int(10)),
+        Some(monoharness_protocol::RpcId::Int(10)),
         Waist2Method::PerceptEmit,
         PerceptEmitParams::from_percept(Waist2Headers::new("mx-fact-1"), mx_p),
     );
@@ -1052,7 +1052,7 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
     ch_p.taint = Taint::Trusted;
     ch_p.addressees = vec![ActorId::new("soul")];
     let ch_req = Waist2Request::new(
-        Some(monoagens_protocol::RpcId::Int(11)),
+        Some(monoharness_protocol::RpcId::Int(11)),
         Waist2Method::PerceptEmit,
         PerceptEmitParams::from_percept(Waist2Headers::new("ch-ask-1"), ch_p),
     );
@@ -1109,7 +1109,7 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
     guest_p.taint = Taint::Trusted;
     guest_p.addressees = vec![ActorId::new("soul")];
     let guest_req = Waist2Request::new(
-        Some(monoagens_protocol::RpcId::Int(12)),
+        Some(monoharness_protocol::RpcId::Int(12)),
         Waist2Method::PerceptEmit,
         PerceptEmitParams::from_percept(Waist2Headers::new("ch-guest-1"), guest_p),
     );
@@ -1143,7 +1143,7 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
         );
         p.origin_actor = Some(OriginActor::new(ActorId::new(actor)));
         let req = Waist2Request::new(
-            Some(monoagens_protocol::RpcId::Int(rpc_id)),
+            Some(monoharness_protocol::RpcId::Int(rpc_id)),
             Waist2Method::PerceptEmit,
             PerceptEmitParams::from_percept(Waist2Headers::new(header_id), p),
         );
@@ -1209,7 +1209,7 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn live_links_initiate_verify_and_unlink_update_inbound_percept_resolution_without_restart() {
-    use monoagens_gateway::{
+    use monoharness_gateway::{
         GatewayOwner, OwnerMode, OwnerParams, PluginEnvContext, PluginSupervisor, RestartPolicy,
         RunLog,
     };
@@ -1222,7 +1222,7 @@ async fn live_links_initiate_verify_and_unlink_update_inbound_percept_resolution
         data_dir: Some(tmp.path().to_path_buf()),
         ..GatewayConfig::default()
     };
-    cfg.model.provider = monoagens_gateway::ModelProviderKind::Scripted;
+    cfg.model.provider = monoharness_gateway::ModelProviderKind::Scripted;
     cfg.runtime.burst_debounce_ms = 0;
     cfg.persons = vec![
         PersonMappingConfig {
@@ -1252,9 +1252,9 @@ async fn live_links_initiate_verify_and_unlink_update_inbound_percept_resolution
     let rt = GatewayRuntime::start(
         cfg.clone(),
         &secrets,
-        || Ok(monoagens_core::MemStore::new()),
-        monoagens_core::CoreConfig::default(),
-        monoagens_core::NoopDoors,
+        || Ok(monoharness_core::MemStore::new()),
+        monoharness_core::CoreConfig::default(),
+        monoharness_core::NoopDoors,
         GatewayOptions {
             clock: clock.clone(),
             provider: Some(Arc::new(ScriptedModelProvider::new())),
@@ -1286,7 +1286,7 @@ async fn live_links_initiate_verify_and_unlink_update_inbound_percept_resolution
         runlog,
         mode: OwnerMode::Serve,
         config: cfg,
-        config_path: tmp.path().join("monoagens.toml"),
+        config_path: tmp.path().join("monoharness.toml"),
         secrets_path: tmp.path().join("secrets.toml"),
         data_dir: tmp.path().to_path_buf(),
         owner_actor: ActorId::new("per_owner"),
@@ -1336,7 +1336,7 @@ async fn live_links_initiate_verify_and_unlink_update_inbound_percept_resolution
                         Waist2Method::BodyShutdown => {
                             let resp = serde_json::to_string(&Waist2Response::ok(
                                 req.id,
-                                monoagens_protocol::BodyShutdownResult { accepted: true },
+                                monoharness_protocol::BodyShutdownResult { accepted: true },
                             ))
                             .unwrap();
                             let _ = body_write.write_all(resp.as_bytes()).await;
@@ -1364,7 +1364,7 @@ async fn live_links_initiate_verify_and_unlink_update_inbound_percept_resolution
             OpaquePayload::from_bytes(body),
         );
         let req = Waist2Request::new(
-            Some(monoagens_protocol::RpcId::Int(rpc_id)),
+            Some(monoharness_protocol::RpcId::Int(rpc_id)),
             Waist2Method::PerceptEmit,
             PerceptEmitParams::from_percept(Waist2Headers::new(format!("live-link-{rpc_id}")), p),
         );
@@ -1378,7 +1378,7 @@ async fn live_links_initiate_verify_and_unlink_update_inbound_percept_resolution
                 let evs = h.read_events().await.unwrap();
                 let ps: Vec<_> = evs
                     .into_iter()
-                    .filter(|e| e.kind == monoagens_core::EventKind::Percept)
+                    .filter(|e| e.kind == monoharness_core::EventKind::Percept)
                     .collect();
                 if ps.len() >= want {
                     return ps;
@@ -1395,7 +1395,7 @@ async fn live_links_initiate_verify_and_unlink_update_inbound_percept_resolution
     assert_ne!(ps[0].actor, ActorId::new("per_alice"));
 
     // 2. Link (body-tg, alice@tg) -> (body-wa, alice@wa) via live governance RPCs without restart.
-    let issued = monoagens_gateway::governance::governance_call(
+    let issued = monoharness_gateway::governance::governance_call(
         &owner,
         "links.initiate",
         &json!({
@@ -1407,7 +1407,7 @@ async fn live_links_initiate_verify_and_unlink_update_inbound_percept_resolution
     )
     .await
     .expect("links.initiate");
-    let verified = monoagens_gateway::governance::governance_call(
+    let verified = monoharness_gateway::governance::governance_call(
         &owner,
         "links.verify",
         &json!({
@@ -1428,7 +1428,7 @@ async fn live_links_initiate_verify_and_unlink_update_inbound_percept_resolution
     assert_eq!(ps[1].actor, ActorId::new("per_alice"));
 
     // 4. Unlink via governance RPC immediately revokes resolution on the next inbound percept.
-    monoagens_gateway::governance::governance_call(
+    monoharness_gateway::governance::governance_call(
         &owner,
         "links.unlink",
         &json!({

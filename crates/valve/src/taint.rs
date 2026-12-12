@@ -1,19 +1,19 @@
-//! Three-door taint quarantine (`R-43`) sharing `monoagens_protocol::Taint` min-trust join.
+//! Three-door taint quarantine (`R-43`) sharing `monoharness_protocol::Taint` min-trust join.
 
-use monoagens_core::ContextPlan;
-use monoagens_protocol::{Action, Audience, Taint};
+use monoharness_core::ContextPlan;
+use monoharness_protocol::{Action, Audience, Taint};
 
 use crate::approvals::RiskTier;
 use crate::snapshot::{MemoryWriteRequest, ValveSnapshot};
 
 /// Shared compaction/write minimum-trust taint join delegating directly to
-/// [`monoagens_protocol::Taint::join_min`].
+/// [`monoharness_protocol::Taint::join_min`].
 #[must_use]
 pub fn join_compaction_taint(items: impl IntoIterator<Item = Taint>) -> Taint {
     Taint::join_min(items)
 }
 
-/// Shared monotonic taint combination delegating directly to [`monoagens_protocol::Taint::combine`].
+/// Shared monotonic taint combination delegating directly to [`monoharness_protocol::Taint::combine`].
 #[must_use]
 pub fn combine_taint(a: Taint, b: Taint) -> Taint {
     a.combine(b)

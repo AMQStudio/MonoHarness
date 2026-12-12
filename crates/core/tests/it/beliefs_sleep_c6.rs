@@ -1,11 +1,11 @@
 use std::collections::BTreeSet;
 
-use monoagens_core::{
+use monoharness_core::{
     Core, CoreConfig, Effect, EpisodeBook, EpisodeState, EventDetail, EventKind, EventRecord,
     Input, MemStore, MemoryBasis, MemoryEntry, ModelPurpose, NoopDoors, NumericFeatures,
     RecallQuery, ReplayMode, Store,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorFacts, ActorId, Audience, CURRENT_PROTOCOL_VERSION, ClassificationVerdict,
     ConsolidateOutput, DomainId, EmbeddingTag, EventId, OpaquePayload, OriginActor, Percept,
     PlaceId, TaggedEmbedding, Taint, ThoughtAct, Time, VisibleScope,
@@ -599,7 +599,7 @@ fn verbatim_vs_gist_supersession_and_min_trust_taint() {
         .expect("post-sleep gist verification classify effect");
     let gist_id = verify_plan.trigger_event_id.expect("gist trigger");
     match &verify_plan.sections.task {
-        Some(monoagens_core::ModelTask::GistFaithful { sources }) => {
+        Some(monoharness_core::ModelTask::GistFaithful { sources }) => {
             assert_eq!(
                 sources.iter().map(|s| s.event_id).collect::<Vec<_>>(),
                 vec![Some(wake_id)]
@@ -1011,7 +1011,7 @@ fn episode_merge_guards_preserve_people_and_place_boundaries() {
     let same_vec = vec![vec_emb([1.0, 0.0, 0.0, 0.0])];
 
     book.admit_event(
-        monoagens_core::EpisodeAdmitParams {
+        monoharness_core::EpisodeAdmitParams {
             event_id: EventId::new(1),
             place: &PlaceId::new("room1"),
             timestamp_ms: Time::from_millis(1_000),
@@ -1027,7 +1027,7 @@ fn episode_merge_guards_preserve_people_and_place_boundaries() {
 
     // Different people in same place and adjacent time -> refused.
     book.admit_event(
-        monoagens_core::EpisodeAdmitParams {
+        monoharness_core::EpisodeAdmitParams {
             event_id: EventId::new(2),
             place: &PlaceId::new("room1"),
             timestamp_ms: Time::from_millis(2_000),
@@ -1043,7 +1043,7 @@ fn episode_merge_guards_preserve_people_and_place_boundaries() {
 
     // Different place, same people, adjacent time -> refused.
     book.admit_event(
-        monoagens_core::EpisodeAdmitParams {
+        monoharness_core::EpisodeAdmitParams {
             event_id: EventId::new(3),
             place: &PlaceId::new("room2"),
             timestamp_ms: Time::from_millis(2_500),
@@ -1060,7 +1060,7 @@ fn episode_merge_guards_preserve_people_and_place_boundaries() {
     // Same place, same people, adjacent time -> merges!
     book.active_by_place.remove(&PlaceId::new("room1"));
     book.admit_event(
-        monoagens_core::EpisodeAdmitParams {
+        monoharness_core::EpisodeAdmitParams {
             event_id: EventId::new(4),
             place: &PlaceId::new("room1"),
             timestamp_ms: Time::from_millis(3_000),

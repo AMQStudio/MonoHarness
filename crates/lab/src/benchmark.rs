@@ -5,11 +5,11 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use monoagens_core::{
+use monoharness_core::{
     CapabilityCatalogEntry, Core, CoreConfig, MemStore, NoopDoors, Store, ToolSelectionBudget,
     select_tools_for_context,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, Audience, CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash,
     OpaquePayload, Percept, PlaceId, Time, VisibleScope,
 };
@@ -69,7 +69,7 @@ pub struct ToolRagScalePoint {
     pub schema_token_savings_ratio: f64,
 }
 
-/// Output of `monoagens-lab benchmark`.
+/// Output of `monoharness-lab benchmark`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BenchmarkSuiteReport {
     pub suite: String,
@@ -528,7 +528,7 @@ pub fn run_arm_t_restart_parity_check(config: &CoreConfig) -> Result<bool, LabEr
         None,
     )?;
     let _ = core1.step(
-        monoagens_core::Input::Percept(Box::new(p1.clone())),
+        monoharness_core::Input::Percept(Box::new(p1.clone())),
         Time::from_millis(1_000),
         &mut doors,
     )?;
@@ -538,7 +538,7 @@ pub fn run_arm_t_restart_parity_check(config: &CoreConfig) -> Result<bool, LabEr
     for rec in events_pre {
         mem_reopen.append(rec)?;
     }
-    monoagens_core::Store::snapshot(&mut mem_reopen, ckpt)?;
+    monoharness_core::Store::snapshot(&mut mem_reopen, ckpt)?;
 
     let mut core2 = Core::open(
         mem_reopen,
@@ -558,14 +558,14 @@ pub fn run_arm_t_restart_parity_check(config: &CoreConfig) -> Result<bool, LabEr
     p2.addressees = vec![soul.clone()];
     p2.named = vec![soul];
     let eff2 = core2.step(
-        monoagens_core::Input::Percept(Box::new(p2)),
+        monoharness_core::Input::Percept(Box::new(p2)),
         Time::from_millis(2_000),
         &mut doors,
     )?;
     Ok(!eff2.is_empty())
 }
 
-/// Runs `monoagens-lab benchmark` for `suite` (`standard` or `in_tree_only`),
+/// Runs `monoharness-lab benchmark` for `suite` (`standard` or `in_tree_only`),
 /// strictly failing non-zero when external datasets are absent or unverified for `standard`.
 pub fn run_benchmark_suite(
     suite: &str,
@@ -583,7 +583,7 @@ pub fn run_benchmark_suite(
     )
 }
 
-/// Runs `monoagens-lab benchmark` with full manifest, `--only`, `--live --max-cost-usd`,
+/// Runs `monoharness-lab benchmark` with full manifest, `--only`, `--live --max-cost-usd`,
 /// judge routing, and scorecard Pareto support.
 pub fn run_benchmark_suite_with_options(
     suite: &str,

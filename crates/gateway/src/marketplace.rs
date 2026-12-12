@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use monoagens_protocol::ProtocolVersion;
+use monoharness_protocol::ProtocolVersion;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -451,7 +451,7 @@ pub fn official_catalog() -> Result<OfficialCatalog, MarketplaceError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use monoagens_protocol::CURRENT_PROTOCOL_VERSION;
+    use monoharness_protocol::CURRENT_PROTOCOL_VERSION;
 
     fn shipped() -> OfficialCatalog {
         official_catalog().expect("shipped catalog parses and validates")

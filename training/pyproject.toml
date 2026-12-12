@@ -1,7 +1,7 @@
 [project]
-name = "monoagens-train"
+name = "monoharness-train"
 version = "0.1.0"
-description = "Offline PyTorch training, calibration, and safetensors export for MonoAgens Neural Cognitive Controller"
+description = "Offline PyTorch training, calibration, and safetensors export for MonoHarness Neural Cognitive Controller"
 requires-python = ">=3.12,<3.14"
 dependencies = [
     "torch>=2.10",
@@ -43,7 +43,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/monoagens_train"]
+packages = ["src/monoharness_train"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

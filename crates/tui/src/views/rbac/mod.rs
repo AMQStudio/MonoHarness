@@ -8,7 +8,7 @@ pub mod matrix;
 use std::cell::Cell;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use monoagens_valve::rbac::RbacConfig;
+use monoharness_valve::rbac::RbacConfig;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use serde_json::{Value, json};

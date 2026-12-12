@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 
-use monoagens_core::{ContextPlan, DoorDecision, Doors, LogSeq};
-use monoagens_protocol::{
+use monoharness_core::{ContextPlan, DoorDecision, Doors, LogSeq};
+use monoharness_protocol::{
     Action, ActionId, ActorId, Audience, CapabilityDescriptor, CapabilityFlags, CapabilityId,
     CapabilitySchemaHash, EventId, OpaquePayload, OriginActor, PlaceId, Taint, Time, VisibleScope,
 };
-use monoagens_valve::{
+use monoharness_valve::{
     ApprovalMode, AttestedPlacePresence, PlaceAccessRule, RbacConfig, RbacDecision, RoleDefinition,
     RoleTier, Valve, ValveConfig, ValveMode, ValveReasonTag, ValveSnapshot, matches_pattern,
 };
@@ -720,7 +720,7 @@ fn rbac_allow_bypasses_spurious_taint_and_r2_holds_and_taint_resets_per_turn() {
     let mut valve = Valve::with_default_policies(cfg, snap).expect("valve");
 
     // 1. Untrusted external-adapter percept from owner -> RBAC Allow executes workspace.write & workspace.run cleanly.
-    let mut untrusted_percept = monoagens_protocol::Percept::minimal(
+    let mut untrusted_percept = monoharness_protocol::Percept::minimal(
         owner.clone(),
         PlaceId::new("room:main"),
         Audience::new([owner.clone()]),

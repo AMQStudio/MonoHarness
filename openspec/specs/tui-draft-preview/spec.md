@@ -24,7 +24,7 @@ The final `chat.speak` SHALL be delivered only after the full structured output 
 Previews SHALL NOT be recorded as events, SHALL NOT enter the input queue and SHALL NOT influence any decision.
 
 #### Scenario: Replay is unchanged
-- **WHEN** a streamed turn is recorded and replayed with `monoagens replay`
+- **WHEN** a streamed turn is recorded and replayed with `monoharness replay`
 - **THEN** the event log has no preview entries and replay reports identical decisions to a non-streamed run.
 
 ### Requirement: Draft Bubble Resolves to the Real Outcome

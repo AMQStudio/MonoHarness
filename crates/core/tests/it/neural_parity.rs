@@ -1,8 +1,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-use monoagens_core::blake3;
-use monoagens_core::neural::{NeuralModel, forward_step_with_actor};
+use monoharness_core::blake3;
+use monoharness_core::neural::{NeuralModel, forward_step_with_actor};
 use serde::Deserialize;
 
 #[derive(Deserialize)]

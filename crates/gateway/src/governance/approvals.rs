@@ -1,15 +1,15 @@
-//! Pending approvals: the single implementation behind `monoagens approvals list` and the
+//! Pending approvals: the single implementation behind `monoharness approvals list` and the
 //! admin method `approvals.list` (the TUI `/approvals` panel). Pending holds are rebuilt by
 //! replaying the event log into an [`ApprovalManager`], exactly as the CLI always did.
 
 use std::collections::BTreeMap;
 
-use monoagens_core::{EventDetail, EventRecord};
-use monoagens_protocol::{
+use monoharness_core::{EventDetail, EventRecord};
+use monoharness_protocol::{
     Action, ActionCanonicalInput, ActorId, Audience, HAct, OpaquePayload, OriginActor, PlaceId,
     Taint,
 };
-use monoagens_valve::{
+use monoharness_valve::{
     ApprovalManager, ValveConfig, ValveMode, canonical_json_bytes, compute_h_act,
 };
 use serde::{Deserialize, Serialize};
@@ -160,18 +160,18 @@ pub fn build_valve_config(cfg: &GatewayConfig) -> ValveConfig {
     }
 }
 
-/// Builds the initial [`monoagens_valve::ValveSnapshot`] for `cfg`, seeding the owner actor,
+/// Builds the initial [`monoharness_valve::ValveSnapshot`] for `cfg`, seeding the owner actor,
 /// all configured `[[person]]` actors, and their `recipient_timezones` from `cfg.soul.timezone`.
 #[must_use]
 pub fn build_valve_snapshot(
     cfg: &GatewayConfig,
     owner_actor: &ActorId,
-    now: monoagens_protocol::Time,
-) -> monoagens_valve::ValveSnapshot {
-    let mut snapshot = monoagens_valve::ValveSnapshot {
+    now: monoharness_protocol::Time,
+) -> monoharness_valve::ValveSnapshot {
+    let mut snapshot = monoharness_valve::ValveSnapshot {
         owner_actor_id: Some(owner_actor.clone()),
         t_now: now,
-        ..monoagens_valve::ValveSnapshot::default()
+        ..monoharness_valve::ValveSnapshot::default()
     };
     let tz = cfg.soul.timezone.trim();
     snapshot.known_actors.insert(owner_actor.clone());
@@ -238,7 +238,7 @@ pub fn pending_approvals_with_router(
             .pending_action(aid)
             .cloned()
             .unwrap_or_else(|| Action {
-                protocol_version: monoagens_protocol::CURRENT_PROTOCOL_VERSION,
+                protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
                 action_id: pending.action_id.clone(),
                 capability_id: pending.capability_id.clone(),
                 places: pending.places.clone(),

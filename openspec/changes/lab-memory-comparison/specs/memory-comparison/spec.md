@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Measures how well the full MonoAgens remembers, and at what token cost, on public memory
+Measures how well the full MonoHarness remembers, and at what token cost, on public memory
 benchmarks under the Lab's own fair standard: first alone as a baseline, later head-to-head
 against dedicated memory frameworks, in one memory-only report.
 
@@ -17,15 +17,15 @@ scores published by others beside the Lab's scores.
 - **WHEN** the ledger of any memory suite run is read
 - **THEN** every participant and judge call shows model `deepseek-v4.1-flash` and effort `high`, and the report contains no externally published score
 
-### Requirement: Phase 0 measures the full MonoAgens alone
-Phase 0 SHALL run only the full MonoAgens (as the `lab-datasets` full-MonoAgens rule defines it),
+### Requirement: Phase 0 measures the full MonoHarness alone
+Phase 0 SHALL run only the full MonoHarness (as the `lab-datasets` full-MonoHarness rule defines it),
 once, on all 10 LoCoMo conversations and all 500 LongMemEval-S questions, from the current code.
-Its run record SHALL state `development_exposure = "none"` per benchmark, meaning no MonoAgens
+Its run record SHALL state `development_exposure = "none"` per benchmark, meaning no MonoHarness
 change was informed by either benchmark, and any later run SHALL record its exposure.
 
 #### Scenario: Reading the phase 0 report
 - **WHEN** phase 0 completes
-- **THEN** the report shows MonoAgens' scores per LoCoMo category and per LongMemEval-S question type, its token use, and `development_exposure = "none"`
+- **THEN** the report shows MonoHarness' scores per LoCoMo category and per LongMemEval-S question type, its token use, and `development_exposure = "none"`
 
 ### Requirement: Every run starts with a pilot and an owner gate
 Every phase SHALL start with a pilot and stop: for phase 0, one LoCoMo conversation and 20
@@ -62,12 +62,12 @@ judge model, profile and prompt version SHALL be recorded; intervals are cluster
 - **THEN** each participant shows F1 and `judge_acc` for categories 1–4 with 95 % intervals and category 5 separately
 
 #### Scenario: The soul stays silent on a question
-- **WHEN** the full MonoAgens dispatches no answer to a question
+- **WHEN** the full MonoHarness dispatches no answer to a question
 - **THEN** the empty answer is judged as given and counted in a reported silence rate
 
 ### Requirement: Head-to-head runs only dedicated memory frameworks under parity
 Head-to-head SHALL start only after the owner's decision. It SHALL run exactly the full
-MonoAgens, Mem0, Letta, Zep/Graphiti and LangMem, with the same items in the same order and the
+MonoHarness, Mem0, Letta, Zep/Graphiti and LangMem, with the same items in the same order and the
 same answer-format instruction; each stores and recalls memories its own way. It SHALL NOT run a
 full-transcript, no-memory or any substitute arm. A framework that cannot run under parity SHALL
 be reported as a gap with its reason.

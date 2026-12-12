@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use monoagens_core::DoorDecision;
-use monoagens_protocol::{AttachmentHandle, Audience, EventId, ModalitySlot, Time, VisibleScope};
+use monoharness_core::DoorDecision;
+use monoharness_protocol::{AttachmentHandle, Audience, EventId, ModalitySlot, Time, VisibleScope};
 
 /// Typed errors produced during blind [`AttachmentHandle`] resolution.
 #[derive(Debug, Clone, PartialEq, Eq)]

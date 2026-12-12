@@ -1,7 +1,7 @@
 //! Inbound percept, identity, body-state, and actor-facts turn execution.
 
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, Audience, CURRENT_PROTOCOL_VERSION,
     ChannelId, EventId, ExpectKind, OpaquePayload, OriginActor,
     PlaceId, Taint, Time,
@@ -37,7 +37,7 @@ const DEFAULT_RESPONSE_EXPIRY_QUANTILE: f64 = 0.90;
 
 pub(super) fn handle_percept_input<S: Store>(
     core: &mut Core<S>,
-    mut percept: Box<monoagens_protocol::Percept>,
+    mut percept: Box<monoharness_protocol::Percept>,
     now: Time,
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
@@ -855,7 +855,7 @@ pub(super) fn handle_percept_input<S: Store>(
 
 pub(super) fn handle_identity_input<S: Store>(
     core: &mut Core<S>,
-    signed: monoagens_protocol::OwnerSigned<OpaquePayload>,
+    signed: monoharness_protocol::OwnerSigned<OpaquePayload>,
     now: Time,
 ) -> Result<Vec<Effect>, CoreError> {
     let rec = EventRecord::new_root(
@@ -900,7 +900,7 @@ pub(super) fn handle_identity_input<S: Store>(
 
 pub(super) fn handle_body_state_input<S: Store>(
     core: &mut Core<S>,
-    body_state: monoagens_protocol::BodyState,
+    body_state: monoharness_protocol::BodyState,
     now: Time,
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
@@ -957,7 +957,7 @@ pub(super) fn handle_body_state_input<S: Store>(
 
 pub(super) fn handle_actor_facts_input<S: Store>(
     core: &mut Core<S>,
-    actor_facts: monoagens_protocol::ActorFacts,
+    actor_facts: monoharness_protocol::ActorFacts,
     now: Time,
 ) -> Result<Vec<Effect>, CoreError> {
     let rec = EventRecord::new_root(
@@ -1007,7 +1007,7 @@ pub(super) fn handle_actor_facts_input<S: Store>(
 fn process_judged_silences_on_percept<S: Store>(
     core: &mut Core<S>,
     stored: &EventRecord,
-    percept: &monoagens_protocol::Percept,
+    percept: &monoharness_protocol::Percept,
     now: Time,
     classify_effects: &mut Vec<Effect>,
 ) -> Result<(), CoreError> {
@@ -1151,7 +1151,7 @@ fn process_judged_silences_on_percept<S: Store>(
 fn process_free_text_conditions_on_percept<S: Store>(
     core: &mut Core<S>,
     stored: &EventRecord,
-    percept: &monoagens_protocol::Percept,
+    percept: &monoharness_protocol::Percept,
     now: Time,
     classify_effects: &mut Vec<Effect>,
 ) -> Result<(), CoreError> {

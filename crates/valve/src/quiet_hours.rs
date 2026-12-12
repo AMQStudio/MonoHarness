@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use monoagens_core::{EventDetail, EventKind, EventRecord, ExpectationLifecycleState};
-use monoagens_protocol::{
+use monoharness_core::{EventDetail, EventKind, EventRecord, ExpectationLifecycleState};
+use monoharness_protocol::{
     ActionId, ActorId, CapabilityId, EventId, OpaquePayload, PlaceId, ReceiptOutcome, Time,
 };
 use serde::{Deserialize, Serialize};

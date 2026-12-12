@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Unbounded};
 
-use monoagens_protocol::{EmbeddingTag, EventId, TaggedEmbedding};
+use monoharness_protocol::{EmbeddingTag, EventId, TaggedEmbedding};
 
 use crate::event::{EventDetail, EventKind, EventRecord, LogSeq};
 use crate::ports::{SnapshotCheckpoint, Store, StoreError};

@@ -5,15 +5,15 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use monoagens_core::{CoreConfig, EventDetail, EventKind, MemStore, NoopDoors, ReplayMode, Store};
-use monoagens_gateway::{
+use monoharness_core::{CoreConfig, EventDetail, EventKind, MemStore, NoopDoors, ReplayMode, Store};
+use monoharness_gateway::{
     CueRecorder, DiagnosticSink, GatewayConfig, GatewayOptions, GatewayRuntime, GatewaySeams,
     ModelProviderKind, PreviewEnd, PreviewEvent, VirtualClock,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActionExecuteParams, ActorId, Audience, OpaquePayload, Percept, PlaceId, Time,
 };
-use monoagens_reason::{ProviderSecrets, ScriptedModelProvider, ScriptedReply};
+use monoharness_reason::{ProviderSecrets, ScriptedModelProvider, ScriptedReply};
 use serde_json::json;
 
 use crate::gateway_tests::{MockBodyBehavior, mpsc_tx_handle, spawn_ndjson_mock_body};
@@ -149,7 +149,7 @@ async fn run_turn(subscribe: bool, trigger_place: &str) -> Run {
     for rec in &events {
         mem.append(rec.clone()).expect("append");
     }
-    let replay_exact = monoagens_core::replay_log(&mem, ReplayMode::Unpinned, None)
+    let replay_exact = monoharness_core::replay_log(&mem, ReplayMode::Unpinned, None)
         .expect("replay")
         .is_exact();
     let log = events
@@ -237,16 +237,16 @@ async fn turns_triggered_at_an_adapter_place_are_never_previewed() {
 
 struct Stack {
     rt: GatewayRuntime,
-    handle: monoagens_gateway::GatewayHandle,
-    owner: Arc<monoagens_gateway::GatewayOwner>,
-    server: monoagens_gateway::AdminServer,
+    handle: monoharness_gateway::GatewayHandle,
+    owner: Arc<monoharness_gateway::GatewayOwner>,
+    server: monoharness_gateway::AdminServer,
     dir: tempfile::TempDir,
-    _lock: monoagens_gateway::DataDirLock,
+    _lock: monoharness_gateway::DataDirLock,
 }
 
 /// A gateway with an owner and its admin socket over a scripted provider.
 async fn stack(provider: Arc<ScriptedModelProvider>) -> Stack {
-    use monoagens_gateway::{
+    use monoharness_gateway::{
         AdminServer, GatewayOwner, OwnerMode, OwnerParams, PluginEnvContext, PluginSupervisor,
         RestartPolicy, RunLog, SystemClock, acquire_data_dir_lock,
     };
@@ -298,7 +298,7 @@ async fn stack(provider: Arc<ScriptedModelProvider>) -> Stack {
         runlog: log,
         mode: OwnerMode::Serve,
         config: cfg,
-        config_path: dir.path().join("monoagens.toml"),
+        config_path: dir.path().join("monoharness.toml"),
         secrets_path: dir.path().join("secrets.toml"),
         data_dir: dir.path().to_path_buf(),
         owner_actor: ActorId::new("per_owner"),
@@ -310,7 +310,7 @@ async fn stack(provider: Arc<ScriptedModelProvider>) -> Stack {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn preview_subscribe_over_the_admin_socket_streams_drafts_and_unsubscribes() {
-    use monoagens_gateway::AdminClient;
+    use monoharness_gateway::AdminClient;
     let provider = Arc::new(
         ScriptedModelProvider::from_replies([ScriptedReply::text(scripted_output(TUI_PLACE, REPLY))])
             .with_stream_pacing(12, 1),
@@ -370,10 +370,10 @@ async fn preview_subscribe_over_the_admin_socket_streams_drafts_and_unsubscribes
 }
 
 /// `events.trace` and `events.explain` answer alike through the admin socket and in process on a
-/// recorded scripted turn, and explain returns exactly the `monoagens log --explain` lines.
+/// recorded scripted turn, and explain returns exactly the `monoharness log --explain` lines.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn events_trace_and_explain_match_over_socket_and_in_process() {
-    use monoagens_gateway::AdminClient;
+    use monoharness_gateway::AdminClient;
     let provider = Arc::new(ScriptedModelProvider::from_replies([ScriptedReply::text(
         scripted_output(TUI_PLACE, REPLY),
     )]));
@@ -407,7 +407,7 @@ async fn events_trace_and_explain_match_over_socket_and_in_process() {
     .await
     .expect("in time")
     .expect("socket trace");
-    let in_process = monoagens_gateway::governance::governance_call(
+    let in_process = monoharness_gateway::governance::governance_call(
         &st.owner,
         "events.trace",
         &json!({ "trace": root.to_string() }),
@@ -428,7 +428,7 @@ async fn events_trace_and_explain_match_over_socket_and_in_process() {
     assert_eq!(q["events"].as_array().unwrap().len(), kinds.len());
 
     let ex_socket = client.call("events.explain", json!({ "id": root })).await.expect("socket explain");
-    let ex_proc = monoagens_gateway::governance::governance_call(&st.owner, "events.explain", &json!({ "id": root }))
+    let ex_proc = monoharness_gateway::governance::governance_call(&st.owner, "events.explain", &json!({ "id": root }))
         .await
         .expect("in-process explain");
     assert_eq!(ex_socket, ex_proc);

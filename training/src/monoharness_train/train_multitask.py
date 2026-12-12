@@ -15,8 +15,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
-from monoagens_train.augment import build_procedural_timing_shards
-from monoagens_train.calibrate import (
+from monoharness_train.augment import build_procedural_timing_shards
+from monoharness_train.calibrate import (
     compute_aurc,
     compute_brier,
     compute_ece,
@@ -26,7 +26,7 @@ from monoagens_train.calibrate import (
     fit_temperature,
     probs_from_logits_k,
 )
-from monoagens_train.datasets import (
+from monoharness_train.datasets import (
     build_proactive_group_episodes,
     build_v22_sea_episodes,
     load_multitask_shards,
@@ -35,22 +35,22 @@ from monoagens_train.datasets import (
     precompute_phase2_shards,
     precompute_phase3_shards,
 )
-from monoagens_train.export import export_golden_fixture
-from monoagens_train.features import (
+from monoharness_train.export import export_golden_fixture
+from monoharness_train.features import (
     NUM_FEATURES_V2,
     NUM_FEATURES_V3,
     populate_v3_sequence_dynamics,
     upgrade_x_num_to_schema,
     upgrade_x_num_v1_to_v2,
 )
-from monoagens_train.info_gap_head import train_embeddinggemma_info_gap_head
-from monoagens_train.model import (
+from monoharness_train.info_gap_head import train_embeddinggemma_info_gap_head
+from monoharness_train.model import (
     CellKind,
     MonoNeuralController,
     ScalePreset,
     architecture_for_scale,
 )
-from monoagens_train.posttrain_preference import (
+from monoharness_train.posttrain_preference import (
     Stage4PreferenceConfig,
     run_stage4_preference_posttrain,
 )
@@ -1054,7 +1054,7 @@ def run_phase2_and_phase3(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train MonoAgens Phase 2, Phase 3 & V2.2 neural heads.")
+    parser = argparse.ArgumentParser(description="Train MonoHarness Phase 2, Phase 3 & V2.2 neural heads.")
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[3])
     parser.add_argument("--epochs-p2", type=int, default=10)
     parser.add_argument("--epochs-p3", type=int, default=10)

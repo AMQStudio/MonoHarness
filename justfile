@@ -27,7 +27,7 @@ test:
         cargo test --workspace; \
     fi
 
-# Run tests for a single crate (e.g. `just test-crate monoagens-valve`)
+# Run tests for a single crate (e.g. `just test-crate monoharness-valve`)
 test-crate crate:
     if command -v cargo-nextest >/dev/null 2>&1; then \
         cargo nextest run -p {{crate}}; \
@@ -41,20 +41,20 @@ lowres *args:
     MONO_LOWRES_JOBS="${MONO_LOWRES_JOBS:-1}" bash scripts/lowres-cargo.sh {{args}}
 # Run Phase-3 Waist-2 Body & Core conformance matrix
 conformance:
-    cargo build --bin monoagens-conformance --bin tck-core-harness
+    cargo build --bin monoharness-conformance --bin tck-core-harness
     cargo build --manifest-path examples/cleanroom-body/Cargo.toml
     for profile in neutral neural-mingru neural-gdn2; do \
-        ./target/debug/monoagens-conformance core \
+        ./target/debug/monoharness-conformance core \
             --target ./target/debug/tck-core-harness \
             --target-arg --core-profile --target-arg "$profile" \
             --level should >/dev/null; \
     done
-    ./target/debug/monoagens-conformance body --target ./target/debug/cleanroom-body --level should >/dev/null
+    ./target/debug/monoharness-conformance body --target ./target/debug/cleanroom-body --level should >/dev/null
     for pair in "mono-mcp-bridge body-mcp-bridge" "mono-sim-actuator body-sim-actuator" "mono-voice body-voice"; do \
         set -- $pair; \
         target="../$1/target/debug/$2"; \
         if [[ -f "$target" ]]; then \
-            ./target/debug/monoagens-conformance body --target "$target" --level should >/dev/null; \
+            ./target/debug/monoharness-conformance body --target "$target" --level should >/dev/null; \
         else \
             echo "SKIP conformance $2: build sibling $1 first"; \
         fi; \
@@ -63,7 +63,7 @@ conformance:
         set -- $pair; \
         target="../$1/target/debug/$2"; \
         if [[ -f "$target" ]]; then \
-            ./target/debug/monoagens-conformance body --target "$target" \
+            ./target/debug/monoharness-conformance body --target "$target" \
                 --target-arg --mock-in-memory --level should >/dev/null; \
         else \
             echo "SKIP conformance $2 (mock): build sibling $1 first"; \
@@ -73,7 +73,7 @@ conformance:
 
 # Valve Criterion microbenchmark (< 50 us budget)
 bench-valve:
-    CRITERION_HOME=target/criterion cargo bench -p monoagens-valve --bench door_verdict
+    CRITERION_HOME=target/criterion cargo bench -p monoharness-valve --bench door_verdict
 
 # Supply-chain audit (advisories, licenses, bans, sources)
 deny:
@@ -92,9 +92,9 @@ sec: deny leaks
 
 # Line/region coverage for security-critical crates (valve, core, protocol)
 cov-critical:
-    cargo llvm-cov --summary-only -p monoagens-valve -p monoagens-protocol -p monoagens-core
+    cargo llvm-cov --summary-only -p monoharness-valve -p monoharness-protocol -p monoharness-core
 
-# Detailed coverage for a single crate (e.g. `just cov-crate monoagens-valve`)
+# Detailed coverage for a single crate (e.g. `just cov-crate monoharness-valve`)
 cov-crate crate:
     cargo llvm-cov --summary-only -p {{crate}}
 

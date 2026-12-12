@@ -8,7 +8,7 @@
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 
-use monoagens_protocol::{ActorId, PlaceId};
+use monoharness_protocol::{ActorId, PlaceId};
 use serde::{Deserialize, Serialize};
 
 /// RBAC permission that lets a message wake the agent (`agent.converse`).

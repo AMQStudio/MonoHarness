@@ -3,23 +3,23 @@
 //! filtering, and deterministic scrollbar click/drag offset projection.
 
 use crossterm::event::MouseEventKind;
-use monoagens_gateway::{GatewayConfig, LogEntry, ResolvedPaths, RunLogLevel};
-use monoagens_protocol::ActorId;
-use monoagens_tui::catalog_ui::{ModelRow, ModelsEntry, ProviderRow, Screen};
-use monoagens_tui::core::hitmap::{HitMap, HitTarget, ScrollId};
-use monoagens_tui::core::overlay::OverlayId;
-use monoagens_tui::core::theme::{ChromeGlyphs, ThemePalette, ThemePreset};
-use monoagens_tui::core::viewport::{
+use monoharness_gateway::{GatewayConfig, LogEntry, ResolvedPaths, RunLogLevel};
+use monoharness_protocol::ActorId;
+use monoharness_tui::catalog_ui::{ModelRow, ModelsEntry, ProviderRow, Screen};
+use monoharness_tui::core::hitmap::{HitMap, HitTarget, ScrollId};
+use monoharness_tui::core::overlay::OverlayId;
+use monoharness_tui::core::theme::{ChromeGlyphs, ThemePalette, ThemePreset};
+use monoharness_tui::core::viewport::{
     clamp_scroll_offset, is_horizontal_scroll, max_scroll_offset, offset_from_scrollbar_y,
     scroll_offset_for_row, scrollbar_thumb_range,
 };
-use monoagens_tui::widgets::hub_frame::{
+use monoharness_tui::widgets::hub_frame::{
     FooterChip, FooterMode, HubFrameConfig, compute_hub_areas, render_hub_frame,
 };
-use monoagens_tui::widgets::menu_list::{MenuItem, MenuRenderConfig, MenuSelection, render_menu_list};
-use monoagens_tui::widgets::scrollbar::render_vertical_scrollbar;
-use monoagens_tui::widgets::tab_bar::{TabBar, TabItem};
-use monoagens_tui::{
+use monoharness_tui::widgets::menu_list::{MenuItem, MenuRenderConfig, MenuSelection, render_menu_list};
+use monoharness_tui::widgets::scrollbar::render_vertical_scrollbar;
+use monoharness_tui::widgets::tab_bar::{TabBar, TabItem};
+use monoharness_tui::{
     ChatTimelineItem, HitRegions, IconMode, LocalChatStore, SecretsUiSummary, TuiAppState,
     TuiEffects, TuiPreferences, render_to_buffer,
 };
@@ -327,7 +327,7 @@ fn make_app_state(dir: &TempDir) -> TuiAppState {
     std::fs::create_dir_all(&cfg_dir).expect("cfg dir");
     std::fs::create_dir_all(&data_dir).expect("data dir");
     let paths = ResolvedPaths {
-        config_path: cfg_dir.join("monoagens.toml"),
+        config_path: cfg_dir.join("monoharness.toml"),
         secrets_path: cfg_dir.join("secrets.toml"),
         data_dir,
     };

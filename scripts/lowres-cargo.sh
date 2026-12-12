@@ -2,9 +2,9 @@
 # Opt-in low-resource Cargo entry point for tight-RAM / low-disk moments
 # (for example several WSL2 worktrees alive while a coordinator build runs).
 #
-#   scripts/lowres-cargo.sh test -p monoagens-gateway marketplace
-#   MONO_LOWRES_SCCACHE=1 scripts/lowres-cargo.sh test -p monoagens-gateway
-#   just lowres test -p monoagens-gateway
+#   scripts/lowres-cargo.sh test -p monoharness-gateway marketplace
+#   MONO_LOWRES_SCCACHE=1 scripts/lowres-cargo.sh test -p monoharness-gateway
+#   just lowres test -p monoharness-gateway
 #
 # Mode semantics (this process only; nothing global is changed):
 #   - Jobs: serial by default. Precedence: MONO_LOWRES_JOBS, then an explicit

@@ -1,6 +1,6 @@
 # Integrating Messaging Bodies (WhatsApp, Telegram & Chat Platforms)
 
-This guide explains how to build and run external chat adapters (such as WhatsApp or Telegram bridges) as **Waist-2 (`monoagens.body.v1`)** bodies connected to MonoAgens Gateway (`crates/gateway/`) via `monoagens serve`.
+This guide explains how to build and run external chat adapters (such as WhatsApp or Telegram bridges) as **Waist-2 (`monoharness.body.v1`)** bodies connected to MonoHarness Gateway (`crates/gateway/`) via `monoharness serve`.
 
 > Protocol reference: [`waist2.md`](waist2.md). Conformance verification: [`conformance.md`](conformance.md).
 
@@ -25,20 +25,20 @@ Never collapse a DM and a group into the same `PlaceId`, and never omit the plat
 
 Gateway resolves every `(body_id, account_id)` pair in [`crates/gateway/src/identity.rs`](../crates/gateway/src/identity.rs) with strict precedence and **heuristic merging permanently disabled** (`HEURISTIC_MERGE_ENABLED = false`):
 
-1. **Static `[[person]]` (`C_person`) in `monoagens.toml`**: Highest precedence. Bind your own WhatsApp, Telegram, and CLI accounts to `actor_id = "owner"` (`owner = true`) so Absolute Line 1 (`SelfModify`) and `PendingApproval` recognize you consistently across platforms.
-2. **Active bilateral link (`E_link`)**: Managed at runtime via `monoagens link` (`list`, `resolve`, `initiate`, `verify`, `unlink`).
+1. **Static `[[person]]` (`C_person`) in `monoharness.toml`**: Highest precedence. Bind your own WhatsApp, Telegram, and CLI accounts to `actor_id = "owner"` (`owner = true`) so Absolute Line 1 (`SelfModify`) and `PendingApproval` recognize you consistently across platforms.
+2. **Active bilateral link (`E_link`)**: Managed at runtime via `monoharness link` (`list`, `resolve`, `initiate`, `verify`, `unlink`).
 3. **Unmapped adapter senders (guests) vs deterministic `κ(b, a)`**:
    - On live `percept/emit`, an unmapped sender is admitted as a **guest** under its adapter account id (e.g. `wa:user:<jid>`, `tg:user:<id>`) so the owner can inspect and promote recent guests directly from `/people` or `/link` without extra process memory (per `openspec/specs/guest-access` and `openspec/specs/people-editor`).
-   - Standalone resolution (`IdentityResolver::resolve` / `monoagens link resolve`) derives the deterministic fallback `κ(b, a)`:
+   - Standalone resolution (`IdentityResolver::resolve` / `monoharness link resolve`) derives the deterministic fallback `κ(b, a)`:
      ```text
-     per_<hex32(BLAKE3("monoagens.actor.v1" || u32_le(|b|) || b || u32_le(|a|) || a))>
+     per_<hex32(BLAKE3("monoharness.actor.v1" || u32_le(|b|) || b || u32_le(|a|) || a))>
      ```
 
 Example commands to inspect or link identities at runtime:
 
 ```sh
-monoagens link list
-monoagens link resolve --body body:whatsapp --account "628123456789@s.whatsapp.net"
+monoharness link list
+monoharness link resolve --body body:whatsapp --account "628123456789@s.whatsapp.net"
 ```
 
 ---
@@ -65,7 +65,7 @@ Messaging bridges do not know every future DM or group chat at startup:
 
 ## 5. Chat UX Hygiene
 
-- **Self-echo suppression (`R-09`)**: Record outbound platform message IDs (`pid_1..pid_M`) using [`EchoRegistry`](../mono-sdk/body-kit/src/split_bubble.rs) (`monoagens-body-kit`, from the sibling `mono-sdk` repo) or an equivalent bounded map in your bridge, and drop inbound webhook/socket echoes matching your own sent `pid`s so Mono never triggers feedback loops on its own replies.
+- **Self-echo suppression (`R-09`)**: Record outbound platform message IDs (`pid_1..pid_M`) using [`EchoRegistry`](../mono-sdk/body-kit/src/split_bubble.rs) (`monoharness-body-kit`, from the sibling `mono-sdk` repo) or an equivalent bounded map in your bridge, and drop inbound webhook/socket echoes matching your own sent `pid`s so Mono never triggers feedback loops on its own replies.
 - **`working_cue` -> native typing indicator**: Gateway and body-kit (`mono-sdk`) enforce `d_art = 0 ms` (zero artificial delay, [`body-kit/src/cues.rs`](../mono-sdk/body-kit/src/cues.rs)). When a genuine turn/action wait crosses `working_cue_ms` (`1_000 ms` default), forward the `working_cue` signal to WhatsApp `composing` presence or Telegram `sendChatAction("typing")`.
 - **Split-bubble delivery**: Platform messages have character/byte limits (`L_cap`). Use `deliver_split_bubbles` / `split_text_chunks` in [`body-kit/src/split_bubble.rs`](../mono-sdk/body-kit/src/split_bubble.rs) to split long replies cleanly across whitespace/newline boundaries while tracking `delivered_units`, supporting mid-stream `action/cancel` barge-in, and returning a single combined `Receipt`.
 - **Media & attachment handling (`<= 256 KiB` inline vs `blob/put|get`)**: Inline payloads are bounded by `MAX_INLINE_ATTACHMENT_BYTES` (`262_144` bytes / `256 KiB` in [`crates/protocol/src/facts.rs`](../crates/protocol/src/facts.rs)). Any image, voice note, or document exceeding `256 KiB` must be staged out-of-band via `blob/put` / `blob/get` (`60 s` staging TTL, verified by `byte_len` and SHA-256 hex digest; mismatches fail with `-32005 ERR_HASH_MISMATCH`).
@@ -76,8 +76,8 @@ Messaging bridges do not know every future DM or group chat at startup:
 
 Mono ships two pure-Rust Waist-2 messaging adapter plugins as standalone repositories under the AMQStudio org. In the `Mono/` parent layout they are sibling checkouts of this repo (`../mono-telegram`, `../mono-whatsapp`):
 
-- **`mono-telegram`** (binary `body-telegram`) — Telegram Bot API (`reqwest` + `tokio`), passing `monoagens-conformance body --level should` (`10/10`, `capabilities=10`).
-- **`mono-whatsapp`** (binary `body-whatsapp`, powered by `whatsapp-rust 0.7`), passing `monoagens-conformance body --level should` (`10/10`, `capabilities=10`).
+- **`mono-telegram`** (binary `body-telegram`) — Telegram Bot API (`reqwest` + `tokio`), passing `monoharness-conformance body --level should` (`10/10`, `capabilities=10`).
+- **`mono-whatsapp`** (binary `body-whatsapp`, powered by `whatsapp-rust 0.7`), passing `monoharness-conformance body --level should` (`10/10`, `capabilities=10`).
 
 ### Native Capability Matrix
 
@@ -102,27 +102,27 @@ source "$HOME/.cargo/env"
 
 # Build Telegram plugin (sibling mono-telegram repo, Mono/ parent layout)
 cargo build --release --manifest-path ../mono-telegram/Cargo.toml
-cargo build --release -p monoagens-cli
+cargo build --release -p monoharness-cli
 
 # Build WhatsApp plugin (sibling mono-whatsapp repo)
 cargo build --release --manifest-path ../mono-whatsapp/Cargo.toml
 
 # Pair WhatsApp once (QR code in terminal, or --phone 6281234567890 for pairing code)
 ../mono-whatsapp/target/release/body-whatsapp pair \
-  --db "$HOME/.local/share/monoagens/plugins/body-whatsapp/session.db"
+  --db "$HOME/.local/share/monoharness/plugins/body-whatsapp/session.db"
 ```
 
-### Unified `[plugins.<id>]`, RBAC & Self-Managed Plugin Config (`monoagens.toml`)
+### Unified `[plugins.<id>]`, RBAC & Self-Managed Plugin Config (`monoharness.toml`)
 
-MonoAgens keeps `monoagens.toml` lean and internationalized:
+MonoHarness keeps `monoharness.toml` lean and internationalized:
 
 - **`[plugins.<id>]`** declares external Waist-2 plugins with `kind = "adapter"` (chat channels like Telegram/WhatsApp) or `kind = "capability"` (tool/skill plugins), optional `enabled`, `dependencies`, and `optional_dependencies`. Legacy `[[bodies]]` entries remain supported as `kind = "adapter"` aliases.
-- **Self-managed plugin config**: Gateway injects `MONOAGENS_PLUGIN_CONFIG=<config_dir>/plugins/<id>.toml`, `MONOAGENS_PLUGIN_STATE_DIR=<data_dir>/plugins/<id>`, `MONOAGENS_BODY_STATE_DIR=<data_dir>/plugins/<id>`, and `MONOAGENS_RBAC_ENABLED=1|0` into each spawned stdio plugin. On first run, `body-telegram` and `body-whatsapp` auto-generate commented `plugins/telegram.toml` (e.g. `default_parse_mode`, `poll_timeout_secs`, `approve_button_label`, `deny_button_label`) and `plugins/whatsapp.toml` (e.g. `auto_typing_on_speak`, `auto_mark_read`, `approve_emojis`, `deny_emojis`).
-- **Generic RBAC narrowing (`[roles]`, `[places]`, `[[person]].roles`)**: `monoagens serve` and the TUI pass `[roles]` and `[places]` into `ValveConfig::rbac`, strictly narrowing permissions (`Guest < Member < Trusted < Admin < Owner`) and approval modes (`yolo | default | strict`) without ever weakening `cvc5` Absolute Line 1/2 proofs.
+- **Self-managed plugin config**: Gateway injects `MONOHARNESS_PLUGIN_CONFIG=<config_dir>/plugins/<id>.toml`, `MONOHARNESS_PLUGIN_STATE_DIR=<data_dir>/plugins/<id>`, `MONOHARNESS_BODY_STATE_DIR=<data_dir>/plugins/<id>`, and `MONOHARNESS_RBAC_ENABLED=1|0` into each spawned stdio plugin. On first run, `body-telegram` and `body-whatsapp` auto-generate commented `plugins/telegram.toml` (e.g. `default_parse_mode`, `poll_timeout_secs`, `approve_button_label`, `deny_button_label`) and `plugins/whatsapp.toml` (e.g. `auto_typing_on_speak`, `auto_mark_read`, `approve_emojis`, `deny_emojis`).
+- **Generic RBAC narrowing (`[roles]`, `[places]`, `[[person]].roles`)**: `monoharness serve` and the TUI pass `[roles]` and `[places]` into `ValveConfig::rbac`, strictly narrowing permissions (`Guest < Member < Trusted < Admin < Owner`) and approval modes (`yolo | default | strict`) without ever weakening `cvc5` Absolute Line 1/2 proofs.
 - **Gateway Command Registry (`/help`)**: Gateway indexes built-in commands (`/help`, `/whoami`, `/roles`, `/approve`, `/deny`) alongside plugin-declared `discover._meta.commands`, executing `/help` and built-ins with zero LLM calls and RBAC-filtered visibility per caller.
 - **Generic `approval.prompt` -> `approval/resolve`**: When Valve holds an action (`PendingApproval`), Gateway dispatches `approval.prompt` to the target place's adapter and deterministically verifies the resulting `approval/resolve` against `owner`, `h_act`, `state_epoch`, and TTL.
 
-Keep `TELEGRAM_BOT_TOKEN` and provider keys (`[providers.<id>] api_key`) strictly in `secrets.toml` or environment variables — never in `monoagens.toml`:
+Keep `TELEGRAM_BOT_TOKEN` and provider keys (`[providers.<id>] api_key`) strictly in `secrets.toml` or environment variables — never in `monoharness.toml`:
 
 ```toml
 version = 1
@@ -193,18 +193,18 @@ Start the multi-plugin Gateway daemon (filter individual plugins with `--plugin 
 
 ```sh
 source "$HOME/.cargo/env"
-./target/release/monoagens serve --config "$HOME/.config/monoagens/monoagens.toml"
+./target/release/monoharness serve --config "$HOME/.config/monoharness/monoharness.toml"
 ```
 
 ---
 
 ## 7. Pre-Launch Checklist
 
-- [ ] **Conformance TCK**: Bridge passes `monoagens-conformance body --target <bridge-bin> --level must` (`B-MUST-01..07`) and ideally `--level should` (`B-SHOULD-01..03`).
+- [ ] **Conformance TCK**: Bridge passes `monoharness-conformance body --target <bridge-bin> --level must` (`B-MUST-01..07`) and ideally `--level should` (`B-SHOULD-01..03`).
 - [ ] **Canonical `PlaceId`s**: DMs and groups use `wa:dm:<jid>`, `wa:group:<jid>`, `tg:dm:<chat_id>`, `tg:group:<chat_id>`.
 - [ ] **Non-empty `audience`**: Every `percept/emit` populates `[sender_account_id, "soul"]` for DMs and active members plus `"soul"` for groups (`-32006` never bypassed).
-- [ ] **`[[person]]` Owner Binding & RBAC**: Owner accounts across WhatsApp/Telegram map to `actor_id = "owner"` (`owner = true`, `roles = ["owner"]`) and `[roles]` / `[places]` are configured in `monoagens.toml`.
-- [ ] **Self-Managed Plugin Configs & Secret Isolation**: Platform tokens and API keys live only in `secrets.toml` / env vars, while plugin UX settings live in `plugins/<id>.toml` via `MONOAGENS_PLUGIN_CONFIG`.
+- [ ] **`[[person]]` Owner Binding & RBAC**: Owner accounts across WhatsApp/Telegram map to `actor_id = "owner"` (`owner = true`, `roles = ["owner"]`) and `[roles]` / `[places]` are configured in `monoharness.toml`.
+- [ ] **Self-Managed Plugin Configs & Secret Isolation**: Platform tokens and API keys live only in `secrets.toml` / env vars, while plugin UX settings live in `plugins/<id>.toml` via `MONOHARNESS_PLUGIN_CONFIG`.
 - [ ] **Self-Echo Suppression**: Outbound `pid`s are recorded and ignored on inbound echo webhooks.
-- [ ] **Crash Recovery & Idempotency**: `MONOAGENS_PLUGIN_STATE_DIR` (and `MONOAGENS_BODY_STATE_DIR`) persists `idempotency_key` results and `state/query` answers within `5000 ms` after `SIGKILL`.
+- [ ] **Crash Recovery & Idempotency**: `MONOHARNESS_PLUGIN_STATE_DIR` (and `MONOHARNESS_BODY_STATE_DIR`) persists `idempotency_key` results and `state/query` answers within `5000 ms` after `SIGKILL`.
 - [ ] **Media > `256 KiB`**: Large attachments transfer via `blob/put` / `blob/get` with SHA-256 verification instead of oversized inline payloads.

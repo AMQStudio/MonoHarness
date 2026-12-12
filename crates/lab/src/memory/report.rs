@@ -1,7 +1,7 @@
 //! Memory-only report generated from phase 0 run records (`Design 5`, spec
 //! "The memory report shows quality against token cost").
 //!
-//! The report contains MonoAgens' own results only: no scores published by others, no other
+//! The report contains MonoHarness' own results only: no scores published by others, no other
 //! benchmark category.
 
 use std::collections::BTreeMap;
@@ -545,7 +545,7 @@ fn render_markdown(
     report_run_dir: &Path,
 ) -> String {
     let mut md = String::new();
-    md.push_str("# MonoAgens memory benchmark — phase 0\n\n");
+    md.push_str("# MonoHarness memory benchmark — phase 0\n\n");
     let _ = writeln!(
         md,
         "> **{}**, run `{}`, seed {}. Model `{}`, reasoning effort `{}`, judge `{}`.\n",
@@ -563,7 +563,7 @@ fn render_markdown(
 
     md.push_str("## 1. Setup and reproducibility\n\n");
     md.push_str("| Item | Value |\n|---|---|\n");
-    let _ = writeln!(md, "| Participant | full MonoAgens |");
+    let _ = writeln!(md, "| Participant | full MonoHarness |");
     let _ = writeln!(
         md,
         "| Model / effort | `{}` / `{}` |",
@@ -597,7 +597,7 @@ fn render_markdown(
         );
     }
     md.push('\n');
-    md.push_str("Reproduction: `monoagens-lab benchmark --suite memory-comparison --phase 0 --live --max-cost-usd <cap> --out-dir <run-dir>`; answers come from the production render/parse path, history was loaded live, and every call was metered by the Lab proxy.\n\n");
+    md.push_str("Reproduction: `monoharness-lab benchmark --suite memory-comparison --phase 0 --live --max-cost-usd <cap> --out-dir <run-dir>`; answers come from the production render/parse path, history was loaded live, and every call was metered by the Lab proxy.\n\n");
 
     md.push_str("## 2. Results\n\n");
     for ds in datasets {
@@ -852,7 +852,7 @@ fn render_markdown(
     let defects = collect_defects(report_run_dir);
     md.push_str("## 7. Known product defects observed\n\n");
     md.push_str(
-        "These are defects of MonoAgens as run, recorded rather than fixed in this change.\n\n",
+        "These are defects of MonoHarness as run, recorded rather than fixed in this change.\n\n",
     );
     let _ = writeln!(
         md,
@@ -877,7 +877,7 @@ fn render_markdown(
     let schema_total: usize = defects.schema_failures.values().sum();
     let _ = writeln!(
         md,
-        "- **Schema failures (MonoAgens + configured model behaviour, not papered over):** {} failed model outputs: {}. Example: {}",
+        "- **Schema failures (MonoHarness + configured model behaviour, not papered over):** {} failed model outputs: {}. Example: {}",
         schema_total,
         defects
             .schema_failures
@@ -918,8 +918,8 @@ fn render_html(
     charts: &BTreeMap<String, String>,
 ) -> String {
     let mut html = String::new();
-    html.push_str("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>MonoAgens memory benchmark — phase 0</title><style>body{font-family:system-ui,sans-serif;max-width:1000px;margin:2rem auto;padding:0 1rem;color:#222}table{border-collapse:collapse;margin:1rem 0;width:100%}th,td{border:1px solid #ccc;padding:.3rem .5rem;text-align:right}th:first-child,td:first-child{text-align:left}code{background:#f3f3f3;padding:0 .2rem}.muted{color:#666}img,svg{max-width:100%}</style></head><body>");
-    html.push_str("<h1>MonoAgens memory benchmark — phase 0</h1>");
+    html.push_str("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>MonoHarness memory benchmark — phase 0</title><style>body{font-family:system-ui,sans-serif;max-width:1000px;margin:2rem auto;padding:0 1rem;color:#222}table{border-collapse:collapse;margin:1rem 0;width:100%}th,td{border:1px solid #ccc;padding:.3rem .5rem;text-align:right}th:first-child,td:first-child{text-align:left}code{background:#f3f3f3;padding:0 .2rem}.muted{color:#666}img,svg{max-width:100%}</style></head><body>");
+    html.push_str("<h1>MonoHarness memory benchmark — phase 0</h1>");
     let _ = writeln!(
         html,
         "<p class=\"muted\">{} · model <code>{}</code> · effort <code>{}</code> · judge <code>{}</code> · seed {}</p>",
@@ -932,7 +932,7 @@ fn render_html(
     html.push_str("<h2>Setup</h2><table><tr><th>Item</th><th>Value</th></tr>");
     let _ = writeln!(
         html,
-        "<tr><td>Participant</td><td>full MonoAgens</td></tr><tr><td>Development exposure</td><td>{}</td></tr><tr><td>Answer format</td><td><code>{}</code></td></tr><tr><td>Started / finished</td><td>{} / {}</td></tr><tr><td>Status</td><td>{}</td></tr>",
+        "<tr><td>Participant</td><td>full MonoHarness</td></tr><tr><td>Development exposure</td><td>{}</td></tr><tr><td>Answer format</td><td><code>{}</code></td></tr><tr><td>Started / finished</td><td>{} / {}</td></tr><tr><td>Status</td><td>{}</td></tr>",
         escape_html(&run.development_exposure),
         escape_html(&run.answer_format_version),
         escape_html(&run.started_at_utc),

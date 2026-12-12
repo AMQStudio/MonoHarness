@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use monoagens_core::{CoreConfig, EventDetail, EventKind, EventRecord, Input, MemStore};
-use monoagens_gateway::{
+use monoharness_core::{CoreConfig, EventDetail, EventKind, EventRecord, Input, MemStore};
+use monoharness_gateway::{
     BodyTransportConfig, CAP_CONFIG_INSPECT, CAP_CONFIG_SET, CAP_INTERACTION_REQUEST,
     CAP_PEOPLE_MANAGE, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE, CAP_STATUS_DIAGNOSE,
     CONCIERGE_BODY_ID, CONCIERGE_PLACE_ID, Clock, CueRecorder, DiagnosticSink, GatewayConfig,
@@ -17,15 +17,15 @@ use monoagens_gateway::{
     RestartPolicy, RunLog, ValveDoorController, VirtualClock, build_valve_config,
     build_valve_snapshot, friendly_capability_label, write_default_config,
 };
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActionId, ActorId, ApprovalResolveParams, Audience, BodyId, OpaquePayload, Percept, PlaceId,
     ReceiptOutcome, Taint, Time, Waist2Headers,
 };
-use monoagens_reason::{
+use monoharness_reason::{
     MessagePart, ModelCallFailure, ModelCallSuccess, ModelProvider, ModelRequest, ProviderSecrets,
     ScriptedModelProvider, ScriptedReply,
 };
-use monoagens_valve::{
+use monoharness_valve::{
     ApprovalMode, PERMISSION_AGENT_CONVERSE, RbacConfig, RoleDefinition, RoleTier, Valve,
     default_test_approval_mac_key, sign_approval_resolution,
 };
@@ -215,7 +215,7 @@ impl ConciergeHarness {
         plugins: Vec<PluginConfig>,
     ) -> Self {
         let dir = test_dir("concierge-");
-        let config_path = dir.path().join("monoagens.toml");
+        let config_path = dir.path().join("monoharness.toml");
         let secrets_path = dir.path().join("secrets.toml");
 
         cfg.model.provider = ModelProviderKind::Scripted;
@@ -500,7 +500,7 @@ impl ConciergeHarness {
         }
     }
 
-    async fn approve_latest_pending(&self) -> monoagens_gateway::governance::PendingApprovalEntry {
+    async fn approve_latest_pending(&self) -> monoharness_gateway::governance::PendingApprovalEntry {
         let pending = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let list = self
@@ -519,7 +519,7 @@ impl ConciergeHarness {
 
         let resolved_at = self.clock.advance_by(1_000);
         let action_id = ActionId::new(&pending.action_id);
-        let h_act = monoagens_protocol::HAct::new(&pending.h_act);
+        let h_act = monoharness_protocol::HAct::new(&pending.h_act);
         let sig = sign_approval_resolution(
             &self.mac_key,
             &action_id,
@@ -822,7 +822,7 @@ async fn config_inspect_and_status_diagnose_return_schema_readiness_and_zero_sec
     );
     let guidance = tg["readiness"]["guidance"].to_string();
     assert!(
-        guidance.contains("monoagens secret set --env CONCIERGE_TEST_MISSING_TG_TOKEN")
+        guidance.contains("monoharness secret set --env CONCIERGE_TEST_MISSING_TG_TOKEN")
             && guidance.contains("/settings"),
         "expected actionable setup guidance: {guidance}"
     );
@@ -887,7 +887,7 @@ async fn config_set_safe_live_restart_required_validation_bounds_and_secret_refu
 
     let before_invalid_toml = std::fs::read_to_string(&h.config_path).expect("read toml");
 
-    // 3. Out-of-bounds numeric key fails closed without modifying `monoagens.toml`.
+    // 3. Out-of-bounds numeric key fails closed without modifying `monoharness.toml`.
     let (outcome, code, res) = h
         .run_owner_concierge_turn(
             CAP_CONFIG_SET,
@@ -901,10 +901,10 @@ async fn config_set_safe_live_restart_required_validation_bounds_and_secret_refu
     assert_eq!(
         std::fs::read_to_string(&h.config_path).expect("read toml"),
         before_invalid_toml,
-        "out-of-bounds config_set must NOT touch monoagens.toml"
+        "out-of-bounds config_set must NOT touch monoharness.toml"
     );
 
-    // 4. Unknown key fails closed without modifying `monoagens.toml` (holds for approval first since unknown keys are fail-closed security-sensitive in Valve).
+    // 4. Unknown key fails closed without modifying `monoharness.toml` (holds for approval first since unknown keys are fail-closed security-sensitive in Valve).
     let before_receipts = h
         .owner
         .handle()
@@ -986,7 +986,7 @@ async fn config_set_safe_live_restart_required_validation_bounds_and_secret_refu
     assert!(
         detail_str.contains("/login")
             && detail_str.contains("/settings")
-            && detail_str.contains("monoagens secret set"),
+            && detail_str.contains("monoharness secret set"),
         "expected remediation guidance: {detail_str}"
     );
     assert!(
@@ -1147,7 +1147,7 @@ async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settleme
             .expect("tainted pending");
         let resolved_at = h.clock.advance_by(1_000);
         let action_id = ActionId::new(&pending.action_id);
-        let h_act = monoagens_protocol::HAct::new(&pending.h_act);
+        let h_act = monoharness_protocol::HAct::new(&pending.h_act);
         let sig = sign_approval_resolution(
             &h.mac_key,
             &action_id,
@@ -1432,7 +1432,7 @@ async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settleme
         .seams()
         .identity
         .as_deref()
-        .and_then(monoagens_gateway::IdentitySeam::as_resolver)
+        .and_then(monoharness_gateway::IdentitySeam::as_resolver)
         .expect("live resolver");
     assert_eq!(
         live_resolver.resolve(&BodyId::new("telegram"), "tg-bob-222"),
@@ -1474,7 +1474,7 @@ async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settleme
     assert!(
         plug_json["guidance"]
             .to_string()
-            .contains("monoagens secret set --env CONCIERGE_E2E_MISSING_TG_TOKEN"),
+            .contains("monoharness secret set --env CONCIERGE_E2E_MISSING_TG_TOKEN"),
         "expected setup guidance: {plug_json}"
     );
     // Still disabled and never spawned.

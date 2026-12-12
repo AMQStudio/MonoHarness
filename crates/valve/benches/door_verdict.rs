@@ -1,12 +1,12 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use monoagens_core::{Doors, LogSeq};
-use monoagens_protocol::{
+use monoharness_core::{Doors, LogSeq};
+use monoharness_protocol::{
     Action, ActionId, ActorId, Audience, CapabilityDescriptor, CapabilityFlags, CapabilityId,
     CapabilitySchemaHash, OpaquePayload, OriginActor, PlaceId, Taint, Time,
 };
-use monoagens_valve::{AttestedPlacePresence, Valve, ValveConfig, ValveSnapshot};
+use monoharness_valve::{AttestedPlacePresence, Valve, ValveConfig, ValveSnapshot};
 
 fn reference_valve_and_action() -> (Valve, Action) {
     let owner = ActorId::new("owner:primary");

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, Audience, ChannelId, EmbeddingTag, EventId, PlaceId, TaggedEmbedding, Time,
 };
 use serde::{Deserialize, Serialize};

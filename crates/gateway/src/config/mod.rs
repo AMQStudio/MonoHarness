@@ -1,4 +1,4 @@
-//! Versioned `monoagens.toml` configuration, XDG/`MONOAGENS_HOME`/`--config` resolution,
+//! Versioned `monoharness.toml` configuration, XDG/`MONOHARNESS_HOME`/`--config` resolution,
 //! range validation, and `toml_edit` format-preserving updates after backup.
 
 use core::fmt;
@@ -14,13 +14,13 @@ mod valve;
 pub use migrate::{LegacyMigration, migrate_legacy_provider_files};
 use std::path::{Path, PathBuf};
 
-use monoagens_protocol::{ActorId, BodyId, CURRENT_PROTOCOL_VERSION, PlaceId, ProtocolVersion};
-use monoagens_reason::{EMBEDDING_GEMMA_2_DIM, EMBEDDING_GEMMA_2_VER, ProviderSecrets};
-use monoagens_core::blake3;
-use monoagens_store::{
+use monoharness_protocol::{ActorId, BodyId, CURRENT_PROTOCOL_VERSION, PlaceId, ProtocolVersion};
+use monoharness_reason::{EMBEDDING_GEMMA_2_DIM, EMBEDDING_GEMMA_2_VER, ProviderSecrets};
+use monoharness_core::blake3;
+use monoharness_store::{
     ConfigLoadError, LoadedCoreConfig, load_core_config_or_default,
 };
-use monoagens_valve::{
+use monoharness_valve::{
     ApprovalMode, PlaceAccessRule, RbacConfig, RoleDefinition, RoleTier,
 };
 use schemars::JsonSchema;
@@ -32,11 +32,11 @@ use crate::secrets::{
     SecretsLoadError, load_provider_secrets, load_secrets_toml_file, validate_no_inline_secrets_in_toml,
 };
 
-/// Current supported `monoagens.toml` schema version.
+/// Current supported `monoharness.toml` schema version.
 pub const CURRENT_CONFIG_VERSION: u32 = 1;
 
 /// Canonical config filename.
-pub const CONFIG_FILENAME: &str = "monoagens.toml";
+pub const CONFIG_FILENAME: &str = "monoharness.toml";
 
 /// Canonical secrets filename stored alongside config (never logged).
 pub const SECRETS_FILENAME: &str = "secrets.toml";
@@ -45,7 +45,7 @@ pub const SECRETS_FILENAME: &str = "secrets.toml";
 /// an explicit endpoint override in `secrets.toml` or environment variables.
 pub const DEFAULT_OPENAI_ENDPOINT: &str = "https://api.openai.com/v1/chat/completions";
 
-/// Selected model provider backend in `monoagens.toml`.
+/// Selected model provider backend in `monoharness.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelProviderKind {
     OpenAiCompatible,
@@ -53,7 +53,7 @@ pub enum ModelProviderKind {
 }
 
 impl ModelProviderKind {
-    /// Canonical string identifier stored in `monoagens.toml`.
+    /// Canonical string identifier stored in `monoharness.toml`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -78,7 +78,7 @@ pub enum BodyTransportConfig {
     UnixSocket { path: PathBuf },
 }
 
-/// Configured external body plugin entry in `monoagens.toml` (`[[bodies]]`).
+/// Configured external body plugin entry in `monoharness.toml` (`[[bodies]]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BodyPluginConfig {
     pub id: String,
@@ -95,7 +95,7 @@ pub enum PluginKind {
 }
 
 impl PluginKind {
-    /// Canonical string identifier stored in `monoagens.toml`.
+    /// Canonical string identifier stored in `monoharness.toml`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -222,14 +222,14 @@ pub struct ModelConfig {
     pub model: String,
     pub daily_token_budget: u64,
     pub max_output_tokens: Option<u32>,
-    pub output_limits: monoagens_reason::OutputLimitProfile,
+    pub output_limits: monoharness_reason::OutputLimitProfile,
     pub output_limit_param: String,
     pub extra_headers: Vec<(String, String)>,
-    pub usage_paths: monoagens_reason::UsageFieldPaths,
+    pub usage_paths: monoharness_reason::UsageFieldPaths,
     pub temperature: Option<f32>,
     /// Optional explicit reasoning effort override (`low`, `medium`, `high`, `max`).
     /// `None` (`"auto"`) defers to Core's adaptive `ComputeTier`.
-    pub reasoning_effort: Option<monoagens_reason::ReasoningEffort>,
+    pub reasoning_effort: Option<monoharness_reason::ReasoningEffort>,
     /// Catalog provider id when `[model] provider` names a catalog entry (for example
     /// a catalog id); `provider` is then [`ModelProviderKind::OpenAiCompatible`] (HTTP kinds).
     /// `None` keeps the legacy `openai_compatible` behaviour (endpoint from secrets/env).
@@ -272,10 +272,10 @@ impl Default for ModelConfig {
             model: "gpt-4o-mini".to_owned(),
             daily_token_budget: 100_000,
             max_output_tokens: None,
-            output_limits: monoagens_reason::OutputLimitProfile::default(),
-            output_limit_param: monoagens_reason::DEFAULT_OUTPUT_LIMIT_PARAM.to_owned(),
+            output_limits: monoharness_reason::OutputLimitProfile::default(),
+            output_limit_param: monoharness_reason::DEFAULT_OUTPUT_LIMIT_PARAM.to_owned(),
             extra_headers: Vec::new(),
-            usage_paths: monoagens_reason::UsageFieldPaths::default(),
+            usage_paths: monoharness_reason::UsageFieldPaths::default(),
             temperature: None,
             reasoning_effort: None,
             catalog_provider: None,
@@ -334,7 +334,7 @@ pub struct SoulConfig {
 impl Default for SoulConfig {
     fn default() -> Self {
         Self {
-            name: "MonoAgens".to_owned(),
+            name: "MonoHarness".to_owned(),
             language: crate::notices::DEFAULT_SOUL_LANGUAGE.to_owned(),
             timezone: "UTC".to_owned(),
             seed: 1,
@@ -374,7 +374,7 @@ impl Default for ValveRuleToggles {
     }
 }
 
-/// Valve mode and per-rule toggle settings surfaced in `monoagens.toml` (seam for `crates/valve`).
+/// Valve mode and per-rule toggle settings surfaced in `monoharness.toml` (seam for `crates/valve`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct ValveSectionConfig {
     /// # Enforcement Mode
@@ -549,7 +549,7 @@ pub enum EmbedBackendKind {
 }
 
 impl EmbedBackendKind {
-    /// Canonical string identifier stored in `monoagens.toml`.
+    /// Canonical string identifier stored in `monoharness.toml`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -632,7 +632,7 @@ impl Default for EmbedConfig {
     }
 }
 
-/// Validated `monoagens.toml` configuration (`version = 1`).
+/// Validated `monoharness.toml` configuration (`version = 1`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct GatewayConfig {
     pub version: u32,
@@ -650,7 +650,7 @@ pub struct GatewayConfig {
     pub rbac: Option<RbacConfig>,
     /// Named custom providers from `[providers.custom.<name>]` (also registered with the
     /// process-wide catalog lookup).
-    pub custom_providers: Vec<monoagens_reason::model::catalog::CatalogEntry>,
+    pub custom_providers: Vec<monoharness_reason::model::catalog::CatalogEntry>,
     /// `[providers] enabled = [..]`: local keyless providers the owner turned on in `/provider`.
     pub enabled_providers: Vec<String>,
 }
@@ -679,7 +679,7 @@ impl Default for GatewayConfig {
 
 impl GatewayConfig {
     /// Projects non-secret `GatewayConfig` fields into a canonical JSON tree keyed by
-    /// `monoagens.toml` dotted paths (used by generic schema default extraction,
+    /// `monoharness.toml` dotted paths (used by generic schema default extraction,
     /// `restart_required_keys` diffing, concierge inspection, and TUI value lookup).
     #[must_use]
     pub fn to_json_tree(&self) -> serde_json::Value {
@@ -744,7 +744,7 @@ impl GatewayConfig {
                 "reasoning_effort": self
                     .model
                     .reasoning_effort
-                    .map_or("auto", monoagens_reason::ReasoningEffort::as_str),
+                    .map_or("auto", monoharness_reason::ReasoningEffort::as_str),
                 "max_output_tokens": self.model.max_output_tokens,
                 "output_limits": {
                     "classify": self.model.output_limits.classify,
@@ -815,7 +815,7 @@ impl GatewayConfig {
     }
 
     /// Loads and strictly validates `[soul] core_config` (or returns the built-in default when absent)
-    /// using the shared `monoagens-store` loader and merges gateway `[soul]` overrides.
+    /// using the shared `monoharness-store` loader and merges gateway `[soul]` overrides.
     pub fn load_core_config(&self) -> Result<LoadedCoreConfig, ConfigLoadError> {
         let mut loaded = load_core_config_or_default(self.soul.core_config.as_deref())?;
         loaded.config.seed = self.soul.seed;
@@ -835,7 +835,7 @@ impl GatewayConfig {
             loaded.config.adapt.online_adaptation = on;
         }
         loaded.config.validate()?;
-        let digest = monoagens_store::compute_config_digest(&loaded.config)?;
+        let digest = monoharness_store::compute_config_digest(&loaded.config)?;
         loaded.digest = digest;
         let _ = blake3::hash(b"");
         Ok(loaded)
@@ -869,7 +869,7 @@ impl LoadedGatewayEnv {
         let Some(id) = self.config.model.catalog_provider.as_deref() else {
             return false;
         };
-        let Some(entry) = monoagens_reason::model::catalog::find(id) else {
+        let Some(entry) = monoharness_reason::model::catalog::find(id) else {
             return false;
         };
         entry.keyless
@@ -881,7 +881,7 @@ impl LoadedGatewayEnv {
 
     /// Verifies that the environment is ready to start the Gateway.
     ///
-    /// On first run (when a default `monoagens.toml` was just created) or when the selected
+    /// On first run (when a default `monoharness.toml` was just created) or when the selected
     /// `openai_compatible` provider has neither an API key nor an endpoint in `secrets.toml`/env,
     /// startup fails loudly with a non-zero exit error explaining what must be configured.
     pub fn ensure_startup_ready(&self) -> Result<(), ConfigError> {
@@ -960,7 +960,7 @@ impl fmt::Display for ConfigError {
             Self::MissingField { key } => write!(f, "missing required config key '{key}'"),
             Self::UnsupportedVersion { found, supported } => write!(
                 f,
-                "unsupported monoagens.toml version {found} (supported version is {supported})"
+                "unsupported monoharness.toml version {found} (supported version is {supported})"
             ),
             Self::InvalidType { key, expected } => {
                 write!(f, "config key '{key}' has wrong type (expected {expected})")
@@ -993,7 +993,7 @@ impl fmt::Display for ConfigError {
             } => write!(
                 f,
                 "provider '{provider}' requires credentials or endpoint in '{secrets_path}' \
-                 or environment variables (MONOAGENS_MODEL_API_KEY / OPENAI_API_KEY / MONOAGENS_MODEL_ENDPOINT)"
+                 or environment variables (MONOHARNESS_MODEL_API_KEY / OPENAI_API_KEY / MONOHARNESS_MODEL_ENDPOINT)"
             ),
         }
     }
@@ -1008,7 +1008,7 @@ impl From<SecretsLoadError> for ConfigError {
 }
 
 /// Resolves config, secrets, and data paths using precedence:
-/// `--config` -> `MONOAGENS_HOME` -> XDG (`$XDG_CONFIG_HOME/monoagens` or `$HOME/.config/monoagens`).
+/// `--config` -> `MONOHARNESS_HOME` -> XDG (`$XDG_CONFIG_HOME/monoharness` or `$HOME/.config/monoharness`).
 pub fn resolve_paths_with<F>(
     cli_config: Option<&Path>,
     env_lookup: F,
@@ -1028,7 +1028,7 @@ where
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         let secrets_path = parent.join(SECRETS_FILENAME);
-        let data_dir = non_empty("MONOAGENS_HOME")
+        let data_dir = non_empty("MONOHARNESS_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| parent.join("data"));
         return Ok(ResolvedPaths {
@@ -1038,7 +1038,7 @@ where
         });
     }
 
-    if let Some(home) = non_empty("MONOAGENS_HOME") {
+    if let Some(home) = non_empty("MONOHARNESS_HOME") {
         let base = PathBuf::from(home);
         return Ok(ResolvedPaths {
             config_path: base.join(CONFIG_FILENAME),
@@ -1053,7 +1053,7 @@ where
         PathBuf::from(home).join(".config")
     } else {
         return Err(ConfigError::PathResolution(
-            "none of --config, MONOAGENS_HOME, XDG_CONFIG_HOME, or HOME is set".to_owned(),
+            "none of --config, MONOHARNESS_HOME, XDG_CONFIG_HOME, or HOME is set".to_owned(),
         ));
     };
 
@@ -1065,11 +1065,11 @@ where
         config_root.clone()
     };
 
-    let cfg_dir = config_root.join("monoagens");
+    let cfg_dir = config_root.join("monoharness");
     Ok(ResolvedPaths {
         config_path: cfg_dir.join(CONFIG_FILENAME),
         secrets_path: cfg_dir.join(SECRETS_FILENAME),
-        data_dir: data_root.join("monoagens"),
+        data_dir: data_root.join("monoharness"),
     })
 }
 
@@ -1107,7 +1107,7 @@ pub fn extract_cli_config_arg<'a>(
     Ok(None)
 }
 
-/// Renders a clean default `monoagens.toml` (`version = 1`) using `toml_edit` with zero secrets.
+/// Renders a clean default `monoharness.toml` (`version = 1`) using `toml_edit` with zero secrets.
 #[must_use]
 pub fn default_config_document(cfg: &GatewayConfig) -> DocumentMut {
     let mut doc = DocumentMut::new();
@@ -1163,7 +1163,7 @@ pub fn default_config_document(cfg: &GatewayConfig) -> DocumentMut {
     doc
 }
 
-/// Writes the default `monoagens.toml` (`version = 1`, no secrets) using `toml_edit`.
+/// Writes the default `monoharness.toml` (`version = 1`, no secrets) using `toml_edit`.
 pub fn write_default_config(path: &Path, cfg: &GatewayConfig) -> Result<(), ConfigError> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| ConfigError::Io {
@@ -1178,7 +1178,7 @@ pub fn write_default_config(path: &Path, cfg: &GatewayConfig) -> Result<(), Conf
     })
 }
 
-/// Safely updates an existing `monoagens.toml` with `toml_edit` after writing a `.bak` backup,
+/// Safely updates an existing `monoharness.toml` with `toml_edit` after writing a `.bak` backup,
 /// preserving comments, formatting, and unknown keys, and rejecting inline secrets.
 pub fn update_config_with_backup(
     path: &Path,
@@ -1210,7 +1210,7 @@ pub fn update_config_with_backup(
     })
 }
 
-/// Loads `monoagens.toml` (creating a default `version = 1` file on first run without secrets)
+/// Loads `monoharness.toml` (creating a default `version = 1` file on first run without secrets)
 /// and loads isolated `ProviderSecrets` from `secrets.toml` / environment variables.
 pub fn load_or_init_gateway_env<F>(
     cli_config: Option<&Path>,
@@ -1267,7 +1267,7 @@ impl LegacyMigration {
     }
 }
 
-/// Loads and strictly validates an existing `monoagens.toml` file.
+/// Loads and strictly validates an existing `monoharness.toml` file.
 pub fn load_config_file(
     config_path: &Path,
     secrets_path: &Path,
@@ -1279,7 +1279,7 @@ pub fn load_config_file(
     parse_config_str(&raw, config_path, secrets_path)
 }
 
-/// Parses and validates `monoagens.toml` text, rejecting inline secrets, newer versions, and
+/// Parses and validates `monoharness.toml` text, rejecting inline secrets, newer versions, and
 /// out-of-range values while tolerating unknown keys.
 pub fn parse_config_str(
     raw: &str,

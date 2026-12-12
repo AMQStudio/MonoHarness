@@ -1,12 +1,12 @@
 //! `export-learning`: renders the learned state of an event log as Markdown. Shared by
-//! `monoagens export-learning` and the TUI Lab job; it replays the given events on an in-memory
+//! `monoharness export-learning` and the TUI Lab job; it replays the given events on an in-memory
 //! store, so the live log is never written.
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use monoagens_core::{EventDetail, EventRecord, MemStore, ReplayMode, Store};
-use monoagens_protocol::{ActorId, Audience, PlaceId};
+use monoharness_core::{EventDetail, EventRecord, MemStore, ReplayMode, Store};
+use monoharness_protocol::{ActorId, Audience, PlaceId};
 use serde::Serialize;
 
 /// Result of a rendered export.
@@ -112,7 +112,7 @@ pub fn export_learning(
     if ctl.cancelled() {
         return Err("cancelled".to_owned());
     }
-    let report = monoagens_core::replay_log(&mem, ReplayMode::Unpinned, None)
+    let report = monoharness_core::replay_log(&mem, ReplayMode::Unpinned, None)
         .map_err(|e| format!("offline replay failed: {e}"))?;
     let state = &report.state;
     let soul_id = &state.soul_actor_id;
@@ -123,7 +123,7 @@ pub fn export_learning(
         .find_map(|ev| match &ev.detail {
             Some(EventDetail::Decision {
                 trace: Some(tr), ..
-            }) => tr.model_blake3.map(|h| monoagens_core::blake3::to_hex(&h)),
+            }) => tr.model_blake3.map(|h| monoharness_core::blake3::to_hex(&h)),
             _ => None,
         })
         .unwrap_or_else(|| "none".to_owned());
@@ -398,9 +398,9 @@ pub fn export_learning(
     }
 
     let export_blake3 =
-        monoagens_core::blake3::to_hex(&monoagens_core::blake3::hash(body.as_bytes()));
+        monoharness_core::blake3::to_hex(&monoharness_core::blake3::hash(body.as_bytes()));
     let mut doc = String::new();
-    doc.push_str("# MonoAgens Learned State Export\n\n");
+    doc.push_str("# MonoHarness Learned State Export\n\n");
     doc.push_str("## 1. Audit & Reproducibility\n\n");
     let _ = writeln!(doc, "- `log_seq`: {}", state.last_seq.as_u64());
     let _ = writeln!(doc, "- `state_epoch`: {}", state.epoch);

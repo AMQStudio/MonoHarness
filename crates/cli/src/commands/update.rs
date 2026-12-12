@@ -1,4 +1,4 @@
-//! `mono update` / `monoharness update` / `monoagens update` self-updater.
+//! `mono update` / `monoharness update` / `monoharness update` self-updater.
 
 use std::io::Write;
 use std::process::Command;
@@ -121,7 +121,7 @@ fn fetch_latest_release(repo: &str) -> Result<Option<ReleaseInfo>, String> {
     parse_latest_release_json(&body).map(Some)
 }
 
-/// Executes `monoagens update` (`mono update` / `monoharness update`).
+/// Executes `monoharness update` (`mono update` / `monoharness update`).
 pub fn cmd_update(
     json_mode: bool,
     args: UpdateArgs,

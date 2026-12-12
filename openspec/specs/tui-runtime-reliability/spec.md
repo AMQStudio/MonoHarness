@@ -29,7 +29,7 @@ Before spawning a plugin the supervisor SHALL take `<data_dir>/plugins/<id>.lock
 
 #### Scenario: Held lock
 - **WHEN** an external process holds the lock for plugin `whatsapp` and the gateway boots with it enabled
-- **THEN** no `whatsapp` child is spawned and the sidebar shows it as running in another MonoAgens.
+- **THEN** no `whatsapp` child is spawned and the sidebar shows it as running in another MonoHarness.
 
 ### Requirement: Every Turn Ends the Busy State
 The TUI SHALL end the busy state on the first of an assistant reply, a turn error, or turn completion followed by a 1.5 s grace window without a reply, and in the last case SHALL show the muted notice "Mono chose not to reply to this message." and log `turn.no_reply`.
@@ -77,7 +77,7 @@ Below 80 columns the TUI SHALL hide the sidebar and collapse the status bar to o
 When the configuration fails to parse or validate, the TUI SHALL still open, show the error with the offending key when known, open `/settings` on that key, and offer a retry of the gateway boot instead of exiting.
 
 #### Scenario: Nonsense provider
-- **WHEN** `monoagens.toml` has `provider = "nonsense"` and the TUI starts
+- **WHEN** `monoharness.toml` has `provider = "nonsense"` and the TUI starts
 - **THEN** the TUI opens with a banner containing the error text, chat input is disabled, and fixing the value then choosing retry boots the gateway.
 
 ### Requirement: Doctor Command

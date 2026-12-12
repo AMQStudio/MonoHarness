@@ -156,7 +156,7 @@ pub fn render_owner_context(
     let place = s
         .place
         .as_ref()
-        .map_or("none", monoagens_protocol::PlaceId::as_str);
+        .map_or("none", monoharness_protocol::PlaceId::as_str);
     let digest_short = &s.static_prefix_digest_hex[..s.static_prefix_digest_hex.len().min(16)];
     match lang {
         "id" => format!(

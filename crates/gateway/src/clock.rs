@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use monoagens_protocol::Time;
+use monoharness_protocol::Time;
 use tokio::sync::Notify;
 
 /// Boxed future returned by [`Clock::sleep_until`].

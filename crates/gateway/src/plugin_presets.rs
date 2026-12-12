@@ -1,5 +1,5 @@
 //! Unified built-in plugin preset registry and binary discovery helpers shared by
-//! Gateway (`config.schema`), CLI (`monoagens plugin`), and TUI (`/settings` -> Plugins).
+//! Gateway (`config.schema`), CLI (`monoharness plugin`), and TUI (`/settings` -> Plugins).
 
 use std::path::PathBuf;
 
@@ -405,7 +405,7 @@ mod tests {
             description: "Missing test plugin".to_owned(),
             kind: PluginKind::Capability,
             tier: PluginTier::Experimental,
-            binary: "definitely-not-a-real-monoagens-binary-xyz".to_owned(),
+            binary: "definitely-not-a-real-monoharness-binary-xyz".to_owned(),
             default_args: Vec::new(),
             dependencies: Vec::new(),
             optional_dependencies: Vec::new(),

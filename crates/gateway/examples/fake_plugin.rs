@@ -21,7 +21,7 @@
 use std::io::{BufRead, Write};
 use std::time::Duration;
 
-use monoagens_protocol::{
+use monoharness_protocol::{
     ActorId, Audience, BodyDiscoverResult, BodyId, BodyShutdownResult, CURRENT_PROTOCOL_VERSION,
     CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash, OpaquePayload,
     Percept, PerceptEmitParams, PlaceId, Time, Waist2Headers, Waist2Method, Waist2Request,
@@ -176,7 +176,7 @@ fn main() {
                 );
                 p.addressees = vec![ActorId::new("soul")];
                 let req = Waist2Request::new(
-                    Some(monoagens_protocol::RpcId::Int(1000 + n as i64)),
+                    Some(monoharness_protocol::RpcId::Int(1000 + n as i64)),
                     Waist2Method::PerceptEmit,
                     PerceptEmitParams::from_percept(Waist2Headers::new(format!("fake-{n}")), p),
                 );

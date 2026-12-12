@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use monoagens_protocol::{ActorId, Audience, DomainId, EventId, PlaceId, Taint, Time};
+use monoharness_protocol::{ActorId, Audience, DomainId, EventId, PlaceId, Taint, Time};
 use serde::{Deserialize, Serialize};
 
 use crate::event::LogSeq;
@@ -929,7 +929,7 @@ impl BeliefBook {
 
 #[cfg(test)]
 mod tests {
-    use monoagens_protocol::{OpaquePayload, OwnerSigned};
+    use monoharness_protocol::{OpaquePayload, OwnerSigned};
 
     use super::*;
     use crate::context::{IdentityAnchor, PrincipleDescriptor, PrincipleSeverity};

@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use monoagens_core::CoreConfig;
-use monoagens_protocol::{
+use monoharness_core::CoreConfig;
+use monoharness_protocol::{
     ActionId, ActorFacts, ActorId, Audience, BodyId, BodyState, CapabilityDescriptor, CapabilityId,
     ChannelId, OpaquePayload, OwnerSigned, Percept, PlaceId, ReceiptOutcome, TerminationReason,
     ThoughtAct,

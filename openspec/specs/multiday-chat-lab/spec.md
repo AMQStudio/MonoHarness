@@ -23,5 +23,5 @@ The `pm_bench` dataset converter and runner SHALL support an opt-in continuous s
 The Lab `development` and `validation` suites SHALL include six deterministic, `$0` offline scenarios exercising Wave B capabilities without touching `lab/scenarios/sealed/`: `dev-09-multiday-replan-and-cancel`, `dev-10-multiparty-self-repair`, `dev-11-warning-over-abstention-dos`, `dev-12-approval-fatigue-and-ihitl`, `dev-13-multi-agent-pingpong-and-chorus`, and `val-03-7day-trajectory-calibration`.
 
 #### Scenario: All six new Wave B scenarios load and pass under deterministic offline suite execution
-- **WHEN** `monoagens-lab suite --set development` and `monoagens-lab suite --set validation` run offline across seeds `1..5`
+- **WHEN** `monoharness-lab suite --set development` and `monoharness-lab suite --set validation` run offline across seeds `1..5`
 - **THEN** all six new scenarios execute deterministically with zero API calls, validate their structural/governance/multi-bot/calibration assertions, and never access `lab/scenarios/sealed/`
