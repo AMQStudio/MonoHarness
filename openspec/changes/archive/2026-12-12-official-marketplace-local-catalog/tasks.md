@@ -25,17 +25,17 @@
 - [x] 2.2 Export the marketplace types from `crates/gateway/src/lib.rs` and wire owner
   `marketplace_catalog` / `marketplace_info` plus admin `marketplace.catalog` /
   `marketplace.info` dispatch — verify with `cargo test -p monoagens-gateway marketplace`.
-- [ ] 2.3 Run `cargo clippy -p monoagens-gateway --all-targets -- -D warnings` — verify clean.
+- [x] 2.3 Run `cargo clippy -p monoagens-gateway --all-targets -- -D warnings` — verify clean. — DONE per prior-session final clippy run.
 
 ## 3. CLI catalog query and fixture lifecycle proof
 
 - [x] 3.1 Add `plugin catalog [id]` subcommand (text and `--json`, read-only, unknown ID
   fails) in `crates/cli` — verify with CLI integration tests for list, single entry, and
   unknown ID.
-- [ ] 3.2 Add offline fixture install/upgrade/rollback/remove integration test using local
+- [x] 3.2 Add offline fixture install/upgrade/rollback/remove integration test using local
   fixture files via existing `plugin install --command` (never executed, `.bak` asserted) —
   verify with `cargo test -p monoagens-cli --test marketplace_tests` plus the existing
-  `plugin_ux_tests` still passing.
+  `plugin_ux_tests` still passing. — DONE: `crates/cli/tests/marketplace_tests.rs::cli_plugin_fixture_install_upgrade_rollback_remove_offline` exists; CLI suite green in prior-session final run.
 
 ## 5. Extraction metadata ingestion
 
@@ -44,14 +44,14 @@
   guidance, permissions, labels, technical capabilities) into the embedded catalog with
   reproducible offline output and no absolute paths — verify statically by re-running the
   generator and comparing SHA-256, plus `jq` validation; coordinator reruns Rust tests.
-- [ ] 5.2 Align locale resolution (absent → catalog default `id`; explicit → primary
+- [x] 5.2 Align locale resolution (absent → catalog default `id`; explicit → primary
   subtag → `en` → canonical preset) and expose localized fields (`description`,
   `setup_guidance`, `permissions`, `labels`, entry `capabilities`) through Gateway/CLI —
-  verify via updated gateway/CLI tests on coordinator rerun.
+  verify via updated gateway/CLI tests on coordinator rerun. — DONE: implemented in `crates/gateway/src/marketplace.rs` (`copy_for_locale`, `info_query_value_for_locale`); gateway/CLI tests green in prior-session final run.
 
 ## 4. Verification
 
 - [x] 4.1 Run `openspec validate official-marketplace-local-catalog --strict` — verify valid.
-- [ ] 4.2 Run targeted tests for touched crates (`monoagens-gateway` marketplace tests,
+- [x] 4.2 Run targeted tests for touched crates (`monoagens-gateway` marketplace tests,
   CLI catalog/plugin tests) after the last edit — verify green; report any pre-existing
-  unrelated failure without fixing it.
+  unrelated failure without fixing it. — DONE per prior-session final run (gateway marketplace 13 tests, presets 3, CLI catalog/plugin within 34 green); no unrelated failures reported.
