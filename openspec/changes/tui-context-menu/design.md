@@ -131,3 +131,17 @@ ends, and switching mirrors the sidebar click path byte-for-byte
 Shift+Delete sets `conv.delete_confirm` for the active chat, so the
 existing y/n/Esc prompt runs and both confirm UIs converge on the single
 `conv_delete_chat` execution path.
+
+## Amendment: boxed menu with Export/Fork/Rename/Copy/Delete
+
+The menu renders as a bordered box: chat-title row, five items (Export
+Conversation, Fork, Rename, Copy Conversation, Delete chat last behind a
+divider with danger styling), and an in-box footer hint. Export reuses
+`chat_search::export_markdown` + `export_target` + `write_export`
+(same path/toast shape as `/export`, generalized to the clicked chat;
+file is `<data_dir>/exports/<slugified-title>-<timestamp>.md`, mode
+0600). Copy returns the identical Markdown via the existing
+`CopyToClipboard` action. Fork creates `"<title> (fork)"` via
+`create_chat`, deep-copies stored messages and the timeline, then
+restores the previously active chat (source untouched and stays
+active). Rename/Delete flows are unchanged from the base design.

@@ -705,7 +705,8 @@ fn right_click_chat_row_opens_clamped_menu() {
     let rect = monoharness_tui::context_menu::menu_rect(menu, viewport);
     assert!(rect.right() <= viewport.right() && rect.bottom() <= viewport.bottom());
     let (text, _) = render_sidebar_probe(&state);
-    assert!(text.contains("Rename chat") && text.contains("Delete chat"), "{text}");
+    assert!(text.contains("Export Conversation") && text.contains("Fork") && text.contains("Rename") && text.contains("Copy Conversation") && text.contains("Delete chat"), "{text}");
+    assert!(text.contains("Second chat") && text.contains("Enter select"), "boxed title + footer hint: {text}");
 
     // Pure geometry: anchor in the extreme bottom-right corner still clamps fully inside.
     let corner = monoharness_tui::context_menu::ChatContextMenu::new(
@@ -752,7 +753,7 @@ fn context_menu_delete_cancel_deletes_nothing() {
     let row = sidebar_row(&hit, &second_id);
 
     state.handle_mouse_event(mouse_down_right(row.x + 2, row.y), &hit, viewport);
-    state.handle_key_event(key_press(KeyCode::Down, KeyModifiers::NONE));
+    for _ in 0..4 { state.handle_key_event(key_press(KeyCode::Down, KeyModifiers::NONE)); }
     state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
     let menu = state.context_menu.as_ref().expect("confirm step opens");
     assert_eq!(menu.mode, monoharness_tui::context_menu::ContextMenuMode::ConfirmDelete);
@@ -775,7 +776,7 @@ fn context_menu_confirm_delete_removes_chat_via_existing_flow() {
     let chat_count = state.chats.chats.len();
 
     state.handle_mouse_event(mouse_down_right(row.x + 2, row.y), &hit, viewport);
-    state.handle_key_event(key_press(KeyCode::Down, KeyModifiers::NONE));
+    for _ in 0..4 { state.handle_key_event(key_press(KeyCode::Down, KeyModifiers::NONE)); }
     state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
     state.handle_key_event(key_press(KeyCode::Up, KeyModifiers::NONE));
     assert_eq!(state.context_menu.as_ref().expect("menu").selected, 0);
@@ -800,6 +801,7 @@ fn context_menu_rename_inline_edit_commit_and_esc_backout() {
     let row = sidebar_row(&hit, &second_id);
 
     state.handle_mouse_event(mouse_down_right(row.x + 2, row.y), &hit, viewport);
+    for _ in 0..2 { state.handle_key_event(key_press(KeyCode::Down, KeyModifiers::NONE)); }
     state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
     let menu = state.context_menu.as_ref().expect("rename editor opens");
     assert_eq!(menu.mode, monoharness_tui::context_menu::ContextMenuMode::EditTitle);
@@ -1029,4 +1031,158 @@ fn chat_scrollbar_only_drawn_when_content_overflows() {
     state.chat_scroll = 30;
     let mid = thumb_row(&state);
     assert!(mid > top, "thumb moves down with scroll offset (top={top} mid={mid})");
+}
+
+#[test]
+fn context_menu_items_order_and_delete_danger_style() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let (_state, _first_id, second_id) = two_chat_state(&dir);
+    let menu = monoharness_tui::context_menu::ChatContextMenu::new(
+        second_id.clone(),
+        "Second chat".to_owned(),
+        4,
+        4,
+    );
+    assert_eq!(
+        menu.item_labels(),
+        ["Export Conversation", "Fork", "Rename", "Copy Conversation", "Delete chat"]
+    );
+    let viewport = Rect::new(0, 0, 120, 24);
+    let palette = monoharness_tui::theme::ThemePalette::for_preset_with_no_color(
+        monoharness_tui::theme::ThemePreset::Terminal,
+        false,
+    );
+    let rects = monoharness_tui::context_menu::menu_item_rects(&menu, viewport);
+    assert_eq!(rects.len(), 5);
+    let mut harness = TuiTestHarness::new(120, 24);
+    let mut hit = HitRegions::default();
+    harness.draw_with(|area, buf| {
+        monoharness_tui::context_menu::render_context_menu(area, buf, &menu, &palette, &mut hit);
+    });
+    let delete_cell = harness.buffer().cell((rects[4].x + 2, rects[4].y)).expect("delete row cell");
+    assert_eq!(delete_cell.fg, palette.status_red, "Delete row is danger-styled");
+    let export_cell = harness.buffer().cell((rects[0].x + 2, rects[0].y)).expect("export row cell");
+    assert_ne!(export_cell.fg, palette.status_red, "Export row is not danger-styled");
+}
+
+#[test]
+fn context_menu_export_writes_markdown_file() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let (mut state, _first_id, second_id) = two_chat_state(&dir);
+    state.push_timeline_item(
+        &second_id,
+        ChatTimelineItem::UserMessage {
+            sender: "me".to_owned(),
+            text: "exportable hello".to_owned(),
+            timestamp_ms: 7,
+            is_group: false,
+        },
+    );
+    let viewport = Rect::new(0, 0, 120, 24);
+    let (_, hit) = render_sidebar_probe(&state);
+    let row = sidebar_row(&hit, &second_id);
+    state.handle_mouse_event(mouse_down_right(row.x + 2, row.y), &hit, viewport);
+    state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(state.context_menu.is_none(), "menu closes after export");
+
+    let exports_dir = state.paths.data_dir.join("exports");
+    let files: Vec<_> = std::fs::read_dir(&exports_dir)
+        .expect("exports dir created")
+        .filter_map(|e| e.ok())
+        .collect();
+    assert_eq!(files.len(), 1, "exactly one deterministic export file");
+    let path = files[0].path();
+    let name = path.file_name().unwrap().to_string_lossy();
+    assert!(name.ends_with(".md") && name.contains("second"), "deterministic slug name: {name}");
+    let content = std::fs::read_to_string(&path).expect("export readable");
+    assert!(content.contains("# Second chat"), "{content}");
+    assert!(content.contains("exportable hello"), "{content}");
+    let expected = monoharness_tui::chat_search::export_markdown(
+        "Second chat",
+        &state.gateway_cfg.soul.name,
+        state.timelines.get(&second_id).map_or(&[][..], Vec::as_slice),
+    );
+    assert_eq!(content, expected);
+}
+
+#[test]
+fn context_menu_fork_is_independent_copy() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let (mut state, first_id, second_id) = two_chat_state(&dir);
+    state.push_timeline_item(
+        &second_id,
+        ChatTimelineItem::UserMessage {
+            sender: "me".to_owned(),
+            text: "seed message".to_owned(),
+            timestamp_ms: 3,
+            is_group: false,
+        },
+    );
+    let source_timeline_len = state.timelines.get(&second_id).map_or(0, Vec::len);
+    let viewport = Rect::new(0, 0, 120, 24);
+    let (_, hit) = render_sidebar_probe(&state);
+    let row = sidebar_row(&hit, &second_id);
+    state.handle_mouse_event(mouse_down_right(row.x + 2, row.y), &hit, viewport);
+    state.handle_key_event(key_press(KeyCode::Down, KeyModifiers::NONE));
+    state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(state.context_menu.is_none());
+    assert_eq!(state.chats.active_chat_id, first_id, "source active chat stays active");
+
+    let fork = state
+        .chats
+        .chats
+        .iter()
+        .find(|c| c.title == "Second chat (fork)")
+        .expect("fork chat created")
+        .clone();
+    assert_eq!(state.timelines.get(&fork.id).map_or(0, Vec::len), source_timeline_len);
+
+    let fork_id = fork.id.clone();
+    state.chats.rename_chat(&fork_id, "Mutated fork");
+    state.push_timeline_item(
+        &fork_id.clone(),
+        ChatTimelineItem::UserMessage {
+            sender: "me".to_owned(),
+            text: "fork only".to_owned(),
+            timestamp_ms: 9,
+            is_group: false,
+        },
+    );
+    assert!(state.chats.delete_chat(&fork_id));
+    let source = state.chats.chats.iter().find(|c| c.id == second_id).expect("source intact");
+    assert_eq!(source.title, "Second chat");
+    assert_eq!(state.timelines.get(&second_id).map_or(0, Vec::len), source_timeline_len);
+}
+
+#[test]
+fn context_menu_copy_returns_export_text_action() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let (mut state, _first_id, second_id) = two_chat_state(&dir);
+    state.push_timeline_item(
+        &second_id,
+        ChatTimelineItem::UserMessage {
+            sender: "me".to_owned(),
+            text: "copyable body".to_owned(),
+            timestamp_ms: 5,
+            is_group: false,
+        },
+    );
+    let expected = monoharness_tui::chat_search::export_markdown(
+        "Second chat",
+        &state.gateway_cfg.soul.name,
+        state.timelines.get(&second_id).map_or(&[][..], Vec::as_slice),
+    );
+    let viewport = Rect::new(0, 0, 120, 24);
+    let (_, hit) = render_sidebar_probe(&state);
+    let row = sidebar_row(&hit, &second_id);
+    state.handle_mouse_event(mouse_down_right(row.x + 2, row.y), &hit, viewport);
+    for _ in 0..3 {
+        state.handle_key_event(key_press(KeyCode::Down, KeyModifiers::NONE));
+    }
+    let actions = state.handle_key_event(key_press(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(state.context_menu.is_none());
+    assert!(
+        actions.iter().any(|a| matches!(a, monoharness_tui::AppAction::CopyToClipboard(t) if *t == expected)),
+        "copy action carries the export text: {actions:?}"
+    );
 }
