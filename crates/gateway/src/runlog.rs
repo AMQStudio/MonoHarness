@@ -325,13 +325,19 @@ impl RunLog {
     /// Snapshot of the whole ring, oldest first.
     #[must_use]
     pub fn snapshot(&self) -> Vec<LogEntry> {
-        self.inner.buffer.lock_unpoisoned("runlog buffer lock").snapshot()
+        self.inner
+            .buffer
+            .lock_unpoisoned("runlog buffer lock")
+            .snapshot()
     }
 
     /// Snapshot of the newest `n` entries, oldest first.
     #[must_use]
     pub fn tail(&self, n: usize) -> Vec<LogEntry> {
-        self.inner.buffer.lock_unpoisoned("runlog buffer lock").tail(n)
+        self.inner
+            .buffer
+            .lock_unpoisoned("runlog buffer lock")
+            .tail(n)
     }
 
     /// Subscribes to every entry recorded from now on.
@@ -391,7 +397,10 @@ mod tests {
             .unwrap()
             .join("tmp");
         std::fs::create_dir_all(&base).unwrap();
-        tempfile::Builder::new().prefix("runlog-").tempdir_in(base).unwrap()
+        tempfile::Builder::new()
+            .prefix("runlog-")
+            .tempdir_in(base)
+            .unwrap()
     }
 
     fn entry(n: u64) -> LogEntry {
@@ -403,10 +412,18 @@ mod tests {
         }
     }
 
-    fn new_log(file: Option<PathBuf>, cap: usize, max: u64, keep: usize) -> (RunLog, DiagnosticSink) {
+    fn new_log(
+        file: Option<PathBuf>,
+        cap: usize,
+        max: u64,
+        keep: usize,
+    ) -> (RunLog, DiagnosticSink) {
         let sink = DiagnosticSink::new(&ProviderSecrets::default());
         let clock = Arc::new(VirtualClock::new(Time::from_millis(42)));
-        (RunLog::with_limits(clock, sink.clone(), file, cap, max, keep), sink)
+        (
+            RunLog::with_limits(clock, sink.clone(), file, cap, max, keep),
+            sink,
+        )
     }
 
     #[test]
@@ -444,7 +461,10 @@ mod tests {
         let (log, _) = new_log(Some(path.clone()), 10, 1 << 20, 3);
         log.register_secret_values(["hunter2-secret-value"]);
         let mut rx = log.subscribe();
-        log.warn("plugin:x", "token=hunter2-secret-value end Bearer abcdef123");
+        log.warn(
+            "plugin:x",
+            "token=hunter2-secret-value end Bearer abcdef123",
+        );
         let snap = log.snapshot();
         assert!(!snap[0].message.contains("hunter2-secret-value"));
         assert!(!snap[0].message.contains("abcdef123"));
@@ -460,8 +480,18 @@ mod tests {
     fn diagnostics_are_mirrored() {
         let (log, sink) = new_log(None, 10, 1 << 20, 3);
         log.attach_diagnostics(&sink);
-        sink.log(Time::from_millis(7), DiagLevel::Warn, "gateway.model", "slow");
-        sink.log(Time::from_millis(8), DiagLevel::Error, "gateway.body", "gone");
+        sink.log(
+            Time::from_millis(7),
+            DiagLevel::Warn,
+            "gateway.model",
+            "slow",
+        );
+        sink.log(
+            Time::from_millis(8),
+            DiagLevel::Error,
+            "gateway.body",
+            "gone",
+        );
         let snap = log.snapshot();
         assert_eq!(snap[0].source, "provider");
         assert_eq!(snap[0].message, "slow");

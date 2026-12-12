@@ -17,9 +17,9 @@ use std::path::Path;
 
 use monoharness_protocol::{
     ActionCancelResult, ActionExecuteParams, ActionExecuteResult, ActionId, ActorId,
-    BodyDiscoverResult, BodyId, BodyShutdownResult, CURRENT_PROTOCOL_VERSION,
-    CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash, PlaceId, Receipt,
-    ReceiptOutcome, StateQueryParams, StateQueryResult, StateQueryStatus, TerminationReason,
+    BodyDiscoverResult, BodyId, BodyShutdownResult, CURRENT_PROTOCOL_VERSION, CapabilityDescriptor,
+    CapabilityFlags, CapabilityId, CapabilitySchemaHash, PlaceId, Receipt, ReceiptOutcome,
+    StateQueryParams, StateQueryResult, StateQueryStatus, TerminationReason,
 };
 use monoharness_valve::{ApprovalMode, RoleTier, flatten_config_patch_keys};
 use serde_json::{Map, Value, json};
@@ -548,14 +548,23 @@ fn render_inspected_setting(
     obj.insert("description".to_owned(), json!(desc.description));
     obj.insert("section".to_owned(), json!(desc.section));
     obj.insert("subsection".to_owned(), json!(desc.subsection));
-    obj.insert("kind".to_owned(), serde_json::to_value(&desc.kind).unwrap_or(Value::Null));
-    obj.insert("tier".to_owned(), serde_json::to_value(desc.tier).unwrap_or(Value::Null));
+    obj.insert(
+        "kind".to_owned(),
+        serde_json::to_value(&desc.kind).unwrap_or(Value::Null),
+    );
+    obj.insert(
+        "tier".to_owned(),
+        serde_json::to_value(desc.tier).unwrap_or(Value::Null),
+    );
     obj.insert(
         "apply_mode".to_owned(),
         serde_json::to_value(desc.apply_mode).unwrap_or(Value::Null),
     );
     obj.insert("apply_badge".to_owned(), json!(desc.apply_mode.badge()));
-    obj.insert("security_sensitive".to_owned(), json!(desc.security_sensitive));
+    obj.insert(
+        "security_sensitive".to_owned(),
+        json!(desc.security_sensitive),
+    );
 
     match &desc.kind {
         SettingKind::Secret { .. } => {
@@ -601,19 +610,24 @@ fn render_inspected_setting(
                         }));
                     }
                 }
-                let any_configured = entries
-                    .iter()
-                    .any(|e| e.get("configured").and_then(Value::as_bool).unwrap_or(false));
+                let any_configured = entries.iter().any(|e| {
+                    e.get("configured")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                });
                 obj.insert("configured".to_owned(), json!(any_configured));
                 obj.insert("entries".to_owned(), Value::Array(entries));
             } else {
                 let p = if let Some(env_name) = effective_key.strip_prefix("env.") {
                     env_secret_presence(secrets_path, env_name)
                 } else {
-                    presence.get(effective_key).cloned().unwrap_or(SecretPresence {
-                        configured: false,
-                        source: "none".to_owned(),
-                    })
+                    presence
+                        .get(effective_key)
+                        .cloned()
+                        .unwrap_or(SecretPresence {
+                            configured: false,
+                            source: "none".to_owned(),
+                        })
                 };
                 obj.insert("configured".to_owned(), json!(p.configured));
                 obj.insert("source".to_owned(), json!(p.source));
@@ -660,9 +674,7 @@ fn extract_config_value(cfg: &GatewayConfig, key: &str) -> Option<Value> {
                 BodyTransportConfig::UnixSocket { .. } => Some(Value::Null),
             },
             "socket_path" => match plugin.transport {
-                BodyTransportConfig::UnixSocket { path } => {
-                    Some(json!(path.display().to_string()))
-                }
+                BodyTransportConfig::UnixSocket { path } => Some(json!(path.display().to_string())),
                 BodyTransportConfig::Stdio { .. } => Some(Value::Null),
             },
             _ => None,
@@ -735,7 +747,10 @@ async fn handle_status_diagnose(owner: &GatewayOwner) -> (ReceiptOutcome, Option
     }
 
     let toggles = cfg.valve.rule_toggles();
-    let (used, limit) = owner.handle().budget().snapshot(owner.handle().clock().now());
+    let (used, limit) = owner
+        .handle()
+        .budget()
+        .snapshot(owner.handle().clock().now());
 
     let synthetic_guest = ActorId::new("__guest_probe__");
     let guest_can_converse = monoharness_valve::agent_converse_permitted(
@@ -939,11 +954,7 @@ async fn handle_config_set(
     }
 }
 
-fn validate_setting_value(
-    desc: &SettingDescriptor,
-    key: &str,
-    val: &Value,
-) -> Result<(), Value> {
+fn validate_setting_value(desc: &SettingDescriptor, key: &str, val: &Value) -> Result<(), Value> {
     // Invariant-locked settings
     if key == "version" {
         return Err(json!({
@@ -1011,11 +1022,7 @@ fn validate_setting_value(
                 }));
             }
         }
-        SettingKind::Number {
-            min,
-            max,
-            is_float,
-        } => {
+        SettingKind::Number { min, max, is_float } => {
             let Some(num) = val.as_f64() else {
                 return Err(json!({
                     "code": "INVALID_CONFIG_VALUE",
@@ -1206,10 +1213,12 @@ async fn auto_register_preset(
 ) -> Option<crate::config::PluginConfig> {
     let preset = crate::plugin_presets::find_plugin_preset(pid)?;
     let cmd = crate::plugin_presets::resolve_builtin_command(&preset).0;
-    let custom_args: Option<Vec<String>> = args
-        .get("args")
-        .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+    let custom_args: Option<Vec<String>> = args.get("args").and_then(Value::as_array).map(|arr| {
+        arr.iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    });
     let final_args = custom_args.unwrap_or(preset.default_args);
     let ready_by_default = !preset.needs_pairing && preset.secret_hints.is_empty();
     let enabled = args
@@ -1326,12 +1335,11 @@ async fn handle_plugin_manage(
                     }),
                 );
             }
-            let plugin_entry = if let Some(preset) = crate::plugin_presets::find_plugin_preset(pid) {
+            let plugin_entry = if let Some(preset) = crate::plugin_presets::find_plugin_preset(pid)
+            {
                 let cmd = crate::plugin_presets::resolve_builtin_command(&preset).0;
-                let custom_args: Option<Vec<String>> = args
-                    .get("args")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
+                let custom_args: Option<Vec<String>> =
+                    args.get("args").and_then(Value::as_array).map(|arr| {
                         arr.iter()
                             .filter_map(Value::as_str)
                             .map(str::to_owned)
@@ -1958,10 +1966,9 @@ async fn handle_plugin_config(
                 Some(m) if !m.is_empty() => m.clone(),
                 _ => {
                     let mut m = serde_json::Map::new();
-                    if let (Some(k), Some(v)) = (
-                        args.get("key").and_then(Value::as_str),
-                        args.get("value"),
-                    ) {
+                    if let (Some(k), Some(v)) =
+                        (args.get("key").and_then(Value::as_str), args.get("value"))
+                    {
                         m.insert(k.to_owned(), v.clone());
                     }
                     m
@@ -2280,14 +2287,10 @@ fn handle_interaction_request(
     };
 
     let now_ms = owner.handle().clock().now().as_millis();
-    let session = owner.interactions().create(
-        title,
-        prompt,
-        plugin_id,
-        kind,
-        auto_start_plugin,
-        now_ms,
-    );
+    let session =
+        owner
+            .interactions()
+            .create(title, prompt, plugin_id, kind, auto_start_plugin, now_ms);
     done(json!({
         "ok": true,
         "interaction_id": session.id,
@@ -2531,12 +2534,7 @@ async fn handle_rbac_manage(
                     json!({ "code": "UNKNOWN_ROLE", "role": role, "message": format!("role '{role}' does not exist") }),
                 );
             }
-            if cfg
-                .rbac
-                .as_ref()
-                .and_then(|r| r.fallback_role.as_deref())
-                == Some(role)
-            {
+            if cfg.rbac.as_ref().and_then(|r| r.fallback_role.as_deref()) == Some(role) {
                 return refuse(
                     "ROLE_REFERENCED",
                     json!({
@@ -2990,7 +2988,13 @@ async fn handle_people_manage(
             }
             persons.remove(idx);
             let patch = persons_patch_json(&persons);
-            apply_people_patch(owner, action, &patch, json!({ "deleted_actor_id": actor_id })).await
+            apply_people_patch(
+                owner,
+                action,
+                &patch,
+                json!({ "deleted_actor_id": actor_id }),
+            )
+            .await
         }
         "add_account" => {
             let Some(actor_id) = req_non_empty_str(&args, "actor_id") else {
@@ -3181,8 +3185,8 @@ async fn handle_people_manage(
             }
         }
         "link_unlink" => {
-            let body = req_non_empty_str(&args, "body_id")
-                .or_else(|| req_non_empty_str(&args, "body"));
+            let body =
+                req_non_empty_str(&args, "body_id").or_else(|| req_non_empty_str(&args, "body"));
             let account = req_non_empty_str(&args, "account_id")
                 .or_else(|| req_non_empty_str(&args, "account"));
             let (Some(body), Some(account)) = (body, account) else {
@@ -3340,7 +3344,9 @@ fn parse_person_accounts(v: &Value) -> Result<Vec<PersonAccountConfig>, String> 
             .map(str::trim)
             .filter(|s| !s.is_empty())
         else {
-            return Err(format!("accounts[{idx}].body_id must be a non-empty string"));
+            return Err(format!(
+                "accounts[{idx}].body_id must be a non-empty string"
+            ));
         };
         let Some(account_id) = obj
             .get("account_id")

@@ -13,10 +13,7 @@ pub(super) fn parse_providers_and_model_sections(
     Ok(())
 }
 
-fn parse_providers_section(
-    root: &Table,
-    cfg: &mut GatewayConfig,
-) -> Result<(), ConfigError> {
+fn parse_providers_section(root: &Table, cfg: &mut GatewayConfig) -> Result<(), ConfigError> {
     if let Some(providers_tbl) = get_opt_table(root, "providers")? {
         cfg.enabled_providers = get_opt_str_array(providers_tbl, "enabled", "providers.enabled")?;
     }
@@ -37,10 +34,12 @@ fn parse_providers_section(
                     expected: "a name of 1..=64 characters of A-Z, a-z, 0-9, '-' or '_'",
                 });
             }
-            let tbl = item.as_table_like().ok_or_else(|| ConfigError::InvalidType {
-                key: key.clone(),
-                expected: "table",
-            })?;
+            let tbl = item
+                .as_table_like()
+                .ok_or_else(|| ConfigError::InvalidType {
+                    key: key.clone(),
+                    expected: "table",
+                })?;
             let base_url = get_opt_str(tbl, "base_url", &format!("{key}.base_url"))?
                 .map(|u| u.trim().to_owned())
                 .filter(|u| !u.is_empty())
@@ -50,7 +49,9 @@ fn parse_providers_section(
                     expected: "a non-empty base URL",
                 })?;
             let dialect = match get_opt_str(tbl, "dialect", &format!("{key}.dialect"))?.as_deref() {
-                None | Some("openai_chat") => monoharness_reason::model::catalog::Dialect::OpenAiChat,
+                None | Some("openai_chat") => {
+                    monoharness_reason::model::catalog::Dialect::OpenAiChat
+                }
                 Some("messages_api") => monoharness_reason::model::catalog::Dialect::MessagesApi,
                 Some("generate_content_api") => {
                     monoharness_reason::model::catalog::Dialect::GenerateContentApi
@@ -64,7 +65,8 @@ fn parse_providers_section(
                 }
             };
             let keyless = get_opt_bool(tbl, "keyless", &format!("{key}.keyless"))?.unwrap_or(false);
-            let entry = monoharness_reason::model::catalog::custom_entry(name, &base_url, dialect, keyless);
+            let entry =
+                monoharness_reason::model::catalog::custom_entry(name, &base_url, dialect, keyless);
             monoharness_reason::model::catalog::register_custom(entry.clone());
             cfg.custom_providers.push(entry);
         }
@@ -87,10 +89,12 @@ fn parse_model_purposes(
                     expected: "purpose 'reason', 'classify' or 'consolidate'",
                 });
             }
-            let tbl = item.as_table_like().ok_or_else(|| ConfigError::InvalidType {
-                key: key.clone(),
-                expected: "table",
-            })?;
+            let tbl = item
+                .as_table_like()
+                .ok_or_else(|| ConfigError::InvalidType {
+                    key: key.clone(),
+                    expected: "table",
+                })?;
             let model = get_opt_str(tbl, "model", &format!("{key}.model"))?
                 .map(|m| m.trim().to_owned())
                 .filter(|m| !m.is_empty())
@@ -111,9 +115,13 @@ fn parse_model_purposes(
                         })?,
                 ),
             };
-            cfg.model
-                .purposes
-                .insert(name.to_owned(), PurposeModelConfig { catalog_provider, model });
+            cfg.model.purposes.insert(
+                name.to_owned(),
+                PurposeModelConfig {
+                    catalog_provider,
+                    model,
+                },
+            );
         }
     }
     Ok(())
@@ -126,10 +134,12 @@ fn parse_model_prices(
     if let Some(prices) = get_opt_table(model_tbl, "prices")? {
         for (name, item) in prices.iter() {
             let key = format!("model.prices.{name}");
-            let tbl = item.as_table_like().ok_or_else(|| ConfigError::InvalidType {
-                key: key.clone(),
-                expected: "table",
-            })?;
+            let tbl = item
+                .as_table_like()
+                .ok_or_else(|| ConfigError::InvalidType {
+                    key: key.clone(),
+                    expected: "table",
+                })?;
             let price = |field: &str| -> Result<f64, ConfigError> {
                 let full = format!("{key}.{field}");
                 let v = get_opt_f64(tbl, field, &full)?.unwrap_or(0.0);
@@ -146,7 +156,10 @@ fn parse_model_prices(
             let output_per_mtok = price("output_per_mtok")?;
             cfg.model.prices.insert(
                 name.to_owned(),
-                ModelPrice { input_per_mtok, output_per_mtok },
+                ModelPrice {
+                    input_per_mtok,
+                    output_per_mtok,
+                },
             );
         }
     }
@@ -184,10 +197,7 @@ fn parse_model_usage_paths(
     Ok(())
 }
 
-fn parse_model_section(
-    root: &Table,
-    cfg: &mut GatewayConfig,
-) -> Result<(), ConfigError> {
+fn parse_model_section(root: &Table, cfg: &mut GatewayConfig) -> Result<(), ConfigError> {
     if let Some(model_tbl) = get_opt_table(root, "model")? {
         if let Some(prov) = get_opt_str(model_tbl, "provider", "model.provider")? {
             if let Some(kind) = ModelProviderKind::parse(&prov) {

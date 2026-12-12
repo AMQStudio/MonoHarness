@@ -150,7 +150,10 @@ impl DiagnosticSink {
             component,
             message: redacted_msg,
         };
-        let mirror = self.mirror.lock_unpoisoned("diagnostic mirror lock").clone();
+        let mirror = self
+            .mirror
+            .lock_unpoisoned("diagnostic mirror lock")
+            .clone();
         if let Some(mirror) = mirror {
             mirror(&record);
         }

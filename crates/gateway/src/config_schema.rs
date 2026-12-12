@@ -206,10 +206,7 @@ fn resolve_ref<'a>(schema: &'a Value, defs: &'a Map<String, Value>) -> &'a Value
 }
 
 /// Unwraps `Option<T>` schemas (`type: [T, "null"]` or `anyOf`/`oneOf` with `{"type": "null"}`).
-fn unwrap_nullable<'a>(
-    schema: &'a Value,
-    defs: &'a Map<String, Value>,
-) -> (&'a Value, bool) {
+fn unwrap_nullable<'a>(schema: &'a Value, defs: &'a Map<String, Value>) -> (&'a Value, bool) {
     if let Some(types) = schema.get("type").and_then(Value::as_array)
         && types.iter().any(|t| t.as_str() == Some("null"))
     {
@@ -419,7 +416,15 @@ fn walk_object_props(
                     continue;
                 }
             }
-            emit_leaf(prop, inner, is_nullable, &template_key, default_json, opts, out);
+            emit_leaf(
+                prop,
+                inner,
+                is_nullable,
+                &template_key,
+                default_json,
+                opts,
+                out,
+            );
             continue;
         }
 
@@ -474,7 +479,10 @@ fn emit_leaf(
         .get("description")
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
-        .map_or_else(|| format!("Configuration setting for {key}."), str::to_owned);
+        .map_or_else(
+            || format!("Configuration setting for {key}."),
+            str::to_owned,
+        );
     let optional = prop
         .get("x-optional")
         .and_then(Value::as_bool)
@@ -943,16 +951,56 @@ fn secret_setting(
 #[must_use]
 pub fn config_schema() -> ConfigSchema {
     let sections = vec![
-        sec("soul", "Soul & Brain", "Soul identity, notice language, timezone, and core settings."),
-        sec("model", "Model", "Active provider, model selection, daily token budget, and sampling/usage options."),
-        sec("valve", "Valve", "Safety enforcement mode, guest access, and per-rule Valve toggles."),
-        sec("rbac", "RBAC", "Fallback role, role definitions, per-place narrowing, and capability permission tiers."),
-        sec("people", "People", "Known people, owner identity, role assignments, and linked platform accounts."),
-        sec("providers", "Providers & Secrets", "Model provider accounts, custom provider endpoints, and isolated secrets."),
-        sec("plugins", "Plugins", "Supervised adapter and capability plugins."),
-        sec("runtime", "Runtime", "Hook, action, and model timeouts, lifecycle cues, burst batching, and storage."),
-        sec("embeddings", "Embeddings", "Pre-queue embedding backend, model version, dimensions, and sidecar parameters."),
-        sec("identity", "Identity Linking", "Cross-body account-link challenge lifetime and attempt limits."),
+        sec(
+            "soul",
+            "Soul & Brain",
+            "Soul identity, notice language, timezone, and core settings.",
+        ),
+        sec(
+            "model",
+            "Model",
+            "Active provider, model selection, daily token budget, and sampling/usage options.",
+        ),
+        sec(
+            "valve",
+            "Valve",
+            "Safety enforcement mode, guest access, and per-rule Valve toggles.",
+        ),
+        sec(
+            "rbac",
+            "RBAC",
+            "Fallback role, role definitions, per-place narrowing, and capability permission tiers.",
+        ),
+        sec(
+            "people",
+            "People",
+            "Known people, owner identity, role assignments, and linked platform accounts.",
+        ),
+        sec(
+            "providers",
+            "Providers & Secrets",
+            "Model provider accounts, custom provider endpoints, and isolated secrets.",
+        ),
+        sec(
+            "plugins",
+            "Plugins",
+            "Supervised adapter and capability plugins.",
+        ),
+        sec(
+            "runtime",
+            "Runtime",
+            "Hook, action, and model timeouts, lifecycle cues, burst batching, and storage.",
+        ),
+        sec(
+            "embeddings",
+            "Embeddings",
+            "Pre-queue embedding backend, model version, dimensions, and sidecar parameters.",
+        ),
+        sec(
+            "identity",
+            "Identity Linking",
+            "Cross-body account-link challenge lifetime and attempt limits.",
+        ),
     ];
 
     let default_json = GatewayConfig::default().to_json_tree();
@@ -964,7 +1012,8 @@ pub fn config_schema() -> ConfigSchema {
     settings.push(SettingDescriptor {
         key: "roles.fallback".to_owned(),
         label: "Fallback Role".to_owned(),
-        description: "Default role assigned to actors without an explicit role assignment.".to_owned(),
+        description: "Default role assigned to actors without an explicit role assignment."
+            .to_owned(),
         section: "rbac".to_owned(),
         subsection: "Fallback & Roles".to_owned(),
         kind: SettingKind::Text,
@@ -1023,15 +1072,42 @@ pub fn config_schema() -> ConfigSchema {
     settings.sort_by_key(|s| section_rank(&s.section));
 
     let exclusions = vec![
-        excl("version", "Schema version; changing it would make monoharness.toml unreadable."),
-        excl("bodies", "Legacy [[bodies]] alias of [plugins.<id>]; plugins are managed on the Plugins tab."),
-        excl("identity.heuristic_merge_enabled", "Invariant-locked to false (identity merges are never heuristic)."),
-        excl("identity.owner_escalation_guard", "Invariant-locked to true (Absolute Line 1 guard against silent owner escalation)."),
-        excl("identity.retroactive_merge", "Unwired: recall does not yet filter by historical link timestamps."),
-        excl("person.id", "Legacy alias of person.actor_id; People and RBAC write actor_id."),
-        excl("person.is_owner", "Legacy alias of person.owner; owner identity is managed via [[person]]."),
-        excl("attachment_master_key", "Generated encryption key; rotating it orphans stored attachments (set MONOHARNESS_ATTACHMENT_MASTER_KEY)."),
-        excl("attestation_key", "Generated signing key; rotating it invalidates pending approvals (set MONOHARNESS_APPROVAL_ATTESTATION_KEY)."),
+        excl(
+            "version",
+            "Schema version; changing it would make monoharness.toml unreadable.",
+        ),
+        excl(
+            "bodies",
+            "Legacy [[bodies]] alias of [plugins.<id>]; plugins are managed on the Plugins tab.",
+        ),
+        excl(
+            "identity.heuristic_merge_enabled",
+            "Invariant-locked to false (identity merges are never heuristic).",
+        ),
+        excl(
+            "identity.owner_escalation_guard",
+            "Invariant-locked to true (Absolute Line 1 guard against silent owner escalation).",
+        ),
+        excl(
+            "identity.retroactive_merge",
+            "Unwired: recall does not yet filter by historical link timestamps.",
+        ),
+        excl(
+            "person.id",
+            "Legacy alias of person.actor_id; People and RBAC write actor_id.",
+        ),
+        excl(
+            "person.is_owner",
+            "Legacy alias of person.owner; owner identity is managed via [[person]].",
+        ),
+        excl(
+            "attachment_master_key",
+            "Generated encryption key; rotating it orphans stored attachments (set MONOHARNESS_ATTACHMENT_MASTER_KEY).",
+        ),
+        excl(
+            "attestation_key",
+            "Generated signing key; rotating it invalidates pending approvals (set MONOHARNESS_APPROVAL_ATTESTATION_KEY).",
+        ),
     ];
 
     ConfigSchema {
@@ -1093,7 +1169,10 @@ pub fn restart_required_keys(old: &GatewayConfig, new_cfg: &GatewayConfig) -> Ve
     config_schema()
         .settings
         .into_iter()
-        .filter(|d| d.apply_mode == ApplyMode::RestartRequired && !matches!(d.kind, SettingKind::Secret { .. }))
+        .filter(|d| {
+            d.apply_mode == ApplyMode::RestartRequired
+                && !matches!(d.kind, SettingKind::Secret { .. })
+        })
         .filter(|d| json_value_at_key(&old_json, &d.key) != json_value_at_key(&new_json, &d.key))
         .map(|d| d.key)
         .collect()

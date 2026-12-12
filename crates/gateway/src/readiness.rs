@@ -153,7 +153,9 @@ fn fallback(config: &PluginConfig, env_ctx: &PluginEnvContext) -> Readiness {
     let mut needs = Vec::new();
     for name in env_names_from_args(args) {
         let set = std::env::var(&name).is_ok_and(|v| !v.trim().is_empty())
-            || provided.iter().any(|(k, v)| *k == name && !v.trim().is_empty());
+            || provided
+                .iter()
+                .any(|(k, v)| *k == name && !v.trim().is_empty());
         if !set {
             needs.push(format!("secret:{name}"));
         }
@@ -222,6 +224,9 @@ async fn run_status(
         return None;
     }
     let text = String::from_utf8_lossy(&buf);
-    let line = text.lines().rev().find(|l| l.trim_start().starts_with('{'))?;
+    let line = text
+        .lines()
+        .rev()
+        .find(|l| l.trim_start().starts_with('{'))?;
     serde_json::from_str::<Readiness>(line.trim()).ok()
 }

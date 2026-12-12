@@ -289,7 +289,12 @@ impl InteractionManager {
     }
 
     /// Marks an interaction failed with `error`.
-    pub fn fail(&self, id: &str, error: impl Into<String>, now_ms: u64) -> Option<InteractionSession> {
+    pub fn fail(
+        &self,
+        id: &str,
+        error: impl Into<String>,
+        now_ms: u64,
+    ) -> Option<InteractionSession> {
         let mut store = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let _ = store.cancels.remove(id);
         let s = store.sessions.get_mut(id)?;
@@ -324,12 +329,11 @@ impl InteractionManager {
 
 fn prune_closed(store: &mut InteractionStore) {
     while store.order.len() > MAX_STORED_INTERACTIONS {
-        if let Some(pos) = store.order.iter().position(|id| {
-            store
-                .sessions
-                .get(id)
-                .is_some_and(|s| !s.state.is_open())
-        }) {
+        if let Some(pos) = store
+            .order
+            .iter()
+            .position(|id| store.sessions.get(id).is_some_and(|s| !s.state.is_open()))
+        {
             let removed = store.order.remove(pos);
             store.sessions.remove(&removed);
             store.cancels.remove(&removed);
@@ -512,7 +516,10 @@ mod tests {
                 200,
             )
             .expect("completed");
-        assert_eq!(done.result, None, "SecretInput must never retain submitted value");
+        assert_eq!(
+            done.result, None,
+            "SecretInput must never retain submitted value"
+        );
         let serialized = serde_json::to_string(&done).expect("serialize");
         assert!(!serialized.contains("TOP_SECRET_VALUE"));
     }

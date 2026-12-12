@@ -117,7 +117,10 @@ pub fn resolve_place_plugin(
     body_to_plugin: &BTreeMap<String, String>,
     event_place_to_body: Option<&BTreeMap<String, String>>,
 ) -> String {
-    if matches!(place.split(':').next().unwrap_or(place), "cli" | "tui" | "lab") {
+    if matches!(
+        place.split(':').next().unwrap_or(place),
+        "cli" | "tui" | "lab"
+    ) {
         return "tui".to_owned();
     }
     if let Some(body_id) = router.and_then(|r| r.body_of_place(&PlaceId::new(place))) {

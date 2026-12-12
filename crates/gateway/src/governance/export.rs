@@ -63,7 +63,10 @@ impl JobCtl<'_> {
     #[must_use]
     pub fn none() -> JobCtl<'static> {
         static NEVER: AtomicBool = AtomicBool::new(false);
-        JobCtl { progress: &|_, _| {}, cancel: &NEVER }
+        JobCtl {
+            progress: &|_, _| {},
+            cancel: &NEVER,
+        }
     }
 
     #[must_use]
@@ -288,7 +291,11 @@ pub fn export_learning(
         if !include_private && is_private_audience(&aud, soul_id) {
             continue;
         }
-        let ev_ids: Vec<String> = ep.event_ids.iter().map(|id| id.as_u64().to_string()).collect();
+        let ev_ids: Vec<String> = ep
+            .event_ids
+            .iter()
+            .map(|id| id.as_u64().to_string())
+            .collect();
         let _ = writeln!(
             body,
             "- **episode_id={}** place={} state={} events=[{}] gist_id={} taint={:?} audience=[{}]",
@@ -344,11 +351,7 @@ pub fn export_learning(
     let _ = writeln!(doc, "- `log_seq`: {}", state.last_seq.as_u64());
     let _ = writeln!(doc, "- `state_epoch`: {}", state.epoch);
     let _ = writeln!(doc, "- `include_private`: {}", include_private);
-    let _ = writeln!(
-        doc,
-        "- `place_filter`: {}",
-        place.unwrap_or("all")
-    );
+    let _ = writeln!(doc, "- `place_filter`: {}", place.unwrap_or("all"));
     let _ = writeln!(doc, "- `export_blake3`: {export_blake3}\n");
     doc.push_str(&body);
 

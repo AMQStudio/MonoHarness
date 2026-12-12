@@ -15,7 +15,10 @@ pub const IDENTITY_LOG_FILENAME: &str = "identity_events.jsonl";
 ///
 /// # Errors
 /// Returns the resolver initialisation error text.
-pub fn open_resolver(cfg: &GatewayConfig, data_dir: &std::path::Path) -> Result<IdentityResolver, String> {
+pub fn open_resolver(
+    cfg: &GatewayConfig,
+    data_dir: &std::path::Path,
+) -> Result<IdentityResolver, String> {
     IdentityResolver::from_gateway_config(cfg, Some(data_dir.join(IDENTITY_LOG_FILENAME)))
         .map_err(|e| format!("failed to initialize identity resolver: {e}"))
 }

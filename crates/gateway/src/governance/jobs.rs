@@ -87,7 +87,9 @@ fn job_json(id: u64, job: &Job) -> Value {
 
 fn spawn_job<F>(job: Arc<Job>, events: Vec<monoharness_core::EventRecord>, work: F)
 where
-    F: FnOnce(&[monoharness_core::EventRecord], &JobCtl<'_>) -> Result<Value, String> + Send + 'static,
+    F: FnOnce(&[monoharness_core::EventRecord], &JobCtl<'_>) -> Result<Value, String>
+        + Send
+        + 'static,
 {
     tokio::task::spawn_blocking(move || {
         let progress_job = Arc::clone(&job);
@@ -95,7 +97,10 @@ where
             progress_job.done.store(done, Ordering::Relaxed);
             progress_job.total.store(total, Ordering::Relaxed);
         };
-        let ctl = JobCtl { progress: &progress, cancel: &job.cancel };
+        let ctl = JobCtl {
+            progress: &progress,
+            cancel: &job.cancel,
+        };
         let res = work(&events, &ctl);
         if res.is_ok() {
             let total = job.total.load(Ordering::Relaxed);
@@ -131,17 +136,20 @@ pub(crate) async fn lab_call(
                 .get("include_private")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let place = params.get("place").and_then(Value::as_str).map(str::to_owned);
-            let out = params
-                .get("out")
+            let place = params
+                .get("place")
                 .and_then(Value::as_str)
-                .map_or_else(
-                    || {
-                        let ts = owner.handle().clock().now().as_millis();
-                        owner.data_dir().join("exports").join(format!("learning-{ts}.md"))
-                    },
-                    std::path::PathBuf::from,
-                );
+                .map(str::to_owned);
+            let out = params.get("out").and_then(Value::as_str).map_or_else(
+                || {
+                    let ts = owner.handle().clock().now().as_millis();
+                    owner
+                        .data_dir()
+                        .join("exports")
+                        .join(format!("learning-{ts}.md"))
+                },
+                std::path::PathBuf::from,
+            );
             let events = super::read_events(owner).await?;
             let (id, job) = jobs.add("export_learning");
             job.total.store(events.len() as u64, Ordering::Relaxed);

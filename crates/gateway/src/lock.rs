@@ -21,12 +21,12 @@ pub struct LockHeld {
 impl fmt::Display for LockHeld {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.pid {
-            Some(pid) => write!(
+            Some(pid) => write!(f, "lock '{}' is held by pid {pid}", self.path.display()),
+            None => write!(
                 f,
-                "lock '{}' is held by pid {pid}",
+                "lock '{}' is held by another process",
                 self.path.display()
             ),
-            None => write!(f, "lock '{}' is held by another process", self.path.display()),
         }
     }
 }

@@ -45,24 +45,30 @@ pub(super) fn parse_plugins_and_bodies_sections(
                 });
             }
             let prefix = format!("plugins.{trimmed_id}");
-            let tbl = item.as_table_like().ok_or_else(|| ConfigError::InvalidType {
-                key: prefix.clone(),
-                expected: "table [plugins.<id>]",
-            })?;
-            let enabled = get_opt_bool(tbl, "enabled", &format!("{prefix}.enabled"))?.unwrap_or(true);
+            let tbl = item
+                .as_table_like()
+                .ok_or_else(|| ConfigError::InvalidType {
+                    key: prefix.clone(),
+                    expected: "table [plugins.<id>]",
+                })?;
+            let enabled =
+                get_opt_bool(tbl, "enabled", &format!("{prefix}.enabled"))?.unwrap_or(true);
             let display_name = get_opt_str(tbl, "display_name", &format!("{prefix}.display_name"))?
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
             let kind = match get_opt_str(tbl, "kind", &format!("{prefix}.kind"))? {
-                Some(raw_kind) => PluginKind::parse(&raw_kind).ok_or_else(|| ConfigError::InvalidValue {
-                    key: format!("{prefix}.kind"),
-                    value: raw_kind,
-                    expected: "'adapter' or 'capability'",
-                })?,
+                Some(raw_kind) => {
+                    PluginKind::parse(&raw_kind).ok_or_else(|| ConfigError::InvalidValue {
+                        key: format!("{prefix}.kind"),
+                        value: raw_kind,
+                        expected: "'adapter' or 'capability'",
+                    })?
+                }
                 None => PluginKind::Adapter,
             };
             let transport = parse_transport_table(tbl, &prefix, true)?;
-            let dependencies = get_opt_str_array(tbl, "dependencies", &format!("{prefix}.dependencies"))?;
+            let dependencies =
+                get_opt_str_array(tbl, "dependencies", &format!("{prefix}.dependencies"))?;
             let optional_dependencies = get_opt_str_array(
                 tbl,
                 "optional_dependencies",
@@ -116,11 +122,12 @@ fn parse_transport_table(
 
     match transport_kind.trim() {
         "stdio" => {
-            let command = get_opt_str(tbl, "command", &format!("{prefix}.command"))?.ok_or_else(
-                || ConfigError::MissingField {
-                    key: format!("{prefix}.command"),
-                },
-            )?;
+            let command =
+                get_opt_str(tbl, "command", &format!("{prefix}.command"))?.ok_or_else(|| {
+                    ConfigError::MissingField {
+                        key: format!("{prefix}.command"),
+                    }
+                })?;
             let args = get_opt_str_array(tbl, "args", &format!("{prefix}.args"))?;
             Ok(BodyTransportConfig::Stdio { command, args })
         }
@@ -140,4 +147,3 @@ fn parse_transport_table(
         }),
     }
 }
-

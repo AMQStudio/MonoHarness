@@ -34,10 +34,17 @@ impl EventFilter {
     #[must_use]
     pub fn matches(&self, ev: &EventRecord) -> bool {
         self.place.as_deref().is_none_or(|p| ev.place.as_str() == p)
-            && self.source.as_deref().is_none_or(|s| ev.actor.as_str() == s)
+            && self
+                .source
+                .as_deref()
+                .is_none_or(|s| ev.actor.as_str() == s)
             && self.kind.is_none_or(|k| ev.kind == k)
-            && self.since_ms.is_none_or(|m| ev.timestamp_ms.as_millis() >= m)
-            && self.until_ms.is_none_or(|m| ev.timestamp_ms.as_millis() <= m)
+            && self
+                .since_ms
+                .is_none_or(|m| ev.timestamp_ms.as_millis() >= m)
+            && self
+                .until_ms
+                .is_none_or(|m| ev.timestamp_ms.as_millis() <= m)
     }
 }
 
@@ -64,19 +71,38 @@ pub struct EventRow {
 #[must_use]
 pub fn event_summary(ev: &EventRecord) -> String {
     match &ev.detail {
-        Some(EventDetail::Decision { outcome, target_event_id, .. }) => {
+        Some(EventDetail::Decision {
+            outcome,
+            target_event_id,
+            ..
+        }) => {
             format!("decision {outcome:?} for #{}", target_event_id.as_u64())
         }
-        Some(EventDetail::Action { capability_id, action_id, .. }) => {
+        Some(EventDetail::Action {
+            capability_id,
+            action_id,
+            ..
+        }) => {
             format!("action {} ({})", capability_id.as_str(), action_id.as_str())
         }
-        Some(EventDetail::Receipt { capability_id, outcome, .. }) => {
+        Some(EventDetail::Receipt {
+            capability_id,
+            outcome,
+            ..
+        }) => {
             format!("receipt {} {outcome:?}", capability_id.as_str())
         }
-        Some(EventDetail::DoorVerdict { door, rule, verdict, .. }) => {
+        Some(EventDetail::DoorVerdict {
+            door,
+            rule,
+            verdict,
+            ..
+        }) => {
             format!("door {door:?} {rule}: {verdict}")
         }
-        Some(EventDetail::Failure { component, detail, .. }) => {
+        Some(EventDetail::Failure {
+            component, detail, ..
+        }) => {
             format!("failure [{component}] {detail}")
         }
         Some(EventDetail::Withheld { reason, .. }) => format!("withheld: {reason}"),
@@ -261,11 +287,21 @@ pub struct TraceIndex<'a> {
 
 fn detail_target(d: &EventDetail) -> Option<u64> {
     match d {
-        EventDetail::Decision { target_event_id, .. }
-        | EventDetail::Withheld { target_event_id, .. }
-        | EventDetail::Verdict { target_event_id, .. } => Some(target_event_id.as_u64()),
-        EventDetail::DoorVerdict { target_event_id, .. }
-        | EventDetail::Failure { target_event_id, .. } => target_event_id.map(EventId::as_u64),
+        EventDetail::Decision {
+            target_event_id, ..
+        }
+        | EventDetail::Withheld {
+            target_event_id, ..
+        }
+        | EventDetail::Verdict {
+            target_event_id, ..
+        } => Some(target_event_id.as_u64()),
+        EventDetail::DoorVerdict {
+            target_event_id, ..
+        }
+        | EventDetail::Failure {
+            target_event_id, ..
+        } => target_event_id.map(EventId::as_u64),
         _ => None,
     }
 }
@@ -282,7 +318,8 @@ fn event_action_ids(ev: &EventRecord) -> Vec<String> {
         out.push(action_id.as_str().to_owned());
     }
     if ev.kind == EventKind::DoorVerdict
-        && let Ok(rec) = serde_json::from_slice::<monoharness_valve::ApprovalLogRecord>(ev.payload.as_bytes())
+        && let Ok(rec) =
+            serde_json::from_slice::<monoharness_valve::ApprovalLogRecord>(ev.payload.as_bytes())
     {
         match rec {
             monoharness_valve::ApprovalLogRecord::Held { pending, .. } => {
@@ -315,7 +352,12 @@ impl<'a> TraceIndex<'a> {
                 by_action.entry(a).or_default().push(i);
             }
         }
-        Self { events, by_id, children, by_action }
+        Self {
+            events,
+            by_id,
+            children,
+            by_action,
+        }
     }
 
     /// Indices of every event in the trace rooted at `root_id`, in log order.

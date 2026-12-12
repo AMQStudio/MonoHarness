@@ -20,7 +20,10 @@ pub struct CedarRule {
 /// Rule ids as printed by the CLI inspector.
 #[must_use]
 pub fn extract_cedar_rule_summaries(policy_src: &str) -> Vec<String> {
-    extract_cedar_rules(policy_src).into_iter().map(|r| r.id).collect()
+    extract_cedar_rules(policy_src)
+        .into_iter()
+        .map(|r| r.id)
+        .collect()
 }
 
 /// Splits the policy text into rules: a rule starts at a `permit(`/`forbid(` line and runs up
@@ -36,7 +39,11 @@ pub fn extract_cedar_rules(policy_src: &str) -> Vec<CedarRule> {
         let trimmed = raw_line.trim();
         if trimmed.starts_with("permit(") || trimmed.starts_with("forbid(") {
             idx += 1;
-            let kind = if trimmed.starts_with("permit") { "permit" } else { "forbid" };
+            let kind = if trimmed.starts_with("permit") {
+                "permit"
+            } else {
+                "forbid"
+            };
             let mut source = String::new();
             for c in pending_comments.drain(..) {
                 source.push_str(c);
@@ -48,7 +55,10 @@ pub fn extract_cedar_rules(policy_src: &str) -> Vec<CedarRule> {
                 kind: kind.to_owned(),
                 source,
             });
-        } else if let Some(last) = rules.last_mut().filter(|_| !trimmed.is_empty() && !trimmed.starts_with("//")) {
+        } else if let Some(last) = rules
+            .last_mut()
+            .filter(|_| !trimmed.is_empty() && !trimmed.starts_with("//"))
+        {
             last.source.push('\n');
             last.source.push_str(raw_line);
         } else if trimmed.starts_with("//") {
@@ -93,7 +103,8 @@ pub fn policy_report(cfg: &GatewayConfig) -> Result<PolicyReport, String> {
     // The SMT proof of the default bundle is expensive and independent of the config: compute
     // it once per process. (`default_verified` blocks on its own runtime, so callers inside
     // a Tokio runtime must run this on a blocking thread.)
-    static PROOF: std::sync::OnceLock<Result<SymccProofReport, String>> = std::sync::OnceLock::new();
+    static PROOF: std::sync::OnceLock<Result<SymccProofReport, String>> =
+        std::sync::OnceLock::new();
     let proof = PROOF
         .get_or_init(|| {
             PolicyBundle::default_verified()
@@ -102,22 +113,28 @@ pub fn policy_report(cfg: &GatewayConfig) -> Result<PolicyReport, String> {
         })
         .clone()?;
     let rules = extract_cedar_rules(DEFAULT_CEDAR_POLICIES);
-    let rbac = cfg.rbac.as_ref().map_or_else(RbacSummary::default, |r| RbacSummary {
-        fallback_role: r.fallback_role.clone(),
-        roles: r.roles.keys().cloned().collect(),
-        actor_roles: r
-            .actor_roles
-            .iter()
-            .map(|(a, roles)| (a.as_str().to_owned(), roles.clone()))
-            .collect(),
-        place_rules: r.places.len(),
-    });
+    let rbac = cfg
+        .rbac
+        .as_ref()
+        .map_or_else(RbacSummary::default, |r| RbacSummary {
+            fallback_role: r.fallback_role.clone(),
+            roles: r.roles.keys().cloned().collect(),
+            actor_roles: r
+                .actor_roles
+                .iter()
+                .map(|(a, roles)| (a.as_str().to_owned(), roles.clone()))
+                .collect(),
+            place_rules: r.places.len(),
+        });
     Ok(PolicyReport {
         valve_mode: valve_cfg.mode.as_str().to_owned(),
         rule_toggles: cfg.valve.rule_toggles(),
         symcc_proof: proof,
         active_rule_names: rules.iter().map(|r| r.id.clone()).collect(),
-        canonical_reason_tags: ValveReasonTag::ALL.iter().map(|t| t.as_str().to_owned()).collect(),
+        canonical_reason_tags: ValveReasonTag::ALL
+            .iter()
+            .map(|t| t.as_str().to_owned())
+            .collect(),
         rules,
         rbac,
         absolute_lines: vec![
