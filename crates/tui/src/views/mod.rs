@@ -9,6 +9,7 @@ pub mod approvals;
 pub mod events;
 pub mod people;
 pub mod policy;
+pub mod promises;
 pub mod rbac;
 pub mod status;
 
@@ -32,6 +33,7 @@ pub const GOV_CHROME_ROWS: u16 = 2;
 /// Which panel is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Panel {
+    Promises,
     Approvals,
     People,
     Policy,
@@ -44,6 +46,7 @@ impl Panel {
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
+            Self::Promises => "Promises",
             Self::Approvals => "Approvals",
             Self::People => "People & links",
             Self::Policy => "Policy (read-only)",
@@ -73,6 +76,7 @@ pub enum GovTag {
     LinkUnlink,
     LabStart,
     LabJob,
+    Promises,
 }
 
 /// One admin call the runtime performs for the TUI (carried by `AppAction::Gov`). `params` is
@@ -234,6 +238,7 @@ pub struct GovState {
     pub activity: activity::ActivityView,
     pub events: events::EventsView,
     pub status: status::StatusView,
+    pub promises: promises::PromisesView,
     /// Pending approvals (status-bar badge), kept fresh by polling even while no panel is open.
     pub pending_count: usize,
     pub detail: Option<Detail>,
@@ -322,6 +327,7 @@ impl GovState {
             Panel::Activity => vec![activity::request()],
             Panel::Events => vec![self.events.query_request(now, false)],
             Panel::Status => vec![status::request()],
+            Panel::Promises => vec![promises::request()],
         };
         self.mark_inflight(reqs)
     }
@@ -355,6 +361,7 @@ impl GovState {
                 }
                 Some(Panel::Activity) => out.push(activity::request()),
                 Some(Panel::Status) => out.push(status::request()),
+                Some(Panel::Promises) => out.push(promises::request()),
                 _ => {}
             }
         }
@@ -390,6 +397,7 @@ impl GovState {
             }
             (GovTag::Trace, Ok(v)) => self.events.set_trace(&v),
             (GovTag::Status, Ok(v)) => self.status.set(&v),
+            (GovTag::Promises, Ok(v)) => self.promises.set(&v, now),
             (GovTag::Explain, Ok(v)) => {
                 let lines: Vec<String> = v
                     .get("lines")
@@ -432,6 +440,7 @@ impl GovState {
                 let msg = format!("{}: {e}", tag_label(tag));
                 match tag {
                     GovTag::Approvals
+                    | GovTag::Promises
                     | GovTag::Status
                     | GovTag::Activity
                     | GovTag::People
@@ -519,6 +528,7 @@ impl GovState {
                     .handle_key(key, visible, now, self.lab_mode, &mut self.prompt)
             }
             Panel::Status => self.status.handle_key(key, visible),
+            Panel::Promises => self.promises.handle_key(key, visible, now),
         };
         let mut acts = acts;
         if matches!(key.code, KeyCode::Esc)
@@ -642,6 +652,7 @@ impl GovState {
             Some(Panel::Activity) => self.activity.nav.step(delta, total, visible),
             Some(Panel::Events) => self.events.nav.step(delta, total, visible),
             Some(Panel::Status) => self.status.nav.step(delta, total, visible),
+            Some(Panel::Promises) => self.promises.nav.step(delta, total, visible),
             _ => {}
         }
     }
@@ -656,6 +667,7 @@ impl GovState {
             Some(Panel::Activity) => self.activity.view(now),
             Some(Panel::Events) => self.events.view(self.lab_mode),
             Some(Panel::Status) => self.status.view(),
+            Some(Panel::Promises) => self.promises.view(now),
             None => ViewModel {
                 title: String::new(),
                 header: String::new(),
@@ -681,6 +693,7 @@ fn tag_label(tag: GovTag) -> &'static str {
         GovTag::Status => "status",
         GovTag::LinkInitiate | GovTag::LinkVerify | GovTag::LinkUnlink => "link",
         GovTag::LabStart | GovTag::LabJob => "lab",
+        GovTag::Promises => "promises",
     }
 }
 

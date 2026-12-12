@@ -129,16 +129,25 @@ fn governance_activity_clears_backdrop_supports_mouse_click_wheel_scrollbar_and_
     assert!(state.gov.activity.nav.offset > 10);
 
     // `/` opens search prompt and Event::Paste updates activity search without leaking to composer.
-    state.handle_key_event(key_press(KeyCode::Char('/'), crossterm::event::KeyModifiers::NONE));
+    state.handle_key_event(key_press(
+        KeyCode::Char('/'),
+        crossterm::event::KeyModifiers::NONE,
+    ));
     assert!(state.gov.prompt.is_some());
     state.handle_terminal_event(paste_event("guest_39\r\n"), &hit, viewport);
     assert_eq!(state.gov.activity.search, "guest_39");
     assert!(state.composer.text.is_empty());
 
     // Esc cancels prompt, second Esc closes governance panel.
-    state.handle_key_event(key_press(KeyCode::Esc, crossterm::event::KeyModifiers::NONE));
+    state.handle_key_event(key_press(
+        KeyCode::Esc,
+        crossterm::event::KeyModifiers::NONE,
+    ));
     assert!(state.gov.prompt.is_none());
-    state.handle_key_event(key_press(KeyCode::Esc, crossterm::event::KeyModifiers::NONE));
+    state.handle_key_event(key_press(
+        KeyCode::Esc,
+        crossterm::event::KeyModifiers::NONE,
+    ));
     assert!(!state.gov.is_open());
     assert!(!state.has_open_overlay());
 }
@@ -244,6 +253,12 @@ fn governance_approvals_policy_people_events_and_status_render_and_navigate() {
                     })),
                 });
             }
+            Panel::Promises => {
+                let _ = state.gov.apply(GovResponse {
+                    tag: GovTag::Promises,
+                    result: Ok(json!({ "promises": [] })),
+                });
+            }
             Panel::Activity => unreachable!(),
         }
 
@@ -251,12 +266,12 @@ fn governance_approvals_policy_people_events_and_status_render_and_navigate() {
             render_to_buffer(area, buf, &state, &mut effects, &mut hit, 16);
         });
         harness.assert_text_in_rect(harness.area(), panel.title());
-        assert_eq!(
-            hit.hitmap.hit_test(0, 1),
-            Some(&HitTarget::ListRow(0))
-        );
+        assert_eq!(hit.hitmap.hit_test(0, 1), Some(&HitTarget::ListRow(0)));
 
-        state.handle_key_event(key_press(KeyCode::Esc, crossterm::event::KeyModifiers::NONE));
+        state.handle_key_event(key_press(
+            KeyCode::Esc,
+            crossterm::event::KeyModifiers::NONE,
+        ));
         assert!(!state.gov.is_open());
     }
 }
@@ -328,8 +343,14 @@ fn people_panel_adds_owner_account_and_promotes_recent_guest_via_config_apply() 
     });
 
     // `a` pre-fills owner account link and Enter emits config.apply.
-    state.handle_key_event(key_press(KeyCode::Char('a'), crossterm::event::KeyModifiers::NONE));
-    let acts = state.handle_key_event(key_press(KeyCode::Enter, crossterm::event::KeyModifiers::NONE));
+    state.handle_key_event(key_press(
+        KeyCode::Char('a'),
+        crossterm::event::KeyModifiers::NONE,
+    ));
+    let acts = state.handle_key_event(key_press(
+        KeyCode::Enter,
+        crossterm::event::KeyModifiers::NONE,
+    ));
     assert!(acts.iter().any(|a| matches!(
         a,
         AppAction::Gov(r) if r.tag == GovTag::PeopleApply && r.method == "config.apply"
@@ -358,12 +379,24 @@ fn approvals_grant_confirm_and_lab_gated_replay_export_work() {
         })),
     });
     // `g` arms confirmation; second `y` emits ResolveApproval { approved: true }.
-    state.handle_key_event(key_press(KeyCode::Char('g'), crossterm::event::KeyModifiers::NONE));
-    let acts = state.handle_key_event(key_press(KeyCode::Char('y'), crossterm::event::KeyModifiers::NONE));
-    assert!(acts.iter().any(|a| matches!(a, AppAction::ResolveApproval { approved: true, .. })));
+    state.handle_key_event(key_press(
+        KeyCode::Char('g'),
+        crossterm::event::KeyModifiers::NONE,
+    ));
+    let acts = state.handle_key_event(key_press(
+        KeyCode::Char('y'),
+        crossterm::event::KeyModifiers::NONE,
+    ));
+    assert!(
+        acts.iter()
+            .any(|a| matches!(a, AppAction::ResolveApproval { approved: true, .. }))
+    );
 
     // /events replay (`R`) only triggers in lab_mode.
-    state.handle_key_event(key_press(KeyCode::Esc, crossterm::event::KeyModifiers::NONE));
+    state.handle_key_event(key_press(
+        KeyCode::Esc,
+        crossterm::event::KeyModifiers::NONE,
+    ));
     state.execute_slash_command("/events");
     let _ = state.gov.apply(GovResponse {
         tag: GovTag::Events,
@@ -372,10 +405,16 @@ fn approvals_grant_confirm_and_lab_gated_replay_export_work() {
             "next": null
         })),
     });
-    let non_lab = state.handle_key_event(key_press(KeyCode::Char('R'), crossterm::event::KeyModifiers::SHIFT));
+    let non_lab = state.handle_key_event(key_press(
+        KeyCode::Char('R'),
+        crossterm::event::KeyModifiers::SHIFT,
+    ));
     assert!(non_lab.is_empty());
     state.lab_mode = true;
     state.gov.lab_mode = true;
-    let lab_acts = state.handle_key_event(key_press(KeyCode::Char('R'), crossterm::event::KeyModifiers::SHIFT));
+    let lab_acts = state.handle_key_event(key_press(
+        KeyCode::Char('R'),
+        crossterm::event::KeyModifiers::SHIFT,
+    ));
     assert!(!lab_acts.is_empty());
 }
