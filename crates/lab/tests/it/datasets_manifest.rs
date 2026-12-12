@@ -55,9 +55,10 @@ fn manifest_skeleton_parses_strictly_and_matches_registry() {
         "group_mem_bench must support multi-source [[datasets.sources]]"
     );
 
-    // Group 6 checks: 23 external + 1 local tool_rag_scaling = 24 registry entries.
+    // Group 6 checks: 34 external + 1 local tool_rag_scaling = 35 registry entries
+    // (11 dedicated-benchmark candidates added 2026-12-12, all unavailable/pending).
     // Manifest also holds 2 non-corpus `scorer_model` entries (not counted as benchmark datasets).
-    assert_eq!(registry.len(), 24);
+    assert_eq!(registry.len(), 35);
     let dataset_entries: Vec<_> = manifest
         .datasets
         .iter()
@@ -68,7 +69,7 @@ fn manifest_skeleton_parses_strictly_and_matches_registry() {
         .iter()
         .filter(|d| d.kind == ManifestEntryKind::ScorerModel)
         .collect();
-    assert_eq!(dataset_entries.len(), 23);
+    assert_eq!(dataset_entries.len(), 34);
     assert_eq!(scorer_models.len(), 2);
     let embedder_models: Vec<_> = manifest
         .datasets
@@ -147,7 +148,7 @@ fn in_tree_scorecard_reports_unavailable_and_not_mappable_gaps() {
     );
     let rep: Value = serde_json::from_slice(&out.stdout).unwrap();
     let scorecard = rep["scorecard"].as_array().unwrap();
-    assert_eq!(scorecard.len(), 23);
+    assert_eq!(scorecard.len(), 34);
 
     for uid in ["pis", "proact", "mpbench"] {
         let row = scorecard.iter().find(|r| r["dataset_id"] == uid).unwrap();

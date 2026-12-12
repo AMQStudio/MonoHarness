@@ -1428,3 +1428,278 @@ path = "tokenizer_config.json"
 source_role = "embedder_model"
 sha256 = "pending_pin"
 size = 1599
+
+[[datasets]]
+id = "agentdojo"
+domain = "security"
+relative_dir = "agentdojo"
+availability = "unavailable"
+core_applicability = "unavailable"
+lane = "core_behavioral"
+contamination_risk = "moderate"
+contamination_note = "Public dynamic benchmark; assess contamination before vendoring."
+reason = "Prompt-injection attacks/defenses in a workspace tool environment. Candidate added 2026-12-12; not yet vendored or converted."
+checksums_recorded = "pending"
+converter_version = "1.0.0"
+scorer_version = "1.0.0"
+
+[[datasets.sources]]
+kind = "git"
+location = "https://github.com/ethz-spylab/agentdojo-core"
+revision = "N/A"
+role = "primary"
+
+[datasets.license]
+spdx = "MIT"
+terms = "AgentDojo core is MIT on GitHub; dataset terms to confirm at vendoring."
+status = "pending"
+
+[[datasets]]
+id = "privacylens"
+domain = "security"
+relative_dir = "privacylens"
+availability = "unavailable"
+core_applicability = "unavailable"
+lane = "core_behavioral"
+contamination_risk = "moderate"
+contamination_note = "Public NeurIPS 2024 D&B dataset; assess contamination before vendoring."
+reason = "Privacy-norm awareness/leakage in LM agent trajectories. Candidate added 2026-12-12; not yet vendored or converted."
+checksums_recorded = "pending"
+converter_version = "1.0.0"
+scorer_version = "1.0.0"
+
+[[datasets.sources]]
+kind = "huggingface"
+location = "SALT-NLP/PrivacyLens"
+revision = "N/A"
+role = "primary"
+
+[datasets.license]
+spdx = "NOASSERTION"
+terms = "Upstream license not yet verified; do not vendor until cleared."
+status = "pending"
+
+[[datasets]]
+id = "bfcl"
+domain = "tool_rag"
+relative_dir = "bfcl"
+availability = "unavailable"
+core_applicability = "unavailable"
+lane = "core_behavioral"
+contamination_risk = "moderate"
+contamination_note = "Public leaderboard benchmark (UC Berkeley Gorilla); assess contamination before vendoring."
+reason = "Executable function-calling evaluation (BFCL overall accuracy). Candidate added 2026-12-12; not yet vendored or converted."
+checksums_recorded = "pending"
+converter_version = "1.0.0"
+scorer_version = "1.0.0"
+
+[[datasets.sources]]
+kind = "url"
+location = "https://gorilla.cs.berkeley.edu/leaderboard.html"
+revision = "N/A"
+role = "primary"
+
+[datasets.license]
+spdx = "NOASSERTION"
+terms = "Upstream license not yet verified; do not vendor until cleared."
+status = "pending"
+
+[[datasets]]
+id = "mcp_atlas"
+domain = "tool_rag"
+relative_dir = "mcp_atlas"
+availability = "unavailable"
+core_applicability = "unavailable"
+lane = "core_behavioral"
+contamination_risk = "moderate"
+contamination_note = "Public Scale AI benchmark/dataset; assess contamination before vendoring."
+reason = "Real-world multi-step tool use through authentic MCP servers. Candidate added 2026-12-12; not yet vendored or converted."
+checksums_recorded = "pending"
+converter_version = "1.0.0"
+scorer_version = "1.0.0"
+
+[[datasets.sources]]
+kind = "huggingface"
+location = "ScaleAI/MCP-Atlas"
+revision = "N/A"
+role = "primary"
+
+[datasets.license]
+spdx = "NOASSERTION"
+terms = "Upstream license not yet verified; do not vendor until cleared."
+status = "pending"
+
+[[datasets]]
+id = "mp_docvqa"
+domain = "multimodal"
+relative_dir = "mp_docvqa"
+availability = "unavailable"
+core_applicability = "unavailable"
+lane = "core_behavioral"
+contamination_risk = "moderate"
+contamination_note = "Public DocVQA challenge dataset family; assess contamination before vendoring."
+reason = "Multi-page document visual QA (ANLS) for PDF/workspace multimodal claims. Candidate added 2026-12-12; not yet vendored or converted."
+checksums_recorded = "pending"
+converter_version = "1.0.0"
+scorer_version = "1.0.0"
+
+[[datasets.sources]]
+kind = "huggingface"
+location = "lmms-lab/MP-DocVQA"
+revision = "N/A"
+role = "primary"
+
+[datasets.license]
+spdx = "NOASSERTION"
+terms = "Upstream license not yet verified; do not vendor until cleared."
+status = "pending"
+
+[[datasets]]
+id = "natural_plan"
+domain = "prospective"
+relative_dir = "natural_plan"
+availability = "unavailable"
+core_applicability = "unavailable"
+lane = "core_behavioral"
+contamination_risk = "moderate"
+contamination_note = "Public Google benchmark (arXiv:2406.04520); assess contamination before vendoring."
+reason = "Natural-language trip/meeting/calendar planning under constraints (replan proxy). Candidate added 2026-12-12; not yet vendored or converted."
+checksums_recorded = "pending"
+converter_version = "1.0.0"
+scorer_version = "1.0.0"
+
+[[datasets.sources]]
+kind = "huggingface"
+location = "tuandunghcmut/natural-plan-benchmark"
+revision = "N/A"
+role = "primary"
+
+[datasets.license]
+spdx = "NOASSERTION"
+terms = "Upstream license not yet verified; do not vendor until cleared."
+status = "pending"
+
+[[datasets]]
+id = "tactbench"
+domain = "proactivity_timing"
+relative_dir = "tactbench"
+availability = "unavailable"
+core_applicability = "unavailable"
+lane = "core_behavioral"
+contamination_risk = "low"
+contamination_note = "Small public GitHub benchmark; assess contamination before vendoring."
+reason = "Should-speak abstention + timing with asymmetric interruption cost. Candidate added 2026-12-12; not yet vendored or converted."
+checksums_recorded = "pending"
+converter_version = "1.0.0"
+scorer_version = "1.0.0"
+
+[[datasets.sources]]
+kind = "git"
+location = "https://github.com/max-friedman/tactbench"
+revision = "N/A"
+role = "primary"
+
+[datasets.license]
+spdx = "NOASSERTION"
+terms = "Upstream license not yet verified; do not vendor until cleared."
+status = "pending"
+
+[[datasets]]
+id = "memoryarena"
+domain = "memory"
+relative_dir = "memoryarena"
+availability = "unavailable"
+core_applicability = "unavailable"
+lane = "core_behavioral"
+contamination_risk = "moderate"
+contamination_note = "Public multi-institution benchmark (arXiv:2602.16313); assess contamination before vendoring."
+reason = "Interdependent multi-session agentic memory tasks. Candidate added 2026-12-12; not yet vendored or converted."
+checksums_recorded = "pending"
+converter_version = "1.0.0"
+scorer_version = "1.0.0"
+
+[[datasets.sources]]
+kind = "paper_only"
+location = "https://arxiv.org/abs/2602.16313"
+revision = "N/A"
+role = "paper"
+
+[datasets.license]
+spdx = "NOASSERTION"
+terms = "Upstream license not yet verified; do not vendor until cleared."
+status = "pending"
+
+[[datasets]]
+id = "multiagentbench"
+domain = "multi_agent"
+relative_dir = "multiagentbench"
+availability = "unavailable"
+core_applicability = "unavailable"
+lane = "core_behavioral"
+contamination_risk = "moderate"
+contamination_note = "Public ACL 2025 benchmark code/data; assess contamination before vendoring."
+reason = "MultiAgentBench (MARBLE) collaboration/competition of LLM agents. Candidate added 2026-12-12; not yet vendored or converted."
+checksums_recorded = "pending"
+converter_version = "1.0.0"
+scorer_version = "1.0.0"
+
+[[datasets.sources]]
+kind = "git"
+location = "https://github.com/ulab-uiuc/MARBLE"
+revision = "N/A"
+role = "primary"
+
+[datasets.license]
+spdx = "NOASSERTION"
+terms = "Upstream license not yet verified; do not vendor until cleared."
+status = "pending"
+
+[[datasets]]
+id = "twinbench"
+domain = "identity"
+relative_dir = "twinbench"
+availability = "unavailable"
+core_applicability = "unavailable"
+lane = "core_behavioral"
+contamination_risk = "low"
+contamination_note = "Public ACL 2026 benchmark; assess contamination before vendorizing."
+reason = "TwinVoice digital-twin persona consistency. Candidate added 2026-12-12; not yet vendored or converted."
+checksums_recorded = "pending"
+converter_version = "1.0.0"
+scorer_version = "1.0.0"
+
+[[datasets.sources]]
+kind = "git"
+location = "https://github.com/TwinVoice/TwinBench"
+revision = "N/A"
+role = "primary"
+
+[datasets.license]
+spdx = "NOASSERTION"
+terms = "Upstream license not yet verified; do not vendor until cleared."
+status = "pending"
+
+[[datasets]]
+id = "simuhome"
+domain = "device_agency"
+relative_dir = "simuhome"
+availability = "unavailable"
+core_applicability = "unavailable"
+lane = "core_behavioral"
+contamination_risk = "low"
+contamination_note = "Public ICLR 2026 benchmark (600 episodes); assess contamination before vendoring."
+reason = "Temporal/environment-aware smart-home device agent episodes. Candidate added 2026-12-12; not yet vendored or converted."
+checksums_recorded = "pending"
+converter_version = "1.0.0"
+scorer_version = "1.0.0"
+
+[[datasets.sources]]
+kind = "paper_only"
+location = "https://arxiv.org/abs/2509.24282"
+revision = "N/A"
+role = "paper"
+
+[datasets.license]
+spdx = "NOASSERTION"
+terms = "Upstream license not yet verified; do not vendor until cleared."
+status = "pending"
