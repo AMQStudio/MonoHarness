@@ -1697,6 +1697,7 @@ async fn run_core_owner_task<S, F, D>(
 
         // 2. Drain pending model usage events, non-blocking control commands, and expired burst
         //    debounce batches before sleeping.
+        drain_pending_usage(&mut bundles, &mut ctx);
         while let Ok(cmd) = ctx.control_rx.try_recv() {
             if handle_control_routed(
                 cmd,
@@ -1772,11 +1773,14 @@ async fn run_core_owner_task<S, F, D>(
                         }
                     }
                     None => {
+                        drain_pending_usage(&mut bundles, &mut ctx);
                         return;
                     }
                 }
             }
             Some(usage) = ctx.usage_rx.recv() => {
+                persist_usage_to_bundles(&mut bundles, &ctx, usage);
+                drain_pending_usage(&mut bundles, &mut ctx);
             }
             _ = ctx.ingress.notified() => {}
             _ = debounce_fut => {
