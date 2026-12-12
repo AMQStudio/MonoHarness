@@ -9,7 +9,9 @@ use monoharness_gateway::{
     CueRecorder, DiagnosticSink, GatewayConfig, GatewayOptions, GatewayRuntime, GatewaySeams,
     ModelProviderKind, VirtualClock,
 };
-use monoharness_protocol::{ActorId, Audience, OpaquePayload, Percept, PlaceId, ReceiptOutcome, Time};
+use monoharness_protocol::{
+    ActorId, Audience, OpaquePayload, Percept, PlaceId, ReceiptOutcome, Time,
+};
 use monoharness_reason::{ProviderSecrets, ScriptedModelProvider, ScriptedReply};
 use serde_json::json;
 
@@ -72,6 +74,8 @@ async fn a_refused_action_does_not_make_the_next_receipt_a_duplicate() {
             diagnostics: diagnostics.clone(),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -90,7 +94,13 @@ async fn a_refused_action_does_not_make_the_next_receipt_a_duplicate() {
     for _ in 0..400 {
         let events = handle.read_events().await.expect("events");
         if events.iter().any(|e| {
-            matches!(&e.detail, Some(EventDetail::Receipt { outcome: ReceiptOutcome::Refused, .. }))
+            matches!(
+                &e.detail,
+                Some(EventDetail::Receipt {
+                    outcome: ReceiptOutcome::Refused,
+                    ..
+                })
+            )
         }) {
             break;
         }
@@ -104,9 +114,9 @@ async fn a_refused_action_does_not_make_the_next_receipt_a_duplicate() {
         receipts = events
             .iter()
             .filter_map(|e| match &e.detail {
-                Some(EventDetail::Receipt { action_id, outcome, .. }) => {
-                    Some((action_id.as_str().to_owned(), *outcome))
-                }
+                Some(EventDetail::Receipt {
+                    action_id, outcome, ..
+                }) => Some((action_id.as_str().to_owned(), *outcome)),
                 _ => None,
             })
             .collect();
@@ -121,7 +131,10 @@ async fn a_refused_action_does_not_make_the_next_receipt_a_duplicate() {
     assert_eq!(receipts.len(), 2, "{receipts:?}");
     assert_eq!(receipts[0].1, ReceiptOutcome::Refused);
     assert_eq!(receipts[1].1, ReceiptOutcome::Done, "{receipts:?}");
-    assert_ne!(receipts[0].0, receipts[1].0, "action ids must differ: {receipts:?}");
+    assert_ne!(
+        receipts[0].0, receipts[1].0,
+        "action ids must differ: {receipts:?}"
+    );
     let log: String = diagnostics
         .records()
         .iter()
@@ -147,13 +160,18 @@ fn legacy_provider_migration_is_reported_on_the_first_start_only() {
     )
     .expect("write secrets");
 
-    let first = monoharness_gateway::load_or_init_gateway_env(Some(&cfg_path), |_| None).expect("first start");
-    let migration = first.migration.as_ref().expect("migrated on the first start");
+    let first = monoharness_gateway::load_or_init_gateway_env(Some(&cfg_path), |_| None)
+        .expect("first start");
+    let migration = first
+        .migration
+        .as_ref()
+        .expect("migrated on the first start");
     let notice = migration.notice(&first.paths);
     assert!(notice.contains(&migration.provider), "{notice}");
     assert!(notice.contains("monoharness.toml.bak"), "{notice}");
     assert!(notice.contains("secrets.toml.bak"), "{notice}");
 
-    let second = monoharness_gateway::load_or_init_gateway_env(Some(&cfg_path), |_| None).expect("second start");
+    let second = monoharness_gateway::load_or_init_gateway_env(Some(&cfg_path), |_| None)
+        .expect("second start");
     assert!(second.migration.is_none(), "the notice must not repeat");
 }

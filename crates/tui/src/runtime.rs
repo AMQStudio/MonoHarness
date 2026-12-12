@@ -2462,6 +2462,14 @@ async fn host_gateway(
                 attachments: Some(attachments),
                 ..GatewaySeams::default()
             },
+            plugin_secrets_path: Some(loaded.paths.secrets_path.clone()),
+            plugin_config_dir: loaded
+                .paths
+                .config_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(Path::to_path_buf)
+                .or_else(|| Some(PathBuf::from("."))),
         },
     )
     .await

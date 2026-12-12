@@ -7,11 +7,15 @@ use std::sync::Arc;
 
 use monoharness_core::{CoreConfig, EventRecord, Input, MemStore, NoopDoors, Store};
 use monoharness_gateway::{
-    CueRecorder, DiagnosticSink, GatewayConfig, GatewayOptions, GatewayOwner, GatewayRuntime,
-    GatewaySeams, ModelProviderKind, OwnerMode, OwnerParams, PersonMappingConfig, PluginEnvContext,
-    PluginSupervisor, RestartPolicy, RunLog, SystemClock,
+    BodyTransportConfig, CueRecorder, DiagnosticSink, GatewayConfig, GatewayOptions, GatewayOwner,
+    GatewayRuntime, GatewaySeams, ModelProviderKind, OwnerMode, OwnerParams, PersonMappingConfig,
+    PluginConfig, PluginEnvContext, PluginKind, PluginSupervisor, RestartPolicy, RunLog,
+    SystemClock,
 };
-use monoharness_protocol::{ActorId, Audience, OpaquePayload, Percept, PlaceId, Time};
+use monoharness_protocol::{
+    Action, ActionId, ActorId, Audience, BodyId, CURRENT_PROTOCOL_VERSION, CapabilityId,
+    OpaquePayload, OriginActor, Percept, PlaceId, Taint, Time,
+};
 use monoharness_reason::{
     MessagePart, ModelCallFailure, ModelCallSuccess, ModelProvider, ModelRequest, ProviderSecrets,
     ScriptedModelProvider, ScriptedReply, TokenUsage,
@@ -129,10 +133,20 @@ async fn boot_inner(
     dir: &std::path::Path,
     provider: Arc<dyn ModelProvider>,
 ) -> (GatewayRuntime, Arc<GatewayOwner>) {
+    boot_inner_full(dir, provider, Vec::new(), None).await
+}
+
+async fn boot_inner_full(
+    dir: &std::path::Path,
+    provider: Arc<dyn ModelProvider>,
+    plugins: Vec<PluginConfig>,
+    secrets_path: Option<std::path::PathBuf>,
+) -> (GatewayRuntime, Arc<GatewayOwner>) {
     let mut cfg = GatewayConfig::default();
     cfg.model.provider = ModelProviderKind::Scripted;
     cfg.model.model = "mock".to_owned();
     cfg.data_dir = Some(dir.to_path_buf());
+    cfg.plugins = plugins;
     cfg.runtime.burst_debounce_ms = 0;
     cfg.persons = vec![
         PersonMappingConfig {
@@ -174,6 +188,8 @@ async fn boot_inner(
             diagnostics: DiagnosticSink::new(&secrets),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: secrets_path,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -761,10 +777,158 @@ async fn extra_soul_state_survives_restart_and_resumes() {
         .expect("turn after restart resumes bundle");
     let events = soul_store_events(dir.path(), "bot-a");
     let has = |needle: &[u8]| {
-        events
-            .iter()
-            .any(|e| e.payload.as_bytes().windows(needle.len()).any(|w| w == needle))
+        events.iter().any(|e| {
+            e.payload
+                .as_bytes()
+                .windows(needle.len())
+                .any(|w| w == needle)
+        })
     };
-    assert!(has(b"before-restart"), "pre-restart event replayed/persisted");
+    assert!(
+        has(b"before-restart"),
+        "pre-restart event replayed/persisted"
+    );
     assert!(has(b"after-restart"), "post-restart event appended");
+}
+
+fn fake_plugin_bin() -> std::path::PathBuf {
+    let target = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .parent()
+        .expect("target dir");
+    for profile in ["debug", "release"] {
+        let bin = target.join(profile).join("examples").join("fake_plugin");
+        if bin.exists() {
+            return bin;
+        }
+    }
+    panic!("fake_plugin example not built under {}", target.display());
+}
+
+/// §13.4: a soul's plugin config spawns its own instance (bound body id,
+/// soul-scoped state) and dispatch for another soul never reaches it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn per_soul_plugin_instance_bound_and_dispatch_isolated() {
+    let dir = test_dir();
+    let record = dir.path().join("fake-record.txt");
+    let secrets_path = dir.path().join("secrets.toml");
+    std::fs::write(
+        &secrets_path,
+        "[env]\nFAKE_ALLOWED = \"yes-secret\"\nFAKE_DENIED = \"no-secret\"\n",
+    )
+    .expect("secrets file");
+    let fake_cfg = PluginConfig {
+        id: "fake".to_owned(),
+        display_name: None,
+        enabled: true,
+        kind: PluginKind::Adapter,
+        transport: BodyTransportConfig::Stdio {
+            command: fake_plugin_bin().display().to_string(),
+            args: vec![
+                "--chat-place".to_owned(),
+                "fake:chat".to_owned(),
+                "--record-file".to_owned(),
+                record.display().to_string(),
+            ],
+        },
+        dependencies: Vec::new(),
+        optional_dependencies: Vec::new(),
+    };
+    let (rt, owner) = boot_inner_full(
+        dir.path(),
+        Arc::new(ScriptedModelProvider::new()),
+        vec![fake_cfg],
+        Some(secrets_path),
+    )
+    .await;
+    let handle = rt.handle();
+    owner
+        .souls_create(&json!({"soul_id": "bot-a", "idempotency_key": "ps-1", "config_patch": {"plugins": ["fake"], "plugin_secrets": ["FAKE_ALLOWED"]}}))
+        .expect("create bot-a");
+    // First aux turn creates the bundle and starts its plugin instance.
+    let p = chat_percept(
+        "cli:chat",
+        "per_owner",
+        &["per_owner"],
+        "per_owner",
+        "hello aux",
+        1_700_000_100_000,
+    );
+    handle
+        .submit_and_wait_to_soul("bot-a", Input::Percept(Box::new(p)))
+        .await
+        .expect("aux turn");
+    let fake_aux = BodyId::new("fake@bot-a");
+    let mut connected = false;
+    for _ in 0..100 {
+        if handle.router().is_body_connected(&fake_aux) {
+            connected = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(connected, "per-soul instance fake@bot-a must connect");
+    assert_eq!(
+        handle.router().body_soul(&fake_aux).as_deref(),
+        Some("bot-a"),
+        "instance must be bound to its owning soul"
+    );
+    assert!(
+        !handle.router().is_body_connected(&BodyId::new("fake@soul")),
+        "no default-soul fake instance may exist"
+    );
+    assert!(
+        dir.path().join("souls/bot-a/plugins/fake.lock").exists(),
+        "soul-scoped plugin lock expected under the soul data dir"
+    );
+
+    let make_action = |action_id: &str, marker: &str, ts: u64| Action {
+        protocol_version: CURRENT_PROTOCOL_VERSION,
+        action_id: ActionId::new(action_id),
+        capability_id: CapabilityId::new("chat.speak"),
+        places: vec![PlaceId::new("fake:chat")],
+        audience: Audience::new([ActorId::new("per_alice")]),
+        origin_actor: OriginActor::new(ActorId::new("soul")),
+        taint: Taint::Trusted,
+        payload: OpaquePayload::from_bytes(format!("{{\"text\":\"{marker}\"}}").as_bytes()),
+        correlation_id: None,
+        expected_effect: None,
+        h_act: None,
+        timestamp_ms: Time::from_millis(ts),
+    };
+    // fake_plugin records the payload as a JSON byte array; match the marker
+    // as its decimal byte sequence.
+    let marker_seq = |marker: &str| {
+        marker
+            .bytes()
+            .map(|b| b.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let read_record = || std::fs::read_to_string(&record).unwrap_or_default();
+    // Default-soul dispatch must NOT reach bot-a's instance (fail-closed).
+    handle.router().spawn_dispatch_action(
+        make_action("act-default-1", "for-default", 1_700_000_101_000),
+        Some("soul".to_owned()),
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    let recorded = read_record();
+    assert!(
+        !recorded.contains(&marker_seq("for-default")),
+        "default dispatch leaked to aux instance: {recorded}"
+    );
+    // Aux dispatch reaches aux's own instance.
+    handle.router().spawn_dispatch_action(
+        make_action("act-aux-1", "for-aux", 1_700_000_102_000),
+        Some("bot-a".to_owned()),
+    );
+    let mut delivered = false;
+    for _ in 0..100 {
+        if read_record().contains(&marker_seq("for-aux")) {
+            delivered = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(delivered, "aux dispatch must reach the aux-bound instance");
+    rt.shutdown().await;
 }

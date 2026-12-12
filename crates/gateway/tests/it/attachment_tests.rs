@@ -516,6 +516,8 @@ async fn gateway_waist2_strips_inline_media_and_handles_oob_blob_put_get() {
             diagnostics: DiagnosticSink::new(&secrets),
             cues: CueRecorder::new(),
             seams,
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await

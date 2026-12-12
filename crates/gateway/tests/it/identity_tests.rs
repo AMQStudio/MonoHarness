@@ -365,6 +365,8 @@ async fn gateway_waist2_percept_emit_resolves_canonical_kappa_actors() {
             diagnostics: DiagnosticSink::new(&secrets),
             cues: CueRecorder::new(),
             seams,
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -647,14 +649,20 @@ async fn linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from
             diagnostics: DiagnosticSink::new(&secrets),
             cues: CueRecorder::new(),
             seams,
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
     .expect("start gateway");
     let handle = rt.handle();
 
-    let (wa_tx, wa_task) =
-        spawn_mock_chat_body(&handle, "body-whatsapp", "wa:dm:6285111242960@s.whatsapp.net").await;
+    let (wa_tx, wa_task) = spawn_mock_chat_body(
+        &handle,
+        "body-whatsapp",
+        "wa:dm:6285111242960@s.whatsapp.net",
+    )
+    .await;
     let (tg_tx, tg_task) = spawn_mock_chat_body(&handle, "body-telegram", "tg:dm:42").await;
 
     // 1. Owner states their name on WhatsApp DM (audience = {sender, soul}, no bot JID).
@@ -683,7 +691,11 @@ async fn linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from
         }
         tokio::time::sleep(Duration::from_millis(15)).await;
     }
-    assert_eq!(prompts.lock().unwrap().len(), 1, "WhatsApp turn should wake model");
+    assert_eq!(
+        prompts.lock().unwrap().len(),
+        1,
+        "WhatsApp turn should wake model"
+    );
 
     // 2. Same linked owner asks on Telegram DM (audience = {sender, soul}, no tg:bot:*).
     let mut tg_p = Percept::minimal(
@@ -708,7 +720,11 @@ async fn linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from
         }
         tokio::time::sleep(Duration::from_millis(15)).await;
     }
-    assert_eq!(prompts.lock().unwrap().len(), 2, "Telegram turn should wake model");
+    assert_eq!(
+        prompts.lock().unwrap().len(),
+        2,
+        "Telegram turn should wake model"
+    );
     let tg_owner_prompt = prompts.lock().unwrap()[1].clone();
     assert!(
         tg_owner_prompt.contains("Muqsith"),
@@ -740,7 +756,11 @@ async fn linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from
         }
         tokio::time::sleep(Duration::from_millis(15)).await;
     }
-    assert_eq!(prompts.lock().unwrap().len(), 3, "Guest turn should wake model");
+    assert_eq!(
+        prompts.lock().unwrap().len(),
+        3,
+        "Guest turn should wake model"
+    );
     let guest_prompt = prompts.lock().unwrap()[2].clone();
     assert!(
         !guest_prompt.contains("Muqsith"),
@@ -1005,6 +1025,8 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
             diagnostics: DiagnosticSink::new(&secrets),
             cues: CueRecorder::new(),
             seams,
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -1124,12 +1146,30 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
     }
     assert_eq!(prompts.lock().unwrap().len(), 3);
     let guest_prompt = prompts.lock().unwrap()[2].clone();
-    assert!(!guest_prompt.contains("Muqsith"), "guest prompt leaked owner name");
-    assert!(!guest_prompt.contains("Primary operator"), "guest prompt leaked owner role context");
-    assert!(!guest_prompt.contains("daily_budget:"), "guest prompt leaked daily budget");
-    assert!(!guest_prompt.contains("connected_bodies:"), "guest prompt leaked connected bodies");
-    assert!(!guest_prompt.contains("ctx_window="), "guest prompt leaked owner model info");
-    assert!(!guest_prompt.contains("Matrix"), "guest prompt leaked uninvolved body name");
+    assert!(
+        !guest_prompt.contains("Muqsith"),
+        "guest prompt leaked owner name"
+    );
+    assert!(
+        !guest_prompt.contains("Primary operator"),
+        "guest prompt leaked owner role context"
+    );
+    assert!(
+        !guest_prompt.contains("daily_budget:"),
+        "guest prompt leaked daily budget"
+    );
+    assert!(
+        !guest_prompt.contains("connected_bodies:"),
+        "guest prompt leaked connected bodies"
+    );
+    assert!(
+        !guest_prompt.contains("ctx_window="),
+        "guest prompt leaked owner model info"
+    );
+    assert!(
+        !guest_prompt.contains("Matrix"),
+        "guest prompt leaked uninvolved body name"
+    );
 
     // 4. Zero-LLM /status and /context slash commands (owner allowed; guest scoped/refused).
     let prompts_before_cmds = prompts.lock().unwrap().len();
@@ -1151,9 +1191,27 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
     };
 
     send_slash(20, "cmd-owner-status", "chat:user:42", "ch:dm:2", "/status");
-    send_slash(21, "cmd-owner-context", "chat:user:42", "ch:dm:2", "/context");
-    send_slash(22, "cmd-guest-status", "chat:user:999", "ch:dm:999", "/status");
-    send_slash(23, "cmd-guest-context", "chat:user:999", "ch:dm:999", "/context");
+    send_slash(
+        21,
+        "cmd-owner-context",
+        "chat:user:42",
+        "ch:dm:2",
+        "/context",
+    );
+    send_slash(
+        22,
+        "cmd-guest-status",
+        "chat:user:999",
+        "ch:dm:999",
+        "/status",
+    );
+    send_slash(
+        23,
+        "cmd-guest-context",
+        "chat:user:999",
+        "ch:dm:999",
+        "/context",
+    );
 
     for _ in 0..100 {
         if ch_replies.lock().unwrap().len() >= 4 {
@@ -1162,7 +1220,11 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
         tokio::time::sleep(Duration::from_millis(15)).await;
     }
     let replies = ch_replies.lock().unwrap().clone();
-    assert_eq!(replies.len(), 4, "all 4 slash commands must receive direct replies: {replies:?}");
+    assert_eq!(
+        replies.len(),
+        4,
+        "all 4 slash commands must receive direct replies: {replies:?}"
+    );
     assert_eq!(
         prompts.lock().unwrap().len(),
         prompts_before_cmds,
@@ -1261,12 +1323,18 @@ async fn live_links_initiate_verify_and_unlink_update_inbound_percept_resolution
             diagnostics: DiagnosticSink::new(&secrets),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
     .expect("start gateway");
     let handle = rt.handle();
-    let runlog = RunLog::new(Arc::clone(handle.clock()), handle.diagnostics().clone(), None);
+    let runlog = RunLog::new(
+        Arc::clone(handle.clock()),
+        handle.diagnostics().clone(),
+        None,
+    );
     let supervisor = PluginSupervisor::new(
         handle.clone(),
         PluginEnvContext {

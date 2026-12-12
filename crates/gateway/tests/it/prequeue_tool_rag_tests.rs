@@ -267,6 +267,8 @@ async fn run_percept_through_gateway_with_embedder(
             diagnostics: diagnostics.clone(),
             cues: CueRecorder::new(),
             seams,
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -623,7 +625,7 @@ fn tool_rag_scales_50_100_200_and_bm25_fallback_is_deterministic() {
 
 #[test]
 fn tool_rag_to_core_catalog_merges_multi_body_chat_speak_pins_static_core_and_excludes_approval_prompt()
-{
+ {
     let diag = DiagnosticSink::new(&ProviderSecrets::default());
     let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000)));
     let mut index = ToolRagIndex::new(Arc::new(NoneEmbedder), diag, clock);
@@ -694,8 +696,12 @@ fn embedding_gemma2_http_endpoint_url_initializes_and_embeds_without_model_path(
     let toml_cfg = format!(
         "version = 1\n[embed]\nbackend = \"embeddinggemma2_http\"\nendpoint_url = \"{endpoint}\"\n"
     );
-    let cfg = parse_config_str(&toml_cfg, Path::new("monoharness.toml"), Path::new("secrets.toml"))
-        .expect("parse embed config without model_path");
+    let cfg = parse_config_str(
+        &toml_cfg,
+        Path::new("monoharness.toml"),
+        Path::new("secrets.toml"),
+    )
+    .expect("parse embed config without model_path");
     assert!(cfg.embed.model_path.is_none());
     let emb1 = build_embedder_from_config(&cfg, &ProviderSecrets::default())
         .expect("embeddinggemma2_http with endpoint_url must succeed without model_path");

@@ -10,9 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use monoharness_core::{
-    ContextPlan, CoreConfig, MemStore, ModelPurpose, NoopDoors,
-};
+use monoharness_core::{ContextPlan, CoreConfig, MemStore, ModelPurpose, NoopDoors};
 use monoharness_gateway::{
     AdminClient, AdminServer, CueRecorder, DailyBudgetTracker, DiagnosticSink, GatewayConfig,
     GatewayModelExecutor, GatewayOptions, GatewayOwner, GatewayRuntime, GatewaySeams, OwnerMode,
@@ -151,6 +149,8 @@ async fn boot(text: &str) -> Env {
             diagnostics: DiagnosticSink::new(&secrets),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -186,7 +186,12 @@ async fn boot(text: &str) -> Env {
         data_dir: dir.path().to_path_buf(),
         owner_actor: ActorId::new("per_owner"),
     }));
-    Env { rt, owner, log, dir }
+    Env {
+        rt,
+        owner,
+        log,
+        dir,
+    }
 }
 
 fn models_seen(seen: &Seen) -> Vec<String> {
@@ -212,7 +217,11 @@ async fn config_apply_switches_the_model_for_the_next_request() {
         .await
         .expect("first turn");
     wait_until("first model request", || !models_seen(&seen).is_empty()).await;
-    assert!(models_seen(&seen).iter().all(|m| m == "model-one"), "{:?}", models_seen(&seen));
+    assert!(
+        models_seen(&seen).iter().all(|m| m == "model-one"),
+        "{:?}",
+        models_seen(&seen)
+    );
     wait_until("first call settled", || handle.in_flight_model_calls() == 0).await;
     let before = models_seen(&seen).len();
 
@@ -222,10 +231,17 @@ async fn config_apply_switches_the_model_for_the_next_request() {
         .await
         .expect("apply");
     assert!(report.provider);
-    assert!(env.log.snapshot().iter().any(|e| e.source == "provider" && e.message.contains("model-two")));
+    assert!(
+        env.log
+            .snapshot()
+            .iter()
+            .any(|e| e.source == "provider" && e.message.contains("model-two"))
+    );
 
     handle
-        .submit_and_wait(monoharness_core::Input::Percept(Box::new(percept("second"))))
+        .submit_and_wait(monoharness_core::Input::Percept(Box::new(percept(
+            "second",
+        ))))
         .await
         .expect("second turn");
     wait_until("second model request", || models_seen(&seen).len() > before).await;
@@ -257,7 +273,10 @@ async fn models_discover_serves_cache_first_then_refreshes_through_the_socket() 
 
     // Refresh asks the provider and writes the cache.
     let r = client
-        .call("models.discover", json!({ "provider": "ollama", "refresh": true }))
+        .call(
+            "models.discover",
+            json!({ "provider": "ollama", "refresh": true }),
+        )
         .await
         .expect("refresh");
     assert_eq!(r["models"][0]["id"], json!("alpha"));
@@ -302,7 +321,11 @@ async fn models_discover_failure_returns_stale_cache_and_an_error() {
         .config_apply(&json!({ "model": { "provider_options": { "base_url": format!("http://{dead}/v1") } } }))
         .await
         .expect("apply");
-    let r = env.owner.models_discover("ollama", true).await.expect("discover");
+    let r = env
+        .owner
+        .models_discover("ollama", true)
+        .await
+        .expect("discover");
     assert_eq!(r["stale"], json!(true));
     assert_eq!(r["models"].as_array().unwrap().len(), 2);
     assert!(r["error"].as_str().is_some_and(|e| !e.is_empty()));
@@ -328,10 +351,19 @@ async fn secrets_set_writes_0600_keeps_other_content_and_never_logs_the_key() {
     assert_eq!(t["ok"], json!(true));
     assert_eq!(t["model_count"], json!(2));
     assert!(t["latency_ms"].is_u64());
-    assert!(!std::fs::read_to_string(&secrets_path).unwrap().contains("sk-test"));
+    assert!(
+        !std::fs::read_to_string(&secrets_path)
+            .unwrap()
+            .contains("sk-test")
+    );
     {
         let seen = seen.lock().unwrap();
-        let auth = seen.last().unwrap().1.iter().find(|(k, _)| k == "authorization");
+        let auth = seen
+            .last()
+            .unwrap()
+            .1
+            .iter()
+            .find(|(k, _)| k == "authorization");
         assert_eq!(auth.map(|(_, v)| v.as_str()), Some("Bearer sk-test-123456"));
     }
 
@@ -341,8 +373,15 @@ async fn secrets_set_writes_0600_keeps_other_content_and_never_logs_the_key() {
         .await
         .expect("set");
     assert_eq!(r["ok"], json!(true));
-    assert!(r.to_string().find("sk-test").is_none(), "key must not be echoed");
-    let mode = std::fs::metadata(&secrets_path).unwrap().permissions().mode() & 0o777;
+    assert!(
+        r.to_string().find("sk-test").is_none(),
+        "key must not be echoed"
+    );
+    let mode = std::fs::metadata(&secrets_path)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
     assert_eq!(mode, 0o600);
     let raw = std::fs::read_to_string(&secrets_path).unwrap();
     assert!(raw.contains("model_api_key = \"legacy\""), "{raw}");
@@ -361,16 +400,26 @@ async fn secrets_set_writes_0600_keeps_other_content_and_never_logs_the_key() {
     assert_eq!(row["key_source"], json!("secrets"));
     assert!(!list.to_string().contains("sk-test"));
     assert!(
-        !env.log.snapshot().iter().any(|e| e.message.contains("sk-test-123456")),
+        !env.log
+            .snapshot()
+            .iter()
+            .any(|e| e.message.contains("sk-test-123456")),
         "key leaked into the run log"
     );
 
     // Bad keys are rejected.
     assert_eq!(
-        env.owner.secrets_set("ollama", "a\nb").await.unwrap_err().code,
+        env.owner
+            .secrets_set("ollama", "a\nb")
+            .await
+            .unwrap_err()
+            .code,
         -32602
     );
-    assert_eq!(env.owner.secrets_set("nope", "k").await.unwrap_err().code, -32602);
+    assert_eq!(
+        env.owner.secrets_set("nope", "k").await.unwrap_err().code,
+        -32602
+    );
     env.rt.shutdown().await;
 }
 
@@ -378,7 +427,11 @@ async fn secrets_set_writes_0600_keeps_other_content_and_never_logs_the_key() {
 async fn providers_test_reports_http_failure_without_saving() {
     let (base, _seen) = serve("{\"error\":\"nope\"}", (200, CHAT_REPLY));
     let env = boot(&config_text(&base, "alpha", "")).await;
-    let t = env.owner.providers_test("ollama", Some("k")).await.expect("test");
+    let t = env
+        .owner
+        .providers_test("ollama", Some("k"))
+        .await
+        .expect("test");
     assert_eq!(t["ok"], json!(false));
     assert!(t["error"].as_str().is_some());
     assert!(!env.dir.path().join("secrets.toml").exists());
@@ -414,13 +467,23 @@ fn purpose_config_routes_classify_to_its_model_and_reason_to_the_main_model() {
     let consolidate = exec.prepare_request(ModelPurpose::Consolidate, &plan, &store);
     assert_eq!(classify.model, "small");
     assert_eq!(reason.model, "big");
-    assert_eq!(consolidate.model, "big", "absent purpose falls back to [model]");
+    assert_eq!(
+        consolidate.model, "big",
+        "absent purpose falls back to [model]"
+    );
 
     // The titler follows classify.
-    assert_eq!(exec.live_model().route_for(ModelPurpose::Classify).1, "small");
+    assert_eq!(
+        exec.live_model().route_for(ModelPurpose::Classify).1,
+        "small"
+    );
 
     // And the request that reaches the provider carries the model.
-    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
     rt.block_on(async {
         let _ = exec.execute_prepared(classify).await;
         let _ = exec.execute_prepared(reason).await;
@@ -460,7 +523,9 @@ async fn usage_counts_per_purpose_and_cost_follows_known_prices() {
         .expect("turn");
     wait_until("model call", || !models_seen(&seen).is_empty()).await;
     wait_until("usage recorded", || {
-        env.owner.usage_get()["purposes"].as_array().is_some_and(|p| !p.is_empty())
+        env.owner.usage_get()["purposes"]
+            .as_array()
+            .is_some_and(|p| !p.is_empty())
     })
     .await;
     let u = env.owner.usage_get();
@@ -469,7 +534,10 @@ async fn usage_counts_per_purpose_and_cost_follows_known_prices() {
     assert_eq!(rows[0]["input_tokens"], json!(100));
     assert_eq!(rows[0]["output_tokens"], json!(50));
     assert_eq!(u["budget"]["used"], json!(150));
-    assert_eq!(u["budget"]["left"].as_u64().unwrap() + 150, u["budget"]["limit"].as_u64().unwrap());
+    assert_eq!(
+        u["budget"]["left"].as_u64().unwrap() + 150,
+        u["budget"]["limit"].as_u64().unwrap()
+    );
     assert!(env.owner.status()["budget"]["cost_usd"].is_null());
 
     // User-entered price: $2/M in, $4/M out -> 100*2e-6 + 50*4e-6 = 0.0004 per call.
@@ -479,27 +547,43 @@ async fn usage_counts_per_purpose_and_cost_follows_known_prices() {
         .await
         .expect("apply prices");
     let u = env.owner.usage_get();
-    let calls = rows.iter().map(|r| r["calls"].as_u64().unwrap()).sum::<u64>() as f64;
+    let calls = rows
+        .iter()
+        .map(|r| r["calls"].as_u64().unwrap())
+        .sum::<u64>() as f64;
     let cost = u["cost_usd"].as_f64().expect("priced");
-    assert!((cost - 0.0004 * calls).abs() < 1e-9, "cost {cost} calls {calls}");
-    assert_eq!(env.owner.status()["budget"]["cost_usd"].as_f64(), Some(cost));
+    assert!(
+        (cost - 0.0004 * calls).abs() < 1e-9,
+        "cost {cost} calls {calls}"
+    );
+    assert_eq!(
+        env.owner.status()["budget"]["cost_usd"].as_f64(),
+        Some(cost)
+    );
     env.rt.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn price_from_discovery_cache_is_used() {
-    const PRICED: &str = r#"{"data":[{"id":"alpha","pricing":{"prompt":"0.000002","completion":"0.000004"}}]}"#;
+    const PRICED: &str =
+        r#"{"data":[{"id":"alpha","pricing":{"prompt":"0.000002","completion":"0.000004"}}]}"#;
     let (base, seen) = serve(PRICED, (200, CHAT_REPLY));
     let env = boot(&config_text(&base, "alpha", "")).await;
     let handle = env.owner.handle().clone();
-    let r = env.owner.models_discover("ollama", true).await.expect("discover");
+    let r = env
+        .owner
+        .models_discover("ollama", true)
+        .await
+        .expect("discover");
     assert!((r["models"][0]["price_in_per_mtok"].as_f64().unwrap() - 2.0).abs() < 1e-9);
     handle
         .submit_and_wait(monoharness_core::Input::Percept(Box::new(percept("hello"))))
         .await
         .expect("turn");
     wait_until("usage recorded", || {
-        env.owner.usage_get()["purposes"].as_array().is_some_and(|p| !p.is_empty())
+        env.owner.usage_get()["purposes"]
+            .as_array()
+            .is_some_and(|p| !p.is_empty())
     })
     .await;
     assert!(env.owner.usage_get()["cost_usd"].is_f64());
@@ -537,7 +621,12 @@ async fn rate_limited_turn_records_failure_with_message_and_a_provider_log_entry
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let detail = detail.expect("failure event");
-    assert!(detail.contains("rate_limit") && detail.contains("429") && detail.contains("slow down please"), "{detail}");
+    assert!(
+        detail.contains("rate_limit")
+            && detail.contains("429")
+            && detail.contains("slow down please"),
+        "{detail}"
+    );
     assert!(
         env.log
             .snapshot()
@@ -566,8 +655,14 @@ async fn discovery_is_refused_without_a_request_for_providers_that_are_not_logge
     }
     let list = env.owner.providers_list().expect("list");
     let rows = list["providers"].as_array().unwrap();
-    assert!(rows.iter().all(|p| p["logged_in"] == json!(false)), "{list}");
-    assert!(seen.lock().unwrap().is_empty(), "no provider request may be made");
+    assert!(
+        rows.iter().all(|p| p["logged_in"] == json!(false)),
+        "{list}"
+    );
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "no provider request may be made"
+    );
     env.rt.shutdown().await;
 }
 
@@ -591,7 +686,10 @@ async fn only_the_logged_in_provider_is_discovered_and_key_never_goes_elsewhere(
         .filter_map(|p| p["id"].as_str())
         .collect();
     assert_eq!(logged_in, ["my-gateway"]);
-    let custom = rows.iter().find(|p| p["id"] == json!("my-gateway")).unwrap();
+    let custom = rows
+        .iter()
+        .find(|p| p["id"] == json!("my-gateway"))
+        .unwrap();
     assert_eq!(custom["custom"], json!(true));
 
     for p in rows {
@@ -602,7 +700,12 @@ async fn only_the_logged_in_provider_is_discovered_and_key_never_goes_elsewhere(
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1, "exactly one discovery request: {seen:?}");
         assert!(seen[0].0.starts_with("GET /v1/models"), "{}", seen[0].0);
-        assert!(seen[0].1.iter().any(|(k, v)| k == "authorization" && v == "Bearer gw-key"));
+        assert!(
+            seen[0]
+                .1
+                .iter()
+                .any(|(k, v)| k == "authorization" && v == "Bearer gw-key")
+        );
         assert!(!format!("{seen:?}").contains("legacy-should-never-be-sent"));
     }
     env.rt.shutdown().await;
@@ -617,13 +720,19 @@ async fn unreachable_keyless_provider_reports_not_running_without_a_warning() {
     };
     let base = format!("http://127.0.0.1:{port}");
     let env = boot(&config_text(&base, "alpha", "")).await;
-    let r = env.owner.models_discover("ollama", true).await.expect("discover");
+    let r = env
+        .owner
+        .models_discover("ollama", true)
+        .await
+        .expect("discover");
     assert_eq!(r["error"], json!("not running"));
     let warns: Vec<_> = env
         .log
         .snapshot()
         .into_iter()
-        .filter(|e| e.source == "discovery" && format!("{:?}", e.level).to_lowercase().contains("warn"))
+        .filter(|e| {
+            e.source == "discovery" && format!("{:?}", e.level).to_lowercase().contains("warn")
+        })
         .collect();
     assert!(warns.is_empty(), "{warns:?}");
     env.rt.shutdown().await;
@@ -637,10 +746,17 @@ async fn model_switch_through_config_apply_applies_live_without_a_hook_warning()
         .config_apply(&json!({ "model": { "model": "beta" } }))
         .await
         .expect("apply");
-    let (_p, model) = env.owner.handle().live_model().route_for(ModelPurpose::Reason);
+    let (_p, model) = env
+        .owner
+        .handle()
+        .live_model()
+        .route_for(ModelPurpose::Reason);
     assert_eq!(model, "beta");
     assert!(
-        env.log.snapshot().iter().all(|e| !e.message.contains("rebuild hook not wired")),
+        env.log
+            .snapshot()
+            .iter()
+            .all(|e| !e.message.contains("rebuild hook not wired")),
         "stale hook message logged"
     );
     env.rt.shutdown().await;

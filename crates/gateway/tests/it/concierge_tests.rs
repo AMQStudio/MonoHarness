@@ -361,6 +361,8 @@ impl ConciergeHarness {
                 diagnostics: DiagnosticSink::new(&secrets),
                 cues: CueRecorder::new(),
                 seams,
+                plugin_secrets_path: None,
+                plugin_config_dir: None,
             },
         )
         .await

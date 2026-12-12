@@ -899,6 +899,10 @@ pub struct GatewayOptions {
     pub diagnostics: DiagnosticSink,
     pub cues: CueRecorder,
     pub seams: GatewaySeams,
+    /// `secrets.toml` path for per-soul plugin instance env filtering.
+    pub plugin_secrets_path: Option<std::path::PathBuf>,
+    /// Plugin config dir for per-soul plugin instance env (`plugins/{id}.toml`).
+    pub plugin_config_dir: Option<std::path::PathBuf>,
 }
 
 /// Running Gateway instance owning the handle and background Core owner task.
@@ -1056,6 +1060,11 @@ impl GatewayRuntime {
             soul_global_model: config.model.model.clone(),
             action_owners: std::collections::BTreeMap::new(),
             user_memory: user_memory.clone(),
+            plugin_configs: config.plugins.clone(),
+            plugin_secrets_path: options.plugin_secrets_path.clone(),
+            plugin_config_dir: options.plugin_config_dir.clone(),
+            plugin_rbac_enabled: config.rbac.is_some(),
+            soul_supervisors: Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new())),
         };
 
         let owner_join = tokio::spawn(async move {
@@ -1232,6 +1241,15 @@ struct OwnerTaskContext<D: DoorController> {
     /// Shared user-memory store (see `user_memory` module); promotion of
     /// soul belief/fact events happens in `process_one` when permitted.
     user_memory: Option<Arc<crate::user_memory::UserMemoryStore>>,
+    plugin_configs: Vec<crate::config::PluginConfig>,
+    plugin_secrets_path: Option<std::path::PathBuf>,
+    plugin_config_dir: Option<std::path::PathBuf>,
+    plugin_rbac_enabled: bool,
+    soul_supervisors: Arc<
+        std::sync::Mutex<
+            std::collections::BTreeMap<String, Arc<crate::supervisor::PluginSupervisor>>,
+        >,
+    >,
 }
 
 /// One ownership record in the dispatcher's action index.
@@ -1678,7 +1696,13 @@ async fn run_core_owner_task<S, F, D>(
                     .err()
             };
             let ensure_err = ensure_err.or_else(|| {
-                revalidate_soul_bundle(&mut bundles, &ctx.soul_data_root, &target_id).err()
+                revalidate_soul_bundle(
+                    &mut bundles,
+                    &ctx.soul_data_root,
+                    &target_id,
+                    &ctx.soul_supervisors,
+                )
+                .err()
             });
             seed_bundle_owners(&bundles, &mut ctx, &target_id);
             if let Some(reason) = ensure_err {
@@ -2025,6 +2049,18 @@ struct SoulBundleArgs {
     now: Time,
     live_model: crate::provider::LiveModel,
     template: CoreConfig,
+    router: BodyRouter,
+    clock: Arc<dyn Clock>,
+    diagnostics: DiagnosticSink,
+    plugin_configs: Vec<crate::config::PluginConfig>,
+    plugin_secrets_path: Option<std::path::PathBuf>,
+    plugin_config_dir: Option<std::path::PathBuf>,
+    plugin_rbac_enabled: bool,
+    supervisors: Arc<
+        std::sync::Mutex<
+            std::collections::BTreeMap<String, Arc<crate::supervisor::PluginSupervisor>>,
+        >,
+    >,
 }
 
 impl SoulBundleArgs {
@@ -2037,7 +2073,100 @@ impl SoulBundleArgs {
             now: ctx.clock.now(),
             live_model: ctx.model_exec.live_model().clone(),
             template: template.clone(),
+            router: ctx.router.clone(),
+            clock: Arc::clone(&ctx.clock),
+            diagnostics: ctx.diagnostics.clone(),
+            plugin_configs: ctx.plugin_configs.clone(),
+            plugin_secrets_path: ctx.plugin_secrets_path.clone(),
+            plugin_config_dir: ctx.plugin_config_dir.clone(),
+            plugin_rbac_enabled: ctx.plugin_rbac_enabled,
+            supervisors: Arc::clone(&ctx.soul_supervisors),
         }
+    }
+}
+
+fn soul_plugin_configs_filtered(
+    args: &SoulBundleArgs,
+    rec: &crate::souls::SoulRecord,
+) -> Vec<crate::config::PluginConfig> {
+    let enabled: Option<Vec<String>> = rec
+        .config_redacted
+        .get("plugins")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                .collect()
+        });
+    args.plugin_configs
+        .iter()
+        .filter(|c| c.enabled && enabled.as_ref().is_none_or(|e| e.contains(&c.id)))
+        .cloned()
+        .collect()
+}
+
+fn soul_plugin_env_ctx(
+    args: &SoulBundleArgs,
+    target: &str,
+    secret_names: &[String],
+) -> crate::plugins::PluginEnvContext {
+    let mut plugin_env: std::collections::BTreeMap<String, monoharness_reason::SecretString> =
+        std::collections::BTreeMap::new();
+    if let Some(path) = &args.plugin_secrets_path {
+        match crate::secrets::load_plugin_env_secrets(path) {
+            Ok(all) => {
+                plugin_env = filter_plugin_secrets(&all, secret_names);
+            }
+            Err(e) => {
+                args.diagnostics.log(
+                    args.now,
+                    LogLevel::Warn,
+                    "gateway.soul_plugins",
+                    &format!("soul '{target}' plugin secrets unavailable: {e}"),
+                );
+            }
+        }
+    }
+    crate::plugins::PluginEnvContext {
+        config_dir: args.plugin_config_dir.clone(),
+        data_dir: Some(args.data_root.join("souls").join(target)),
+        rbac_enabled: args.plugin_rbac_enabled,
+        plugin_env,
+    }
+}
+
+/// Keeps only allowlisted secret names (per-soul `plugin_secrets` config).
+fn filter_plugin_secrets(
+    all: &std::collections::BTreeMap<String, monoharness_reason::SecretString>,
+    names: &[String],
+) -> std::collections::BTreeMap<String, monoharness_reason::SecretString> {
+    let mut out = std::collections::BTreeMap::new();
+    for name in names {
+        if let Some(value) = all.get(name) {
+            out.insert(name.clone(), value.clone());
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod soul_plugin_env_tests {
+    use super::filter_plugin_secrets;
+    use monoharness_reason::SecretString;
+
+    #[test]
+    fn filter_keeps_only_allowlisted_names() {
+        let all: std::collections::BTreeMap<String, SecretString> = [
+            ("ALLOWED".to_owned(), SecretString::new("yes")),
+            ("DENIED".to_owned(), SecretString::new("no")),
+        ]
+        .into_iter()
+        .collect();
+        let filtered = filter_plugin_secrets(&all, &["ALLOWED".to_owned(), "MISSING".to_owned()]);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered["ALLOWED"].expose(), "yes");
+        assert!(!filtered.contains_key("DENIED"));
+        assert!(filter_plugin_secrets(&all, &[]).is_empty());
     }
 }
 
@@ -2076,6 +2205,41 @@ async fn ensure_soul_bundle<S: Store>(
     }
     let mut core = Core::open(store, cfg).map_err(|e| e.to_string())?;
     core.set_soul_actor_id(monoharness_protocol::ActorId::new(target));
+    // Per-soul plugin instances: separate child processes bound to this soul
+    // only (registered "{plugin}@{soul}"), with soul-scoped state dirs and
+    // env secrets filtered to this soul's `plugin_secrets` allowlist.
+    {
+        let configs = soul_plugin_configs_filtered(args, &rec);
+        if !configs.is_empty() {
+            let names = reg.plugin_secret_names(target);
+            let env_ctx = soul_plugin_env_ctx(args, target, &names);
+            let sup = Arc::new(
+                crate::supervisor::PluginSupervisor::new_for_soul_with_router(
+                    args.router.clone(),
+                    env_ctx,
+                    Arc::clone(&args.clock),
+                    crate::runlog::RunLog::new(
+                        Arc::clone(&args.clock),
+                        args.diagnostics.clone(),
+                        None,
+                    ),
+                    crate::supervisor::RestartPolicy::default(),
+                    configs,
+                    target.to_owned(),
+                ),
+            );
+            {
+                let mut map = args.supervisors.lock_unpoisoned("soul supervisors lock");
+                if let Some(old) = map.insert(target.to_owned(), Arc::clone(&sup)) {
+                    drop(map);
+                    tokio::spawn(async move {
+                        old.shutdown().await;
+                    });
+                }
+            }
+            sup.start_enabled().await;
+        }
+    }
     // Policy-bundle verification block_on()s a solver runtime internally, so
     // construction must run on a blocking thread (same pattern as cli/common.rs).
     let mut snapshot = args.snapshot_seed.clone();
@@ -2430,8 +2594,12 @@ async fn handle_control_routed<S: Store, D: DoorController>(
             }
             match owner {
                 Some(soul) if soul != crate::souls::DEFAULT_SOUL_ID => {
-                    if let Err(reason) = revalidate_soul_bundle(bundles, &ctx.soul_data_root, &soul)
-                    {
+                    if let Err(reason) = revalidate_soul_bundle(
+                        bundles,
+                        &ctx.soul_data_root,
+                        &soul,
+                        &ctx.soul_supervisors,
+                    ) {
                         let _ = reply.send(Err(Waist2Error::invalid_receipt_transition(reason)));
                         return false;
                     }
@@ -2552,7 +2720,8 @@ fn handle_resolve_approval_extra<S: Store, D: DoorController>(
                                     soul_id,
                                     action.h_act.as_ref().map(|h| h.as_str().to_owned()),
                                 );
-                                ctx.router.spawn_dispatch_action(action);
+                                ctx.router
+                                    .spawn_dispatch_action(action, Some(soul_id.to_owned()));
                                 Ok(ok_res)
                             }
                             DoorDecision::Refuse { reason, .. }
@@ -2727,7 +2896,10 @@ fn handle_control_command<S: Store, D: DoorController>(
                             persist_door_approval_events(core, ctx);
                             match door_dec {
                                 DoorDecision::Allow | DoorDecision::Strip { .. } => {
-                                    ctx.router.spawn_dispatch_action(action);
+                                    ctx.router.spawn_dispatch_action(
+                                        action,
+                                        Some(crate::souls::DEFAULT_SOUL_ID.to_owned()),
+                                    );
                                     Ok(ok_res)
                                 }
                                 DoorDecision::Refuse { reason, .. }
@@ -2954,14 +3126,56 @@ fn persist_model_usage<S: Store, D: DoorController>(
 /// visible only when the plugin is in the soul's `plugins` config; pure-body
 /// capabilities stay visible. Souls without a `plugins` config see the full
 /// global catalog (legacy/default behavior). Fail-closed on unknown soul.
+/// Merged capability view for one soul: bodies bound to a different soul are
+/// excluded (per-soul plugin instances never leak into another soul's view).
+fn capabilities_for_soul_view(
+    router: &BodyRouter,
+    soul_id: &str,
+) -> Vec<monoharness_protocol::CapabilityDescriptor> {
+    let by_body = router.capabilities_by_body();
+    let mut by_id: std::collections::BTreeMap<
+        monoharness_protocol::CapabilityId,
+        monoharness_protocol::CapabilityDescriptor,
+    > = std::collections::BTreeMap::new();
+    for (bid, caps) in &by_body {
+        if router
+            .body_soul(bid)
+            .is_some_and(|bound| bound.as_str() != soul_id)
+        {
+            continue;
+        }
+        for cap in caps {
+            match by_id.get_mut(&cap.id) {
+                Some(existing) => {
+                    existing.places.extend(cap.places.iter().cloned());
+                    existing.flags.communicative |= cap.flags.communicative;
+                    existing.flags.identity_changing |= cap.flags.identity_changing;
+                    existing.flags.irreversible |= cap.flags.irreversible;
+                    existing.flags.pin_static_core |= cap.flags.pin_static_core;
+                    existing.flags.gateway_internal |= cap.flags.gateway_internal;
+                    if existing.description.trim().is_empty() && !cap.description.trim().is_empty()
+                    {
+                        existing.description = cap.description.clone();
+                    }
+                }
+                None => {
+                    by_id.insert(cap.id.clone(), cap.clone());
+                }
+            }
+        }
+    }
+    let mut out: Vec<monoharness_protocol::CapabilityDescriptor> = by_id.into_values().collect();
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
 fn soul_capability_view<D: DoorController>(
     ctx: &OwnerTaskContext<D>,
     soul_id: &str,
 ) -> Vec<monoharness_protocol::CapabilityDescriptor> {
     use crate::sync_util::UnpoisonedRwLockExt;
-    let global = ctx.router.all_capabilities();
     if soul_id == crate::souls::DEFAULT_SOUL_ID {
-        return global;
+        return capabilities_for_soul_view(&ctx.router, soul_id);
     }
     let reg = crate::souls::SoulRegistry::load_readonly(&ctx.soul_data_root);
     let Some(rec) = reg.soul_record(soul_id) else {
@@ -2972,7 +3186,7 @@ fn soul_capability_view<D: DoorController>(
         .get("plugins")
         .and_then(|v| v.as_array())
     else {
-        return global;
+        return capabilities_for_soul_view(&ctx.router, soul_id);
     };
     let enabled: Vec<String> = enabled_vals
         .iter()
@@ -2997,9 +3211,20 @@ fn soul_capability_view<D: DoorController>(
         monoharness_protocol::CapabilityDescriptor,
     > = std::collections::BTreeMap::new();
     for (body_id, caps) in &by_body {
+        let bound_soul = ctx.router.body_soul(body_id);
+        if bound_soul.as_deref().is_some_and(|b| b != soul_id) {
+            continue;
+        }
         let allowed = match plugin_body_to_id.get(body_id) {
             Some(pid) => enabled.contains(pid),
-            None => true,
+            None => match bound_soul {
+                Some(_) => body_id
+                    .as_str()
+                    .split('@')
+                    .next()
+                    .is_some_and(|p| enabled.iter().any(|e| e == p)),
+                None => true,
+            },
         };
         if !allowed {
             continue;
@@ -3029,10 +3254,34 @@ fn soul_capability_view<D: DoorController>(
 /// still exist, be non-tombstoned, and match the live bundle's epoch.
 /// Mismatch evicts the bundle and refuses this envelope (fail-closed; the
 /// next envelope recreates the bundle fresh via `ensure_soul_bundle`).
+fn stop_soul_supervisor(
+    supervisors: &Arc<
+        std::sync::Mutex<
+            std::collections::BTreeMap<String, Arc<crate::supervisor::PluginSupervisor>>,
+        >,
+    >,
+    target: &str,
+) {
+    let sup = {
+        let mut map = supervisors.lock_unpoisoned("soul supervisors lock");
+        map.remove(target)
+    };
+    if let Some(sup) = sup {
+        tokio::spawn(async move {
+            sup.shutdown().await;
+        });
+    }
+}
+
 fn revalidate_soul_bundle<S: Store>(
     bundles: &mut std::collections::BTreeMap<String, SoulBundle<S>>,
     data_root: &std::path::Path,
     target: &str,
+    supervisors: &Arc<
+        std::sync::Mutex<
+            std::collections::BTreeMap<String, Arc<crate::supervisor::PluginSupervisor>>,
+        >,
+    >,
 ) -> Result<(), String> {
     if target == crate::souls::DEFAULT_SOUL_ID {
         return Ok(());
@@ -3040,10 +3289,12 @@ fn revalidate_soul_bundle<S: Store>(
     let reg = crate::souls::SoulRegistry::load_readonly(data_root);
     let Some(rec) = reg.soul_record(target) else {
         bundles.remove(target);
+        stop_soul_supervisor(supervisors, target);
         return Err(format!("soul not found: {target}"));
     };
     if rec.state == "tombstoned" {
         bundles.remove(target);
+        stop_soul_supervisor(supervisors, target);
         return Err(format!("soul tombstoned: {target}"));
     }
     let bundle_epoch = match bundles.get(target) {
@@ -3054,6 +3305,7 @@ fn revalidate_soul_bundle<S: Store>(
         && epoch != rec.epoch
     {
         bundles.remove(target);
+        stop_soul_supervisor(supervisors, target);
         return Err(format!(
             "soul epoch stale: bundle {epoch}, registry {}",
             rec.epoch
@@ -3240,7 +3492,8 @@ fn dispatch_step_effects<S: Store, D: DoorController>(
                     core.state().soul_actor_id.as_str(),
                     action.h_act.as_ref().map(|h| h.as_str().to_owned()),
                 );
-                ctx.router.spawn_dispatch_action(action);
+                let origin_soul = core.state().soul_actor_id.as_str().to_owned();
+                ctx.router.spawn_dispatch_action(action, Some(origin_soul));
             }
         }
     }

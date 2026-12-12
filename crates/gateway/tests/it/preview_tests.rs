@@ -5,7 +5,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use monoharness_core::{CoreConfig, EventDetail, EventKind, MemStore, NoopDoors, ReplayMode, Store};
+use monoharness_core::{
+    CoreConfig, EventDetail, EventKind, MemStore, NoopDoors, ReplayMode, Store,
+};
 use monoharness_gateway::{
     CueRecorder, DiagnosticSink, GatewayConfig, GatewayOptions, GatewayRuntime, GatewaySeams,
     ModelProviderKind, PreviewEnd, PreviewEvent, VirtualClock,
@@ -91,6 +93,8 @@ async fn run_turn(subscribe: bool, trigger_place: &str) -> Run {
             diagnostics: DiagnosticSink::new(&secrets),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -115,7 +119,11 @@ async fn run_turn(subscribe: bool, trigger_place: &str) -> Run {
     let adapter_tx = adapter_ctrl.wait_connected().await;
 
     let mut sub = subscribe.then(|| handle.preview().subscribe());
-    let sender = if trigger_place == TUI_PLACE { &tui_tx } else { &adapter_tx };
+    let sender = if trigger_place == TUI_PLACE {
+        &tui_tx
+    } else {
+        &adapter_tx
+    };
     mpsc_tx_handle::BodyControl::send_percept(sender, 1, percept(trigger_place, "hallo", t0));
 
     // Wait until the speak was executed (a Receipt for it exists).
@@ -136,7 +144,8 @@ async fn run_turn(subscribe: bool, trigger_place: &str) -> Run {
     let mut drafts = Vec::new();
     let mut ends = Vec::new();
     if let Some(sub) = sub.as_mut() {
-        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(300), sub.recv()).await {
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(300), sub.recv()).await
+        {
             match ev {
                 PreviewEvent::Draft { text, .. } => drafts.push(text),
                 PreviewEvent::End { outcome, .. } => ends.push(outcome),
@@ -154,14 +163,21 @@ async fn run_turn(subscribe: bool, trigger_place: &str) -> Run {
         .is_exact();
     let log = events
         .iter()
-        .map(|e| (e.kind, e.place.as_str().to_owned(), e.payload.as_bytes().to_vec()))
+        .map(|e| {
+            (
+                e.kind,
+                e.place.as_str().to_owned(),
+                e.payload.as_bytes().to_vec(),
+            )
+        })
         .collect();
 
     rt.shutdown().await;
-    let tui_exec: Vec<ActionExecuteParams> = tokio::time::timeout(Duration::from_secs(10), tui_task)
-        .await
-        .expect("tui body ends")
-        .expect("join");
+    let tui_exec: Vec<ActionExecuteParams> =
+        tokio::time::timeout(Duration::from_secs(10), tui_task)
+            .await
+            .expect("tui body ends")
+            .expect("join");
     let adapter_exec = tokio::time::timeout(Duration::from_secs(10), adapter_task)
         .await
         .expect("adapter body ends")
@@ -187,14 +203,26 @@ async fn adapter_sees_no_draft_and_final_speak_is_byte_equal_to_a_non_streamed_r
     let streamed = run_turn(true, TUI_PLACE).await;
 
     // The TUI subscription gets growing drafts that end in the full reply text.
-    assert!(streamed.drafts.len() > 2, "drafts arrive incrementally: {:?}", streamed.drafts);
-    assert!(streamed.drafts.windows(2).all(|w| w[1].starts_with(&w[0]) && w[1].len() > w[0].len()));
+    assert!(
+        streamed.drafts.len() > 2,
+        "drafts arrive incrementally: {:?}",
+        streamed.drafts
+    );
+    assert!(
+        streamed
+            .drafts
+            .windows(2)
+            .all(|w| w[1].starts_with(&w[0]) && w[1].len() > w[0].len())
+    );
     assert_eq!(streamed.drafts.last().map(String::as_str), Some(REPLY));
     assert_eq!(streamed.ends, vec![PreviewEnd::Completed]);
     assert_eq!(streamed.streamed_calls, 1);
 
     // A fake adapter body connected to the same gateway receives nothing at all.
-    assert_eq!(streamed.adapter_executed, 0, "no draft or speak reaches the adapter");
+    assert_eq!(
+        streamed.adapter_executed, 0,
+        "no draft or speak reaches the adapter"
+    );
     assert_eq!(plain.adapter_executed, 0);
 
     // The delivered chat.speak is byte-for-byte what the non-streamed run delivers.
@@ -203,8 +231,14 @@ async fn adapter_sees_no_draft_and_final_speak_is_byte_equal_to_a_non_streamed_r
     assert_eq!(streamed.tui_speaks[0], REPLY.as_bytes());
 
     // Previews are not events: the recorded log is identical, and so is its replay.
-    assert_eq!(streamed.log, plain.log, "event log identical with and without a preview");
-    assert!(streamed.replay_exact && plain.replay_exact, "replay reports identical decisions");
+    assert_eq!(
+        streamed.log, plain.log,
+        "event log identical with and without a preview"
+    );
+    assert!(
+        streamed.replay_exact && plain.replay_exact,
+        "replay reports identical decisions"
+    );
     let draft_bytes = REPLY.as_bytes();
     let leaked_into_log = streamed
         .log
@@ -215,24 +249,37 @@ async fn adapter_sees_no_draft_and_final_speak_is_byte_equal_to_a_non_streamed_r
                 && payload.windows(draft_bytes.len()).any(|w| w == draft_bytes)
         })
         .count();
-    assert_eq!(leaked_into_log, 0, "the draft text is not recorded outside the action itself");
+    assert_eq!(
+        leaked_into_log, 0,
+        "the draft text is not recorded outside the action itself"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_subscriber_means_no_streaming_request() {
     let plain = run_turn(false, TUI_PLACE).await;
-    assert_eq!(plain.streamed_calls, 0, "setting off: the provider is asked for a blocking call");
+    assert_eq!(
+        plain.streamed_calls, 0,
+        "setting off: the provider is asked for a blocking call"
+    );
     assert!(plain.drafts.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn turns_triggered_at_an_adapter_place_are_never_previewed() {
     let run = run_turn(true, ADAPTER_PLACE).await;
-    assert!(run.drafts.is_empty(), "no draft for a turn the TUI did not submit: {:?}", run.drafts);
+    assert!(
+        run.drafts.is_empty(),
+        "no draft for a turn the TUI did not submit: {:?}",
+        run.drafts
+    );
     assert!(run.ends.is_empty());
     assert_eq!(run.streamed_calls, 0);
     assert!(run.tui_speaks.is_empty());
-    assert_eq!(run.adapter_executed, 1, "the adapter still gets the final speak");
+    assert_eq!(
+        run.adapter_executed, 1,
+        "the adapter still gets the final speak"
+    );
 }
 
 struct Stack {
@@ -272,12 +319,18 @@ async fn stack(provider: Arc<ScriptedModelProvider>) -> Stack {
             diagnostics: DiagnosticSink::new(&secrets),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
     .expect("start");
     let handle = rt.handle();
-    let log = RunLog::new(Arc::clone(handle.clock()), handle.diagnostics().clone(), None);
+    let log = RunLog::new(
+        Arc::clone(handle.clock()),
+        handle.diagnostics().clone(),
+        None,
+    );
     log.attach_diagnostics(handle.diagnostics());
     let sup = PluginSupervisor::new(
         handle.clone(),
@@ -304,16 +357,27 @@ async fn stack(provider: Arc<ScriptedModelProvider>) -> Stack {
         owner_actor: ActorId::new("per_owner"),
     }));
     let lock = acquire_data_dir_lock(dir.path()).expect("lock");
-    let server = AdminServer::start(&lock, dir.path(), Arc::clone(&owner)).await.expect("serve");
-    Stack { rt, handle, owner, server, dir, _lock: lock }
+    let server = AdminServer::start(&lock, dir.path(), Arc::clone(&owner))
+        .await
+        .expect("serve");
+    Stack {
+        rt,
+        handle,
+        owner,
+        server,
+        dir,
+        _lock: lock,
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn preview_subscribe_over_the_admin_socket_streams_drafts_and_unsubscribes() {
     use monoharness_gateway::AdminClient;
     let provider = Arc::new(
-        ScriptedModelProvider::from_replies([ScriptedReply::text(scripted_output(TUI_PLACE, REPLY))])
-            .with_stream_pacing(12, 1),
+        ScriptedModelProvider::from_replies([ScriptedReply::text(scripted_output(
+            TUI_PLACE, REPLY,
+        ))])
+        .with_stream_pacing(12, 1),
     );
     let st = stack(provider).await;
     let mut client = AdminClient::connect(st.dir.path()).await.expect("connect");
@@ -357,12 +421,18 @@ async fn preview_subscribe_over_the_admin_socket_streams_drafts_and_unsubscribes
     assert_eq!(last, REPLY);
 
     // Unsubscribe from a second connection: the stream stops and the gateway has no listener.
-    let mut other = AdminClient::connect(st.dir.path()).await.expect("connect 2");
+    let mut other = AdminClient::connect(st.dir.path())
+        .await
+        .expect("connect 2");
     other
         .call("preview.unsubscribe", json!({ "subscription": sub_id }))
         .await
         .expect("unsubscribe");
-    assert_eq!(st.handle.preview().subscriber_count(), 0, "no listener: the next call is not streamed");
+    assert_eq!(
+        st.handle.preview().subscriber_count(),
+        0,
+        "no listener: the next call is not streamed"
+    );
 
     st.server.shutdown();
     st.rt.shutdown().await;
@@ -397,7 +467,12 @@ async fn events_trace_and_explain_match_over_socket_and_in_process() {
         assert!(waited < 800, "turn did not finish");
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
-    let root = events.iter().find(|e| e.kind == EventKind::Percept).expect("percept").id.as_u64();
+    let root = events
+        .iter()
+        .find(|e| e.kind == EventKind::Percept)
+        .expect("percept")
+        .id
+        .as_u64();
 
     let mut client = AdminClient::connect(st.dir.path()).await.expect("connect");
     let via_socket = tokio::time::timeout(
@@ -421,19 +496,35 @@ async fn events_trace_and_explain_match_over_socket_and_in_process() {
         .iter()
         .map(|r| r["kind"].as_str().unwrap())
         .collect();
-    assert!(kinds.contains(&"wake_started") && kinds.contains(&"action") && kinds.contains(&"receipt"), "{kinds:?}");
+    assert!(
+        kinds.contains(&"wake_started") && kinds.contains(&"action") && kinds.contains(&"receipt"),
+        "{kinds:?}"
+    );
 
     // By-trace filter of events.query.
-    let q = client.call("events.query", json!({ "trace": root.to_string() })).await.expect("query");
+    let q = client
+        .call("events.query", json!({ "trace": root.to_string() }))
+        .await
+        .expect("query");
     assert_eq!(q["events"].as_array().unwrap().len(), kinds.len());
 
-    let ex_socket = client.call("events.explain", json!({ "id": root })).await.expect("socket explain");
-    let ex_proc = monoharness_gateway::governance::governance_call(&st.owner, "events.explain", &json!({ "id": root }))
+    let ex_socket = client
+        .call("events.explain", json!({ "id": root }))
         .await
-        .expect("in-process explain");
+        .expect("socket explain");
+    let ex_proc = monoharness_gateway::governance::governance_call(
+        &st.owner,
+        "events.explain",
+        &json!({ "id": root }),
+    )
+    .await
+    .expect("in-process explain");
     assert_eq!(ex_socket, ex_proc);
     let lines = ex_socket["lines"].as_array().expect("lines");
-    assert!(lines[0].as_str().unwrap().starts_with("decision event="), "{lines:?}");
+    assert!(
+        lines[0].as_str().unwrap().starts_with("decision event="),
+        "{lines:?}"
+    );
 
     st.server.shutdown();
     st.rt.shutdown().await;

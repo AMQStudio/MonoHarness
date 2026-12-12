@@ -411,12 +411,25 @@ pub(crate) struct CommandRuntimeHandles {
 struct RouterState {
     bodies: BTreeMap<BodyId, BodyConnection>,
     place_to_body: BTreeMap<PlaceId, BodyId>,
+    /// Soul binding recorded at connect time (never from wire claims): body id
+    /// `"{plugin}@{soul}"` registered by a per-soul supervisor instance.
+    body_soul: BTreeMap<BodyId, String>,
     body_display_names: BTreeMap<BodyId, String>,
     body_capability_labels: BTreeMap<BodyId, BTreeMap<String, String>>,
     attested_oob_bodies: BTreeSet<BodyId>,
     /// Bodies asked to shut down on purpose: their disconnect is logged as a stop, not a crash.
     stopping: BTreeSet<BodyId>,
     children: Vec<Child>,
+}
+
+/// Parses the soul binding recorded in a per-soul instance body id `"{plugin}@{soul}"`.
+fn soul_binding_of(body_id: &BodyId) -> Option<String> {
+    let raw = body_id.as_str();
+    let (plugin, soul) = raw.split_once('@')?;
+    if plugin.is_empty() || soul.is_empty() || soul.contains('@') {
+        return None;
+    }
+    Some(soul.to_owned())
 }
 
 impl BodyRouter {
@@ -1048,7 +1061,7 @@ impl BodyRouter {
                 Waist2Method::BodyDiscover,
                 BodyDiscoverParams {
                     headers: Waist2Headers::new("discover"),
-                    body_id: expected_body_id,
+                    body_id: expected_body_id.clone(),
                 },
                 self.hook_timeout_ms,
                 self.clock.as_ref(),
@@ -1067,7 +1080,12 @@ impl BodyRouter {
 
         let mut caps = discover.capabilities;
         sort_capabilities(&mut caps);
-        let body_id = discover.body_id.clone();
+        // Per-soul plugin instances register under the supervisor-supplied
+        // expected id ("{plugin}@{soul}") so the same plugin binary serving
+        // several souls never collides on the child's declared body id.
+        let body_id = expected_body_id
+            .clone()
+            .unwrap_or_else(|| discover.body_id.clone());
         *body_slot.lock_unpoisoned("body_slot lock") = Some(body_id.clone());
 
         if let Some(cmds_val) = discover_val.get("_meta").and_then(|m| m.get("commands")) {
@@ -1121,11 +1139,21 @@ impl BodyRouter {
             outbound_tx,
             pending_rpcs,
             next_rpc_id,
-            alive,
+            alive: Arc::clone(&alive),
         };
 
         {
             let mut st = self.inner.lock_unpoisoned("router lock");
+            if expected_body_id.is_some() && st.bodies.contains_key(&body_id) {
+                alive.store(false, Ordering::SeqCst);
+                return Err(BodyRpcError::Transport(format!(
+                    "body '{}' already connected",
+                    body_id.as_str()
+                )));
+            }
+            if let Some(soul) = soul_binding_of(&body_id) {
+                st.body_soul.insert(body_id.clone(), soul);
+            }
             for place in &discover.places {
                 st.place_to_body.insert(place.clone(), body_id.clone());
             }
@@ -1947,6 +1975,7 @@ impl BodyRouter {
         let (removed, intentional) = {
             let mut st = self.inner.lock_unpoisoned("router lock");
             let conn = st.bodies.remove(body_id);
+            st.body_soul.remove(body_id);
             st.place_to_body.retain(|_, owner| owner != body_id);
             (conn.is_some(), st.stopping.remove(body_id))
         };
@@ -1991,11 +2020,23 @@ impl BodyRouter {
 
     /// Spawns a bounded async task to dispatch `action` to the body owning its primary place,
     /// settling in Core AT MOST ONCE under `action_timeout_ms`.
-    pub fn spawn_dispatch_action(&self, action: Action) {
+    pub fn spawn_dispatch_action(&self, action: Action, soul_id: Option<String>) {
         let router = self.clone();
         tokio::spawn(async move {
-            router.dispatch_action(action).await;
+            router
+                .dispatch_action_for_soul(action, soul_id.as_deref())
+                .await;
         });
+    }
+
+    /// Soul this body was bound to at connect time (`"{plugin}@{soul}"` ids), if any.
+    #[must_use]
+    pub fn body_soul(&self, body_id: &BodyId) -> Option<String> {
+        self.inner
+            .lock_unpoisoned("router lock")
+            .body_soul
+            .get(body_id)
+            .cloned()
     }
 
     /// Dispatches `action` to its target body under `action_timeout_ms` and settles once.
@@ -2006,6 +2047,10 @@ impl BodyRouter {
     /// (rewriting `params.places` to that body's declared places for the capability so tool plugins
     /// like `web.search` work even when invoked from a chat place like `cli:terminal`).
     pub async fn dispatch_action(&self, action: Action) {
+        self.dispatch_action_for_soul(action, None).await;
+    }
+
+    pub async fn dispatch_action_for_soul(&self, action: Action, soul_id: Option<&str>) {
         let primary_place = action.places.first().cloned();
         let mut effective_places = action.places.clone();
         let (target_conn, refusal_reason) = {
@@ -2017,12 +2062,36 @@ impl BodyRouter {
                         .iter()
                         .any(|c| c.id == action.capability_id)
             };
+            let soul_ok = |conn: &BodyConnection| match soul_id {
+                None => true,
+                Some(s) => st
+                    .body_soul
+                    .get(&conn.body_id)
+                    .is_none_or(|bound| bound.as_str() == s),
+            };
             let place_match = action.places.iter().find_map(|p| {
-                st.place_to_body
-                    .get(p)
-                    .and_then(|bid| st.bodies.get(bid))
-                    .filter(|conn| body_supports(conn))
-                    .cloned()
+                let mut bound: Option<BodyConnection> = None;
+                let mut unbound: Option<BodyConnection> = None;
+                for conn in st.bodies.values() {
+                    if !body_supports(conn) || !soul_ok(conn) {
+                        continue;
+                    }
+                    if !conn.places.iter().any(|pl| pl == p) {
+                        continue;
+                    }
+                    match st.body_soul.get(&conn.body_id) {
+                        Some(b) if soul_id == Some(b.as_str()) => {
+                            bound = Some(conn.clone());
+                        }
+                        Some(_) => {}
+                        None => {
+                            if unbound.is_none() {
+                                unbound = Some(conn.clone());
+                            }
+                        }
+                    }
+                }
+                bound.or(unbound)
             });
             if let Some(conn) = place_match {
                 (Some(conn), None)
@@ -2031,11 +2100,26 @@ impl BodyRouter {
                 let providers: Vec<BodyConnection> = st
                     .bodies
                     .values()
-                    .filter(|conn| body_supports(conn))
+                    .filter(|conn| body_supports(conn) && soul_ok(conn))
                     .cloned()
                     .collect();
-                if providers.len() == 1 {
-                    let conn = providers.into_iter().next().expect("checked len == 1");
+                let bound_conn: Option<BodyConnection> =
+                    if providers.len() != 1 && soul_id.is_some() {
+                        let mut bound_iter = providers
+                            .iter()
+                            .filter(|c| st.body_soul.contains_key(&c.body_id));
+                        let first = bound_iter.next().cloned();
+                        if first.is_some() && bound_iter.next().is_none() {
+                            first
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                if providers.len() == 1 || bound_conn.is_some() {
+                    let conn = bound_conn
+                        .unwrap_or_else(|| providers.into_iter().next().expect("checked len == 1"));
                     if let Some(cap) = conn
                         .capabilities()
                         .iter()

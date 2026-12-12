@@ -110,6 +110,8 @@ async fn start(rbac: &RbacConfig) -> (GatewayRuntime, GatewayHandle) {
             diagnostics: DiagnosticSink::new(&secrets),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -330,6 +332,8 @@ async fn guest_with_agent_converse_wakes_the_agent_and_gets_a_reply() {
             diagnostics: DiagnosticSink::new(&secrets),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -567,6 +571,8 @@ async fn guest_dm_with_28_capabilities_and_no_embed_model_wakes_and_delivers_rep
                 pre_queue_service: Some(pre_queue),
                 ..Default::default()
             },
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -848,6 +854,8 @@ async fn capabilities_list_returns_core_connected_and_stopped_cached_plugins() {
             diagnostics: DiagnosticSink::new(&secrets),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -1042,6 +1050,8 @@ model = "mock"
             diagnostics: DiagnosticSink::new(&secrets),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -1182,6 +1192,8 @@ async fn whoami_reports_no_when_guest_access_is_false_and_skewed_timestamp_is_no
             diagnostics: DiagnosticSink::new(&secrets),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -1269,6 +1281,8 @@ async fn working_cue_dispatches_chat_typing_and_tool_routes_by_capability() {
             diagnostics: DiagnosticSink::new(&secrets),
             cues: cues.clone(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -1377,6 +1391,8 @@ async fn model_failure_delivers_user_visible_fallback_on_external_chat_place() {
             diagnostics: DiagnosticSink::new(&secrets),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -1434,6 +1450,8 @@ async fn direct_reply_and_typing_action_ids_are_unique_across_restarts() {
                 diagnostics: DiagnosticSink::new(&secrets),
                 cues: cues.clone(),
                 seams: GatewaySeams::default(),
+                plugin_secrets_path: None,
+                plugin_config_dir: None,
             },
         )
         .await
@@ -1572,6 +1590,8 @@ async fn people_recent_reverse_resolves_pseudonymized_whatsapp_guest() {
             diagnostics: DiagnosticSink::new(&secrets),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -1696,6 +1716,8 @@ async fn owner_wake_gets_enriched_runtime_card_while_guest_wake_stays_isolated_a
             diagnostics: DiagnosticSink::new(&secrets),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await

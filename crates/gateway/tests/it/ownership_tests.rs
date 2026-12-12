@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use monoharness_core::{
-    ContextPlan, CoreConfig, DoorDecision, Doors, EventKind, Input, MemStore, NoopDoors, ReplayMode,
-    Store,
+    ContextPlan, CoreConfig, DoorDecision, Doors, EventKind, Input, MemStore, NoopDoors,
+    ReplayMode, Store,
 };
 use monoharness_gateway::{
     AdminClient, AdminServer, BodyTransportConfig, Clock, CueRecorder, DiagnosticSink,
@@ -97,6 +97,8 @@ async fn boot_with<D: DoorController + 'static>(
             diagnostics: DiagnosticSink::new(&secrets),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -208,7 +210,14 @@ fn fake_plugin_writes_boom_and_exits_one_after_about_200ms() {
     use std::process::{Command, Stdio};
     let started = std::time::Instant::now();
     let mut child = Command::new(fake_plugin_bin())
-        .args(["--stderr-lines", "boom", "--crash-after-ms", "200", "--exit-code", "1"])
+        .args([
+            "--stderr-lines",
+            "boom",
+            "--crash-after-ms",
+            "200",
+            "--exit-code",
+            "1",
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -219,8 +228,14 @@ fn fake_plugin_writes_boom_and_exits_one_after_about_200ms() {
     let elapsed = started.elapsed();
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(String::from_utf8_lossy(&out.stderr).trim(), "boom");
-    assert!(elapsed >= Duration::from_millis(180), "exited too early: {elapsed:?}");
-    assert!(elapsed < Duration::from_millis(3_000), "exited too late: {elapsed:?}");
+    assert!(
+        elapsed >= Duration::from_millis(180),
+        "exited too early: {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(3_000),
+        "exited too late: {elapsed:?}"
+    );
 }
 
 // ---------------------------------------------------------------- 2.2 / 2.3 admin socket
@@ -229,7 +244,13 @@ async fn start_owner(
     dir: &Path,
     configs: Vec<PluginConfig>,
     config_text: Option<&str>,
-) -> (Booted, Arc<GatewayOwner>, PluginSupervisor, RunLog, monoharness_gateway::DataDirLock) {
+) -> (
+    Booted,
+    Arc<GatewayOwner>,
+    PluginSupervisor,
+    RunLog,
+    monoharness_gateway::DataDirLock,
+) {
     let booted = boot_with(NoopDoors, None).await;
     let log = runlog_for(&booted.handle);
     let sup = supervisor(
@@ -268,8 +289,14 @@ async fn admin_socket_is_0600_replaces_stale_socket_and_answers_status_and_unkno
     assert!(sock_path.exists());
 
     let (booted, owner, _sup, _log, lock) = start_owner(dir.path(), vec![], None).await;
-    let server = AdminServer::start(&lock, dir.path(), owner).await.expect("serve");
-    let mode = std::fs::metadata(server.path()).unwrap().permissions().mode() & 0o777;
+    let server = AdminServer::start(&lock, dir.path(), owner)
+        .await
+        .expect("serve");
+    let mode = std::fs::metadata(server.path())
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
     assert_eq!(mode, 0o600);
 
     let mut client = AdminClient::connect(dir.path()).await.expect("connect");
@@ -281,7 +308,10 @@ async fn admin_socket_is_0600_replaces_stale_socket_and_answers_status_and_unkno
     assert!(status["plugins"].as_array().unwrap().is_empty());
     assert_eq!(status["queue_depth"], json!(0));
 
-    let err = client.call("no.such.method", Value::Null).await.unwrap_err();
+    let err = client
+        .call("no.such.method", Value::Null)
+        .await
+        .unwrap_err();
     assert_eq!(err.code, -32601);
 
     server.shutdown();
@@ -294,12 +324,19 @@ fn admin_socket_path_falls_back_to_the_runtime_dir_for_long_data_dirs() {
     use monoharness_gateway::admin_socket_path_in;
     let runtime = Path::new("/run/user/1000");
     let short = Path::new("/home/u/data");
-    assert_eq!(admin_socket_path_in(short, Some(runtime)), short.join("gateway.sock"));
+    assert_eq!(
+        admin_socket_path_in(short, Some(runtime)),
+        short.join("gateway.sock")
+    );
     let long = PathBuf::from(format!("/home/u/{}", "d".repeat(120)));
     let a = admin_socket_path_in(&long, Some(runtime));
     assert_eq!(a.parent(), Some(runtime));
     assert!(a.as_os_str().len() <= 107, "{}", a.display());
-    assert_eq!(a, admin_socket_path_in(&long, Some(runtime)), "deterministic");
+    assert_eq!(
+        a,
+        admin_socket_path_in(&long, Some(runtime)),
+        "deterministic"
+    );
     let other = PathBuf::from(format!("/home/u/{}", "e".repeat(120)));
     assert_ne!(a, admin_socket_path_in(&other, Some(runtime)));
 }
@@ -308,20 +345,34 @@ fn admin_socket_path_falls_back_to_the_runtime_dir_for_long_data_dirs() {
 async fn admin_socket_works_with_a_data_dir_longer_than_the_unix_socket_limit() {
     use std::os::unix::fs::PermissionsExt;
     let base = test_dir();
-    let long = base.path().join("x".repeat(60)).join("y".repeat(60)).join("data");
+    let long = base
+        .path()
+        .join("x".repeat(60))
+        .join("y".repeat(60))
+        .join("data");
     std::fs::create_dir_all(&long).unwrap();
     let primary = long.join("gateway.sock");
-    assert!(primary.as_os_str().len() > 107, "the data dir must be too long");
+    assert!(
+        primary.as_os_str().len() > 107,
+        "the data dir must be too long"
+    );
     let sock = monoharness_gateway::admin_socket_path(&long);
     if sock == primary {
         eprintln!("no runtime dir in this environment: skipping");
         return;
     }
     let (booted, owner, _sup, _log, lock) = start_owner(&long, vec![], None).await;
-    let server = AdminServer::start(&lock, &long, owner).await.expect("serve");
+    let server = AdminServer::start(&lock, &long, owner)
+        .await
+        .expect("serve");
     assert_eq!(server.path(), sock.as_path());
-    assert_eq!(std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777, 0o600);
-    let mut client = AdminClient::connect(&long).await.expect("attach finds the fallback socket");
+    assert_eq!(
+        std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let mut client = AdminClient::connect(&long)
+        .await
+        .expect("attach finds the fallback socket");
     let status = client.call("status", Value::Null).await.expect("status");
     assert_eq!(status["socket"], json!(sock.display().to_string()));
     server.shutdown();
@@ -332,24 +383,36 @@ async fn admin_socket_works_with_a_data_dir_longer_than_the_unix_socket_limit() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn plugins_restart_through_the_socket_gives_a_new_pid_and_logs_stream() {
     let dir = test_dir();
-    let (booted, owner, sup, log, lock) =
-        start_owner(dir.path(), vec![plugin("fake", &[], &["--stderr-lines", "hello-from-fake"])], None)
-            .await;
+    let (booted, owner, sup, log, lock) = start_owner(
+        dir.path(),
+        vec![plugin("fake", &[], &["--stderr-lines", "hello-from-fake"])],
+        None,
+    )
+    .await;
     let server = AdminServer::start(&lock, dir.path(), Arc::clone(&owner))
         .await
         .unwrap();
     let mut client = AdminClient::connect(dir.path()).await.unwrap();
 
-    let sub = client.call("logs.subscribe", json!({ "backlog": 0 })).await.unwrap();
+    let sub = client
+        .call("logs.subscribe", json!({ "backlog": 0 }))
+        .await
+        .unwrap();
     assert!(sub["subscription"].is_u64());
 
-    client.call("plugins.start", json!({ "id": "fake" })).await.unwrap();
+    client
+        .call("plugins.start", json!({ "id": "fake" }))
+        .await
+        .unwrap();
     let list = client.call("plugins.list", Value::Null).await.unwrap();
     let p = &list["plugins"][0];
     assert_eq!(p["state"], json!("running"));
     let pid1 = p["pid"].as_u64().unwrap();
 
-    client.call("plugins.restart", json!({ "id": "fake" })).await.unwrap();
+    client
+        .call("plugins.restart", json!({ "id": "fake" }))
+        .await
+        .unwrap();
     let list = client.call("plugins.list", Value::Null).await.unwrap();
     let p = &list["plugins"][0];
     assert_eq!(p["state"], json!("running"));
@@ -374,9 +437,15 @@ async fn plugins_restart_through_the_socket_gives_a_new_pid_and_logs_stream() {
     assert!(saw, "plugin stderr must be streamed via logs.subscribe");
     assert!(log.snapshot().iter().any(|e| e.source == "plugin:fake"));
 
-    let err = client.call("plugins.stop", json!({ "id": "nope" })).await.unwrap_err();
+    let err = client
+        .call("plugins.stop", json!({ "id": "nope" }))
+        .await
+        .unwrap_err();
     assert_eq!(err.code, -32602);
-    client.call("plugins.stop", json!({ "id": "fake" })).await.unwrap();
+    client
+        .call("plugins.stop", json!({ "id": "fake" }))
+        .await
+        .unwrap();
     assert_eq!(sup.info("fake").unwrap().state, PluginState::Stopped);
 
     server.shutdown();
@@ -396,7 +465,11 @@ async fn autostart_orders_by_dependency_and_isolates_failures() {
         dir.path(),
         Arc::new(SystemClock::new()),
         &log,
-        vec![plugin("a", &["b"], &[]), plugin("b", &[], &[]), plugin("c", &["x"], &[])],
+        vec![
+            plugin("a", &["b"], &[]),
+            plugin("b", &[], &[]),
+            plugin("c", &["x"], &[]),
+        ],
     );
     let mut events = sup.subscribe();
     sup.start_enabled().await;
@@ -412,7 +485,9 @@ async fn autostart_orders_by_dependency_and_isolates_failures() {
         seen.push((ev.id, ev.state));
     }
     let pos = |id: &str, st: PluginState| {
-        seen.iter().position(|(i, s)| i == id && *s == st).expect("event present")
+        seen.iter()
+            .position(|(i, s)| i == id && *s == st)
+            .expect("event present")
     };
     assert!(
         pos("b", PluginState::Running) < pos("a", PluginState::Starting),
@@ -450,7 +525,18 @@ async fn crash_is_visible_logged_and_restarted_after_the_first_backoff() {
         dir.path(),
         vclock.clone(),
         &log,
-        vec![plugin("fake", &[], &["--stderr-lines", "boom", "--crash-after-ms", "300", "--exit-code", "1"])],
+        vec![plugin(
+            "fake",
+            &[],
+            &[
+                "--stderr-lines",
+                "boom",
+                "--crash-after-ms",
+                "300",
+                "--exit-code",
+                "1",
+            ],
+        )],
     );
     let mut ev = sup.subscribe();
     sup.start_enabled().await;
@@ -464,7 +550,10 @@ async fn crash_is_visible_logged_and_restarted_after_the_first_backoff() {
             .any(|e| e.source == "plugin:fake" && e.message == "boom"),
         "stderr line must be in the runtime log under plugin:fake"
     );
-    assert_eq!(sup.info("fake").unwrap().stderr_tail, vec!["boom".to_owned()]);
+    assert_eq!(
+        sup.info("fake").unwrap().stderr_tail,
+        vec!["boom".to_owned()]
+    );
 
     // Nothing restarts until the injected clock passes the backoff.
     tokio::time::sleep(Duration::from_millis(250)).await;
@@ -487,7 +576,11 @@ async fn gives_up_after_four_failures_and_a_manual_start_resets() {
         dir.path(),
         vclock.clone(),
         &log,
-        vec![plugin("fake", &[], &["--stderr-lines", "boom", "--crash-after-ms", "100"])],
+        vec![plugin(
+            "fake",
+            &[],
+            &["--stderr-lines", "boom", "--crash-after-ms", "100"],
+        )],
     );
     let mut ev = sup.subscribe();
     sup.start_enabled().await;
@@ -496,19 +589,34 @@ async fn gives_up_after_four_failures_and_a_manual_start_resets() {
     assert_eq!(f1.retry_at_ms, Some(5_001_000));
     vclock.advance_to(Time::from_millis(f1.retry_at_ms.unwrap()));
     let f2 = next_event_where(&mut ev, |e| e.state == PluginState::Failed).await;
-    assert_eq!(f2.retry_at_ms.map(|t| t - 5_001_000), Some(5_000), "second backoff is 5 s");
+    assert_eq!(
+        f2.retry_at_ms.map(|t| t - 5_001_000),
+        Some(5_000),
+        "second backoff is 5 s"
+    );
     vclock.advance_to(Time::from_millis(f2.retry_at_ms.unwrap()));
     let f3 = next_event_where(&mut ev, |e| e.state == PluginState::Failed).await;
-    assert_eq!(f3.retry_at_ms.map(|t| t - 5_006_000), Some(30_000), "third backoff is 30 s");
+    assert_eq!(
+        f3.retry_at_ms.map(|t| t - 5_006_000),
+        Some(30_000),
+        "third backoff is 30 s"
+    );
     vclock.advance_to(Time::from_millis(f3.retry_at_ms.unwrap()));
     let f4 = next_event_where(&mut ev, |e| e.state == PluginState::Failed).await;
-    assert_eq!(f4.retry_at_ms, None, "fourth failure in the window gives up");
+    assert_eq!(
+        f4.retry_at_ms, None,
+        "fourth failure in the window gives up"
+    );
 
     // No further restart, however far the clock moves.
     vclock.advance_by(10_000_000);
     tokio::time::sleep(Duration::from_millis(400)).await;
     while let Ok(e) = ev.try_recv() {
-        assert_ne!(e.state, PluginState::Starting, "must not restart after giving up");
+        assert_ne!(
+            e.state,
+            PluginState::Starting,
+            "must not restart after giving up"
+        );
     }
     let info = sup.info("fake").unwrap();
     assert_eq!(info.state, PluginState::Failed);
@@ -620,7 +728,10 @@ async fn externally_held_plugin_lock_means_running_elsewhere_and_no_child() {
     let mut cfg = plugin("whatsapp", &[], &[]);
     cfg.transport = BodyTransportConfig::Stdio {
         command: "/bin/sh".to_owned(),
-        args: vec!["-c".to_owned(), format!("touch {}; sleep 5", marker.display())],
+        args: vec![
+            "-c".to_owned(),
+            format!("touch {}; sleep 5", marker.display()),
+        ],
     };
     let sup = supervisor(
         &booted.handle,
@@ -684,7 +795,13 @@ async fn config_apply_writes_bak_preserves_comments_and_reloads_valve() {
     let modes = Arc::clone(&probe.modes);
     let booted = boot_with(probe, None).await;
     let log = runlog_for(&booted.handle);
-    let sup = supervisor(&booted.handle, dir.path(), Arc::new(SystemClock::new()), &log, vec![]);
+    let sup = supervisor(
+        &booted.handle,
+        dir.path(),
+        Arc::new(SystemClock::new()),
+        &log,
+        vec![],
+    );
     let config_path = dir.path().join("monoharness.toml");
     std::fs::write(&config_path, CONFIG_TEXT).unwrap();
     let owner = GatewayOwner::new(OwnerParams {
@@ -692,8 +809,11 @@ async fn config_apply_writes_bak_preserves_comments_and_reloads_valve() {
         supervisor: sup,
         runlog: log.clone(),
         mode: OwnerMode::Tui,
-        config: monoharness_gateway::load_config_file(&config_path, &dir.path().join("secrets.toml"))
-            .unwrap(),
+        config: monoharness_gateway::load_config_file(
+            &config_path,
+            &dir.path().join("secrets.toml"),
+        )
+        .unwrap(),
         config_path: config_path.clone(),
         secrets_path: dir.path().join("secrets.toml"),
         data_dir: dir.path().to_path_buf(),
@@ -714,7 +834,10 @@ async fn config_apply_writes_bak_preserves_comments_and_reloads_valve() {
     let new = std::fs::read_to_string(&config_path).unwrap();
     assert!(new.contains("mode = \"off\""));
     assert!(new.contains("# top-level comment survives"));
-    assert!(new.contains("# keep this note"), "inline comment kept: {new}");
+    assert!(
+        new.contains("# keep this note"),
+        "inline comment kept: {new}"
+    );
     assert!(new.contains("max_chain_wakes = 8"));
 
     // Provider settings trigger live provider reload without restart_required.
@@ -793,7 +916,12 @@ async fn config_apply_writes_bak_preserves_comments_and_reloads_valve() {
 
     // config.get returns the raw text.
     let got = owner.config_get().unwrap();
-    assert!(got["toml"].as_str().unwrap().contains("# top-level comment survives"));
+    assert!(
+        got["toml"]
+            .as_str()
+            .unwrap()
+            .contains("# top-level comment survives")
+    );
     booted.rt.shutdown().await;
 }
 
@@ -826,22 +954,24 @@ impl ModelProvider for SlowProvider {
                 outcome: CallOutcome::Success,
                 strict_schema: true,
             },
-            output: monoharness_reason::ModelOutput::ThoughtActs(monoharness_reason::ParsedModelActs {
-                protocol_version: CURRENT_PROTOCOL_VERSION,
-                acts: vec![monoharness_protocol::ThoughtAct::Think {
-                    thought: "too late".to_owned(),
-                    motivation: 3,
-                    confidence_0_20: 14,
-                    used_ids: vec![],
-                    importance: Some(0.4),
-                    basis: None,
-                    value: None,
-                    cost: None,
-                    domain: None,
-                }],
-                rubrics: vec![None],
-                fallback_plain_text: false,
-            }),
+            output: monoharness_reason::ModelOutput::ThoughtActs(
+                monoharness_reason::ParsedModelActs {
+                    protocol_version: CURRENT_PROTOCOL_VERSION,
+                    acts: vec![monoharness_protocol::ThoughtAct::Think {
+                        thought: "too late".to_owned(),
+                        motivation: 3,
+                        confidence_0_20: 14,
+                        used_ids: vec![],
+                        importance: Some(0.4),
+                        basis: None,
+                        value: None,
+                        cost: None,
+                        domain: None,
+                    }],
+                    rubrics: vec![None],
+                    fallback_plain_text: false,
+                },
+            ),
             raw_text: "too late".to_owned(),
         })
     }
@@ -871,7 +1001,13 @@ async fn turn_cancel_records_one_failure_discards_the_late_result_and_replays_id
     let booted = boot_with(NoopDoors, Some(provider)).await;
     let handle = booted.handle.clone();
     let log = runlog_for(&handle);
-    let sup = supervisor(&handle, test_dir().path(), Arc::new(SystemClock::new()), &log, vec![]);
+    let sup = supervisor(
+        &handle,
+        test_dir().path(),
+        Arc::new(SystemClock::new()),
+        &log,
+        vec![],
+    );
     let dir = test_dir();
     let owner = GatewayOwner::new(OwnerParams {
         handle: handle.clone(),
@@ -905,11 +1041,18 @@ async fn turn_cancel_records_one_failure_discards_the_late_result_and_replays_id
         if events.iter().any(|e| e.kind == EventKind::Failure) {
             break;
         }
-        assert!(t0.elapsed() < Duration::from_secs(1), "cancel must end the turn within 1 s");
+        assert!(
+            t0.elapsed() < Duration::from_secs(1),
+            "cancel must end the turn within 1 s"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(!finished.load(Ordering::SeqCst), "provider still blocking");
-    assert_eq!(owner.turn_cancel(), json!({ "cancelled": false }), "second cancel is a no-op");
+    assert_eq!(
+        owner.turn_cancel(),
+        json!({ "cancelled": false }),
+        "second cancel is a no-op"
+    );
 
     // Let the abandoned call return; its result must be dropped.
     wait_until("late result discarded", || finished.load(Ordering::SeqCst)).await;
@@ -921,7 +1064,10 @@ async fn turn_cancel_records_one_failure_discards_the_late_result_and_replays_id
     .await;
 
     let events = handle.read_events().await.unwrap();
-    let failures: Vec<_> = events.iter().filter(|e| e.kind == EventKind::Failure).collect();
+    let failures: Vec<_> = events
+        .iter()
+        .filter(|e| e.kind == EventKind::Failure)
+        .collect();
     assert_eq!(failures.len(), 1, "exactly one ModelFailure");
     assert!(matches!(
         &failures[0].detail,
@@ -939,7 +1085,11 @@ async fn turn_cancel_records_one_failure_discards_the_late_result_and_replays_id
         mem.append(rec.clone()).expect("append to replay store");
     }
     let report = monoharness_core::replay_log(&mem, ReplayMode::Unpinned).expect("replay");
-    assert!(report.is_exact(), "replay diverged: {:?}", report.mismatches.first());
+    assert!(
+        report.is_exact(),
+        "replay diverged: {:?}",
+        report.mismatches.first()
+    );
 
     // Silence unused-import lints for helper types used only in other tests.
     let _ = (RunLogLevel::Info, ModelProviderKind::Scripted);
@@ -952,7 +1102,9 @@ async fn turn_cancel_records_one_failure_discards_the_late_result_and_replays_id
 async fn admin_serves_events_commands_and_full_percept_submits() {
     let dir = test_dir();
     let (booted, owner, _sup, _log, lock) = start_owner(dir.path(), vec![], None).await;
-    let server = AdminServer::start(&lock, dir.path(), owner).await.expect("serve");
+    let server = AdminServer::start(&lock, dir.path(), owner)
+        .await
+        .expect("serve");
     let mut client = AdminClient::connect(dir.path()).await.expect("connect");
 
     let status = client.call("status", Value::Null).await.unwrap();
@@ -966,24 +1118,48 @@ async fn admin_serves_events_commands_and_full_percept_submits() {
         .map(|c| c["name"].as_str().unwrap())
         .collect();
     assert!(names.contains(&"help"), "{names:?}");
-    let help = client.call("commands.run", json!({ "text": "/help" })).await.unwrap();
+    let help = client
+        .call("commands.run", json!({ "text": "/help" }))
+        .await
+        .unwrap();
     assert_eq!(help["outcome"], "handled");
-    let unknown = client.call("commands.run", json!({ "text": "/nope" })).await.unwrap();
+    let unknown = client
+        .call("commands.run", json!({ "text": "/nope" }))
+        .await
+        .unwrap();
     assert_eq!(unknown["outcome"], "unknown");
 
     // A client-built percept enters through the inbound door like any other.
     let p = serde_json::to_value(percept("hello from a client")).unwrap();
-    let res = client.call("turn.submit", json!({ "percept": p })).await.unwrap();
+    let res = client
+        .call("turn.submit", json!({ "percept": p }))
+        .await
+        .unwrap();
     assert_eq!(res["ok"], true);
-    let page = client.call("events.since", json!({ "from": 0 })).await.unwrap();
+    let page = client
+        .call("events.since", json!({ "from": 0 }))
+        .await
+        .unwrap();
     let total = page["total"].as_u64().unwrap();
     assert!(page["events"].as_array().unwrap().len() as u64 >= total.min(1));
-    assert!(page["events"].as_array().unwrap().iter().any(|e| e["kind"] == "percept"));
-    let tail = client.call("events.since", json!({ "from": total })).await.unwrap();
+    assert!(
+        page["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "percept")
+    );
+    let tail = client
+        .call("events.since", json!({ "from": total }))
+        .await
+        .unwrap();
     // the turn keeps appending events in the background, so compare against the new total
     let tail_total = tail["total"].as_u64().unwrap();
     assert!(tail_total >= total);
-    assert_eq!(tail["events"].as_array().unwrap().len() as u64, tail_total - total);
+    assert_eq!(
+        tail["events"].as_array().unwrap().len() as u64,
+        tail_total - total
+    );
     let bad = client
         .call("turn.submit", json!({ "percept": { "nonsense": true } }))
         .await
@@ -1001,10 +1177,14 @@ async fn body_attach_turns_the_connection_into_a_body_and_refuses_taken_ids_and_
 
     let dir = test_dir();
     let (booted, owner, _sup, _log, lock) = start_owner(dir.path(), vec![], None).await;
-    let server = AdminServer::start(&lock, dir.path(), owner).await.expect("serve");
+    let server = AdminServer::start(&lock, dir.path(), owner)
+        .await
+        .expect("serve");
     let router = booted.handle.router().clone();
 
-    let stream = tokio::net::UnixStream::connect(server.path()).await.unwrap();
+    let stream = tokio::net::UnixStream::connect(server.path())
+        .await
+        .unwrap();
     let (rd, mut wr) = stream.into_split();
     let mut rd = BufReader::new(rd);
     let req = json!({"jsonrpc":"2.0","id":1,"method":"body.attach",
@@ -1027,13 +1207,21 @@ async fn body_attach_turns_the_connection_into_a_body_and_refuses_taken_ids_and_
         places: vec![PlaceId::new("x:place")],
     }});
     wr.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
-    wait_until("body-x connected", || router.is_body_connected(&BodyId::new("body-x"))).await;
+    wait_until("body-x connected", || {
+        router.is_body_connected(&BodyId::new("body-x"))
+    })
+    .await;
 
     // A second attach with the same id, or a different id on the same place, is refused.
     let mut other = AdminClient::connect(dir.path()).await.unwrap();
     let _ = &mut other;
-    for (id, place, needle) in [("body-x", "y:place", "already connected"), ("body-y", "x:place", "already owned")] {
-        let s2 = tokio::net::UnixStream::connect(server.path()).await.unwrap();
+    for (id, place, needle) in [
+        ("body-x", "y:place", "already connected"),
+        ("body-y", "x:place", "already owned"),
+    ] {
+        let s2 = tokio::net::UnixStream::connect(server.path())
+            .await
+            .unwrap();
         let (rd2, mut wr2) = s2.into_split();
         let mut rd2 = BufReader::new(rd2);
         let req = json!({"jsonrpc":"2.0","id":7,"method":"body.attach",
@@ -1043,7 +1231,10 @@ async fn body_attach_turns_the_connection_into_a_body_and_refuses_taken_ids_and_
         rd2.read_line(&mut l2).await.unwrap();
         let v: Value = serde_json::from_str(l2.trim()).unwrap();
         assert!(
-            v["error"]["message"].as_str().unwrap_or("").contains(needle),
+            v["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains(needle),
             "refusal for {id}/{place}: {v}"
         );
     }
@@ -1051,7 +1242,10 @@ async fn body_attach_turns_the_connection_into_a_body_and_refuses_taken_ids_and_
     // Closing the attached connection removes the body (detach), nothing else breaks.
     drop(wr);
     drop(rd);
-    wait_until("body-x gone", || !router.is_body_connected(&BodyId::new("body-x"))).await;
+    wait_until("body-x gone", || {
+        !router.is_body_connected(&BodyId::new("body-x"))
+    })
+    .await;
     let mut client = AdminClient::connect(dir.path()).await.unwrap();
     assert!(client.call("status", Value::Null).await.is_ok());
 
@@ -1089,8 +1283,15 @@ async fn intentional_restart_logs_stopped_once_and_no_crash_error() {
         .iter()
         .filter(|e| format!("{:?}", e.level).to_lowercase().contains("error"))
         .collect();
-    assert!(errors.is_empty(), "no error entries for intentional stops: {errors:?}");
-    assert!(!entries.iter().any(|e| e.message.contains("disconnected/crashed")));
+    assert!(
+        errors.is_empty(),
+        "no error entries for intentional stops: {errors:?}"
+    );
+    assert!(
+        !entries
+            .iter()
+            .any(|e| e.message.contains("disconnected/crashed"))
+    );
     booted.rt.shutdown().await;
 }
 
@@ -1144,16 +1345,31 @@ async fn secret_named_by_arguments_gates_start_without_a_status_command() {
         kind: PluginKind::Adapter,
         transport: BodyTransportConfig::Stdio {
             command: "true".to_owned(),
-            args: vec!["--token-env".to_owned(), "MONO_TEST_NO_SUCH_TOKEN_9".to_owned()],
+            args: vec![
+                "--token-env".to_owned(),
+                "MONO_TEST_NO_SUCH_TOKEN_9".to_owned(),
+            ],
         },
         dependencies: Vec::new(),
         optional_dependencies: Vec::new(),
     };
-    let sup = supervisor(&booted.handle, dir.path(), Arc::new(SystemClock::new()), &log, vec![cfg]);
+    let sup = supervisor(
+        &booted.handle,
+        dir.path(),
+        Arc::new(SystemClock::new()),
+        &log,
+        vec![cfg],
+    );
     assert_eq!(sup.start("tg").await.unwrap(), FirstOutcome::NeedsSetup);
     let info = sup.info("tg").unwrap();
-    assert_eq!(info.reason.as_deref(), Some("needs MONO_TEST_NO_SUCH_TOKEN_9"));
-    assert_eq!(info.needs, vec!["secret:MONO_TEST_NO_SUCH_TOKEN_9".to_owned()]);
+    assert_eq!(
+        info.reason.as_deref(),
+        Some("needs MONO_TEST_NO_SUCH_TOKEN_9")
+    );
+    assert_eq!(
+        info.needs,
+        vec!["secret:MONO_TEST_NO_SUCH_TOKEN_9".to_owned()]
+    );
     sup.stop("tg").await.unwrap();
     booted.rt.shutdown().await;
 }
@@ -1180,8 +1396,15 @@ async fn start_and_enable_are_refused_with_the_reason_while_the_adapter_needs_se
         .config_apply(&json!({ "plugins": { "fake": { "enabled": true } } }))
         .await
         .unwrap_err();
-    assert!(err.message.contains("cannot enable 'fake'") && err.message.contains("needs FAKE_TOKEN"), "{}", err.message);
-    assert_eq!(std::fs::read_to_string(dir.path().join("monoharness.toml")).unwrap(), before);
+    assert!(
+        err.message.contains("cannot enable 'fake'") && err.message.contains("needs FAKE_TOKEN"),
+        "{}",
+        err.message
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("monoharness.toml")).unwrap(),
+        before
+    );
     booted.rt.shutdown().await;
 }
 

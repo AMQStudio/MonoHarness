@@ -5,8 +5,8 @@ use std::sync::Arc;
 use monoharness_gateway::{
     Clock, CueRecorder, DiagnosticSink, DoorController, EmbedBackendKind, GatewayConfig,
     GatewayOptions, GatewayRuntime, GatewaySeams, LoadedGatewayEnv, ResolvedPaths, SystemClock,
-    ValveDoorController, load_approval_secrets, load_or_init_gateway_env,
-    resolve_approval_mac_key, resolve_paths,
+    ValveDoorController, load_approval_secrets, load_or_init_gateway_env, resolve_approval_mac_key,
+    resolve_paths,
 };
 use monoharness_protocol::ActorId;
 use monoharness_reason::{LocalEmbedSidecar, ModelProvider};
@@ -152,7 +152,10 @@ pub(crate) fn maybe_start_embed_sidecar(
     let device_info = sidecar.device_info().to_owned();
     cfg.embed.endpoint_url = Some(url.clone());
     if !json_mode {
-        let _ = writeln!(err, "[embedder] EmbeddingGemma 2 siap ({device_info}) di {url}");
+        let _ = writeln!(
+            err,
+            "[embedder] EmbeddingGemma 2 siap ({device_info}) di {url}"
+        );
         let _ = err.flush();
     }
     Ok(Some(sidecar))
@@ -163,11 +166,9 @@ pub(crate) fn load_ready_gateway_env(
     has_provider_override: bool,
     err: &mut dyn Write,
 ) -> Result<Option<LoadedGatewayEnv>, String> {
-    let loaded =
-        load_or_init_gateway_env(config_path, |k| std::env::var(k).ok()).map_err(|e| e.to_string())?;
-    if !has_provider_override
-        && let Err(startup_err) = loaded.ensure_startup_ready()
-    {
+    let loaded = load_or_init_gateway_env(config_path, |k| std::env::var(k).ok())
+        .map_err(|e| e.to_string())?;
+    if !has_provider_override && let Err(startup_err) = loaded.ensure_startup_ready() {
         print_startup_not_ready(&loaded, &startup_err, err);
         return Ok(None);
     }
@@ -264,6 +265,14 @@ where
                 attachments: Some(attachments),
                 ..GatewaySeams::default()
             },
+            plugin_secrets_path: Some(loaded.paths.secrets_path.clone()),
+            plugin_config_dir: loaded
+                .paths
+                .config_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(Path::to_path_buf)
+                .or_else(|| Some(PathBuf::from("."))),
         },
     )
     .await

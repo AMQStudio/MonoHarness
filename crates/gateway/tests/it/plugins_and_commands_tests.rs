@@ -55,6 +55,8 @@ async fn start_test_gateway() -> (GatewayRuntime, Arc<VirtualClock>, DiagnosticS
             diagnostics: diagnostics.clone(),
             cues: CueRecorder::new(),
             seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
         },
     )
     .await
@@ -357,7 +359,10 @@ fn command_registry_help_and_execution_filter_by_rbac_without_llm() {
     let builtin_names: Vec<&str> = reg.all_commands().iter().map(|c| c.name.as_str()).collect();
     assert_eq!(
         builtin_names,
-        vec!["context", "doctor", "help", "link", "model", "plugins", "promises", "roles", "status", "usage", "whoami"]
+        vec![
+            "context", "doctor", "help", "link", "model", "plugins", "promises", "roles", "status",
+            "usage", "whoami"
+        ]
     );
     assert!(reg.get("approve").is_none());
     assert!(reg.get("deny").is_none());
@@ -893,6 +898,8 @@ account_id = "tg:user:123"
                     identity: Some(id_resolver as Arc<dyn IdentitySeam>),
                     ..Default::default()
                 },
+                plugin_secrets_path: None,
+                plugin_config_dir: None,
             },
         )
         .await

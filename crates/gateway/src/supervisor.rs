@@ -29,6 +29,7 @@ use crate::lock::{FileLock, LockError, acquire_plugin_lock};
 use crate::plugins::{PluginEnvContext, build_plugin_env, resolve_plugin_boot_order};
 use crate::runlog::RunLog;
 use crate::runtime::GatewayHandle;
+use crate::waist2::BodyRouter;
 
 /// Number of trailing stderr lines kept per plugin.
 pub const STDERR_TAIL_LINES: usize = 20;
@@ -222,13 +223,16 @@ struct Table {
 }
 
 struct SupInner {
-    handle: GatewayHandle,
+    router: BodyRouter,
     env_ctx: PluginEnvContext,
     clock: Arc<dyn Clock>,
     runlog: RunLog,
     policy: RestartPolicy,
     table: Mutex<Table>,
     events: broadcast::Sender<PluginStateEvent>,
+    /// Soul this supervisor's instances are bound to (registered body ids
+    /// `"{plugin}@{soul}"`); `None` for the default/global supervisor.
+    soul_id: Option<String>,
 }
 
 /// Owns plugin processes for the lock-holding gateway process. Cheap to clone.
@@ -248,6 +252,72 @@ impl PluginSupervisor {
         policy: RestartPolicy,
         configs: Vec<PluginConfig>,
     ) -> Self {
+        Self::build(
+            handle.router().clone(),
+            env_ctx,
+            clock,
+            runlog,
+            policy,
+            configs,
+            None,
+        )
+    }
+
+    /// Creates a supervisor whose plugin instances are bound to one soul:
+    /// each spawned instance registers under body id `"{plugin_id}@{soul_id}"`.
+    #[must_use]
+    pub fn new_for_soul(
+        handle: GatewayHandle,
+        env_ctx: PluginEnvContext,
+        clock: Arc<dyn Clock>,
+        runlog: RunLog,
+        policy: RestartPolicy,
+        configs: Vec<PluginConfig>,
+        soul_id: String,
+    ) -> Self {
+        Self::build(
+            handle.router().clone(),
+            env_ctx,
+            clock,
+            runlog,
+            policy,
+            configs,
+            Some(soul_id),
+        )
+    }
+
+    /// Creates a soul-bound supervisor from a bare router (owner-task use, where
+    /// no [`GatewayHandle`] exists yet). Instances register as `"{plugin}@{soul}"`.
+    #[must_use]
+    pub fn new_for_soul_with_router(
+        router: BodyRouter,
+        env_ctx: PluginEnvContext,
+        clock: Arc<dyn Clock>,
+        runlog: RunLog,
+        policy: RestartPolicy,
+        configs: Vec<PluginConfig>,
+        soul_id: String,
+    ) -> Self {
+        Self::build(
+            router,
+            env_ctx,
+            clock,
+            runlog,
+            policy,
+            configs,
+            Some(soul_id),
+        )
+    }
+
+    fn build(
+        router: BodyRouter,
+        env_ctx: PluginEnvContext,
+        clock: Arc<dyn Clock>,
+        runlog: RunLog,
+        policy: RestartPolicy,
+        configs: Vec<PluginConfig>,
+        soul_id: Option<String>,
+    ) -> Self {
         runlog.register_secret_values(env_ctx.plugin_env.values().map(|s| s.expose()));
         let mut table = Table::default();
         for cfg in configs {
@@ -260,13 +330,14 @@ impl PluginSupervisor {
         let (events, _rx) = broadcast::channel(256);
         Self {
             inner: Arc::new(SupInner {
-                handle,
+                router,
                 env_ctx,
                 clock,
                 runlog,
                 policy,
                 table: Mutex::new(table),
                 events,
+                soul_id,
             }),
         }
     }
@@ -813,13 +884,20 @@ async fn run_once(
     }
     let pid = child.as_ref().and_then(tokio::process::Child::id);
 
+    let expected_body_id = inner
+        .soul_id
+        .as_ref()
+        .map(|soul| BodyId::new(format!("{id}@{soul}")));
     let connect = async {
         match (&config.transport, stdio.take()) {
             (BodyTransportConfig::Stdio { .. }, Some((stdin, stdout))) => {
-                inner.handle.connect_ndjson_body(stdout, stdin, None).await
+                inner
+                    .router
+                    .connect_ndjson_stream(stdout, stdin, expected_body_id.clone())
+                    .await
             }
             (BodyTransportConfig::UnixSocket { path }, _) => {
-                inner.handle.connect_unix_body(path).await
+                inner.router.connect_unix_socket(path).await
             }
             (BodyTransportConfig::Stdio { .. }, None) => Err(
                 crate::waist2::BodyRpcError::Transport("missing stdio".to_owned()),
@@ -884,7 +962,7 @@ async fn run_once(
                 return Attempt::Failed(reason);
             }
             () = tokio::time::sleep(BODY_POLL_INTERVAL) => {
-                if inner.handle.router().is_body_connected(&body_id) {
+                if inner.router.is_body_connected(&body_id) {
                     continue;
                 }
                 // Body RPC gone. If the process is exiting on its own, report it as an exit.
@@ -944,8 +1022,7 @@ async fn graceful_stop(
     let _ = tokio::time::timeout(
         STOP_GRACE,
         inner
-            .handle
-            .router()
+            .router
             .shutdown_body(body_id, "supervisor_stop", 1_500),
     )
     .await;
@@ -956,8 +1033,7 @@ async fn graceful_stop(
         let _ = tokio::time::timeout(STOP_GRACE, c.wait()).await;
     }
     inner
-        .handle
-        .router()
+        .router
         .handle_body_disconnect_async(body_id, "stopped by owner")
         .await;
 }
