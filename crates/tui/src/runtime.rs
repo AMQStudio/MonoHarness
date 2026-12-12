@@ -20,8 +20,8 @@ use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use monoharness_core::{
-    ContextPlan, DecisionOutcome, DecisionTrace, DoorDecision, Doors, EventDetail,
-    EventKind, EventRecord, LogSeq,
+    ContextPlan, DecisionOutcome, DecisionTrace, DoorDecision, Doors, EventDetail, EventKind,
+    EventRecord, LogSeq,
 };
 use monoharness_gateway::{
     AdminServer, BodyTransportConfig, CAPABILITY_APPROVAL_PROMPT, Clock, ConfigError, CueRecorder,
@@ -1076,6 +1076,7 @@ async fn handle_app_action(
             });
         }
         AppAction::Gov(req) => crate::views::spawn(client, tx, req),
+        AppAction::OpenPromiseChat(promise_id) => state.open_promise_chat(&promise_id),
         AppAction::Reset(action) => {
             let client = client.clone();
             let tx = tx.clone();

@@ -478,6 +478,8 @@ pub enum AppAction {
     Catalog(crate::catalog_ui::CatalogAction),
     /// A governance / observability admin call for the panels in `crate::views`.
     Gov(crate::views::GovRequest),
+    /// Opens the chat linked to a promise from the Promises tab.
+    OpenPromiseChat(String),
     /// Conversation work for the async runtime (interrupt, editor, trace, preview).
     Conv(crate::conv::ConvAction),
     /// A settings write or plugin action (see `crate::settings_runtime`).
@@ -1562,6 +1564,7 @@ impl TuiAppState {
                 "≡",
             ),
             ("events", "Event log with filters, explain and traces", "▤"),
+            ("promises", "Promises and reminders by due date", "◷"),
             (
                 "status",
                 "Gateway owner, data dir, model, plugins, queue and budget",
@@ -2606,9 +2609,50 @@ impl TuiAppState {
     }
 
     /// Opens a governance panel (with its initial requests).
+    /// Jumps from the Promises tab to the chat linked to `promise_id`
+    /// (first local chat whose place is among the promise's places).
+    pub fn open_promise_chat(&mut self, promise_id: &str) {
+        let places: Vec<String> = self
+            .gov
+            .promises
+            .items
+            .iter()
+            .find(|i| i.id == promise_id)
+            .map(|i| i.places.clone())
+            .unwrap_or_default();
+        let chat_id = self
+            .chats
+            .chats
+            .iter()
+            .find(|c| places.iter().any(|p| p == &c.place_id))
+            .map(|c| c.id.clone());
+        match chat_id {
+            Some(id) => {
+                self.gov.close();
+                self.chats.active_chat_id = id.clone();
+                self.ack_promises_for_chat(&id);
+                self.timelines.entry(id).or_default();
+                self.auto_scroll = true;
+                self.chat_scroll = usize::MAX;
+                self.persist_chats();
+                self.sync_overlay_stack();
+            }
+            None => {
+                self.gov.detail = Some(crate::views::Detail {
+                    title: self.strings().promises_title.clone(),
+                    lines: vec![self.strings().promises_no_linked_chat.clone()],
+                    offset: 0,
+                });
+            }
+        }
+    }
+
     pub fn open_gov(&mut self, panel: crate::views::Panel) -> Vec<AppAction> {
         self.gov.lab_mode = self.lab_mode;
         self.gov.status.link = self.gateway_link.clone();
+        self.gov.promises.strings = self.strings();
+        self.gov.promises.utc_offset_minutes = self.utc_offset_minutes;
+        self.gov.promises.owner_actor = self.lab_session.owner_actor.as_str().to_owned();
         let actions = self.gov.open(panel);
         self.sync_overlay_stack();
         actions
@@ -2684,6 +2728,7 @@ impl TuiAppState {
             "/activity" => self.open_gov(crate::views::Panel::Activity),
             "/events" => self.open_gov(crate::views::Panel::Events),
             "/status" => self.open_gov(crate::views::Panel::Status),
+            "/promises" => self.open_gov(crate::views::Panel::Promises),
             "/doctor" => vec![AppAction::RunDoctor],
             "/reload" => vec![AppAction::ReloadConfig],
             "/retry" => {
@@ -3437,6 +3482,11 @@ impl TuiAppState {
             Some(crate::views::Panel::Activity) => self.gov.activity.select_row(row_idx, visible),
             Some(crate::views::Panel::Events) => self.gov.events.select_row(row_idx, visible),
             Some(crate::views::Panel::Status) => self.gov.status.select_row(row_idx, visible),
+            Some(crate::views::Panel::Promises) => {
+                self.gov
+                    .promises
+                    .select_row(row_idx, visible, self.gov.now());
+            }
             None => {}
         }
     }
@@ -3533,6 +3583,11 @@ impl TuiAppState {
                             self.gov.status.nav.offset = off;
                             self.gov.status.nav.selected =
                                 self.gov.status.nav.selected.clamp(off, end);
+                        }
+                        Some(crate::views::Panel::Promises) => {
+                            self.gov.promises.nav.offset = off;
+                            self.gov.promises.nav.selected =
+                                self.gov.promises.nav.selected.clamp(off, end);
                         }
                         None => {}
                     }

@@ -1,7 +1,7 @@
  + Mono  •                   │                                                                    spinner smoke turn
  ────────────────────────────│
- » CHATS                     │ Model call failed (invalid_output): scripted model provider queue exhausted with no
- › Spinner Smoke Turn        │ fallback. See /log.
+ » CHATS                     │
+ ⠙ Spinner Smoke Turn        │
                              │
  ¤ PLUGINS                   │
    (none installed)          │
@@ -22,9 +22,9 @@
                              │
                              │
                              │
-                             │
-                             │ ● scripted-smoke · ◆ Valve: enforcing ── 0% · » Spinner Smoke Turn
+                             │   Reasoning…
+                             │ ⠙ 0s › scripted-smoke · ◆ Valve: enforcing ── 0% · » Spinner Smoke Turn
                              │──────────────────────────────────────────────────────────────────────────────────────────
                              │ >  Message Mono or type / for commands…
                              │──────────────────────────────────────────────────────────────────────────────────────────
-                             │ esc clear · enter send · shift+enter newline · / commands · ctrl+k palette · ctrl+b/ctrl…
+                             │ esc cancel · enter send · / commands · ctrl+k palette · ctrl+b/ctrl+left sidebar · ctrl+…
