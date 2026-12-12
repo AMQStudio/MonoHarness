@@ -64,6 +64,7 @@ impl CoreState {
             progress,
             delivered_units,
             h_act,
+            ..
         }) = &record.detail
         {
             // A refusal recorded by the core itself (door or guard) has no `Action`

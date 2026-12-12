@@ -58,6 +58,8 @@ pub(super) fn encode_detail_turn(w: &mut BinWriter, detail: &EventDetail) -> boo
             action_id,
             capability_id,
             outcome,
+            reason_code,
+            detail,
             termination_reason,
             progress,
             delivered_units,
@@ -77,6 +79,8 @@ pub(super) fn encode_detail_turn(w: &mut BinWriter, detail: &EventDetail) -> boo
             w.opt_f32(*progress);
             w.opt_u64(*delivered_units);
             w.opt_str(h_act.as_ref().map(HAct::as_str));
+            w.opt_str(reason_code.as_deref());
+            w.opt_str(detail.as_deref());
         }
         EventDetail::ExpectationTransition {
             expectation_id,
@@ -403,10 +407,14 @@ pub(super) fn decode_detail_turn(
             let progress = r.opt_f32()?;
             let delivered_units = r.opt_u64()?;
             let h_act = r.opt_string()?.map(HAct::new);
+            let reason_code = if r.remaining() > 0 { r.opt_string()? } else { None };
+            let detail = if r.remaining() > 0 { r.opt_string()? } else { None };
             Ok(Some(EventDetail::Receipt {
                 action_id,
                 capability_id,
                 outcome,
+                reason_code,
+                detail,
                 termination_reason,
                 progress,
                 delivered_units,

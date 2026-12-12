@@ -1793,3 +1793,136 @@ exit 0
 
     h.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plugin_manage_auto_registers_unregistered_preset_on_setup_and_enable() {
+    let cfg = GatewayConfig {
+        rbac: Some(build_rbac_with_guest_and_admin(&[])),
+        ..Default::default()
+    };
+    let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
+    let configured = |h: &ConciergeHarness| {
+        h.owner
+            .config_snapshot()
+            .effective_plugins()
+            .into_iter()
+            .find(|p| p.id == "workspace")
+    };
+    assert!(configured(&h).is_none(), "workspace starts unregistered");
+
+    async fn run_approved_turn(
+        h: &ConciergeHarness,
+        prompt: &str,
+        payload: Value,
+    ) -> (ReceiptOutcome, Option<String>, Value) {
+        let before = h
+            .owner
+            .handle()
+            .read_events()
+            .await
+            .expect("events")
+            .iter()
+            .filter(|e| e.kind == EventKind::Receipt)
+            .count();
+        h.provider.when_prompt_emit_act(
+            prompt,
+            CAP_PLUGIN_MANAGE,
+            CONCIERGE_PLACE_ID,
+            &[OWNER_ID],
+            &payload,
+        );
+        h.submit_percept(OWNER_ID, OWNER_PLACE, Taint::Trusted, prompt)
+            .await;
+        // Identity-changing acts usually Held first; tolerate direct completion.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let events = h.wait_for_receipt_count(before + 1).await;
+            let new_receipts: Vec<_> = events
+                .iter()
+                .filter(|e| e.kind == EventKind::Receipt)
+                .skip(before)
+                .collect();
+            if let Some(last) = new_receipts.last() {
+                let Some(EventDetail::Receipt { outcome, .. }) = &last.detail else {
+                    panic!("expected receipt detail");
+                };
+                if *outcome != ReceiptOutcome::Held {
+                    let (code, plug_json) = parse_receipt_payload(last.payload.as_bytes());
+                    return (*outcome, code, plug_json);
+                }
+            }
+            let pending = h.owner.approvals_pending().await.expect("pending");
+            if pending.is_empty() {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "timed out waiting for approval or final receipt"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                continue;
+            }
+            let _ = h.approve_latest_pending().await;
+            let events = h.wait_for_receipt_count(before + 2).await;
+            let ev = events
+                .iter()
+                .rfind(|e| e.kind == EventKind::Receipt)
+                .expect("receipt");
+            let (code, plug_json) = parse_receipt_payload(ev.payload.as_bytes());
+            let Some(EventDetail::Receipt { outcome, .. }) = &ev.detail else {
+                panic!("expected receipt detail");
+            };
+            return (*outcome, code, plug_json);
+        }
+    }
+
+    // setup on an unregistered built-in preset auto-registers, then proceeds.
+    let (outcome, code, plug_json) = run_approved_turn(
+        &h,
+        "setup workspace plugin",
+        json!({ "action": "setup", "plugin_id": "workspace" }),
+    )
+    .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{code:?} {plug_json}");
+    assert!(configured(&h).is_some(), "setup auto-registered workspace");
+
+    // Unregister again, then enable must also auto-sequence.
+    let (outcome, code, plug_json) = run_approved_turn(
+        &h,
+        "unregister workspace plugin",
+        json!({ "action": "unregister", "plugin_id": "workspace" }),
+    )
+    .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{code:?} {plug_json}");
+    assert!(configured(&h).is_none(), "workspace unregistered again");
+
+    let (outcome, code, plug_json) = run_approved_turn(
+        &h,
+        "enable workspace plugin",
+        json!({ "action": "enable", "plugin_id": "workspace" }),
+    )
+    .await;
+    assert_ne!(code.as_deref(), Some("UNKNOWN_PLUGIN"), "{outcome:?} {plug_json}");
+    let after = configured(&h).expect("enable auto-registered workspace");
+    assert!(after.enabled, "auto-registered preset is enabled: {plug_json}");
+
+    // A custom (non-preset) id keeps today's refusal, now carrying its
+    // reason code on the receipt event for card surfacing.
+    let (outcome, code, plug_json) = run_approved_turn(
+        &h,
+        "enable nope custom plugin",
+        json!({ "action": "enable", "plugin_id": "nope-custom" }),
+    )
+    .await;
+    assert_eq!(outcome, ReceiptOutcome::Refused, "{code:?} {plug_json}");
+    assert_eq!(code.as_deref(), Some("UNKNOWN_PLUGIN"));
+    let events = h.owner.handle().read_events().await.expect("events");
+    let ev = events
+        .iter()
+        .rfind(|e| e.kind == EventKind::Receipt)
+        .expect("receipt");
+    let Some(EventDetail::Receipt { reason_code, .. }) = &ev.detail else {
+        panic!("expected receipt detail");
+    };
+    assert_eq!(reason_code.as_deref(), Some("UNKNOWN_PLUGIN"));
+
+    h.shutdown().await;
+}

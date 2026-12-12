@@ -935,6 +935,7 @@ fn capability_cards_render_cleanly_without_stray_bracket_lines() {
         ("running", ""),
         ("done", "registered preset workspace"),
         ("held", "waiting for approval"),
+        ("refused", "UNKNOWN_PLUGIN: plugin 'nope' is not registered yet"),
     ] {
         state.push_timeline_item(
             &active_id,
@@ -964,7 +965,8 @@ fn capability_cards_render_cleanly_without_stray_bracket_lines() {
                 "width {width}: bracket-prefixed card line {line:?}\n{text}"
             );
         }
-        for status in ["(running)", "(done)", "(held)"] {
+        assert!(text.contains("UNKNOWN_PLUGIN"), "refusal detail surfaced on card at width {width}\n{text}");
+        for status in ["(running)", "(done)", "(held)", "(refused)"] {
             assert!(text.contains(status), "width {width}: missing {status}\n{text}");
         }
         assert!(text.contains("system.plugin_manage"), "width {width}\n{text}");
