@@ -481,6 +481,7 @@ struct Route {
     label: String,
 }
 
+#[derive(Clone)]
 struct LiveRoutes {
     main: Route,
     soul_routes: std::collections::BTreeMap<String, LiveRoutes>,
@@ -1245,8 +1246,6 @@ impl GatewayModelExecutor {
                 &format!("failed to populate ContextPlan payloads for {request_id}: {err}"),
             );
         }
-        let route_snap = self.live.snapshot();
-        let route = route_snap.route(purpose);
         let model_name = route.model.clone();
         let provider_label = route.label.clone();
 

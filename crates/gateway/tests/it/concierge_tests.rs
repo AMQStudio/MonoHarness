@@ -2064,14 +2064,26 @@ async fn memory_inventory_and_forget_scopes_are_server_resolved_and_confirmed() 
     );
     assert!(inv["actors"].as_u64().unwrap_or(0) >= 1, "{inv}");
 
+    // Snapshot the existing Alice event identities before the refused forget.
+    // Async model-result events (e.g. Thought/Decision) may still land
+    // afterwards; the invariant is that no pre-existing event is erased.
     let alice_event_seqs_before: Vec<LogSeq> = h
+        .owner
+        .handle()
+        .read_events()
+        .await
+        .expect("events before refused forget")
+        .iter()
         .filter(|e| {
             e.actor.as_str() == "per_alice" || e.origin_actor.actor_id().as_str() == "per_alice"
         })
+        .map(|e| e.seq)
+        .collect();
     assert!(
         !alice_event_seqs_before.is_empty(),
         "alice events exist before refused forget"
     );
+
     // Wrong confirmation is refused before anything is erased.
     let wrong = monoharness_gateway::governance::governance_call(
         &h.owner,
@@ -2087,11 +2099,18 @@ async fn memory_inventory_and_forget_scopes_are_server_resolved_and_confirmed() 
     )
     .await
     .expect("alice inventory after refused forget");
-    assert_eq!(inv2["events"], inv["events"], "refused forget erased nothing");
     let alice_event_seqs_after: Vec<LogSeq> = h
+        .owner
+        .handle()
+        .read_events()
+        .await
+        .expect("events after refused forget")
+        .iter()
         .filter(|e| {
             e.actor.as_str() == "per_alice" || e.origin_actor.actor_id().as_str() == "per_alice"
         })
+        .map(|e| e.seq)
+        .collect();
     assert!(
         alice_event_seqs_before
             .iter()

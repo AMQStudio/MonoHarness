@@ -1730,6 +1730,11 @@ impl GatewayOwner {
             now,
             OpaquePayload::from_bytes(text.as_bytes()),
         );
+        percept.taint = if actor == self.owner_actor {
+            Taint::Trusted
+        } else {
+            Taint::Untrusted
+        };
         percept.addressees = vec![target];
         percept.length = Some(text.len() as u64);
         percept.channel = channel.map(ChannelId::new);

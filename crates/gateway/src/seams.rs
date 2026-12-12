@@ -470,6 +470,10 @@ impl DoorController for ValveDoorController {
     }
 
     fn replay_from_store_events(&mut self, events: &[EventRecord]) {
+        // Soul switch isolation: transient per-soul door state must not carry over.
+        self.approved_actions.clear();
+        self.denial_receipts.clear();
+        self.pending_events.clear();
         self.valve.replay_from_events(events);
     }
 
