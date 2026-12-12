@@ -611,7 +611,7 @@ fn edge_hover_reveals_overlay_then_hides_without_stealing_focus() {
         "hover sidebar must clear underlying glyphs, not bleed through: {during}"
     );
     assert!(during.contains("drop a file"), "main pane stays visible beside overlay: {during}");
-    assert_eq!(hit_during.chat_area.width, 120, "hover overlays, main pane must not reflow");
+    assert_eq!(hit_during.chat_area.width, 90, "hover pushes like the pinned toggle (120 - 30 sidebar)");
     assert_eq!(state.composer.text, "keep me");
 
     state.handle_mouse_event(mouse_moved(80, 5), &hit_during, viewport);

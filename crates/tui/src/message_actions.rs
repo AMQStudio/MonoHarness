@@ -58,8 +58,6 @@ impl TurnSummary {
         let mut lines = Vec::new();
         for r in rows {
             match kind(r).as_str() {
-                "model_call" => lines.push(format!("model call  {}", summary(r))),
-                "wake_started" if recorded == 0 => lines.push("model call  (reasoning wake)".to_owned()),
                 "action" => {
                     let valve = if verdicts == 0 { "valve: allowed" } else { "valve: see verdicts" };
                     lines.push(format!("{}  ({valve})", summary(r)));
@@ -96,11 +94,7 @@ impl TurnSummary {
         } else {
             plural(self.verdicts, "valve verdict", "valve verdicts")
         };
-        format!(
-            "▸ {} · {} · {valve}  (Ctrl+O)",
-            plural(self.model_calls, "model call", "model calls"),
-            plural(self.steps, "action", "actions"),
-        )
+        format!("▸ {} · {valve}  (Ctrl+O)", plural(self.steps, "action", "actions"))
     }
 
     /// The lines to show: the collapsed line, or the header plus one row per item.
@@ -262,11 +256,12 @@ mod tests {
         let mut s = TurnSummary::from_rows(1, Some(5), &rows, false);
         assert_eq!((s.model_calls, s.steps, s.verdicts), (1, 1, 0));
         assert_eq!(s.lines().len(), 1);
-        assert!(s.collapsed_line().contains("1 model call · 1 action · valve allowed"));
+        assert!(s.collapsed_line().contains("1 action · valve allowed"), "{}", s.collapsed_line());
+        assert!(!s.collapsed_line().contains("model call"), "{}", s.collapsed_line());
         s.expanded = true;
         let l = s.lines();
-        assert_eq!(l.len(), 3, "header + model call + action: {l:?}");
-        assert!(l[1].contains("model call") && l[2].contains("chat.speak") && l[2].contains("valve: allowed"));
+        assert_eq!(l.len(), 2, "header + action (no model-call row): {l:?}");
+        assert!(l[1].contains("chat.speak") && l[1].contains("valve: allowed"), "{l:?}");
     }
 
     #[test]

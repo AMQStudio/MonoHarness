@@ -757,7 +757,7 @@ impl TuiAppState {
         };
         self.persist_prefs();
         if self.prefs.sidebar == SidebarMode::Open {
-            self.sidebar_anim.show(false, self.prefs.motion);
+            self.sidebar_anim.show(self.prefs.motion);
         } else {
             self.sidebar_anim.hide(self.prefs.motion);
         }
@@ -785,7 +785,7 @@ impl TuiAppState {
             && self.sidebar_hover
             && width >= crate::render::MIN_SIDEBAR_COLS
             && !self.has_open_overlay();
-        let changed = self.sidebar_anim.sync(pinned || hover, hover, self.prefs.motion);
+        let changed = self.sidebar_anim.sync(pinned || hover, self.prefs.motion);
         let was_animating = self.sidebar_anim.is_animating();
         self.sidebar_anim.tick();
         changed || was_animating
