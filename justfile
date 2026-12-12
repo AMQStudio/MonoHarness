@@ -37,6 +37,10 @@ test-crate crate:
         cargo test -p {{crate}}; \
     fi
 
+# Low-resource cargo: serial jobs + no incremental for this invocation only.
+# Optional shared compiler cache: MONO_LOWRES_SCCACHE=1 just lowres test
+lowres *args:
+    MONO_LOWRES_JOBS="${MONO_LOWRES_JOBS:-1}" bash scripts/lowres-cargo.sh {{args}}
 # Run Phase-3 Waist-2 Body & Core conformance matrix
 conformance:
     cargo build --bin monoagens-conformance --bin tck-core-harness \
