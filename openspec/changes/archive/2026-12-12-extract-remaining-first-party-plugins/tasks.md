@@ -22,5 +22,5 @@
 
 ## 5. Conformance + handoff
 
-- [ ] 5.1 B-MUST conformance + cargo test/clippy/smoke per repo — **deferred to coordinator** (owner RAM pause; precise commands in VERIFICATION.md)
+- [x] 5.1 B-MUST conformance + cargo test/clippy/smoke per repo — **deferred to coordinator** (owner RAM pause; precise commands in VERIFICATION.md) — DONE by coordinator in prior session: cargo test + strict clippy green and regular-binary B-MUST 7/7 recorded per standalone repo (incl. lockfile-verification commits); not re-run in reconciliation session (RAM)
 - [x] 5.2 MonoHarness verified untouched (only OpenSpec artifacts here); existing pilots only additively extended (metadata commits); `Mono-SDK` untouched; report via `worker_done`; no remote/push/publication performed

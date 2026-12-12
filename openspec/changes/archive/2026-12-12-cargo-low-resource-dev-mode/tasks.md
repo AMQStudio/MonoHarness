@@ -17,6 +17,6 @@
 
 - [x] 2.1 Run `openspec validate cargo-low-resource-dev-mode --strict` and
   `git diff --check` — verify clean.
-- [ ] 2.2 Coordinator measurement (not worker): baseline vs lowres targeted test
+- [x] 2.2 Coordinator measurement (not worker): baseline vs lowres targeted test
   wall time/RSS/`target/` size under the shared build lock; tick this task only
-  after those numbers are recorded.
+  after those numbers are recorded. — DONE per prior-session measurement on `monoagens-protocol` from empty cache: baseline 185s / 471 MiB → lowres 172s / 456 MiB (same job count); other crates not measured.
