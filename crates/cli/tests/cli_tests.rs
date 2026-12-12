@@ -1,12 +1,10 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::Arc;
 
 use clap::Parser;
 use monoagens_cli::{
-    ChatArgs, Cli, Commands, TuiArgs, canonical_h_act_details, execute_cli, is_tui_invocation,
-    run_chat_with_provider,
+    Cli, Commands, TuiArgs, canonical_h_act_details, execute_cli, is_tui_invocation,
 };
 use monoagens_core::{
     Core, CoreConfig, EventDetail, EventKind, EventRecord, Input, NoopDoors, NumericFeatures, Store,
@@ -15,19 +13,18 @@ use monoagens_protocol::{
     Action, ActionCanonicalInput, ActionId, ActorId, Audience, CapabilityId, OpaquePayload,
     OriginActor, Percept, PlaceId, ReceiptOutcome, Taint, TerminationReason, Time,
 };
-use monoagens_reason::{ProviderFailureClass, ScriptedModelProvider, ScriptedReply};
 use monoagens_store::{SegmentedStore, StoreConfig};
 use monoagens_valve::{canonical_json_bytes, compute_h_act};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tempfile::TempDir;
 
 fn monoagens_bin() -> &'static str {
     env!("CARGO_BIN_EXE_monoagens")
 }
 
-fn body_cli_bin() -> PathBuf {
+fn body_mcp_bridge_bin() -> PathBuf {
     let cli = PathBuf::from(monoagens_bin());
-    cli.parent().expect("target dir").join("body-cli")
+    cli.parent().expect("target dir").join("body-mcp-bridge")
 }
 
 fn write_scripted_config(home: &std::path::Path) -> PathBuf {
@@ -166,7 +163,7 @@ fn seed_sample_store_with_held_action(data_dir: &std::path::Path) -> (u64, Actio
 }
 
 #[test]
-fn cli_chat_first_run_unconfigured_bootstraps_without_secrets_and_exits_nonzero() {
+fn cli_serve_first_run_unconfigured_bootstraps_without_secrets_and_exits_nonzero() {
     let tmp = TempDir::new().expect("tempdir");
     let home = tmp.path().join("home");
 
@@ -175,13 +172,13 @@ fn cli_chat_first_run_unconfigured_bootstraps_without_secrets_and_exits_nonzero(
         .env_remove("MONOAGENS_MODEL_API_KEY")
         .env_remove("OPENAI_API_KEY")
         .env_remove("MONOAGENS_MODEL_ENDPOINT")
-        .args(["chat", "--message", "hello"])
+        .args(["serve", "--allow-empty"])
         .output()
-        .expect("run monoagens chat");
+        .expect("run monoagens serve");
 
     assert!(
         !out.status.success(),
-        "first-run unconfigured chat must exit non-zero"
+        "first-run unconfigured serve must exit non-zero"
     );
     let cfg_path = home.join("monoagens.toml");
     assert!(cfg_path.exists(), "default monoagens.toml must be written");
@@ -196,58 +193,17 @@ fn cli_chat_first_run_unconfigured_bootstraps_without_secrets_and_exits_nonzero(
 }
 
 #[test]
-fn cli_chat_configured_scripted_executes_body_cli_action() {
-    let tmp = TempDir::new().expect("tempdir");
-    let cfg_path = write_scripted_config(tmp.path());
-
-    let act_reply = json!({
-        "protocol_version": { "major": 1, "minor": 0 },
-        "acts": [
-            {
-                "act": "act",
-                "capability_id": "chat.speak",
-                "places": ["cli:terminal"],
-                "people": ["per_owner"],
-                "payload": b"Hello from scripted monoagens!".to_vec(),
-                "motivation": 4,
-                "confidence_0_20": 16,
-                "used_ids": [],
-                "expected": null,
-                "domain": null
-            }
-        ]
-    })
-    .to_string();
-    let provider = Arc::new(ScriptedModelProvider::from_replies([ScriptedReply::text(
-        act_reply,
-    )]));
-
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    let code = run_chat_with_provider(
-        Some(&cfg_path),
-        false,
-        ChatArgs {
-            messages: vec!["hi soul".to_owned()],
-            data_dir: None,
-            ..ChatArgs::default()
-        },
-        Some(provider),
-        &mut stdout,
-        &mut stderr,
-    )
-    .expect("chat run");
-
-    assert_eq!(code, 0, "stderr={}", String::from_utf8_lossy(&stderr));
-    let out_str = String::from_utf8_lossy(&stdout);
-    if !out_str.contains("Hello from scripted monoagens!") {
-        let store = SegmentedStore::open(StoreConfig::new(tmp.path().join("data"))).unwrap();
-        let evs = store.read_in_order(None, usize::MAX).unwrap();
-        panic!(
-            "expected action output visible on stdout, got: {out_str:?}\nstderr: {}\nevents: {evs:#?}",
-            String::from_utf8_lossy(&stderr)
-        );
-    }
+fn cli_chat_subcommand_is_retired_and_rejected() {
+    let out = Command::new(monoagens_bin())
+        .args(["chat", "--message", "hello"])
+        .output()
+        .expect("run monoagens chat");
+    assert!(
+        !out.status.success(),
+        "retired chat subcommand must exit non-zero"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("chat"), "stderr={stderr}");
 }
 
 #[test]
@@ -692,11 +648,11 @@ fn cli_conformance_inspector_and_link_work_end_to_end() {
     let cfg_path = write_scripted_config(tmp.path());
     let report_path = tmp.path().join("compat.json");
 
-    // 1. conformance body against built body-cli
-    let body_bin = body_cli_bin();
+    // 1. conformance body against built body-mcp-bridge (remaining Waist-2 body)
+    let body_bin = body_mcp_bridge_bin();
     assert!(
         body_bin.exists(),
-        "body-cli missing at {}",
+        "body-mcp-bridge missing at {}",
         body_bin.display()
     );
     let conf_out = Command::new(monoagens_bin())
@@ -802,49 +758,29 @@ fn cli_conformance_inspector_and_link_work_end_to_end() {
 }
 
 #[test]
-fn cli_two_session_prior_change_and_offline_replay_reproduces_both_sessions() {
+fn cli_two_serve_sessions_record_config_loaded_and_offline_replay_succeeds() {
     let tmp = TempDir::new().expect("tempdir");
     let cfg_path = write_scripted_config(tmp.path());
     let data_dir = tmp.path().join("data");
 
-    let act_reply_1 = json!({
-        "protocol_version": { "major": 1, "minor": 0 },
-        "acts": [
-            {
-                "act": "act",
-                "capability_id": "chat.speak",
-                "places": ["cli:terminal"],
-                "people": ["per_owner"],
-                "payload": b"Session 1 reply".to_vec(),
-                "motivation": 4,
-                "confidence_0_20": 16,
-                "used_ids": [],
-                "expected": null,
-                "domain": null
-            }
-        ]
-    })
-    .to_string();
-
-    // Session 1 under built-in default prior (no [soul] prior in monoagens.toml).
-    let mut stdout1 = Vec::new();
-    let mut stderr1 = Vec::new();
-    let code1 = run_chat_with_provider(
-        Some(&cfg_path),
-        false,
-        ChatArgs {
-            messages: vec!["session 1 message".to_owned()],
-            data_dir: None,
-            ..ChatArgs::default()
-        },
-        Some(Arc::new(ScriptedModelProvider::from_replies([
-            ScriptedReply::text(act_reply_1),
-        ]))),
-        &mut stdout1,
-        &mut stderr1,
-    )
-    .expect("session 1 chat");
-    assert_eq!(code1, 0, "stderr1={}", String::from_utf8_lossy(&stderr1));
+    // Session 1 under built-in default prior (no [soul] core_config in monoagens.toml).
+    let serve1 = Command::new(monoagens_bin())
+        .args([
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--json",
+            "serve",
+            "--allow-empty",
+            "--exit-after-ms",
+            "50",
+        ])
+        .output()
+        .expect("serve session 1");
+    assert!(
+        serve1.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&serve1.stderr)
+    );
 
     // Edit [soul] core_config in monoagens.toml to an edited config file.
     let edited_cfg_path = tmp.path().join("edited_core_config.json");
@@ -864,44 +800,24 @@ fn cli_two_session_prior_change_and_offline_replay_reproduces_both_sessions() {
     );
     fs::write(&cfg_path, cfg_toml).expect("update config with edited core_config");
 
-    let act_reply_2 = json!({
-        "protocol_version": { "major": 1, "minor": 0 },
-        "acts": [
-            {
-                "act": "act",
-                "capability_id": "chat.speak",
-                "places": ["cli:terminal"],
-                "people": ["per_owner"],
-                "payload": b"Session 2 reply".to_vec(),
-                "motivation": 4,
-                "confidence_0_20": 16,
-                "used_ids": [],
-                "expected": null,
-                "domain": null
-            }
-        ]
-    })
-    .to_string();
-
     // Session 2 under edited config.
-    let mut stdout2 = Vec::new();
-    let mut stderr2 = Vec::new();
-    let code2 = run_chat_with_provider(
-        Some(&cfg_path),
-        false,
-        ChatArgs {
-            messages: vec!["session 2 message".to_owned()],
-            data_dir: None,
-            ..ChatArgs::default()
-        },
-        Some(Arc::new(ScriptedModelProvider::from_replies([
-            ScriptedReply::text(act_reply_2),
-        ]))),
-        &mut stdout2,
-        &mut stderr2,
-    )
-    .expect("session 2 chat");
-    assert_eq!(code2, 0, "stderr2={}", String::from_utf8_lossy(&stderr2));
+    let serve2 = Command::new(monoagens_bin())
+        .args([
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--json",
+            "serve",
+            "--allow-empty",
+            "--exit-after-ms",
+            "50",
+        ])
+        .output()
+        .expect("serve session 2");
+    assert!(
+        serve2.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&serve2.stderr)
+    );
 
     // Verify log holds two config_loaded events (default, then edited).
     let store = SegmentedStore::open(StoreConfig::new(data_dir)).expect("open store");
@@ -941,14 +857,13 @@ fn cli_two_session_prior_change_and_offline_replay_reproduces_both_sessions() {
     );
     let rep_json: Value = serde_json::from_slice(&replay_out.stdout).expect("parse replay JSON");
     assert_eq!(rep_json["status"], "ok");
-    assert!(
-        rep_json["matched_decisions"].as_u64().unwrap_or(0) >= 2,
-        "expected >= 2 matched decisions across both sessions: {rep_json}"
-    );
+    // Serve boots record config_loaded events but no chat decisions; the
+    // `status == "ok"` replay assertion above is the contract here. Decision
+    // matching across recorded sessions is covered by the seeded replay test.
 }
 
 #[test]
-fn cli_chat_fails_startup_when_soul_core_config_is_missing_or_invalid() {
+fn cli_serve_fails_startup_when_soul_core_config_is_missing_or_invalid() {
     let tmp = TempDir::new().expect("tempdir");
     let cfg_path = tmp.path().join("monoagens.toml");
     let data_dir = tmp.path().join("data");
@@ -962,22 +877,26 @@ fn cli_chat_fails_startup_when_soul_core_config_is_missing_or_invalid() {
     );
     fs::write(&cfg_path, cfg_toml).unwrap();
 
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    let err = run_chat_with_provider(
-        Some(&cfg_path),
-        false,
-        ChatArgs {
-            messages: vec!["hi".to_owned()],
-            data_dir: None,
-            ..ChatArgs::default()
-        },
-        Some(Arc::new(ScriptedModelProvider::new())),
-        &mut stdout,
-        &mut stderr,
-    )
-    .expect_err("chat must fail when [soul] core_config path is missing");
-    assert!(err.contains("nonexistent_core_config.json"), "err={err}");
+    let out = Command::new(monoagens_bin())
+        .args([
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "serve",
+            "--allow-empty",
+            "--exit-after-ms",
+            "50",
+        ])
+        .output()
+        .expect("run serve");
+    assert!(
+        !out.status.success(),
+        "serve must fail when [soul] core_config path is missing"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("nonexistent_core_config.json"),
+        "stderr={stderr}"
+    );
 }
 
 fn build_export_learning_fixture_log(include_hard_forget: bool) -> Vec<EventRecord> {
@@ -1331,157 +1250,5 @@ fn bare_binary_non_tty_fails_cleanly_without_hanging() {
     assert!(
         stderr.contains("interactive TUI requires a TTY (without --json)"),
         "unexpected stderr: {stderr}"
-    );
-}
-
-#[test]
-fn cli_chat_batch_failure_exits_nonzero_and_reports_json_and_stderr() {
-    let tmp = TempDir::new().expect("tempdir");
-    let cfg_path = write_scripted_config(tmp.path());
-
-    // 1. JSON mode failure
-    let provider_json = Arc::new(ScriptedModelProvider::from_replies([ScriptedReply::failure(
-        ProviderFailureClass::Authentication,
-        "invalid api key",
-    )]));
-    let mut out_json = Vec::new();
-    let mut err_json = Vec::new();
-    let code_json = run_chat_with_provider(
-        Some(&cfg_path),
-        true,
-        ChatArgs {
-            messages: vec!["hi soul".to_owned()],
-            data_dir: None,
-            ..ChatArgs::default()
-        },
-        Some(provider_json),
-        &mut out_json,
-        &mut err_json,
-    )
-    .expect("chat json failure");
-    assert_eq!(code_json, 1);
-    let parsed: Value = serde_json::from_slice(&out_json).expect("json output");
-    assert_eq!(parsed["status"], "error");
-    let errors = parsed["errors"].as_array().expect("errors array");
-    assert_eq!(errors.len(), 1);
-    assert!(
-        errors[0].as_str().unwrap_or("").contains("[error model]"),
-        "{parsed}"
-    );
-
-    // 2. Text mode failure writes [error model] to stderr and exits 1
-    let provider_text = Arc::new(ScriptedModelProvider::from_replies([ScriptedReply::failure(
-        ProviderFailureClass::Server,
-        "upstream 500",
-    )]));
-    let mut out_text = Vec::new();
-    let mut err_text = Vec::new();
-    let code_text = run_chat_with_provider(
-        Some(&cfg_path),
-        false,
-        ChatArgs {
-            messages: vec!["hi again".to_owned()],
-            data_dir: None,
-            ..ChatArgs::default()
-        },
-        Some(provider_text),
-        &mut out_text,
-        &mut err_text,
-    )
-    .expect("chat text failure");
-    assert_eq!(code_text, 1);
-    let stderr = String::from_utf8_lossy(&err_text);
-    assert!(stderr.contains("[error model]"), "stderr={stderr}");
-}
-
-#[test]
-fn cli_chat_batch_think_only_completes_promptly_with_exit_zero() {
-    let tmp = TempDir::new().expect("tempdir");
-    let cfg_path = write_scripted_config(tmp.path());
-
-    let think_reply = json!({
-        "protocol_version": { "major": 1, "minor": 0 },
-        "acts": [
-            {
-                "act": "think",
-                "thought": "internal reflection only",
-                "motivation": 3,
-                "confidence_0_20": 14,
-                "used_ids": [],
-                "importance": null,
-                "basis": null,
-                "value": null,
-                "cost": null,
-                "domain": null
-            }
-        ]
-    })
-    .to_string();
-    let provider = Arc::new(ScriptedModelProvider::from_replies([ScriptedReply::text(
-        think_reply,
-    )]));
-
-    let mut out = Vec::new();
-    let mut err = Vec::new();
-    let start = std::time::Instant::now();
-    let code = run_chat_with_provider(
-        Some(&cfg_path),
-        true,
-        ChatArgs {
-            messages: vec!["stay quiet".to_owned()],
-            data_dir: None,
-            ..ChatArgs::default()
-        },
-        Some(provider),
-        &mut out,
-        &mut err,
-    )
-    .expect("chat think-only");
-    let elapsed = start.elapsed();
-
-    assert_eq!(code, 0, "stderr={}", String::from_utf8_lossy(&err));
-    assert!(elapsed.as_millis() < 400, "took too long: {elapsed:?}");
-    let parsed: Value = serde_json::from_slice(&out).expect("json");
-    assert_eq!(parsed["status"], "ok");
-    assert_eq!(parsed["responses"], json!([]));
-}
-
-#[test]
-fn cli_chat_writes_redacted_diagnostics_to_chat_log() {
-    let tmp = TempDir::new().expect("tempdir");
-    let cfg_path = write_scripted_config(tmp.path());
-    let secrets_path = tmp.path().join("secrets.toml");
-    fs::write(&secrets_path, "model_api_key = \"sk-chat-secret-999\"\n").expect("write secrets");
-
-    let provider = Arc::new(ScriptedModelProvider::from_replies([ScriptedReply::failure(
-        ProviderFailureClass::Authentication,
-        "rejected token sk-chat-secret-999",
-    )]));
-    let mut out = Vec::new();
-    let mut err = Vec::new();
-    let code = run_chat_with_provider(
-        Some(&cfg_path),
-        true,
-        ChatArgs {
-            messages: vec!["hello".to_owned()],
-            data_dir: None,
-            ..ChatArgs::default()
-        },
-        Some(provider),
-        &mut out,
-        &mut err,
-    )
-    .expect("chat run");
-    assert_eq!(code, 1);
-
-    let log_path = tmp.path().join("data").join("logs").join("chat.log");
-    assert!(log_path.exists(), "expected {} to exist", log_path.display());
-    let log_text = fs::read_to_string(&log_path).expect("read chat.log");
-    assert!(!log_text.trim().is_empty(), "chat.log must not be empty");
-    assert!(log_text.contains("[provider]"), "{log_text}");
-    assert!(log_text.contains("[REDACTED]"), "{log_text}");
-    assert!(
-        !log_text.contains("sk-chat-secret-999"),
-        "secret leaked into chat.log: {log_text}"
     );
 }

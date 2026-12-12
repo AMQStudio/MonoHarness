@@ -12,7 +12,6 @@ members = [
     "crates/tui",
     "crates/cli",
     "plugins/kit",
-    "plugins/cli",
     "plugins/mcp-bridge",
     "plugins/sim-actuator",
     "plugins/a2a-bridge",
