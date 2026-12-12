@@ -1,12 +1,8 @@
-use std::collections::HashMap;
-use std::sync::Arc;
-
 use monoharness_core::gate::DecisionReason;
 use monoharness_core::memory::{
     ContextMatchTag, ImportanceInputs, MemoryBasis, MemoryEntry, RecallQuery,
     RecollectionConstraint, compute_importance,
 };
-use monoharness_core::neural::NeuralModel;
 use monoharness_core::{
     ActivationTrace, ContextPlan, Core, CoreConfig, DecisionOutcome, DoorDecision, Doors, Effect,
     EventDetail, EventKind, EventRecord, Input, MemStore, NoopDoors, ReplayMode, Store,
@@ -17,7 +13,6 @@ use monoharness_protocol::{
     ModalitySlot, OpaquePayload, OriginActor, OwnerSigned, Percept, PlaceId, ReceiptOutcome,
     TaggedEmbedding, Taint, ThoughtAct, Time, VisibleScope,
 };
-use safetensors::tensor::{Dtype, TensorView};
 
 fn tag_v2() -> EmbeddingTag {
     EmbeddingTag {
@@ -86,79 +81,11 @@ impl Doors for ActionPolicyDoors {
     }
 }
 
-fn build_wait_neural_model() -> Arc<NeuralModel> {
-    let f32_bytes = |vals: &[f32]| -> Vec<u8> {
-        let mut out = Vec::with_capacity(vals.len() * 4);
-        for &v in vals {
-            out.extend_from_slice(&v.to_le_bytes());
-        }
-        out
-    };
-    let (d_in_emb, d_in_num, n_freq, d_e, d_n, d_model, d_ff, tabm_k, h_dim) =
-        (256, 18, 2, 4, 4, 8, 16, 2, 64);
-    let data: Vec<(&str, Vec<usize>, Vec<u8>)> = vec![
-        ("stem.emb.linear.weight", vec![d_e, d_in_emb], f32_bytes(&vec![0.0; d_e * d_in_emb])),
-        ("stem.emb.linear.bias", vec![d_e], f32_bytes(&vec![0.0; d_e])),
-        ("stem.emb.norm.weight", vec![d_e], f32_bytes(&vec![1.0; d_e])),
-        ("stem.emb.norm.bias", vec![d_e], f32_bytes(&vec![0.0; d_e])),
-        ("stem.plr.freqs", vec![d_in_num, n_freq], f32_bytes(&vec![1.0; d_in_num * n_freq])),
-        ("stem.plr.linear.weight", vec![d_n, d_in_num * 2 * n_freq], f32_bytes(&vec![0.0; d_n * d_in_num * 2 * n_freq])),
-        ("stem.plr.linear.bias", vec![d_n], f32_bytes(&vec![0.0; d_n])),
-        ("stem.fusion.weight", vec![d_model, d_e + d_n + h_dim], f32_bytes(&vec![0.0; d_model * (d_e + d_n + h_dim)])),
-        ("stem.fusion.bias", vec![d_model], f32_bytes(&vec![0.0; d_model])),
-        ("trunk.tabm_in_scale", vec![tabm_k, d_model], f32_bytes(&vec![1.0; tabm_k * d_model])),
-        ("trunk.blocks.0.norm.weight", vec![d_model], f32_bytes(&vec![1.0; d_model])),
-        ("trunk.blocks.0.norm.bias", vec![d_model], f32_bytes(&vec![0.0; d_model])),
-        ("trunk.blocks.0.w_gate.weight", vec![d_ff, d_model], f32_bytes(&vec![0.0; d_ff * d_model])),
-        ("trunk.blocks.0.w_up.weight", vec![d_ff, d_model], f32_bytes(&vec![0.0; d_ff * d_model])),
-        ("trunk.blocks.0.w_down.weight", vec![d_model, d_ff], f32_bytes(&vec![0.0; d_model * d_ff])),
-        ("trunk.blocks.0.tabm_r", vec![tabm_k, d_model], f32_bytes(&vec![1.0; tabm_k * d_model])),
-        ("trunk.blocks.0.tabm_s", vec![tabm_k, d_model], f32_bytes(&vec![1.0; tabm_k * d_model])),
-        ("trunk.final_norm.weight", vec![d_model], f32_bytes(&vec![1.0; d_model])),
-        ("trunk.final_norm.bias", vec![d_model], f32_bytes(&vec![0.0; d_model])),
-        ("memory.mingru.w_z.weight", vec![h_dim, d_model], f32_bytes(&vec![0.0; h_dim * d_model])),
-        ("memory.mingru.w_z.bias", vec![h_dim], f32_bytes(&vec![0.0; h_dim])),
-        ("memory.mingru.w_h.weight", vec![h_dim, d_model], f32_bytes(&vec![0.0; h_dim * d_model])),
-        ("memory.mingru.w_h.bias", vec![h_dim], f32_bytes(&vec![0.0; h_dim])),
-        ("head.gate_4.weight", vec![4, d_model], f32_bytes(&vec![0.0; 4 * d_model])),
-        // Force deterministic Wait (`[Silent, Note, Wait, Go]`)
-        ("head.gate_4.bias", vec![4], f32_bytes(&[-10.0, -10.0, 20.0, -10.0])),
-        ("head.wait_delta_t.weight", vec![1, d_model], f32_bytes(&vec![0.0; d_model])),
-        ("head.wait_delta_t.bias", vec![1], f32_bytes(&[0.0])),
-    ];
-    let views: Vec<(&str, TensorView<'_>)> = data
-        .iter()
-        .map(|(n, s, b)| (*n, TensorView::new(Dtype::F32, s.clone(), b).unwrap()))
-        .collect();
-    let mut meta = HashMap::new();
-    meta.insert("feature_schema_version".into(), "1".into());
-    meta.insert("d_in_emb".into(), d_in_emb.to_string());
-    meta.insert("d_in_num".into(), d_in_num.to_string());
-    meta.insert("d_e".into(), d_e.to_string());
-    meta.insert("d_n".into(), d_n.to_string());
-    meta.insert("d_model".into(), d_model.to_string());
-    meta.insert("n_layers".into(), "1".into());
-    meta.insert("tabm_k".into(), tabm_k.to_string());
-    meta.insert("h_dim".into(), h_dim.to_string());
-    meta.insert("cell_type".into(), "mingru".into());
-    meta.insert("temperature".into(), "1.0".into());
-    meta.insert("cic_threshold".into(), "0.5".into());
-    meta.insert("max_wait_ms".into(), "4000.0".into());
-    let bytes = safetensors::serialize(views, Some(meta)).unwrap();
-    Arc::new(NeuralModel::from_safetensors_bytes(&bytes, None).unwrap())
-}
-
 #[test]
-fn patience_yield_timeout_allocated_immediate_and_neural_wait() {
-    let wait_model = build_wait_neural_model();
-    let cfg = CoreConfig {
-        stochastic_gate_sampling: false,
-        ..CoreConfig::default()
-    };
+fn patience_allocated_turn_always_wakes_immediately() {
+    let cfg = CoreConfig::default();
     let mut doors = NoopDoors;
-
-    // 1. Allocated turn never waits even under a Wait-biased neural model.
-    let mut core_alloc = Core::open(MemStore::new(), cfg.clone(), Some(Arc::clone(&wait_model))).unwrap();
+    let mut core_alloc = Core::open(MemStore::new(), cfg).unwrap();
     let mut p_alloc = make_percept("per_alice", "room:1", &["per_alice", "soul"], 1_000);
     p_alloc.addressees = vec![ActorId::new("soul")];
     let eff_alloc = core_alloc
@@ -173,128 +100,6 @@ fn patience_yield_timeout_allocated_immediate_and_neural_wait() {
         "allocated turn must wake immediately: {eff_alloc:?}"
     );
     assert_eq!(core_alloc.next_due(), None);
-
-    // 2. Unallocated Wait opens a wait; third-party answers first -> no model call, Yielded.
-    let mut core_yield = Core::open(MemStore::new(), cfg.clone(), Some(Arc::clone(&wait_model))).unwrap();
-    let mut p_open = make_percept(
-        "per_alice",
-        "room:2",
-        &["per_alice", "per_bob", "soul"],
-        1_000,
-    );
-    p_open.named = vec![ActorId::new("soul")];
-    p_open.dialogue_act_gap = Some(1.0);
-    let eff1 = core_yield
-        .step(
-            Input::Percept(Box::new(p_open)),
-            Time::from_millis(1_000),
-            &mut doors,
-        )
-        .unwrap();
-    assert!(
-        eff1.is_empty(),
-        "unallocated Go must open wait instead of immediate model call"
-    );
-    let due = core_yield.next_due().expect("wait expectation scheduled");
-    assert!(due > Time::from_millis(1_000));
-    let p_open_id = core_yield
-        .store()
-        .read_in_order(None, 200)
-        .unwrap()
-        .into_iter()
-        .find(|r| r.kind == EventKind::Percept)
-        .expect("p_open percept")
-        .id;
-
-    // Bob answers 400ms later (inside the patience window); switch to neutral fallback for Bob's reply.
-    core_yield.set_neural_model(None);
-    let mut p_reply = make_percept(
-        "per_bob",
-        "room:2",
-        &["per_alice", "per_bob", "soul"],
-        1_400,
-    );
-    p_reply.reply_to = Some(p_open_id);
-    let eff2 = core_yield
-        .step(
-            Input::Percept(Box::new(p_reply)),
-            Time::from_millis(1_400),
-            &mut doors,
-        )
-        .unwrap();
-    assert!(
-        eff2.is_empty(),
-        "third-party reply must yield with zero model call"
-    );
-    assert!(
-        core_yield.state().open_waits.is_empty(),
-        "wait should be cancelled"
-    );
-
-    let all_records = core_yield.store().read_in_order(None, 200).unwrap();
-    assert!(
-        all_records.iter().any(|r| matches!(
-            &r.detail,
-            Some(EventDetail::Decision {
-                target_event_id,
-                outcome: DecisionOutcome::Silent,
-                reason: Some(DecisionReason::Yielded),
-                ..
-            }) if *target_event_id == p_open_id
-        )),
-        "expected Silent/Yielded decision recorded for yielded event"
-    );
-    assert!(
-        all_records.iter().any(|r| matches!(
-            &r.detail,
-            Some(EventDetail::Withheld {
-                target_event_id,
-                reason,
-                ..
-            }) if *target_event_id == p_open_id && reason == "yielded"
-        )),
-        "expected Withheld marker for yielded silence"
-    );
-
-    // 3. Nobody answers -> Tick at due_ms wakes reasoning with Effect::Model.
-    let mut core_timeout = Core::open(MemStore::new(), cfg, Some(wait_model)).unwrap();
-    let mut p_wait = make_percept(
-        "per_alice",
-        "room:3",
-        &["per_alice", "per_bob", "soul"],
-        2_000,
-    );
-    p_wait.named = vec![ActorId::new("soul")];
-    p_wait.dialogue_act_gap = Some(1.0);
-    let eff_init = core_timeout
-        .step(
-            Input::Percept(Box::new(p_wait)),
-            Time::from_millis(2_000),
-            &mut doors,
-        )
-        .unwrap();
-    assert!(eff_init.is_empty());
-    let wait_due = core_timeout.next_due().expect("wait scheduled");
-
-    // Tick before due -> no event, no effect.
-    let eff_early = core_timeout
-        .step(
-            Input::Tick,
-            Time::from_millis(wait_due.as_millis() - 1),
-            &mut doors,
-        )
-        .unwrap();
-    assert!(eff_early.is_empty());
-
-    // Tick at due -> wakes reasoning!
-    let eff_due = core_timeout
-        .step(Input::Tick, wait_due, &mut doors)
-        .unwrap();
-    assert!(
-        matches!(eff_due.as_slice(), [Effect::Model { .. }]),
-        "expected Effect::Model after patience window expired: {eff_due:?}"
-    );
-    assert_eq!(core_timeout.next_due(), None);
 }
 
 #[test]
@@ -303,7 +108,7 @@ fn decision_trace_pinned_withheld_markers_and_replay() {
         seed: 777,
         ..CoreConfig::default()
     };
-    let mut core = Core::open(MemStore::new(), cfg, None).unwrap();
+    let mut core = Core::open(MemStore::new(), cfg).unwrap();
     let mut doors = NoopDoors;
 
     // Event addressed to Bob (not soul) under neutral fallback stays Silent with trace & Withheld audit marker.
@@ -344,7 +149,7 @@ fn decision_trace_pinned_withheld_markers_and_replay() {
         "expected auditable Withheld event on neutral/floor silence"
     );
 
-    let report = replay_from_checkpoint(core.store(), None, ReplayMode::Pinned, None).unwrap();
+    let report = replay_from_checkpoint(core.store(), None, ReplayMode::Pinned).unwrap();
     assert!(report.is_exact(), "{:?}", report.mismatches);
 }
 
@@ -357,9 +162,9 @@ fn pre_step5_visiblescope_non_interference_delta_ni_zero_and_declass_token() {
     let tag = tag_v2();
 
     // Run A: empty private history.
-    let mut core_empty = Core::open(MemStore::new(), cfg.clone(), None).unwrap();
+    let mut core_empty = Core::open(MemStore::new(), cfg.clone()).unwrap();
     // Run B: identical public history PLUS a highly relevant private secret in [per_owner] only.
-    let mut core_priv = Core::open(MemStore::new(), cfg, None).unwrap();
+    let mut core_priv = Core::open(MemStore::new(), cfg).unwrap();
     let mut doors = NoopDoors;
 
     let mut priv_trace = ActivationTrace::default();
@@ -451,7 +256,7 @@ fn pre_step5_visiblescope_non_interference_delta_ni_zero_and_declass_token() {
         panic!("expected full Decision traces");
     };
 
-    // Exact non-interference (Delta_NI == 0): bit-identical gate numbers and identical neural traces.
+    // Exact non-interference (Delta_NI == 0): bit-identical gate numbers and identical decision traces.
     assert_eq!(o1, o2);
     assert_eq!(s1.to_bits(), s2.to_bits());
     assert_eq!(t1.to_bits(), t2.to_bits());
@@ -568,7 +373,7 @@ fn recall_activation_no_vector_long_gap_faded_links_superseded_importance_and_ca
         seed: 9,
         ..CoreConfig::default()
     };
-    let mut core = Core::open(MemStore::new(), cfg.clone(), None).unwrap();
+    let mut core = Core::open(MemStore::new(), cfg.clone()).unwrap();
 
     let aud = Audience::new([ActorId::new("per_alice"), ActorId::new("soul")]);
     let scope = VisibleScope::new(aud.clone(), Some(PlaceId::new("room:1")));
@@ -898,7 +703,6 @@ fn recall_activation_no_vector_long_gap_faded_links_superseded_importance_and_ca
             max_recalled_memories: 16,
             ..cfg
         },
-        None,
     )
     .unwrap();
     let recall_effects = core_cap
@@ -978,7 +782,7 @@ fn cross_embedder_query_partition_non_mixing_and_text_partitioning() {
         seed: 11,
         ..CoreConfig::default()
     };
-    let mut core = Core::open(MemStore::new(), cfg, None).unwrap();
+    let mut core = Core::open(MemStore::new(), cfg).unwrap();
     let aud = Audience::new([ActorId::new("per_alice"), ActorId::new("soul")]);
 
     let old_v1_id = EventId::new(301);
@@ -1157,7 +961,7 @@ fn automated_peer_turn_allocation_suppressed_after_two_consecutive_turns_and_hum
     use monoharness_core::{CoreState, OPEN_WAIT_PEER_JITTER_MAX_MS, compute_open_wait_jitter_ms};
     use monoharness_protocol::{ActorFacts, CURRENT_PROTOCOL_VERSION};
 
-    let mut core = Core::open(MemStore::new(), CoreConfig::default(), None).expect("open core");
+    let mut core = Core::open(MemStore::new(), CoreConfig::default()).expect("open core");
     let mut doors = NoopDoors;
     let bot_a = ActorId::new("bot_a");
     let human = ActorId::new("per_alice");
@@ -1296,116 +1100,27 @@ fn automated_peer_turn_allocation_suppressed_after_two_consecutive_turns_and_hum
 
 #[test]
 fn open_wait_expertise_jitter_spreads_multibot_chorus_while_preserving_human_only_timing() {
-    use monoharness_protocol::{ActorFacts, CURRENT_PROTOCOL_VERSION};
+    use monoharness_core::gate::compute_open_wait_jitter_ms;
 
-    let wait_model = build_wait_neural_model();
-    let mut doors = NoopDoors;
+    // Human-only rooms stay jitter-free regardless of soul seed.
+    assert_eq!(compute_open_wait_jitter_ms(11, EventId::new(1), 2, false, None), 0);
+    assert_eq!(compute_open_wait_jitter_ms(99, EventId::new(1), 2, false, None), 0);
 
-    // 1. Human-only room: exact baseline wait_delta_ms without jitter (dev-08 parity).
-    let mut core_human_a = Core::open(
-        MemStore::new(),
-        CoreConfig {
-            seed: 11,
-            ..CoreConfig::default()
-        },
-        Some(Arc::clone(&wait_model)),
-    )
-    .unwrap();
-    let mut core_human_b = Core::open(
-        MemStore::new(),
-        CoreConfig {
-            seed: 99,
-            ..CoreConfig::default()
-        },
-        Some(Arc::clone(&wait_model)),
-    )
-    .unwrap();
-
-    for c in [&mut core_human_a, &mut core_human_b] {
-        let mut p = make_percept("per_alice", "room:human", &["per_alice", "per_bob", "soul"], 1_000);
-        p.named = vec![ActorId::new("soul")];
-        p.dialogue_act_gap = Some(1.0);
-        let eff = c
-            .step(Input::Percept(Box::new(p)), Time::from_millis(1_000), &mut doors)
-            .unwrap();
-        assert!(eff.is_empty());
-    }
+    // Multi-bot room with automated peers + expertise margin spreads deterministically.
+    let first = compute_open_wait_jitter_ms(7, EventId::new(1), 2, true, Some(0.8));
     assert_eq!(
-        core_human_a.next_due(),
-        core_human_b.next_due(),
-        "human-only rooms must stay 100% jitter-free regardless of soul seed"
+        first,
+        compute_open_wait_jitter_ms(7, EventId::new(1), 2, true, Some(0.8))
     );
-    let human_due = core_human_a.next_due().unwrap();
-
-    // 2. Multi-bot room with automated peers + peer_expertise_margin: due_ms spreads deterministically,
-    // and when the earlier peer replies first, the slower soul emits DecisionReason::Yielded.
-    let mut core_generalist = Core::open(
-        MemStore::new(),
-        CoreConfig {
-            seed: 7,
-            ..CoreConfig::default()
-        },
-        Some(Arc::clone(&wait_model)),
-    )
-    .unwrap();
-    let bot_facts = ActorFacts {
-        protocol_version: CURRENT_PROTOCOL_VERSION,
-        actor_id: ActorId::new("bot_specialist"),
-        alpha_0: 1.0,
-        beta_0: 1.0,
-        teacher_weight: 0.5,
-        trusted_origin: false,
-        automated_peer: true,
-    };
-    core_generalist
-        .step(Input::ActorFacts(bot_facts), Time::from_millis(500), &mut doors)
-        .unwrap();
-
-    let mut p_open = make_percept(
-        "per_alice",
-        "room:bots",
-        &["per_alice", "bot_specialist", "soul"],
-        1_000,
-    );
-    p_open.named = vec![ActorId::new("soul")];
-    p_open.dialogue_act_gap = Some(1.0);
-    p_open.peer_expertise_margin = Some(0.8);
-    let eff_wait = core_generalist
-        .step(Input::Percept(Box::new(p_open)), Time::from_millis(1_000), &mut doors)
-        .unwrap();
-    assert!(eff_wait.is_empty());
-    let generalist_due = core_generalist.next_due().expect("wait scheduled");
-    assert!(
-        generalist_due > human_due,
-        "generalist soul with positive peer_expertise_margin must defer beyond human-only due_ms"
-    );
-
-    // Specialist peer replies before generalist_due -> generalist yields cleanly without waking.
-    core_generalist.set_neural_model(None);
-    let p_specialist_reply = make_percept(
-        "bot_specialist",
-        "room:bots",
-        &["per_alice", "bot_specialist", "soul"],
-        human_due.as_millis(),
-    );
-    let eff_yield = core_generalist
-        .step(
-            Input::Percept(Box::new(p_specialist_reply)),
-            human_due,
-            &mut doors,
-        )
-        .unwrap();
-    assert!(eff_yield.is_empty());
-    assert!(core_generalist.state().open_waits.is_empty());
-    let records = core_generalist.store().read_in_order(None, 200).unwrap();
-    assert!(records.iter().any(|r| matches!(
-        &r.detail,
-        Some(EventDetail::Decision {
-            outcome: DecisionOutcome::Silent,
-            reason: Some(DecisionReason::Yielded),
-            ..
-        })
-    )));
+    let mut saw_positive = first > 0;
+    let mut saw_different = false;
+    for i in 2..32u64 {
+        let j = compute_open_wait_jitter_ms(7, EventId::new(i), 2, true, Some(0.8));
+        saw_positive = saw_positive || j > 0;
+        saw_different = saw_different || j != first;
+    }
+    assert!(saw_positive, "expertise margin must defer the generalist due_ms");
+    assert!(saw_different, "per-event jitter must spread multibot due_ms values");
 }
 
 #[test]
@@ -1416,7 +1131,6 @@ fn short_anaphoric_trigger_blends_recent_thread_embeddings_without_audience_leak
             max_recalled_memories: 8,
             ..CoreConfig::default()
         },
-        None,
     )
     .unwrap();
     let mut doors = NoopDoors;
@@ -1499,7 +1213,6 @@ fn explicit_memory_recall_act_honors_model_authored_json_query_within_visible_sc
             max_recalled_memories: 8,
             ..CoreConfig::default()
         },
-        None,
     )
     .unwrap();
     let mut doors = NoopDoors;

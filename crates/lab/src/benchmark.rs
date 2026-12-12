@@ -525,7 +525,6 @@ pub fn run_arm_t_restart_parity_check(config: &CoreConfig) -> Result<bool, LabEr
             seed: 17,
             ..config.clone()
         },
-        None,
     )?;
     let _ = core1.step(
         monoharness_core::Input::Percept(Box::new(p1.clone())),
@@ -546,7 +545,6 @@ pub fn run_arm_t_restart_parity_check(config: &CoreConfig) -> Result<bool, LabEr
             seed: 17,
             ..config.clone()
         },
-        None,
     )?;
     let mut p2 = Percept::minimal(
         alice,

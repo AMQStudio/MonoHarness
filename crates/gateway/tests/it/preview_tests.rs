@@ -149,7 +149,7 @@ async fn run_turn(subscribe: bool, trigger_place: &str) -> Run {
     for rec in &events {
         mem.append(rec.clone()).expect("append");
     }
-    let replay_exact = monoharness_core::replay_log(&mem, ReplayMode::Unpinned, None)
+    let replay_exact = monoharness_core::replay_log(&mem, ReplayMode::Unpinned)
         .expect("replay")
         .is_exact();
     let log = events

@@ -6,7 +6,6 @@ use core::fmt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use monoharness_core::neural::{ComputeTier, NeuralModel};
 use monoharness_core::{
     ContextPlan, ContextSegment, ContextSlotKind, Core, CoreConfig, CoreError, DoorDecision,
     Effect, EventKind, EventRecord, Input, ModelPurpose, NumericFeatures, QueueClass,
@@ -16,7 +15,7 @@ use monoharness_protocol::{
     ActorId, ApprovalResolveParams, ApprovalResolveResult, Audience, BodyId, EventId,
     OpaquePayload, OriginActor, PlaceId, Taint, Time, Waist2Error,
 };
-use monoharness_reason::{InfoGapClassifier, ModelProvider, ReasoningEffort, SecretString, TokenUsage};
+use monoharness_reason::{ModelProvider, SecretString, TokenUsage};
 use monoharness_store::{ConfigLoadError, SegmentedStore, StoreConfig};
 use tokio::sync::{Notify, mpsc, oneshot};
 
@@ -61,7 +60,6 @@ pub enum GatewayError {
     Core(String),
     Store(String),
     CoreConfig(String),
-    NeuralModel(String),
     OwnerExited,
     ProviderInit(String),
 }
@@ -73,7 +71,6 @@ impl fmt::Display for GatewayError {
             Self::Core(msg) => write!(f, "core error: {msg}"),
             Self::Store(msg) => write!(f, "store error: {msg}"),
             Self::CoreConfig(msg) => write!(f, "core config error: {msg}"),
-            Self::NeuralModel(msg) => write!(f, "neural model error: {msg}"),
             Self::OwnerExited => f.write_str("core owner task exited"),
             Self::ProviderInit(msg) => write!(f, "provider init error: {msg}"),
         }
@@ -744,7 +741,6 @@ impl GatewayRuntime {
         core_config
             .validate()
             .map_err(|e| GatewayError::CoreConfig(e.to_string()))?;
-        let neural_model = load_neural_model_at_edge(&config, &core_config)?;
         options.diagnostics.register_secrets(secrets);
 
         if options.seams.identity.is_none() {
@@ -764,19 +760,8 @@ impl GatewayRuntime {
             let embedder = build_embedder_from_config_async(&config, secrets)
                 .await
                 .map_err(|e| GatewayError::ProviderInit(e.to_string()))?;
-            let info_gap = neural_model.as_ref().and_then(|m| {
-                m.info_gap.as_ref().and_then(|ig| {
-                    InfoGapClassifier::from_weights(
-                        ig.w_gap.clone(),
-                        ig.b_gap,
-                        ig.expected_tag.clone(),
-                    )
-                    .ok()
-                })
-            });
             let service = Arc::new(PreQueueService::new(
                 embedder,
-                info_gap,
                 None,
                 options.diagnostics.clone(),
                 Arc::clone(&options.clock),
@@ -852,7 +837,7 @@ impl GatewayRuntime {
         };
 
         let owner_join = tokio::spawn(async move {
-            run_core_owner_task(open_store, core_config, neural_model, owner_ctx, ready_tx).await;
+            run_core_owner_task(open_store, core_config, owner_ctx, ready_tx).await;
         });
 
         ready_rx.await.map_err(|_| GatewayError::OwnerExited)??;
@@ -921,8 +906,8 @@ impl GatewayRuntime {
         .await
     }
 
-    /// Starts the Gateway loading `[soul] core_config` and `[soul] model_path` at the edge,
-    /// failing startup on invalid config, missing `.safetensors`, or `BLAKE3` mismatch.
+    /// Starts the Gateway loading `[soul] core_config` at the edge, failing startup on
+    /// invalid config.
     pub async fn start_with_configured_core<S, F, D>(
         config: GatewayConfig,
         secrets: &monoharness_reason::ProviderSecrets,
@@ -940,7 +925,7 @@ impl GatewayRuntime {
     }
 
     /// Convenience starter opening a durable [`SegmentedStore`] rooted at `store_dir` and
-    /// loading `[soul] core_config` + optional `.safetensors` weights at the edge.
+    /// loading `[soul] core_config` at the edge.
     pub async fn start_segmented_with_configured_core<D>(
         config: GatewayConfig,
         secrets: &monoharness_reason::ProviderSecrets,
@@ -1143,40 +1128,9 @@ fn is_percept_trigger<S: Store>(core: &Core<S>, plan: &ContextPlan) -> bool {
     })
 }
 
-fn load_neural_model_at_edge(
-    gateway_cfg: &GatewayConfig,
-    core_cfg: &CoreConfig,
-) -> Result<Option<Arc<NeuralModel>>, GatewayError> {
-    let model_path = gateway_cfg
-        .soul
-        .model_path
-        .clone()
-        .or_else(|| core_cfg.model_path.as_ref().map(std::path::PathBuf::from));
-    let Some(path) = model_path else {
-        return Ok(None);
-    };
-    let expected = match &gateway_cfg.soul.expected_blake3 {
-        Some(hex) => Some(
-            GatewayConfig::parse_blake3_hex(hex)
-                .map_err(|e| GatewayError::NeuralModel(e.to_string()))?,
-        ),
-        None => core_cfg.expected_blake3,
-    };
-    let bytes = std::fs::read(&path).map_err(|e| {
-        GatewayError::NeuralModel(format!(
-            "failed to read safetensors model '{}': {e}",
-            path.display()
-        ))
-    })?;
-    let model = NeuralModel::from_safetensors_bytes(&bytes, expected)
-        .map_err(|e| GatewayError::NeuralModel(e.to_string()))?;
-    Ok(Some(Arc::new(model)))
-}
-
 async fn run_core_owner_task<S, F, D>(
     open_store: F,
     core_config: CoreConfig,
-    neural_model: Option<Arc<NeuralModel>>,
     mut ctx: OwnerTaskContext<D>,
     ready_tx: oneshot::Sender<Result<(), GatewayError>>,
 ) where
@@ -1194,7 +1148,7 @@ async fn run_core_owner_task<S, F, D>(
         }
     };
 
-    let mut core = match Core::open(store, core_config, neural_model) {
+    let mut core = match Core::open(store, core_config) {
         Ok(c) => c,
         Err(err) => {
             let _ = ready_tx.send(Err(GatewayError::Core(err.to_string())));
@@ -1211,9 +1165,6 @@ async fn run_core_owner_task<S, F, D>(
 
     let (used, limit) = ctx.budget.snapshot(startup_now);
     core.set_daily_budget(used as f64, limit as f64);
-    if let Some(ig) = core.neural_model().and_then(|m| m.info_gap.as_ref()) {
-        core.set_dialogue_act_head(Some(ig.to_frozen_head()));
-    }
 
     ctx.doors.replay_from_store_events(&startup_events);
     ctx.doors.sync_state_epoch(core.state().epoch);
@@ -1636,16 +1587,6 @@ fn handle_control_command<S: Store, D: DoorController>(
             let _ = reply.send(());
             true
         }
-    }
-}
-
-/// Maps a V2.2 neural [`ComputeTier`] to a per-request OpenAI-compatible [`ReasoningEffort`].
-#[must_use]
-pub const fn map_compute_tier_to_reasoning_effort(tier: ComputeTier) -> ReasoningEffort {
-    match tier {
-        ComputeTier::Fast => ReasoningEffort::Low,
-        ComputeTier::Standard => ReasoningEffort::Medium,
-        ComputeTier::Deep => ReasoningEffort::High,
     }
 }
 
@@ -2135,10 +2076,7 @@ fn spawn_model_effect<S: Store, D: DoorController>(
     plan: ContextPlan,
 ) {
     let mut req = ctx.model_exec.prepare_request(purpose, &plan, core.store());
-    req.reasoning_effort = ctx
-        .model_exec
-        .configured_reasoning_effort()
-        .or_else(|| plan.compute_tier.map(map_compute_tier_to_reasoning_effort));
+    req.reasoning_effort = ctx.model_exec.configured_reasoning_effort();
     let exec = ctx.model_exec.clone();
     let ingress = ctx.ingress.clone();
     let diagnostics = ctx.diagnostics.clone();
@@ -2158,46 +2096,3 @@ fn spawn_model_effect<S: Store, D: DoorController>(
     });
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn compute_tier_maps_cleanly_to_reasoning_effort() {
-        assert_eq!(
-            map_compute_tier_to_reasoning_effort(ComputeTier::Fast),
-            ReasoningEffort::Low
-        );
-        assert_eq!(
-            map_compute_tier_to_reasoning_effort(ComputeTier::Standard),
-            ReasoningEffort::Medium
-        );
-        assert_eq!(
-            map_compute_tier_to_reasoning_effort(ComputeTier::Deep),
-            ReasoningEffort::High
-        );
-    }
-
-    #[test]
-    fn info_gap_head_converts_cleanly_to_reason_classifier_and_core_head() {
-        let head = monoharness_core::neural::InfoGapHeadWeights {
-            w_gap: vec![0.5, -0.25, 0.1],
-            b_gap: -0.4,
-            expected_tag: Some(monoharness_protocol::EmbeddingTag {
-                embed_model_ver: "egemma2-256".to_owned(),
-                dim_d: 3,
-                prompt_regime_id: "t_clf".to_owned(),
-            }),
-        };
-        let clf = InfoGapClassifier::from_weights(
-            head.w_gap.clone(),
-            head.b_gap,
-            head.expected_tag.clone(),
-        )
-        .expect("valid info gap head");
-        let core_head = head.to_frozen_head();
-        assert_eq!(core_head.w_gap, clf.w_gap());
-        assert_eq!(core_head.b_gap, clf.b_gap());
-        assert!((clf.neutral_prior_score() - 0.401_312_34).abs() < 1e-5);
-    }
-}

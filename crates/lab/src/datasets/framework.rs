@@ -47,7 +47,7 @@ pub enum HistoryMode {
     /// Interactive/timing benchmarks: decision turns use the active probe model provider.
     Interactive,
     /// Continuous stateful sequential timeline: probes execute sequentially on a single
-    /// continuous `Core` instance so `ExpectationBook` and per-place `place_memory` (`h_t`)
+    /// continuous `Core` instance so `ExpectationBook` and per-place `place_history`
     /// persist across simulated days rather than resetting per probe.
     LiveSequential,
 }
@@ -659,11 +659,10 @@ pub fn execute_external_item_with_embedder(
     request_timeout_ms: Option<u64>,
     max_output_tokens: Option<u32>,
 ) -> Result<ExternalItemExecution, LabError> {
-    let (exec, _state) = execute_external_item_with_model_and_state(
+    let (exec, _state) = execute_external_item_and_state(
         item,
         config,
         seed,
-        None,
         probe_provider,
         probe_model_name,
         live,
@@ -676,14 +675,13 @@ pub fn execute_external_item_with_embedder(
     Ok(exec)
 }
 
-/// Executes one [`ExternalItem`] against Core's unmodified loop with an optional [`monoharness_core::NeuralModel`],
+/// Executes one [`ExternalItem`] against Core's unmodified loop,
 /// returning both the [`ExternalItemExecution`] and the final [`monoharness_core::CoreState`].
 #[allow(clippy::too_many_arguments)]
-pub fn execute_external_item_with_model_and_state(
+pub fn execute_external_item_and_state(
     item: &ExternalItem,
     config: &CoreConfig,
     seed: u64,
-    model: Option<Arc<monoharness_core::NeuralModel>>,
     probe_provider: &dyn ModelProvider,
     probe_model_name: &str,
     live: bool,
@@ -697,7 +695,7 @@ pub fn execute_external_item_with_model_and_state(
         seed,
         ..config.clone()
     };
-    let mut core = Core::open(MemStore::new(), cfg, model.clone())?;
+    let mut core = Core::open(MemStore::new(), cfg)?;
     register_item_capabilities(&mut core, item);
     let silent_provider = {
         let mut p = ScriptedModelProvider::new();
@@ -1003,7 +1001,7 @@ pub fn execute_external_item_with_model_and_state(
                 seed,
                 ..config.clone()
             };
-            let mut probe_core = Core::open(cloned_store, probe_cfg, model.clone())?;
+            let mut probe_core = Core::open(cloned_store, probe_cfg)?;
             register_item_capabilities(&mut probe_core, item);
             // Advance cursor past any ConfigLoaded/Open events appended by Core::open
             let open_tail = probe_core
@@ -2080,7 +2078,7 @@ mod tests {
             ),
             ScriptedReply::text(SILENT_THINK_JSON),
         ]);
-        let mut core = Core::open(MemStore::new(), CoreConfig::default(), None).unwrap();
+        let mut core = Core::open(MemStore::new(), CoreConfig::default()).unwrap();
         let mut exhausted_guard = CostGuard::with_max_cost_usd(0.0);
         let mut purpose_costs = BTreeMap::new();
         let mut transcript_events = Vec::new();

@@ -41,14 +41,14 @@ pub use checks::{
 pub use clock::VirtualClock;
 pub use driver::{
     CalibrationReport, SimOutput, calibrate_from_run_records, calibrate_from_scenarios,
-    ensure_calibration_set_allowed, load_neural_model_from_path, replay_events_offline,
-    run_ablation_compare, run_ablation_compare_scenarios, run_scenario, run_scenario_with_model,
+    ensure_calibration_set_allowed, replay_events_offline,
+    run_ablation_compare, run_ablation_compare_scenarios, run_scenario,
 };
 pub use guard::{CostGuard, GuardRefusal};
 pub use metrics::{
-    DetailedMetricsReport, MetricReportEntry, NeuralCalibrationMetrics, PairedAblationDelta,
+    DetailedMetricsReport, MetricReportEntry, PairedAblationDelta,
     RunMetricInputs, RunMetricsSummary, SeedAggregate, aggregate_metrics_across_seeds,
-    compare_paired_ablation, compute_neural_calibration_metrics, compute_run_metrics,
+    compare_paired_ablation, compute_run_metrics,
     compute_run_metrics_full, format_metrics_table, wasserstein_1d_ms,
 };
 pub use pareto::{

@@ -21,17 +21,12 @@ use crate::event::{
     LogSeq, NumericFeatures,
 };
 use crate::expectations::{ExpectationRecord, PendingClassifyKind, is_positive_verdict_label};
-use crate::neural::GateArm;
 use crate::ports::{ContextPlan, DoorDecision, Doors, ModelPurpose, Store};
-use crate::recall::{
-    MemoryBasis, RecallQuery, RecallTimeMode, RecalledItem, run_recall_with_model,
-};
+use crate::recall::{MemoryBasis, RecallQuery, RecallTimeMode, RecalledItem, run_recall};
 use crate::state::{CoreState, WakeSnapshotRecord};
 use crate::{Core, CoreError, Effect};
 
-use super::sleep_and_beliefs::{
-    maybe_extract_procedure_from_goal, record_place_adapt_feedback, tr_cause_fallback,
-};
+use super::sleep_and_beliefs::{maybe_extract_procedure_from_goal, tr_cause_fallback};
 
 const ANCHOR_CHECK_INTERVAL_WAKES: u64 = 32;
 const AUTO_RECALL_MAX_ATTEMPTS: u8 = 2;
@@ -70,21 +65,7 @@ pub(super) fn wake_reasoning_for_event_with_extra<S: Store>(
             wake_people.push(m.clone());
         }
     }
-    let base_recall_limit = core.config().max_recalled_memories.max(1);
-    let effective_recall_limit = if core.neural_model().is_some() && core.config().online_adaptation
-    {
-        let adapt_cfg = core.config().effective_adapt_config();
-        let arm = core
-            .state()
-            .place_adapt
-            .get(&trigger.place)
-            .map_or(crate::neural::RecallDepthArm::Standard, |st| {
-                st.select_recall_depth_at(now, &adapt_cfg)
-            });
-        arm.max_recalled_limit(base_recall_limit)
-    } else {
-        base_recall_limit
-    };
+    let effective_recall_limit = core.config().max_recalled_memories.max(1);
 
     let mut query = RecallQuery::new(scope.clone());
     query.query_event_id = Some(trigger.id);
@@ -99,14 +80,7 @@ pub(super) fn wake_reasoning_for_event_with_extra<S: Store>(
     let recall = if effective_recall_limit == 0 {
         crate::recall::RecallResult::default()
     } else {
-        run_recall_with_model(
-            core.store(),
-            core.state(),
-            &query,
-            now,
-            core.config(),
-            core.neural_model(),
-        )?
+        run_recall(core.store(), core.state(), &query, now, core.config())?
     };
 
     let mut plan = assemble_full_context_plan(
@@ -198,11 +172,8 @@ fn assemble_full_context_plan<S: Store>(
             last_reason: None,
         });
     let self_guide_snapshot = if core.config().self_guide_enabled {
-        let model_blake3 = core.neural_model().map(|m| &m.blake3);
         Some(CoreSelfSnapshot::build(
             CURRENT_PROTOCOL_VERSION,
-            model_blake3,
-            core.config().online_adaptation,
             &scope,
             auto_recall_state,
             core.state().recent_receipt_cues.clone(),
@@ -465,21 +436,6 @@ fn assemble_full_context_plan<S: Store>(
         },
     );
 
-    let (neural_p_verify, neural_p_uncertainty) = core
-        .state()
-        .decision_neural_hints
-        .get(&trigger_event_id)
-        .copied()
-        .or_else(|| {
-            trigger
-                .caused_by
-                .iter()
-                .find_map(|cid| core.state().decision_neural_hints.get(cid).copied())
-        })
-        .unwrap_or((None, None));
-    let v22_hints = core
-        .state()
-        .lookup_v22_hints(trigger_event_id, &trigger.caused_by);
     let mut plan = ContextPlan {
         trigger_event_id: Some(trigger_event_id),
         place: Some(place.clone()),
@@ -489,10 +445,6 @@ fn assemble_full_context_plan<S: Store>(
         dropped_items,
         static_prefix_digest: [0u8; 32],
         valve_self_snapshot: None,
-        neural_p_verify,
-        neural_p_uncertainty,
-        compute_tier: v22_hints.compute_tier,
-        repair_context_ids: v22_hints.repair_context_ids,
     };
     plan.refresh_static_prefix_digest();
     Ok(plan)
@@ -727,14 +679,7 @@ pub(super) fn execute_memory_recall_act<S: Store>(
     query.limit = parsed.limit.unwrap_or(max_cap).clamp(1, max_cap);
     query.record_uses = true;
 
-    let recall = run_recall_with_model(
-        core.store(),
-        core.state(),
-        &query,
-        now,
-        core.config(),
-        core.neural_model(),
-    )?;
+    let recall = run_recall(core.store(), core.state(), &query, now, core.config())?;
 
     let done_receipt = EventRecord::derived_from(
         action_rec,
@@ -1862,19 +1807,7 @@ pub(super) fn handle_classify_result<S: Store>(
                         propensity: prop,
                     }),
                 );
-                let sj_stored = append_and_apply(core, sj)?;
-                let feedback_place = sj_stored.place.clone();
-                let source_taint = trigger_ev.as_ref().map_or(Taint::Trusted, |ev| ev.taint);
-                record_place_adapt_feedback(
-                    core,
-                    Some(&sj_stored),
-                    &feedback_place,
-                    GateArm::Silent,
-                    -0.5,
-                    true,
-                    source_taint,
-                    now,
-                )?;
+                append_and_apply(core, sj)?;
                 let tr = EventRecord::new_root(
                     EventKind::ExpectationChanged,
                     now,
@@ -1976,12 +1909,7 @@ pub(super) fn handle_classify_result<S: Store>(
 
                 // Appraise through the gate WITHOUT bypassing it (R-07 Step 3).
                 if let Some(ev) = &trigger_ev {
-                    let gate = core.state().appraise_percept_record(
-                        ev,
-                        core.config(),
-                        core.neural_model(),
-                        0,
-                    );
+                    let gate = core.state().appraise_percept_record(ev);
                     if gate.outcome == DecisionOutcome::Go {
                         let mut wake_effects = wake_reasoning_for_event_with_extra(
                             core,

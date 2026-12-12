@@ -1219,8 +1219,6 @@ fn fixture_record() -> RunRecord {
         core_version: "test".to_owned(),
         config_format_version: 1,
         config_digest: "digest".to_owned(),
-        model_blake3: None,
-        online_adaptation: true,
         open_offset: 0,
         model_id: "deepseek-v4.1-flash".to_owned(),
         embedder_id: "none".to_owned(),

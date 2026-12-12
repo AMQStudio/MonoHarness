@@ -631,14 +631,14 @@ mod projection {
         daily_token_budget: u64,
         provider_options: ModelProviderOptionsSchema,
         /// # Reasoning Effort
-        /// Reasoning effort override (auto follows Core ComputeTier; or choose a level supported by the active model).
+        /// Reasoning effort override (auto uses the provider default; or choose a level supported by the active model).
         #[schemars(extend(
             "x-subsection" = "Provider & Model",
             "x-tier" = "primary",
             "x-apply" = "live",
             "x-default" = "auto",
             "x-enum" = [
-                {"value": "auto", "label": "Auto (Core adaptive)", "description": "Let Core pick reasoning effort per turn"},
+                {"value": "auto", "label": "Auto", "description": "Use the provider default reasoning effort"},
                 {"value": "off", "label": "Off", "description": "Disable reasoning / thinking"},
                 {"value": "minimal", "label": "Minimal", "description": "Minimal reasoning tokens"},
                 {"value": "low", "label": "Low", "description": "Fast responses with light reasoning"},
@@ -943,7 +943,7 @@ fn secret_setting(
 #[must_use]
 pub fn config_schema() -> ConfigSchema {
     let sections = vec![
-        sec("soul", "Soul & Brain", "Soul identity, notice language, timezone, and neural core settings."),
+        sec("soul", "Soul & Brain", "Soul identity, notice language, timezone, and core settings."),
         sec("model", "Model", "Active provider, model selection, daily token budget, and sampling/usage options."),
         sec("valve", "Valve", "Safety enforcement mode, guest access, and per-rule Valve toggles."),
         sec("rbac", "RBAC", "Fallback role, role definitions, per-place narrowing, and capability permission tiers."),

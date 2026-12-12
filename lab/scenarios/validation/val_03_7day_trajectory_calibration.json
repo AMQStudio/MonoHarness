@@ -6,7 +6,6 @@
   "model_latency_ms": 10,
   "model_id": "scripted",
   "embedder_id": "none",
-  "online_adaptation": true,
   "bodies": [
     {
       "body_id": "chat-body",

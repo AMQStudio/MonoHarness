@@ -105,7 +105,7 @@ impl SettingsTab {
                 "Chat & Status Line",
                 "Keybindings",
             ],
-            Self::SoulBrain => &["Soul Identity", "Neural Core", "Embeddings"],
+            Self::SoulBrain => &["Soul Identity", "Embeddings"],
             Self::Model => &[
                 "Provider & Model",
                 "Output Limits",
@@ -983,7 +983,6 @@ fn read_gateway_setting_value(
     }
     let unset = match desc.key.as_str() {
         "soul.core_config" => "(default)",
-        "soul.model_path" => "(neutral fallback)",
         "embed.model_path" => "(auto / unset)",
         "model.provider_options.base_url" => "(provider default)",
         "model.temperature" => "default",

@@ -506,7 +506,7 @@ fn rebuild_vector_index_after_erasure(
 fn build_clean_post_forget_state(
     hot_conn: &Connection,
     shards_dir: &Path,
-    prior_checkpoint: Option<&SnapshotCheckpoint>,
+    _prior_checkpoint: Option<&SnapshotCheckpoint>,
     erased_events: &BTreeSet<EventId>,
     erased_actors: &BTreeSet<ActorId>,
     new_epoch: u64,
@@ -514,12 +514,6 @@ fn build_clean_post_forget_state(
     tombstone: Option<&EventRecord>,
 ) -> Result<CoreState, StoreError> {
     let mut state = CoreState::new();
-    if let Some(prev) =
-        prior_checkpoint.and_then(|ckpt| CoreState::decode_snapshot(&ckpt.bytes).ok())
-    {
-        state.place_memory = prev.place_memory;
-        state.place_adapt = prev.place_adapt;
-    }
 
     let all_shards = shards::list_shards(hot_conn)?;
     for shard in &all_shards {

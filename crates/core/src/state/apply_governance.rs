@@ -52,14 +52,7 @@ impl CoreState {
                 self.memory_entries.remove(ev);
                 self.active_wake_snapshots.remove(ev);
                 self.auto_recall_states.remove(ev);
-                self.decision_neural_hints.remove(ev);
-                self.decision_v22_hints.remove(ev);
                 self.procedures.remove(ev);
-            }
-            for hints in self.decision_v22_hints.values_mut() {
-                hints
-                    .repair_context_ids
-                    .retain(|id| !target_event_ids.contains(id));
             }
             for (place, hist) in &self.place_history {
                 if hist.iter().any(|h| {
@@ -71,13 +64,8 @@ impl CoreState {
                 }
             }
             for place in &tainted_places {
-                self.place_memory.remove(place);
-                self.place_adapt.remove(place);
                 self.consecutive_automated_turns_by_place.remove(place);
             }
-            self.actor_memory.retain(|(place, _, actor), _| {
-                !tainted_places.contains(place) && !target_actor_ids.contains(actor)
-            });
 
             self.memory_candidates
                 .retain(|m| !target_event_ids.contains(&m.event_id));

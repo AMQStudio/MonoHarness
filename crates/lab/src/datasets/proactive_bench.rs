@@ -293,7 +293,7 @@ impl Scorer for ProactiveBenchScorer {
                 &ws_root,
                 "lab/adapters/eval_helpers/proactive_rm.py",
                 &serde_json::json!({
-                    "model_path": model_dir.to_string_lossy(),
+                    "model_dir": model_dir.to_string_lossy(),
                     "items": rm_payload
                 }),
             );

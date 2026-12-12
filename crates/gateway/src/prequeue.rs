@@ -1,5 +1,5 @@
-//! Pre-queue `EmbeddingGemma 2` (`256d` MRL, `8K` ctx) enrichment, `A-14` `dialogue_act_gap`
-//! scoring, and hybrid BM25 + `256d` `Tool RAG` (`R-38`) capability indexing (`4.5`).
+//! Pre-queue `EmbeddingGemma 2` (`256d` MRL, `8K` ctx) enrichment and hybrid
+//! BM25 + `256d` `Tool RAG` (`R-38`) capability indexing (`4.5`).
 
 use crate::sync_util::{UnpoisonedMutexExt, UnpoisonedRwLockExt};
 use core::fmt;
@@ -14,7 +14,7 @@ use monoharness_protocol::{
 };
 use monoharness_reason::{
     EMBEDDING_GEMMA_2_CTX_TOKENS, EmbedError, EmbedInput, Embedder, EmbeddingGemma2Backend,
-    EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder, InfoGapClassifier, NoneEmbedder,
+    EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder, NoneEmbedder,
     OpenAiEmbedConfig, OpenAiEmbedder, ProviderSecrets, TaskPrefix, default_mime_for_modality,
 };
 
@@ -584,7 +584,7 @@ pub struct PreQueueEnrichReport {
     pub degraded_reason: Option<String>,
 }
 
-/// Pre-queue `EmbeddingGemma 2` + `A-14` `dialogue_act_gap` + hybrid `Tool RAG` service (`4.5`).
+/// Pre-queue `EmbeddingGemma 2` + hybrid `Tool RAG` service (`4.5`).
 ///
 /// Holds the `Embedder` outside the `ToolRagIndex` lock so concurrent percept enrichment
 /// never contends with capability discovery, and enforces `timeout_ms` via `spawn_blocking`
@@ -592,7 +592,6 @@ pub struct PreQueueEnrichReport {
 #[derive(Clone)]
 pub struct PreQueueService {
     embedder: Arc<EmbedderSlot>,
-    info_gap: Option<InfoGapClassifier>,
     tool_rag: Arc<RwLock<ToolRagIndex>>,
     attachments: Option<Arc<Mutex<AttachmentStore>>>,
     diagnostics: DiagnosticSink,
@@ -604,19 +603,16 @@ impl fmt::Debug for PreQueueService {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PreQueueService")
             .field("timeout_ms", &self.timeout_ms)
-            .field("has_info_gap", &self.info_gap.is_some())
             .field("has_attachments", &self.attachments.is_some())
             .finish()
     }
 }
 
 impl PreQueueService {
-    /// Creates a new [`PreQueueService`] wrapping `embedder`, optional [`InfoGapClassifier`],
-    /// and bounded `timeout_ms`.
+    /// Creates a new [`PreQueueService`] wrapping `embedder` and bounded `timeout_ms`.
     #[must_use]
     pub fn new(
         embedder: Arc<dyn Embedder>,
-        info_gap: Option<InfoGapClassifier>,
         attachments: Option<Arc<Mutex<AttachmentStore>>>,
         diagnostics: DiagnosticSink,
         clock: Arc<dyn Clock>,
@@ -627,7 +623,6 @@ impl PreQueueService {
             ToolRagIndex::from_slot(Arc::clone(&slot), diagnostics.clone(), Arc::clone(&clock));
         Self {
             embedder: slot,
-            info_gap,
             tool_rag: Arc::new(RwLock::new(tool_rag)),
             attachments,
             diagnostics,
@@ -687,7 +682,6 @@ impl PreQueueService {
         let now = self.clock.now();
         enrich_percept_with_embedder(
             emb_ref.as_ref(),
-            self.info_gap.as_ref(),
             self.attachments.as_ref(),
             &self.diagnostics,
             now,
@@ -699,7 +693,6 @@ impl PreQueueService {
     /// (`run_with_clock_timeout`), never stalling ingress and never retrying on outage.
     pub async fn enrich_percept_async(&self, percept: &mut Percept) -> PreQueueEnrichReport {
         let emb_slot = Arc::clone(&self.embedder);
-        let info_gap = self.info_gap.clone();
         let attachments = self.attachments.clone();
         let diagnostics = self.diagnostics.clone();
         let now = self.clock.now();
@@ -710,7 +703,6 @@ impl PreQueueService {
             let emb_ref = emb_slot.0.as_ref().expect("embedder present");
             let report = enrich_percept_with_embedder(
                 emb_ref.as_ref(),
-                info_gap.as_ref(),
                 attachments.as_ref(),
                 &diagnostics,
                 now,
@@ -732,9 +724,6 @@ impl PreQueueService {
                     "gateway.embedder",
                     &reason,
                 );
-                if let Some(head) = &self.info_gap {
-                    percept.dialogue_act_gap = Some(head.neutral_prior_score() as f32);
-                }
                 PreQueueEnrichReport {
                     embedded_tag: None,
                     dialogue_act_gap: percept.dialogue_act_gap,
@@ -751,9 +740,6 @@ impl PreQueueService {
                     "gateway.embedder",
                     &reason,
                 );
-                if let Some(head) = &self.info_gap {
-                    percept.dialogue_act_gap = Some(head.neutral_prior_score() as f32);
-                }
                 PreQueueEnrichReport {
                     embedded_tag: None,
                     dialogue_act_gap: percept.dialogue_act_gap,
@@ -785,7 +771,6 @@ impl PreQueueIndexSeam for PreQueueService {
 
 fn enrich_percept_with_embedder(
     embedder: &dyn Embedder,
-    info_gap: Option<&InfoGapClassifier>,
     attachments: Option<&Arc<Mutex<AttachmentStore>>>,
     diagnostics: &DiagnosticSink,
     now: Time,
@@ -866,24 +851,6 @@ fn enrich_percept_with_embedder(
                     degraded_reason = Some(msg);
                 }
             }
-        }
-    }
-
-    // 2. Frozen A-14 `dialogue_act_gap` scoring (`t_clf`, falling back to neutral prior on None/error).
-    if let Some(head) = info_gap {
-        if let Some(ref text) = text_opt {
-            let eval = head.score_with_embedder(text.as_str(), embedder);
-            percept.dialogue_act_gap = Some(eval.score as f32);
-            if !eval.used_vector
-                && let Some(reason) = &eval.fallback_reason
-                && embedder.model_ver().is_some()
-                && degraded_reason.is_none()
-            {
-                diagnostics.log(now, LogLevel::Warn, "gateway.embedder", reason);
-                degraded_reason = Some(reason.clone());
-            }
-        } else {
-            percept.dialogue_act_gap = Some(head.neutral_prior_score() as f32);
         }
     }
 
@@ -1019,7 +986,7 @@ mod envelope_embed_tests {
                 br#"{"type":"text","message_id":"M1","text":"kopi tubruk Bandung"}"#,
             ),
         );
-        let _ = enrich_percept_with_embedder(&emb, None, None, &diag, Time::from_millis(1000), &mut percept);
+        let _ = enrich_percept_with_embedder(&emb, None, &diag, Time::from_millis(1000), &mut percept);
         assert_eq!(seen.lock_unpoisoned("seen").as_slice(), ["kopi tubruk Bandung"]);
     }
 }

@@ -81,60 +81,6 @@ impl CoreState {
                 self.recalibration_pending = true;
             }
         }
-        Some(EventDetail::AdaptFeedbackApplied {
-            place,
-            arm,
-            reward,
-            is_delayed_one_sided,
-            context_hint,
-            source_taint,
-        }) => {
-            let adapt_cfg = self.effective_adapt_config();
-            if adapt_cfg.online_adaptation
-                && !(*source_taint == Taint::Untrusted
-                    && (*reward < 0.0 || *is_delayed_one_sided))
-            {
-                let st = self.place_adapt.entry(place.clone()).or_default();
-                st.record_feedback_at(
-                    AdaptFeedback {
-                        arm: *arm,
-                        reward: *reward,
-                        is_delayed_one_sided: *is_delayed_one_sided,
-                        context_hint: *context_hint,
-                    },
-                    &adapt_cfg,
-                    Some(record.timestamp_ms),
-                    *source_taint,
-                );
-            }
-        }
-        Some(EventDetail::SynapticFeedbackApplied {
-            place,
-            arm,
-            reward,
-            is_delayed_one_sided,
-            context_features,
-            context_hint,
-            source_taint,
-        }) => {
-            let adapt_cfg = self.effective_adapt_config();
-            if adapt_cfg.online_adaptation
-                && !(*source_taint == Taint::Untrusted
-                    && (*reward < 0.0 || *is_delayed_one_sided))
-            {
-                let st = self.place_adapt.entry(place.clone()).or_default();
-                st.record_synaptic_feedback_at(
-                    *arm,
-                    *reward,
-                    *is_delayed_one_sided,
-                    context_features,
-                    *context_hint,
-                    &adapt_cfg,
-                    Some(record.timestamp_ms),
-                    *source_taint,
-                );
-            }
-        }
         _ => {}
         }
     }

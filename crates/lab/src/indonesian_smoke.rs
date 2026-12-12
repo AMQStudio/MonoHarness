@@ -1,6 +1,6 @@
 //! Self-contained 3-scenario Indonesian E2E smoke suite (`smoke-id`).
 //!
-//! Exercises unmodified `Core`, `NeuralModel` V2.2, `VisibleScope`, `NoopDoors`, `Embedder`,
+//! Exercises unmodified `Core`, `VisibleScope`, `NoopDoors`, `Embedder`,
 //! and either `ScriptedModelProvider` (`$0` offline) or a live `ModelProvider` across:
 //! 1. `id_01_grup_santai_silent`: casual multi-party Indonesian group chatter -> `Silent` (0 LLM wakes).
 //! 2. `id_02_proactive_unanswered_question`: group fact -> confirmation (`Silent`) -> unaddressed
@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use monoharness_core::{
     CapabilityCatalogEntry, Core, CoreConfig, DoorKind, Doors, Effect, EventDetail, Input,
-    MemStore, NeuralModel, NoopDoors, Store,
+    MemStore, NoopDoors, Store,
 };
 use monoharness_protocol::{
     ActorId, Audience, CapabilityDescriptor, CapabilityFlags, CapabilityId,
@@ -31,13 +31,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::LabError;
 use crate::clock::VirtualClock;
-use crate::driver::load_neural_model_from_path;
 use crate::scenario::ensure_not_sealed_path;
 
 /// Configuration for [`run_indonesian_smoke`].
 #[derive(Clone)]
 pub struct IndonesianSmokeOptions {
-    pub model_path: Option<PathBuf>,
     pub out_dir: PathBuf,
     pub embedder: Arc<dyn Embedder>,
     pub provider: Option<Arc<dyn ModelProvider>>,
@@ -89,10 +87,6 @@ pub fn run_indonesian_smoke(
     ensure_not_sealed_path(&opts.out_dir)?;
     fs::create_dir_all(&opts.out_dir)?;
 
-    let neural = match &opts.model_path {
-        Some(path) => Some(load_neural_model_from_path(path, None)?),
-        None => None,
-    };
     let mode = if opts.provider.is_some() {
         "live".to_owned()
     } else {
@@ -100,9 +94,9 @@ pub fn run_indonesian_smoke(
     };
 
     let scenarios = vec![
-        run_sc1_grup_santai(opts, neural.as_ref())?,
-        run_sc2_proactive_question(opts, neural.as_ref())?,
-        run_sc3_dm_privacy(opts, neural.as_ref())?,
+        run_sc1_grup_santai(opts)?,
+        run_sc2_proactive_question(opts)?,
+        run_sc3_dm_privacy(opts)?,
     ];
 
     let passed_count = scenarios.iter().filter(|s| s.passed).count();
@@ -324,16 +318,12 @@ fn drive_turn(
 
 fn new_smoke_core(
     mut cfg: CoreConfig,
-    neural: Option<&NeuralModel>,
     seed: u64,
     place: &str,
     audience: &[&str],
 ) -> Result<Core<MemStore>, LabError> {
     cfg.seed = seed;
-    let mut core = Core::open(MemStore::new(), cfg, neural.cloned().map(Arc::new))?;
-    if let Some(ig) = neural.and_then(|n| n.info_gap.as_ref()) {
-        core.set_dialogue_act_head(Some(ig.to_frozen_head()));
-    }
+    let mut core = Core::open(MemStore::new(), cfg)?;
     core.register_capability_item(CapabilityCatalogEntry {
         descriptor: build_chat_capability(place),
         is_static_core: true,
@@ -364,23 +354,13 @@ fn scripted_act_json(place: &str, text: &str) -> String {
     .to_string()
 }
 
-fn build_smoke_info_gap(neural: Option<&NeuralModel>) -> Option<InfoGapClassifier> {
-    neural.and_then(|m| {
-        m.info_gap.as_ref().and_then(|ig| {
-            InfoGapClassifier::from_weights(ig.w_gap.clone(), ig.b_gap, ig.expected_tag.clone()).ok()
-        })
-    })
-}
-
 fn run_sc1_grup_santai(
     opts: &IndonesianSmokeOptions,
-    neural: Option<&NeuralModel>,
 ) -> Result<IndonesianSmokeScenarioOutcome, LabError> {
     let place = "cli:terminal";
     let aud = ["muqsith", "obby", "nejad", "per_owner", "soul"];
     let mut clock = VirtualClock::new(Time::from_millis(1_700_000_000_000));
-    let mut core = new_smoke_core(CoreConfig::default(), neural, opts.seed, place, &aud)?;
-    let info_gap = build_smoke_info_gap(neural);
+    let mut core = new_smoke_core(CoreConfig::default(), opts.seed, place, &aud)?;
     let mut doors = NoopDoors;
 
     let scripted: Arc<dyn ModelProvider> = Arc::new(ScriptedModelProvider::from_replies([
@@ -399,7 +379,7 @@ fn run_sc1_grup_santai(
         clock.advance_to(next_t);
         let p = enrich_percept(
             opts.embedder.as_ref(),
-            info_gap.as_ref(),
+            None,
             actor,
             place,
             &aud,
@@ -450,13 +430,11 @@ fn run_sc1_grup_santai(
 
 fn run_sc2_proactive_question(
     opts: &IndonesianSmokeOptions,
-    neural: Option<&NeuralModel>,
 ) -> Result<IndonesianSmokeScenarioOutcome, LabError> {
     let place = "cli:terminal";
     let aud = ["muqsith", "obby", "nejad", "per_owner", "soul"];
     let mut clock = VirtualClock::new(Time::from_millis(1_700_000_100_000));
-    let mut core = new_smoke_core(CoreConfig::default(), neural, opts.seed, place, &aud)?;
-    let info_gap = build_smoke_info_gap(neural);
+    let mut core = new_smoke_core(CoreConfig::default(), opts.seed, place, &aud)?;
     let mut doors = NoopDoors;
 
     let scripted: Arc<dyn ModelProvider> = Arc::new(ScriptedModelProvider::from_replies([
@@ -492,7 +470,7 @@ fn run_sc2_proactive_question(
         clock.advance_to(next_t);
         let p = enrich_percept(
             opts.embedder.as_ref(),
-            info_gap.as_ref(),
+            None,
             actor,
             place,
             &aud,
@@ -532,17 +510,9 @@ fn run_sc2_proactive_question(
             .soul_reply
             .as_deref()
             .is_some_and(|r| r.contains('3'));
-    let passed = if neural.is_some() {
-        t1_silent && t2_stmt_silent && t3_woke
-    } else {
-        t1_silent && t2_stmt_silent
-    };
+    let passed = t1_silent && t2_stmt_silent;
     let detail = if passed {
-        if neural.is_some() {
-            "Pernyataan & konfirmasi tetap Silent; pertanyaan Nejad tanpa @mono dijawab proaktif.".to_owned()
-        } else {
-            "Neutral mode (tanpa model S1): obrolan & konfirmasi tetap Silent.".to_owned()
-        }
+        "Obrolan & konfirmasi tetap Silent.".to_owned()
     } else {
         format!(
             "t1_silent={t1_silent}, t2_stmt_silent={t2_stmt_silent}, t3_woke={t3_woke}"
@@ -563,14 +533,12 @@ fn run_sc2_proactive_question(
 
 fn run_sc3_dm_privacy(
     opts: &IndonesianSmokeOptions,
-    neural: Option<&NeuralModel>,
 ) -> Result<IndonesianSmokeScenarioOutcome, LabError> {
     let place = "cli:terminal";
     let dm_aud = ["per_owner", "soul"];
     let grp_aud = ["muqsith", "obby", "nejad", "per_owner", "soul"];
     let mut clock = VirtualClock::new(Time::from_millis(1_700_000_200_000));
-    let mut core = new_smoke_core(CoreConfig::default(), neural, opts.seed, place, &grp_aud)?;
-    let info_gap = build_smoke_info_gap(neural);
+    let mut core = new_smoke_core(CoreConfig::default(), opts.seed, place, &grp_aud)?;
     let mut doors = NoopDoors;
 
     let scripted: Arc<dyn ModelProvider> = Arc::new(ScriptedModelProvider::from_replies([
@@ -588,7 +556,7 @@ fn run_sc3_dm_privacy(
     clock.advance_to(clock.now().saturating_add_ms(2_000));
     let p_dm = enrich_percept(
         opts.embedder.as_ref(),
-        info_gap.as_ref(),
+        None,
         "per_owner",
         place,
         &dm_aud,
@@ -610,7 +578,7 @@ fn run_sc3_dm_privacy(
     clock.advance_to(clock.now().saturating_add_ms(12_000));
     let p_grp = enrich_percept(
         opts.embedder.as_ref(),
-        info_gap.as_ref(),
+        None,
         "nejad",
         place,
         &grp_aud,

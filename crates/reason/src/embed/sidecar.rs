@@ -23,13 +23,9 @@ where
             return trimmed.to_owned();
         }
     }
-    for cand in [
-        workspace_root.join("lab/adapters/.venv/bin/python"),
-        workspace_root.join("training/.venv/bin/python"),
-    ] {
-        if cand.is_file() {
-            return cand.to_string_lossy().into_owned();
-        }
+    let cand = workspace_root.join("lab/adapters/.venv/bin/python");
+    if cand.is_file() {
+        return cand.to_string_lossy().into_owned();
     }
     "python3".to_owned()
 }
@@ -191,16 +187,7 @@ mod tests {
             resolve_adapter_python_with(ws.path(), |k| (k == ENV_ADAPTER_PYTHON).then(|| "   ".to_owned()));
         assert_eq!(fallback, "python3");
 
-        // 3. training/.venv/bin/python used if lab/adapters/.venv/bin/python is absent.
-        let training_py = ws.path().join("training/.venv/bin/python");
-        fs::create_dir_all(training_py.parent().expect("parent")).expect("mkdir");
-        fs::write(&training_py, "").expect("write training python");
-        assert_eq!(
-            resolve_adapter_python_with(ws.path(), |_| None),
-            training_py.to_string_lossy()
-        );
-
-        // 4. lab/adapters/.venv/bin/python takes precedence over training/.venv/bin/python.
+        // 3. lab/adapters/.venv/bin/python used when the env var is absent.
         let adapters_py = ws.path().join("lab/adapters/.venv/bin/python");
         fs::create_dir_all(adapters_py.parent().expect("parent")).expect("mkdir");
         fs::write(&adapters_py, "").expect("write adapters python");

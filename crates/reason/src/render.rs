@@ -202,7 +202,6 @@ fn sanitize_single_line(s: &str) -> String {
 #[must_use]
 pub fn self_guide_section_line(stable_id: &str) -> &'static str {
     match stable_id {
-        "neural_controller" => "- neural_controller: unified turn gate and recurrent memory",
         "visible_scope" => "- visible_scope: strict audience and place isolation",
         "commitment_and_recall" => "- commitment_and_recall: commitments and memory recall",
         "agency_and_grounding" => "- agency_and_grounding: self-effect check and outcome grounding",
@@ -224,22 +223,6 @@ pub fn render_self_guide(guide: &CoreSelfSnapshot, valve: Option<&ValveSelfSnaps
         "protocol: v{}.{}",
         guide.protocol_version.major, guide.protocol_version.minor
     );
-    let _ = write!(
-        out,
-        "neural: mode={}",
-        if guide.neural_active {
-            "active"
-        } else {
-            "fallback"
-        }
-    );
-    if let Some(prefix) = &guide.model_blake3_prefix {
-        let _ = write!(out, " model={}", sanitize_single_line(prefix));
-    }
-    if guide.online_adaptation {
-        out.push_str(" adapt=on");
-    }
-    out.push('\n');
 
     if let Some(v) = valve {
         let mode = v.valve_mode.trim();

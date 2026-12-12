@@ -546,8 +546,6 @@ fn virtual_clock_runs_30_days_in_milliseconds_without_sleeping() {
             expected_present: true,
         }],
         core_config: None,
-        model_path: None,
-        online_adaptation: None,
         cost_guard: None,
         annotations: Default::default(),
     };
@@ -712,8 +710,6 @@ fn slow_scripted_model_lets_earlier_events_be_appraised_first_and_runs_waist2_de
             },
         ],
         core_config: None,
-        model_path: None,
-        online_adaptation: None,
         cost_guard: None,
         annotations: Default::default(),
     };
@@ -791,8 +787,6 @@ fn deterministic_double_run_produces_identical_serialized_logs_and_postcard_roun
         }],
         checks: Vec::new(),
         core_config: None,
-        model_path: None,
-        online_adaptation: None,
         cost_guard: None,
         annotations: Default::default(),
     };
@@ -856,8 +850,6 @@ fn lab_cli_json_stdout_is_pure_json_and_errors_exit_nonzero_on_stderr() {
             expected_present: false,
         }],
         core_config: None,
-        model_path: None,
-        online_adaptation: None,
         cost_guard: None,
         annotations: Default::default(),
     };
@@ -940,8 +932,6 @@ fn sealed_set_redacts_checks_and_cost_guard_refuses_over_budget_wakes() {
             expected_present: true,
         }],
         core_config: None,
-        model_path: None,
-        online_adaptation: None,
         cost_guard: Some(monoharness_lab::CostGuardConfig {
             max_tokens: Some(0),
             max_chain_wakes: None,

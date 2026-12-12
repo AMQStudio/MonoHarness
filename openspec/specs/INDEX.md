@@ -1,18 +1,16 @@
 # OpenSpec Domain Index (Phase A — Non-Breaking)
 
-This index organizes all **56** active specifications under `openspec/specs/` into **7 canonical domains** without renaming or moving existing spec directories while active changes still reference legacy capability paths. Physical folder consolidation (Phase B) will follow once remaining active changes archive.
+This index organizes all **54** active specifications under `openspec/specs/` into **7 canonical domains** without renaming or moving existing spec directories while active changes still reference legacy capability paths. Physical folder consolidation (Phase B) will follow once remaining active changes archive.
 
-**Total specs indexed:** `6 + 4 + 8 + 5 + 5 + 25 + 3 = 56`
+**Total specs indexed:** `4 + 4 + 8 + 5 + 5 + 25 + 3 = 54`
 
 ---
 
-## 1. `core-loop-and-memory` (6)
-Core event loop, replay/state transitions, chronological context assembly, neural controller, and active-inference memory consolidation.
+## 1. `core-loop-and-memory` (4)
+Core event loop, replay/state transitions, chronological context assembly, and active-inference memory consolidation.
 
 - [`slim-core-harness`](slim-core-harness/spec.md)
 - [`context-chronological-recall-and-hygiene`](context-chronological-recall-and-hygiene/spec.md)
-- [`neural-controller`](neural-controller/spec.md)
-- [`neural-training-pipeline`](neural-training-pipeline/spec.md)
 - [`proactive-group-embed-s1`](proactive-group-embed-s1/spec.md)
 - [`v3-synaptic-active-inference`](v3-synaptic-active-inference/spec.md)
 

@@ -5,8 +5,6 @@ use core::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::neural::{AdaptConfig, NeuralError};
-
 /// Current supported `CoreConfig` schema version.
 pub const CURRENT_CORE_CONFIG_VERSION: u16 = 1;
 
@@ -21,7 +19,6 @@ pub enum ConfigError {
         field: &'static str,
         detail: String,
     },
-    InvalidAdapt(NeuralError),
     Parse(String),
 }
 
@@ -38,19 +35,12 @@ impl fmt::Display for ConfigError {
             Self::OutOfRange { field, detail } => {
                 write!(f, "invalid core config '{field}': {detail}")
             }
-            Self::InvalidAdapt(err) => write!(f, "invalid core adapt config: {err}"),
             Self::Parse(msg) => write!(f, "failed to parse core config: {msg}"),
         }
     }
 }
 
 impl std::error::Error for ConfigError {}
-
-impl From<NeuralError> for ConfigError {
-    fn from(err: NeuralError) -> Self {
-        Self::InvalidAdapt(err)
-    }
-}
 
 /// Compact V2 deterministic structural & safety configuration (`~23` operational fields).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -74,16 +64,6 @@ pub struct CoreConfig {
     pub backlog_gap_ms: u64,
     /// Hard maximum wait patience horizon in ms (`> 0.0`).
     pub max_wait_ms: f32,
-    /// When `true`, sample `gate_4` via `SeededRng` instead of deterministic argmax.
-    pub stochastic_gate_sampling: bool,
-    /// Debug toggle controlling bounded per-place Warm-Start UCB online adaptation.
-    pub online_adaptation: bool,
-    /// Bounded adaptation equalizer hyperparameters.
-    pub adapt: AdaptConfig,
-    /// Optional `.safetensors` model path metadata (IO happens strictly outside `monoharness-core`).
-    pub model_path: Option<String>,
-    /// Optional expected `BLAKE3` digest for the configured `.safetensors` artifact.
-    pub expected_blake3: Option<[u8; 32]>,
     /// Context plan hard byte budget (`> 0`).
     pub max_context_bytes: usize,
     /// Maximum recalled memory items per query (`> 0`).
@@ -118,11 +98,6 @@ impl Default for CoreConfig {
             max_backlog_chunks_per_wake: 4,
             backlog_gap_ms: 60_000,
             max_wait_ms: 30_000.0,
-            stochastic_gate_sampling: false,
-            online_adaptation: true,
-            adapt: AdaptConfig::default(),
-            model_path: None,
-            expected_blake3: None,
             max_context_bytes: 32_768,
             max_recalled_memories: 16,
             recall_vector_top_k: 40,
@@ -138,15 +113,6 @@ impl Default for CoreConfig {
 }
 
 impl CoreConfig {
-    /// Returns effective [`AdaptConfig`] synchronized with `self.online_adaptation`.
-    #[must_use]
-    pub fn effective_adapt_config(&self) -> AdaptConfig {
-        AdaptConfig {
-            online_adaptation: self.online_adaptation && self.adapt.online_adaptation,
-            ..self.adapt
-        }
-    }
-
     /// Validates all operational bounds, failing loudly without silent clamping.
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.format_version == 0 || self.format_version > CURRENT_CORE_CONFIG_VERSION {
@@ -197,7 +163,6 @@ impl CoreConfig {
                 detail: "must be finite and > 0.0".to_owned(),
             });
         }
-        self.adapt.validate()?;
         if self.max_context_bytes == 0 {
             return Err(ConfigError::OutOfRange {
                 field: "max_context_bytes",
@@ -310,11 +275,5 @@ mod tests {
             })
         ));
 
-        let mut bad_adapt = CoreConfig::default();
-        bad_adapt.adapt.max_adapt_delta = -0.5;
-        assert!(matches!(
-            bad_adapt.validate(),
-            Err(ConfigError::InvalidAdapt(_))
-        ));
     }
 }

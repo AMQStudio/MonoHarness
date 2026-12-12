@@ -77,12 +77,9 @@ fn sample_plan(with_guide: bool, with_valve: Option<ValveSelfSnapshot>) -> Conte
         Audience::new([ActorId::new("soul"), ActorId::new("alice")]),
         Some(PlaceId::new("room:main")),
     );
-    let digest = [0xAB_u8; 32];
     let self_guide_snapshot = if with_guide {
         Some(CoreSelfSnapshot::build(
             CURRENT_PROTOCOL_VERSION,
-            Some(&digest),
-            true,
             &scope,
             AutoRecallTriggerState::default(),
             Vec::new(),
@@ -248,7 +245,6 @@ fn sample_plan(with_guide: bool, with_valve: Option<ValveSelfSnapshot>) -> Conte
         dropped_items: Vec::new(),
         static_prefix_digest: [0u8; 32],
         valve_self_snapshot: with_valve,
-        ..ContextPlan::default()
     };
     plan.refresh_static_prefix_digest();
     plan
@@ -348,7 +344,7 @@ fn tight_budget_core_plan_keeps_slot0_anchor_overdue_commitment_and_trigger() {
         seed: 7,
         ..CoreConfig::default()
     };
-    let mut core = Core::open(MemStore::new(), cfg, None).expect("open core");
+    let mut core = Core::open(MemStore::new(), cfg).expect("open core");
     let mut doors = NoopDoors;
 
     core.step(
@@ -601,7 +597,7 @@ fn self_guide_zero_drift_parity_baseline_and_single_switch_flip_for_all_22_mecha
         "neutral self_mechanics_guide=false must reproduce baseline prompt byte-for-byte"
     );
 
-    // 2. Neural mode & V2 self-guide sections render deterministically without touching dynamic_context.
+    // 2. V2 self-guide sections render deterministically without touching dynamic_context.
     let all_on_plan = sample_plan(true, None);
     let all_on_rendered = render_context_plan(&all_on_plan);
     let guide_str = all_on_rendered.self_guide.as_deref().expect("guide");
@@ -620,15 +616,13 @@ fn self_guide_zero_drift_parity_baseline_and_single_switch_flip_for_all_22_mecha
     let mut fallback_plan = all_on_plan.clone();
     fallback_plan.sections.self_guide_snapshot = Some(CoreSelfSnapshot::build(
         CURRENT_PROTOCOL_VERSION,
-        None,
-        false,
         &scope,
         AutoRecallTriggerState::default(),
         Vec::new(),
     ));
     let fallback_rendered = render_context_plan(&fallback_plan);
     assert_eq!(all_on_rendered.dynamic_context, fallback_rendered.dynamic_context);
-    assert!(fallback_rendered.self_guide.as_deref().unwrap().contains("neural: mode=fallback"));
+    assert_eq!(fallback_rendered.self_guide, all_on_rendered.self_guide);
 }
 
 #[test]
@@ -640,9 +634,6 @@ fn disabled_valve_rules_disappear_immediately_on_next_render() {
     };
     let guide = CoreSelfSnapshot {
         protocol_version: CURRENT_PROTOCOL_VERSION,
-        neural_active: false,
-        model_blake3_prefix: None,
-        online_adaptation: false,
         visible_scope_summary: scope_summary,
         auto_recall_state: AutoRecallTriggerState::default(),
         recent_receipt_cues: Vec::new(),
@@ -968,7 +959,6 @@ fn scripted_and_mock_openai_providers_consume_rendered_context_plan_identically(
             self_guide_enabled: true,
             ..CoreConfig::default()
         },
-        None,
     )
     .expect("open core");
     let mut doors = NoopDoors;
@@ -1163,7 +1153,7 @@ fn render_contract_reason_classify_and_consolidate_all_carry_trigger_and_capabil
         values: vals.to_vec(),
     };
 
-    let mut core = Core::open(MemStore::new(), CoreConfig::default(), None).unwrap();
+    let mut core = Core::open(MemStore::new(), CoreConfig::default()).unwrap();
     let mut doors = NoopDoors;
 
     core.step(

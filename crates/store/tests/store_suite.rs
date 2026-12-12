@@ -386,7 +386,7 @@ fn snapshot_round_trip_and_corruption_detection_with_core_open() {
 
     {
         let store = SegmentedStore::open(cfg.clone()).unwrap();
-        let mut core = Core::open(store, CoreConfig::default(), None).unwrap();
+        let mut core = Core::open(store, CoreConfig::default()).unwrap();
 
         let p1 = Percept::minimal(
             ActorId::new("alice"),
@@ -423,7 +423,7 @@ fn snapshot_round_trip_and_corruption_detection_with_core_open() {
 
     // Reopen via Core::open: loads snapshot and replays only tail events after cursor.
     let reopened_store = SegmentedStore::open(cfg.clone()).unwrap();
-    let core2 = Core::open(reopened_store, CoreConfig::default(), None).unwrap();
+    let core2 = Core::open(reopened_store, CoreConfig::default()).unwrap();
     let report = core2.recovery_report();
     assert!(report.snapshot_cursor.is_some());
     assert!(report.replayed_events >= 2);
@@ -442,7 +442,7 @@ fn snapshot_round_trip_and_corruption_detection_with_core_open() {
     }
 
     let corrupted_store = SegmentedStore::open(cfg).unwrap();
-    let err = Core::open(corrupted_store, CoreConfig::default(), None).unwrap_err();
+    let err = Core::open(corrupted_store, CoreConfig::default()).unwrap_err();
     match err {
         CoreError::Store(StoreError::SnapshotCorrupted { snapshot_id, .. })
         | CoreError::SnapshotChecksumMismatch { snapshot_id, .. } => {
@@ -576,12 +576,11 @@ fn hard_forget_scrubs_all_files_zero_residue_and_no_resurrection() {
         &store,
         store.latest_checkpoint().unwrap().as_ref(),
         ReplayMode::Pinned,
-        None,
     )
     .unwrap();
     assert!(replay_rep.is_exact());
 
-    let core = Core::open(store, CoreConfig::default(), None).unwrap();
+    let core = Core::open(store, CoreConfig::default()).unwrap();
     assert_eq!(core.state().epoch, 1);
     assert!(core.store().get(id_secret_in_shard).unwrap().is_none());
     assert!(core.store().get(id_secret_in_hot).unwrap().is_none());
@@ -808,11 +807,10 @@ fn hard_forget_never_erases_config_loaded_and_post_erasure_replay_uses_recorded_
 
     let cfg_b = CoreConfig {
         seed: 77,
-        stochastic_gate_sampling: false,
         ..CoreConfig::default()
     };
 
-    let mut core = Core::open(store, cfg_b.clone(), None).unwrap();
+    let mut core = Core::open(store, cfg_b.clone()).unwrap();
     let mut p_secret = Percept::minimal(
         ActorId::new("alice"),
         PlaceId::new("room:secret"),
@@ -860,7 +858,7 @@ fn hard_forget_never_erases_config_loaded_and_post_erasure_replay_uses_recorded_
         "config_loaded must survive hard_forget"
     );
 
-    let mut core_post = Core::open(store, cfg_b, None).unwrap();
+    let mut core_post = Core::open(store, cfg_b).unwrap();
     assert_eq!(
         core_post
             .store()
@@ -893,14 +891,13 @@ fn hard_forget_never_erases_config_loaded_and_post_erasure_replay_uses_recorded_
         core_post.store(),
         core_post.store().latest_checkpoint().unwrap().as_ref(),
         ReplayMode::Pinned,
-        None,
     )
     .unwrap();
     assert!(rep.is_exact(), "divergence: {:?}", rep.mismatches);
     assert_eq!(rep.verified_decisions, 1);
 
     let full_rep =
-        replay_from_checkpoint(core_post.store(), None, ReplayMode::Pinned, None).unwrap();
+        replay_from_checkpoint(core_post.store(), None, ReplayMode::Pinned).unwrap();
     assert!(
         full_rep.is_exact(),
         "full replay divergence: {:?}",
@@ -915,7 +912,7 @@ fn e2e_core_step_auto_indexes_vectors_paraphrase_recall_and_backfill_on_reopen()
     let dir = TempDir::new().unwrap();
     let store_cfg = StoreConfig::new(dir.path());
     let store = SegmentedStore::open(store_cfg.clone()).unwrap();
-    let mut core = Core::open(store, CoreConfig::default(), None).unwrap();
+    let mut core = Core::open(store, CoreConfig::default()).unwrap();
     let mut doors = NoopDoors;
 
     let emb_tag = tag("embeddinggemma-2", 256, "t_d");
@@ -1137,7 +1134,7 @@ fn e2e_core_step_auto_indexes_vectors_paraphrase_recall_and_backfill_on_reopen()
     drop(core);
 
     let reopened_store = SegmentedStore::open(store_cfg.clone()).unwrap();
-    let mut reopened_core = Core::open(reopened_store, CoreConfig::default(), None).unwrap();
+    let mut reopened_core = Core::open(reopened_store, CoreConfig::default()).unwrap();
 
     let post_backfill_hits = reopened_core
         .store()
@@ -1195,7 +1192,7 @@ fn e2e_segmented_store_recall_respects_vector_top_k_at_1000_memories() {
         recall_vector_top_k: 40,
         ..CoreConfig::default()
     };
-    let mut core = Core::open(store, cfg, None).unwrap();
+    let mut core = Core::open(store, cfg).unwrap();
     let mut doors = NoopDoors;
 
     let emb_tag = tag("embeddinggemma-2", 16, "t_d");

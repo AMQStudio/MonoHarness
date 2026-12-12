@@ -3,8 +3,6 @@
 //! Performs zero filesystem, clock, network, or paid-model IO, running exclusively over
 //! [`Core`], [`MemStore`], [`CoreConfig`], and deterministic seeded inputs.
 
-use std::sync::Arc;
-
 use monoharness_protocol::{
     ActorId, Audience, BodyId, BodyState, BodyStatus, CapabilityDescriptor, CapabilityFlags,
     CapabilityId, CapabilitySchemaHash, EventId, OpaquePayload, Percept, PlaceId, Receipt,
@@ -16,18 +14,16 @@ use crate::config::CoreConfig;
 use crate::context::{CoreSelfCard, SourceLedgerCard};
 use crate::event::{DecisionOutcome, EventDetail};
 use crate::mem_store::MemStore;
-use crate::neural::NeuralModel;
 use crate::ports::{ContextPlan, DoorDecision, Doors, Store};
 use crate::{Core, CoreError, Effect, Input, ReplayMode};
 
-/// Summary of one neutral-fallback single-loop verification run (`model = None`).
+/// Summary of one neutral-fallback single-loop verification run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TckNeutralRunReport {
     pub stable_id: String,
     pub total_events: usize,
     pub decision_count: usize,
     pub replay_ok: bool,
-    pub adapt_state_untouched_when_disabled: bool,
 }
 
 /// Captures [`Doors::context`] context plan cards while permitting all traffic for TCK assertions.
@@ -56,8 +52,6 @@ impl Doors for TckRecordingDoors {
 pub struct TckDecisionDump {
     pub total_events: usize,
     pub last_decision: Option<DecisionOutcome>,
-    pub place_memory_count: usize,
-    pub place_adapt_count: usize,
     pub self_card: CoreSelfCard,
     pub lesson_count: usize,
     pub procedure_count: usize,
@@ -73,8 +67,6 @@ pub struct HardForgetAudit {
     pub surviving_ledger_cards: usize,
     pub surviving_skill_lessons: usize,
     pub surviving_procedures: usize,
-    #[serde(default)]
-    pub surviving_actor_memory: usize,
     pub epoch_frozen: bool,
 }
 
@@ -86,7 +78,6 @@ impl HardForgetAudit {
             && self.surviving_ledger_cards == 0
             && self.surviving_skill_lessons == 0
             && self.surviving_procedures == 0
-            && self.surviving_actor_memory == 0
             && self.epoch_frozen
     }
 }
@@ -99,8 +90,8 @@ pub struct TckHarness {
 
 impl TckHarness {
     /// Opens a deterministic V2 harness over `MemStore`.
-    pub fn open(config: CoreConfig, model: Option<Arc<NeuralModel>>) -> Result<Self, CoreError> {
-        let core = Core::open(MemStore::new(), config, model)?;
+    pub fn open(config: CoreConfig) -> Result<Self, CoreError> {
+        let core = Core::open(MemStore::new(), config)?;
         Ok(Self {
             core,
             doors: TckRecordingDoors::default(),
@@ -220,8 +211,6 @@ impl TckHarness {
         Ok(TckDecisionDump {
             total_events: events.len(),
             last_decision,
-            place_memory_count: self.core.state().place_memory.len(),
-            place_adapt_count: self.core.state().place_adapt.len(),
             self_card: self.core.state().build_self_card(),
             lesson_count: self.core.state().skill_book.lessons.len(),
             procedure_count: self.core.state().skill_book.procedures.len(),
@@ -240,11 +229,10 @@ impl TckHarness {
     }
 }
 
-/// Runs a deterministic V2 single-loop neutral fallback (`model = None`) probe.
+/// Runs a deterministic V2 single-loop neutral fallback probe.
 pub fn run_neutral_fallback_probe(config: &CoreConfig) -> Result<TckNeutralRunReport, CoreError> {
-    let mut cfg = config.clone();
-    cfg.online_adaptation = false;
-    let mut h = TckHarness::open(cfg, None)?;
+    let cfg = config.clone();
+    let mut h = TckHarness::open(cfg)?;
     h.register_default_body("chat.speak", "blake3:tck0", 500)?;
     let _ = h.inject_percept("alice", "room:tck", &["alice", "soul"], 1_000, None)?;
     let _ = h.inject_percept("alice", "room:tck", &["alice", "soul"], 2_000, None)?;
@@ -257,14 +245,12 @@ pub fn run_neutral_fallback_probe(config: &CoreConfig) -> Result<TckNeutralRunRe
         .filter(|e| matches!(&e.detail, Some(EventDetail::Decision { .. })))
         .count();
     let replay_report = h.core.replay_verify(ReplayMode::Pinned)?;
-    let adapt_state_untouched_when_disabled = h.core.state().place_adapt.is_empty();
 
     Ok(TckNeutralRunReport {
         stable_id: "neutral_fallback".to_owned(),
         total_events: events.len(),
         decision_count,
         replay_ok: replay_report.is_exact(),
-        adapt_state_untouched_when_disabled,
     })
 }
 
@@ -311,11 +297,6 @@ pub fn verify_hard_forget_erasure(
             .procedures
             .values()
             .filter(|p| p.actors.contains(target_actor) || p.audience.contains(target_actor))
-            .count(),
-        surviving_actor_memory: st
-            .actor_memory
-            .keys()
-            .filter(|(_, _, actor)| actor == target_actor)
             .count(),
         epoch_frozen: st.epoch > 0,
     })

@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use monoharness_core::{EventDetail, EventRecord, MemStore, ReplayMode, Store};
+use monoharness_core::{EventRecord, MemStore, ReplayMode, Store};
 use monoharness_protocol::{ActorId, Audience, PlaceId};
 use serde::Serialize;
 
@@ -18,10 +18,7 @@ pub struct ExportLearning {
     pub export_blake3: String,
     pub log_seq: u64,
     pub state_epoch: u64,
-    pub model_blake3: String,
-    pub online_adaptation: bool,
     pub include_private: bool,
-    pub place_adapt: usize,
     pub procedures: usize,
     pub lessons: usize,
     pub beliefs: usize,
@@ -112,75 +109,17 @@ pub fn export_learning(
     if ctl.cancelled() {
         return Err("cancelled".to_owned());
     }
-    let report = monoharness_core::replay_log(&mem, ReplayMode::Unpinned, None)
+    let report = monoharness_core::replay_log(&mem, ReplayMode::Unpinned)
         .map_err(|e| format!("offline replay failed: {e}"))?;
     let state = &report.state;
     let soul_id = &state.soul_actor_id;
 
-    let model_blake3 = events
-        .iter()
-        .rev()
-        .find_map(|ev| match &ev.detail {
-            Some(EventDetail::Decision {
-                trace: Some(tr), ..
-            }) => tr.model_blake3.map(|h| monoharness_core::blake3::to_hex(&h)),
-            _ => None,
-        })
-        .unwrap_or_else(|| "none".to_owned());
-
     let place_filter = place.map(PlaceId::new);
     let mut body = String::new();
 
-    // Section 2: Per-place adaptation equalizer.
-    let mut adapt_count = 0usize;
-    body.push_str("## 2. Per-Place Adaptation Equalizer\n\n");
-    for (place, ad) in &state.place_adapt {
-        if let Some(pf) = &place_filter
-            && place != pf
-        {
-            continue;
-        }
-        let participants = state.place_participants.get(place);
-        let is_priv = place_is_private(place, participants, soul_id);
-        if is_priv && !include_private {
-            continue;
-        }
-        let aud_label = participants.map_or_else(
-            || if is_priv { "private" } else { "group" }.to_owned(),
-            |set| {
-                set.iter()
-                    .map(ActorId::as_str)
-                    .collect::<Vec<_>>()
-                    .join(",")
-            },
-        );
-        let _ = writeln!(
-            body,
-            "- **place={}** audience=[{}] logit_offsets=[{:.4}, {:.4}, {:.4}, {:.4}] film_scale_deltas=[{:.4}, {:.4}] film_shift_deltas=[{:.4}, {:.4}] arm_pulls={:?} last_updated_ms={}",
-            place.as_str(),
-            aud_label,
-            ad.logit_offsets[0],
-            ad.logit_offsets[1],
-            ad.logit_offsets[2],
-            ad.logit_offsets[3],
-            ad.film_scale_deltas[0],
-            ad.film_scale_deltas[1],
-            ad.film_shift_deltas[0],
-            ad.film_shift_deltas[1],
-            ad.arm_pulls,
-            ad.last_updated_ms
-                .map_or_else(|| "none".to_owned(), |t| t.as_millis().to_string()),
-        );
-        adapt_count += 1;
-    }
-    if adapt_count == 0 {
-        body.push_str("- none\n");
-    }
-    body.push('\n');
-
-    // Section 3: Learned procedures.
+    // Section 2: Learned procedures.
     let mut proc_count = 0usize;
-    body.push_str("## 3. Learned Procedures\n\n");
+    body.push_str("## 2. Learned Procedures\n\n");
     for (pid, proc_rec) in &state.skill_book.procedures {
         if let Some(pf) = &place_filter
             && !proc_rec.places.is_empty()
@@ -218,9 +157,9 @@ pub fn export_learning(
     }
     body.push('\n');
 
-    // Section 4: Contrastive lessons.
+    // Section 3: Contrastive lessons.
     let mut lesson_count = 0usize;
-    body.push_str("## 4. Contrastive Lessons\n\n");
+    body.push_str("## 3. Contrastive Lessons\n\n");
     for (lid, lesson) in &state.skill_book.lessons {
         if !include_private && is_private_audience(&lesson.audience, soul_id) {
             continue;
@@ -266,9 +205,9 @@ pub fn export_learning(
     }
     body.push('\n');
 
-    // Section 5: Beliefs & conventions.
+    // Section 4: Beliefs & conventions.
     let mut belief_count = 0usize;
-    body.push_str("## 5. Beliefs & Conventions\n\n");
+    body.push_str("## 4. Beliefs & Conventions\n\n");
     for (bid, belief) in &state.belief_book.beliefs {
         if belief.erased {
             continue;
@@ -330,9 +269,9 @@ pub fn export_learning(
     }
     body.push('\n');
 
-    // Section 6: Consolidated episodes & gists.
+    // Section 5: Consolidated episodes & gists.
     let mut episode_count = 0usize;
-    body.push_str("## 6. Consolidated Episodes & Gists\n\n");
+    body.push_str("## 5. Consolidated Episodes & Gists\n\n");
     for (ep_id, ep) in &state.episode_book.episodes {
         if let Some(pf) = &place_filter
             && &ep.place != pf
@@ -404,12 +343,6 @@ pub fn export_learning(
     doc.push_str("## 1. Audit & Reproducibility\n\n");
     let _ = writeln!(doc, "- `log_seq`: {}", state.last_seq.as_u64());
     let _ = writeln!(doc, "- `state_epoch`: {}", state.epoch);
-    let _ = writeln!(doc, "- `model_blake3`: {model_blake3}");
-    let _ = writeln!(
-        doc,
-        "- `online_adaptation`: {}",
-        report.active_config.online_adaptation
-    );
     let _ = writeln!(doc, "- `include_private`: {}", include_private);
     let _ = writeln!(
         doc,
@@ -424,10 +357,7 @@ pub fn export_learning(
         export_blake3,
         log_seq: state.last_seq.as_u64(),
         state_epoch: state.epoch,
-        model_blake3,
-        online_adaptation: report.active_config.online_adaptation,
         include_private,
-        place_adapt: adapt_count,
         procedures: proc_count,
         lessons: lesson_count,
         beliefs: belief_count,

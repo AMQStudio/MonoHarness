@@ -501,12 +501,12 @@ mod tests {
     fn path_rule_checks_existence() {
         assert!(
             config_patch(
-                "soul.model_path",
-                &Edit::Path("/definitely/not/here.safetensors".into())
+                "soul.core_config",
+                &Edit::Path("/definitely/not/here.json".into())
             )
             .is_err()
         );
-        assert!(config_patch("soul.model_path", &Edit::Path(String::new())).is_ok());
+        assert!(config_patch("soul.core_config", &Edit::Path(String::new())).is_ok());
     }
 
     #[test]

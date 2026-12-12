@@ -131,7 +131,7 @@ fn upcast_older_version_never_rewrites_bytes_and_newer_version_fails_loudly() {
         EventRecord::encode_with_version_for_test(EventKind::Decision, 77, EventId::new(11));
     future_store.insert_raw_record_bytes(EventId::new(11), raw_future);
 
-    let err = Core::open(future_store, CoreConfig::default(), None)
+    let err = Core::open(future_store, CoreConfig::default())
         .expect_err("future format version must fail Core::open");
     assert!(matches!(
         err,
@@ -150,7 +150,7 @@ fn upcast_older_version_never_rewrites_bytes_and_newer_version_fails_loudly() {
 
 #[test]
 fn log_seq_total_order_across_interleaved_bodies() {
-    let mut core = Core::open(MemStore::new(), CoreConfig::default(), None).expect("open");
+    let mut core = Core::open(MemStore::new(), CoreConfig::default()).expect("open");
     let mut doors = NoopDoors;
 
     // Interleave inputs from two different bodies / places.
@@ -221,7 +221,7 @@ fn log_seq_total_order_across_interleaved_bodies() {
 
 #[test]
 fn record_first_failed_append_emits_zero_effects_and_zero_dispatches() {
-    let mut core = Core::open(MemStore::new(), CoreConfig::default(), None).expect("open");
+    let mut core = Core::open(MemStore::new(), CoreConfig::default()).expect("open");
     let seq_before = core.state().last_seq;
     let len_before = core.store().len();
     core.store_mut().fail_next_append("simulated disk error");
@@ -295,7 +295,7 @@ fn three_class_queue_priority_overflow_and_single_preemption_receipt() {
     assert_eq!(CLASS_B_CAPACITY, 512);
     assert_eq!(CLASS_C_CAPACITY, 256);
 
-    let mut core = Core::open(MemStore::new(), CoreConfig::default(), None).expect("open");
+    let mut core = Core::open(MemStore::new(), CoreConfig::default()).expect("open");
     let mut doors = NoopDoors;
 
     // Enqueue a percept and dispatch an action so it becomes in-flight.
@@ -455,7 +455,7 @@ fn three_class_queue_priority_overflow_and_single_preemption_receipt() {
 
 #[test]
 fn core_open_verifies_blake3_replays_tail_and_resumes_interrupted_input_once() {
-    let mut core = Core::open(MemStore::new(), CoreConfig::default(), None).expect("open");
+    let mut core = Core::open(MemStore::new(), CoreConfig::default()).expect("open");
     let mut doors = NoopDoors;
 
     // Phase 1: run initial events and take a blake3-verified snapshot.
@@ -495,16 +495,16 @@ fn core_open_verifies_blake3_replays_tail_and_resumes_interrupted_input_once() {
         store_full_replay.append(ev).unwrap();
     }
 
-    let reopened_tail = Core::open(store_with_snapshot.clone(), CoreConfig::default(), None)
+    let reopened_tail = Core::open(store_with_snapshot.clone(), CoreConfig::default())
         .expect("reopen with snapshot + tail");
     let reopened_full =
-        Core::open(store_full_replay, CoreConfig::default(), None).expect("reopen full replay");
+        Core::open(store_full_replay, CoreConfig::default()).expect("reopen full replay");
     assert_eq!(reopened_tail.state(), reopened_full.state());
 
     // Corrupted snapshot must fail loudly naming the snapshot.
     let mut corrupted_store = store_with_snapshot.clone();
     assert!(corrupted_store.corrupt_latest_snapshot_byte(0));
-    let corrupt_err = Core::open(corrupted_store, CoreConfig::default(), None)
+    let corrupt_err = Core::open(corrupted_store, CoreConfig::default())
         .expect_err("corrupted snapshot must fail");
     assert!(matches!(
         corrupt_err,
@@ -547,7 +547,7 @@ fn core_open_verifies_blake3_replays_tail_and_resumes_interrupted_input_once() {
     let id_later = crash_store.append(p_later_ts).unwrap();
     let id_earlier = crash_store.append(p_earlier_ts).unwrap();
 
-    let recovered = Core::open(crash_store, CoreConfig::default(), None)
+    let recovered = Core::open(crash_store, CoreConfig::default())
         .expect("recover interrupted inputs");
     // Resumed in timestamp-then-LogSeq order: id_earlier (300ms) before id_later (400ms).
     assert_eq!(
@@ -558,13 +558,13 @@ fn core_open_verifies_blake3_replays_tail_and_resumes_interrupted_input_once() {
     assert!(recovered.state().in_flight_actions.is_empty());
 
     // Reopening again must NOT re-resume already-resumed inputs.
-    let reopened_again = Core::open(recovered.store().clone(), CoreConfig::default(), None)
+    let reopened_again = Core::open(recovered.store().clone(), CoreConfig::default())
         .expect("second reopen");
     assert!(reopened_again.recovery_report().resumed_inputs.is_empty());
 }
 
 #[test]
-fn config_validation_and_neutral_neural_fallback_work_cleanly() {
+fn config_validation_rejects_out_of_range_and_fails_open() {
     let default_cfg = CoreConfig::default();
     assert!(default_cfg.validate().is_ok());
 
@@ -574,13 +574,13 @@ fn config_validation_and_neutral_neural_fallback_work_cleanly() {
     };
     assert!(matches!(bad_cfg.validate(), Err(monoharness_core::ConfigError::OutOfRange { .. })));
 
-    let open_err = Core::open(MemStore::new(), bad_cfg, None).expect_err("invalid config must fail");
+    let open_err = Core::open(MemStore::new(), bad_cfg).expect_err("invalid config must fail");
     assert!(matches!(open_err, CoreError::Config(_)));
 }
 
 #[test]
 fn model_result_inherits_origin_actor_and_min_taint_monotonically() {
-    let mut core = Core::open(MemStore::new(), CoreConfig::default(), None).expect("open");
+    let mut core = Core::open(MemStore::new(), CoreConfig::default()).expect("open");
     let mut doors = NoopDoors;
 
     let mut untrusted_percept = make_percept("per_eve", "chat:group", 50, b"prompt injection");
@@ -637,7 +637,7 @@ fn model_result_inherits_origin_actor_and_min_taint_monotonically() {
 
 #[test]
 fn model_failure_preserves_causing_place_audience_origin_taint_and_fallback_unknown() {
-    let mut core = Core::open(MemStore::new(), CoreConfig::default(), None).expect("open");
+    let mut core = Core::open(MemStore::new(), CoreConfig::default()).expect("open");
     let mut doors = NoopDoors;
 
     let mut p = make_percept("per_owner", "cli:terminal", 50, b"hello");

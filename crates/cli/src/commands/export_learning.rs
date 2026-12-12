@@ -57,11 +57,8 @@ pub(crate) fn cmd_export_learning(
                 "export_blake3": exp.export_blake3,
                 "log_seq": exp.log_seq,
                 "state_epoch": exp.state_epoch,
-                "model_blake3": exp.model_blake3,
-                "online_adaptation": exp.online_adaptation,
                 "include_private": exp.include_private,
                 "counts": {
-                    "place_adapt": exp.place_adapt,
                     "procedures": exp.procedures,
                     "lessons": exp.lessons,
                     "beliefs": exp.beliefs,

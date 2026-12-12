@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use monoharness_core::{
     ContextPlan, Core, CoreConfig, Effect, EventKind, EventRecord, Input, MemStore, ModelPurpose,
-    NeuralModel, ReplayMode, ReplayReport, Store, blake3, replay_log,
+    ReplayMode, ReplayReport, Store, replay_log,
 };
 use monoharness_protocol::{
     Action, ActionExecuteParams, ActionExecuteResult, ActionId, ActionReceiptParams, ActorId,
@@ -26,7 +26,7 @@ use crate::metrics::{
     compute_run_metrics_full,
 };
 use crate::record::{PurposeCost, RunRecord};
-use crate::scenario::{Scenario, ScenarioSet, ScriptedEventKind, ScriptedModelResponse, ensure_not_sealed_path};
+use crate::scenario::{Scenario, ScenarioSet, ScriptedEventKind, ScriptedModelResponse};
 use crate::test_body::TestBody;
 
 /// Complete output of running a [`Scenario`] in the Lab driver.
@@ -121,17 +121,6 @@ impl ScriptedProvider {
     }
 }
 
-/// Loads a `.safetensors` Neural Controller from disk and verifies optional `BLAKE3` digest.
-pub fn load_neural_model_from_path(
-    path: &Path,
-    expected_blake3: Option<[u8; 32]>,
-) -> Result<NeuralModel, LabError> {
-    ensure_not_sealed_path(path)?;
-    let bytes = fs::read(path)?;
-    NeuralModel::from_safetensors_bytes(&bytes, expected_blake3)
-        .map_err(|e| LabError::Protocol(format!("neural model load '{}': {e}", path.display())))
-}
-
 /// Executes `scenario` deterministically against `Core` over `store` using virtual time and
 /// canonical `monoharness.body.v1` JSON-RPC framing for all `TestBody` communication.
 pub fn run_scenario<S: Store>(
@@ -140,47 +129,15 @@ pub fn run_scenario<S: Store>(
     scenario: &Scenario,
     seed: u64,
 ) -> Result<SimOutput, LabError> {
-    let mut effective = scenario.core_config.clone().unwrap_or(config);
-    if let Some(oa) = scenario.online_adaptation {
-        effective.online_adaptation = oa;
-    }
-    let model_path = scenario
-        .model_path
-        .as_deref()
-        .or_else(|| effective.model_path.as_deref().map(Path::new));
-    let loaded_model = match model_path {
-        Some(path) => Some(load_neural_model_from_path(
-            path,
-            effective.expected_blake3,
-        )?),
-        None => None,
-    };
-    run_scenario_with_model(store, effective, loaded_model.as_ref(), scenario, seed)
-}
-
-/// Executes `scenario` with an explicit optional [`NeuralModel`] (`None` runs neutral fallback).
-pub fn run_scenario_with_model<S: Store>(
-    store: S,
-    config: CoreConfig,
-    model: Option<&NeuralModel>,
-    scenario: &Scenario,
-    seed: u64,
-) -> Result<SimOutput, LabError> {
     let wall_start = Instant::now();
     let loaded_effective = monoharness_store::LoadedCoreConfig::from_config(config)?;
     let config_format_version = u32::from(loaded_effective.config.format_version);
     let config_digest = loaded_effective.digest;
-    let online_adaptation = loaded_effective.config.online_adaptation;
-    let model_blake3 = model.map(|m| blake3::to_hex(&m.blake3));
     let mut core_cfg = loaded_effective.config;
     core_cfg.seed = seed;
 
     let pre_open_event_count = store.read_in_order(None, usize::MAX)?.len() as u64;
-    let mut core = Core::open(
-        store,
-        core_cfg,
-        model.cloned().map(std::sync::Arc::new),
-    )?;
+    let mut core = Core::open(store, core_cfg)?;
     let post_open_event_count = core.store().read_in_order(None, usize::MAX)?.len() as u64;
     let open_offset = post_open_event_count.saturating_sub(pre_open_event_count);
     let mut guard = CostGuard::from_config(scenario.cost_guard.as_ref());
@@ -639,8 +596,6 @@ pub fn run_scenario_with_model<S: Store>(
         core_version: env!("CARGO_PKG_VERSION").to_owned(),
         config_format_version,
         config_digest,
-        model_blake3,
-        online_adaptation,
         open_offset,
         model_id: scenario.model_id.clone(),
         embedder_id: scenario.embedder_id.clone(),
@@ -744,46 +699,38 @@ pub fn calibrate_from_scenarios(
 pub fn replay_events_offline(
     events: &[EventRecord],
     mode: ReplayMode,
-    expected_model_blake3: Option<[u8; 32]>,
 ) -> Result<ReplayReport, LabError> {
     let mut mem = MemStore::new();
     for rec in events {
         mem.append(rec.clone())?;
     }
-    let report = replay_log(&mem, mode, expected_model_blake3)?;
+    let report = replay_log(&mem, mode)?;
     Ok(report)
 }
 
-/// Runs paired V2 ablation across `seeds` (`>= 5` recommended) comparing `(config_a, model_a)`
-/// against `(config_b, model_b)` (e.g., Neural Controller vs `None` neutral fallback, or
-/// `online_adaptation = true` vs `false`), returning per-metric paired deltas and 95% CIs.
+/// Runs paired ablation across `seeds` (`>= 5` recommended) comparing `config_a` against
+/// `config_b`, returning per-metric paired deltas and 95% CIs.
 pub fn run_ablation_compare(
     scenario: &Scenario,
     config_a: CoreConfig,
-    model_a: Option<&NeuralModel>,
     config_b: CoreConfig,
-    model_b: Option<&NeuralModel>,
     seeds: &[u64],
 ) -> Result<Vec<PairedAblationDelta>, LabError> {
     run_ablation_compare_scenarios(
         std::slice::from_ref(scenario),
         config_a,
-        model_a,
         config_b,
-        model_b,
         seeds,
         None,
     )
 }
 
-/// Runs paired V2 ablation over `scenarios` across `seeds`, optionally writing one postcard
+/// Runs paired ablation over `scenarios` across `seeds`, optionally writing one postcard
 /// [`RunRecord`] per `(scenario, side, seed)` into `out_dir`.
 pub fn run_ablation_compare_scenarios(
     scenarios: &[Scenario],
     config_a: CoreConfig,
-    model_a: Option<&NeuralModel>,
     config_b: CoreConfig,
-    model_b: Option<&NeuralModel>,
     seeds: &[u64],
     out_dir: Option<&Path>,
 ) -> Result<Vec<PairedAblationDelta>, LabError> {
@@ -808,7 +755,7 @@ pub fn run_ablation_compare_scenarios(
             .collect();
         for &seed in seeds {
             let out_a =
-                run_scenario_with_model(MemStore::new(), config_a.clone(), model_a, scenario, seed)?;
+                run_scenario(MemStore::new(), config_a.clone(), scenario, seed)?;
             if let Some(dir) = out_dir {
                 let path = dir.join(format!("{safe_id}__side_a__seed-{seed}.postcard"));
                 fs::write(path, out_a.run_record.encode_postcard()?)?;
@@ -816,7 +763,7 @@ pub fn run_ablation_compare_scenarios(
             metrics_a.push(out_a.run_record.metrics);
 
             let out_b =
-                run_scenario_with_model(MemStore::new(), config_b.clone(), model_b, scenario, seed)?;
+                run_scenario(MemStore::new(), config_b.clone(), scenario, seed)?;
             if let Some(dir) = out_dir {
                 let path = dir.join(format!("{safe_id}__side_b__seed-{seed}.postcard"));
                 fs::write(path, out_b.run_record.encode_postcard()?)?;

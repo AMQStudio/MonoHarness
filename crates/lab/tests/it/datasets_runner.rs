@@ -1950,7 +1950,6 @@ fn indonesian_smoke_suite_offline_verifies_silent_proactive_and_privacy() {
     let out_dir = tmp.path().join("smoke-id");
     let embedder = std::sync::Arc::new(HashEmbedder::with_model_ver("egemma2-256", 256));
     let report = run_indonesian_smoke(&IndonesianSmokeOptions {
-        model_path: None,
         out_dir: out_dir.clone(),
         embedder,
         provider: None,

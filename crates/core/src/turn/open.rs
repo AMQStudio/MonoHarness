@@ -1,7 +1,6 @@
 //! Core startup, snapshot verification, log tail replay, config recording, and crash recovery.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 use monoharness_protocol::{
     ActorId, Audience, CatchupPolicy, ExpectKind, OpaquePayload, OriginActor, PlaceId, Taint,
@@ -17,7 +16,6 @@ use crate::event::{
 use crate::expectations::{ExpectationRecord, advance_recurrence_schedule};
 use crate::gate::DecisionReason;
 use crate::r#loop::QueueClass;
-use crate::neural::NeuralModel;
 use crate::ports::{Doors, SnapshotCheckpoint, Store};
 use crate::state::CoreState;
 use crate::{Core, CoreError, Effect, Input, RecoveryReport};
@@ -31,11 +29,7 @@ use super::context_emit::{append_and_apply, wake_reasoning_for_expectation};
 /// 4. Resumes any trailing unconsumed inputs in deterministic `(timestamp_ms, LogSeq)` order
 ///    without calling a model or dispatching any action;
 /// 5. Records `ConfigLoaded` if the log has no config yet or `config` changed.
-pub(crate) fn open_core<S: Store>(
-    mut store: S,
-    config: CoreConfig,
-    model: Option<Arc<NeuralModel>>,
-) -> Result<Core<S>, CoreError> {
+pub(crate) fn open_core<S: Store>(mut store: S, config: CoreConfig) -> Result<Core<S>, CoreError> {
     config.validate()?;
 
     let checkpoint = store.latest_checkpoint()?;
@@ -174,7 +168,7 @@ pub(crate) fn open_core<S: Store>(
         resumed_inputs,
     };
 
-    Ok(Core::from_parts(store, config, model, state, report))
+    Ok(Core::from_parts(store, config, state, report))
 }
 
 impl Input {

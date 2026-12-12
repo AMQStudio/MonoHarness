@@ -829,7 +829,7 @@ fn core_step_integrates_valve_context_snapshot_and_records_door_verdicts() {
         ..Default::default()
     };
 
-    let mut core = Core::open(MemStore::new(), cfg, None).expect("core open");
+    let mut core = Core::open(MemStore::new(), cfg).expect("core open");
     let mut p = make_percept(
         "person:alice",
         "room:main",

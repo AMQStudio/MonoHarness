@@ -212,14 +212,8 @@ impl ExplainDecision {
         )];
         if let Some(t) = &self.trace {
             lines.push(format!(
-                "  schema_v={} online_adapt={} commitment_bypass={} cic_abstain={} wait_delta_ms={} gate_probs={:?} gate_logits={:?}",
-                t.feature_schema_version,
-                t.online_adaptation_applied,
-                t.commitment_bypass,
-                t.neural.cic_abstain,
-                t.neural.wait_delta_ms,
-                t.neural.gate_probs,
-                t.neural.gate_logits,
+                "  commitment_bypass={} self_caused={} probability={:.6} draw={:.6}",
+                t.commitment_bypass, t.self_caused, t.probability, t.draw,
             ));
         }
         for dv in &self.door_verdicts {
@@ -421,7 +415,7 @@ pub fn replay_events(
     if ctl.cancelled() {
         return Err("cancelled".to_owned());
     }
-    let report = monoharness_core::replay_log(&mem, mode, None)
+    let report = monoharness_core::replay_log(&mem, mode)
         .map_err(|e| format!("offline replay failed: {e}"))?;
     let replayed_events = report.recovery.replayed_events as u64;
     let matched_decisions = report.verified_decisions as u64;

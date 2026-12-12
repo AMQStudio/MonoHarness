@@ -99,7 +99,6 @@ fn bench_core_open(c: &mut Criterion) {
             seed: 42,
             ..CoreConfig::default()
         },
-        None,
     )
     .unwrap();
     let base_ckpt = seed_core.take_snapshot("bench-base").unwrap();
@@ -152,7 +151,6 @@ fn bench_core_open(c: &mut Criterion) {
                                 seed: 42,
                                 ..CoreConfig::default()
                             },
-                            None,
                         )
                         .unwrap();
                         black_box(core.recovery_report().replayed_events)

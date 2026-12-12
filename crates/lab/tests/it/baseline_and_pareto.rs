@@ -76,8 +76,6 @@ fn synthetic_multi_turn_scenario_with_gap() -> Scenario {
         scripted_model: Vec::new(),
         checks: Vec::new(),
         core_config: None,
-        model_path: None,
-        online_adaptation: None,
         cost_guard: None,
         annotations: Default::default(),
     }

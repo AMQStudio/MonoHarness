@@ -64,7 +64,7 @@ fn make_percept(
 }
 
 fn open_test_core(config: CoreConfig) -> Core<MemStore> {
-    Core::open(MemStore::new(), config, None).expect("open core")
+    Core::open(MemStore::new(), config).expect("open core")
 }
 
 #[test]
@@ -948,7 +948,7 @@ fn interrupted_sleep_resumes_without_duplicating_gists() {
     let store = core.store().clone();
     drop(core);
 
-    let mut resumed = Core::open(store, cfg, None).unwrap();
+    let mut resumed = Core::open(store, cfg).unwrap();
     let _ = ckpt;
     assert!(resumed.state().pending_sleep_run.is_some());
 

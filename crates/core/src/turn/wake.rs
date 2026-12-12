@@ -13,7 +13,6 @@ use crate::event::{
 use crate::expectations::{
     ExpectationRecord, advance_recurrence_schedule,
 };
-use crate::neural::GateArm;
 use crate::ports::{Doors, Store};
 use crate::{Core, CoreError, Effect};
 
@@ -22,9 +21,7 @@ use super::context_emit::{
     dispatch_action_and_open_predictions, wake_reasoning_for_event,
     wake_reasoning_for_expectation,
 };
-use super::sleep_and_beliefs::{
-    maybe_run_sleep_consolidation, record_place_adapt_feedback,
-};
+use super::sleep_and_beliefs::maybe_run_sleep_consolidation;
 
 
 
@@ -452,19 +449,7 @@ fn handle_due_expectations<S: Store>(
                             propensity: rs.silence_sample_propensity.unwrap_or(1.0),
                         }),
                     );
-                    let sj_stored = append_and_apply(core, sj)?;
-                    let place_c = sj_stored.place.clone();
-                    let source_taint = sj_stored.taint;
-                    record_place_adapt_feedback(
-                        core,
-                        Some(&sj_stored),
-                        &place_c,
-                        GateArm::Silent,
-                        -0.5,
-                        true,
-                        source_taint,
-                        now,
-                    )?;
+                    append_and_apply(core, sj)?;
                     let tr = EventRecord::derived_from(
                         tick_rec,
                         EventKind::ExpectationChanged,

@@ -10,7 +10,6 @@ tck-hooks = []
 
 [dependencies]
 monoharness-protocol = { workspace = true }
-safetensors = { workspace = true }
 serde = { workspace = true }
 
 [dev-dependencies]

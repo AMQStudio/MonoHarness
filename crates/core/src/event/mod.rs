@@ -1126,14 +1126,6 @@ mod tests {
                 }),
                 config_blake3: [0xAB; 32],
             },
-            EventDetail::AdaptFeedbackApplied {
-                place: PlaceId::new("chat:1"),
-                arm: crate::neural::GateArm::Go,
-                reward: -0.5,
-                is_delayed_one_sided: true,
-                context_hint: [0.8, -0.25],
-                source_taint: Taint::Trusted,
-            },
         ];
         for detail in details {
             let rec = EventRecord::derived_from(

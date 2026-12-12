@@ -20,7 +20,7 @@ use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use monoharness_core::{
-    ContextPlan, DecisionOutcome, DecisionReason, DecisionTrace, DoorDecision, Doors, EventDetail,
+    ContextPlan, DecisionOutcome, DecisionTrace, DoorDecision, Doors, EventDetail,
     EventKind, EventRecord, LogSeq,
 };
 use monoharness_gateway::{
@@ -70,7 +70,6 @@ use crate::titler::{
 pub struct TuiLaunchOptions {
     pub config_path: Option<PathBuf>,
     pub data_dir: Option<PathBuf>,
-    pub model_override: Option<PathBuf>,
     pub start_in_lab: bool,
     pub with_plugins: bool,
 }
@@ -239,9 +238,6 @@ pub fn run_tui_with_provider(
 
     if let Some(custom_data) = &options.data_dir {
         loaded.paths.data_dir = custom_data.clone();
-    }
-    if let Some(model_path) = &options.model_override {
-        loaded.config.soul.model_path = Some(model_path.clone());
     }
 
     let prefs_path = TuiPreferences::path_for_config(&loaded.paths.config_path);
@@ -1576,20 +1572,10 @@ fn format_decision_trace(trace: &DecisionTrace) -> String {
         DecisionOutcome::DoorBlocked => "DoorBlocked",
         DecisionOutcome::Processed => "Processed",
     };
-    let tier = trace.neural.compute_tier.map_or("—", |t| match t {
-        monoharness_core::ComputeTier::Fast => "Fast",
-        monoharness_core::ComputeTier::Standard => "Standard",
-        monoharness_core::ComputeTier::Deep => "Deep",
-    });
-    let mut s = format!(
-        "[brain: {outcome} | reason={:?} | tier={tier} | p_go={:.2}",
-        trace.reason, trace.neural.gate_probs[3]
-    );
-    if trace.reason == DecisionReason::WaitDeferral && trace.neural.wait_delta_ms > 0.0 {
-        s.push_str(&format!(" | wait={:.0}ms", trace.neural.wait_delta_ms));
-    }
-    s.push(']');
-    s
+    format!(
+        "[brain: {outcome} | reason={:?} | p_go={:.2} | draw={:.2}]",
+        trace.reason, trace.probability, trace.draw
+    )
 }
 
 /// Hosts the gateway when this process wins the data-dir lock, otherwise attaches to the holder.
@@ -1647,7 +1633,7 @@ pub(crate) async fn boot_gateway(
 #[allow(clippy::too_many_arguments)]
 async fn host_gateway(
     loaded: &LoadedGatewayEnv,
-    options: &TuiLaunchOptions,
+    _options: &TuiLaunchOptions,
     provider_override: Option<Arc<dyn ModelProvider>>,
     tx: mpsc::UnboundedSender<RuntimeEvent>,
     lock: monoharness_gateway::DataDirLock,
@@ -1673,9 +1659,6 @@ async fn host_gateway(
 
     let mut cfg = loaded.config.clone();
     cfg.data_dir = Some(store_dir.clone());
-    if let Some(model_path) = &options.model_override {
-        cfg.soul.model_path = Some(model_path.clone());
-    }
 
     let embed_sidecar = if provider_override.is_none() {
         maybe_start_embed_sidecar(&mut cfg)?

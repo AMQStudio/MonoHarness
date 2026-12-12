@@ -1279,10 +1279,6 @@ impl GatewayModelExecutor {
             );
             rt_snap.reasoning_effort = rcfg
                 .reasoning_effort
-                .or_else(|| {
-                    plan.compute_tier
-                        .map(crate::runtime::map_compute_tier_to_reasoning_effort)
-                })
                 .map(|e| e.as_str().to_owned());
             let (used, limit) = self.budget.snapshot(self.clock.now());
             rt_snap.daily_tokens_used = Some(used);

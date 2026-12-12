@@ -2,26 +2,22 @@
 //!
 //! Slim Core V2 replay reconstructs [`CoreState`] from a verified snapshot (or empty state) and
 //! applies all subsequent log records in [`LogSeq`] order, verifying every recorded
-//! [`EventKind::Decision`] trace (`model_blake3`, `feature_schema_version`, `online_adaptation_applied`,
-//! finite calibrated neural outputs, `outcome`, and `reason`) without requiring bit-exact
-//! floating-point neural re-execution across different CPU/SIMD targets.
+//! [`EventKind::Decision`] trace (`outcome`, `reason`, `probability`, and `draw`).
 
 use crate::blake3;
 use crate::config::CoreConfig;
 use crate::event::{DecisionOutcome, EventDetail, EventKind, LogSeq};
 use crate::gate::DecisionReason;
-use crate::neural::{FEATURE_SCHEMA_VERSION_V1, FEATURE_SCHEMA_VERSION_V2, FEATURE_SCHEMA_VERSION_V3};
 use crate::ports::{SnapshotCheckpoint, Store};
 use crate::state::CoreState;
 use crate::{CoreError, RecoveryReport};
 
-/// Replay mode controlling pinned model digest verification.
+/// Replay mode retained for API compatibility; recorded deterministic traces are
+/// verified identically in both modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ReplayMode {
-    /// Verifies `model_blake3` pins match `expected_model_blake3` (when both are present).
     #[default]
     Pinned,
-    /// Verifies recorded traces without enforcing a single `expected_model_blake3` across model upgrades.
     Unpinned,
 }
 
@@ -35,9 +31,6 @@ pub struct RecordedDecisionValue {
     pub probability: f64,
     pub draw: f64,
     pub reason: Option<DecisionReason>,
-    pub model_blake3: Option<[u8; 32]>,
-    pub feature_schema_version: Option<u16>,
-    pub online_adaptation_applied: bool,
 }
 
 /// First Trace-Pinned divergence detected during [`replay_from_checkpoint`].
@@ -73,9 +66,8 @@ impl ReplayReport {
 pub fn replay_log<S: Store>(
     store: &S,
     mode: ReplayMode,
-    expected_model_blake3: Option<[u8; 32]>,
 ) -> Result<ReplayReport, CoreError> {
-    replay_from_checkpoint(store, None, mode, expected_model_blake3)
+    replay_from_checkpoint(store, None, mode)
 }
 
 /// Replays from optional verified `checkpoint` + subsequent log tail in [`LogSeq`] order,
@@ -83,8 +75,7 @@ pub fn replay_log<S: Store>(
 pub fn replay_from_checkpoint<S: Store>(
     store: &S,
     checkpoint: Option<&SnapshotCheckpoint>,
-    mode: ReplayMode,
-    expected_model_blake3: Option<[u8; 32]>,
+    _mode: ReplayMode,
 ) -> Result<ReplayReport, CoreError> {
     let (mut state, snapshot_cursor, mut active_config) = match checkpoint {
         Some(ckpt) => {
@@ -158,9 +149,6 @@ pub fn replay_from_checkpoint<S: Store>(
                             probability: *probability,
                             draw: *draw,
                             reason: *reason,
-                            model_blake3: tr.model_blake3,
-                            feature_schema_version: Some(tr.feature_schema_version),
-                            online_adaptation_applied: tr.online_adaptation_applied,
                         };
 
                         if (*salience - tr.probability).abs() > 1e-12 && mismatches.is_empty() {
@@ -175,13 +163,9 @@ pub fn replay_from_checkpoint<S: Store>(
                                     salience, tr.probability
                                 ),
                             });
-                        } else if let Some((field, detail)) = verify_trace_pinned(
-                            &recorded_val,
-                            tr,
-                            mode,
-                            expected_model_blake3,
-                            &active_config,
-                        ) && mismatches.is_empty()
+                        } else if let Some((field, detail)) =
+                            verify_trace_pinned(&recorded_val, tr)
+                            && mismatches.is_empty()
                         {
                             mismatches.push(ReplayMismatch {
                                 seq: rec.seq,
@@ -218,9 +202,6 @@ pub fn replay_from_checkpoint<S: Store>(
 fn verify_trace_pinned(
     rec: &RecordedDecisionValue,
     tr: &crate::gate::DecisionTrace,
-    mode: ReplayMode,
-    expected_model_blake3: Option<[u8; 32]>,
-    active_config: &CoreConfig,
 ) -> Option<(String, String)> {
     if rec.outcome != tr.outcome {
         return Some((
@@ -246,74 +227,12 @@ fn verify_trace_pinned(
             format!("event draw={} != trace draw={}", rec.draw, tr.draw),
         ));
     }
-    if tr.feature_schema_version != FEATURE_SCHEMA_VERSION_V1
-        && tr.feature_schema_version != FEATURE_SCHEMA_VERSION_V2
-        && tr.feature_schema_version != FEATURE_SCHEMA_VERSION_V3
-    {
-        return Some((
-            "feature_schema_version".to_owned(),
-            format!(
-                "trace schema {} not in [{}, {}, {}]",
-                tr.feature_schema_version,
-                FEATURE_SCHEMA_VERSION_V1,
-                FEATURE_SCHEMA_VERSION_V2,
-                FEATURE_SCHEMA_VERSION_V3
-            ),
-        ));
-    }
-    if !tr.neural.gate_logits.iter().all(|v| v.is_finite())
-        || !tr
-            .neural
-            .gate_probs
-            .iter()
-            .all(|v| v.is_finite() && *v >= 0.0)
-    {
-        return Some((
-            "neural.gate_probs".to_owned(),
-            "non-finite or negative neural gate outputs in trace".to_owned(),
-        ));
-    }
-    let sum: f32 = tr.neural.gate_probs.iter().sum();
-    if (sum - 1.0).abs() > 1e-3 {
-        return Some((
-            "neural.gate_probs".to_owned(),
-            format!("gate_probs sum {sum} not normalized"),
-        ));
-    }
     if tr.reason == DecisionReason::Commitment
         && (!tr.commitment_bypass || tr.outcome != DecisionOutcome::Go)
     {
         return Some((
             "commitment_bypass".to_owned(),
             "commitment decision must have commitment_bypass=true and outcome=Go".to_owned(),
-        ));
-    }
-    if tr.reason == DecisionReason::NeutralFallback
-        && (!tr.neural.is_neutral_fallback || tr.model_blake3.is_some())
-    {
-        return Some((
-            "neutral_fallback".to_owned(),
-            "neutral fallback must have is_neutral_fallback=true and model_blake3=None".to_owned(),
-        ));
-    }
-    if tr.online_adaptation_applied && !active_config.online_adaptation {
-        return Some((
-            "online_adaptation_applied".to_owned(),
-            "trace applied online adaptation while active CoreConfig disabled it".to_owned(),
-        ));
-    }
-    if mode == ReplayMode::Pinned
-        && let Some(expected) = expected_model_blake3
-        && let Some(actual) = tr.model_blake3
-        && actual != expected
-    {
-        return Some((
-            "model_blake3".to_owned(),
-            format!(
-                "pinned digest mismatch: recorded={}, expected={}",
-                blake3::to_hex(&actual),
-                blake3::to_hex(&expected)
-            ),
         ));
     }
     None

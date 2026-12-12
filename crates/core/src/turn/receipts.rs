@@ -10,7 +10,6 @@ use crate::event::{
     EventDetail, EventKind, EventRecord, ExpectationLifecycleState,
     NumericFeatures,
 };
-use crate::neural::GateArm;
 use crate::ports::{Doors, Store};
 use crate::{Core, CoreError, Effect};
 
@@ -18,9 +17,7 @@ use super::context_emit::{
     append_and_apply, wake_reasoning_for_event_with_extra,
     wake_reasoning_for_expectation,
 };
-use super::sleep_and_beliefs::{
-    flush_recalibration_if_pending, record_place_adapt_feedback,
-};
+use super::sleep_and_beliefs::flush_recalibration_if_pending;
 
 const DEFAULT_PROMISE_RETRY_MAX: u32 = 3;
 const DEFAULT_PROMISE_RETRY_BASE_MS: u64 = 1_000;
@@ -184,31 +181,6 @@ pub(super) fn handle_receipt_input<S: Store>(
             now,
             doors,
         )?;
-    }
-    match receipt.outcome {
-        ReceiptOutcome::Done | ReceiptOutcome::Held | ReceiptOutcome::Unknown => {}
-        ReceiptOutcome::Failed | ReceiptOutcome::Refused => {
-            let non_fault = matches!(
-                receipt.termination_reason,
-                Some(
-                    TerminationReason::PreemptedExternal
-                        | TerminationReason::CanceledByCore
-                )
-            );
-            if !non_fault {
-                let place_c = stored.place.clone();
-                record_place_adapt_feedback(
-                    core,
-                    Some(&stored),
-                    &place_c,
-                    GateArm::Go,
-                    -0.5,
-                    false,
-                    Taint::Trusted,
-                    now,
-                )?;
-            }
-        }
     }
     let mut effects = handle_receipt_expectations(core, &stored, &receipt, now, doors)?;
 

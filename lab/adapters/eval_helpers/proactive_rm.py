@@ -39,7 +39,7 @@ def _require_local_model_dir(model_path: object) -> str:
 
 def main() -> None:
     payload = json.load(sys.stdin)
-    model_path = _require_local_model_dir(payload.get("model_path"))
+    model_path = _require_local_model_dir(payload.get("model_dir") or payload.get("model_path"))
     items = payload.get("items", [])
     if not items:
         json.dump({"results": []}, sys.stdout)

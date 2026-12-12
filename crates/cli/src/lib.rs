@@ -80,9 +80,6 @@ pub struct TuiArgs {
     /// Optional data/store directory override for this session.
     #[arg(long)]
     pub data_dir: Option<PathBuf>,
-    /// Optional neural controller `.safetensors` model override (`soul.model_path`).
-    #[arg(long)]
-    pub model: Option<PathBuf>,
     /// Start directly in `/lab` simulation mode.
     #[arg(long)]
     pub lab: bool,
@@ -96,9 +93,6 @@ pub struct ServeArgs {
     /// Optional data/store directory override for this daemon.
     #[arg(long)]
     pub data_dir: Option<PathBuf>,
-    /// Optional neural controller `.safetensors` model override (`soul.model_path`).
-    #[arg(long)]
-    pub model: Option<PathBuf>,
     /// Connect only the specified `[plugins.<id>]` / `[[bodies]]` config id(s); repeatable.
     #[arg(long = "plugin", alias = "body")]
     pub bodies: Vec<String>,
@@ -423,7 +417,6 @@ pub fn execute_cli(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> CliOut
                 monoharness_tui::run_tui(monoharness_tui::TuiLaunchOptions {
                     config_path: config_opt.map(Path::to_path_buf),
                     data_dir: None,
-                    model_override: None,
                     start_in_lab: false,
                     with_plugins: false,
                 })
@@ -436,7 +429,6 @@ pub fn execute_cli(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> CliOut
                 monoharness_tui::run_tui(monoharness_tui::TuiLaunchOptions {
                     config_path: config_opt.map(Path::to_path_buf),
                     data_dir: args.data_dir,
-                    model_override: args.model,
                     start_in_lab: args.lab,
                     with_plugins: args.with_plugins,
                 })

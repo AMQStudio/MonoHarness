@@ -1175,7 +1175,7 @@ fn python_helper_capa_request_builder_runs_offline_without_openai_or_api_keys() 
             &workspace_root(),
             script,
             &serde_json::json!({
-                "model_path": missing_dir,
+                "model_dir": missing_dir,
                 "items": [{"item_id": "x", "response": "hi", "gold": "hi", "context": "c"}]
             }),
         );
@@ -1195,7 +1195,7 @@ fn python_helper_capa_request_builder_runs_offline_without_openai_or_api_keys() 
 fn python_helper_fantom_sentence_transformer_eval() {
     let model_dir = workspace_root().join("lab/datasets/scorer_models/all-roberta-large-v1");
     let payload = serde_json::json!({
-        "model_path": model_dir,
+        "model_dir": model_dir,
         "items": [{
             "item_id": "set_a",
             "response": "Owen heard Vera mention the blue drawer.",
@@ -1218,7 +1218,7 @@ fn python_helper_fantom_sentence_transformer_eval() {
 fn python_helper_proactive_rm_eval() {
     let model_dir = workspace_root().join("lab/datasets/scorer_models/proactive-agent-rm");
     let payload = serde_json::json!({
-        "model_path": model_dir,
+        "model_dir": model_dir,
         "items": [{
             "item_id": "pa_1",
             "context": "User left port unquoted in config.toml.",

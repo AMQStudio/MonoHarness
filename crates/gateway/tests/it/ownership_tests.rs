@@ -938,7 +938,7 @@ async fn turn_cancel_records_one_failure_discards_the_late_result_and_replays_id
     for rec in &events {
         mem.append(rec.clone()).expect("append to replay store");
     }
-    let report = monoharness_core::replay_log(&mem, ReplayMode::Unpinned, None).expect("replay");
+    let report = monoharness_core::replay_log(&mem, ReplayMode::Unpinned).expect("replay");
     assert!(report.is_exact(), "replay diverged: {:?}", report.mismatches.first());
 
     // Silence unused-import lints for helper types used only in other tests.

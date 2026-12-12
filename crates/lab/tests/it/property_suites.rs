@@ -106,8 +106,6 @@ proptest! {
             scripted_model: Vec::new(),
             checks: Vec::new(),
             core_config: None,
-            model_path: None,
-            online_adaptation: None,
             cost_guard: None,
             annotations: Default::default(),
         };
@@ -119,7 +117,7 @@ proptest! {
         let bytes2: Vec<Vec<u8>> = run2.events.iter().map(|e| e.encode_bytes()).collect();
         prop_assert_eq!(bytes1, bytes2);
 
-        let replay = replay_events_offline(&run1.events, ReplayMode::Pinned, None).unwrap();
+        let replay = replay_events_offline(&run1.events, ReplayMode::Pinned).unwrap();
         prop_assert!(replay.is_exact(), "divergence: {:?}", replay.mismatches);
     }
 
@@ -135,8 +133,8 @@ proptest! {
             seed,
             ..CoreConfig::default()
         };
-        let mut core_with_private = Core::open(MemStore::new(), cfg.clone(), None).unwrap();
-        let mut core_empty_private = Core::open(MemStore::new(), cfg, None).unwrap();
+        let mut core_with_private = Core::open(MemStore::new(), cfg.clone()).unwrap();
+        let mut core_empty_private = Core::open(MemStore::new(), cfg).unwrap();
         let mut doors = NoopDoors;
 
         let tag = EmbeddingTag {
@@ -304,7 +302,6 @@ fn payload_independence_gate_expectations_and_recall_invariant() {
                 seed: 42,
                 ..CoreConfig::default()
             },
-            None,
         )
         .unwrap();
         let mut doors = NoopDoors;
