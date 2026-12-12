@@ -49,6 +49,9 @@ pub struct OfficialCatalogEntry {
     pub kind: PluginKind,
     pub tier: PluginTier,
     pub binary: String,
+    /// Capability ids from the source manifest technical metadata.
+    #[serde(default)]
+    pub capabilities: Vec<String>,
     pub waist2_compatibility: Waist2Compatibility,
     pub requested_access: RequestedAccess,
     pub localized_copy: BTreeMap<String, LocalizedCopy>,
@@ -90,20 +93,24 @@ pub struct RequestedAccess {
     pub network_access: bool,
 }
 
-/// Beginner-friendly public copy for one locale. This is a validated snapshot
-/// contract; the plugin extraction change owns the source metadata and a later
-/// ingestion path replaces this snapshot without changing the selection rules.
-/// Titles are brand names only (for example `Telegram`, `WhatsApp`), never
-/// repository names such as `Mono-Telegram`.
+/// Beginner-friendly public copy for one locale, ingested from the extraction
+/// manifests by `scripts/generate-official-catalog.py`: the catalog embeds the
+/// generated snapshot, so runtime needs no sibling repositories. Titles are
+/// brand names only (for example `Telegram`, `WhatsApp`), never repository
+/// names such as `Mono-Telegram`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LocalizedCopy {
-    pub name: String,
+    pub display_name: String,
     pub summary: String,
+    pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub setup: Option<String>,
+    pub setup_guidance: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<String>,
+    /// Capability id to beginner-friendly label for this locale.
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
 }
 
 fn normalize_locale(tag: &str) -> String {
@@ -197,26 +204,29 @@ impl OfficialCatalogEntry {
         sha256_hex(bytes).eq_ignore_ascii_case(expected)
     }
 
-    /// Resolves beginner-friendly copy for `locale` with fallback: requested
-    /// locale (primary subtag), then catalog `default_locale`, then `en`, then
-    /// the preset display name/description. Technical metadata stays separate.
+    /// Resolves beginner-friendly copy. Absent preference uses the catalog
+    /// default locale. An explicit locale tries its primary subtag, then `en`,
+    /// then canonical preset copy. Technical metadata stays separate.
     #[must_use]
-    pub fn copy_for_locale(&self, locale: &str, default_locale: &str) -> LocalizedCopy {
-        let candidates = [
-            normalize_locale(locale),
-            normalize_locale(default_locale),
-            "en".to_owned(),
-        ];
+    pub fn copy_for_locale(&self, locale: Option<&str>, default_locale: &str) -> LocalizedCopy {
+        let mut candidates: Vec<String> = Vec::new();
+        match locale {
+            Some(tag) => candidates.push(normalize_locale(tag)),
+            None => candidates.push(normalize_locale(default_locale)),
+        }
+        candidates.push("en".to_owned());
         for candidate in &candidates {
             if let Some(copy) = self.localized_copy.get(candidate) {
                 return copy.clone();
             }
         }
         LocalizedCopy {
-            name: self.display_name.clone(),
+            display_name: self.display_name.clone(),
             summary: self.description.clone(),
-            setup: None,
+            description: self.description.clone(),
+            setup_guidance: None,
             permissions: None,
+            labels: BTreeMap::new(),
         }
     }
 
@@ -282,11 +292,21 @@ impl OfficialCatalog {
                     entry.id
                 )));
             }
+            let mut seen_capabilities = BTreeSet::new();
+            for capability in &entry.capabilities {
+                if capability.trim().is_empty() || !seen_capabilities.insert(capability.clone()) {
+                    return Err(MarketplaceError::Validation(format!(
+                        "entry '{}' has an empty or duplicate capability id",
+                        entry.id
+                    )));
+                }
+            }
             for (locale, copy) in &entry.localized_copy {
                 if locale.trim().is_empty()
-                    || copy.name.trim().is_empty()
+                    || copy.display_name.trim().is_empty()
                     || copy.summary.trim().is_empty()
-                    || has_forbidden_title_prefix(&copy.name)
+                    || copy.description.trim().is_empty()
+                    || has_forbidden_title_prefix(&copy.display_name)
                 {
                     return Err(MarketplaceError::Validation(format!(
                         "entry '{}' locale '{}' has invalid public copy",
@@ -398,25 +418,24 @@ impl OfficialCatalog {
 }
 
 impl OfficialCatalog {
-    /// `marketplace.info` with an optional locale: adds `resolved_copy` picked
-    /// by exact locale, catalog default, then `en` fallback when requested.
+    /// `marketplace.info` with an optional locale: always adds `resolved_copy`.
+    /// Absent locale uses the catalog default; an explicit locale tries its
+    /// primary subtag, then `en`, then canonical preset copy.
     pub fn info_query_value_for_locale(
         &self,
         id: &str,
         locale: Option<&str>,
     ) -> Result<Value, MarketplaceError> {
         let mut value = self.info_query_value(id)?;
-        if let Some(locale) = locale {
-            let entry = self
-                .find_entry(id)
-                .ok_or_else(|| MarketplaceError::UnknownPlugin(id.to_owned()))?;
-            let copy = entry.copy_for_locale(locale, &self.default_locale);
-            if let Value::Object(map) = &mut value {
-                map.insert(
-                    "resolved_copy".to_owned(),
-                    serde_json::to_value(copy).unwrap_or(Value::Null),
-                );
-            }
+        let entry = self
+            .find_entry(id)
+            .ok_or_else(|| MarketplaceError::UnknownPlugin(id.to_owned()))?;
+        let copy = entry.copy_for_locale(locale, &self.default_locale);
+        if let Value::Object(map) = &mut value {
+            map.insert(
+                "resolved_copy".to_owned(),
+                serde_json::to_value(copy).unwrap_or(Value::Null),
+            );
         }
         Ok(value)
     }
@@ -601,58 +620,73 @@ mod tests {
     }
 
     #[test]
-    fn shipped_localized_copy_has_canonical_public_copy() {
+    fn shipped_localized_copy_matches_extraction_manifests() {
         let catalog = shipped();
         assert_eq!(catalog.default_locale, "id");
+        assert_eq!(catalog.catalog_version, "1.1.0");
 
         let telegram = catalog.find_entry("telegram").expect("telegram entry");
         let id_copy = &telegram.localized_copy["id"];
-        assert_eq!(id_copy.name, "Telegram");
+        assert_eq!(id_copy.display_name, "Telegram");
         assert_eq!(
             id_copy.summary,
-            "Hubungkan Mono ke bot Telegram untuk menerima dan membalas pesan di chat pribadi dan grup."
+            "Ngobrol dengan agen Anda di chat pribadi dan grup Telegram."
         );
+        assert_eq!(id_copy.labels["chat.speak"], "Kirim Pesan");
         let en_copy = &telegram.localized_copy["en"];
-        assert_eq!(en_copy.name, "Telegram");
+        assert_eq!(en_copy.display_name, "Telegram");
+        assert_eq!(
+            en_copy.summary,
+            "Talk with your agent in Telegram private chats and groups."
+        );
+        assert_eq!(en_copy.labels["chat.speak"], "Send Messages");
         assert!(
-            en_copy
-                .summary
-                .starts_with("Connect Mono to your Telegram bot to receive and reply"),
-            "en summary: {}",
-            en_copy.summary
+            telegram
+                .capabilities
+                .iter()
+                .any(|capability| capability == "chat.send_buttons"),
+            "telegram capabilities must come from its manifest technical metadata"
         );
 
         let whatsapp = catalog.find_entry("whatsapp").expect("whatsapp entry");
-        assert_eq!(whatsapp.localized_copy["id"].name, "WhatsApp");
+        assert_eq!(whatsapp.localized_copy["id"].display_name, "WhatsApp");
         assert_eq!(
             whatsapp.localized_copy["id"].summary,
-            "Hubungkan akun WhatsApp agar Mono bisa menerima dan membalas pesan."
+            "Ngobrol dengan agen Anda dari WhatsApp di ponsel yang sudah Anda bawa."
         );
-        assert_eq!(whatsapp.localized_copy["en"].name, "WhatsApp");
+        assert_eq!(
+            whatsapp.localized_copy["en"].summary,
+            "Talk with your agent from WhatsApp on the phone you already carry."
+        );
     }
 
     #[test]
-    fn copy_resolution_uses_requested_then_default_then_en_then_preset() {
+    fn copy_resolution_absent_uses_default_explicit_unsupported_uses_en() {
         let catalog = shipped();
         let whatsapp = catalog.find_entry("whatsapp").expect("whatsapp entry");
+        let id_summary = "Ngobrol dengan agen Anda dari WhatsApp di ponsel yang sudah Anda bawa.";
+        let en_summary = "Talk with your agent from WhatsApp on the phone you already carry.";
 
-        let en = whatsapp.copy_for_locale("en-US", "id");
-        assert_eq!(en.name, "WhatsApp");
+        assert_eq!(whatsapp.copy_for_locale(None, "id").summary, id_summary);
         assert_eq!(
-            en.summary,
-            "Connect your WhatsApp account so Mono can receive and reply to messages."
+            whatsapp.copy_for_locale(Some("id"), "id").summary,
+            id_summary
         );
 
-        let fallback = whatsapp.copy_for_locale("fr", "id");
+        let en = whatsapp.copy_for_locale(Some("en-US"), "id");
+        assert_eq!(en.display_name, "WhatsApp");
+        assert_eq!(en.summary, en_summary);
+
+        // Explicit but unsupported locale falls back to en, not the default.
         assert_eq!(
-            fallback.summary,
-            "Hubungkan akun WhatsApp agar Mono bisa menerima dan membalas pesan."
+            whatsapp.copy_for_locale(Some("fr"), "id").summary,
+            en_summary
         );
 
         let mut bare = whatsapp.clone();
         bare.localized_copy.clear();
-        let preset = bare.copy_for_locale("de", "id");
-        assert_eq!(preset.name, bare.display_name);
+        let preset = bare.copy_for_locale(Some("de"), "id");
+        assert_eq!(preset.display_name, bare.display_name);
         assert_eq!(preset.summary, bare.description);
     }
 
@@ -663,7 +697,7 @@ mod tests {
             .localized_copy
             .get_mut("id")
             .expect("id copy")
-            .name = "Mono-Telegram".to_owned();
+            .display_name = "Mono-Telegram".to_owned();
         assert!(matches!(
             catalog.validate(),
             Err(MarketplaceError::Validation(_))
@@ -679,6 +713,14 @@ mod tests {
             catalog.validate(),
             Err(MarketplaceError::Validation(_))
         ));
+
+        let mut catalog = shipped();
+        let duplicate = catalog.entries[0].capabilities[0].clone();
+        catalog.entries[0].capabilities.push(duplicate);
+        assert!(matches!(
+            catalog.validate(),
+            Err(MarketplaceError::Validation(_))
+        ));
     }
 
     #[test]
@@ -687,15 +729,24 @@ mod tests {
         let info = catalog
             .info_query_value_for_locale("whatsapp", Some("en"))
             .expect("whatsapp en info");
-        assert_eq!(info["resolved_copy"]["name"], "WhatsApp");
+        assert_eq!(info["resolved_copy"]["display_name"], "WhatsApp");
         assert_eq!(
             info["resolved_copy"]["summary"],
-            "Connect your WhatsApp account so Mono can receive and reply to messages."
+            "Talk with your agent from WhatsApp on the phone you already carry."
         );
+        assert_eq!(
+            info["resolved_copy"]["labels"]["chat.speak"],
+            "Send Messages"
+        );
+
+        // Absent locale resolves through the catalog default (id).
         let without = catalog
             .info_query_value_for_locale("whatsapp", None)
             .expect("whatsapp info");
-        assert!(without.get("resolved_copy").is_none());
+        assert_eq!(
+            without["resolved_copy"]["summary"],
+            "Ngobrol dengan agen Anda dari WhatsApp di ponsel yang sudah Anda bawa."
+        );
     }
 
     #[test]

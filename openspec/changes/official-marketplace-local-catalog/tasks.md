@@ -37,6 +37,18 @@
   verify with `cargo test -p monoagens-cli --test marketplace_tests` plus the existing
   `plugin_ux_tests` still passing.
 
+## 5. Extraction metadata ingestion
+
+- [x] 5.1 Add `scripts/generate-official-catalog.py` ingesting the extraction
+  `plugin-metadata.json` manifests (id/en display names, summaries, descriptions, setup
+  guidance, permissions, labels, technical capabilities) into the embedded catalog with
+  reproducible offline output and no absolute paths — verify statically by re-running the
+  generator and comparing SHA-256, plus `jq` validation; coordinator reruns Rust tests.
+- [ ] 5.2 Align locale resolution (absent → catalog default `id`; explicit → primary
+  subtag → `en` → canonical preset) and expose localized fields (`description`,
+  `setup_guidance`, `permissions`, `labels`, entry `capabilities`) through Gateway/CLI —
+  verify via updated gateway/CLI tests on coordinator rerun.
+
 ## 4. Verification
 
 - [x] 4.1 Run `openspec validate official-marketplace-local-catalog --strict` — verify valid.

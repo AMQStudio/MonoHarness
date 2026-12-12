@@ -76,13 +76,17 @@ whatsapp declares `0.1.0`). There are no releases, download URLs, or signing key
   existing install/remove commands with `--command` pointing at local fixture files that
   are never executed.
 
-- **Multilingual public copy is a validated snapshot, extraction owns the source.** Entries
-  embed `localized_copy` (`id` default, `en`), resolved requested → catalog default → `en` →
-  preset copy. Titles are brand names (`Telegram`, `WhatsApp`), never `Mono-*` repo names;
-  validation rejects Mono-prefixed titles and empty name/summary. The plugin extraction
-  change owns per-plugin source metadata (names, summaries, setup/permission copy); no
-  ingestion path exists yet, so this snapshot is the contract/fixture and ingestion is an
-  outstanding integration (later gate 1), not a second permanent translation source. Only
+- **Multilingual public copy is generated from extraction manifests.** The plugin
+  extraction change owns per-plugin `plugin-metadata.json` (schema 1: locales `id`/`en`
+  with display_name/summary/description/setup_guidance/permissions/labels, technical
+  binary/capabilities, fallback `[requested, en, canonical_name]`). `scripts/generate-
+  official-catalog.py` ingests those manifests offline into the embedded catalog
+  (catalog_version `1.1.0`, fixed field order, sorted locales/labels; re-running is
+  byte-identical) — no absolute paths in output, no runtime sibling dependency. Locale
+  resolution in the catalog mirrors the manifest fallback with the catalog default for
+  absent preference: absent → `id`; explicit → primary subtag → `en` → canonical preset
+  copy. Titles are brand names (`Telegram`, `WhatsApp`), never `Mono-*` repo names;
+  validation rejects Mono-prefixed titles and empty name/summary/description. Only
   telegram/whatsapp ship now; planned combined entries (for example File dan Dokumen) are
   not advertised before integration.
 
@@ -99,10 +103,9 @@ whatsapp declares `0.1.0`). There are no releases, download URLs, or signing key
 
 ## Later gates (explicitly deferred, prerequisites for online installation)
 
-1. **Signed catalog metadata + extraction metadata ingestion**: catalog signature, key
-   custody/rotation, and verification before trust — prerequisite for any online catalog
-   fetch; replace the embedded localized-copy snapshot with ingested extraction-owned
-   per-plugin metadata under the same locale-resolution contract.
+1. **Signed catalog metadata**: catalog signature, key custody/rotation, and verification
+   before trust — prerequisite for any online catalog fetch. (Extraction metadata
+   ingestion is done via the generator; keep regenerating on manifest changes.)
 2. **Artifact authenticity**: release artifacts with digests + signatures verified against
    the signed catalog; only then may `verification_status` become verified for shipped
    entries and `download_url` appear.

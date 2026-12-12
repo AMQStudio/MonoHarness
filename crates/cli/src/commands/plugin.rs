@@ -518,7 +518,7 @@ fn format_catalog_entry(entry: &OfficialCatalogEntry, copy: &LocalizedCopy) -> S
     let range = entry.waist2_compatibility;
     format!(
         "{}\n    {}\n    Detail teknis: id={} publisher={} version={} platform={} kind={} tier={} bin={} waist2={}.{}.{}-{} secrets=[{}] pairing={} network={} artifact_kind={:?} verification={:?} approved_for_online_install={}",
-        copy.name,
+        copy.display_name,
         copy.summary,
         entry.id,
         entry.publisher,
@@ -547,7 +547,7 @@ fn cmd_plugin_catalog(
     out: &mut dyn Write,
 ) -> Result<u8, String> {
     let catalog = official_catalog().map_err(|e| e.to_string())?;
-    let requested_locale = locale.as_deref().unwrap_or(catalog.default_locale.as_str());
+    let requested_locale = locale.as_deref();
 
     if let Some(raw_id) = id {
         let entry_id = validate_plugin_id(&raw_id)?;
@@ -565,7 +565,7 @@ fn cmd_plugin_catalog(
         })?;
         if json_mode {
             let value = catalog
-                .info_query_value_for_locale(&entry_id, Some(requested_locale))
+                .info_query_value_for_locale(&entry_id, requested_locale)
                 .map_err(|e| e.to_string())?;
             write_json_pretty(out, &value)?;
             return Ok(0);
