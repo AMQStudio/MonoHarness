@@ -1,0 +1,30 @@
+                                                                                                       hi hero check
+
+ Provider not configured yet. Open /settings -> Providers to set model_api_key.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ○ offline · no-model · » New Chat · /setup to configure
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ >  Message Mono or type / for commands…
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ esc clear · enter send · shift+enter newline · / commands · ctrl+k palette · ctrl+b/ctrl+left sidebar

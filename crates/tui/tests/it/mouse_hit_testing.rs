@@ -1319,3 +1319,34 @@ fn reset_modal_paste_routes_to_typed_input_not_composer() {
     assert_eq!(state.reset_modal.as_ref().unwrap().typed.value, "YOUR DATA");
     assert!(state.reset_modal.as_ref().unwrap().can_submit());
 }
+
+#[test]
+fn greeting_hero_renders_only_on_empty_timeline() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let mut state = make_app_state(&dir);
+    state.refresh_greeting_at(9, 2026, 12, 12);
+    let expected = state.greeting.clone();
+    assert!(!expected.is_empty());
+    assert!(monoharness_tui::greeting::hero_visible(&expected, 80, 24));
+    assert!(!monoharness_tui::greeting::hero_visible(&expected, 20, 24), "below width threshold");
+    assert!(!monoharness_tui::greeting::hero_visible(&expected, 80, 8), "below height threshold");
+    assert!(!monoharness_tui::greeting::hero_visible("", 80, 24), "no greeting injected");
+
+    let (with_hero, _) = render_sidebar_probe(&state);
+    assert!(with_hero.contains(&expected), "greeting rendered on empty chat:\n{with_hero}");
+    assert!(with_hero.contains('⣿'), "symbol glyphs rendered:\n{with_hero}");
+
+    let active_id = state.chats.active_chat_id.clone();
+    state.push_timeline_item(
+        &active_id,
+        ChatTimelineItem::UserMessage {
+            sender: "me".to_owned(),
+            text: "first message".to_owned(),
+            timestamp_ms: 1,
+            is_group: false,
+        },
+    );
+    let (after, _) = render_sidebar_probe(&state);
+    assert!(!after.contains(&expected), "hero gone after first message:\n{after}");
+    assert!(!after.contains('⣿'), "symbol gone after first message:\n{after}");
+}

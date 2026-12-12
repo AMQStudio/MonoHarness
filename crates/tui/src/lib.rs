@@ -15,6 +15,7 @@ pub mod core;
 pub mod draft_preview;
 pub mod doctor;
 pub mod effects;
+pub mod greeting;
 pub mod interaction_ui;
 pub mod keybindings;
 pub mod list_editor;

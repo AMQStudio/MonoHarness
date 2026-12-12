@@ -85,7 +85,7 @@ def main():
     save("02-hover-reveal.txt", hover_text)
     hover_ok = ("(none installed)" in hover_text
                 and "(none installed)offline" not in hover_text
-                and "Providers to connect" in hover_text
+                and "offline" in hover_text
                 and "pty draft" in hover_text)
     print("hover reveal:", hover_ok)
     send_literal("\x1b[<35;81;16M")
@@ -121,6 +121,21 @@ def main():
     save("05-pinned-closed.txt", closed_text)
     closed_ok = "pty draft" in closed_text and "(none installed)" not in closed_text
     print("pinned closed, draft restored:", closed_ok)
+
+    # --- greeting hero: empty chat shows it, first message removes it ---
+    send("Escape")
+    time.sleep(0.5)
+    hero_text = capture()
+    save("20-greeting-hero.txt", hero_text)
+    hero_ok = "⣿" in hero_text
+    print("greeting hero on empty chat:", hero_ok)
+    send_literal("hi hero check")
+    send("Enter")
+    time.sleep(1.2)
+    after_text2 = capture()
+    save("21-hero-gone.txt", after_text2)
+    hero_gone_ok = "hi hero check" in after_text2 and "⣿" not in after_text2
+    print("hero gone after first message:", hero_gone_ok)
 
     # --- context menu: right-click Second chat -> Delete -> confirm ---
     send("Escape")
@@ -350,7 +365,7 @@ def main():
     send("C-q")
     time.sleep(1.0)
     tmux("kill-session", "-t", SESS)
-    ok = booted and hover_ok and away_ok and pinned_ok and closed_ok and menu_ok and confirm_ok and deleted_ok and kb_switch_ok and kb_deleted_ok and boxed_ok and exported_ok and forked_ok and reset_ok and reset_done_ok and rbac_ok and rbac_narrow_ok
+    ok = booted and hover_ok and away_ok and pinned_ok and closed_ok and menu_ok and confirm_ok and deleted_ok and kb_switch_ok and kb_deleted_ok and boxed_ok and exported_ok and forked_ok and reset_ok and reset_done_ok and rbac_ok and rbac_narrow_ok and hero_ok and hero_gone_ok
     print("SMOKE:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 

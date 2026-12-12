@@ -2,11 +2,11 @@
     ╭──────────────────────────────────────────────────────────────────────╮
     │Settings                                                              │
     │ App   Soul   Mod   Vlv   RBAC   Prv   Plg   Run                      │
-   +│╭────────────────────────────────────────────────────────────────────╮│
-   R││RBAC Access Control — editing role: owner · You: owner              ││
+    │╭────────────────────────────────────────────────────────────────────╮│
+    ││RBAC Access Control — editing role: owner · You: owner              ││
     ││ Roles & Matrix [3]   Actors   Places & Bases                       ││
-   »││ROLES                                                              █││
- Ctr││Tier templates                                                     │││
+    ││ROLES                                                              █││
+    ││Tier templates                                                     │││
     ││   guest (guest) [fb]                                              │││
     ││   admin (admin)                                                   │││
     ││Owner is a tier role (base: owner). Approval: off — actions run with││
