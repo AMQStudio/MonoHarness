@@ -1,7 +1,9 @@
 //! Secret and endpoint loading with strict isolation from scenario/soul files.
 //!
 //! Provider keys and endpoints are loaded exclusively from environment variables or
-//! a dedicated secrets file (`ARCHITECTURE.md`, "Configuration and secrets"). Any key
+//! a dedicated secrets file (`ARCHITECTURE.md`, "Configuration and secrets"). A `.env`
+//! file in the working directory supplies values for canonical names that are missing
+//! from the process environment (process env always wins). Any key
 //! or credential discovered inside a scenario or soul file fails loudly with a
 //! diagnostic explaining where secrets belong.
 
@@ -139,6 +141,59 @@ pub const ENV_EMBED_API_KEY: &str = "MONOHARNESS_EMBED_API_KEY";
 pub const ENV_EMBED_ENDPOINT: &str = "MONOHARNESS_EMBED_ENDPOINT";
 pub const ENV_OPENAI_API_KEY: &str = "OPENAI_API_KEY";
 pub const ENV_OPENAI_BASE_URL: &str = "OPENAI_BASE_URL";
+/// Canonical OpenRouter API key variable name.
+pub const ENV_OPENROUTER_API_KEY: &str = "OPENROUTER_API_KEY";
+
+/// Parses `.env` content into a flat map. Supports comments, blank lines, an
+/// optional `export ` prefix, and single/double-quoted values. Lines without
+/// `=` are skipped and blank values count as unset. No variable expansion or
+/// escape processing is performed. As an alias convenience, a bare `OPENROUTER`
+/// entry also populates `OPENROUTER_API_KEY` when the canonical name is absent.
+fn parse_dotenv_str(raw: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for line in raw.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").map_or(line, str::trim_start);
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if key.is_empty() || key.contains(char::is_whitespace) {
+            continue;
+        }
+        let mut value = value.trim();
+        if value.len() >= 2 {
+            let bytes = value.as_bytes();
+            let last = bytes[bytes.len() - 1];
+            if (bytes[0] == b'"' && last == b'"') || (bytes[0] == b'\'' && last == b'\'') {
+                value = &value[1..value.len() - 1];
+            }
+        }
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        map.insert(key.to_owned(), value.to_owned());
+    }
+    if let Some(bare) = map.get("OPENROUTER") {
+        let bare = bare.clone();
+        map.entry(ENV_OPENROUTER_API_KEY.to_owned())
+            .or_insert(bare);
+    }
+    map
+}
+
+/// Reads `.env` in the current working directory when present. Never fails:
+/// a missing or unreadable file simply yields an empty map.
+fn dotenv_map_from_cwd() -> BTreeMap<String, String> {
+    match std::fs::read_to_string(Path::new(".env")) {
+        Ok(raw) => parse_dotenv_str(&raw),
+        Err(_) => BTreeMap::new(),
+    }
+}
 
 /// Provider keys and endpoints loaded from environment variables or a dedicated secrets file.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -173,10 +228,19 @@ impl fmt::Debug for ProviderSecrets {
 }
 
 impl ProviderSecrets {
-    /// Loads secrets and endpoints from process environment variables.
+    /// Loads secrets and endpoints from process environment variables,
+    /// falling back to a `.env` file in the working directory for canonical
+    /// names that are missing or blank in the process environment (the
+    /// process environment always wins over `.env`).
     #[must_use]
     pub fn from_env() -> Self {
-        Self::from_lookup(|key| std::env::var(key).ok())
+        let dotenv = dotenv_map_from_cwd();
+        Self::from_lookup(move |key| {
+            std::env::var(key)
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .or_else(|| dotenv.get(key).cloned())
+        })
     }
 
     /// Loads secrets and endpoints using an injected environment lookup closure (for deterministic tests).
@@ -193,12 +257,14 @@ impl ProviderSecrets {
 
         let model_api_key = non_empty(ENV_MODEL_API_KEY)
             .or_else(|| non_empty(ENV_OPENAI_API_KEY))
+            .or_else(|| non_empty(ENV_OPENROUTER_API_KEY))
             .map(SecretString::new);
         let model_endpoint =
             non_empty(ENV_MODEL_ENDPOINT).or_else(|| non_empty(ENV_OPENAI_BASE_URL));
         let embed_api_key = non_empty(ENV_EMBED_API_KEY)
             .or_else(|| non_empty(ENV_MODEL_API_KEY))
             .or_else(|| non_empty(ENV_OPENAI_API_KEY))
+            .or_else(|| non_empty(ENV_OPENROUTER_API_KEY))
             .map(SecretString::new);
         let embed_endpoint = non_empty(ENV_EMBED_ENDPOINT)
             .or_else(|| non_empty(ENV_MODEL_ENDPOINT))
@@ -231,6 +297,7 @@ impl ProviderSecrets {
             "openai.api_key",
             "openai_api_key",
             ENV_OPENAI_API_KEY,
+            ENV_OPENROUTER_API_KEY,
             "api_key",
         ])
         .map(SecretString::new);
@@ -254,6 +321,7 @@ impl ProviderSecrets {
             "openai.api_key",
             "openai_api_key",
             ENV_OPENAI_API_KEY,
+            ENV_OPENROUTER_API_KEY,
             "api_key",
         ])
         .map(SecretString::new);
@@ -702,6 +770,48 @@ mod tests {
         assert_eq!(
             parsed_kv.embed_endpoint.as_deref(),
             Some("https://kv-embed.invalid/v1")
+        );
+    }
+
+    #[test]
+    fn parse_dotenv_str_handles_comments_export_quotes_and_skips_junk() {
+        let raw = "# comment\n\nMONOHARNESS_MODEL_API_KEY=sk-process\nexport OPENAI_API_KEY=\"sk-quoted\"\nEMPTY=\nNO_EQUALS_LINE\nSINGLE='sk-single'\nSPACED =  spaced-value  \n";
+        let map = super::parse_dotenv_str(raw);
+        assert_eq!(
+            map.get("MONOHARNESS_MODEL_API_KEY").map(String::as_str),
+            Some("sk-process")
+        );
+        assert_eq!(
+            map.get("OPENAI_API_KEY").map(String::as_str),
+            Some("sk-quoted")
+        );
+        assert_eq!(map.get("SINGLE").map(String::as_str), Some("sk-single"));
+        assert_eq!(
+            map.get("SPACED").map(String::as_str),
+            Some("spaced-value")
+        );
+        assert!(!map.contains_key("EMPTY"));
+        assert!(!map.contains_key("NO_EQUALS_LINE"));
+    }
+
+    #[test]
+    fn parse_dotenv_str_aliases_bare_openrouter_key() {
+        let map = super::parse_dotenv_str("OPENROUTER=sk-or-x\n");
+        assert_eq!(
+            map.get("OPENROUTER_API_KEY").map(String::as_str),
+            Some("sk-or-x")
+        );
+
+        let both =
+            super::parse_dotenv_str("OPENROUTER=sk-or-bare\nOPENROUTER_API_KEY=sk-or-canonical\n");
+        assert_eq!(
+            both.get("OPENROUTER_API_KEY").map(String::as_str),
+            Some("sk-or-canonical")
+        );
+        let secrets = ProviderSecrets::from_flat_map(&both);
+        assert_eq!(
+            secrets.model_api_key.as_ref().map(SecretString::expose),
+            Some("sk-or-canonical")
         );
     }
 }
