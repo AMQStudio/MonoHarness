@@ -334,7 +334,7 @@ pub async fn run_settings_action_without_client(
             restart_required: Vec::new(),
             result: Err(format!(
                 "{} ({other:?})",
-                crate::locale::strings(crate::locale::UiLocale::En).mono_not_running
+                crate::locale::strings(&crate::locale::UiLocale::en(), None).mono_not_running
             )),
         }),
     }

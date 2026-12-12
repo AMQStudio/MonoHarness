@@ -13,6 +13,8 @@
 
 use ratatui::style::Color;
 
+use crate::locale::UiLocale;
+
 /// Brand Paper (flat on-dark fill, sampled from the brand kit).
 pub const BRAND_PAPER: (u8, u8, u8) = (0xFA, 0xF9, 0xF6);
 /// Brand Carbon (flat on-light fill, sampled from the brand kit).
@@ -92,108 +94,38 @@ pub const fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     era * 146097 + doe - 719468
 }
 
-/// The greeting pool for a bucket.
-#[must_use]
-pub const fn pool_for(bucket: DayBucket) -> &'static [&'static str] {
+/// Locale-file key segment for a bucket.
+fn bucket_key(bucket: DayBucket) -> &'static str {
     match bucket {
-        DayBucket::Pagi => PAGI,
-        DayBucket::Siang => SIANG,
-        DayBucket::Sore => SORE,
-        DayBucket::Malam => MALAM,
+        DayBucket::Pagi => "pagi",
+        DayBucket::Siang => "siang",
+        DayBucket::Sore => "sore",
+        DayBucket::Malam => "malam",
     }
 }
 
-/// Deterministic greeting for `bucket` on a calendar date: the same
-/// Deterministic greeting for `bucket` on a calendar date: the same
-/// phrase all day within the bucket, rotating daily. No RNG.
+/// Deterministic greeting for `bucket` on a calendar date in `locale`:
+/// the same phrase all day within the bucket, rotating daily. No RNG.
+/// The pool comes from the resolved locale map (`greeting_<bucket>_<i>`
+/// keys, English fallback per key).
 #[must_use]
-pub fn greeting_for(bucket: DayBucket, year: i64, month: u32, day: u32) -> &'static str {
-    let pool = pool_for(bucket);
+pub fn greeting_for(
+    locale: &UiLocale,
+    config_dir: Option<&std::path::Path>,
+    bucket: DayBucket,
+    year: i64,
+    month: u32,
+    day: u32,
+) -> String {
+    let pool = crate::locale::greeting_pool(locale, config_dir, bucket_key(bucket));
+    if pool.is_empty() {
+        return "Mono".to_owned();
+    }
     let days = days_from_civil(year, month, day).max(0) as u64;
     let seed = days ^ (bucket as u64).wrapping_mul(0x2545_F491_4F6C_DD1D);
     let mixed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    pool[(mixed % pool.len() as u64) as usize]
+    pool[(mixed % pool.len() as u64) as usize].clone()
 }
-
-/// Indonesian morning greetings (04:00-10:59).
-pub const PAGI: &[&str] = &[
-    "Pagi! Tidurmu nyenyak semalam?",
-    "Sudah sarapan belum?",
-    "Pagi, kamu kelihatan siap menghadapi dunia hari ini.",
-    "Sepagi ini? Ada sesuatu yang menarik?",
-    "Selamat pagi! Semoga hari ini lebih baik dari kemarin.",
-    "Baru bangun atau belum tidur?",
-    "Pagi! Apa yang pertama kali terlintas di pikiranmu?",
-    "Sudah siap menghadapi hari ini?",
-    "Pagi. Jangan lupa menikmati harimu juga.",
-    "Hei, senang bertemu denganmu pagi ini.",
-    "Ada yang kamu nantikan hari ini?",
-    "Pagi! Masih mengantuk, ya?",
-    "Hari baru lagi. Cepat juga, ya?",
-    "Pagi! Semoga kamu punya cukup energi hari ini.",
-    "Apa kabar? Kita mulai hari ini dengan apa?",
-    "Pagi. Tidak harus produktif setiap saat, kok.",
-];
-
-/// Indonesian afternoon greetings (11:00-14:59).
-pub const SIANG: &[&str] = &[
-    "Sudah makan siang belum?",
-    "Hei, bagaimana harimu sejauh ini?",
-    "Sibuk sekali hari ini?",
-    "Siang! Semuanya berjalan sesuai rencana?",
-    "Tidak istirahat dulu?",
-    "Ada sesuatu yang mengganggu pikiranmu?",
-    "Siang! Senang kamu mampir.",
-    "Bagaimana energimu hari ini?",
-    "Lagi serius atau cuma ingin ngobrol?",
-    "Hei, jangan lupa minum air.",
-    "Ada kejadian menarik hari ini?",
-    "Sudah separuh hari. Masih semangat?",
-    "Siang! Kamu sedang mengerjakan apa?",
-    "Ada kabar baik yang ingin kamu ceritakan?",
-    "Hari ini terasa panjang atau justru terlalu cepat?",
-    "Hei! Apa yang membawamu ke sini?",
-];
-
-/// Indonesian late afternoon greetings (15:00-18:59).
-pub const SORE: &[&str] = &[
-    "Sudah sore saja. Bagaimana harimu?",
-    "Capek nggak hari ini?",
-    "Sore! Ada cerita yang ingin kamu bagikan?",
-    "Hei, sudah sempat istirahat?",
-    "Hari ini menyenangkan atau melelahkan?",
-    "Sore! Apa yang masih kamu pikirkan?",
-    "Ada rencana menarik nanti malam?",
-    "Waktu berjalan cepat sekali, ya?",
-    "Sore. Semoga hari ini memperlakukanmu dengan baik.",
-    "Sudah melakukan sesuatu yang kamu sukai hari ini?",
-    "Hei, bagaimana keadaanmu sekarang?",
-    "Sore! Masih sibuk rupanya?",
-    "Ada sesuatu yang membuatmu tersenyum hari ini?",
-    "Sudah hampir malam. Mau ngobrol sebentar?",
-    "Sore! Jangan terlalu keras pada dirimu sendiri.",
-    "Kalau boleh tahu, apa bagian terbaik dari harimu?",
-];
-
-/// Indonesian evening greetings (19:00-03:59).
-pub const MALAM: &[&str] = &[
-    "Belum istirahat?",
-    "Malam! Masih banyak yang dipikirkan?",
-    "Sudah malam. Kamu nggak capek?",
-    "Hei, bagaimana harimu tadi?",
-    "Belum mengantuk, rupanya.",
-    "Ada yang membuatmu sulit tidur?",
-    "Malam-malam begini biasanya banyak ide muncul, ya?",
-    "Hari yang panjang?",
-    "Ada sesuatu yang ingin kamu ceritakan sebelum tidur?",
-    "Hei, masih terjaga?",
-    "Malam. Apa yang sedang memenuhi pikiranmu?",
-    "Lagi mengejar sesuatu atau sekadar menikmati malam?",
-    "Besok masih ada waktu, lho.",
-    "Malam! Kamu datang membawa pertanyaan apa kali ini?",
-    "Sudah cukup beristirahat hari ini?",
-    "Entah kenapa, malam selalu punya ruang untuk berpikir.",
-];
 
 /// Minimum feed width for the hero (below this the welcome block renders).
 pub const HERO_MIN_WIDTH: u16 = 60;
@@ -260,7 +192,16 @@ pub fn hero_lines(
 impl crate::state::TuiAppState {
     /// Injects a deterministic greeting (clock edge; render stays pure).
     pub fn refresh_greeting_at(&mut self, hour: u32, year: i64, month: u32, day: u32) {
-        self.greeting = greeting_for(bucket_for_hour(hour), year, month, day).to_owned();
+        let locale = UiLocale::resolve_from_env(&self.prefs.language);
+        let config_dir = crate::config::config_dir_from_path(&self.paths.config_path);
+        self.greeting = greeting_for(
+            &locale,
+            Some(&config_dir),
+            bucket_for_hour(hour),
+            year,
+            month,
+            day,
+        );
         self.greeting_seed = days_from_civil(year, month, day).max(0) as u64;
     }
 
@@ -292,24 +233,33 @@ mod tests {
     }
 
     #[test]
-    fn pools_are_large_short_and_claude_free() {
-        for bucket in DayBucket::ALL {
-            let pool = pool_for(bucket);
-            assert!(
-                pool.len() >= 15,
-                "{bucket:?} pool too small: {}",
-                pool.len()
-            );
-            for line in pool {
-                assert!(line.chars().count() <= 60, "too long ({bucket:?}): {line}");
-                let lower = line.to_lowercase();
-                assert!(!lower.contains("how are things"), "Claude-ism in {line}");
-                assert!(!lower.contains("how can i help"), "Claude-ism in {line}");
+    fn pools_are_large_short_and_original() {
+        for locale in [UiLocale::id(), UiLocale::en()] {
+            for bucket in DayBucket::ALL {
+                let pool = crate::locale::greeting_pool(&locale, None, bucket_key(bucket));
+                assert!(
+                    pool.len() >= 15,
+                    "{locale:?} {bucket:?} pool too small: {}",
+                    pool.len()
+                );
+                for line in &pool {
+                    assert!(
+                        line.chars().count() <= 60,
+                        "too long ({locale:?} {bucket:?}): {line}"
+                    );
+                    let lower = line.to_lowercase();
+                    assert!(!lower.contains("how are things"), "banned signature phrase in {line}");
+                    assert!(!lower.contains("how can i help"), "banned signature phrase in {line}");
+                }
             }
         }
-        let mut all: Vec<&str> = DayBucket::ALL
+        let mut all: Vec<String> = [UiLocale::id(), UiLocale::en()]
             .iter()
-            .flat_map(|b| pool_for(*b).iter().copied())
+            .flat_map(|locale| {
+                DayBucket::ALL
+                    .iter()
+                    .flat_map(move |b| crate::locale::greeting_pool(locale, None, bucket_key(*b)))
+            })
             .collect();
         let total = all.len();
         all.sort();
@@ -319,11 +269,19 @@ mod tests {
 
     #[test]
     fn selection_is_deterministic_and_rotates_daily() {
-        let a = greeting_for(DayBucket::Pagi, 2026, 12, 12);
-        assert_eq!(a, greeting_for(DayBucket::Pagi, 2026, 12, 12));
-        assert!(pool_for(DayBucket::Pagi).contains(&a));
-        let varied: std::collections::BTreeSet<&str> = (1..=28)
-            .map(|d| greeting_for(DayBucket::Siang, 2026, 12, d))
+        let id = UiLocale::id();
+        let a = greeting_for(&id, None, DayBucket::Pagi, 2026, 12, 12);
+        assert_eq!(a, greeting_for(&id, None, DayBucket::Pagi, 2026, 12, 12));
+        assert!(crate::locale::greeting_pool(&id, None, "pagi").contains(&a));
+        let en = greeting_for(&UiLocale::en(), None, DayBucket::Pagi, 2026, 12, 12);
+        assert_ne!(a, en, "locales select from different pools");
+        // Unknown locale without a file falls back to the English pool.
+        assert_eq!(
+            en,
+            greeting_for(&UiLocale::new("zh"), None, DayBucket::Pagi, 2026, 12, 12)
+        );
+        let varied: std::collections::BTreeSet<String> = (1..=28)
+            .map(|d| greeting_for(&id, None, DayBucket::Siang, 2026, 12, d))
             .collect();
         assert!(varied.len() > 8, "daily rotation should vary: {varied:?}");
     }

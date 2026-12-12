@@ -654,7 +654,7 @@ impl TuiAppState {
             build_plugin_entries_with_presets(&gateway_cfg, &paths, &config_schema.plugin_presets);
         let settings = SettingsModalState::default();
 
-        let locale = crate::locale::UiLocale::resolve_from_env(prefs.language);
+        let locale = crate::locale::UiLocale::resolve_from_env(&prefs.language);
         let mut app = Self {
             locale,
             prefs,
@@ -898,8 +898,9 @@ impl TuiAppState {
 
     /// Localized status strings for the resolved UI locale.
     #[must_use]
-    pub fn strings(&self) -> &'static crate::locale::UiStrings {
-        crate::locale::strings(self.locale)
+    pub fn strings(&self) -> std::sync::Arc<crate::locale::UiStrings> {
+        let config_dir = crate::config::config_dir_from_path(&self.paths.config_path);
+        crate::locale::strings(&self.locale, Some(&config_dir))
     }
 
     /// Chats with a running turn (seeded from the single running turn today;

@@ -1,14 +1,19 @@
-//! UI locale (Amendment 13): `auto|id|en` resolution plus the
-//! plain-"Mono" status-string catalog. User-facing text never names
-//! the subject "gateway" or "runtime".
+//! UI locale: free-form language tags (`auto` follows the system
+//! locale; any other tag, e.g. `zh`, is a locale file name) plus the
+//! plain-"Mono" status-string and greeting catalogs. Strings live in
+//! TOML locale files (`crates/tui/locales/<tag>.toml` bundled, optional
+//! `<config_dir>/locales/<tag>.toml` user overrides); a new language is
+//! a new file, not new code. Missing keys fall back to English.
+//! User-facing text never names the subject "gateway" or "runtime".
 
-use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::{Arc, LazyLock, Mutex};
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// UI language preference (`language` in `tui.toml`).
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum LanguageSetting {
     /// # Auto
     /// Follow the system locale (LC_ALL, LC_MESSAGES, LANG)
@@ -20,76 +25,190 @@ pub enum LanguageSetting {
     /// # En
     /// English
     En,
+    /// Any other locale tag (e.g. `zh`); strings fall back to English
+    /// per key when no locale file provides them.
+    Other(String),
+}
+
+/// Normalizes a locale tag: trimmed, lowercased, `_` -> `-`, encoding
+/// and modifier suffixes (`.UTF-8`, `@euro`) dropped.
+#[must_use]
+pub fn normalize_tag(raw: &str) -> String {
+    let lowered = raw.trim().to_ascii_lowercase();
+    let cut = lowered.split(['.', '@']).next().unwrap_or("");
+    cut.replace('_', "-").trim_matches('-').to_owned()
 }
 
 impl LanguageSetting {
+    /// Parses a setting string (`auto`/`id`/`en`/any other tag).
+    #[must_use]
+    pub fn parse(raw: &str) -> Self {
+        match normalize_tag(raw).as_str() {
+            "" | "auto" => Self::Auto,
+            "id" => Self::Id,
+            "en" => Self::En,
+            other => Self::Other(other.to_owned()),
+        }
+    }
+
+    /// The setting as written in `tui.toml`.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Auto => "auto",
+            Self::Id => "id",
+            Self::En => "en",
+            Self::Other(tag) => tag,
+        }
+    }
+
     /// Display label.
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub const fn label(&self) -> &'static str {
         match self {
             Self::Auto => "Auto",
             Self::Id => "Id",
             Self::En => "En",
+            Self::Other(_) => "Custom",
         }
     }
 
-    /// Cycles to the next setting.
+    /// Cycles to the next setting (custom tags cycle back to Auto).
     #[must_use]
-    pub const fn next(self) -> Self {
+    pub fn next(self) -> Self {
         match self {
             Self::Auto => Self::Id,
             Self::Id => Self::En,
-            Self::En => Self::Auto,
+            Self::En | Self::Other(_) => Self::Auto,
         }
     }
 }
 
-/// Resolved UI locale.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum UiLocale {
-    /// Indonesian.
-    Id,
-    /// English (fallback).
-    #[default]
-    En,
+impl Serialize for LanguageSetting {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for LanguageSetting {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::parse(&raw))
+    }
+}
+
+impl schemars::JsonSchema for LanguageSetting {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "LanguageSetting".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        String::json_schema(generator)
+    }
+}
+
+/// Resolved UI locale: a normalized language tag (`id`, `en`, `zh-cn`).
+/// Any tag is allowed; missing translations fall back to English per key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiLocale {
+    tag: String,
+}
+
+impl Default for UiLocale {
+    fn default() -> Self {
+        Self::en()
+    }
 }
 
 impl UiLocale {
-    /// Resolves the locale for `setting` using `lookup` for environment
-    /// variables (pure/testable). Explicit Id/En wins; Auto checks
-    /// LC_ALL, then LC_MESSAGES, then LANG (first non-blank wins);
-    /// anything but an `id` subtag resolves to English.
+    /// Indonesian.
     #[must_use]
-    pub fn resolve(setting: LanguageSetting, lookup: impl Fn(&str) -> Option<String>) -> Self {
+    pub fn id() -> Self {
+        Self {
+            tag: "id".to_owned(),
+        }
+    }
+
+    /// English (fallback).
+    #[must_use]
+    pub fn en() -> Self {
+        Self {
+            tag: "en".to_owned(),
+        }
+    }
+
+    /// Locale from any raw tag (`id_ID.UTF-8` -> `id-id`); empty -> `en`.
+    #[must_use]
+    pub fn new(raw: &str) -> Self {
+        let tag = normalize_tag(raw);
+        Self {
+            tag: if tag.is_empty() {
+                "en".to_owned()
+            } else {
+                tag
+            },
+        }
+    }
+
+    /// The full normalized tag.
+    #[must_use]
+    pub fn tag(&self) -> &str {
+        &self.tag
+    }
+
+    /// Base language subtag (`zh` for `zh-cn`).
+    #[must_use]
+    pub fn base(&self) -> &str {
+        self.tag.split('-').next().unwrap_or("en")
+    }
+
+    /// True when the base language is Indonesian.
+    #[must_use]
+    pub fn is_id(&self) -> bool {
+        self.base() == "id"
+    }
+
+    /// Lookup candidates low-to-high precedence after bundled files:
+    /// base tag first, then the full tag (full overrides base).
+    fn candidates(&self) -> Vec<String> {
+        let base = self.base().to_owned();
+        if base == self.tag {
+            vec![base]
+        } else {
+            vec![base, self.tag.clone()]
+        }
+    }
+
+    /// Resolves the locale for `setting` using `lookup` for environment
+    /// variables (pure/testable). Explicit settings win; Auto checks
+    /// LC_ALL, then LC_MESSAGES, then LANG (first non-blank wins) and
+    /// keeps the full normalized tag.
+    #[must_use]
+    pub fn resolve(
+        setting: &LanguageSetting,
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> Self {
         match setting {
-            LanguageSetting::Id => Self::Id,
-            LanguageSetting::En => Self::En,
+            LanguageSetting::Id => Self::id(),
+            LanguageSetting::En => Self::en(),
+            LanguageSetting::Other(tag) => Self::new(tag),
             LanguageSetting::Auto => {
                 for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
                     if let Some(value) = lookup(var) {
-                        let value = value.trim();
-                        if value.is_empty() {
+                        if value.trim().is_empty() {
                             continue;
                         }
-                        let subtag: String = value
-                            .chars()
-                            .take_while(|c| !matches!(c, '.' | '@' | '-' | '_'))
-                            .collect();
-                        return if subtag.eq_ignore_ascii_case("id") {
-                            Self::Id
-                        } else {
-                            Self::En
-                        };
+                        return Self::new(&value);
                     }
                 }
-                Self::En
+                Self::en()
             }
         }
     }
 
     /// Resolves from the process environment.
     #[must_use]
-    pub fn resolve_from_env(setting: LanguageSetting) -> Self {
+    pub fn resolve_from_env(setting: &LanguageSetting) -> Self {
         Self::resolve(setting, |k| std::env::var(k).ok())
     }
 }
@@ -185,24 +304,6 @@ fn parse_locale(src: &str) -> Option<LocaleMap> {
     toml::from_str(src).ok()
 }
 
-/// Tiny emergency set used only if even the bundled English file fails
-/// to parse: `mono_not_running` only, everything else empty.
-fn emergency_strings() -> UiStrings {
-    UiStrings {
-        mono_not_running: "Mono is not running".to_owned(),
-        connection_lost: String::new(),
-        doctor_no_lock_holder: String::new(),
-        gateway_offline_setup: String::new(),
-        cannot_reach_owner_tpl: String::new(),
-        boot_hint_key_tpl: String::new(),
-        boot_hint_plain: String::new(),
-        attached_notice_tpl: String::new(),
-        doctor_hosts_tpl: String::new(),
-        doctor_attached_tpl: String::new(),
-        doctor_lock_last_tpl: String::new(),
-    }
-}
-
 /// Builds strings with per-key fallback: primary locale, then fallback
 /// (English), then the emergency default for `mono_not_running`.
 fn build_strings(primary: Option<&LocaleMap>, fallback: Option<&LocaleMap>) -> UiStrings {
@@ -234,28 +335,85 @@ fn build_strings(primary: Option<&LocaleMap>, fallback: Option<&LocaleMap>) -> U
     }
 }
 
-static STRINGS_EN: std::sync::OnceLock<UiStrings> = std::sync::OnceLock::new();
-static STRINGS_ID: std::sync::OnceLock<UiStrings> = std::sync::OnceLock::new();
+fn bundled_en() -> Option<&'static LocaleMap> {
+    static MAP: LazyLock<Option<LocaleMap>> = LazyLock::new(|| parse_locale(EN_SRC));
+    MAP.as_ref()
+}
 
-/// Catalog for `locale`, parsed once from the bundled TOML files.
-/// A malformed selected-locale file falls back to English; a malformed
-/// English file falls back to the emergency set. Never panics.
+fn bundled_id() -> Option<&'static LocaleMap> {
+    static MAP: LazyLock<Option<LocaleMap>> = LazyLock::new(|| parse_locale(ID_SRC));
+    MAP.as_ref()
+}
+
+/// Merged locale map for `locale`: bundled English base, bundled
+/// Indonesian overlay for `id` bases, then user override files
+/// `<config_dir>/locales/<candidate>.toml` (base tag, then full tag).
+/// Missing keys fall back to English by construction.
 #[must_use]
-pub fn strings(locale: UiLocale) -> &'static UiStrings {
-    match locale {
-        UiLocale::En => STRINGS_EN.get_or_init(|| {
-            let en = parse_locale(EN_SRC);
-            match &en {
-                Some(map) => build_strings(Some(map), Some(map)),
-                None => emergency_strings(),
-            }
-        }),
-        UiLocale::Id => STRINGS_ID.get_or_init(|| {
-            let id = parse_locale(ID_SRC);
-            let en = parse_locale(EN_SRC);
-            build_strings(id.as_ref(), en.as_ref())
-        }),
+pub fn resolved_map(locale: &UiLocale, config_dir: Option<&Path>) -> LocaleMap {
+    let mut merged: LocaleMap = bundled_en().cloned().unwrap_or_default();
+    if locale.base() == "id"
+        && let Some(id) = bundled_id()
+    {
+        merged.extend(id.clone());
     }
+    if let Some(dir) = config_dir {
+        for cand in locale.candidates() {
+            let path = dir.join("locales").join(format!("{cand}.toml"));
+            if let Ok(src) = std::fs::read_to_string(&path)
+                && let Some(map) = parse_locale(&src)
+            {
+                merged.extend(map);
+            }
+        }
+    }
+    merged
+}
+
+type StringsCacheKey = (String, String);
+type StringsCache = BTreeMap<StringsCacheKey, Arc<UiStrings>>;
+
+static STRINGS_CACHE: LazyLock<Mutex<StringsCache>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+/// Catalog for `locale`, built once per (tag, config_dir) from the
+/// resolved map over the bundled English fallback. Never panics:
+/// malformed files simply contribute no keys.
+#[must_use]
+pub fn strings(locale: &UiLocale, config_dir: Option<&Path>) -> Arc<UiStrings> {
+    let key = (
+        locale.tag.clone(),
+        config_dir
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    );
+    if let Some(hit) = STRINGS_CACHE.lock().unwrap().get(&key) {
+        return hit.clone();
+    }
+    let merged = resolved_map(locale, config_dir);
+    let built = Arc::new(build_strings(Some(&merged), bundled_en()));
+    STRINGS_CACHE.lock().unwrap().insert(key, built.clone());
+    built
+}
+
+/// Greeting pool for `bucket_key` (`pagi`/`siang`/`sore`/`malam`) in
+/// `locale`: contiguous `greeting_<bucket>_<i>` keys from the resolved
+/// map (per-key English fallback included). Empty only when even the
+/// bundled English file lacks the keys.
+#[must_use]
+pub fn greeting_pool(
+    locale: &UiLocale,
+    config_dir: Option<&Path>,
+    bucket_key: &str,
+) -> Vec<String> {
+    let map = resolved_map(locale, config_dir);
+    let mut pool = Vec::new();
+    for i in 0..64 {
+        match map.get(&format!("greeting_{bucket_key}_{i}")) {
+            Some(v) => pool.push(v.clone()),
+            None => break,
+        }
+    }
+    pool
 }
 
 #[cfg(test)]
@@ -278,60 +436,75 @@ mod tests {
     #[test]
     fn resolve_explicit_and_auto_matrix() {
         assert_eq!(
-            UiLocale::resolve(LanguageSetting::Id, lookup(&[("LANG", "en_US.UTF-8")])),
-            UiLocale::Id
+            UiLocale::resolve(&LanguageSetting::Id, lookup(&[("LANG", "en_US.UTF-8")])),
+            UiLocale::new("id")
         );
         assert_eq!(
-            UiLocale::resolve(LanguageSetting::En, lookup(&[("LANG", "id_ID.UTF-8")])),
-            UiLocale::En
+            UiLocale::resolve(&LanguageSetting::En, lookup(&[("LANG", "id_ID.UTF-8")])),
+            UiLocale::new("en")
         );
         assert_eq!(
-            UiLocale::resolve(LanguageSetting::Auto, lookup(&[("LANG", "id_ID.UTF-8")])),
-            UiLocale::Id
+            UiLocale::resolve(
+                &LanguageSetting::parse("ZH_tw"),
+                lookup(&[])
+            ),
+            UiLocale::new("zh-tw")
         );
         assert_eq!(
-            UiLocale::resolve(LanguageSetting::Auto, lookup(&[("LANG", "en_US.UTF-8")])),
-            UiLocale::En
+            UiLocale::resolve(
+                &LanguageSetting::Auto,
+                lookup(&[("LANG", "id_ID.UTF-8")])
+            ),
+            UiLocale::new("id-id")
         );
         assert_eq!(
-            UiLocale::resolve(LanguageSetting::Auto, lookup(&[])),
-            UiLocale::En
+            UiLocale::resolve(
+                &LanguageSetting::Auto,
+                lookup(&[("LANG", "zh_CN.UTF-8")])
+            ),
+            UiLocale::new("zh-cn")
+        );
+        assert_eq!(
+            UiLocale::resolve(&LanguageSetting::Auto, lookup(&[])),
+            UiLocale::en()
         );
         // LC_ALL beats LANG; blank LC_ALL falls through to LC_MESSAGES.
         assert_eq!(
             UiLocale::resolve(
-                LanguageSetting::Auto,
+                &LanguageSetting::Auto,
                 lookup(&[("LC_ALL", "en_US"), ("LANG", "id_ID")])
             ),
-            UiLocale::En
+            UiLocale::new("en-us")
         );
         assert_eq!(
             UiLocale::resolve(
-                LanguageSetting::Auto,
+                &LanguageSetting::Auto,
                 lookup(&[
                     ("LC_ALL", "  "),
                     ("LC_MESSAGES", "id_ID@euro"),
                     ("LANG", "en_US")
                 ])
             ),
-            UiLocale::Id
+            UiLocale::new("id-id")
         );
-        // Subtag case/delimiter handling.
+        // Subtag case/delimiter handling; unknown tags are preserved
+        // (string lookup falls back to English per key).
         assert_eq!(
-            UiLocale::resolve(LanguageSetting::Auto, lookup(&[("LANG", "ID-ID")])),
-            UiLocale::Id
+            UiLocale::resolve(&LanguageSetting::Auto, lookup(&[("LANG", "ID-ID")])),
+            UiLocale::new("id-id")
         );
         assert_eq!(
-            UiLocale::resolve(LanguageSetting::Auto, lookup(&[("LANG", "jv_ID")])),
-            UiLocale::En,
-            "non-id subtag falls back to English"
+            UiLocale::resolve(&LanguageSetting::Auto, lookup(&[("LANG", "jv_ID")])),
+            UiLocale::new("jv-id")
         );
+        assert_eq!(LanguageSetting::parse("zh").as_str(), "zh");
+        assert_eq!(LanguageSetting::parse("auto"), LanguageSetting::Auto);
     }
 
     #[test]
     fn catalogs_are_complete_and_placeholder_free_after_render() {
-        for locale in [UiLocale::En, UiLocale::Id] {
-            let s = strings(locale);
+        for locale in [UiLocale::en(), UiLocale::id()] {
+            let s = strings(&locale, None);
             assert!(!s.mono_not_running.is_empty());
             assert!(!s.connection_lost.is_empty());
             assert!(!s.doctor_no_lock_holder.is_empty());
@@ -352,7 +525,7 @@ mod tests {
                 assert!(!rendered.is_empty());
             }
         }
-        let en = strings(UiLocale::En);
+        let en = strings(&UiLocale::en(), None);
         assert_eq!(
             en.cannot_reach_owner("/x", "boom"),
             "cannot reach Mono at '/x': boom"
@@ -361,7 +534,7 @@ mod tests {
             en.boot_hint(Some("model.provider")),
             "Fix 'model.provider' in /settings, then /retry (Ctrl+R) to activate Mono."
         );
-        let id = strings(UiLocale::Id);
+        let id = strings(&UiLocale::id(), None);
         assert_eq!(id.mono_not_running, "Mono tidak berjalan");
         assert_eq!(id.doctor_hosts(42), "layar ini menjalankan Mono (pid 42)");
     }
@@ -392,8 +565,8 @@ mod tests {
             assert!(!all.contains("gateway"), "values must say Mono: {all}");
             assert!(!all.contains("runtime"), "values must say Mono: {all}");
         }
-        for locale in [UiLocale::En, UiLocale::Id] {
-            let s = strings(locale);
+        for locale in [UiLocale::en(), UiLocale::id()] {
+            let s = strings(&locale, None);
             let rendered = [
                 s.cannot_reach_owner("/x", "boom"),
                 s.boot_hint(Some("model.provider")),

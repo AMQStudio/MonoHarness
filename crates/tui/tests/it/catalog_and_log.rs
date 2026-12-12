@@ -230,7 +230,7 @@ fn log_overlay_filters_sources_follow_toggle_and_doctor_config_error() {
     .unwrap();
 
     let checks = run_doctor(&DoctorInput {
-        strings: monoharness_tui::locale::strings(monoharness_tui::locale::UiLocale::En),
+        strings: monoharness_tui::locale::strings(&monoharness_tui::locale::UiLocale::en(), None),
         paths: s.paths.clone(),
         link: "hosting".into(),
     });
