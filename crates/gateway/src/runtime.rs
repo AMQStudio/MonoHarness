@@ -1590,16 +1590,6 @@ async fn run_core_owner_task<S, F, D>(
                 .soul_id
                 .clone()
                 .unwrap_or_else(|| crate::souls::DEFAULT_SOUL_ID.to_owned());
-                _ => None,
-            };
-            ctx.stats.enter_step();
-            let step_res = core.step(env.input, now, &mut ctx.doors);
-            ctx.stats.exit_step();
-            persist_door_approval_events(&mut core, &mut ctx);
-            let new_events = if core.state().last_seq > prev_seq {
-                core.store()
-                    .read_after_seq(Some(prev_seq), usize::MAX)
-                    .unwrap_or_default()
             if env.soul_id.is_none() {
                 if let Input::Receipt(receipt) = &env.input {
                     // Single-soul deployments have no ownership ambiguity:
@@ -1661,63 +1651,6 @@ async fn run_core_owner_task<S, F, D>(
                     .await
                     .err()
             };
-            if !new_events.is_empty() {
-                ctx.doors.sync_item_audiences(&new_events);
-
-            match step_res {
-                Ok(effects) => {
-                    if is_body_state && let Some(pq) = &ctx.pre_queue_service {
-                        for entry in pq.core_capability_catalog() {
-                            core.register_capability_item(entry);
-                        }
-                    }
-                    maybe_send_user_visible_fallbacks(
-                        &ctx,
-                        &new_events,
-                        &effects,
-                        now,
-                        &mut guest_notice_cooldown,
-                    );
-                    let effects_spawned = effects.len();
-                    dispatch_step_effects(
-                        &mut core,
-                        &mut ctx,
-                        &mut wake_coord,
-                        effects,
-                        finished_wake,
-                        now,
-                    );
-                    if !is_tick {
-                        last_fired_due = None;
-                    }
-                    if let Some(ack) = env.ack {
-                        let _ = ack.send(Ok(TurnOutcome {
-                            effects_spawned,
-                            next_due: core.next_due(),
-                        }));
-                    }
-                }
-                Err(err) => {
-                    let msg = ctx.diagnostics.redact(&err.to_string());
-                    ctx.diagnostics.log(
-                        now,
-                        LogLevel::Error,
-                        "gateway.core",
-                        &format!("Core::step failed: {msg}"),
-                    );
-                    if let Some(finished) = finished_wake {
-                        dispatch_step_effects(
-                            &mut core,
-                            &mut ctx,
-                            &mut wake_coord,
-                            Vec::new(),
-                            Some(finished),
-                            now,
-                        );
-                    }
-                    if let Some(ack) = env.ack {
-                        let _ = ack.send(Err(GatewayError::Core(msg)));
-                    }
             let ensure_err = ensure_err.or_else(|| {
                 revalidate_soul_bundle(&mut bundles, &ctx.soul_data_root, &target_id).err()
             });
@@ -1780,6 +1713,12 @@ async fn run_core_owner_task<S, F, D>(
         let flush_now = ctx.clock.now();
         for (sid, coord) in wake_by_soul.iter_mut() {
             match bundles.get_mut(sid) {
+                Some(SoulBundle::Default(c)) => {
+                    coord.flush_expired_debounces(c, &mut ctx, flush_now)
+                }
+                Some(SoulBundle::Extra(c, _, _)) => {
+                    coord.flush_expired_debounces(c, &mut ctx, flush_now)
+                }
                 None => {}
             }
         }
@@ -1845,6 +1784,7 @@ async fn run_core_owner_task<S, F, D>(
         for (sid, coord) in wake_by_soul.iter_mut() {
             match bundles.get_mut(sid) {
                 Some(SoulBundle::Default(c)) => coord.flush_expired_debounces(c, &mut ctx, flush_now),
+                Some(SoulBundle::Extra(c, _, _)) => coord.flush_expired_debounces(c, &mut ctx, flush_now),
                 None => {}
             }
         }
