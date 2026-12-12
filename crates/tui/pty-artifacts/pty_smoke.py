@@ -38,6 +38,15 @@ def save(name, text):
     with open(os.path.join(OUT, name), "w") as f:
         f.write(text)
 
+def find_line(text, needle):
+    for i, line in enumerate(text.splitlines()):
+        if needle in line:
+            return i
+    return -1
+
+def click_sgr(button, col1, row1):
+    send_literal(f"\x1b[<{button};{col1};{row1}M")
+
 def main_col(text):
     # Column of the sidebar separator on the CHATS header row == width - 1.
     for line in text.splitlines():
@@ -113,10 +122,58 @@ def main():
     closed_ok = "pty draft" in closed_text and "(none installed)" not in closed_text
     print("pinned closed, draft restored:", closed_ok)
 
+    # --- context menu: right-click Second chat -> Delete -> confirm ---
+    send("Escape")
+    time.sleep(0.4)
+    send_literal("/new")
+    send("Enter")
+    time.sleep(0.8)
+    send_literal("/rename Second")
+    send("Enter")
+    time.sleep(0.8)
+    send("C-Left")
+    time.sleep(0.9)
+    sidebar_text = capture()
+    chats_idx = find_line(sidebar_text, "CHATS")
+    row_idx = -1
+    for i in range(chats_idx + 1, len(sidebar_text.splitlines())):
+        if "Second" in sidebar_text.splitlines()[i]:
+            row_idx = i
+            break
+    print("second chat row:", row_idx)
+    menu_ok = confirm_ok = deleted_ok = False
+    if row_idx >= 0:
+        click_sgr(2, 6, row_idx + 1)
+        time.sleep(0.7)
+        menu_text = capture()
+        save("06-context-menu.txt", menu_text)
+        menu_ok = "Rename chat" in menu_text and "Delete chat" in menu_text
+        print("context menu open:", menu_ok)
+        del_idx = find_line(menu_text, "Delete chat")
+        if del_idx >= 0:
+            click_sgr(0, 8, del_idx + 1)
+            time.sleep(0.7)
+            confirm_text = capture()
+            save("07-context-menu-confirm.txt", confirm_text)
+            confirm_ok = 'Delete "Second"?' in confirm_text
+            print("delete confirm shown:", confirm_ok)
+            conf_idx = -1
+            for i, line in enumerate(confirm_text.splitlines()):
+                if "Delete" in line and "Delete chat" not in line and '"Second"' not in line:
+                    conf_idx = i
+                    break
+            if conf_idx >= 0:
+                click_sgr(0, 8, conf_idx + 1)
+                time.sleep(1.0)
+                deleted_text = capture()
+                save("08-chat-deleted.txt", deleted_text)
+                deleted_ok = "Second" not in deleted_text and "CHATS" in deleted_text
+                print("chat deleted via menu:", deleted_ok)
+
     send("C-q")
     time.sleep(1.0)
     tmux("kill-session", "-t", SESS)
-    ok = booted and hover_ok and away_ok and pinned_ok and closed_ok
+    ok = booted and hover_ok and away_ok and pinned_ok and closed_ok and menu_ok and confirm_ok and deleted_ok
     print("SMOKE:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 

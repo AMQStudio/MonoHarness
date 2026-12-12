@@ -8,6 +8,7 @@ pub mod chat_search;
 pub mod client;
 pub mod clipboard;
 pub mod composer_history;
+pub mod context_menu;
 pub mod config;
 pub mod conv;
 pub mod core;

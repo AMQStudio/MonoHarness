@@ -715,7 +715,7 @@ impl TuiAppState {
 
     // ----- chats ------------------------------------------------------------------------------
 
-    fn conv_delete_chat(&mut self, id: &str) {
+    pub(crate) fn conv_delete_chat(&mut self, id: &str) {
         let active = self.chats.active_chat_id.clone();
         self.conv.summaries.retain(|(c, _), _| c != id);
         if self.chats.delete_chat(id) {

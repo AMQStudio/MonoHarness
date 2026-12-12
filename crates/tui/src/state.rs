@@ -522,6 +522,7 @@ pub struct TuiAppState {
     /// Sidebar openness animator (a3s-tui `Transition` driven).
     pub sidebar_anim: crate::sidebar_anim::SidebarAnimator,
     pub terminal_colors: Option<crate::terminal_theme::TerminalColors>,
+    pub context_menu: Option<crate::context_menu::ChatContextMenu>,
     pub chat_scroll: usize,
     pub auto_scroll: bool,
     pub dragging_chat_scrollbar: bool,
@@ -645,6 +646,7 @@ impl TuiAppState {
             sidebar_hover: false,
             sidebar_anim: crate::sidebar_anim::SidebarAnimator::default(),
             terminal_colors: None,
+            context_menu: None,
             chat_scroll: 0,
             auto_scroll: true,
             dragging_chat_scrollbar: false,
@@ -1514,6 +1516,9 @@ impl TuiAppState {
             Some(OverlayId::ConvModal) => {
                 self.conv.history_search.is_some() || self.conv.chat_search_input
             }
+            Some(OverlayId::ContextMenu) => {
+                self.context_menu.as_ref().is_some_and(|m| m.is_editing())
+            }
         }
     }
 
@@ -1564,6 +1569,14 @@ impl TuiAppState {
             }
             Some(OverlayId::ConvModal) => {
                 let _ = self.conv_paste(raw);
+                return Vec::new();
+            }
+            Some(OverlayId::ContextMenu) => {
+                if let Some(m) = &mut self.context_menu
+                    && let Some(editor) = &mut m.editor
+                {
+                    let _ = editor.paste_text(raw);
+                }
                 return Vec::new();
             }
             None => {}
@@ -1679,6 +1692,10 @@ impl TuiAppState {
     fn handle_key_event_inner(&mut self, key: KeyEvent) -> Vec<AppAction> {
         let mut actions = Vec::new();
         self.selection = None;
+
+        if let Some(actions) = self.handle_context_menu_key(key) {
+            return actions;
+        }
 
         // Route Ctrl+V before modal early returns so every active text input supports
         // clipboard paste (text-only inside overlays; image-or-text only on main composer).
@@ -2612,6 +2629,26 @@ impl TuiAppState {
                 self.sidebar_hover = false;
             }
         }
+        // Chat context menu owns all pointer input while open.
+        if self.context_menu.is_some()
+            && let Some(actions) = self.handle_context_menu_mouse(mouse, viewport)
+        {
+            return actions;
+        }
+        // Right-click a sidebar chat row opens its context menu (only with
+        // no overlay open, so modals keep sole pointer ownership).
+        if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Right))
+            && self.effective_overlay_stack().is_empty()
+            && let Some((_, chat_id)) = hit
+                .sidebar_chats
+                .iter()
+                .find(|(rect, _)| rect_contains(*rect, x, y))
+        {
+            let chat_id = chat_id.clone();
+            self.open_chat_context_menu(&chat_id, x, y);
+            return actions;
+        }
+
         // Continue or finish an active scrollbar drag anywhere on screen.
         match mouse.kind {
             MouseEventKind::Drag(MouseButton::Left) => {
@@ -3222,6 +3259,7 @@ fn reconcile_overlay_stack(state: &TuiAppState, stack: &mut OverlayStack) {
         (OverlayId::Log, state.log.open, true, true, state.log.searching),
         (OverlayId::Palette, state.ux.palette.is_some(), true, true, true),
         (OverlayId::Help, state.ux.help.is_some(), true, true, false),
+        (OverlayId::ContextMenu, state.context_menu.is_some(), true, false, state.context_menu.as_ref().is_some_and(|m| m.is_editing())),
     ];
 
     for (id, active, blocks_chat, dim_backdrop, sub_input_active) in specs {
