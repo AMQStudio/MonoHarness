@@ -413,6 +413,100 @@ fn tight_budget_core_plan_keeps_slot0_anchor_overdue_commitment_and_trigger() {
 }
 
 #[test]
+fn long_input_over_32k_renders_untruncated_with_stable_static_prefix() {
+    let cfg = CoreConfig {
+        seed: 9,
+        ..CoreConfig::default()
+    };
+    assert_eq!(cfg.max_context_bytes, usize::MAX);
+    let mut core = Core::open(MemStore::new(), cfg).expect("open core");
+    let mut doors = NoopDoors;
+    core.step(
+        Input::Identity(owner_signed(
+            OpaquePayload::from_bytes(b"core-anchor-long"),
+            1_000,
+        )),
+        t(1_000),
+        &mut doors,
+    )
+    .expect("identity");
+
+    let mut short_p = Percept::minimal(
+        ActorId::new("alice"),
+        PlaceId::new("room:main"),
+        Audience::new([ActorId::new("soul"), ActorId::new("alice")]),
+        t(2_000),
+        OpaquePayload::from_bytes(b"short wake"),
+    );
+    short_p.addressees = vec![ActorId::new("soul")];
+    let short_effs = core
+        .step(Input::Percept(Box::new(short_p)), t(2_000), &mut doors)
+        .expect("short wake");
+    let short_plan = short_effs
+        .into_iter()
+        .find_map(|e| match e {
+            Effect::Model {
+                purpose: ModelPurpose::Reason,
+                plan,
+            } => Some(plan),
+            _ => None,
+        })
+        .expect("short plan");
+
+    let long_run = "y".repeat(40_000);
+    let long_text = format!("LONGSTART{long_run}LONGEND");
+    let mut long_p = Percept::minimal(
+        ActorId::new("alice"),
+        PlaceId::new("room:main"),
+        Audience::new([ActorId::new("soul"), ActorId::new("alice")]),
+        t(3_000),
+        OpaquePayload::from_bytes(long_text.as_bytes()),
+    );
+    long_p.addressees = vec![ActorId::new("soul")];
+    let long_effs = core
+        .step(Input::Percept(Box::new(long_p)), t(3_000), &mut doors)
+        .expect("long wake");
+    let long_plan = long_effs
+        .into_iter()
+        .find_map(|e| match e {
+            Effect::Model {
+                purpose: ModelPurpose::Reason,
+                plan,
+            } => Some(plan),
+            _ => None,
+        })
+        .expect("long plan");
+    let long_trigger = long_plan.sections.trigger.as_ref().expect("long trigger retained");
+    assert!(long_trigger.estimated_bytes > 32_768);
+    let long_trigger_id = long_trigger.event_id.expect("long trigger id");
+    assert!(
+        long_plan
+            .dropped_items
+            .iter()
+            .all(|d| d.event_id != Some(long_trigger_id))
+    );
+
+    let render_plan = |plan: &monoharness_core::ContextPlan| {
+        let mut extras = RenderExtras::default();
+        extras
+            .populate_payloads_from_store(plan, core.store())
+            .expect("populate");
+        render_context_plan_with(plan, &extras)
+    };
+    let r_short = render_plan(&short_plan);
+    let r_long = render_plan(&long_plan);
+    assert_eq!(r_short.static_prefix, r_long.static_prefix);
+    assert_ne!(r_long.static_prefix_digest, [0u8; 32]);
+    assert_eq!(r_short.static_prefix_digest, r_long.static_prefix_digest);
+    assert!(r_long.full_prompt.contains(&long_run));
+    assert!(r_long.full_prompt.contains("LONGSTART"));
+    assert!(r_long.full_prompt.contains("LONGEND"));
+    assert!(r_long.full_prompt.contains("bytes="), "runtime card shows context bytes");
+    assert!(r_long.full_prompt.contains("/unlimited"), "unlimited budget must not print a giant number");
+    assert!(!r_long.full_prompt.contains("18446744073709551615"));
+}
+
+#[test]
 fn spotlighting_maps_all_segment_kinds_and_prevents_anchor_delimiter_escape() {
     assert_eq!(
         spotlight_delimiters(TrustSegmentKind::System),

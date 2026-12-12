@@ -27,6 +27,14 @@ const RECALL_WEIGHT_BASE: f64 = 0.35;
 const RECALL_WEIGHT_CONTEXT: f64 = 0.50;
 const RECALL_WEIGHT_IMPORTANCE: f64 = 0.15;
 
+/// Wake-context ranking bonuses (`long-running-recall-context-ranking`): bounded so context
+/// breaks near-ties among visible items but never overrides strong cosine evidence (weight 0.50).
+/// Applied only when `RecallQuery.wake_place` is present; otherwise `total_score` is baseline.
+const WAKE_CONTEXT_EXACT_BONUS: f64 = 0.15;
+const WAKE_CONTEXT_PARTIAL_PLACE_BONUS: f64 = 0.06;
+const WAKE_CONTEXT_PARTIAL_PEOPLE_BONUS: f64 = 0.04;
+const WAKE_CONTEXT_PARTIAL_TIME_BONUS: f64 = 0.02;
+
 /// Default vector candidate retrieval limit (`design.md` §7).
 pub const DEFAULT_VECTOR_TOP_K: usize = 40;
 
@@ -423,10 +431,6 @@ pub fn run_recall<S: Store>(
         let imp_val = entry.importance_score();
         let r_map = 0.0_f64;
 
-        let total_score =
-            RECALL_WEIGHT_BASE * b_val + RECALL_WEIGHT_CONTEXT * cos_val + RECALL_WEIGHT_IMPORTANCE * imp_val;
-
-        let familiarity = evaluate_familiarity(total_score, best_cos);
         let recollected =
             verify_recollection(entry, query.recollection_constraint.as_ref(), |src_id| {
                 resolve_source_fact(store, state, src_id)
@@ -439,6 +443,13 @@ pub fn run_recall<S: Store>(
             now_ms,
             24.0,
         );
+        let wake_term = wake_context_term(query, context_match);
+        let total_score = RECALL_WEIGHT_BASE * b_val
+            + RECALL_WEIGHT_CONTEXT * cos_val
+            + RECALL_WEIGHT_IMPORTANCE * imp_val
+            + wake_term;
+
+        let familiarity = evaluate_familiarity(total_score, best_cos);
 
         let is_current = entry.superseded_by.is_none();
 
@@ -494,6 +505,36 @@ pub fn run_recall<S: Store>(
         recalled_event_ids,
         cited_event_ids: Vec::new(),
     })
+}
+
+/// Bounded wake-context term for `total_score`, computed only from the already-visible
+/// entry's [`ContextMatchTag`] against the wake signals. Zero when no wake place is set
+/// (explicit-recall baseline) and for `Remote`/`FamiliarOnly` (unrecollected) items.
+fn wake_context_term(query: &RecallQuery, tag: ContextMatchTag) -> f64 {
+    if query.wake_place.is_none() {
+        return 0.0;
+    }
+    match tag {
+        ContextMatchTag::Exact => WAKE_CONTEXT_EXACT_BONUS,
+        ContextMatchTag::Partial {
+            matched_place,
+            matched_people,
+            matched_time,
+        } => {
+            let mut term = 0.0;
+            if matched_place {
+                term += WAKE_CONTEXT_PARTIAL_PLACE_BONUS;
+            }
+            if matched_people {
+                term += WAKE_CONTEXT_PARTIAL_PEOPLE_BONUS;
+            }
+            if matched_time {
+                term += WAKE_CONTEXT_PARTIAL_TIME_BONUS;
+            }
+            term
+        }
+        ContextMatchTag::Remote | ContextMatchTag::FamiliarOnly => 0.0,
+    }
 }
 
 fn resolve_memory_entry<S: Store>(
@@ -902,5 +943,120 @@ mod tests {
             40,
             "recall must respect recall_vector_top_k=40 instead of returning all 100"
         );
+    }
+
+    fn wake_entry_at(id: u64, place: &str) -> MemoryEntry {
+        let mut entry = make_entry(id, &["alice", "soul"], 0.8);
+        entry.place = PlaceId::new(place);
+        entry
+    }
+
+    fn wake_context_query() -> RecallQuery {
+        let scope = VisibleScope::new(
+            Audience::new([ActorId::new("alice"), ActorId::new("soul")]),
+            Some(PlaceId::new("room:main")),
+        );
+        let mut query = RecallQuery::new(scope);
+        query.query_embeddings = vec![TaggedEmbedding {
+            tag: EmbeddingTag {
+                embed_model_ver: "gemma2".to_owned(),
+                dim_d: 256,
+                prompt_regime_id: "default".to_owned(),
+            },
+            values: vec![0.8; 256],
+        }];
+        query.wake_place = Some(PlaceId::new("room:main"));
+        query.wake_people = vec![ActorId::new("alice")];
+        query.limit = 10;
+        query
+    }
+
+    #[test]
+    fn wake_context_bonus_lifts_same_place_on_equal_scores() {
+        let store = MemStore::new();
+        let mut state = CoreState::new();
+        state.upsert_memory_entry(wake_entry_at(20, "room:other"));
+        state.upsert_memory_entry(wake_entry_at(21, "room:main"));
+        let res = run_recall(
+            &store,
+            &state,
+            &wake_context_query(),
+            Time::from_millis(5_000),
+            &CoreConfig::default(),
+        )
+        .unwrap();
+        assert_eq!(res.recalled_event_ids, vec![EventId::new(21), EventId::new(20)]);
+        assert_eq!(res.items[0].context_match, ContextMatchTag::Exact);
+        assert_eq!(
+            res.items[1].context_match,
+            ContextMatchTag::Partial {
+                matched_place: false,
+                matched_people: true,
+                matched_time: true,
+            }
+        );
+        assert!(res.items[0].total_score > res.items[1].total_score);
+        assert_eq!(res.items[0].source_ids, vec![EventId::new(21)]);
+    }
+
+    #[test]
+    fn no_wake_place_preserves_baseline_ordering() {
+        let store = MemStore::new();
+        let mut state = CoreState::new();
+        state.upsert_memory_entry(wake_entry_at(20, "room:other"));
+        state.upsert_memory_entry(wake_entry_at(21, "room:main"));
+        let mut query = wake_context_query();
+        query.wake_place = None;
+        query.wake_people = Vec::new();
+        let res =
+            run_recall(&store, &state, &query, Time::from_millis(5_000), &CoreConfig::default())
+                .unwrap();
+        assert_eq!(res.recalled_event_ids, vec![EventId::new(20), EventId::new(21)]);
+        assert_eq!(res.items[0].total_score, res.items[1].total_score);
+    }
+
+    #[test]
+    fn context_bonus_never_admits_invisible_audience() {
+        let store = MemStore::new();
+        let mut with_private = CoreState::new();
+        with_private.upsert_memory_entry(wake_entry_at(20, "room:other"));
+        with_private.upsert_memory_entry(wake_entry_at(21, "room:main"));
+        let mut private = make_entry(99, &["bob_private", "soul"], 0.8);
+        private.place = PlaceId::new("room:main");
+        with_private.upsert_memory_entry(private);
+        let mut without_private = CoreState::new();
+        without_private.upsert_memory_entry(wake_entry_at(20, "room:other"));
+        without_private.upsert_memory_entry(wake_entry_at(21, "room:main"));
+        let query = wake_context_query();
+        let cfg = CoreConfig::default();
+        let now = Time::from_millis(5_000);
+        let res_with = run_recall(&store, &with_private, &query, now, &cfg).unwrap();
+        let res_without = run_recall(&store, &without_private, &query, now, &cfg).unwrap();
+        assert!(res_with.items.iter().all(|i| i.event_id != EventId::new(99)));
+        assert_eq!(res_with.recalled_event_ids, res_without.recalled_event_ids);
+        assert_eq!(
+            res_with.recalled_event_ids,
+            vec![EventId::new(21), EventId::new(20)]
+        );
+    }
+
+    #[test]
+    fn equal_totals_keep_event_id_tiebreak() {
+        let store = MemStore::new();
+        let mut state = CoreState::new();
+        state.upsert_memory_entry(wake_entry_at(30, "room:main"));
+        state.upsert_memory_entry(wake_entry_at(31, "room:main"));
+        let res = run_recall(
+            &store,
+            &state,
+            &wake_context_query(),
+            Time::from_millis(5_000),
+            &CoreConfig::default(),
+        )
+        .unwrap();
+        assert_eq!(res.recalled_event_ids, vec![EventId::new(30), EventId::new(31)]);
+        assert_eq!(res.items[0].total_score, res.items[1].total_score);
+        assert_eq!(res.items[0].context_match, ContextMatchTag::Exact);
+        assert_eq!(res.items[1].context_match, ContextMatchTag::Exact);
     }
 }

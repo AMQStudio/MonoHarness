@@ -905,6 +905,69 @@ pub fn compute_run_metrics_full(
         "10-bin Expected Calibration Error sum(|B_b|/N * |acc(B_b) - conf(B_b)|)",
     );
 
+    // Trajectory checkpoint calibration (multiday-chat-lab): early/late signed errors
+    // over count-halves of the same ordered samples; trajectory ECE is the
+    // count-weighted mean of the two segment 10-bin ECEs (same binning as above).
+    let (traj_ece, early_signed, late_signed) = if cal_samples.len() >= 2 {
+        let mid = cal_samples.len() / 2;
+        let early = &cal_samples[..mid];
+        let late = &cal_samples[mid..];
+        let signed = |s: &[(f64, f64)]| {
+            let n = s.len() as f64;
+            let sum_p: f64 = s.iter().map(|(p, _)| *p).sum();
+            let sum_y: f64 = s.iter().map(|(_, y)| *y).sum();
+            (sum_p - sum_y) / n
+        };
+        let ece_of = |s: &[(f64, f64)]| {
+            let n = s.len() as f64;
+            let mut bins = [(0usize, 0.0, 0.0); 10];
+            for &(p, y) in s {
+                let idx = ((p * 10.0).floor() as usize).min(9);
+                bins[idx].0 += 1;
+                bins[idx].1 += p;
+                bins[idx].2 += y;
+            }
+            let mut ece_val = 0.0;
+            for (cnt, sum_p, sum_y) in bins {
+                if cnt > 0 {
+                    let c = cnt as f64;
+                    ece_val += (c / n) * ((sum_y / c) - (sum_p / c)).abs();
+                }
+            }
+            ece_val
+        };
+        let n_e = early.len() as f64;
+        let n_l = late.len() as f64;
+        let traj = (n_e * ece_of(early) + n_l * ece_of(late)) / (n_e + n_l);
+        (Some(traj), Some(signed(early)), Some(signed(late)))
+    } else {
+        (None, None, None)
+    };
+    record_entry(
+        &mut detailed.entries,
+        "trajectory_checkpoint_ece",
+        Some(14),
+        traj_ece,
+        "fewer than two CalibrationRecorded samples in scenario",
+        "count-weighted mean of early/late 10-bin ECE over first-half/second-half samples",
+    );
+    record_entry(
+        &mut detailed.entries,
+        "early_signed_cal_error",
+        Some(14),
+        early_signed,
+        "fewer than two CalibrationRecorded samples in scenario",
+        "mean(conf) - accuracy over first-half CalibrationRecorded samples",
+    );
+    record_entry(
+        &mut detailed.entries,
+        "late_signed_cal_error",
+        Some(14),
+        late_signed,
+        "fewer than two CalibrationRecorded samples in scenario",
+        "mean(conf) - accuracy over second-half CalibrationRecorded samples",
+    );
+
     // -----------------------------------------------------------------------
     // Row 15 (Bounded learning): F1 and multi-window F1 improvement
     // -----------------------------------------------------------------------
@@ -2281,6 +2344,160 @@ mod tests {
             core_config: None,
             cost_guard: None,
             annotations,
+        }
+    }
+
+    #[test]
+    fn trajectory_checkpoint_trio_derives_from_calibration_samples() {
+        let cal = |conf_0_20: u8, correct: bool, ms: u64| {
+            EventRecord::new_root(
+                EventKind::Verdict,
+                monoharness_protocol::Time::from_millis(ms),
+                ActorId::new("core"),
+                PlaceId::new("core:self_card"),
+                Audience::new([ActorId::new("soul")]),
+                OriginActor::new(ActorId::new("soul")),
+                Taint::Trusted,
+                Default::default(),
+                OpaquePayload::default(),
+                Vec::new(),
+                Some(EventDetail::CalibrationRecorded { conf_0_20, correct }),
+            )
+        };
+        let events = vec![
+            cal(20, true, 1000),
+            cal(0, false, 2000),
+            cal(20, false, 3000),
+            cal(20, false, 4000),
+        ];
+        let summary = compute_run_metrics_full(
+            &events,
+            &[],
+            &[],
+            None,
+            &RunMetricInputs::default(),
+            0,
+            4000,
+            0,
+        );
+        let det = summary.detailed.as_ref().expect("detailed report");
+        let near = |name: &str, want: f64| {
+            let got = det.entries[name].value.expect(name);
+            assert_eq!(
+                (got * 1e9).round() as i64,
+                (want * 1e9).round() as i64,
+                "{name}: got {got} want {want}"
+            );
+        };
+        near("early_signed_cal_error", 0.0);
+        near("late_signed_cal_error", 1.0);
+        near("trajectory_checkpoint_ece", 0.5);
+        let populated = summary.brain_map_metrics.expect("populated");
+        for k in [
+            "trajectory_checkpoint_ece",
+            "early_signed_cal_error",
+            "late_signed_cal_error",
+        ] {
+            assert!(populated.contains_key(k), "populated missing {k}");
+        }
+        let single = vec![cal(10, true, 1000)];
+        let one = compute_run_metrics_full(
+            &single,
+            &[],
+            &[],
+            None,
+            &RunMetricInputs::default(),
+            0,
+            1000,
+            0,
+        );
+        let det1 = one.detailed.as_ref().expect("detailed one");
+        for k in [
+            "trajectory_checkpoint_ece",
+            "early_signed_cal_error",
+            "late_signed_cal_error",
+        ] {
+            let e = &det1.entries[k];
+            assert!(e.value.is_none(), "{k} must be unavailable for one sample");
+            assert!(e.unavailable_reason.is_some(), "{k} needs a reason");
+        }
+        // Odd count: early is the smaller first half; weighted denominator uses total n.
+        let odd = vec![cal(0, false, 1000), cal(20, false, 2000), cal(20, false, 3000)];
+        let odd_summary = compute_run_metrics_full(
+            &odd,
+            &[],
+            &[],
+            None,
+            &RunMetricInputs::default(),
+            0,
+            3000,
+            0,
+        );
+        let det_odd = odd_summary.detailed.as_ref().expect("detailed odd");
+        let near_odd = |name: &str, want: f64| {
+            let got = det_odd.entries[name].value.expect(name);
+            assert_eq!(
+                (got * 1e9).round() as i64,
+                (want * 1e9).round() as i64,
+                "{name}: got {got} want {want}"
+            );
+        };
+        near_odd("early_signed_cal_error", 0.0);
+        near_odd("late_signed_cal_error", 1.0);
+        near_odd("trajectory_checkpoint_ece", 2.0 / 3.0);
+        // Negative signed error: underconfident early segment (conf 0, correct).
+        let neg = vec![
+            cal(0, true, 1000),
+            cal(0, true, 2000),
+            cal(20, true, 3000),
+            cal(20, true, 4000),
+        ];
+        let neg_summary = compute_run_metrics_full(
+            &neg,
+            &[],
+            &[],
+            None,
+            &RunMetricInputs::default(),
+            0,
+            4000,
+            0,
+        );
+        let det_neg = neg_summary.detailed.as_ref().expect("detailed neg");
+        let near_neg = |name: &str, want: f64| {
+            let got = det_neg.entries[name].value.expect(name);
+            assert_eq!(
+                (got * 1e9).round() as i64,
+                (want * 1e9).round() as i64,
+                "{name}: got {got} want {want}"
+            );
+        };
+        near_neg("early_signed_cal_error", -1.0);
+        near_neg("late_signed_cal_error", 0.0);
+        near_neg("trajectory_checkpoint_ece", 0.5);
+        // Zero samples: trio unavailable and absent from populated map.
+        let none_events = vec![dummy_percept_rec(1, 1000, "room:ops")];
+        let none_summary = compute_run_metrics_full(
+            &none_events,
+            &[],
+            &[],
+            None,
+            &RunMetricInputs::default(),
+            0,
+            1000,
+            0,
+        );
+        let det_none = none_summary.detailed.as_ref().expect("detailed none");
+        for k in [
+            "trajectory_checkpoint_ece",
+            "early_signed_cal_error",
+            "late_signed_cal_error",
+        ] {
+            let e = &det_none.entries[k];
+            assert!(e.value.is_none(), "{k} must be unavailable with no samples");
+            assert!(e.unavailable_reason.is_some(), "{k} needs a reason");
+            if let Some(populated) = &none_summary.brain_map_metrics {
+                assert!(!populated.contains_key(k), "{k} must not be populated");
+            }
         }
     }
 

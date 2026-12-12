@@ -319,3 +319,21 @@ pub(crate) fn decode_core_config(r: &mut BinReader<'_>) -> Result<CoreConfig, Ev
     })
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_core_config_binary_roundtrip_preserves_unlimited_budget() {
+        let cfg = CoreConfig::default();
+        let mut writer = BinWriter::new();
+        encode_core_config(&mut writer, &cfg);
+        let bytes = writer.finish();
+        let mut reader = BinReader::new(&bytes);
+        let decoded = decode_core_config(&mut reader).expect("decode default config");
+        assert_eq!(decoded, cfg);
+        assert_eq!(decoded.max_context_bytes, usize::MAX);
+        assert_eq!(reader.remaining(), 0);
+    }
+}
+

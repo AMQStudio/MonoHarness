@@ -1265,10 +1265,15 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
 
     // 3. Context budget / eviction stats
     if sections.budget_bytes > 0 || !plan.dropped_items.is_empty() {
+        let budget_disp = if sections.budget_bytes == usize::MAX {
+            "unlimited".to_owned()
+        } else {
+            sections.budget_bytes.to_string()
+        };
         lines.push(format!(
             "context: bytes={}/{} dropped={}",
             sections.total_estimated_bytes,
-            sections.budget_bytes,
+            budget_disp,
             plan.dropped_items.len()
         ));
     }
