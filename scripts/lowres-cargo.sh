@@ -14,7 +14,11 @@
 #     than the extra target/ disk an incremental session costs. Jobs stay
 #     serial, so incremental adds no parallel-rustc RAM spikes. Set
 #     MONO_LOWRES_INCREMENTAL=0 to restore the old no-incremental behavior
-#     (e.g. when disk is tight).
+#     (e.g. when disk is tight). Incremental and a rustc-wrapper such as
+#     sccache are mutually exclusive (sccache rejects incremental outright),
+#     so an active wrapper forces CARGO_INCREMENTAL=0 with a warning, and
+#     the incremental path neutralizes a config-file wrapper via an empty
+#     RUSTC_WRAPPER.
 #   - sccache: reuse only when MONO_LOWRES_SCCACHE=1 *and* an `sccache`
 #     binary is on PATH (an existing RUSTC_WRAPPER is respected). Missing
 #     sccache is a warning, never a hard dependency. Nothing is installed.
@@ -37,13 +41,24 @@
 set -euo pipefail
 
 export CARGO_BUILD_JOBS="${MONO_LOWRES_JOBS:-${CARGO_BUILD_JOBS:-1}}"
-export CARGO_INCREMENTAL="${MONO_LOWRES_INCREMENTAL:-1}"
 
 if [[ "${MONO_LOWRES_SCCACHE:-0}" == "1" ]]; then
   if [[ -z "${RUSTC_WRAPPER:-}" ]] && command -v sccache >/dev/null 2>&1; then
     export RUSTC_WRAPPER=sccache
   elif [[ -z "${RUSTC_WRAPPER:-}" ]]; then
     echo "lowres-cargo: MONO_LOWRES_SCCACHE=1 but sccache not found on PATH; continuing without it" >&2
+  fi
+fi
+
+export CARGO_INCREMENTAL="${MONO_LOWRES_INCREMENTAL:-1}"
+if [[ "${CARGO_INCREMENTAL}" == "1" ]]; then
+  if [[ -n "${RUSTC_WRAPPER:-}" ]]; then
+    export CARGO_INCREMENTAL=0
+    echo "lowres-cargo: rustc-wrapper active (sccache rejects incremental); forcing CARGO_INCREMENTAL=0" >&2
+  else
+    # Empty RUSTC_WRAPPER overrides a wrapper set in ~/.cargo/config.toml
+    # (this machine configures sccache there) so incremental can apply.
+    export RUSTC_WRAPPER=""
   fi
 fi
 
