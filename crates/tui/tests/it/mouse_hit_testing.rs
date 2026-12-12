@@ -1756,7 +1756,7 @@ fn prefs_language_id_resolves_indonesian_strings() {
         SecretsUiSummary::default(),
         ActorId::new("per_owner"),
     );
-    assert_eq!(state.locale, monoharness_tui::locale::UiLocale::Id);
+    assert_eq!(state.locale, monoharness_tui::locale::UiLocale::id());
     assert_eq!(state.strings().mono_not_running, "Mono tidak berjalan");
     assert_eq!(state.strings().connection_lost, "koneksi ke Mono terputus");
 }

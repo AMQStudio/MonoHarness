@@ -1077,7 +1077,7 @@ impl SocketClient {
     ) -> Result<Self, String> {
         let path = admin_socket_path(data_dir);
         let stream = UnixStream::connect(&path).await.map_err(|e| {
-            crate::locale::strings(crate::locale::UiLocale::En)
+            crate::locale::strings(&crate::locale::UiLocale::en(), None)
                 .cannot_reach_owner(&path.display().to_string(), &e.to_string())
         })?;
         let (rd, wr) = stream.into_split();

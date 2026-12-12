@@ -35,7 +35,7 @@ pub enum DoctorStatus {
 #[derive(Debug, Clone)]
 pub struct DoctorInput {
     /// Localized status strings for lock details.
-    pub strings: &'static crate::locale::UiStrings,
+    pub strings: std::sync::Arc<crate::locale::UiStrings>,
     pub paths: ResolvedPaths,
     /// `hosting` or `attached` (how this TUI reaches the gateway), `none` before boot.
     pub link: String,
@@ -83,7 +83,7 @@ pub fn run_doctor(input: &DoctorInput) -> Vec<DoctorCheck> {
     out.push(check_lock(
         &input.paths.data_dir,
         &input.link,
-        input.strings,
+        &input.strings,
     ));
     out
 }
