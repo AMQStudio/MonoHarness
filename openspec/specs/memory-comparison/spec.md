@@ -1,4 +1,4 @@
-# Spec Delta
+# memory-comparison Specification
 
 ## Purpose
 
@@ -6,26 +6,32 @@ Measures how well the full MonoHarness remembers, and at what token cost, on pub
 benchmarks under the Lab's own fair standard: first alone as a baseline, later head-to-head
 against dedicated memory frameworks, in one memory-only report.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Every model call uses one shared model and judge
 Every LLM call of every participant, ingestion included, and every judge call SHALL use
-`deepseek-v4.1-flash` through OpenCode Go with reasoning effort `high`. Reports SHALL NOT show
-scores published by others beside the Lab's scores.
+the single Lab run profile selected for the run (model, endpoint and reasoning effort recorded
+in the run record). The originally specified `deepseek-v4.1-flash` via OpenCode Go profile was
+substituted by owner direction on 2026-12-13 with the free OpenRouter profile
+`meta/muse-ember-1.1:free`; renames to `_non_official_judge` apply wherever a substituted judge
+differs from a published official judge. Reports SHALL NOT show scores published by others
+beside the Lab's scores.
 
 #### Scenario: Checking a run's model calls
 - **WHEN** the ledger of any memory suite run is read
-- **THEN** every participant and judge call shows model `deepseek-v4.1-flash` and effort `high`, and the report contains no externally published score
+- **THEN** every participant and judge call shows the run profile's model and effort, and the report contains no externally published score
 
 ### Requirement: Phase 0 measures the full MonoHarness alone
 Phase 0 SHALL run only the full MonoHarness (as the `lab-datasets` full-MonoHarness rule defines it),
-once, on all 10 LoCoMo conversations and all 500 LongMemEval-S questions, from the current code.
-Its run record SHALL state `development_exposure = "none"` per benchmark, meaning no MonoHarness
-change was informed by either benchmark, and any later run SHALL record its exposure.
+once, from the current code. By owner decision on 2026-12-13 the accepted completion scope is
+the pilot (one LoCoMo conversation and 20 seeded stratified LongMemEval-S questions); the full
+10-conversation/500-question run is descoped (a future change may reopen it). Its run record
+SHALL state `development_exposure = "none"` per benchmark, meaning no MonoHarness change was
+informed by either benchmark, and any later run SHALL record its exposure.
 
 #### Scenario: Reading the phase 0 report
-- **WHEN** phase 0 completes
-- **THEN** the report shows MonoHarness' scores per LoCoMo category and per LongMemEval-S question type, its token use, and `development_exposure = "none"`
+- **WHEN** phase 0 completes at the accepted pilot scope
+- **THEN** the report shows MonoHarness' pilot scores per LoCoMo category and per LongMemEval-S question type, its token use, and `development_exposure = "none"`
 
 ### Requirement: Every run starts with a pilot and an owner gate
 Every phase SHALL start with a pilot and stop: for phase 0, one LoCoMo conversation and 20
@@ -70,7 +76,11 @@ Head-to-head SHALL start only after the owner's decision. It SHALL run exactly t
 MonoHarness, Mem0, Letta, Zep/Graphiti and LangMem, with the same items in the same order and the
 same answer-format instruction; each stores and recalls memories its own way. It SHALL NOT run a
 full-transcript, no-memory or any substitute arm. A framework that cannot run under parity SHALL
-be reported as a gap with its reason.
+be reported as a gap with its reason. By owner decision on 2026-12-13 the accepted completion
+scope is the pilot (one LoCoMo conversation per participant); Graphiti was skipped in the pilot
+run by owner decision (per-turn extraction ingest cost) and is reported as a gap with that
+reason — its adapter is implemented and embedded-FalkorDB verified separately. The full rest
+is descoped (a future change may reopen it).
 
 #### Scenario: A framework cannot run under parity
 - **WHEN** one framework cannot be configured with the shared model, judge or items
