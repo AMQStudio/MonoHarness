@@ -1,6 +1,6 @@
 # MonoHarness installer for native Windows (PowerShell).
 # Usage:
-#   irm https://amqs.net/install.ps1 | iex
+#   irm https://mono.amqs.net/install.ps1 | iex
 #   irm https://raw.githubusercontent.com/AMQStudio/MonoHarness/main/scripts/install.ps1 | iex
 
 $ErrorActionPreference = "Stop"
@@ -17,7 +17,6 @@ function Write-Warn($msg) { Write-Host "[MonoHarness] $msg" -ForegroundColor Yel
 function Install-Aliases($binDir) {
     $src = Join-Path $binDir "monoharness.exe"
     Copy-Item $src (Join-Path $binDir "mono.exe") -Force
-    Copy-Item $src (Join-Path $binDir "monoharness.exe") -Force
 }
 
 function Add-ToUserPath($dir) {
@@ -107,7 +106,7 @@ function Try-InstallPrebuilt {
             Write-Warn "Verified prebuilt archive could not be installed: $_"
             return $false
         }
-        Write-Info "Installed MonoHarness $tag to $InstallDir (mono, monoharness, monoharness)."
+        Write-Info "Installed MonoHarness $tag to $InstallDir (mono, monoharness)."
         return $true
     } finally {
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
@@ -136,7 +135,7 @@ function Install-FromSource {
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     Copy-Item (Join-Path $SrcDir "target\release\monoharness.exe") (Join-Path $InstallDir "monoharness.exe") -Force
     Install-Aliases $InstallDir
-    Write-Info "Built & installed MonoHarness from source to $InstallDir (mono, monoharness, monoharness)."
+    Write-Info "Built & installed MonoHarness from source to $InstallDir (mono, monoharness)."
 }
 
 if ($FromSource -or -not (Try-InstallPrebuilt)) {

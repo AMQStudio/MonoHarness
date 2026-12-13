@@ -3,7 +3,7 @@ set -euo pipefail
 
 # MonoHarness installer for Linux, macOS, and WSL2.
 # Usage:
-#   curl -fsSL https://amqs.net/install.sh | bash
+#   curl -fsSL https://mono.amqs.net/install.sh | bash
 #   curl -fsSL https://raw.githubusercontent.com/AMQStudio/MonoHarness/main/scripts/install.sh | bash
 # Options:
 #   --version <tag>   Install a specific release tag (e.g. v0.1.0)
@@ -70,7 +70,6 @@ detect_target() {
 link_aliases() {
   local bin_dir="$1"
   ln -sf "${bin_dir}/monoharness" "${bin_dir}/mono"
-  ln -sf "${bin_dir}/monoharness" "${bin_dir}/monoharness"
 }
 
 # Returns 0 only when SHA256SUMS.txt has a well-formed entry for the asset and
@@ -147,7 +146,7 @@ install_prebuilt() {
   mkdir -p "$INSTALL_DIR"
   install -m 755 "$bin_path" "${INSTALL_DIR}/monoharness"
   link_aliases "$INSTALL_DIR"
-  info "Installed MonoHarness ${tag} to ${INSTALL_DIR} (mono, monoharness, monoharness)."
+  info "Installed MonoHarness ${tag} to ${INSTALL_DIR} (mono, monoharness)."
   return 0
 }
 
@@ -176,7 +175,7 @@ install_from_source() {
   mkdir -p "$INSTALL_DIR"
   install -m 755 "${SRC_DIR}/target/release/monoharness" "${INSTALL_DIR}/monoharness"
   link_aliases "$INSTALL_DIR"
-  info "Built & installed MonoHarness from source to ${INSTALL_DIR} (mono, monoharness, monoharness)."
+  info "Built & installed MonoHarness from source to ${INSTALL_DIR} (mono, monoharness)."
 }
 
 main() {
