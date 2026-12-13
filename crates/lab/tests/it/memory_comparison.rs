@@ -540,6 +540,7 @@ fn suite_options(tmp: &TempDir, proxy_url: String, phase: MemoryPhase) -> Memory
         reuse_from: Vec::new(),
         adapter_scripts_dir: None,
         workers: 1,
+        only_participants: None,
     }
 }
 

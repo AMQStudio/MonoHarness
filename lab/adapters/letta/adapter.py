@@ -32,11 +32,17 @@ HUMAN = "The user is taking part in a memory test conversation."
 
 
 def _server_reachable() -> bool:
+    # Direct http.client (urllib follows *_proxy env vars, which broke the
+    # loopback probe inside the Lab suite environment).
+    import http.client
+
     try:
-        with urllib.request.urlopen(f"{LETTA_URL}/health", timeout=3) as resp:
-            return resp.status in (200, 404)
-    except urllib.error.HTTPError:
-        return True  # any HTTP response means the server is listening
+        conn = http.client.HTTPConnection("127.0.0.1", 8283, timeout=10)
+        conn.request("GET", "/health")
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+        return True
     except Exception:
         return False
 
@@ -51,11 +57,11 @@ def _stack_up() -> None:
     os.chmod(env_path, 0o600)
     env = dict(os.environ, COMPOSE_PROJECT_NAME="mh-letta")
     last_err = ""
+    # Rootless Podman cannot work under WSL2 (uid_map blocked); the stack
+    # is rootful by design on this host.
     for cmd in (
         ["sudo", "-n", "podman-compose", "up", "-d"],
-        ["podman-compose", "up", "-d"],
-        ["sudo", "-n", "podman", "compose", "up", "-d"],
-        ["podman", "compose", "up", "-d"],
+        ["sudo", "podman-compose", "up", "-d"],
     ):
         try:
             proc = subprocess.run(
