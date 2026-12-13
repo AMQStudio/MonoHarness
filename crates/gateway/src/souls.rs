@@ -52,6 +52,66 @@ fn canonical_json(v: &Value) -> Value {
     }
 }
 
+fn merge_json_patch(target: &mut Value, patch: &Value) {
+    match (target, patch) {
+        (Value::Object(t_map), Value::Object(p_map)) => {
+            for (k, v) in p_map {
+                if v.is_null() {
+                    t_map.remove(k);
+                } else {
+                    match t_map.get_mut(k) {
+                        Some(existing) if existing.is_object() && v.is_object() => {
+                            merge_json_patch(existing, v);
+                        }
+                        Some(existing) => {
+                            *existing = v.clone();
+                        }
+                        None => {
+                            let mut slot = Value::Object(serde_json::Map::new());
+                            if v.is_object() {
+                                merge_json_patch(&mut slot, v);
+                                t_map.insert(k.clone(), slot);
+                            } else {
+                                t_map.insert(k.clone(), v.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (dst, src) => {
+            if src.is_object() {
+                let mut obj = Value::Object(serde_json::Map::new());
+                merge_json_patch(&mut obj, src);
+                *dst = obj;
+            } else {
+                *dst = src.clone();
+            }
+        }
+    }
+}
+
+fn is_secret_key(k: &str) -> bool {
+    let lk = k.to_ascii_lowercase();
+    if matches!(
+        lk.as_str(),
+        "daily_token_budget"
+            | "max_output_tokens"
+            | "input_tokens"
+            | "output_tokens"
+            | "cached_tokens"
+            | "reasoning_tokens"
+            | "total_tokens"
+    ) {
+        return false;
+    }
+    lk.contains("secret")
+        || lk.contains("password")
+        || lk.contains("token")
+        || lk.contains("api_key")
+        || lk.contains("credential")
+}
+
 fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
     let mut kept = serde_json::Map::new();
     let mut dropped: Vec<String> = Vec::new();
@@ -60,6 +120,9 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
             && s.len() <= max
             && s.chars()
                 .all(|c| !c.is_control() && (c.is_ascii_alphanumeric() || extra.contains(c)))
+    };
+    let no_ctrl_or_traversal = |s: &str, max: usize| {
+        !s.is_empty() && s.len() <= max && !s.contains("..") && !s.chars().any(char::is_control)
     };
     let model_ok = |s: &str| {
         if !wellformed(s, 128, "._/-:") || s.matches(':').count() > 1 {
@@ -81,22 +144,220 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
         let model_part = rest.split(':').next().unwrap_or("");
         !model_part.is_empty() && model_part != "." && model_part != ".."
     };
+    let tz_ok = |s: &str| {
+        wellformed(s, 64, "/_+-") && jiff::tz::TimeZone::get(s.trim()).is_ok()
+    };
+    let soul_section_ok = |map: &serde_json::Map<String, Value>| {
+        map.iter().all(|(k, val)| match (k.as_str(), val) {
+            ("name", Value::Null) => true,
+            ("name", Value::String(s)) => no_ctrl_or_traversal(s, 64),
+            ("language", Value::Null) => true,
+            ("language", Value::String(s)) => s == "en" || s == "id",
+            ("timezone", Value::Null) => true,
+            ("timezone", Value::String(s)) => tz_ok(s),
+            ("seed", Value::Null) => true,
+            ("seed", Value::Number(n)) => n.as_u64().is_some(),
+            _ => false,
+        })
+    };
+    let model_section_ok = |map: &serde_json::Map<String, Value>| {
+        map.iter().all(|(k, val)| match (k.as_str(), val) {
+            ("provider", Value::Null) => true,
+            ("provider", Value::String(s)) => wellformed(s, 64, "._/-"),
+            ("model", Value::Null) => true,
+            ("model", Value::String(s)) => {
+                no_ctrl_or_traversal(s, 128) && wellformed(s, 128, "._/-:")
+            }
+            ("provider_options", Value::Null) => true,
+            ("provider_options", Value::Object(po)) => po.iter().all(|(pk, pv)| match (pk.as_str(), pv) {
+                ("base_url", Value::Null) => true,
+                ("base_url", Value::String(s)) => {
+                    no_ctrl_or_traversal(s, 512)
+                        && (s.starts_with("https://") || s.starts_with("http://"))
+                }
+                ("dialect", Value::Null) => true,
+                ("dialect", Value::String(s)) => s == "openai_chat" || s == "messages_api",
+                _ => false,
+            }),
+            ("daily_token_budget", Value::Null) => true,
+            ("daily_token_budget", Value::Number(n)) => n.as_u64().is_some(),
+            ("max_output_tokens", Value::Null) => true,
+            ("max_output_tokens", Value::Number(n)) => n.as_u64().is_some_and(|v| v > 0),
+            ("temperature", Value::Null) => true,
+            ("temperature", Value::Number(n)) => {
+                n.as_f64().is_some_and(|f| f.is_finite() && (0.0..=2.0).contains(&f))
+            }
+            ("reasoning_effort", Value::Null) => true,
+            ("reasoning_effort", Value::String(s)) => matches!(
+                s.as_str(),
+                "auto" | "none" | "minimal" | "low" | "medium" | "high" | "max" | "xhigh"
+            ),
+            ("output_limit_param", Value::Null) => true,
+            ("output_limit_param", Value::String(s)) => wellformed(s, 64, "_-"),
+            ("output_limits", Value::Null) => true,
+            ("output_limits", Value::Object(ol)) => ol.iter().all(|(ok, ov)| {
+                matches!(ok.as_str(), "classify" | "reason" | "consolidate")
+                    && (ov.is_null() || ov.as_u64().is_some_and(|n| n > 0))
+            }),
+            ("extra_headers", Value::Null) => true,
+            ("extra_headers", Value::Object(eh)) => eh.iter().all(|(hk, hv)| {
+                !is_secret_key(hk)
+                    && wellformed(hk, 128, "_-")
+                    && (hv.is_null() || hv.as_str().is_some_and(|s| no_ctrl_or_traversal(s, 512)))
+            }),
+            ("usage_paths", Value::Null) => true,
+            ("usage_paths", Value::Object(up)) => up.iter().all(|(uk, uv)| {
+                matches!(
+                    uk.as_str(),
+                    "input_tokens"
+                        | "output_tokens"
+                        | "cached_tokens"
+                        | "reasoning_tokens"
+                        | "total_tokens"
+                        | "cost"
+                ) && (uv.is_null() || uv.as_str().is_some_and(|s| wellformed(s, 128, "._[]")))
+            }),
+            ("prices", Value::Null) => true,
+            ("prices", Value::Object(pr)) => pr.iter().all(|(pk, pv)| {
+                wellformed(pk, 128, "._/-:")
+                    && (pv.is_null()
+                        || pv.as_object().is_some_and(|po| {
+                            po.keys().all(|k| k == "input_per_mtok" || k == "output_per_mtok")
+                                && po.values().all(|v| v.as_f64().is_some_and(|f| f >= 0.0))
+                        }))
+            }),
+            ("purposes", Value::Null) => true,
+            ("purposes", Value::Object(pm)) => pm.iter().all(|(pk, pv)| {
+                matches!(pk.as_str(), "reason" | "classify" | "consolidate")
+                    && (pv.is_null()
+                        || pv.as_object().is_some_and(|po| {
+                            po.iter().all(|(ok, ov)| match (ok.as_str(), ov) {
+                                ("provider", Value::Null) => true,
+                                ("provider", Value::String(s)) => wellformed(s, 64, "._/-"),
+                                ("model", Value::Null) => true,
+                                ("model", Value::String(s)) => {
+                                    no_ctrl_or_traversal(s, 128) && wellformed(s, 128, "._/-:")
+                                }
+                                _ => false,
+                            })
+                        }))
+            }),
+            _ => false,
+        })
+    };
+    let providers_section_ok = |map: &serde_json::Map<String, Value>| {
+        map.iter().all(|(k, val)| match (k.as_str(), val) {
+            ("enabled", Value::Null) => true,
+            ("enabled", Value::Array(items)) => {
+                items.len() <= 32
+                    && items
+                        .iter()
+                        .all(|v| v.as_str().is_some_and(|s| wellformed(s, 64, "._-")))
+            }
+            ("custom", Value::Null) => true,
+            ("custom", Value::Object(cm)) => cm.iter().all(|(cid, cv)| {
+                wellformed(cid, 64, "._-")
+                    && (cv.is_null()
+                        || cv.as_object().is_some_and(|co| {
+                            co.iter().all(|(ck, cval)| match (ck.as_str(), cval) {
+                                ("base_url", Value::String(s)) => no_ctrl_or_traversal(s, 512),
+                                ("dialect", Value::String(s)) => {
+                                    s == "openai_chat" || s == "messages_api"
+                                }
+                                ("keyless", Value::Bool(_)) => true,
+                                _ => false,
+                            })
+                        }))
+            }),
+            _ => false,
+        })
+    };
+    let valve_section_ok = |map: &serde_json::Map<String, Value>| {
+        map.iter().all(|(k, val)| match (k.as_str(), val) {
+            ("mode", Value::String(s)) => matches!(s.as_str(), "enforcing" | "partial" | "off"),
+            ("max_chain_wakes", Value::Number(n)) => {
+                n.as_u64().is_some_and(|v| (1..=1_000).contains(&v))
+            }
+            (
+                "guest_access"
+                | "cedar_abac"
+                | "line2_scope"
+                | "taint_blocking"
+                | "pending_approval"
+                | "budget_guard"
+                | "chain_brake"
+                | "quiet_hours"
+                | "proactive_cap",
+                Value::Bool(_),
+            ) => true,
+            ("quiet_hours_start" | "quiet_hours_end", Value::Null | Value::String(_)) => true,
+            ("proactive_max_per_hour", Value::Null) => true,
+            ("proactive_max_per_hour", Value::Number(n)) => n.as_u64().is_some(),
+            _ => false,
+        })
+    };
+    let rbac_section_ok = |map: &serde_json::Map<String, Value>| {
+        map.iter().all(|(k, val)| match (k.as_str(), val) {
+            ("fallback_role", Value::Null) => true,
+            ("fallback_role", Value::String(s)) => wellformed(s, 64, "_-"),
+            ("roles" | "actor_roles" | "places" | "permission_bases", Value::Null) => true,
+            ("roles" | "actor_roles" | "places" | "permission_bases", Value::Object(_)) => true,
+            _ => false,
+        })
+    };
+    let plugins_obj_ok = |map: &serde_json::Map<String, Value>| {
+        map.len() <= 32
+            && map.iter().all(|(pid, pv)| {
+                wellformed(pid, 64, "_-")
+                    && (pv.is_null()
+                        || pv.as_object().is_some_and(|po| {
+                            po.iter().all(|(pk, pval)| match (pk.as_str(), pval) {
+                                ("enabled" | "sandbox", Value::Bool(_)) => true,
+                                ("kind", Value::String(s)) => s == "adapter" || s == "capability",
+                                ("display_name", Value::Null) => true,
+                                ("display_name", Value::String(s)) => no_ctrl_or_traversal(s, 64),
+                                ("transport", Value::String(s)) => {
+                                    s == "stdio" || s == "unix_socket"
+                                }
+                                ("command" | "socket_path", Value::Null) => true,
+                                ("command" | "socket_path", Value::String(s)) => {
+                                    !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)
+                                }
+                                ("args" | "dependencies" | "optional_dependencies" | "env_allowlist", Value::Array(items)) => {
+                                    items.len() <= 64
+                                        && items.iter().all(|i| {
+                                            i.as_str().is_some_and(|s| !s.chars().any(char::is_control))
+                                        })
+                                }
+                                ("permissions" | "settings", Value::Null | Value::Object(_)) => true,
+                                _ => false,
+                            })
+                        }))
+            })
+    };
+
     match v {
         Value::Object(map) => {
             for (k, val) in map {
                 let ok = match (k.as_str(), val) {
                     ("display_name", Value::String(s)) => wellformed(s, 64, " -_'"),
                     ("language", Value::String(s)) => s == "en" || s == "id",
-                    ("timezone", Value::String(s)) => wellformed(s, 64, "/_+-"),
+                    ("timezone", Value::String(s)) => tz_ok(s),
                     ("model", Value::String(s)) => model_ok(s),
+                    ("model", Value::Object(m)) => model_section_ok(m),
                     ("provider", Value::String(s)) => wellformed(s, 64, "._/-"),
                     ("seed", Value::Number(n)) => n.as_u64().is_some(),
+                    ("soul", Value::Object(m)) => soul_section_ok(m),
+                    ("providers", Value::Object(m)) => providers_section_ok(m),
+                    ("valve", Value::Object(m)) => valve_section_ok(m),
+                    ("rbac", Value::Object(m)) => rbac_section_ok(m),
                     ("plugins", Value::Array(items)) => {
                         items.len() <= 16
                             && items
                                 .iter()
                                 .all(|v| v.as_str().is_some_and(|s| wellformed(s, 64, "_-")))
                     }
+                    ("plugins", Value::Object(m)) => plugins_obj_ok(m),
                     ("user_memory", Value::Object(map)) => {
                         map.keys().all(|k| k == "read" || k == "write")
                             && map.get("read").is_none_or(|v| {
@@ -125,7 +386,7 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
                     _ => false,
                 };
                 if ok {
-                    kept.insert(k.clone(), val.clone());
+                    kept.insert(k.clone(), redact_value(val));
                 } else {
                     dropped.push(k.clone());
                 }
@@ -164,13 +425,7 @@ fn redact_value(v: &Value) -> Value {
         Value::Object(map) => {
             let mut out = serde_json::Map::new();
             for (k, val) in map {
-                let lk = k.to_ascii_lowercase();
-                if lk.contains("secret")
-                    || lk.contains("password")
-                    || lk.contains("token")
-                    || lk.contains("api_key")
-                    || lk.contains("credential")
-                {
+                if is_secret_key(k) {
                     out.insert(k.clone(), Value::String("<redacted>".to_owned()));
                 } else {
                     out.insert(k.clone(), redact_value(val));
@@ -571,9 +826,13 @@ impl SoulRegistry {
                 if let Some(s) = self.souls.get_mut(&soul_id) {
                     if let Some(d) = display_name {
                         s.display_name = d;
+                    } else if let Some(c) = &config_redacted
+                        && let Some(name) = c.pointer("/soul/name").and_then(Value::as_str)
+                    {
+                        s.display_name = name.to_owned();
                     }
                     if let Some(c) = config_redacted {
-                        s.config_redacted = c;
+                        merge_json_patch(&mut s.config_redacted, &redact_value(&c));
                     }
                     s.epoch = epoch;
                 }
@@ -2145,6 +2404,87 @@ mod tests {
         assert_eq!(bad_model.code, -32602);
         let bad_model2 = reg.create_soul(&json!({"soul_id": "bot-c", "idempotency_key": "k6", "config_patch": {"model": "noslash"}}), "owner", true, 7000).expect_err("slashless model must reject");
         assert_eq!(bad_model2.code, -32602);
+
+        // Nested TUI Settings & Model Picker merge-patches succeed, merge cleanly, and redact secrets.
+        let model_patch_ok = reg
+            .update_soul(
+                &json!({
+                    "soul_id": "bot-a",
+                    "expected_epoch": 1,
+                    "idempotency_key": "upd-1",
+                    "config_patch": {
+                        "model": {
+                            "provider": "openai",
+                            "model": "gpt-4o",
+                            "provider_options": { "base_url": null }
+                        }
+                    }
+                }),
+                "owner",
+                true,
+                8000,
+            )
+            .expect("nested model picker patch succeeds");
+        assert_eq!(model_patch_ok["epoch"], 2);
+        assert_eq!(model_patch_ok["config"]["model"]["provider"], "openai");
+        assert_eq!(model_patch_ok["config"]["model"]["model"], "gpt-4o");
+        assert_eq!(
+            model_patch_ok["config"]["plugins"],
+            json!(["chat-speak"]),
+            "merge patch must preserve prior plugins"
+        );
+
+        let settings_patch_ok = reg
+            .update_soul(
+                &json!({
+                    "soul_id": "bot-a",
+                    "expected_epoch": 2,
+                    "idempotency_key": "upd-2",
+                    "config_patch": {
+                        "soul": { "name": "Alpha", "language": "id", "timezone": "Asia/Jakarta" },
+                        "valve": { "mode": "partial", "quiet_hours": true },
+                        "plugins": {
+                            "workspace": {
+                                "enabled": true,
+                                "settings": { "api_key": "sk-must-redact" }
+                            }
+                        }
+                    }
+                }),
+                "owner",
+                true,
+                9000,
+            )
+            .expect("nested settings patch succeeds");
+        assert_eq!(settings_patch_ok["epoch"], 3);
+        assert_eq!(settings_patch_ok["display_name"], "Alpha");
+        assert_eq!(settings_patch_ok["config"]["soul"]["language"], "id");
+        assert_eq!(settings_patch_ok["config"]["valve"]["mode"], "partial");
+        assert_eq!(
+            settings_patch_ok["config"]["plugins"]["workspace"]["settings"]["api_key"],
+            "<redacted>"
+        );
+        assert_eq!(
+            settings_patch_ok["config"]["model"]["model"],
+            "gpt-4o",
+            "merge patch must preserve model when updating soul/valve/plugins"
+        );
+
+        // Invalid timezone in nested soul patch must reject.
+        let bad_tz = reg
+            .update_soul(
+                &json!({
+                    "soul_id": "bot-a",
+                    "expected_epoch": 3,
+                    "idempotency_key": "upd-3",
+                    "config_patch": { "soul": { "timezone": "Mars/Olympus" } }
+                }),
+                "owner",
+                true,
+                9500,
+            )
+            .expect_err("invalid timezone must reject");
+        assert_eq!(bad_tz.code, -32602);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

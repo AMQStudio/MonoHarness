@@ -56,6 +56,8 @@ pub const GOVERNANCE_METHODS: &[&str] = &[
     "memory.inventory",
     "memory.forget",
     "promises.list",
+    "policy.inspect",
+    "rbac.get",
 ];
 
 fn p_str<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
@@ -199,11 +201,15 @@ pub async fn governance_call(
 ) -> Result<Value, AdminError> {
     match method {
         "approvals.list" => {
-            let entries = owner.approvals_pending().await?;
+            let sid = soul_param(owner, params)?;
+            let entries = match sid {
+                None => owner.approvals_pending().await?,
+                Some(sid) => owner.approvals_pending_for_soul(sid).await?,
+            };
             Ok(json!({ "approvals": to_json(&entries)? }))
         }
         "people.list" => {
-            let cfg = owner.config_snapshot();
+            let cfg = soul_config(owner, params)?;
             let mut list = with_resolver(owner, &cfg, |resolver| {
                 Ok(links::link_list_json(&cfg, resolver))
             })?;
@@ -229,12 +235,8 @@ pub async fn governance_call(
         "people.recent" => {
             // Senders seen in the event log that are not registered persons: the picker of
             // the people editor. `body_id` is the adapter that owns the place they wrote in.
-            let cfg = owner.config_snapshot();
-            let events = owner
-                .handle()
-                .read_events()
-                .await
-                .map_err(|e| AdminError::server(e.to_string()))?;
+            let cfg = soul_config(owner, params)?;
+            let events = read_events(owner, params).await?;
             let registered: std::collections::BTreeSet<&str> = cfg
                 .persons
                 .iter()
@@ -348,20 +350,28 @@ pub async fn governance_call(
                 .map_err(AdminError::server)
             })
         }
-        "policy.get" => {
-            let cfg = owner.config_snapshot();
+        "policy.get" | "policy.inspect" => {
+            let cfg = soul_config(owner, params)?;
             let report = tokio::task::spawn_blocking(move || policy_report(&cfg))
                 .await
                 .map_err(|e| AdminError::server(format!("policy task failed: {e}")))?
                 .map_err(AdminError::server)?;
             to_json(&report)
         }
+        "rbac.get" => {
+            let cfg = soul_config(owner, params)?;
+            Ok(json!({
+                "soul_id": p_str(params, "soul_id").unwrap_or(crate::souls::DEFAULT_SOUL_ID),
+                "enabled": cfg.rbac.is_some(),
+                "rbac": to_json(&cfg.rbac)?,
+            }))
+        }
         "events.query" => {
-            let events = read_events(owner).await?;
+            let events = read_events(owner, params).await?;
             events_query(&events, params)
         }
         "events.explain" => {
-            let events = read_events(owner).await?;
+            let events = read_events(owner, params).await?;
             let id = p_u64(params, "id")
                 .ok_or_else(|| AdminError::invalid_params("missing integer param 'id'"))?;
             let e = explain_decision(&events, id).map_err(AdminError::server)?;
@@ -370,12 +380,12 @@ pub async fn governance_call(
             Ok(v)
         }
         "events.trace" => {
-            let events = read_events(owner).await?;
+            let events = read_events(owner, params).await?;
             let rows = trace_events(&events, req_str(params, "trace")?);
             Ok(json!({ "events": to_json(&rows)? }))
         }
         "activity.list" => {
-            let events = read_events(owner).await?;
+            let events = read_events(owner, params).await?;
             let b2p = owner.body_to_plugin_map();
             Ok(activity_list_with_router(
                 &events,
@@ -401,11 +411,12 @@ pub async fn governance_call(
         }
         "promises.list" => {
             require_owner(owner, params)?;
-            let items = owner
-                .handle()
-                .promises_list()
-                .await
-                .map_err(|e| AdminError::server(e.to_string()))?;
+            let sid = soul_param(owner, params)?;
+            let items = match sid {
+                None => owner.handle().promises_list().await,
+                Some(sid) => owner.handle().promises_list_for_soul(Some(sid)).await,
+            }
+            .map_err(|e| AdminError::server(e.to_string()))?;
             Ok(json!({ "promises": items }))
         }
         "memory.forget" => {
@@ -447,14 +458,39 @@ pub async fn governance_call(
     }
 }
 
+/// Validated non-default `soul_id` param (`None` for absent or the default soul). Unknown or
+/// tombstoned souls refuse with [`crate::souls::ERR_SOUL_NOT_FOUND`].
+fn soul_param<'a>(owner: &GatewayOwner, params: &'a Value) -> Result<Option<&'a str>, AdminError> {
+    match p_str(params, "soul_id") {
+        None | Some(crate::souls::DEFAULT_SOUL_ID) => Ok(None),
+        Some(sid) => {
+            owner.require_soul_known(Some(sid))?;
+            Ok(Some(sid))
+        }
+    }
+}
+
+/// Soul-effective gateway config: the live config for the default soul, else the config with
+/// the soul's registry overrides (`valve`, `rbac`, `soul.*`, `model`) applied.
+fn soul_config(
+    owner: &GatewayOwner,
+    params: &Value,
+) -> Result<crate::config::GatewayConfig, AdminError> {
+    match soul_param(owner, params)? {
+        None => Ok(owner.config_snapshot()),
+        Some(sid) => owner.soul_effective_config(sid),
+    }
+}
+
 pub(crate) async fn read_events(
     owner: &GatewayOwner,
+    params: &Value,
 ) -> Result<Vec<monoharness_core::EventRecord>, AdminError> {
-    owner
-        .handle()
-        .read_events()
-        .await
-        .map_err(|e| AdminError::server(e.to_string()))
+    match soul_param(owner, params)? {
+        None => owner.handle().read_events().await,
+        Some(sid) => owner.handle().read_events_for_soul(Some(sid)).await,
+    }
+    .map_err(|e| AdminError::server(e.to_string()))
 }
 
 /// `events.query`: `{events:[EventRow], next_cursor, matching}` newest first. Params: `place`,

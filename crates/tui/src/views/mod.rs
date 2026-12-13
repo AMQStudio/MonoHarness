@@ -7,6 +7,7 @@
 pub mod activity;
 pub mod approvals;
 pub mod events;
+pub mod marketplace;
 pub mod people;
 pub mod policy;
 pub mod promises;
@@ -42,6 +43,7 @@ pub enum Panel {
     Events,
     Status,
     Souls,
+    Marketplace,
 }
 
 impl Panel {
@@ -56,6 +58,7 @@ impl Panel {
             Self::Events => "Events",
             Self::Status => "Status",
             Self::Souls => "Souls",
+            Self::Marketplace => "Plugin Marketplace",
         }
     }
 }
@@ -83,6 +86,9 @@ pub enum GovTag {
     SoulsList,
     Delegations,
     GrantsList,
+    MarketplaceCatalog,
+    MarketplaceInfo,
+    MarketplaceInstall,
 }
 
 /// One admin call the runtime performs for the TUI (carried by `AppAction::Gov`). `params` is
@@ -231,6 +237,7 @@ pub enum PromptFor {
     DelegationText { sender: String, target: String },
     GrantOps { bot: String },
     GrantHours { bot: String, ops: String },
+    MarketplaceRepo,
 }
 
 /// A read-only text overlay (explain output, rule source, link instructions, job result).
@@ -270,6 +277,8 @@ pub struct GovState {
     pub promises: promises::PromisesView,
     /// Souls panel state (registry, grants, delegations).
     pub souls_panel: souls::SoulsPanelView,
+    /// Online Plugin Marketplace panel state.
+    pub marketplace: marketplace::MarketplaceView,
     /// Selected soul mirrored from app state before open/poll (request scoping).
     pub selected_soul_id: Option<String>,
     /// Mirrored routing support (explicit per_soul_turn_routing=true proven in status).
@@ -367,6 +376,7 @@ impl GovState {
             }
             Panel::Promises => vec![promises::request()],
             Panel::Souls => souls::SoulsPanelView::open_requests(),
+            Panel::Marketplace => vec![marketplace::catalog_request()],
         };
         self.mark_inflight(reqs)
     }
@@ -512,6 +522,19 @@ impl GovState {
             (GovTag::GrantsList, Err(_)) => {
                 self.souls_panel.grants_unavailable = true;
             }
+            (GovTag::MarketplaceCatalog, Ok(v)) => {
+                self.marketplace.set_catalog(&v);
+            }
+            (GovTag::MarketplaceInfo, Ok(v)) => {
+                self.detail = Some(marketplace::MarketplaceView::info_detail(&v));
+            }
+            (GovTag::MarketplaceInstall, Ok(v)) => {
+                self.marketplace.on_installed(&v);
+                follow_up.push(AppAction::Gov(marketplace::catalog_request()));
+            }
+            (GovTag::MarketplaceInstall, Err(e)) => {
+                self.marketplace.on_install_error(&e);
+            }
             (GovTag::Explain, Ok(v)) => {
                 let lines: Vec<String> = v
                     .get("lines")
@@ -651,6 +674,7 @@ impl GovState {
                 self.selected_soul_id.clone(),
                 now,
             ),
+            Panel::Marketplace => self.marketplace.handle_key(key, visible, &mut self.prompt),
         };
         let mut acts = acts;
         if matches!(key.code, KeyCode::Esc)
@@ -877,6 +901,15 @@ impl GovState {
                 self.souls_panel.last_submit = Some(a.clone());
                 vec![a]
             }
+            PromptFor::MarketplaceRepo => {
+                if text.is_empty() {
+                    Vec::new()
+                } else {
+                    self.marketplace.installing_id = Some(text.clone());
+                    self.marketplace.status_message = Some(format!("Installing '{text}'..."));
+                    vec![AppAction::Gov(marketplace::install_request(&text, false, true))]
+                }
+            }
         };
         let mut reqs = reqs;
         for a in &mut reqs {
@@ -908,6 +941,7 @@ impl GovState {
             Some(Panel::Status) => self.status.nav.step(delta, total, visible),
             Some(Panel::Promises) => self.promises.nav.step(delta, total, visible),
             Some(Panel::Souls) => self.souls_panel.scroll_by(delta, visible),
+            Some(Panel::Marketplace) => self.marketplace.nav.step(delta, total, visible),
             _ => {}
         }
     }
@@ -924,6 +958,7 @@ impl GovState {
             Some(Panel::Status) => self.status.view(),
             Some(Panel::Promises) => self.promises.view(now),
             Some(Panel::Souls) => self.souls_panel.view(now, self.selected_soul_id.as_deref()),
+            Some(Panel::Marketplace) => self.marketplace.view(),
             None => ViewModel {
                 title: String::new(),
                 header: String::new(),
@@ -953,6 +988,9 @@ fn tag_label(tag: GovTag) -> &'static str {
         GovTag::SoulsList => "souls",
         GovTag::Delegations => "delegations",
         GovTag::GrantsList => "grants",
+        GovTag::MarketplaceCatalog | GovTag::MarketplaceInfo | GovTag::MarketplaceInstall => {
+            "marketplace"
+        }
     }
 }
 

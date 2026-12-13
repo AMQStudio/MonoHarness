@@ -122,7 +122,7 @@ pub(crate) async fn lab_call(
                 Some("unpinned") => ReplayMode::Unpinned,
                 _ => ReplayMode::Pinned,
             };
-            let events = super::read_events(owner).await?;
+            let events = super::read_events(owner, params).await?;
             let (id, job) = jobs.add("replay");
             job.total.store(events.len() as u64, Ordering::Relaxed);
             spawn_job(Arc::clone(&job), events, move |ev, ctl| {
@@ -150,7 +150,7 @@ pub(crate) async fn lab_call(
                 },
                 std::path::PathBuf::from,
             );
-            let events = super::read_events(owner).await?;
+            let events = super::read_events(owner, params).await?;
             let (id, job) = jobs.add("export_learning");
             job.total.store(events.len() as u64, Ordering::Relaxed);
             spawn_job(Arc::clone(&job), events, move |ev, ctl| {

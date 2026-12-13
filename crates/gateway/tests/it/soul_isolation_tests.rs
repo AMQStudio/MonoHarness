@@ -436,11 +436,20 @@ async fn scoped_subscriptions_refuse_non_default_soul() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn differing_model_pin_refused_at_turn_no_default_mutation() {
+async fn differing_model_pin_routes_to_soul_and_fails_closed_without_key() {
     let dir = test_dir();
-    let (rt, owner) = boot(dir.path()).await;
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let provider = Arc::new(CapturingProvider {
+        captured: Arc::clone(&captured),
+    });
+    let (rt, owner) = boot_inner(dir.path(), provider).await;
+    // Pin a distinct model name via the nested TUI Model Picker schema.
     owner
-        .souls_create(&json!({"soul_id": "bot-pin", "idempotency_key": "pin-1", "config_patch": {"model": "openai/gpt-4o"}}))
+        .souls_create(&json!({
+            "soul_id": "bot-pin",
+            "idempotency_key": "pin-1",
+            "config_patch": {"model": {"model": "custom-soul-pin-model"}}
+        }))
         .expect("create bot-pin with alternate model");
     let before = rt
         .handle()
@@ -448,28 +457,70 @@ async fn differing_model_pin_refused_at_turn_no_default_mutation() {
         .await
         .expect("events before")
         .len();
-    let mut p = Percept::minimal(
-        ActorId::new("per_owner"),
-        PlaceId::new("cli:terminal"),
-        Audience::new([ActorId::new("per_owner"), ActorId::new("bot-pin")]),
-        Time::from_millis(1_000_000),
-        OpaquePayload::from_bytes(b"pin turn"),
+    let p_pin = chat_percept(
+        "cli:terminal",
+        "per_owner",
+        &["per_owner", "bot-pin"],
+        "bot-pin",
+        "pin turn",
+        1_000_000,
     );
-    p.addressees = vec![ActorId::new("bot-pin")];
-    let res = rt
+    rt.handle()
+        .submit_and_wait_to_soul("bot-pin", Input::Percept(Box::new(p_pin)))
+        .await
+        .expect("differing model pin must succeed for registered soul");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < deadline {
+        if !captured.lock().expect("captured").is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let after = rt.handle().read_events().await.expect("events after").len();
+    assert_eq!(before, after, "bot-pin turn must not mutate default soul");
+    {
+        let reqs = captured.lock().expect("captured");
+        assert!(
+            reqs.iter().any(|r| r.model == "custom-soul-pin-model"),
+            "bot-pin must route ModelRequest with pinned model: {:?}",
+            reqs.iter().map(|r| &r.model).collect::<Vec<_>>()
+        );
+    }
+
+    // Missing credentials for a paid provider override must fail closed with ZERO
+    // silent fallback to the default soul's model/provider.
+    owner
+        .souls_create(&json!({
+            "soul_id": "bot-nokey",
+            "idempotency_key": "pin-nokey",
+            "config_patch": {"model": {"provider": "anthropic", "model": "claude-sonnet-4-20250514"}}
+        }))
+        .expect("create bot-nokey");
+    let p_nokey = chat_percept(
+        "cli:terminal",
+        "per_owner",
+        &["per_owner", "bot-nokey"],
+        "bot-nokey",
+        "nokey turn",
+        1_000_050,
+    );
+    let err = rt
         .handle()
-        .submit_and_wait_to_soul("bot-pin", Input::Percept(Box::new(p)))
-        .await;
-    let err = res.expect_err("differing model pin must refuse until executor keying registers it");
+        .submit_and_wait_to_soul("bot-nokey", Input::Percept(Box::new(p_nokey)))
+        .await
+        .expect_err("missing provider key must fail closed without default fallback");
     assert!(
-        format!("{err:?}").contains("model routing unavailable"),
+        format!("{err:?}").contains("failed closed"),
         "unexpected refusal: {err:?}"
     );
-    let after = rt.handle().read_events().await.expect("events after").len();
-    assert_eq!(
-        before, after,
-        "refused pin turn must not mutate default soul"
-    );
+    {
+        let reqs = captured.lock().expect("captured");
+        assert!(
+            !reqs.iter().any(|r| r.model == "claude-sonnet-4-20250514"),
+            "unauthenticated provider must never invoke fallback provider"
+        );
+    }
+    rt.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1343,6 +1394,306 @@ async fn commands_and_interactions_soul_scoping() {
         .await
         .expect("origin soul interaction submit");
     assert_eq!(ok["ok"], true, "{ok}");
+    rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hard_forget_scrubs_default_live_cold_souls_and_user_memory() {
+    let dir = test_dir();
+    {
+        let (rt, owner) = boot(dir.path()).await;
+        owner
+            .souls_create(&json!({"soul_id": "bot-cold", "idempotency_key": "hf-cold"}))
+            .expect("create bot-cold");
+        let p_cold = chat_percept(
+            "cli:terminal",
+            "per_alice",
+            &["per_alice", "bot-cold"],
+            "bot-cold",
+            "alice secret in cold soul",
+            1_700_100_000,
+        );
+        rt.handle()
+            .submit_and_wait_to_soul("bot-cold", Input::Percept(Box::new(p_cold)))
+            .await
+            .expect("cold soul turn");
+        rt.shutdown().await;
+    }
+
+    let (rt, owner) = boot(dir.path()).await;
+    owner
+        .souls_create(&json!({"soul_id": "bot-live", "idempotency_key": "hf-live"}))
+        .expect("create bot-live");
+    // Seed events for both alice (target) and bob (preserved) in default and live extra soul.
+    for (sid, text, actor) in [
+        ("soul", "alice default secret", "per_alice"),
+        ("soul", "bob default keep", "per_bob"),
+        ("bot-live", "alice live secret", "per_alice"),
+        ("bot-live", "bob live keep", "per_bob"),
+    ] {
+        let p = chat_percept(
+            "cli:terminal",
+            actor,
+            &[actor, sid],
+            sid,
+            text,
+            1_700_100_100,
+        );
+        rt.handle()
+            .submit_and_wait_to_soul(sid, Input::Percept(Box::new(p)))
+            .await
+            .expect("seed turn");
+    }
+    owner
+        .user_memory_record(&json!({
+            "person_id": "per_alice",
+            "category": "fact",
+            "text": "Alice lives in Jakarta",
+            "origin_soul_id": "bot-live",
+        }))
+        .expect("record alice user fact");
+    owner
+        .user_memory_record(&json!({
+            "person_id": "per_bob",
+            "category": "fact",
+            "text": "Bob prefers tea",
+            "origin_soul_id": "bot-live",
+        }))
+        .expect("record bob user fact");
+
+    let lock = monoharness_gateway::acquire_data_dir_lock(dir.path()).expect("lock");
+    let _server = monoharness_gateway::AdminServer::start(&lock, dir.path(), Arc::clone(&owner))
+        .await
+        .expect("serve");
+    let mut client = monoharness_gateway::AdminClient::connect(dir.path())
+        .await
+        .expect("connect");
+
+    let before_inv = client
+        .call("memory.inventory", json!({"scope": "person", "person_id": "per_alice"}))
+        .await
+        .expect("inventory before");
+    assert!(before_inv["events"].as_u64().unwrap_or(0) >= 4);
+
+    let forget_res = client
+        .call(
+            "memory.forget",
+            json!({"scope": "person", "person_id": "per_alice", "confirmation": "Alice"}),
+        )
+        .await
+        .expect("memory.forget alice");
+    assert_eq!(forget_res["ok"], true);
+    assert_eq!(forget_res["byte_scan_clean"], true);
+
+    let after_inv = client
+        .call("memory.inventory", json!({"scope": "person", "person_id": "per_alice"}))
+        .await
+        .expect("inventory after");
+    assert_eq!(
+        after_inv["events"].as_u64(),
+        Some(0),
+        "alice must have 0 remaining events across all stores + user_memory"
+    );
+
+    let alice_facts = owner
+        .user_memory_list(&json!({"person_id": "per_alice"}))
+        .expect("list alice facts");
+    assert_eq!(alice_facts["facts"].as_array().map(Vec::len), Some(0));
+    let bob_facts = owner
+        .user_memory_list(&json!({"person_id": "per_bob"}))
+        .expect("list bob facts");
+    assert_eq!(bob_facts["facts"].as_array().map(Vec::len), Some(1));
+
+    // Verify cold on-disk soul store has 0 alice events and default/live stores keep bob.
+    let cold_events = soul_store_events(dir.path(), "bot-cold");
+    assert!(
+        !cold_events.iter().any(|e| e.actor.as_str() == "per_alice"),
+        "cold soul store retained alice event"
+    );
+    let live_events = rt
+        .handle()
+        .read_events_for_soul(Some("bot-live"))
+        .await
+        .expect("read live events");
+    assert!(
+        !live_events.iter().any(|e| e.actor.as_str() == "per_alice")
+            && live_events.iter().any(|e| e.actor.as_str() == "per_bob"),
+        "live soul store must erase alice and preserve bob"
+    );
+
+    rt.shutdown().await;
+    // Also verify UserMemoryStore reopen from disk still has 0 alice facts and 1 bob fact.
+    let reopened = monoharness_gateway::user_memory::UserMemoryStore::open(dir.path())
+        .expect("reopen user_memory");
+    assert!(reopened.all_facts(Some("per_alice"), None).is_empty());
+    assert_eq!(reopened.all_facts(Some("per_bob"), None).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn per_soul_settings_rbac_valve_and_reload_valve() {
+    let dir = test_dir();
+    let (rt, owner) = boot(dir.path()).await;
+    owner
+        .souls_create(&json!({"soul_id": "bot-cfg", "idempotency_key": "cfg-1"}))
+        .expect("create bot-cfg");
+    let rec = owner.souls_get(&json!({"soul_id": "bot-cfg"})).expect("get");
+    let epoch = rec["epoch"].as_u64().expect("epoch");
+
+    let updated = owner
+        .souls_update(&json!({
+            "soul_id": "bot-cfg",
+            "expected_epoch": epoch,
+            "config_patch": {
+                "soul": {"name": "Jakarta Bot", "language": "id", "timezone": "Asia/Jakarta"},
+                "valve": {"mode": "enforcing"},
+                "rbac": {
+                    "fallback_role": "guest",
+                    "roles": {"guest": {"base": "guest", "allow": [], "deny": ["tool.shell"]}}
+                },
+                "model": {"temperature": 0.25, "daily_token_budget": 12345}
+            }
+        }))
+        .expect("update with TUI nested settings schema");
+    assert_eq!(updated["display_name"], "Jakarta Bot");
+
+    // Materialize live bundle, then reload valve across all live bundles.
+    let p = chat_percept(
+        "cli:terminal",
+        "per_owner",
+        &["per_owner", "bot-cfg"],
+        "bot-cfg",
+        "hello cfg",
+        1_700_200_000,
+    );
+    rt.handle()
+        .submit_and_wait_to_soul("bot-cfg", Input::Percept(Box::new(p)))
+        .await
+        .expect("turn on bot-cfg");
+
+    let lock = monoharness_gateway::acquire_data_dir_lock(dir.path()).expect("lock");
+    let _server = monoharness_gateway::AdminServer::start(&lock, dir.path(), Arc::clone(&owner))
+        .await
+        .expect("serve");
+    let mut client = monoharness_gateway::AdminClient::connect(dir.path())
+        .await
+        .expect("connect");
+
+    let pol = client
+        .call("policy.get", json!({"soul_id": "bot-cfg"}))
+        .await
+        .expect("policy.get for bot-cfg");
+    assert_eq!(pol["valve_mode"], "enforcing");
+    let rbac = client
+        .call("rbac.get", json!({"soul_id": "bot-cfg"}))
+        .await
+        .expect("rbac.get for bot-cfg");
+    assert_eq!(rbac["enabled"], true);
+    assert_eq!(rbac["rbac"]["fallback_role"], "guest");
+    let usage = client
+        .call("usage.get", json!({"soul_id": "bot-cfg"}))
+        .await
+        .expect("usage.get for bot-cfg");
+    assert_eq!(usage["budget"]["limit"], 12345);
+
+    let new_cfg = owner.config_snapshot();
+    assert!(rt.handle().reload_valve(&new_cfg).await.expect("reload_valve"));
+    rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn admin_socket_parity_for_registered_non_default_soul() {
+    let dir = test_dir();
+    let (rt, owner) = boot(dir.path()).await;
+    owner
+        .souls_create(&json!({"soul_id": "bot-rpc", "idempotency_key": "rpc-1"}))
+        .expect("create bot-rpc");
+    let p = chat_percept(
+        "cli:terminal",
+        "per_owner",
+        &["per_owner", "bot-rpc"],
+        "bot-rpc",
+        "isolated rpc message",
+        1_700_300_000,
+    );
+    rt.handle()
+        .submit_and_wait_to_soul("bot-rpc", Input::Percept(Box::new(p)))
+        .await
+        .expect("bot-rpc turn");
+
+    let lock = monoharness_gateway::acquire_data_dir_lock(dir.path()).expect("lock");
+    let _server = monoharness_gateway::AdminServer::start(&lock, dir.path(), Arc::clone(&owner))
+        .await
+        .expect("serve");
+    let mut client = monoharness_gateway::AdminClient::connect(dir.path())
+        .await
+        .expect("connect");
+
+    let ev_since = client
+        .call("events.since", json!({"soul_id": "bot-rpc", "from": 0}))
+        .await
+        .expect("events.since bot-rpc");
+    let bot_events_text = ev_since["events"].to_string();
+    assert!(
+        bot_events_text.contains("isolated rpc message")
+            || ev_since["total"].as_u64().unwrap_or(0) > 0,
+        "bot-rpc events.since must include bot-rpc turn: {ev_since}"
+    );
+    let default_since = client
+        .call("events.since", json!({"from": 0}))
+        .await
+        .expect("events.since default");
+    assert!(
+        !default_since["events"]
+            .to_string()
+            .contains("isolated rpc message"),
+        "default events.since must not contain bot-rpc turn"
+    );
+
+    for (method, params) in [
+        ("commands.run", json!({"text": "/status", "soul_id": "bot-rpc"})),
+        ("capabilities.list", json!({"soul_id": "bot-rpc"})),
+        ("plugins.list", json!({"soul_id": "bot-rpc"})),
+        ("events.query", json!({"soul_id": "bot-rpc"})),
+        ("activity.list", json!({"soul_id": "bot-rpc"})),
+        ("promises.list", json!({"soul_id": "bot-rpc"})),
+        ("approvals.list", json!({"soul_id": "bot-rpc"})),
+        ("people.list", json!({"soul_id": "bot-rpc"})),
+        ("people.recent", json!({"soul_id": "bot-rpc"})),
+        ("policy.get", json!({"soul_id": "bot-rpc"})),
+        ("policy.inspect", json!({"soul_id": "bot-rpc"})),
+        ("rbac.get", json!({"soul_id": "bot-rpc"})),
+        ("usage.get", json!({"soul_id": "bot-rpc"})),
+        ("turn.cancel", json!({"soul_id": "bot-rpc"})),
+    ] {
+        client
+            .call(method, params)
+            .await
+            .unwrap_or_else(|e| panic!("{method} should succeed for registered soul: {e:?}"));
+    }
+
+    for sub in [
+        "logs.subscribe",
+        "cues.subscribe",
+        "preview.subscribe",
+        "plugins.subscribe",
+        "activity.subscribe",
+    ] {
+        let mut sub_client = monoharness_gateway::AdminClient::connect(dir.path())
+            .await
+            .expect("connect sub");
+        let ok = sub_client
+            .call(sub, json!({"soul_id": "bot-rpc"}))
+            .await
+            .unwrap_or_else(|e| panic!("{sub} should succeed for registered soul: {e:?}"));
+        assert!(ok.get("subscription").is_some(), "{sub}: {ok}");
+    }
+
+    let ghost_err = client
+        .call("events.since", json!({"soul_id": "ghost-soul", "from": 0}))
+        .await
+        .expect_err("unregistered soul must still refuse");
+    assert_eq!(ghost_err.code, -32010);
+
     rt.shutdown().await;
 }
 
