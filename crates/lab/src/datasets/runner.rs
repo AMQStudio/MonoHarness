@@ -55,8 +55,9 @@ use crate::guard::CostGuard;
 use crate::metrics::RunMetricsSummary;
 use crate::pareto::{ScorecardRow, ScorecardStatus};
 use crate::record::{
-    DatasetRunProvenance, MONOHARNESS_MODE_FULL, MONOHARNESS_MODE_INVALID, MONOHARNESS_MODE_OFFLINE,
-    MetricScoreInterval, PROMPT_SOURCE_CORE_RENDER, PurposeCost, RunRecord,
+    DatasetRunProvenance, MONOHARNESS_MODE_FULL, MONOHARNESS_MODE_INVALID,
+    MONOHARNESS_MODE_OFFLINE, MetricScoreInterval, PROMPT_SOURCE_CORE_RENDER, PurposeCost,
+    RunRecord,
 };
 use crate::scenario::ScenarioSet;
 use crate::sha256_hex;
@@ -348,6 +349,97 @@ impl DatasetHandlerRegistry {
 }
 
 /// Execution options for `run_benchmark_suite_with_options`.
+/// Deterministic parallel map over items with per-worker cost guards.
+/// Results come back in item order; the returned guard is the template with
+/// worker counters absorbed. `workers <= 1` runs sequentially in-thread.
+pub(crate) fn map_items_parallel<T, R, F>(
+    items: &[T],
+    workers: usize,
+    template: &CostGuard,
+    f: F,
+) -> Result<(Vec<R>, CostGuard), LabError>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(&T, &mut CostGuard) -> Result<R, LabError> + Sync + Send,
+{
+    if workers <= 1 || items.len() <= 1 {
+        let mut guard = template.clone();
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            out.push(f(item, &mut guard)?);
+        }
+        return Ok((out, guard));
+    }
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let results: Mutex<Vec<(usize, R)>> = Mutex::new(Vec::with_capacity(items.len()));
+    let failure: Mutex<Option<String>> = Mutex::new(None);
+    let guards: Mutex<Vec<CostGuard>> = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..workers.min(items.len()) {
+            let next = &next;
+            let results = &results;
+            let failure = &failure;
+            let guards = &guards;
+            let f = &f;
+            scope.spawn(move || {
+                let mut guard = template.clone();
+                loop {
+                    if failure.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+                        break;
+                    }
+                    let idx = next.fetch_add(1, Ordering::SeqCst);
+                    if idx >= items.len() {
+                        break;
+                    }
+                    match f(&items[idx], &mut guard) {
+                        Ok(r) => results
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push((idx, r)),
+                        Err(err) => {
+                            let mut slot = failure.lock().unwrap_or_else(|e| e.into_inner());
+                            if slot.is_none() {
+                                *slot = Some(err.to_string());
+                            }
+                            break;
+                        }
+                    }
+                }
+                guards.lock().unwrap_or_else(|e| e.into_inner()).push(guard);
+            });
+        }
+    });
+    if let Some(msg) = failure.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        return Err(LabError::Protocol(msg));
+    }
+    let mut merged = template.clone();
+    for shard in guards.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        merged.absorb(shard);
+    }
+    let mut pairs = results.into_inner().unwrap_or_else(|e| e.into_inner());
+    pairs.sort_by_key(|(idx, _)| *idx);
+    Ok((pairs.into_iter().map(|(_, r)| r).collect(), merged))
+}
+
+/// Backoff schedule (ms) between per-item retries on rate-limit failures.
+pub(crate) const RATE_LIMIT_BACKOFF_MS: [u64; 4] = [2_000, 5_000, 15_000, 30_000];
+
+/// True when a recorded failure reason indicates rate limiting / quota /
+/// transient provider pressure worth retrying after backoff.
+pub(crate) fn is_rate_limit_reason(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    lower.contains("rate_limit")
+        || lower.contains("rate limit")
+        || lower.contains("429")
+        || lower.contains("quota")
+        || lower.contains("too many")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+}
+
 pub struct BenchmarkExecutionOptions<'a> {
     pub manifest_path: Option<PathBuf>,
     pub only_ids: Option<Vec<String>>,
@@ -374,6 +466,8 @@ pub struct BenchmarkExecutionOptions<'a> {
     pub embedder_backend: Option<String>,
     pub embedder_revision: Option<String>,
     pub handlers: DatasetHandlerRegistry,
+    /// Parallel item workers (1 = sequential deterministic baseline).
+    pub workers: usize,
 }
 
 impl Default for BenchmarkExecutionOptions<'_> {
@@ -403,6 +497,7 @@ impl Default for BenchmarkExecutionOptions<'_> {
             embedder_backend: None,
             embedder_revision: None,
             handlers: DatasetHandlerRegistry::standard(),
+            workers: 1,
         }
     }
 }
@@ -628,12 +723,7 @@ pub fn execute_external_datasets(
 
     let preflight_estimate = if opts.live || opts.preflight_only {
         let cap = opts.max_cost_usd.unwrap_or(1_000_000.0);
-        let est = estimate_live_preflight(
-            &preflight_inputs,
-            config,
-            opts.seed,
-            cap,
-        )?;
+        let est = estimate_live_preflight(&preflight_inputs, config, opts.seed, cap)?;
         if let Some(dir) = &opts.out_dir {
             fs::create_dir_all(dir)?;
             fs::write(
@@ -979,27 +1069,46 @@ pub fn execute_external_datasets(
         let mut failed_items = Vec::new();
         let mut transcripts_by_item: BTreeMap<String, Vec<TranscriptRecord>> = BTreeMap::new();
 
-        for item in &chosen_items {
-            if guard.budget_exhausted() {
-                return Err(LabError::Protocol(format!(
-                    "CostGuard halted '--live' benchmark run at budget cap ${:.4}",
-                    opts.max_cost_usd.unwrap_or(0.0)
-                )));
-            }
-            let exec = execute_external_item_and_state(
-                item,
-                config,
-                opts.seed,
-                probe_provider,
-                &opts.probe_model_name,
-                opts.live,
-                &mut guard,
-                active_embedder,
-                None,
-                None,
-                None,
-            )?
-            .0;
+        let (execs, merged_guard) =
+            map_items_parallel(&chosen_items, opts.workers, &guard, |item, wguard| {
+                if wguard.budget_exhausted() {
+                    return Err(LabError::Protocol(format!(
+                        "CostGuard halted '--live' benchmark run at budget cap ${:.4}",
+                        opts.max_cost_usd.unwrap_or(0.0)
+                    )));
+                }
+                // Per-item retry with backoff on rate-limit failures
+                // (provider-level retries already exhausted by then).
+                for attempt in 0..5 {
+                    let exec = execute_external_item_and_state(
+                        item,
+                        config,
+                        opts.seed,
+                        probe_provider,
+                        &opts.probe_model_name,
+                        opts.live,
+                        wguard,
+                        active_embedder,
+                        None,
+                        None,
+                        None,
+                    )?
+                    .0;
+                    let limited = exec
+                        .failed_items
+                        .iter()
+                        .any(|f| is_rate_limit_reason(&f.reason));
+                    if !limited || attempt == 4 {
+                        return Ok(exec);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(
+                        RATE_LIMIT_BACKOFF_MS[attempt],
+                    ));
+                }
+                unreachable!("retry loop always returns")
+            })?;
+        guard = merged_guard;
+        for (item, exec) in chosen_items.iter().zip(execs) {
             if history_mode_recorded.is_none()
                 && matches!(
                     item.history_mode,
@@ -1445,7 +1554,9 @@ fn flatten_toml_strings(val: &toml::Value, prefix: &str, out: &mut BTreeMap<Stri
     }
 }
 
-fn loaded_config_ref(lc: &monoharness_store::LoadedCoreConfig) -> &monoharness_store::LoadedCoreConfig {
+fn loaded_config_ref(
+    lc: &monoharness_store::LoadedCoreConfig,
+) -> &monoharness_store::LoadedCoreConfig {
     lc
 }
 
@@ -1888,8 +1999,9 @@ pub fn build_standard_index(
         }
 
         let loaded = latest.get(&spec.id);
-        let offline_ok = loaded
-            .is_some_and(|(rec, _)| rec.monoharness_mode.as_deref() == Some(MONOHARNESS_MODE_OFFLINE));
+        let offline_ok = loaded.is_some_and(|(rec, _)| {
+            rec.monoharness_mode.as_deref() == Some(MONOHARNESS_MODE_OFFLINE)
+        });
         let valid = loaded.is_some_and(|(rec, _)| rec.is_full_monoharness()) || offline_ok;
 
         if excluded_by_only {

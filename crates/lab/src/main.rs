@@ -568,6 +568,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
     let mut runs_root: Option<PathBuf> = None;
     let mut seed: u64 = 1;
     let mut live = false;
+    let mut workers: usize = 1;
     let mut render_dry_run = false;
     let mut max_cost_usd: Option<f64> = None;
     let mut model_endpoint: Option<String> = None;
@@ -653,6 +654,13 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
                     .map_err(|e| format!("invalid --seed '{val}': {e}"))?;
             }
             "--live" => live = true,
+            "--workers" => {
+                i += 1;
+                let val = args.get(i).ok_or("--workers requires an integer")?;
+                workers = val
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --workers value '{val}'"))?;
+            }
             "--render-dry-run" => render_dry_run = true,
             "--runs-root" => {
                 i += 1;
@@ -1156,6 +1164,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
                 max_items_per_dataset: None,
                 reuse_from: Vec::new(),
                 adapter_scripts_dir: None,
+                workers,
             };
             let outcome = monoharness_lab::memory::run_memory_suite(&memory_opts)
                 .map_err(|e| e.to_string())?;
@@ -1209,6 +1218,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
             max_items_per_dataset: None,
             reuse_from: memory_reuse_from.clone(),
             adapter_scripts_dir: None,
+            workers,
         };
         let outcome =
             monoharness_lab::memory::run_memory_suite(&memory_opts).map_err(|e| e.to_string())?;
@@ -1273,6 +1283,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
         provider_endpoint_host,
         embedder_backend,
         embedder_revision,
+        workers,
         ..datasets::BenchmarkExecutionOptions::default()
     };
 

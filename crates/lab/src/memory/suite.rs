@@ -115,6 +115,8 @@ pub struct MemorySuiteOptions {
     pub reuse_from: Vec<PathBuf>,
     /// Override for adapter script root (tests); defaults to `lab/adapters`.
     pub adapter_scripts_dir: Option<PathBuf>,
+    /// Parallel item workers for execution (1 = sequential).
+    pub workers: usize,
 }
 
 /// Per-dataset artifact references.
@@ -915,11 +917,16 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
         let mut executed_any = false;
         let ds_start = Instant::now();
 
-        for item in &selected {
-            if guard.budget_exhausted() {
-                stopped_reason = Some("cost cap reached".to_owned());
-                break;
-            }
+        // Pre-pass: reuse slots serially (cheap disk reads); execution slots
+        // run in parallel below, then merge serially in item order so
+        // checkpoint writes and stop semantics match the sequential loop.
+        enum ExecSlot {
+            Reused(PathBuf, CompletedItem),
+            Exec(usize),
+        }
+        let mut slots: Vec<ExecSlot> = Vec::with_capacity(selected.len());
+        let mut exec_indices: Vec<usize> = Vec::new();
+        for (idx, item) in selected.iter().enumerate() {
             let mut reused = None;
             for dir in std::iter::once(&opts.run_dir).chain(opts.reuse_from.iter()) {
                 if let Some(done) = load_completed(dataset_id, dir, &item.item_id)
@@ -930,77 +937,144 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
                     break;
                 }
             }
-            if let Some((source_dir, done)) = reused {
-                if source_dir != opts.run_dir {
-                    copy_reused_artifacts(&source_dir, &opts.run_dir, dataset_id, &item.item_id)?;
+            match reused {
+                Some((source_dir, done)) => slots.push(ExecSlot::Reused(source_dir, done)),
+                None => {
+                    exec_indices.push(idx);
+                    slots.push(ExecSlot::Exec(idx));
                 }
-                completed.push(done);
-                continue;
             }
-            let attribution =
-                CallAttribution::new("monoharness", *dataset_id, item.item_id.clone(), "answer");
-            executed_any = true;
-            let exec = execute_external_item_with_embedder(
-                item,
-                &opts.core_config,
-                opts.seed,
-                provider.as_ref(),
-                &profile_model,
-                opts.live,
-                &mut guard,
-                opts.embedder.as_deref(),
-                Some(&attribution),
-                Some(MEMORY_MODEL_TIMEOUT_MS),
-                Some(MEMORY_MAX_OUTPUT_TOKENS),
-            )?;
-            let completed_item = CompletedItem {
-                dataset: (*dataset_id).to_owned(),
-                item_id: item.item_id.clone(),
-                cluster_id: item.cluster_id.clone(),
-                answer_format_version: ANSWER_FORMAT_PROMPT_VERSION.to_owned(),
-                harness_version: MEMORY_HARNESS_VERSION.to_owned(),
-                predictions: exec.predictions.clone(),
-                history_reasoning_mode: exec.history_reasoning_mode.clone(),
-                total_history_gate_wakes: exec.total_history_gate_wakes,
-                decisions_go: exec.decisions_go,
-                decisions_note: exec.decisions_note,
-                decisions_silent: exec.decisions_silent,
-                decisions_door_blocked: exec.decisions_door_blocked,
-                actions_dispatched: exec.actions_dispatched,
-                percepts_count: exec.percepts_count,
-                model_latencies_ms: exec.model_latencies_ms.clone(),
-                failed_items: exec.failed_items.clone(),
-            };
-            write_transcript(
-                &opts.run_dir,
-                dataset_id,
-                &item.item_id,
-                &exec.transcript_events,
-            )?;
-            save_completed(dataset_id, &opts.run_dir, &completed_item)?;
-            if let Some(failure) = exec.failed_items.iter().find(|f| {
-                f.reason.contains("rate_limit")
-                    || f.reason.contains("authentication")
-                    || f.reason.contains("429")
-            }) {
-                stopped_reason = Some(format!("provider limit reached: {}", failure.reason));
-                completed.push(completed_item);
-                break;
-            }
-            completed.push(completed_item);
-            if let Some(cap) = opts.max_cost_usd {
-                let spent = read_ledger_totals(&opts.run_dir.join("ledger.jsonl"), None)
-                    .map(|t| {
-                        if t.allowance_cost_usd > 0.0 {
-                            t.allowance_cost_usd
-                        } else {
-                            t.list_cost_usd
+        }
+        if guard.budget_exhausted() {
+            stopped_reason = Some("cost cap reached".to_owned());
+        }
+        let exec_items: Vec<&crate::datasets::ExternalItem> =
+            exec_indices.iter().map(|&i| selected[i]).collect();
+        let (exec_results, merged_guard) = if stopped_reason.is_some() {
+            (Vec::new(), guard.clone())
+        } else {
+            crate::datasets::runner::map_items_parallel(
+                &exec_items,
+                opts.workers,
+                &guard,
+                |item, wguard| {
+                    if wguard.budget_exhausted() {
+                        return Ok(None);
+                    }
+                    let attribution = CallAttribution::new(
+                        "monoharness",
+                        *dataset_id,
+                        item.item_id.clone(),
+                        "answer",
+                    );
+                    // Per-item retry with backoff on rate-limit failures
+                    // (provider-level retries already exhausted by then).
+                    for attempt in 0..5 {
+                        let exec = execute_external_item_with_embedder(
+                            item,
+                            &opts.core_config,
+                            opts.seed,
+                            provider.as_ref(),
+                            &profile_model,
+                            opts.live,
+                            wguard,
+                            opts.embedder.as_deref(),
+                            Some(&attribution),
+                            Some(MEMORY_MODEL_TIMEOUT_MS),
+                            Some(MEMORY_MAX_OUTPUT_TOKENS),
+                        )?;
+                        let limited = exec.failed_items.iter().any(|f| {
+                            crate::datasets::runner::is_rate_limit_reason(&f.reason)
+                                || f.reason.contains("authentication")
+                        });
+                        if !limited || attempt == 4 {
+                            let completed_item = CompletedItem {
+                                dataset: (*dataset_id).to_owned(),
+                                item_id: item.item_id.clone(),
+                                cluster_id: item.cluster_id.clone(),
+                                answer_format_version: ANSWER_FORMAT_PROMPT_VERSION.to_owned(),
+                                harness_version: MEMORY_HARNESS_VERSION.to_owned(),
+                                predictions: exec.predictions.clone(),
+                                history_reasoning_mode: exec.history_reasoning_mode.clone(),
+                                total_history_gate_wakes: exec.total_history_gate_wakes,
+                                decisions_go: exec.decisions_go,
+                                decisions_note: exec.decisions_note,
+                                decisions_silent: exec.decisions_silent,
+                                decisions_door_blocked: exec.decisions_door_blocked,
+                                actions_dispatched: exec.actions_dispatched,
+                                percepts_count: exec.percepts_count,
+                                model_latencies_ms: exec.model_latencies_ms.clone(),
+                                failed_items: exec.failed_items.clone(),
+                            };
+                            return Ok(Some((completed_item, exec.transcript_events)));
                         }
-                    })
-                    .unwrap_or(0.0);
-                if spent >= cap {
-                    stopped_reason = Some(format!("cost cap reached (${spent:.4} >= ${cap:.4})"));
-                    break;
+                        std::thread::sleep(std::time::Duration::from_millis(
+                            crate::datasets::runner::RATE_LIMIT_BACKOFF_MS[attempt],
+                        ));
+                    }
+                    unreachable!("retry loop always returns")
+                },
+            )?
+        };
+        guard = merged_guard;
+        let mut exec_iter = exec_results.into_iter();
+        for slot in slots {
+            match slot {
+                ExecSlot::Reused(source_dir, done) => {
+                    if source_dir != opts.run_dir {
+                        copy_reused_artifacts(
+                            &source_dir,
+                            &opts.run_dir,
+                            dataset_id,
+                            &done.item_id,
+                        )?;
+                    }
+                    completed.push(done);
+                }
+                ExecSlot::Exec(_) => {
+                    let Some((completed_item, transcript_events)) = exec_iter.next().flatten()
+                    else {
+                        stopped_reason.get_or_insert_with(|| "cost cap reached".to_owned());
+                        break;
+                    };
+                    executed_any = true;
+                    write_transcript(
+                        &opts.run_dir,
+                        dataset_id,
+                        &completed_item.item_id,
+                        &transcript_events,
+                    )?;
+                    let limit_failure = completed_item
+                        .failed_items
+                        .iter()
+                        .find(|f| {
+                            f.reason.contains("rate_limit")
+                                || f.reason.contains("authentication")
+                                || f.reason.contains("429")
+                        })
+                        .map(|f| f.reason.clone());
+                    save_completed(dataset_id, &opts.run_dir, &completed_item)?;
+                    completed.push(completed_item);
+                    if let Some(reason) = limit_failure {
+                        stopped_reason = Some(format!("provider limit reached: {reason}"));
+                        break;
+                    }
+                    if let Some(cap) = opts.max_cost_usd {
+                        let spent = read_ledger_totals(&opts.run_dir.join("ledger.jsonl"), None)
+                            .map(|t| {
+                                if t.allowance_cost_usd > 0.0 {
+                                    t.allowance_cost_usd
+                                } else {
+                                    t.list_cost_usd
+                                }
+                            })
+                            .unwrap_or(0.0);
+                        if spent >= cap {
+                            stopped_reason =
+                                Some(format!("cost cap reached (${spent:.4} >= ${cap:.4})"));
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -1602,26 +1676,47 @@ fn run_head_to_head(
             let mut predictions: Vec<ExternalPrediction> = Vec::new();
             if slug.is_none() {
                 // MonoHarness participant: the phase 0 execution path.
-                for item in items {
-                    let attribution = CallAttribution::new(
-                        "monoharness",
-                        dataset_id,
-                        item.item_id.clone(),
-                        "answer",
-                    );
-                    let exec = execute_external_item_with_embedder(
-                        item,
-                        &opts.core_config,
-                        opts.seed,
-                        provider.as_ref(),
-                        profile_model,
-                        opts.live,
-                        &mut guard,
-                        opts.embedder.as_deref(),
-                        Some(&attribution),
-                        Some(MEMORY_MODEL_TIMEOUT_MS),
-                        Some(MEMORY_MAX_OUTPUT_TOKENS),
-                    )?;
+                let (execs, merged_guard) = crate::datasets::runner::map_items_parallel(
+                    items,
+                    opts.workers,
+                    &guard,
+                    |item, wguard| {
+                        let attribution = CallAttribution::new(
+                            "monoharness",
+                            dataset_id,
+                            item.item_id.clone(),
+                            "answer",
+                        );
+                        for attempt in 0..5 {
+                            let exec = execute_external_item_with_embedder(
+                                item,
+                                &opts.core_config,
+                                opts.seed,
+                                provider.as_ref(),
+                                profile_model,
+                                opts.live,
+                                wguard,
+                                opts.embedder.as_deref(),
+                                Some(&attribution),
+                                Some(MEMORY_MODEL_TIMEOUT_MS),
+                                Some(MEMORY_MAX_OUTPUT_TOKENS),
+                            )?;
+                            let limited = exec
+                                .failed_items
+                                .iter()
+                                .any(|f| crate::datasets::runner::is_rate_limit_reason(&f.reason));
+                            if !limited || attempt == 4 {
+                                return Ok(exec);
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(
+                                crate::datasets::runner::RATE_LIMIT_BACKOFF_MS[attempt],
+                            ));
+                        }
+                        unreachable!("retry loop always returns")
+                    },
+                )?;
+                guard = merged_guard;
+                for exec in execs {
                     predictions.extend(exec.predictions);
                 }
             } else if let Some(handle) = adapter.as_mut() {
