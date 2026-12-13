@@ -1,0 +1,22 @@
+[defaults]
+preset = memgpt_chat
+persona = sam_pov
+human = basic
+
+[archival_storage]
+type = postgres
+path = /root/.letta
+uri = postgresql://letta:letta@localhost:5432/letta
+
+[recall_storage]
+type = postgres
+path = /root/.letta
+uri = postgresql://letta:letta@localhost:5432/letta
+
+[metadata_storage]
+type = sqlite
+path = /root/.letta
+
+[version]
+letta_version = 0.16.0
+

@@ -1,0 +1,23 @@
+services:
+  letta:
+    image: letta/letta:0.16.0
+    container_name: mh-letta
+    ports:
+      - "127.0.0.1:8283:8283"
+    env_file:
+      - .env
+    volumes:
+      - ./config.toml:/root/.letta/config
+    depends_on:
+      - postgres
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: mh-letta-pg
+    environment:
+      - POSTGRES_DB=letta
+      - POSTGRES_USER=letta
+      - POSTGRES_PASSWORD=letta
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+volumes:
+  pgdata: {}

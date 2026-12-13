@@ -1,32 +1,176 @@
-"""Out-of-process Letta memory adapter — GAP (Decision 6, Option C).
+"""Out-of-process Letta memory adapter (head-to-head, task 5.4).
 
-Letta's V1 Docker server is deprecated upstream and Docker is unavailable on
-this host; the Node App Server would drop `letta-client` parity. Per the
-head-to-head rules Letta is reported as a gap with this reason, never
-substituted with another system and never scored with fabricated results.
-Revisit only with Docker + a reachable Letta server.
+Real Letta ADE server (0.16.0) via Podman Compose: sqlite archival/recall
+storage (no pgvector dimension constraint), LLM calls through the Lab
+metering proxy, embeddings through the shared `/v1/embeddings` route at
+256d. One agent per conversation (isolation by construction); ingestion is
+one transcript message per conversation (recorded parity deviation: the
+agent's own memory extraction writes archival memories from it).
+The stack is left running after shutdown (documented dev-machine hygiene).
 """
 
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
+import time
+import urllib.request
+import uuid
+from typing import Dict, List
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from common import MemoryProtocol, run_ndjson_loop
 
-GAP_REASON = (
-    "letta gap (Option C): V1 Docker server deprecated + Docker unavailable; "
-    "letta-server pip package is an empty placeholder; Letta Code local "
-    "backend catalog-locks model handles (custom OpenAI-compatible endpoint "
-    "rejected: Unknown model) even with model_settings base_url set — all "
-    "full-support paths attempted 2026-12-13. Never substituted."
+HERE = os.path.dirname(os.path.abspath(__file__))
+LETTA_URL = "http://127.0.0.1:8283"
+PERSONA = (
+    "You are a helpful assistant with long-term memory. Remember everything "
+    "the user shares in this conversation and answer questions from it."
 )
+HUMAN = "The user is taking part in a memory test conversation."
+
+
+def _server_reachable() -> bool:
+    try:
+        with urllib.request.urlopen(f"{LETTA_URL}/health", timeout=3) as resp:
+            return resp.status in (200, 404)
+    except urllib.error.HTTPError:
+        return True  # any HTTP response means the server is listening
+    except Exception:
+        return False
+
+
+def _stack_up() -> None:
+    if _server_reachable():
+        return
+    env_path = os.path.join(HERE, ".env")
+    key = os.environ.get("LAB_PROXY_API_KEY", "")
+    with open(env_path, "w") as fh:
+        fh.write(f"OPENAI_API_KEY={key}\n")
+    os.chmod(env_path, 0o600)
+    env = dict(os.environ, COMPOSE_PROJECT_NAME="mh-letta")
+    last_err = ""
+    for cmd in (
+        ["sudo", "-n", "podman-compose", "up", "-d"],
+        ["podman-compose", "up", "-d"],
+        ["sudo", "-n", "podman", "compose", "up", "-d"],
+        ["podman", "compose", "up", "-d"],
+    ):
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=HERE,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
+            )
+        except Exception as exc:
+            last_err = f"{cmd}: {exc}"
+            continue
+        if proc.returncode == 0:
+            break
+        last_err = f"{cmd}: {(proc.stderr or proc.stdout)[-300:]}"
+    else:
+        raise RuntimeError(f"podman compose up failed for letta stack: {last_err}")
+    deadline = time.time() + 180
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(f"{LETTA_URL}/health", timeout=5) as resp:
+                if resp.status in (200, 404):
+                    return
+        except Exception:
+            time.sleep(3)
+    raise RuntimeError("letta server did not become reachable on 127.0.0.1:8283")
 
 
 class LettaAdapter(MemoryProtocol):
     name = "letta"
-    unavailable_reason = GAP_REASON
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.client = None
+        self.agents: Dict[str, str] = {}
+
+    def configure(self) -> None:
+        _stack_up()
+        from letta_client import Letta
+
+        self.client = Letta(base_url=LETTA_URL)
+
+    def _llm_endpoint(self) -> str:
+        url = self.proxy_url
+        suffix = "/v1/chat/completions"
+        if url.endswith(suffix):
+            url = url[: -len(suffix)] + "/v1"
+        return url
+
+    def _agent_for(self, conversation_id: str) -> str:
+        if conversation_id in self.agents:
+            return self.agents[conversation_id]
+        agent = self.client.agents.create(
+            name=f"lab-{conversation_id}-{uuid.uuid4().hex[:8]}",
+            memory_blocks=[
+                {"label": "persona", "value": PERSONA},
+                {"label": "human", "value": HUMAN},
+            ],
+            llm_config={
+                "model": self.model,
+                "model_endpoint_type": "openai",
+                "model_endpoint": self._llm_endpoint(),
+                "context_window": 128000,
+            },
+            embedding_config={
+                "embedding_model": "embeddinggemma-2",
+                "embedding_endpoint_type": "openai",
+                "embedding_endpoint": self.embedder_url,
+                "embedding_dim": 256,
+            },
+        )
+        self.agents[conversation_id] = agent.id
+        return agent.id
+
+    def ingest_turns(self, conversation_id: str, turns: list) -> None:
+        agent_id = self._agent_for(conversation_id)
+        transcript = "\n".join(
+            f"{t.get('speaker', 'user')}: {t.get('text', '')}" for t in turns
+        )
+        content = (
+            "Please remember this conversation for later questions:\n\n" + transcript
+        )
+        self.client.agents.messages.create(
+            agent_id=agent_id,
+            messages=[{"role": "user", "content": content}],
+        )
+
+    def answer_question(self, conversation_id: str, question: str):
+        agent_id = self._agent_for(conversation_id)
+        resp = self.client.agents.messages.create(
+            agent_id=agent_id,
+            messages=[{"role": "user", "content": question}],
+        )
+        parts: List[str] = []
+        for msg in resp.messages or []:
+            content = getattr(msg, "content", None)
+            if isinstance(content, str) and content.strip():
+                parts.append(content.strip())
+            elif isinstance(content, list):
+                for part in content:
+                    text = getattr(part, "text", None)
+                    if text:
+                        parts.append(str(text).strip())
+        answer = "\n".join(parts).strip()
+        return answer, [answer] if answer else []
+
+    def reset_conversation(self, conversation_id: str) -> None:
+        agent_id = self.agents.pop(conversation_id, None)
+        if agent_id:
+            try:
+                self.client.agents.delete(agent_id=agent_id)
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":
