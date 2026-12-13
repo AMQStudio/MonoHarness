@@ -20,7 +20,8 @@ use crate::effects::TuiEffects;
 use crate::markdown::render_markdown_lines;
 use crate::settings::PluginUiState;
 use crate::state::{
-    ChatTimelineItem, HitRegions, PendingApprovalCard, TuiAppState, normalize_selection,
+    ChatTimelineItem, HitRegions, PendingApprovalCard, SidebarNavItem, TuiAppState,
+    normalize_selection,
 };
 use crate::theme::ThemePalette;
 use crate::widgets::scrollbar::render_vertical_scrollbar as widget_vertical_scrollbar;
@@ -285,9 +286,18 @@ fn fill_bg(buf: &mut Buffer, area: Rect, bg: ratatui::style::Color, fg: ratatui:
 
 enum SidebarRow {
     Header(String),
+    Divider,
     Empty(String),
-    Spacer,
+    SoulHeader {
+        nav_idx: usize,
+        soul_id: String,
+        display_name: String,
+        active: bool,
+        expanded: bool,
+        unmapped_fired: usize,
+    },
     Chat {
+        nav_idx: usize,
         id: String,
         title: String,
         active: bool,
@@ -295,12 +305,23 @@ enum SidebarRow {
         badges: String,
         due: Option<String>,
     },
+    NewChat {
+        nav_idx: usize,
+        soul_id: String,
+        label: String,
+    },
+    NewBot {
+        nav_idx: usize,
+        label: String,
+    },
     Plugin {
+        nav_idx: usize,
         id: String,
         kind: PluginKind,
         state: PluginUiState,
     },
     Actor {
+        nav_idx: usize,
         id: String,
         active: bool,
     },
@@ -344,6 +365,7 @@ fn render_sidebar(
 
     // Brand header (strictly 1-cell glyphs)
     let glyphs = ChromeGlyphs::for_mode(state.prefs.icons);
+    let strings = state.strings();
     put_line(
         buf,
         area.y,
@@ -357,7 +379,13 @@ fn render_sidebar(
             ),
             Span::styled(
                 format!("  {}", glyphs.bullet),
-                Style::default().fg(palette.muted).bg(palette.sidebar_bg),
+                Style::default()
+                    .fg(if state.sidebar_focused {
+                        palette.accent
+                    } else {
+                        palette.muted
+                    })
+                    .bg(palette.sidebar_bg),
             ),
         ],
     );
@@ -381,99 +409,136 @@ fn render_sidebar(
     }
 
     let fired = state.fired_promises_by_chat();
-    let fired_latest: std::collections::BTreeMap<String, u64> = fired
-        .iter()
-        .map(|(chat_id, (_, latest))| (chat_id.clone(), *latest))
-        .collect();
     let future = state.future_promise_by_chat();
     let busy = state.busy_chats();
     let now_ms = state.gov.now();
     let unmapped_fired = state.unmapped_fired_count();
+    let nav_items = state.sidebar_nav_items();
+    let focused_cursor = state
+        .sidebar_focused
+        .then(|| state.sidebar_cursor.min(nav_items.len().saturating_sub(1)));
+
     let mut rows: Vec<SidebarRow> = Vec::new();
-    rows.push(SidebarRow::Header(format!(
-        "{} CHATS{}{}",
-        glyphs.arrow_right,
-        if unmapped_fired > 0 {
-            format!(" \u{25CF}{unmapped_fired}")
-        } else {
-            String::new()
-        },
-        if state.souls.len() > 1 {
-            format!(" - {}", state.selected_soul_display())
-        } else {
-            String::new()
-        }
-    )));
-    let mut fired_header_done = fired.is_empty();
-    for chat in crate::chat_search::visible_chats_ordered(
-        &state.chats,
-        &state.timelines,
-        state.conv.chat_filter.as_deref(),
-        &fired_latest,
-    )
-    .into_iter()
-    .filter(|chat| {
-        state.selected_soul_id.is_none()
-            || chat.soul_id.as_deref() == state.selected_soul_id.as_deref()
-    }) {
-        if !fired_header_done && fired.contains_key(&chat.id) {
-            rows.push(SidebarRow::Header(format!(
-                "{} Perlu perhatian",
-                glyphs.arrow_right
-            )));
-            fired_header_done = true;
-        }
-        let badge_count = fired.get(&chat.id).map_or(0, |(n, _)| *n);
-        let badges = if badge_count == 0 {
-            String::new()
-        } else {
-            let circles = "\u{25CF}".repeat(badge_count.min(9));
-            if badge_count > 9 {
-                format!("{circles}+")
-            } else {
-                circles
+    let mut fired_subhdr_soul: Option<String> = None;
+    let mut plugins_header_done = false;
+    let mut actors_header_done = false;
+
+    for (nav_idx, item) in nav_items.iter().enumerate() {
+        match item {
+            SidebarNavItem::SoulHeader {
+                soul_id,
+                display_name,
+                active,
+                expanded,
+                ..
+            } => {
+                fired_subhdr_soul = None;
+                rows.push(SidebarRow::SoulHeader {
+                    nav_idx,
+                    soul_id: soul_id.clone(),
+                    display_name: display_name.clone(),
+                    active: *active,
+                    expanded: *expanded,
+                    unmapped_fired: if *active { unmapped_fired } else { 0 },
+                });
             }
-        };
-        rows.push(SidebarRow::Chat {
-            id: chat.id.clone(),
-            title: if chat.pinned {
-                format!("* {}", chat.title)
-            } else {
-                chat.title.clone()
-            },
-            active: chat.id == state.chats.active_chat_id,
-            spinner: busy.contains(&chat.id).then(|| spinner_glyph.to_owned()),
-            badges,
-            due: future.get(&chat.id).map(|item| {
-                crate::chat_search::due_label(item.due_ms, now_ms, state.utc_offset_minutes)
-            }),
-        });
+            SidebarNavItem::Chat {
+                soul_id,
+                chat_id,
+                title,
+                active,
+                ..
+            } => {
+                let badge_count = fired.get(chat_id).map_or(0, |(n, _)| *n);
+                if badge_count > 0 && fired_subhdr_soul.as_deref() != Some(soul_id.as_str()) {
+                    rows.push(SidebarRow::Header(format!(
+                        "  {}",
+                        strings.sidebar_needs_attention
+                    )));
+                    fired_subhdr_soul = Some(soul_id.clone());
+                }
+                let badges = if badge_count == 0 {
+                    String::new()
+                } else {
+                    let circles = "\u{25CF}".repeat(badge_count.min(9));
+                    if badge_count > 9 {
+                        format!("{circles}+")
+                    } else {
+                        circles
+                    }
+                };
+                rows.push(SidebarRow::Chat {
+                    nav_idx,
+                    id: chat_id.clone(),
+                    title: title.clone(),
+                    active: *active,
+                    spinner: busy.contains(chat_id).then(|| spinner_glyph.to_owned()),
+                    badges,
+                    due: future.get(chat_id).map(|p| {
+                        crate::chat_search::due_label(p.due_ms, now_ms, state.utc_offset_minutes)
+                    }),
+                });
+            }
+            SidebarNavItem::NewChat { soul_id } => {
+                rows.push(SidebarRow::NewChat {
+                    nav_idx,
+                    soul_id: soul_id.clone(),
+                    label: strings.sidebar_new_chat.clone(),
+                });
+            }
+            SidebarNavItem::NewBot => {
+                rows.push(SidebarRow::NewBot {
+                    nav_idx,
+                    label: strings.sidebar_new_bot.clone(),
+                });
+                rows.push(SidebarRow::Divider);
+                let plugins_hdr = if state.souls.len() > 1 {
+                    format!(
+                        "{} {} ({})",
+                        glyphs.tab_model,
+                        strings.sidebar_plugins,
+                        state.selected_soul_display()
+                    )
+                } else {
+                    format!("{} {}", glyphs.tab_model, strings.sidebar_plugins)
+                };
+                rows.push(SidebarRow::Header(plugins_hdr));
+                plugins_header_done = true;
+                if state.active_soul_plugins().is_empty() {
+                    rows.push(SidebarRow::Empty("(none installed)".to_owned()));
+                }
+            }
+            SidebarNavItem::Plugin { id } => {
+                if let Some(plugin) = state.plugins.iter().find(|p| p.id == *id) {
+                    rows.push(SidebarRow::Plugin {
+                        nav_idx,
+                        id: plugin.id.clone(),
+                        kind: plugin.kind,
+                        state: plugin.state.clone(),
+                    });
+                }
+            }
+            SidebarNavItem::Actor { id, active } => {
+                if !actors_header_done {
+                    rows.push(SidebarRow::Divider);
+                    rows.push(SidebarRow::Header(format!("{} SPEAK AS", glyphs.tab_soul)));
+                    actors_header_done = true;
+                }
+                rows.push(SidebarRow::Actor {
+                    nav_idx,
+                    id: id.clone(),
+                    active: *active,
+                });
+            }
+        }
     }
-    rows.push(SidebarRow::Spacer);
-    rows.push(SidebarRow::Header(format!("{} PLUGINS", glyphs.tab_model)));
-
-    let installed: Vec<_> = state.plugins.iter().filter(|p| p.installed).collect();
-    if installed.is_empty() {
+    if !plugins_header_done {
+        rows.push(SidebarRow::Divider);
+        rows.push(SidebarRow::Header(format!(
+            "{} {}",
+            glyphs.tab_model, strings.sidebar_plugins
+        )));
         rows.push(SidebarRow::Empty("(none installed)".to_owned()));
-    } else {
-        for plugin in installed {
-            rows.push(SidebarRow::Plugin {
-                id: plugin.id.clone(),
-                kind: plugin.kind,
-                state: plugin.state.clone(),
-            });
-        }
-    }
-
-    if state.lab_mode {
-        rows.push(SidebarRow::Spacer);
-        rows.push(SidebarRow::Header(format!("{} SPEAK AS", glyphs.tab_soul)));
-        for actor in &state.lab_session.known_actors {
-            rows.push(SidebarRow::Actor {
-                id: actor.clone(),
-                active: state.lab_session.current_actor.as_str() == actor,
-            });
-        }
     }
 
     let total_rows = rows.len();
@@ -489,11 +554,23 @@ fn render_sidebar(
                     buf,
                     y,
                     vec![Span::styled(
-                        label.clone(),
+                        truncate_to_width(label, inner_w),
                         Style::default()
                             .fg(palette.dim)
                             .bg(palette.sidebar_bg)
                             .add_modifier(Modifier::BOLD),
+                    )],
+                );
+            }
+            SidebarRow::Divider => {
+                put_line(
+                    buf,
+                    y,
+                    vec![Span::styled(
+                        "─".repeat(inner_w),
+                        Style::default()
+                            .fg(palette.separator)
+                            .bg(palette.sidebar_bg),
                     )],
                 );
             }
@@ -507,8 +584,80 @@ fn render_sidebar(
                     )],
                 );
             }
-            SidebarRow::Spacer => {}
+            SidebarRow::SoulHeader {
+                nav_idx,
+                soul_id,
+                display_name,
+                active,
+                expanded,
+                unmapped_fired,
+            } => {
+                let row_rect = Rect::new(area.x, y, area.width.saturating_sub(1), 1);
+                hit.sidebar_souls.push((row_rect, soul_id.clone()));
+                hit.hitmap
+                    .record(row_rect, HitTarget::SidebarSoul(soul_id.clone()));
+                let is_cur = focused_cursor == Some(*nav_idx);
+                let row_bg = if is_cur {
+                    palette.selection_bg
+                } else {
+                    palette.sidebar_bg
+                };
+                if is_cur {
+                    fill_bg(buf, row_rect, row_bg, palette.accent);
+                }
+                let chevron = if *expanded { "▾" } else { "▸" };
+                let badge = if *unmapped_fired > 0 {
+                    format!(" \u{25CF}{unmapped_fired}")
+                } else {
+                    String::new()
+                };
+                let active_dot = if *active {
+                    format!(" {}", glyphs.bullet)
+                } else {
+                    String::new()
+                };
+                let reserved = 2 + badge.width() + active_dot.width();
+                let name = truncate_to_width(display_name, inner_w.saturating_sub(reserved));
+                let fg = if *active || is_cur {
+                    palette.accent
+                } else {
+                    palette.fg
+                };
+                let mut spans = vec![
+                    Span::styled(
+                        format!("{chevron} "),
+                        Style::default()
+                            .fg(fg)
+                            .bg(row_bg)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        name,
+                        Style::default()
+                            .fg(fg)
+                            .bg(row_bg)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ];
+                if !active_dot.is_empty() {
+                    spans.push(Span::styled(
+                        active_dot,
+                        Style::default()
+                            .fg(palette.status_green)
+                            .bg(row_bg)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                }
+                if !badge.is_empty() {
+                    spans.push(Span::styled(
+                        badge,
+                        Style::default().fg(palette.status_yellow).bg(row_bg),
+                    ));
+                }
+                put_line(buf, y, spans);
+            }
             SidebarRow::Chat {
+                nav_idx,
                 id,
                 title,
                 active,
@@ -520,27 +669,33 @@ fn render_sidebar(
                 hit.sidebar_chats.push((row_rect, id.clone()));
                 hit.hitmap
                     .record(row_rect, HitTarget::SidebarChat(id.clone()));
+                let is_cur = focused_cursor == Some(*nav_idx);
                 let prefix = if let Some(spin) = spinner {
-                    format!("{spin} ")
+                    format!("  {spin} ")
                 } else if *active {
-                    format!("{} ", glyphs.pointer)
+                    format!("  {} ", glyphs.pointer)
                 } else {
-                    "  ".to_owned()
+                    "    ".to_owned()
                 };
+                let prefix_w = 4usize;
                 let badges_w = UnicodeWidthStr::width(badges.as_str());
                 let due_w = due.as_ref().map_or(0, |d| {
                     UnicodeWidthStr::width(d.as_str()) + 4 // " \u{25F7} " + label + trailing space
                 });
-                let title_budget = inner_w.saturating_sub(2 + badges_w + due_w);
+                let title_budget = inner_w.saturating_sub(prefix_w + badges_w + due_w);
                 let trunc_title = truncate_to_width(title, title_budget);
                 let title_w = UnicodeWidthStr::width(trunc_title.as_str());
-                let pad = inner_w.saturating_sub(2 + title_w + badges_w + due_w);
-                let row_bg = if *active {
+                let pad = inner_w.saturating_sub(prefix_w + title_w + badges_w + due_w);
+                let row_bg = if *active || is_cur {
                     palette.selection_bg
                 } else {
                     palette.sidebar_bg
                 };
-                let row_fg = if *active { palette.accent } else { palette.fg };
+                let row_fg = if *active || is_cur {
+                    palette.accent
+                } else {
+                    palette.fg
+                };
                 fill_bg(buf, row_rect, row_bg, row_fg);
                 let mut spans = vec![
                     Span::styled(prefix, Style::default().fg(palette.accent).bg(row_bg)),
@@ -565,7 +720,62 @@ fn render_sidebar(
                 }
                 put_line(buf, y, spans);
             }
+            SidebarRow::NewChat {
+                nav_idx,
+                soul_id,
+                label,
+            } => {
+                let row_rect = Rect::new(area.x, y, area.width.saturating_sub(1), 1);
+                hit.sidebar_new_chats.push((row_rect, soul_id.clone()));
+                hit.hitmap
+                    .record(row_rect, HitTarget::SidebarNewChat(soul_id.clone()));
+                let is_cur = focused_cursor == Some(*nav_idx);
+                let row_bg = if is_cur {
+                    palette.selection_bg
+                } else {
+                    palette.sidebar_bg
+                };
+                let row_fg = if is_cur { palette.accent } else { palette.dim };
+                if is_cur {
+                    fill_bg(buf, row_rect, row_bg, row_fg);
+                }
+                put_line(
+                    buf,
+                    y,
+                    vec![Span::styled(
+                        truncate_to_width(&format!("    + {label}"), inner_w),
+                        Style::default().fg(row_fg).bg(row_bg),
+                    )],
+                );
+            }
+            SidebarRow::NewBot { nav_idx, label } => {
+                let row_rect = Rect::new(area.x, y, area.width.saturating_sub(1), 1);
+                hit.sidebar_new_bot = Some(row_rect);
+                hit.hitmap.record(row_rect, HitTarget::SidebarNewBot);
+                let is_cur = focused_cursor == Some(*nav_idx);
+                let row_bg = if is_cur {
+                    palette.selection_bg
+                } else {
+                    palette.sidebar_bg
+                };
+                let row_fg = palette.accent;
+                if is_cur {
+                    fill_bg(buf, row_rect, row_bg, row_fg);
+                }
+                put_line(
+                    buf,
+                    y,
+                    vec![Span::styled(
+                        truncate_to_width(&format!("+ {label}"), inner_w),
+                        Style::default()
+                            .fg(row_fg)
+                            .bg(row_bg)
+                            .add_modifier(Modifier::BOLD),
+                    )],
+                );
+            }
             SidebarRow::Plugin {
+                nav_idx,
                 id,
                 kind,
                 state: pstate,
@@ -574,6 +784,15 @@ fn render_sidebar(
                 hit.sidebar_plugins.push((row_rect, id.clone()));
                 hit.hitmap
                     .record(row_rect, HitTarget::SidebarPlugin(id.clone()));
+                let is_cur = focused_cursor == Some(*nav_idx);
+                let row_bg = if is_cur {
+                    palette.selection_bg
+                } else {
+                    palette.sidebar_bg
+                };
+                if is_cur {
+                    fill_bg(buf, row_rect, row_bg, palette.accent);
+                }
                 let dot_color = match pstate {
                     PluginUiState::Running | PluginUiState::RunningElsewhere => {
                         palette.status_green
@@ -588,32 +807,44 @@ fn render_sidebar(
                     PluginKind::Adapter => "(Adapter)",
                     PluginKind::Capability => "(Capabilities)",
                 };
-                let name_budget = inner_w.saturating_sub(kind_label.len() + 3);
+                let name_budget = inner_w.saturating_sub(kind_label.len() + 5);
                 let name = truncate_to_width(id, name_budget);
                 put_line(
                     buf,
                     y,
                     vec![
                         Span::styled(
-                            format!("{dot_glyph} "),
-                            Style::default().fg(dot_color).bg(palette.sidebar_bg),
+                            format!("  {dot_glyph} "),
+                            Style::default().fg(dot_color).bg(row_bg),
                         ),
                         Span::styled(
                             format!("{name} "),
-                            Style::default().fg(palette.fg).bg(palette.sidebar_bg),
+                            Style::default()
+                                .fg(if is_cur { palette.accent } else { palette.fg })
+                                .bg(row_bg),
                         ),
-                        Span::styled(
-                            kind_label,
-                            Style::default().fg(palette.dim).bg(palette.sidebar_bg),
-                        ),
+                        Span::styled(kind_label, Style::default().fg(palette.dim).bg(row_bg)),
                     ],
                 );
             }
-            SidebarRow::Actor { id, active } => {
+            SidebarRow::Actor {
+                nav_idx,
+                id,
+                active,
+            } => {
                 let row_rect = Rect::new(area.x, y, area.width.saturating_sub(1), 1);
                 hit.sidebar_actors.push((row_rect, id.clone()));
                 hit.hitmap
                     .record(row_rect, HitTarget::SidebarActor(id.clone()));
+                let is_cur = focused_cursor == Some(*nav_idx);
+                let row_bg = if is_cur {
+                    palette.selection_bg
+                } else {
+                    palette.sidebar_bg
+                };
+                if is_cur {
+                    fill_bg(buf, row_rect, row_bg, palette.accent);
+                }
                 let prefix = if *active {
                     format!("{} ", glyphs.dot_on)
                 } else {
@@ -623,13 +854,12 @@ fn render_sidebar(
                     buf,
                     y,
                     vec![
-                        Span::styled(
-                            prefix,
-                            Style::default().fg(palette.accent).bg(palette.sidebar_bg),
-                        ),
+                        Span::styled(prefix, Style::default().fg(palette.accent).bg(row_bg)),
                         Span::styled(
                             truncate_to_width(id, inner_w.saturating_sub(2)),
-                            Style::default().fg(palette.fg).bg(palette.sidebar_bg),
+                            Style::default()
+                                .fg(if is_cur { palette.accent } else { palette.fg })
+                                .bg(row_bg),
                         ),
                     ],
                 );
@@ -715,6 +945,16 @@ fn render_main_pane(
         .split(area);
 
     let mut feed_rect = chunks[0];
+    if feed_rect.height >= 6 {
+        let hdr_rect = Rect::new(feed_rect.x, feed_rect.y, feed_rect.width, 1);
+        render_chat_header(hdr_rect, buf, state, palette);
+        feed_rect = Rect::new(
+            feed_rect.x,
+            feed_rect.y + 1,
+            feed_rect.width,
+            feed_rect.height - 1,
+        );
+    }
     if let Some(banner) = banner_lines(state, feed_rect.width as usize) {
         let bh = (banner.len() as u16).min(feed_rect.height.saturating_sub(1));
         render_banner(
@@ -768,6 +1008,48 @@ fn render_main_pane(
         render_autocomplete(ac_rect, buf, state, palette, hit);
     }
     feed_rect
+}
+
+fn render_chat_header(area: Rect, buf: &mut Buffer, state: &TuiAppState, palette: &ThemePalette) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    fill_bg(buf, area, palette.status_bg, palette.fg);
+    let glyphs = ChromeGlyphs::for_mode(state.prefs.icons);
+    let soul_name = state.selected_soul_display();
+    let chat_title = sanitize(&state.chats.active_chat().title, false);
+    let update_str = state
+        .available_update
+        .as_ref()
+        .map(|u| state.strings().update_available_banner(&u.version));
+    let update_w = update_str
+        .as_ref()
+        .map_or(0, |s| UnicodeWidthStr::width(s.as_str()) + 2);
+    let left_budget = usize::from(area.width).saturating_sub(update_w + 2);
+    let left_raw = format!("{} {}  ·  {}", glyphs.tab_soul, soul_name, chat_title);
+    let left_fit = truncate_to_width(&left_raw, left_budget);
+    let left_w = UnicodeWidthStr::width(left_fit.as_str());
+    let mut spans = vec![Span::styled(
+        format!(" {left_fit}"),
+        Style::default()
+            .fg(palette.accent)
+            .bg(palette.status_bg)
+            .add_modifier(Modifier::BOLD),
+    )];
+    if let Some(u_text) = update_str {
+        let pad = usize::from(area.width).saturating_sub(1 + left_w + u_text.width() + 1);
+        spans.push(Span::styled(
+            " ".repeat(pad),
+            Style::default().bg(palette.status_bg),
+        ));
+        spans.push(Span::styled(
+            format!("{u_text} "),
+            Style::default()
+                .fg(palette.status_green)
+                .bg(palette.status_bg),
+        ));
+    }
+    buf.set_line(area.x, area.y, &Line::from(spans), area.width);
 }
 
 /// Lines of the top banner (config error, or why chat is unavailable), if any.
@@ -1331,8 +1613,9 @@ fn render_status_bar(
         if !compact {
             spans.push(Span::styled(
                 format!(
-                    " · {} {}",
+                    " · {} {} › {}",
                     glyphs.arrow_right,
+                    sanitize(&state.selected_soul_display(), false),
                     sanitize(&state.chats.active_chat().title, false)
                 ),
                 Style::default().fg(palette.dim).bg(palette.status_bg),
@@ -1407,8 +1690,9 @@ fn render_status_bar(
     if !compact {
         spans.push(Span::styled(
             format!(
-                " · {} {}",
+                " · {} {} › {}",
                 glyphs.arrow_right,
+                state.selected_soul_display(),
                 sanitize(&state.chats.active_chat().title, false)
             ),
             Style::default().fg(palette.dim).bg(palette.status_bg),
@@ -1590,9 +1874,12 @@ fn render_composer(
             if composer_active {
                 spans.push(Span::styled(" ", cursor_style));
             }
-            let placeholder = state
-                .lull_placeholder()
-                .unwrap_or_else(|| "Message Mono or type / for commands…".to_owned());
+            let placeholder = state.lull_placeholder().unwrap_or_else(|| {
+                format!(
+                    "Message {} or type / for commands…",
+                    state.selected_soul_display()
+                )
+            });
             if state.lull_hint.is_some() {
                 let text_w =
                     UnicodeWidthStr::width(placeholder.as_str()).min(line_render_w as usize);

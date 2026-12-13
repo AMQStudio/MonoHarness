@@ -13,7 +13,7 @@ use crate::core::hitmap::{HitMap, HitTarget};
 use crate::core::input::TextInput;
 use crate::core::overlay::OverlayId;
 use crate::core::theme::{ThemePalette, render_dimmed_backdrop};
-use crate::widgets::tab_bar::{TabBar, render_tab_bar};
+use crate::widgets::tab_bar::{TabBar, render_scope_bar, render_tab_bar};
 
 /// Interactive action chip rendered inside [`FooterMode::Chips`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +55,7 @@ pub struct HubFrameAreas {
     pub outer: Rect,
     pub inner: Rect,
     pub header: Rect,
+    pub scope_bar: Option<Rect>,
     pub tab_bar: Option<Rect>,
     pub rail: Option<Rect>,
     pub main: Rect,
@@ -68,6 +69,17 @@ pub struct HubFrameAreas {
 /// and drops the left rail below `inner.width < 56` so `main` keeps full width.
 #[must_use]
 pub fn compute_hub_areas(screen: Rect, cfg: &HubFrameConfig<'_>) -> HubFrameAreas {
+    compute_hub_areas_with_scope(screen, cfg, false)
+}
+
+/// Variant of [`compute_hub_areas`] that reserves a 1-row scope bar above the tab bar when
+/// `has_scope_bar` is `true` and the frame has sufficient vertical room.
+#[must_use]
+pub fn compute_hub_areas_with_scope(
+    screen: Rect,
+    cfg: &HubFrameConfig<'_>,
+    has_scope_bar: bool,
+) -> HubFrameAreas {
     if screen.width == 0 || screen.height == 0 {
         return HubFrameAreas::default();
     }
@@ -109,6 +121,7 @@ pub fn compute_hub_areas(screen: Rect, cfg: &HubFrameConfig<'_>) -> HubFrameArea
             outer,
             inner,
             header: inner,
+            scope_bar: None,
             tab_bar: None,
             rail: None,
             main: Rect::default(),
@@ -117,9 +130,13 @@ pub fn compute_hub_areas(screen: Rect, cfg: &HubFrameConfig<'_>) -> HubFrameArea
         };
     }
 
+    let show_scope = has_scope_bar && inner.height >= 5;
     let show_tabs = cfg.tab_bar.is_some() && inner.height >= 4;
-    let mut constraints = Vec::with_capacity(4);
+    let mut constraints = Vec::with_capacity(5);
     constraints.push(Constraint::Length(1)); // header
+    if show_scope {
+        constraints.push(Constraint::Length(1)); // scope_bar
+    }
     if show_tabs {
         constraints.push(Constraint::Length(1)); // tab_bar
     }
@@ -131,12 +148,25 @@ pub fn compute_hub_areas(screen: Rect, cfg: &HubFrameConfig<'_>) -> HubFrameArea
         .constraints(constraints)
         .split(inner);
 
-    let header = v_chunks[0];
-    let (tab_bar, body, footer) = if show_tabs {
-        (Some(v_chunks[1]), v_chunks[2], v_chunks[3])
+    let mut ci = 0usize;
+    let header = v_chunks[ci];
+    ci += 1;
+    let scope_bar = if show_scope {
+        let r = v_chunks[ci];
+        ci += 1;
+        Some(r)
     } else {
-        (None, v_chunks[1], v_chunks[2])
+        None
     };
+    let tab_bar = if show_tabs {
+        let r = v_chunks[ci];
+        ci += 1;
+        Some(r)
+    } else {
+        None
+    };
+    let body = v_chunks[ci];
+    let footer = v_chunks[ci + 1];
 
     let (body_top, inspector) =
         if cfg.inspector_height > 0 && body.height >= cfg.inspector_height.saturating_add(3) {
@@ -165,6 +195,7 @@ pub fn compute_hub_areas(screen: Rect, cfg: &HubFrameConfig<'_>) -> HubFrameArea
         outer,
         inner,
         header,
+        scope_bar,
         tab_bar,
         rail,
         main,
@@ -184,10 +215,23 @@ pub fn render_hub_frame<'a>(
     palette: &ThemePalette,
     hitmap: &mut HitMap,
 ) -> HubFrameAreas {
+    render_hub_frame_with_scope(frame_area, buf, cfg, None, footer, palette, hitmap)
+}
+
+/// Variant of [`render_hub_frame`] that renders an optional top scope bar above `cfg.tab_bar`.
+pub fn render_hub_frame_with_scope<'a>(
+    frame_area: Rect,
+    buf: &mut Buffer,
+    cfg: &HubFrameConfig<'a>,
+    scope_bar: Option<&'a TabBar>,
+    footer: FooterMode<'a>,
+    palette: &ThemePalette,
+    hitmap: &mut HitMap,
+) -> HubFrameAreas {
     render_dimmed_backdrop(buf, frame_area, palette);
     hitmap.record(frame_area, HitTarget::Backdrop(cfg.overlay_id));
 
-    let areas = compute_hub_areas(frame_area, cfg);
+    let areas = compute_hub_areas_with_scope(frame_area, cfg, scope_bar.is_some());
     if areas.outer.width == 0 || areas.outer.height == 0 {
         return areas;
     }
@@ -227,6 +271,10 @@ pub fn render_hub_frame<'a>(
             &Line::from(Span::styled(title_text, header_style)),
             areas.header.width,
         );
+    }
+
+    if let (Some(scope_rect), Some(sbar)) = (areas.scope_bar, scope_bar) {
+        render_scope_bar(scope_rect, buf, sbar, palette, hitmap);
     }
 
     if let (Some(tab_rect), Some(bar)) = (areas.tab_bar, cfg.tab_bar) {

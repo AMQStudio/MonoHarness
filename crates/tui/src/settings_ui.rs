@@ -24,7 +24,7 @@ use crate::list_editor::{ItemMode, ItemOutcome, render_item_editor};
 use crate::selector::{SelectorOutcome, render_selector, render_selector_with_hitmap};
 use crate::settings::{
     InlineEditState, InlineEditTarget, ProviderSummary, RowsCtx, SettingRow, SettingValueKind,
-    SettingsTab, build_settings_rows_with,
+    SettingsScope, SettingsTab, build_settings_rows_with,
 };
 use crate::settings_fields::{
     Edit, SelectCtx, apply_pref, config_patch_with_schema, find_descriptor,
@@ -34,7 +34,7 @@ use crate::settings_runtime::{SecretText, SettingsAction, SettingsEvent};
 use crate::state::{AppAction, HitRegions, TuiAppState};
 use crate::ui_util::{fill, trunc};
 use crate::views::rbac::RbacAction;
-use crate::widgets::hub_frame::{FooterMode, HubFrameConfig, render_hub_frame};
+use crate::widgets::hub_frame::{FooterMode, HubFrameConfig, render_hub_frame_with_scope};
 use crate::widgets::scrollbar::render_vertical_scrollbar;
 use crate::widgets::tab_bar::{TabBar, TabItem};
 
@@ -94,19 +94,102 @@ fn selected_text(v: &SettingValueKind) -> String {
 }
 
 impl TuiAppState {
-    fn is_tab_locked_offline(&self, tab: SettingsTab) -> bool {
+    /// Whether `tab` is read-only when offline.
+    #[must_use]
+    pub fn is_tab_locked_offline(&self, tab: SettingsTab) -> bool {
         self.is_runtime_settings_locked()
-            && !matches!(tab, SettingsTab::Appearance | SettingsTab::Providers)
+            && !matches!(
+                tab,
+                SettingsTab::Appearance | SettingsTab::Providers | SettingsTab::Plugins
+            )
     }
 
-    fn is_row_locked_offline(&self, row_id: &str) -> bool {
+    /// Whether row `row_id` is read-only when offline.
+    #[must_use]
+    pub fn is_row_locked_offline(&self, row_id: &str) -> bool {
         if !self.is_runtime_settings_locked() {
             return false;
         }
         !(row_id.starts_with("tui.")
             || row_id == "keys.edit"
             || row_id.starts_with("provider.")
-            || row_id.starts_with("secrets."))
+            || row_id.starts_with("secrets.")
+            || row_id.starts_with("plugin."))
+    }
+
+    /// Available scopes for the `/settings` Scope Bar: `[ Global (Gateway) ]` + one per active soul.
+    #[must_use]
+    pub fn settings_scopes(&self) -> Vec<SettingsScope> {
+        let mut scopes = vec![SettingsScope::Global];
+        if self.souls.is_empty() {
+            scopes.push(SettingsScope::Bot {
+                soul_id: self
+                    .selected_soul_id
+                    .clone()
+                    .unwrap_or_else(|| "soul".to_owned()),
+                display_name: self.selected_soul_display(),
+                is_default: true,
+            });
+        } else {
+            for s in &self.souls {
+                if s.state == "deleted" {
+                    continue;
+                }
+                let is_default =
+                    s.is_default || self.default_soul_id.as_deref() == Some(s.soul_id.as_str());
+                let display_name = if s.display_name.trim().is_empty() {
+                    s.soul_id.clone()
+                } else {
+                    s.display_name.clone()
+                };
+                scopes.push(SettingsScope::Bot {
+                    soul_id: s.soul_id.clone(),
+                    display_name,
+                    is_default,
+                });
+            }
+        }
+        scopes
+    }
+
+    /// Scope corresponding to the currently active chat Soul.
+    #[must_use]
+    pub fn active_bot_scope(&self) -> SettingsScope {
+        let scopes = self.settings_scopes();
+        if let Some(sid) = self.selected_soul_id.as_deref()
+            && let Some(found) = scopes.iter().find(|s| s.soul_id() == Some(sid))
+        {
+            return found.clone();
+        }
+        scopes
+            .into_iter()
+            .find(|s| !s.is_global())
+            .unwrap_or(SettingsScope::Global)
+    }
+
+    /// Tabs visible under the active `/settings` scope.
+    #[must_use]
+    pub fn current_scope_tabs(&self) -> &'static [SettingsTab] {
+        SettingsTab::tabs_for_scope(&self.settings.scope)
+    }
+
+    /// Effective `GatewayConfig` displayed for the active `/settings` scope.
+    #[must_use]
+    pub fn effective_settings_cfg(&self) -> &monoharness_gateway::GatewayConfig {
+        if self.settings.scope.is_global() {
+            return self
+                .settings
+                .global_cfg
+                .as_ref()
+                .unwrap_or(&self.gateway_cfg);
+        }
+        if let Some(sid) = self.settings.scope.soul_id()
+            && self.settings.scoped_soul_id.as_deref() == Some(sid)
+            && let Some(cfg) = &self.settings.scoped_soul_cfg
+        {
+            return cfg;
+        }
+        &self.gateway_cfg
     }
 
     /// Catalog providers as the Providers tab lists them.
@@ -125,23 +208,46 @@ impl TuiAppState {
             .collect()
     }
 
-    /// Rows of the main list (current tab, current search, respecting `show_advanced`).
+    /// Rows of the main list (current scope + tab, current search, respecting `show_advanced`).
     #[must_use]
     pub fn current_settings_rows(&self) -> Vec<SettingRow> {
         let providers = self.provider_summaries();
         let bindings = self.ux.keymap.rebindable_entries();
+        let cfg = self.effective_settings_cfg();
+        let global_cfg = self
+            .settings
+            .global_cfg
+            .as_ref()
+            .unwrap_or(&self.gateway_cfg);
+        let soul_raw = self
+            .settings
+            .scope
+            .soul_id()
+            .filter(|sid| self.settings.scoped_soul_id.as_deref() == Some(*sid))
+            .and(self.settings.scoped_soul_raw.as_ref());
+        let model_name = if self.settings.scope.is_global()
+            || self.settings.scope.soul_id() != self.selected_soul_id.as_deref()
+        {
+            cfg.model.model.as_str()
+        } else {
+            self.model_name.as_str()
+        };
         build_settings_rows_with(
             self.settings.tab,
             &self.settings.search_query,
             &RowsCtx {
                 prefs: &self.prefs,
-                cfg: &self.gateway_cfg,
+                cfg,
+                global_cfg,
+                scope: &self.settings.scope,
+                soul_raw,
+                available_update: self.available_update.as_ref(),
                 paths: &self.paths,
                 secrets: &self.secrets_summary,
                 plugins: &self.plugins,
                 providers: &providers,
                 bindings: &bindings,
-                model_name: &self.model_name,
+                model_name,
                 schema: &self.config_schema,
                 show_advanced: self.settings.show_advanced,
                 config_raw: self.config_snapshot_toml.as_ref(),
@@ -219,7 +325,8 @@ impl TuiAppState {
     }
 
     fn current_rbac_config(&self) -> RbacConfig {
-        let mut cfg = match &self.gateway_cfg.rbac {
+        let eff = self.effective_settings_cfg();
+        let mut cfg = match &eff.rbac {
             Some(cfg) if !cfg.roles.is_empty() => cfg.clone(),
             Some(cfg) => {
                 let mut seeded = default_seeded_rbac_config();
@@ -251,10 +358,11 @@ impl TuiAppState {
             .effective_roles(&current_actor)
             .first()
             .map(|r| r.name.clone());
+        let scoped_plugins: Vec<_> = self.active_soul_plugins().into_iter().cloned().collect();
         self.settings.rbac.sync_from_config(
             &rbac_cfg,
             self.settings.capabilities_json.as_ref(),
-            &self.plugins,
+            &scoped_plugins,
             &self.settings.hints.actors,
             current_role,
         );
@@ -262,7 +370,7 @@ impl TuiAppState {
 
     fn apply_rbac_actions(&mut self, actions: Vec<RbacAction>) -> Vec<AppAction> {
         let needs_seed = self
-            .gateway_cfg
+            .effective_settings_cfg()
             .rbac
             .as_ref()
             .is_none_or(|r| r.roles.is_empty());
@@ -286,18 +394,36 @@ impl TuiAppState {
         out
     }
 
-    /// Opens `/settings` on `tab`, syncing the RBAC view and requesting live snapshots when connected.
+    /// Opens `/settings` on `tab`, selecting the natural scope for `tab` and requesting live snapshots.
     pub fn open_settings_at(&mut self, tab: SettingsTab) -> Vec<AppAction> {
+        self.settings.scope = match tab {
+            SettingsTab::Appearance | SettingsTab::Providers | SettingsTab::Runtime => {
+                SettingsScope::Global
+            }
+            SettingsTab::SoulBrain | SettingsTab::Valve | SettingsTab::Rbac => {
+                self.active_bot_scope()
+            }
+            SettingsTab::Model | SettingsTab::Plugins => {
+                if self.souls.len() > 1 {
+                    self.active_bot_scope()
+                } else if tab == SettingsTab::Plugins {
+                    SettingsScope::Global
+                } else {
+                    self.active_bot_scope()
+                }
+            }
+        };
         self.settings.open_tab(tab);
         if tab == SettingsTab::Rbac {
             self.settings.rbac.selection_initialized = false;
         }
         self.sync_rbac_view();
+        let scope_soul = self.settings.scope.soul_id().map(str::to_owned);
         let mut acts = Vec::new();
         if !self.gateway_link.is_empty() {
             acts.push(AppAction::Settings(SettingsAction::LoadConfigSchema));
             acts.push(AppAction::Settings(SettingsAction::LoadConfigSnapshot {
-                soul_id: self.selected_soul_id.clone(),
+                soul_id: scope_soul.clone(),
             }));
         }
         if matches!(tab, SettingsTab::Providers | SettingsTab::Model)
@@ -310,14 +436,45 @@ impl TuiAppState {
         }
         if tab == SettingsTab::Rbac && !self.gateway_offline {
             acts.push(AppAction::Settings(SettingsAction::LoadRbacHints {
-                soul_id: self.selected_soul_id.clone(),
+                soul_id: scope_soul,
             }));
         }
         acts
     }
 
+    /// Switches the `/settings` Scope Bar to `scope` (`Global (Gateway)` or `Bot: <name>`),
+    /// clamping the active tab to the new scope and fetching the scoped config snapshot.
+    pub fn switch_settings_scope(&mut self, scope: SettingsScope) -> Vec<AppAction> {
+        self.settings.scope = scope;
+        let allowed = SettingsTab::tabs_for_scope(&self.settings.scope);
+        if !allowed.contains(&self.settings.tab) {
+            self.settings.tab = SettingsTab::default_for_scope(&self.settings.scope);
+        }
+        self.switch_settings_tab(self.settings.tab)
+    }
+
+    /// Cycles the `/settings` Scope Bar forward or backward across Global and Bots.
+    pub fn cycle_settings_scope(&mut self, delta: isize) -> Vec<AppAction> {
+        let scopes = self.settings_scopes();
+        if scopes.len() <= 1 {
+            return Vec::new();
+        }
+        let cur = scopes
+            .iter()
+            .position(|s| *s == self.settings.scope)
+            .unwrap_or(0);
+        let next = (cur as isize + delta).rem_euclid(scopes.len() as isize) as usize;
+        self.switch_settings_scope(scopes[next].clone())
+    }
+
     /// Switches to `tab`, asking the gateway for what the tab needs.
     pub(crate) fn switch_settings_tab(&mut self, tab: SettingsTab) -> Vec<AppAction> {
+        let allowed = SettingsTab::tabs_for_scope(&self.settings.scope);
+        let tab = if allowed.contains(&tab) {
+            tab
+        } else {
+            SettingsTab::default_for_scope(&self.settings.scope)
+        };
         self.settings.tab = tab;
         self.settings.close_subviews();
         self.reset_list_position();
@@ -325,10 +482,11 @@ impl TuiAppState {
             self.settings.rbac.selection_initialized = false;
         }
         self.sync_rbac_view();
+        let scope_soul = self.settings.scope.soul_id().map(str::to_owned);
         let mut acts = Vec::new();
         if !self.gateway_link.is_empty() {
             acts.push(AppAction::Settings(SettingsAction::LoadConfigSnapshot {
-                soul_id: self.selected_soul_id.clone(),
+                soul_id: scope_soul.clone(),
             }));
         }
         if matches!(tab, SettingsTab::Providers | SettingsTab::Model)
@@ -341,28 +499,43 @@ impl TuiAppState {
         }
         if tab == SettingsTab::Rbac && !self.gateway_offline {
             acts.push(AppAction::Settings(SettingsAction::LoadRbacHints {
-                soul_id: self.selected_soul_id.clone(),
+                soul_id: scope_soul,
             }));
         }
         acts
     }
 
     /// Opens `/settings` on the row `id` of `tab` (palette jump, config errors), automatically
-    /// revealing `Advanced` rows if `id` belongs to the `Advanced` tier.
+    /// revealing `Advanced` rows if `id` belongs to the `Advanced` tier and resolving Global vs Bot scope.
     pub fn open_settings_row(&mut self, tab: SettingsTab, id: &str) -> Vec<AppAction> {
-        let acts = self.open_settings_at(tab);
+        let mut acts = self.open_settings_at(tab);
         let mut rows = self.current_settings_rows();
-        if !rows.iter().any(|r| r.id == id) && !self.settings.show_advanced {
-            self.settings.show_advanced = true;
-            rows = self.current_settings_rows();
+        if !rows.iter().any(|r| r.id == id) {
+            if !self.settings.show_advanced {
+                self.settings.show_advanced = true;
+                rows = self.current_settings_rows();
+            }
+            if !rows.iter().any(|r| r.id == id) {
+                let candidate_scopes = [SettingsScope::Global, self.active_bot_scope()];
+                'outer: for scope in candidate_scopes {
+                    for &cand_tab in SettingsTab::tabs_for_scope(&scope) {
+                        self.settings.scope = scope.clone();
+                        self.settings.tab = cand_tab;
+                        let cand_rows = self.current_settings_rows();
+                        if cand_rows.iter().any(|r| r.id == id) {
+                            rows = cand_rows;
+                            acts = self.switch_settings_tab(cand_tab);
+                            break 'outer;
+                        }
+                    }
+                }
+            }
         }
         if let Some(pos) = rows.iter().position(|r| r.id == id) {
             self.settings.selected_index = pos;
             self.settings.scroll_offset = pos.saturating_sub(2);
             self.settings.section_index = self
-                .settings
-                .tab
-                .sections()
+                .visible_settings_sections()
                 .iter()
                 .position(|s| *s == rows[pos].section)
                 .unwrap_or(0);
@@ -468,11 +641,21 @@ impl TuiAppState {
             if self.is_tab_locked_offline(SettingsTab::Rbac) {
                 match key.code {
                     KeyCode::Esc => self.settings.close(),
+                    KeyCode::Char('[') => {
+                        return self.cycle_settings_scope(-1);
+                    }
+                    KeyCode::Char(']') => {
+                        return self.cycle_settings_scope(1);
+                    }
                     KeyCode::Left => {
-                        return self.switch_settings_tab(self.settings.tab.prev());
+                        return self.switch_settings_tab(
+                            self.settings.tab.prev_in_scope(&self.settings.scope),
+                        );
                     }
                     KeyCode::Right => {
-                        return self.switch_settings_tab(self.settings.tab.next());
+                        return self.switch_settings_tab(
+                            self.settings.tab.next_in_scope(&self.settings.scope),
+                        );
                     }
                     KeyCode::Enter | KeyCode::Char(' ') => {
                         self.set_toast(
@@ -502,11 +685,21 @@ impl TuiAppState {
                     if !self.settings.rbac.has_active_input() {
                         match key.code {
                             KeyCode::Esc => self.settings.close(),
+                            KeyCode::Char('[') => {
+                                return self.cycle_settings_scope(-1);
+                            }
+                            KeyCode::Char(']') => {
+                                return self.cycle_settings_scope(1);
+                            }
                             KeyCode::Left => {
-                                return self.switch_settings_tab(self.settings.tab.prev());
+                                return self.switch_settings_tab(
+                                    self.settings.tab.prev_in_scope(&self.settings.scope),
+                                );
                             }
                             KeyCode::Right => {
-                                return self.switch_settings_tab(self.settings.tab.next());
+                                return self.switch_settings_tab(
+                                    self.settings.tab.next_in_scope(&self.settings.scope),
+                                );
                             }
                             _ => {}
                         }
@@ -536,18 +729,19 @@ impl TuiAppState {
             KeyCode::Char('a' | 'A') if !searching => {
                 self.toggle_show_advanced();
             }
+            KeyCode::Char('[') if !searching => {
+                return self.cycle_settings_scope(-1);
+            }
+            KeyCode::Char(']') | KeyCode::Tab if !searching => {
+                return self.cycle_settings_scope(1);
+            }
             KeyCode::Left if !searching => {
-                return self.switch_settings_tab(self.settings.tab.prev());
+                return self
+                    .switch_settings_tab(self.settings.tab.prev_in_scope(&self.settings.scope));
             }
             KeyCode::Right if !searching => {
-                return self.switch_settings_tab(self.settings.tab.next());
-            }
-            KeyCode::Tab if !searching => {
-                let sec_len = self.visible_settings_sections().len();
-                if sec_len > 0 {
-                    self.settings.section_index = (self.settings.section_index + 1) % sec_len;
-                    self.jump_to_section(self.settings.section_index);
-                }
+                return self
+                    .switch_settings_tab(self.settings.tab.next_in_scope(&self.settings.scope));
             }
             KeyCode::Up => self.move_settings_selection(-1),
             KeyCode::Down => self.move_settings_selection(1),
@@ -564,9 +758,9 @@ impl TuiAppState {
                     && let Some(row) = rows.get(self.settings.selected_index)
                     && let Some(pid) = row.id.strip_prefix("plugin.")
                 {
-                    if self.is_tab_locked_offline(SettingsTab::Plugins) {
+                    if self.gateway_offline {
                         self.set_toast(
-                            "Gateway offline — configure a provider in Providers or run /setup first",
+                            "Gateway offline — plugin configured on disk; start Gateway to run it",
                             false,
                         );
                         return Vec::new();
@@ -576,13 +770,6 @@ impl TuiAppState {
                 return self.activate_settings_row(self.settings.selected_index);
             }
             KeyCode::Char('i') if !searching => {
-                if self.is_tab_locked_offline(self.settings.tab) {
-                    self.set_toast(
-                        "Gateway offline — configure a provider in Providers or run /setup first",
-                        false,
-                    );
-                    return Vec::new();
-                }
                 if let Some(row) = rows.get(self.settings.selected_index)
                     && let Some(pid) = row.id.strip_prefix("plugin.")
                 {
@@ -592,13 +779,6 @@ impl TuiAppState {
             KeyCode::Char('d') if !searching => {
                 if let Some(row) = rows.get(self.settings.selected_index) {
                     if let Some(pid) = row.id.strip_prefix("plugin.") {
-                        if self.is_tab_locked_offline(self.settings.tab) {
-                            self.set_toast(
-                                "Gateway offline — configure a provider in Providers or run /setup first",
-                                false,
-                            );
-                            return Vec::new();
-                        }
                         self.begin_remove(pid);
                     } else if let Some(env_k) = row.id.strip_prefix("secrets.env.") {
                         return self.secret_action(
@@ -613,6 +793,30 @@ impl TuiAppState {
             KeyCode::Char('m') if !searching && self.settings.tab == SettingsTab::Plugins => {
                 self.settings.open = false;
                 return self.open_gov(crate::views::Panel::Marketplace);
+            }
+            KeyCode::Char('b') if !searching && self.settings.tab == SettingsTab::Plugins => {
+                if let Some(row) = rows.get(self.settings.selected_index)
+                    && let Some(pid) = row.id.strip_prefix("plugin.")
+                {
+                    if monoharness_gateway::official_release_repo(pid).is_none() {
+                        self.set_toast(format!("'{pid}' has no public source repository"), true);
+                        return Vec::new();
+                    }
+                    self.set_toast(format!("Building '{pid}' from source..."), false);
+                    return vec![AppAction::Gov(crate::views::marketplace::install_request(
+                        pid, true, false,
+                    ))];
+                }
+            }
+            KeyCode::Char('g') if !searching && self.settings.tab == SettingsTab::Plugins => {
+                self.settings.open = false;
+                let acts = self.open_gov(crate::views::Panel::Marketplace);
+                self.gov.prompt = Some(crate::views::Prompt {
+                    label: "Install GitHub plugin repo (owner/repo)".to_owned(),
+                    text: String::new(),
+                    purpose: crate::views::PromptFor::MarketplaceRepo,
+                });
+                return acts;
             }
             KeyCode::Enter => return self.activate_settings_row(self.settings.selected_index),
             _ if searching => {
@@ -866,6 +1070,42 @@ impl TuiAppState {
             );
             return Vec::new();
         }
+        if id == "soul.open_souls" {
+            self.settings.close();
+            return self.open_gov(crate::views::Panel::Souls);
+        }
+        if id == "soul_plugin.open_global" {
+            return self.switch_settings_scope(SettingsScope::Global);
+        }
+        if let Some(pid) = id.strip_prefix("soul_plugin.") {
+            let cur = matches!(row.value, SettingValueKind::Bool(true));
+            let patch = serde_json::json!({ "plugins": { pid: { "enabled": !cur } } });
+            return self.submit_patch(
+                patch,
+                format!(
+                    "{} '{}' for {}",
+                    if !cur { "Enabled" } else { "Disabled" },
+                    pid,
+                    self.settings.scope.label()
+                ),
+            );
+        }
+        if id == "model.reset_inherit" {
+            let patch = serde_json::json!({
+                "model": {
+                    "provider": Value::Null,
+                    "model": Value::Null,
+                    "provider_options": Value::Null,
+                    "daily_token_budget": Value::Null,
+                    "max_output_tokens": Value::Null,
+                    "temperature": Value::Null,
+                    "reasoning_effort": Value::Null,
+                    "output_limits": Value::Null,
+                    "purposes": Value::Null
+                }
+            });
+            return self.submit_patch(patch, "Reset bot model pin to inherit Global".to_owned());
+        }
         if let Some(pid) = id.strip_prefix("plugin.") {
             self.open_plugin_detail(pid);
             return Vec::new();
@@ -887,8 +1127,10 @@ impl TuiAppState {
                     self.open_setup_wizard();
                     return Vec::new();
                 }
-                let provider = self.gateway_cfg.model.catalog_provider.clone();
-                return self.catalog.open_picker(provider, self.model_name.clone());
+                let cfg = self.effective_settings_cfg();
+                let provider = cfg.model.catalog_provider.clone();
+                let model = cfg.model.model.clone();
+                return self.catalog.open_picker(provider, model);
             }
             "secrets.add_env" => {
                 self.settings.editing = Some(InlineEditState::new(
@@ -933,7 +1175,7 @@ impl TuiAppState {
                     .collect();
                 let ctx = SelectCtx {
                     prefs: &self.prefs,
-                    cfg: &self.gateway_cfg,
+                    cfg: self.effective_settings_cfg(),
                     providers: &providers,
                     config_raw: self.config_snapshot_toml.as_ref(),
                 };
@@ -1079,6 +1321,30 @@ impl TuiAppState {
     /// callers must not write the default soul's config instead).
     #[must_use]
     pub fn settings_soul_ctx(&self) -> Option<(Option<String>, Option<u64>)> {
+        if self.settings.open {
+            return match &self.settings.scope {
+                SettingsScope::Global => Some((None, None)),
+                SettingsScope::Bot {
+                    soul_id,
+                    is_default,
+                    ..
+                } => {
+                    if *is_default {
+                        Some((None, None))
+                    } else if !self.soul_scoping_supported {
+                        None
+                    } else {
+                        Some((
+                            Some(soul_id.clone()),
+                            self.souls
+                                .iter()
+                                .find(|s| s.soul_id == *soul_id)
+                                .map(|s| s.epoch),
+                        ))
+                    }
+                }
+            };
+        }
         if self.is_selected_soul_default() {
             return Some((None, None));
         }
@@ -1142,13 +1408,48 @@ impl TuiAppState {
             self.model_name = cfg.model.model.clone();
             self.valve_mode = cfg.valve.mode.clone();
             self.daily_token_budget = cfg.model.daily_token_budget.max(1);
-            self.gateway_cfg = cfg;
+            self.gateway_cfg = cfg.clone();
+            self.settings.global_cfg = Some(cfg);
             self.refresh_plugins_from_config();
         }
         self.refresh_secrets_summary();
         self.sync_rbac_view();
         let n = self.visible_settings_rows().len();
         self.settings.selected_index = self.settings.selected_index.min(n.saturating_sub(1));
+    }
+
+    fn apply_scoped_config_snapshot(&mut self, soul_id: Option<&str>, val: &Value) {
+        if let Some(raw) = val.get("toml").and_then(Value::as_str)
+            && let Ok(global_cfg) =
+                parse_config_str(raw, &self.paths.config_path, &self.paths.secrets_path)
+        {
+            self.settings.global_cfg = Some(global_cfg.clone());
+            if self.settings.scope.soul_id() == soul_id || soul_id.is_none() {
+                self.settings.scoped_soul_id = soul_id.map(str::to_owned);
+                let soul_raw = val.get("soul_config").filter(|v| !v.is_null()).cloned();
+                self.settings.scoped_soul_raw = soul_raw.clone();
+                if let Some(sc) = &soul_raw
+                    && let Some(sid) = soul_id
+                    && let Ok((eff, _)) =
+                        monoharness_gateway::apply_soul_config_overlay(&global_cfg, sid, "", sc)
+                {
+                    self.settings.scoped_soul_cfg = Some(eff);
+                } else {
+                    self.settings.scoped_soul_cfg = Some(global_cfg);
+                }
+            }
+        }
+        let applies = match soul_id {
+            None => true,
+            Some(id) => {
+                self.selected_soul_id.as_deref() == Some(id)
+                    && (self.is_selected_soul_default() || self.soul_scoping_supported)
+            }
+        };
+        if applies {
+            self.active_soul_config = val.get("soul_config").filter(|v| !v.is_null()).cloned();
+            self.apply_live_config_snapshot(val);
+        }
     }
 
     /// Applies a live `config.get()` snapshot returned by the connected gateway.
@@ -1266,16 +1567,7 @@ impl TuiAppState {
                 }
             },
             SettingsEvent::ConfigLoaded { soul_id, value } => {
-                let applies = match &soul_id {
-                    None => true,
-                    Some(id) => {
-                        self.selected_soul_id.as_deref() == Some(id.as_str())
-                            && (self.is_selected_soul_default() || self.soul_scoping_supported)
-                    }
-                };
-                if applies {
-                    self.apply_live_config_snapshot(&value);
-                }
+                self.apply_scoped_config_snapshot(soul_id.as_deref(), &value);
             }
             SettingsEvent::SoulConfigApplied(view) => {
                 self.upsert_soul_view(&view);
@@ -1299,7 +1591,10 @@ impl TuiAppState {
                 capabilities_json,
                 actors,
             } => {
-                if soul_id.is_some() && soul_id != self.selected_soul_id {
+                let matches_selected = soul_id.is_none() || soul_id == self.selected_soul_id;
+                let matches_settings =
+                    self.settings.open && soul_id.as_deref() == self.settings.scope.soul_id();
+                if !matches_selected && !matches_settings {
                     return;
                 }
                 self.settings.hints.capabilities = capabilities;
@@ -1603,12 +1898,13 @@ impl TuiAppState {
                         && mouse.row >= r.y
                         && mouse.row < r.y.saturating_add(r.height)
                 });
+                let hit_here = effective_map.hit_test(mouse.column, mouse.row);
                 if self.settings.tab == SettingsTab::Rbac
                     && self.settings.plugin_detail.is_none()
                     && !on_outer_tab_bar
                     && !matches!(
-                        effective_map.hit_test(mouse.column, mouse.row),
-                        Some(HitTarget::Backdrop(_))
+                        hit_here,
+                        Some(HitTarget::Backdrop(_) | HitTarget::ScopeTab(_))
                     )
                 {
                     let rbac_cfg = self.current_rbac_config();
@@ -1631,8 +1927,15 @@ impl TuiAppState {
                         self.settings.close();
                         Vec::new()
                     }
+                    Some(HitTarget::ScopeTab(idx)) => {
+                        if let Some(scope) = self.settings_scopes().get(idx).cloned() {
+                            self.switch_settings_scope(scope)
+                        } else {
+                            Vec::new()
+                        }
+                    }
                     Some(HitTarget::Tab(idx)) => {
-                        if let Some(tab) = SettingsTab::ALL.get(idx).copied() {
+                        if let Some(tab) = self.current_scope_tabs().get(idx).copied() {
                             self.switch_settings_tab(tab)
                         } else {
                             Vec::new()
@@ -1803,7 +2106,24 @@ impl TuiAppState {
             return;
         }
         let g = ChromeGlyphs::for_mode(self.prefs.icons);
-        let tab_items: Vec<TabItem> = SettingsTab::ALL
+        let scopes = self.settings_scopes();
+        let scope_items: Vec<TabItem> = scopes
+            .iter()
+            .map(|sc| TabItem {
+                label: sc.label(),
+                short_label: sc.short_label(),
+                enabled: true,
+                badge: None,
+            })
+            .collect();
+        let mut scope_bar = TabBar::new(scope_items);
+        scope_bar.active = scopes
+            .iter()
+            .position(|sc| *sc == self.settings.scope)
+            .unwrap_or(0);
+
+        let scope_tabs = self.current_scope_tabs();
+        let tab_items: Vec<TabItem> = scope_tabs
             .iter()
             .map(|&t| {
                 let (glyph, short) = match t {
@@ -1825,7 +2145,7 @@ impl TuiAppState {
             })
             .collect();
         let mut tab_bar = TabBar::new(tab_items);
-        tab_bar.active = SettingsTab::ALL
+        tab_bar.active = scope_tabs
             .iter()
             .position(|&t| t == self.settings.tab)
             .unwrap_or(0);
@@ -1836,7 +2156,7 @@ impl TuiAppState {
         let title = if let Some(detail) = &self.settings.plugin_detail {
             format!("Settings › Plugins › {}", detail.plugin_id)
         } else {
-            "Settings".to_owned()
+            format!("Settings — {}", self.settings.scope.label())
         };
 
         let visible_sections = if is_detail || is_new_rbac {
@@ -1872,6 +2192,7 @@ impl TuiAppState {
             FooterMode::Hints(&[("↑/↓", "select"), ("Enter", "edit/run"), ("Esc", "back")])
         } else if is_new_rbac {
             FooterMode::Hints(&[
+                ("[/]", "scope"),
                 ("←/→", "tab"),
                 ("Space", "toggle"),
                 ("Tab", "pane"),
@@ -1879,6 +2200,7 @@ impl TuiAppState {
             ])
         } else {
             FooterMode::Hints(&[
+                ("[/]", "scope"),
                 ("←/→", "tab"),
                 ("/", "search"),
                 ("a", "advanced"),
@@ -1887,7 +2209,15 @@ impl TuiAppState {
             ])
         };
 
-        let areas = render_hub_frame(area, buf, &cfg, footer, palette, hitmap);
+        let areas = render_hub_frame_with_scope(
+            area,
+            buf,
+            &cfg,
+            if is_detail { None } else { Some(&scope_bar) },
+            footer,
+            palette,
+            hitmap,
+        );
         self.settings.outer_tab_bar.set(areas.tab_bar);
         hit.settings_area = areas.outer;
 

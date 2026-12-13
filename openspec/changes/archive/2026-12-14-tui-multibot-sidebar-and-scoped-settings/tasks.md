@@ -1,0 +1,8 @@
+- [x] 1.1 Create and validate OpenSpec change `tui-multibot-sidebar-and-scoped-settings` (`--strict`)
+- [x] 1.2 Add `HitTarget` / `HitRegions` / `UiStrings` (`en.toml` & `id.toml`) and state fields (`collapsed_souls`, `sidebar_focused`, `sidebar_cursor`, `available_update`)
+- [x] 1.3 Implement soul-grouped sidebar rendering, expand/collapse, `+ New Chat` per soul, `+ New Bot`, `PLUGINS (<soul>)` scoping, active soul chat header/composer/status bar, and keyboard + mouse parity (`render.rs`, `state.rs`, `conv.rs`, `runtime.rs`, `ui_global.rs`, `context_menu.rs`)
+- [x] 1.4 Implement scoped `/settings` Scope Bar (`Global (Gateway)` vs `Bot: <name>`), per-scope tab/row filtering, Global vs Bot snapshot caching, inherited vs override display + reset-to-inherit, and routing via `config.apply` vs `souls.update` (`settings.rs`, `settings_fields.rs`, `settings_ui.rs`, `settings_runtime.rs`, `catalog_ui.rs`, `widgets/hub_frame.rs`)
+- [x] 1.5 Fix `/rbac` Domains rail to exclude uninstalled preset plugins (`views/rbac/catalog.rs`, `settings_ui.rs`)
+- [x] 1.6 Implement offline plugin install parity in `Settings -> + Plugins` and `/marketplace` (`plugin_detail.rs`, `settings_ui.rs`, `views/marketplace.rs`, `runtime.rs`)
+- [x] 1.7 Implement non-blocking background update check and subtle banner in chat header, `Settings -> Runtime`, and `/status` (`runtime.rs`, `render.rs`, `settings.rs`, `views/status.rs`)
+- [x] 1.8 Add comprehensive unit/UI tests in `crates/tui` and run `cargo test`, `cargo clippy --all-targets -- -D warnings`, `rustfmt --edition 2024 --check`, and `cargo build -p monoharness-cli`

@@ -495,9 +495,7 @@ async fn connect_gateway(
                 state.gateway_commands = cmds;
             }
             if let Ok(plugins) = client.plugins_list(soul.clone()).await {
-                for p in plugins {
-                    state.set_plugin_state(&p.id, plugin_info_state(&p));
-                }
+                sync_soul_plugins(state, &plugins);
             }
             follower.set_seen(
                 soul.as_deref(),
@@ -562,6 +560,9 @@ async fn run_tui_event_loop(
     provider_override: Option<Arc<dyn ModelProvider>>,
 ) -> Result<u8, String> {
     let (tx, mut rx) = mpsc::unbounded_channel::<RuntimeEvent>();
+    if should_check_updates_at_startup() {
+        spawn_startup_update_check(tx.clone());
+    }
     let mut effects = TuiEffects::new();
     let mut hit = HitRegions::default();
     let mut client: Option<Arc<dyn GatewayClient>> = None;
@@ -692,10 +693,15 @@ async fn run_tui_event_loop(
             }
             maybe_rt = rx.recv() => {
                 if let Some(RuntimeEvent::Gov(resp)) = maybe_rt {
+                    let installed_ok = resp.tag == crate::views::GovTag::MarketplaceInstall
+                        && resp.result.is_ok();
                     for a in state.gov.apply(resp) {
                         if let AppAction::Gov(r) = a {
                             spawn_gov(&client, &tx, state, r);
                         }
+                    }
+                    if installed_ok {
+                        state.reload_config_from_disk();
                     }
                     needs_redraw = true;
                 } else if let Some(rt_ev) = maybe_rt {
@@ -711,6 +717,16 @@ async fn run_tui_event_loop(
                         &rt_ev,
                         RuntimeEvent::Souls(crate::client::SoulsEvent::SoulDeleted(_))
                     );
+                    let refresh_soul_cfg = match &rt_ev {
+                        RuntimeEvent::Settings(
+                            crate::settings_runtime::SettingsEvent::Done {
+                                soul_id: Some(sid),
+                                result: Ok(()),
+                                ..
+                            },
+                        ) => Some(sid.clone()),
+                        _ => None,
+                    };
                     handle_runtime_event(
                         rt_ev,
                         state,
@@ -721,6 +737,15 @@ async fn run_tui_event_loop(
                     );
                     if was_souls_delete && soul_before != state.selected_soul_id {
                         refresh_soul_scoped_data(state, &mut client, &mut follower, &tx).await;
+                    }
+                    if let (Some(sid), Some(c)) = (refresh_soul_cfg, client.as_ref()) {
+                        tokio::spawn(crate::settings_runtime::run_settings_action(
+                            crate::settings_runtime::SettingsAction::LoadConfigSnapshot {
+                                soul_id: Some(sid),
+                            },
+                            Arc::clone(c),
+                            tx.clone(),
+                        ));
                     }
                     needs_redraw = true;
                 }
@@ -942,9 +967,7 @@ async fn handle_app_action(
                     Ok(v) => {
                         state.reload_config_from_disk();
                         if let Ok(plugins) = c.plugins_list(state.selected_soul_id.clone()).await {
-                            for p in plugins {
-                                state.set_plugin_state(&p.id, plugin_info_state(&p));
-                            }
+                            sync_soul_plugins(state, &plugins);
                         }
                         for action in [
                             crate::settings_runtime::SettingsAction::LoadConfigSnapshot {
@@ -1178,6 +1201,9 @@ async fn handle_app_action(
             Ok(()) => refresh_soul_scoped_data(state, client, follower, tx).await,
             Err(e) => state.set_toast(e, true),
         },
+        AppAction::RefreshSoulScoped => {
+            refresh_soul_scoped_data(state, client, follower, tx).await;
+        }
         AppAction::ApplySoulsPage(page) => {
             let prev_selected = state.selected_soul_id.clone();
             state.apply_souls_page(page);
@@ -1930,6 +1956,10 @@ pub(crate) fn handle_runtime_event(
             }
         },
         RuntimeEvent::Gov(_) => {}
+        RuntimeEvent::UpdateAvailable(notice) => {
+            state.gov.status.available_update = Some(notice.clone());
+            state.available_update = Some(notice);
+        }
         RuntimeEvent::Souls(ev) => state.on_souls_event(ev),
         RuntimeEvent::Conv(ev) => state.conv_event(ev),
         RuntimeEvent::Log(entry) => state.on_log_entry(entry),
@@ -2054,8 +2084,378 @@ fn spawn_gov(
     state: &TuiAppState,
     mut req: crate::views::GovRequest,
 ) {
+    if client.is_none()
+        && matches!(
+            req.tag,
+            crate::views::GovTag::MarketplaceCatalog
+                | crate::views::GovTag::MarketplaceInfo
+                | crate::views::GovTag::MarketplaceInstall
+        )
+    {
+        spawn_offline_marketplace_gov(tx, state, req);
+        return;
+    }
     req.stamp(&state.selected_soul_id);
     crate::views::spawn(client, tx, req);
+}
+
+fn spawn_offline_marketplace_gov(
+    tx: &mpsc::UnboundedSender<RuntimeEvent>,
+    state: &TuiAppState,
+    req: crate::views::GovRequest,
+) {
+    let tx = tx.clone();
+    let paths = state.paths.clone();
+    let locale = match &state.prefs.language {
+        crate::locale::LanguageSetting::Id => Some("id".to_owned()),
+        crate::locale::LanguageSetting::En => Some("en".to_owned()),
+        crate::locale::LanguageSetting::Other(tag) => Some(tag.clone()),
+        crate::locale::LanguageSetting::Auto => None,
+    };
+    let params = req.params_value();
+    let tag = req.tag;
+    let soul_id = req.soul_id;
+    tokio::spawn(async move {
+        let result = match tag {
+            crate::views::GovTag::MarketplaceCatalog => offline_marketplace_catalog(&paths),
+            crate::views::GovTag::MarketplaceInfo => {
+                let id = params
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                offline_marketplace_info(&paths, id, locale.as_deref())
+            }
+            crate::views::GovTag::MarketplaceInstall => {
+                offline_marketplace_install(&paths, &params).await
+            }
+            _ => Err("offline action unsupported".to_owned()),
+        };
+        let _ = tx.send(RuntimeEvent::Gov(crate::views::GovResponse {
+            tag,
+            result,
+            soul_id,
+        }));
+    });
+}
+
+fn offline_marketplace_catalog(paths: &ResolvedPaths) -> Result<serde_json::Value, String> {
+    let catalog = monoharness_gateway::official_catalog().map_err(|e| e.to_string())?;
+    let mut out = catalog.to_query_value();
+    let install_root = monoharness_gateway::marketplace::plugin_install_root();
+    let cfg = monoharness_gateway::load_config_file(&paths.config_path, &paths.secrets_path)
+        .unwrap_or_default();
+    let online_plugins: Vec<serde_json::Value> = monoharness_gateway::all_plugin_presets()
+        .into_iter()
+        .filter_map(|p| {
+            let repo = monoharness_gateway::official_release_repo(&p.id)?;
+            let installed_bin = monoharness_gateway::marketplace::installed_plugin_binary_path(
+                &install_root,
+                &p.id,
+                &p.binary,
+            );
+            let discovered = if installed_bin.is_file() {
+                Some(installed_bin)
+            } else {
+                monoharness_gateway::discover_builtin_binary(&p)
+            };
+            let configured = cfg.plugins.iter().any(|cp| cp.id == p.id);
+            let enabled = cfg.plugins.iter().any(|cp| cp.id == p.id && cp.enabled);
+            Some(serde_json::json!({
+                "id": p.id,
+                "display_name": p.display_name,
+                "description": p.description,
+                "kind": p.kind.as_str(),
+                "tier": p.tier.as_str(),
+                "binary": p.binary,
+                "release_repo": repo,
+                "secrets": p.secret_hints,
+                "pairing_required": p.needs_pairing,
+                "installed": discovered.is_some(),
+                "installed_path": discovered.map(|d| d.display().to_string()),
+                "configured": configured,
+                "enabled": enabled,
+            }))
+        })
+        .collect();
+    if let serde_json::Value::Object(ref mut map) = out {
+        map.insert(
+            "online_plugins".to_owned(),
+            serde_json::Value::Array(online_plugins),
+        );
+    }
+    Ok(out)
+}
+
+fn offline_marketplace_info(
+    paths: &ResolvedPaths,
+    id: &str,
+    locale: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let catalog = monoharness_gateway::official_catalog().map_err(|e| e.to_string())?;
+    match catalog.info_query_value_for_locale(id, locale) {
+        Ok(v) => Ok(v),
+        Err(monoharness_gateway::MarketplaceError::UnknownPlugin(_)) => {
+            let preset = monoharness_gateway::find_plugin_preset(id)
+                .ok_or_else(|| format!("unknown marketplace plugin '{id}'"))?;
+            let repo = monoharness_gateway::official_release_repo(id)
+                .ok_or_else(|| format!("unknown marketplace plugin '{id}'"))?;
+            let install_root = monoharness_gateway::marketplace::plugin_install_root();
+            let installed_bin = monoharness_gateway::marketplace::installed_plugin_binary_path(
+                &install_root,
+                &preset.id,
+                &preset.binary,
+            );
+            let discovered = if installed_bin.is_file() {
+                Some(installed_bin)
+            } else {
+                monoharness_gateway::discover_builtin_binary(&preset)
+            };
+            let cfg =
+                monoharness_gateway::load_config_file(&paths.config_path, &paths.secrets_path)
+                    .unwrap_or_default();
+            let configured = cfg.plugins.iter().any(|cp| cp.id == preset.id);
+            Ok(serde_json::json!({
+                "schema_version": catalog.schema_version,
+                "catalog_version": catalog.catalog_version,
+                "publisher": catalog.publisher,
+                "entry": {
+                    "id": preset.id,
+                    "display_name": preset.display_name,
+                    "description": preset.description,
+                    "kind": preset.kind.as_str(),
+                    "tier": preset.tier.as_str(),
+                    "binary": preset.binary,
+                    "release_repo": repo,
+                    "requested_access": {
+                        "secrets": preset.secret_hints,
+                        "pairing_required": preset.needs_pairing,
+                    },
+                    "installed": discovered.is_some(),
+                    "installed_path": discovered.map(|d| d.display().to_string()),
+                    "configured": configured,
+                },
+                "resolved_copy": {
+                    "display_name": preset.display_name,
+                    "summary": preset.description,
+                    "description": preset.description,
+                }
+            }))
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+async fn offline_marketplace_install(
+    paths: &ResolvedPaths,
+    params: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let target = params
+        .get("repo")
+        .or_else(|| params.get("id"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "missing string param 'id' or 'repo'".to_owned())?;
+    let from_source = params
+        .get("from_source")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let allow_unverified = params
+        .get("allow_unverified")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let ver_owned = params
+        .get("version")
+        .and_then(serde_json::Value::as_str)
+        .map(ToOwned::to_owned);
+
+    let (plugin_id, repo_spec, is_official, preset_opt) =
+        if monoharness_gateway::looks_like_github_target(target) {
+            let spec = monoharness_gateway::parse_github_repo_spec(target)?;
+            let id = spec.default_plugin_id();
+            let preset = monoharness_gateway::find_plugin_preset(&id);
+            let official =
+                monoharness_gateway::official_release_repo(&id).is_some_and(|r| r == spec.slug());
+            (id, spec, official, preset)
+        } else {
+            let preset = monoharness_gateway::find_plugin_preset(target)
+                .ok_or_else(|| format!("unknown marketplace plugin '{target}'"))?;
+            let repo_slug = monoharness_gateway::official_release_repo(target)
+                .ok_or_else(|| format!("plugin '{target}' has no public online release"))?;
+            let spec = monoharness_gateway::parse_github_repo_spec(repo_slug)?;
+            (target.to_owned(), spec, true, Some(preset))
+        };
+
+    let pid_clone = plugin_id.clone();
+    let preset_bin = preset_opt.as_ref().map(|p| p.binary.to_owned());
+    let outcome = tokio::task::spawn_blocking(move || {
+        let req = monoharness_gateway::marketplace::GithubInstallRequest {
+            plugin_id: &pid_clone,
+            repo: &repo_spec,
+            version: ver_owned.as_deref(),
+            explicit_bin: None,
+            preset_bin: preset_bin.as_deref(),
+            allow_unverified,
+            is_official,
+            json_mode: true,
+        };
+        monoharness_gateway::marketplace::install_via_github(from_source, &req, None)
+    })
+    .await
+    .map_err(|e| format!("install task failed: {e}"))??;
+
+    let kind = preset_opt
+        .as_ref()
+        .map(|p| p.kind.as_str())
+        .unwrap_or("capability");
+    let args = preset_opt
+        .as_ref()
+        .map(|p| p.default_args.clone())
+        .unwrap_or_default();
+    let deps = preset_opt
+        .as_ref()
+        .map(|p| p.dependencies.clone())
+        .unwrap_or_default();
+    let opt_deps = preset_opt
+        .as_ref()
+        .map(|p| p.optional_dependencies.clone())
+        .unwrap_or_default();
+    let needs_setup = preset_opt
+        .as_ref()
+        .is_some_and(|p| p.needs_pairing || !p.secret_hints.is_empty());
+
+    let mut plugin_entry = serde_json::json!({
+        "kind": kind,
+        "transport": "stdio",
+        "command": outcome.installed_path.display().to_string(),
+        "args": args,
+        "enabled": !needs_setup,
+    });
+    if !deps.is_empty() {
+        plugin_entry["dependencies"] = serde_json::json!(deps);
+    }
+    if !opt_deps.is_empty() {
+        plugin_entry["optional_dependencies"] = serde_json::json!(opt_deps);
+    }
+    let mut plugins_patch = serde_json::Map::new();
+    plugins_patch.insert(plugin_id.clone(), plugin_entry);
+    let patch = serde_json::json!({ "plugins": plugins_patch });
+    monoharness_gateway::apply_config_patch_to_file(
+        &paths.config_path,
+        &paths.secrets_path,
+        &patch,
+    )
+    .map_err(|e| e.to_string())?;
+
+    Ok(serde_json::json!({
+        "ok": true,
+        "id": plugin_id,
+        "installed_path": outcome.installed_path.display().to_string(),
+        "provenance": outcome.provenance.as_str(),
+        "integrity": outcome.integrity,
+        "repo": outcome.repo_slug,
+        "version": outcome.resolved_version,
+        "enabled": !needs_setup,
+        "needs_setup": needs_setup,
+    }))
+}
+
+fn should_check_updates_at_startup() -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    !std::env::var("MONOHARNESS_NO_UPDATE_CHECK")
+        .ok()
+        .is_some_and(|v| {
+            let t = v.trim();
+            t == "1" || t.eq_ignore_ascii_case("true")
+        })
+}
+
+/// Parses GitHub `/releases/latest` JSON into `(tag_name, html_url)`.
+pub fn parse_latest_release_json(raw: &str) -> Result<(String, String), String> {
+    let val: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| format!("invalid release metadata JSON: {e}"))?;
+    let tag_name = val
+        .get("tag_name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "release metadata missing 'tag_name'".to_owned())?
+        .to_owned();
+    let html_url = val
+        .get("html_url")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    Ok((tag_name, html_url))
+}
+
+/// Compares a tag like `"v0.2.0"` against `current` (`"0.1.0"`).
+#[must_use]
+pub fn is_newer_version(latest_tag: &str, current: &str) -> bool {
+    let parse = |s: &str| -> Option<(u64, u64, u64)> {
+        let clean = s.trim().trim_start_matches('v');
+        let clean = clean.split('-').next().unwrap_or(clean);
+        let mut parts = clean.split('.');
+        let major = parts.next()?.parse().ok()?;
+        let minor = parts.next()?.parse().ok()?;
+        let patch = parts.next().unwrap_or("0").parse().ok()?;
+        Some((major, minor, patch))
+    };
+    match (parse(latest_tag), parse(current)) {
+        (Some(lat), Some(cur)) => lat > cur,
+        _ => latest_tag.trim().trim_start_matches('v') != current.trim().trim_start_matches('v'),
+    }
+}
+
+fn spawn_startup_update_check(tx: mpsc::UnboundedSender<RuntimeEvent>) {
+    tokio::spawn(async move {
+        let repo = std::env::var("MONO_GITHUB_REPO")
+            .unwrap_or_else(|_| "AMQStudio/MonoHarness".to_owned());
+        let url = std::env::var("MONO_UPDATE_CHECK_URL")
+            .unwrap_or_else(|_| format!("https://api.github.com/repos/{repo}/releases/latest"));
+        let res = tokio::time::timeout(Duration::from_secs(6), async move {
+            let output = tokio::process::Command::new("curl")
+                .args([
+                    "-fsSL",
+                    "--max-time",
+                    "5",
+                    "-H",
+                    "Accept: application/vnd.github+json",
+                    "-H",
+                    "User-Agent: MonoHarness-TUI",
+                    &url,
+                ])
+                .output()
+                .await
+                .ok()?;
+            if !output.status.success() {
+                return None;
+            }
+            let body = String::from_utf8_lossy(&output.stdout);
+            parse_latest_release_json(&body).ok()
+        })
+        .await;
+        if let Ok(Some((version, url))) = res
+            && is_newer_version(&version, env!("CARGO_PKG_VERSION"))
+        {
+            let _ = tx.send(RuntimeEvent::UpdateAvailable(crate::client::UpdateNotice {
+                version,
+                url,
+            }));
+        }
+    });
+}
+
+fn sync_soul_plugins(state: &mut TuiAppState, plugins: &[monoharness_gateway::PluginInfo]) {
+    let prev_ids: Vec<String> = state.plugins.iter().map(|p| p.id.clone()).collect();
+    for pid in prev_ids {
+        state.set_plugin_state(&pid, PluginUiState::Stopped);
+    }
+    for p in plugins {
+        state.set_plugin_state(&p.id, plugin_info_state(p));
+    }
 }
 
 /// Whether the selected soul entry in status shows queued/in-flight work.
@@ -2115,9 +2515,7 @@ async fn refresh_soul_scoped_data(
         state.gateway_commands = cmds;
     }
     if let Ok(plugins) = c.plugins_list(soul.clone()).await {
-        for p in &plugins {
-            state.set_plugin_state(&p.id, plugin_info_state(p));
-        }
+        sync_soul_plugins(state, &plugins);
     }
     follower.set_seen(
         soul.as_deref(),
@@ -2144,6 +2542,30 @@ async fn refresh_soul_scoped_data(
 /// Catalog soul context: scoped mutations/reads only for a non-default soul;
 /// default ctx keeps the legacy default-soul paths byte-identical.
 fn catalog_soul_ctx(state: &TuiAppState) -> crate::catalog_ui::CatalogSoulCtx {
+    if state.settings.open {
+        return match &state.settings.scope {
+            crate::settings::SettingsScope::Global => crate::catalog_ui::CatalogSoulCtx::default(),
+            crate::settings::SettingsScope::Bot {
+                soul_id,
+                is_default,
+                ..
+            } => {
+                if *is_default {
+                    crate::catalog_ui::CatalogSoulCtx::default()
+                } else {
+                    crate::catalog_ui::CatalogSoulCtx {
+                        soul_id: Some(soul_id.clone()),
+                        expected_epoch: state
+                            .souls
+                            .iter()
+                            .find(|s| s.soul_id == *soul_id)
+                            .map(|s| s.epoch),
+                        scoped_supported: state.soul_scoping_supported,
+                    }
+                }
+            }
+        };
+    }
     if state.is_selected_soul_default() {
         return crate::catalog_ui::CatalogSoulCtx::default();
     }

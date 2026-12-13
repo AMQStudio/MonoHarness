@@ -373,6 +373,9 @@ pub struct HitRegions {
     pub chat_viewport_lines: Vec<String>,
     pub attachment_cards: Vec<(Rect, usize)>,
     pub sidebar_chats: Vec<(Rect, String)>,
+    pub sidebar_souls: Vec<(Rect, String)>,
+    pub sidebar_new_chats: Vec<(Rect, String)>,
+    pub sidebar_new_bot: Option<Rect>,
     pub sidebar_plugins: Vec<(Rect, String)>,
     pub sidebar_actors: Vec<(Rect, String)>,
     pub approval_approve: Option<Rect>,
@@ -414,6 +417,9 @@ impl HitRegions {
         self.chat_viewport_lines.clear();
         self.attachment_cards.clear();
         self.sidebar_chats.clear();
+        self.sidebar_souls.clear();
+        self.sidebar_new_chats.clear();
+        self.sidebar_new_bot = None;
         self.sidebar_plugins.clear();
         self.sidebar_actors.clear();
         self.approval_approve = None;
@@ -507,6 +513,8 @@ pub enum AppAction {
     Reset(crate::reset_modal::ResetAction),
     /// Switch the selected soul (state switch + runtime scoped refresh).
     SwitchSoul(String),
+    /// State already switched souls synchronously (e.g. sidebar chat click); runtime refreshes scoped surfaces.
+    RefreshSoulScoped,
     /// Souls registry operations (async; results arrive as SoulsEvent).
     CreateSoul(crate::client::CreateSoulParams),
     UpdateSoul(crate::client::UpdateSoulParams),
@@ -521,6 +529,36 @@ pub enum AppAction {
     OpenSettingsTab {
         tab: crate::settings::SettingsTab,
         soul_id: String,
+    },
+}
+
+/// Navigable item inside the soul-grouped left sidebar tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SidebarNavItem {
+    SoulHeader {
+        soul_id: String,
+        display_name: String,
+        is_default: bool,
+        active: bool,
+        expanded: bool,
+    },
+    Chat {
+        chat_id: String,
+        soul_id: String,
+        title: String,
+        active: bool,
+        pinned: bool,
+    },
+    NewChat {
+        soul_id: String,
+    },
+    NewBot,
+    Plugin {
+        id: String,
+    },
+    Actor {
+        id: String,
+        active: bool,
     },
 }
 
@@ -555,6 +593,12 @@ pub struct TuiAppState {
     pub settings: SettingsModalState,
     pub wizard: Option<SetupWizardState>,
     pub sidebar_scroll: usize,
+    /// Collapsed soul IDs in the soul-grouped sidebar tree (empty = all expanded).
+    pub collapsed_souls: BTreeSet<String>,
+    /// Whether keyboard navigation focus is inside the sidebar tree.
+    pub sidebar_focused: bool,
+    /// Selected navigable item index inside `sidebar_tree_items()`.
+    pub sidebar_cursor: usize,
     /// Pointer at the left edge hover-revealing the unpinned sidebar.
     pub sidebar_hover: bool,
     /// Sidebar openness animator (a3s-tui `Transition` driven).
@@ -602,8 +646,12 @@ pub struct TuiAppState {
     pub default_soul_id: Option<String>,
     /// Selected soul for chat routing (None = legacy single-soul implicit default).
     pub selected_soul_id: Option<String>,
+    /// Raw `soul_config` overlay JSON for the currently active non-default soul.
+    pub active_soul_config: Option<serde_json::Value>,
     /// Visible notice when selection fell back to the default soul.
     pub soul_notice: Option<String>,
+    /// Newer release detected by the non-blocking startup update check.
+    pub available_update: Option<crate::client::UpdateNotice>,
     /// True only when gateway status proves per-soul turn routing: an explicit
     /// per_soul_turn_routing=true flag AND a souls registry entry for the default
     /// soul. status.souls alone is NOT proof (legacy/default stays usable).
@@ -716,6 +764,9 @@ impl TuiAppState {
             settings,
             wizard: None,
             sidebar_scroll: 0,
+            collapsed_souls: BTreeSet::new(),
+            sidebar_focused: false,
+            sidebar_cursor: 0,
             sidebar_hover: false,
             sidebar_anim: crate::sidebar_anim::SidebarAnimator::default(),
             terminal_colors: None,
@@ -748,7 +799,9 @@ impl TuiAppState {
             souls_tenant_id: None,
             default_soul_id: None,
             selected_soul_id: None,
+            active_soul_config: None,
             soul_notice: None,
+            available_update: None,
             soul_scoping_supported: false,
             last_resolved_soul_approval: None,
             toast: None,
@@ -938,6 +991,7 @@ impl TuiAppState {
             ));
         }
         self.selected_soul_id = Some(soul_id.to_owned());
+        self.active_soul_config = None;
         self.prefs.selected_soul_id = Some(soul_id.to_owned());
         self.persist_prefs();
         self.chats.ensure_active_chat_for_soul(soul_id);
@@ -1171,6 +1225,9 @@ impl TuiAppState {
         } else {
             SidebarMode::Open
         };
+        if self.prefs.sidebar == SidebarMode::Closed {
+            self.sidebar_focused = false;
+        }
         self.persist_prefs();
         if self.prefs.sidebar == SidebarMode::Open {
             self.sidebar_anim.show(self.prefs.motion);
@@ -1205,6 +1262,351 @@ impl TuiAppState {
         let was_animating = self.sidebar_anim.is_animating();
         self.sidebar_anim.tick();
         changed || was_animating
+    }
+
+    /// Toggles expand/collapse state for `soul_id` in the left sidebar tree.
+    pub fn toggle_soul_collapsed(&mut self, soul_id: &str) {
+        if !self.collapsed_souls.remove(soul_id) {
+            self.collapsed_souls.insert(soul_id.to_owned());
+        }
+    }
+
+    /// Selects a chat from the sidebar or palette, automatically switching `selected_soul_id`
+    /// if the chat belongs to a different soul.
+    pub fn select_sidebar_chat(&mut self, chat_id: &str) -> Result<Vec<AppAction>, String> {
+        let Some(chat) = self.chats.chats.iter().find(|c| c.id == chat_id).cloned() else {
+            return Err(format!("Chat '{chat_id}' not found"));
+        };
+        let target_soul = chat
+            .soul_id
+            .clone()
+            .or_else(|| self.default_soul_id.clone());
+        let mut actions = Vec::new();
+        if let Some(sid) = target_soul.as_deref() {
+            let known_soul = self.souls.iter().any(|s| s.soul_id == sid);
+            if known_soul && self.selected_soul_id.as_deref() != Some(sid) {
+                self.try_switch_soul(sid)?;
+                actions.push(AppAction::RefreshSoulScoped);
+            }
+            self.chats.activate_chat_for_soul(sid, chat_id);
+        } else {
+            self.chats.active_chat_id = chat_id.to_owned();
+        }
+        self.ack_promises_for_chat(chat_id);
+        self.timelines.entry(chat_id.to_owned()).or_default();
+        self.auto_scroll = true;
+        self.chat_scroll = usize::MAX;
+        self.persist_chats();
+        Ok(actions)
+    }
+
+    /// Creates a new chat bound to `soul_id`, switching the active soul if needed.
+    pub fn create_chat_for_sidebar_soul(
+        &mut self,
+        soul_id: &str,
+    ) -> Result<Vec<AppAction>, String> {
+        let mut actions = Vec::new();
+        if !self.souls.is_empty() && self.selected_soul_id.as_deref() != Some(soul_id) {
+            self.try_switch_soul(soul_id)?;
+            actions.push(AppAction::RefreshSoulScoped);
+        }
+        let created_id = if self.souls.is_empty() && self.selected_soul_id.is_none() {
+            self.chats.create_chat(None).id.clone()
+        } else {
+            self.chats.create_chat_for_soul(soul_id, None)
+        };
+        self.timelines.entry(created_id).or_default();
+        self.auto_scroll = true;
+        self.chat_scroll = 0;
+        self.persist_chats();
+        self.set_toast("Created new chat", false);
+        Ok(actions)
+    }
+
+    /// Opens the create-soul flow directly from the sidebar `+ New Bot` entry.
+    pub fn open_new_bot_flow(&mut self) -> Vec<AppAction> {
+        let actions = self.open_gov(crate::views::Panel::Souls);
+        let now = self.gov.now();
+        self.gov.souls_panel.mint_form_key(now);
+        self.gov.prompt = Some(crate::views::Prompt {
+            label: "New bot display name".to_owned(),
+            text: String::new(),
+            purpose: crate::views::PromptFor::SoulCreateName,
+        });
+        actions
+    }
+
+    /// Plugins belonging to the currently active soul.
+    #[must_use]
+    pub fn active_soul_plugins(&self) -> Vec<&PluginUiEntry> {
+        if self.is_selected_soul_default() {
+            return self.plugins.iter().filter(|p| p.installed).collect();
+        }
+        if let Some(sc) = &self.active_soul_config {
+            if let Some(arr) = sc.get("plugins").and_then(serde_json::Value::as_array) {
+                let allowed: BTreeSet<&str> =
+                    arr.iter().filter_map(serde_json::Value::as_str).collect();
+                return self
+                    .plugins
+                    .iter()
+                    .filter(|p| p.installed && p.enabled && allowed.contains(p.id.as_str()))
+                    .collect();
+            }
+            if sc.get("plugins").is_some_and(serde_json::Value::is_object) {
+                return self
+                    .plugins
+                    .iter()
+                    .filter(|p| {
+                        p.installed && (p.enabled || !matches!(p.state, PluginUiState::Stopped))
+                    })
+                    .collect();
+            }
+        }
+        self.plugins
+            .iter()
+            .filter(|p| p.installed && p.enabled)
+            .collect()
+    }
+
+    /// Ordered navigable items in the soul-grouped sidebar tree.
+    #[must_use]
+    pub fn sidebar_nav_items(&self) -> Vec<SidebarNavItem> {
+        let fired = self.fired_promises_by_chat();
+        let fired_latest: std::collections::BTreeMap<String, u64> = fired
+            .iter()
+            .map(|(chat_id, (_, latest))| (chat_id.clone(), *latest))
+            .collect();
+        let ordered_chats = crate::chat_search::visible_chats_ordered(
+            &self.chats,
+            &self.timelines,
+            self.conv.chat_filter.as_deref(),
+            &fired_latest,
+        );
+        let filtering = self.conv.chat_filter.is_some();
+
+        let soul_groups: Vec<(String, String, bool)> = if self.souls.is_empty() {
+            vec![(
+                self.selected_soul_id
+                    .clone()
+                    .unwrap_or_else(|| "soul".to_owned()),
+                self.selected_soul_display(),
+                true,
+            )]
+        } else {
+            let mut groups: Vec<(String, String, bool)> = self
+                .souls
+                .iter()
+                .filter(|s| s.state != "deleted")
+                .map(|s| {
+                    let is_def =
+                        s.is_default || self.default_soul_id.as_deref() == Some(s.soul_id.as_str());
+                    let name = if s.display_name.trim().is_empty() {
+                        s.soul_id.clone()
+                    } else {
+                        s.display_name.clone()
+                    };
+                    (s.soul_id.clone(), name, is_def)
+                })
+                .collect();
+            if groups.is_empty() {
+                groups.push(("soul".to_owned(), self.selected_soul_display(), true));
+            }
+            groups
+        };
+
+        let mut items = Vec::new();
+        for (sid, display_name, is_default) in soul_groups {
+            let active_soul = self.selected_soul_id.as_deref() == Some(sid.as_str())
+                || (self.selected_soul_id.is_none() && is_default);
+            let soul_chats: Vec<_> = ordered_chats
+                .iter()
+                .copied()
+                .filter(|c| {
+                    c.soul_id.as_deref() == Some(sid.as_str())
+                        || (c.soul_id.is_none() && is_default)
+                })
+                .collect();
+            let expanded =
+                !self.collapsed_souls.contains(&sid) || (filtering && !soul_chats.is_empty());
+            items.push(SidebarNavItem::SoulHeader {
+                soul_id: sid.clone(),
+                display_name,
+                is_default,
+                active: active_soul,
+                expanded,
+            });
+            if expanded {
+                for chat in soul_chats {
+                    items.push(SidebarNavItem::Chat {
+                        chat_id: chat.id.clone(),
+                        soul_id: sid.clone(),
+                        title: if chat.pinned {
+                            format!("* {}", chat.title)
+                        } else {
+                            chat.title.clone()
+                        },
+                        active: chat.id == self.chats.active_chat_id,
+                        pinned: chat.pinned,
+                    });
+                }
+                items.push(SidebarNavItem::NewChat { soul_id: sid });
+            }
+        }
+        items.push(SidebarNavItem::NewBot);
+        for plugin in self.active_soul_plugins() {
+            items.push(SidebarNavItem::Plugin {
+                id: plugin.id.clone(),
+            });
+        }
+        if self.lab_mode {
+            for actor in &self.lab_session.known_actors {
+                items.push(SidebarNavItem::Actor {
+                    id: actor.clone(),
+                    active: self.lab_session.current_actor.as_str() == actor,
+                });
+            }
+        }
+        items
+    }
+
+    /// Keyboard navigation while the sidebar is visible and focused (Tab/BackTab enters/leaves).
+    pub(crate) fn sidebar_focus_key(&mut self, key: KeyEvent) -> Option<Vec<AppAction>> {
+        if !self.sidebar_effectively_visible(self.last_viewport.width)
+            || !self.effective_overlay_stack().is_empty()
+        {
+            self.sidebar_focused = false;
+            return None;
+        }
+        let toggle_focus = key.code == KeyCode::BackTab
+            || (key.code == KeyCode::Tab
+                && !self.slash_menu_open()
+                && self.composer.text.is_empty());
+        if toggle_focus {
+            self.sidebar_focused = !self.sidebar_focused;
+            if self.sidebar_focused {
+                let items = self.sidebar_nav_items();
+                if let Some(pos) = items
+                    .iter()
+                    .position(|it| matches!(it, SidebarNavItem::Chat { active: true, .. }))
+                {
+                    self.sidebar_cursor = pos;
+                } else if !items.is_empty() {
+                    self.sidebar_cursor = self.sidebar_cursor.min(items.len() - 1);
+                }
+            }
+            return Some(Vec::new());
+        }
+        if !self.sidebar_focused {
+            return None;
+        }
+        let items = self.sidebar_nav_items();
+        if items.is_empty() {
+            self.sidebar_focused = false;
+            return None;
+        }
+        let cur = self.sidebar_cursor.min(items.len() - 1);
+        self.sidebar_cursor = cur;
+        match key.code {
+            KeyCode::Esc => {
+                self.sidebar_focused = false;
+                Some(Vec::new())
+            }
+            KeyCode::Up => {
+                self.sidebar_cursor = cur.checked_sub(1).unwrap_or(items.len() - 1);
+                Some(Vec::new())
+            }
+            KeyCode::Down => {
+                self.sidebar_cursor = (cur + 1) % items.len();
+                Some(Vec::new())
+            }
+            KeyCode::Left => {
+                match &items[cur] {
+                    SidebarNavItem::SoulHeader {
+                        soul_id,
+                        expanded: true,
+                        ..
+                    } => {
+                        self.collapsed_souls.insert(soul_id.clone());
+                    }
+                    SidebarNavItem::Chat { soul_id, .. } | SidebarNavItem::NewChat { soul_id } => {
+                        if let Some(parent) = items.iter().position(|it| {
+                            matches!(
+                                it,
+                                SidebarNavItem::SoulHeader { soul_id: s, .. } if s == soul_id
+                            )
+                        }) {
+                            self.sidebar_cursor = parent;
+                        }
+                    }
+                    _ => {}
+                }
+                Some(Vec::new())
+            }
+            KeyCode::Right => {
+                if let SidebarNavItem::SoulHeader {
+                    soul_id,
+                    expanded: false,
+                    ..
+                } = &items[cur]
+                {
+                    self.collapsed_souls.remove(soul_id);
+                }
+                Some(Vec::new())
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                let item = items[cur].clone();
+                match item {
+                    SidebarNavItem::SoulHeader { soul_id, .. } => {
+                        self.toggle_soul_collapsed(&soul_id);
+                        Some(Vec::new())
+                    }
+                    SidebarNavItem::Chat { chat_id, .. } => {
+                        match self.select_sidebar_chat(&chat_id) {
+                            Ok(acts) => {
+                                if key.code == KeyCode::Enter {
+                                    self.sidebar_focused = false;
+                                }
+                                Some(acts)
+                            }
+                            Err(e) => {
+                                self.set_toast(e, true);
+                                Some(Vec::new())
+                            }
+                        }
+                    }
+                    SidebarNavItem::NewChat { soul_id } => {
+                        match self.create_chat_for_sidebar_soul(&soul_id) {
+                            Ok(acts) => {
+                                self.sidebar_focused = false;
+                                Some(acts)
+                            }
+                            Err(e) => {
+                                self.set_toast(e, true);
+                                Some(Vec::new())
+                            }
+                        }
+                    }
+                    SidebarNavItem::NewBot => {
+                        self.sidebar_focused = false;
+                        Some(self.open_new_bot_flow())
+                    }
+                    SidebarNavItem::Plugin { id } => {
+                        self.sidebar_focused = false;
+                        let acts = self.open_settings_at(SettingsTab::Plugins);
+                        self.open_plugin_detail(&id);
+                        Some(acts)
+                    }
+                    SidebarNavItem::Actor { id, .. } => {
+                        if self.lab_mode {
+                            self.lab_session.current_actor = ActorId::new(id.as_str());
+                            self.set_toast(format!("Speaking as {id}"), false);
+                        }
+                        Some(Vec::new())
+                    }
+                }
+            }
+            _ => None,
+        }
     }
 
     /// Shift+Up/Down chat switching and Shift+Delete delete-confirm while
@@ -1257,13 +1659,13 @@ impl TuiAppState {
             _ => current.checked_sub(1).unwrap_or(order.len() - 1),
         };
         let next_id = order[next].clone();
-        self.chats.active_chat_id = next_id.clone();
-        self.ack_promises_for_chat(&next_id);
-        self.timelines.entry(next_id).or_default();
-        self.auto_scroll = true;
-        self.chat_scroll = usize::MAX;
-        self.persist_chats();
-        Some(Vec::new())
+        match self.select_sidebar_chat(&next_id) {
+            Ok(acts) => Some(acts),
+            Err(e) => {
+                self.set_toast(e, true);
+                Some(Vec::new())
+            }
+        }
     }
 
     /// Localized status strings for the resolved UI locale.
@@ -2571,6 +2973,15 @@ impl TuiAppState {
             return actions;
         }
 
+        // Sidebar tree keyboard navigation (when focused or toggled via Tab/BackTab).
+        if !self.has_open_overlay()
+            && self.active_interaction.is_none()
+            && self.pending_approval.is_none()
+            && let Some(actions) = self.sidebar_focus_key(key)
+        {
+            return actions;
+        }
+
         // The `/log` overlay owns the keyboard while open
         if self.log.open {
             return self.log.handle_key(key);
@@ -3078,6 +3489,7 @@ impl TuiAppState {
         self.gov.selected_soul_id = self.selected_soul_id.clone();
         self.gov.soul_scoping_supported = self.soul_scoping_supported;
         self.gov.status.link = self.gateway_link.clone();
+        self.gov.status.available_update = self.available_update.clone();
         self.gov.promises.strings = self.strings();
         self.gov.promises.utc_offset_minutes = self.utc_offset_minutes;
         self.gov.promises.owner_actor = self.lab_session.owner_actor.as_str().to_owned();
@@ -3141,10 +3553,10 @@ impl TuiAppState {
             "/settings" => {
                 if self.config_error.is_some() {
                     self.open_settings_on_error_key();
+                    Vec::new()
                 } else {
-                    self.settings.open_tab(SettingsTab::Appearance);
+                    self.open_settings_at(SettingsTab::SoulBrain)
                 }
-                Vec::new()
             }
             "/log" => {
                 self.log.open();
@@ -3175,10 +3587,7 @@ impl TuiAppState {
                     Vec::new()
                 }
             }
-            "/plugins" => {
-                self.settings.open_tab(SettingsTab::Plugins);
-                Vec::new()
-            }
+            "/plugins" => self.open_settings_at(SettingsTab::Plugins),
             "/chats" | "/resume" => {
                 self.open_chats_palette();
                 Vec::new()
@@ -3213,10 +3622,7 @@ impl TuiAppState {
                 self.catalog.open_login(provider, self.model_name.clone())
             }
             "/usage" => self.catalog.open_usage(),
-            "/valve" => {
-                self.settings.open_tab(SettingsTab::Valve);
-                Vec::new()
-            }
+            "/valve" => self.open_settings_at(SettingsTab::Valve),
             "/clear" => {
                 self.timelines.entry(active_id.clone()).or_default().clear();
                 self.chats.clear_messages(&active_id);
@@ -3793,25 +4199,47 @@ impl TuiAppState {
                     }
                 }
 
-                // Sidebar CHATS click (pinned or hover-revealed)
+                // Sidebar soul tree, CHATS, + New Chat, + New Bot, PLUGINS, SPEAK AS clicks
                 if self.sidebar_effectively_visible(viewport.width) {
+                    for (rect, soul_id) in &hit.sidebar_souls {
+                        if rect_contains(*rect, x, y) {
+                            self.selection = None;
+                            self.toggle_soul_collapsed(&soul_id.clone());
+                            return actions;
+                        }
+                    }
                     for (rect, chat_id) in &hit.sidebar_chats {
                         if rect_contains(*rect, x, y) {
                             self.selection = None;
-                            self.chats.active_chat_id = chat_id.clone();
-                            self.ack_promises_for_chat(chat_id);
-                            self.timelines.entry(chat_id.clone()).or_default();
-                            self.auto_scroll = true;
-                            self.chat_scroll = usize::MAX;
-                            self.persist_chats();
+                            match self.select_sidebar_chat(&chat_id.clone()) {
+                                Ok(acts) => actions.extend(acts),
+                                Err(e) => self.set_toast(e, true),
+                            }
                             return actions;
                         }
+                    }
+                    for (rect, soul_id) in &hit.sidebar_new_chats {
+                        if rect_contains(*rect, x, y) {
+                            self.selection = None;
+                            match self.create_chat_for_sidebar_soul(&soul_id.clone()) {
+                                Ok(acts) => actions.extend(acts),
+                                Err(e) => self.set_toast(e, true),
+                            }
+                            return actions;
+                        }
+                    }
+                    if let Some(new_bot_rect) = hit.sidebar_new_bot
+                        && rect_contains(new_bot_rect, x, y)
+                    {
+                        self.selection = None;
+                        return self.open_new_bot_flow();
                     }
                     for (rect, plugin_id) in &hit.sidebar_plugins {
                         if rect_contains(*rect, x, y) {
                             self.selection = None;
-                            self.settings.open_tab(SettingsTab::Plugins);
-                            self.open_plugin_detail(plugin_id);
+                            let pid = plugin_id.clone();
+                            actions.extend(self.open_settings_at(SettingsTab::Plugins));
+                            self.open_plugin_detail(&pid);
                             return actions;
                         }
                     }
@@ -4125,6 +4553,13 @@ impl TuiAppState {
         };
         if !p.installed {
             self.begin_install(pid);
+            return Vec::new();
+        }
+        if self.gateway_offline {
+            self.set_toast(
+                "Connect or boot the gateway to start/stop plugins".to_owned(),
+                false,
+            );
             return Vec::new();
         }
         let state = self
