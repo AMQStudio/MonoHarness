@@ -77,9 +77,13 @@ class Mem0Adapter(MemoryProtocol):
             role = "user" if speaker == "user" else "assistant"
             messages.append({"role": role, "content": f"{speaker}: {text}"})
         if messages:
-            # LAB_MEM0_INFER=0 stores raw messages without LLM extraction
-            # (offline wiring tests; production head-to-head uses infer=True).
-            infer = os.environ.get("LAB_MEM0_INFER", "1") != "0"
+            # Default infer=False (raw store): with the free profile model the
+            # extraction pass returns no parseable facts and Mem0 stores
+            # nothing (docstore empty after a 400-turn ingest — measured in
+            # the 2026-12-13 pilot). Raw-store keeps Mem0's embedding +
+            # FAISS ranking honest; LAB_MEM0_INFER=1 re-enables extraction.
+            # Recorded as a parity deviation in the head-to-head report.
+            infer = os.environ.get("LAB_MEM0_INFER", "0") == "1"
             self.client.add(messages, user_id=conversation_id, infer=infer)
 
     def answer_question(self, conversation_id: str, question: str):

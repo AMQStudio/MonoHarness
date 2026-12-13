@@ -20,6 +20,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from common import MemoryProtocol, run_ndjson_loop
 
 try:
+    from types import SimpleNamespace
+
     from graphiti_core import Graphiti
     from graphiti_core.driver.falkordb_driver import FalkorDriver
     from graphiti_core.embedder import OpenAIEmbedder, OpenAIEmbedderConfig
@@ -30,6 +32,34 @@ try:
 except Exception as exc:  # pragma: no cover
     Graphiti = None
     GRAPHITI_IMPORT_ERR = f"graphiti_core unavailable: {type(exc).__name__}: {exc}"
+
+
+class ChatStructuredOpenAIClient(OpenAIClient):
+    """OpenAIClient with structured output routed through chat completions.
+
+    The stock structured path uses the Responses API (`responses.parse`),
+    which the Lab metering proxy does not serve (chat completions only);
+    the chat path returns `response_format=json_object` and the JSON text is
+    handed back in the shape `_handle_structured_response` expects.
+    """
+
+    async def _create_structured_completion(
+        self, model, messages, temperature, max_tokens, response_model,
+        reasoning=None, verbosity=None,
+    ):
+        resp = await self._create_completion(
+            model, messages, temperature, max_tokens, response_model,
+            reasoning, verbosity,
+        )
+        content = resp.choices[0].message.content or "{}"
+        usage = resp.usage
+        return SimpleNamespace(
+            output_text=content,
+            usage=SimpleNamespace(
+                input_tokens=getattr(usage, "prompt_tokens", 0) or 0,
+                output_tokens=getattr(usage, "completion_tokens", 0) or 0,
+            ),
+        )
 
 
 def _parse_time(text: str) -> datetime.datetime:
@@ -60,7 +90,7 @@ class GraphitiAdapter(MemoryProtocol):
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
         self._db = redislite.AsyncFalkorDB(dbfilename=db_path)
         driver = FalkorDriver(falkor_db=self._db)
-        llm = OpenAIClient(
+        llm = ChatStructuredOpenAIClient(
             config=LLMConfig(
                 base_url=self.proxy_url,
                 api_key=self.api_key or "unused",

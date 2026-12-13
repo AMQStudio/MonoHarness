@@ -16,8 +16,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from common import MemoryProtocol, run_ndjson_loop
 
 GAP_REASON = (
-    "letta gap (Option C): V1 Docker server deprecated upstream and Docker "
-    "unavailable on this host; Node App Server would drop letta-client parity"
+    "letta gap (Option C): V1 Docker server deprecated + Docker unavailable; "
+    "letta-server pip package is an empty placeholder; Letta Code local "
+    "backend catalog-locks model handles (custom OpenAI-compatible endpoint "
+    "rejected: Unknown model) even with model_settings base_url set — all "
+    "full-support paths attempted 2026-12-13. Never substituted."
 )
 
 
