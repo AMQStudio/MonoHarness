@@ -34,7 +34,7 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Launch the interactive terminal chat TUI (also the default when running `monoharness` in a TTY).
+    /// Launch the interactive terminal chat TUI (also the default when running `mono` in a TTY).
     Tui(TuiArgs),
     /// Run a long-lived Gateway daemon connected to configured plugins (`[plugins.<id>]` / `[[bodies]]`).
     Serve(ServeArgs),
@@ -54,7 +54,7 @@ pub enum Commands {
     ExportLearning(ExportLearningArgs),
     /// Manage plugins in `monoharness.toml` (`list`, `install`, `enable`, `disable`, `remove`).
     Plugin(PluginArgs),
-    /// Run interactive pairing for a plugin (e.g. `monoharness pair whatsapp`).
+    /// Run interactive pairing for a plugin (e.g. `mono pair whatsapp`).
     Pair(PairArgs),
     /// Manage secrets in `secrets.toml` (`list`, `set`, `unset`) without printing secret values.
     Secret(SecretArgs),
