@@ -955,7 +955,7 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
         let (exec_results, merged_guard) = if stopped_reason.is_some() {
             (Vec::new(), guard.clone())
         } else {
-            crate::datasets::runner::map_items_parallel(
+            crate::datasets::runner::map_items_parallel_each(
                 &exec_items,
                 opts.workers,
                 &guard,
@@ -1013,6 +1013,17 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
                         failed_items: exec.failed_items.clone(),
                     };
                     Ok(Some((completed_item, exec.transcript_events)))
+                },
+                |_idx, result| {
+                    if let Some((completed_item, transcript_events)) = result {
+                        let _ = write_transcript(
+                            &opts.run_dir,
+                            dataset_id,
+                            &completed_item.item_id,
+                            transcript_events,
+                        );
+                        let _ = save_completed(dataset_id, &opts.run_dir, completed_item);
+                    }
                 },
             )?
         };
