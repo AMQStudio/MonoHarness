@@ -1,19 +1,22 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use monoharness_gateway::{
-    BodyTransportConfig, ConfigError, GatewayConfig, LocalizedCopy, OfficialCatalogEntry,
-    PluginConfig, PluginKind, all_plugin_presets, discover_builtin_binary, find_plugin_preset,
-    known_plugin_preset_ids, load_plugin_env_secrets, official_catalog, resolve_builtin_command,
-    update_config_with_backup, write_default_config,
+    BodyTransportConfig, ConfigError, GatewayConfig, GitHubRepoSpec, InstallProvenance,
+    LocalizedCopy, OfficialCatalogEntry, PluginConfig, PluginKind, all_plugin_presets,
+    current_release_target, discover_builtin_binary, find_plugin_preset, known_plugin_preset_ids,
+    load_plugin_env_secrets, looks_like_github_target, official_catalog, official_release_repo,
+    parse_github_repo_spec, resolve_builtin_command, update_config_with_backup,
+    verify_bytes_with_sha256sums, write_default_config,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use toml_edit::{Array, Item, Table, value};
 
 use crate::common::{load_paths, write_json_pretty};
-use crate::{PairArgs, PluginArgs, PluginSubcommand};
+use crate::{PairArgs, PluginArgs, PluginInstallArgs, PluginSubcommand};
 
 #[derive(Debug, Serialize)]
 struct ConfiguredPluginSummary {
@@ -28,6 +31,18 @@ struct ConfiguredPluginSummary {
     args: Vec<String>,
     dependencies: Vec<String>,
     optional_dependencies: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct InstalledPluginSummary {
+    #[serde(flatten)]
+    config: ConfiguredPluginSummary,
+    source: &'static str,
+    integrity: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repo: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -47,10 +62,46 @@ fn validate_plugin_id(id: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         return Err("plugin id must not be empty".to_owned());
     }
-    if trimmed.contains(char::is_whitespace) || trimmed.contains('.') {
+    if trimmed.contains(char::is_whitespace)
+        || trimmed.contains('.')
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains(':')
+        || trimmed.contains('\0')
+    {
         return Err(format!(
-            "invalid plugin id '{trimmed}' (must not contain whitespace or '.')"
+            "invalid plugin id '{trimmed}' (must not contain whitespace, '.', '/', '\\', or ':')"
         ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn validate_binary_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains(char::is_whitespace)
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+    {
+        return Err(format!("invalid --bin name '{trimmed}'"));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn validate_version_tag(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.contains("..")
+        || trimmed.chars().any(char::is_whitespace)
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+'))
+    {
+        return Err(format!("invalid --version tag '{trimmed}'"));
     }
     Ok(trimmed.to_owned())
 }
@@ -162,10 +213,17 @@ fn cmd_plugin_list(
         .map(plugin_config_to_summary)
         .collect();
 
+    let install_root = plugin_install_root();
     let catalog: Vec<CatalogPluginSummary> = all_plugin_presets()
         .into_iter()
         .map(|preset| {
-            let discovered_path = discover_builtin_binary(&preset).map(|p| p.display().to_string());
+            let local_installed =
+                installed_plugin_binary_path(&install_root, &preset.id, &preset.binary);
+            let discovered_path = if local_installed.is_file() {
+                Some(local_installed.display().to_string())
+            } else {
+                discover_builtin_binary(&preset).map(|p| p.display().to_string())
+            };
             let installed = configured.iter().any(|c| c.id == preset.id);
             CatalogPluginSummary {
                 id: preset.id,
@@ -240,31 +298,775 @@ fn cmd_plugin_list(
     Ok(0)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn cmd_plugin_install(
-    config_path: Option<&Path>,
+static STAGING_SEQ: AtomicU64 = AtomicU64::new(1);
+
+struct StagingDir {
+    path: PathBuf,
+}
+
+impl StagingDir {
+    fn create() -> Result<Self, String> {
+        let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "monoharness-plugin-stage-{}-{seq}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("failed to create staging dir '{}': {e}", dir.display()))?;
+        Ok(Self { path: dir })
+    }
+}
+
+impl Drop for StagingDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn plugin_install_root() -> PathBuf {
+    if let Some(override_dir) = std::env::var_os("MONO_PLUGIN_BIN_DIR")
+        && !override_dir.is_empty()
+    {
+        return PathBuf::from(override_dir);
+    }
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME")
+        && !xdg.is_empty()
+    {
+        return PathBuf::from(xdg).join("monoharness").join("plugins");
+    }
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+        && !home.is_empty()
+    {
+        return PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("monoharness")
+            .join("plugins");
+    }
+    PathBuf::from(".monoharness").join("plugins")
+}
+
+fn plugin_source_root() -> PathBuf {
+    if let Some(override_dir) = std::env::var_os("MONO_PLUGIN_SRC_DIR")
+        && !override_dir.is_empty()
+    {
+        return PathBuf::from(override_dir);
+    }
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME")
+        && !xdg.is_empty()
+    {
+        return PathBuf::from(xdg).join("monoharness").join("plugin-src");
+    }
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+        && !home.is_empty()
+    {
+        return PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("monoharness")
+            .join("plugin-src");
+    }
+    PathBuf::from(".monoharness").join("plugin-src")
+}
+
+fn exe_filename(name: &str) -> String {
+    let suffix = std::env::consts::EXE_SUFFIX;
+    if suffix.is_empty() || name.ends_with(suffix) {
+        name.to_owned()
+    } else {
+        format!("{name}{suffix}")
+    }
+}
+
+fn installed_plugin_binary_path(root: &Path, plugin_id: &str, bin_name: &str) -> PathBuf {
+    root.join(plugin_id).join(exe_filename(bin_name))
+}
+
+fn install_binary_atomically(
+    src_bin: &Path,
+    dest_root: &Path,
+    plugin_id: &str,
+    bin_name: &str,
+) -> Result<PathBuf, String> {
+    let plugin_dir = dest_root.join(plugin_id);
+    std::fs::create_dir_all(&plugin_dir).map_err(|e| {
+        format!(
+            "failed to create plugin binary directory '{}': {e}",
+            plugin_dir.display()
+        )
+    })?;
+    let final_path = plugin_dir.join(exe_filename(bin_name));
+    let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = plugin_dir.join(format!(".install-tmp-{}-{seq}", std::process::id()));
+    std::fs::copy(src_bin, &tmp_path).map_err(|e| {
+        format!(
+            "failed to stage plugin binary '{}' -> '{}': {e}",
+            src_bin.display(),
+            tmp_path.display()
+        )
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o755)).map_err(
+            |e| {
+                let _ = std::fs::remove_file(&tmp_path);
+                format!("failed to chmod 0755 '{}': {e}", tmp_path.display())
+            },
+        )?;
+    }
+    std::fs::rename(&tmp_path, &final_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!(
+            "failed to finalize plugin binary '{}': {e}",
+            final_path.display()
+        )
+    })?;
+    Ok(final_path)
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubReleasePayload {
+    tag_name: Option<String>,
+    #[serde(default)]
+    assets: Vec<GitHubReleaseAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubReleaseAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+fn curl_download_bytes(url: &str, max_time_secs: &str, accept: Option<&str>) -> Result<Vec<u8>, String> {
+    let mut cmd = Command::new("curl");
+    cmd.args(["-fsSL", "--max-time", max_time_secs]);
+    if let Some(hdr) = accept {
+        cmd.args(["-H", &format!("Accept: {hdr}")]);
+    }
+    cmd.args(["-H", "User-Agent: MonoHarness-CLI", url]);
+    let output = cmd
+        .output()
+        .map_err(|e| format!("failed to run curl for '{url}': {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("download failed for '{url}': {}", stderr.trim()));
+    }
+    Ok(output.stdout)
+}
+
+fn select_release_asset<'a>(
+    assets: &'a [GitHubReleaseAsset],
+    target: &str,
+    binary_hint: Option<&str>,
+) -> Result<&'a GitHubReleaseAsset, String> {
+    let is_target_archive = |name: &str| -> bool {
+        if !name.contains(target) {
+            return false;
+        }
+        if cfg!(windows) {
+            name.ends_with(".zip") || name.ends_with(".exe")
+        } else {
+            name.ends_with(".tar.gz") || name.ends_with(".tgz")
+        }
+    };
+    let matches: Vec<&GitHubReleaseAsset> = assets
+        .iter()
+        .filter(|asset| is_target_archive(&asset.name))
+        .collect();
+    if let Some(hint) = binary_hint
+        && let Some(preferred) = matches.iter().find(|asset| asset.name.starts_with(hint))
+    {
+        return Ok(*preferred);
+    }
+    if matches.len() == 1 {
+        return Ok(matches[0]);
+    }
+    if matches.is_empty() {
+        return Err(format!(
+            "no prebuilt release archive found for target '{target}'"
+        ));
+    }
+    let names: Vec<&str> = matches.iter().map(|a| a.name.as_str()).collect();
+    Err(format!(
+        "multiple release archives match target '{target}' ({}); pass --bin <name> to disambiguate",
+        names.join(", ")
+    ))
+}
+
+fn collect_extracted_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    if depth > 3 {
+        return Ok(());
+    }
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| format!("failed to inspect extracted dir '{}': {e}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let meta = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            collect_extracted_files(&path, depth + 1, out)?;
+        } else if meta.is_file() {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn is_non_binary_doc(file_name: &str) -> bool {
+    let lower = file_name.to_ascii_lowercase();
+    lower.starts_with("readme")
+        || lower.starts_with("license")
+        || lower.starts_with("copying")
+        || lower.starts_with("sha256sums")
+        || lower.ends_with(".md")
+        || lower.ends_with(".txt")
+        || lower.ends_with(".json")
+        || lower.ends_with(".toml")
+}
+
+fn select_extracted_binary(
+    extract_dir: &Path,
+    preferred_names: &[String],
+    explicit_bin: bool,
+) -> Result<(PathBuf, String), String> {
+    let mut files = Vec::new();
+    collect_extracted_files(extract_dir, 0, &mut files)?;
+    files.sort();
+
+    for candidate in preferred_names {
+        let expected_exe = exe_filename(candidate);
+        if let Some(found) = files.iter().find(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n == expected_exe || n == candidate)
+        }) {
+            let name = found
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| "invalid UTF-8 binary filename".to_owned())?
+                .to_owned();
+            return Ok((found.clone(), name));
+        }
+    }
+
+    if explicit_bin {
+        return Err(format!(
+            "requested binary '{}' was not found inside release archive",
+            preferred_names.first().map(String::as_str).unwrap_or("")
+        ));
+    }
+
+    let candidates: Vec<&PathBuf> = files
+        .iter()
+        .filter(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| !is_non_binary_doc(n))
+        })
+        .collect();
+    if candidates.len() == 1 {
+        let found = candidates[0];
+        let name = found
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| "invalid UTF-8 binary filename".to_owned())?
+            .to_owned();
+        return Ok((found.clone(), name));
+    }
+
+    Err(
+        "could not uniquely identify plugin binary inside release archive; pass --bin <binary-name>"
+            .to_owned(),
+    )
+}
+
+fn extract_archive(archive_path: &Path, extract_dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(extract_dir)
+        .map_err(|e| format!("failed to create extract dir '{}': {e}", extract_dir.display()))?;
+    let name = archive_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    if name.ends_with(".exe") {
+        let dest = extract_dir.join(name);
+        std::fs::copy(archive_path, &dest).map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    if cfg!(windows) && name.ends_with(".zip") {
+        let script = format!(
+            "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+            archive_path.display().to_string().replace('\'', "''"),
+            extract_dir.display().to_string().replace('\'', "''")
+        );
+        let status = Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .status()
+            .map_err(|e| format!("failed to extract zip archive: {e}"))?;
+        if !status.success() {
+            return Err("Expand-Archive failed extracting release zip".to_owned());
+        }
+        return Ok(());
+    }
+    let status = Command::new("tar")
+        .args([
+            "-xzf",
+            &archive_path.display().to_string(),
+            "-C",
+            &extract_dir.display().to_string(),
+        ])
+        .status()
+        .map_err(|e| format!("failed to run tar to extract release archive: {e}"))?;
+    if !status.success() {
+        return Err(format!("tar failed extracting '{}'", archive_path.display()));
+    }
+    Ok(())
+}
+
+struct OnlineInstallOutcome {
+    installed_path: PathBuf,
+    provenance: InstallProvenance,
+    integrity: &'static str,
+    repo_slug: String,
+    resolved_version: String,
+}
+
+struct GithubInstallRequest<'a> {
+    plugin_id: &'a str,
+    repo: &'a GitHubRepoSpec,
+    version: Option<&'a str>,
+    explicit_bin: Option<&'a str>,
+    preset_bin: Option<&'a str>,
+    allow_unverified: bool,
+    is_official: bool,
     json_mode: bool,
-    names: Vec<String>,
-    command: Option<String>,
-    kind: Option<String>,
+}
+
+fn install_from_github_release(
+    req: &GithubInstallRequest<'_>,
+    err: &mut dyn Write,
+) -> Result<OnlineInstallOutcome, String> {
+    let plugin_id = req.plugin_id;
+    let repo = req.repo;
+    let version = req.version;
+    let explicit_bin = req.explicit_bin;
+    let preset_bin = req.preset_bin;
+    let allow_unverified = req.allow_unverified;
+    let is_official = req.is_official;
+    let json_mode = req.json_mode;
+    if is_official && allow_unverified {
+        return Err(
+            "--allow-unverified is only permitted for third-party --repo installs, never official plugins"
+                .to_owned(),
+        );
+    }
+    let target = current_release_target().ok_or_else(|| {
+        format!(
+            "unsupported platform {}-{} for prebuilt plugin releases; pass --from-source",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        )
+    })?;
+
+    let api_base = std::env::var("MONO_PLUGIN_GITHUB_API_BASE")
+        .unwrap_or_else(|_| "https://api.github.com".to_owned());
+    let api_base = api_base.trim_end_matches('/');
+    let download_base = std::env::var("MONO_PLUGIN_GITHUB_DOWNLOAD_BASE")
+        .unwrap_or_else(|_| "https://github.com".to_owned());
+    let download_base = download_base.trim_end_matches('/');
+
+    let release_url = match version {
+        Some(tag) => format!("{api_base}/repos/{}/releases/tags/{tag}", repo.slug()),
+        None => format!("{api_base}/repos/{}/releases/latest", repo.slug()),
+    };
+
+    if !json_mode {
+        let _ = writeln!(
+            err,
+            "Fetching release metadata for '{}' ({})...",
+            plugin_id,
+            repo.slug()
+        );
+    }
+    let release_raw = curl_download_bytes(&release_url, "15", Some("application/vnd.github+json"))?;
+    let release: GitHubReleasePayload = serde_json::from_slice(&release_raw)
+        .map_err(|e| format!("invalid GitHub release JSON from '{release_url}': {e}"))?;
+    let resolved_version = release
+        .tag_name
+        .clone()
+        .or_else(|| version.map(ToOwned::to_owned))
+        .unwrap_or_else(|| "latest".to_owned());
+
+    let binary_hint = explicit_bin.or(preset_bin);
+    let asset = select_release_asset(&release.assets, target, binary_hint)?;
+
+    let staging = StagingDir::create()?;
+    let archive_path = staging.path.join(&asset.name);
+    let archive_bytes = curl_download_bytes(&asset.browser_download_url, "60", None)?;
+    std::fs::write(&archive_path, &archive_bytes)
+        .map_err(|e| format!("failed to write staged archive: {e}"))?;
+
+    let sums_url = release
+        .assets
+        .iter()
+        .find(|a| a.name == "SHA256SUMS.txt")
+        .map(|a| a.browser_download_url.clone())
+        .unwrap_or_else(|| {
+            format!(
+                "{download_base}/{}/releases/download/{resolved_version}/SHA256SUMS.txt",
+                repo.slug()
+            )
+        });
+
+    let integrity = match curl_download_bytes(&sums_url, "15", None) {
+        Ok(sums_bytes) => {
+            let sums_text = String::from_utf8(sums_bytes).map_err(|_| {
+                "integrity check failed: SHA256SUMS.txt is not valid UTF-8".to_owned()
+            })?;
+            match verify_bytes_with_sha256sums(&archive_bytes, &sums_text, &asset.name) {
+                Ok(_digest) => {
+                    if !json_mode {
+                        let _ = writeln!(err, "SHA-256 checksum verified ({}).", asset.name);
+                    }
+                    "sha256-verified"
+                }
+                Err(msg) => {
+                    if !is_official
+                        && allow_unverified
+                        && msg.contains("no checksum entry")
+                    {
+                        if !json_mode {
+                            let _ = writeln!(
+                                err,
+                                "[warn] {msg}; proceeding only because --allow-unverified was explicitly passed."
+                            );
+                        }
+                        "unverified-override"
+                    } else {
+                        return Err(msg);
+                    }
+                }
+            }
+        }
+        Err(_) => {
+            if !is_official && allow_unverified {
+                if !json_mode {
+                    let _ = writeln!(
+                        err,
+                        "[warn] SHA256SUMS.txt unavailable for {} {}; proceeding only because --allow-unverified was explicitly passed.",
+                        repo.slug(),
+                        resolved_version
+                    );
+                }
+                "unverified-override"
+            } else {
+                return Err(format!(
+                    "integrity check failed: could not download SHA256SUMS.txt for {} {}; refusing to install an unverified artifact",
+                    repo.slug(),
+                    resolved_version
+                ));
+            }
+        }
+    };
+
+    let extract_dir = staging.path.join("extract");
+    extract_archive(&archive_path, &extract_dir)?;
+
+    let mut preferred_names = Vec::new();
+    if let Some(b) = explicit_bin {
+        preferred_names.push(b.to_owned());
+    } else {
+        if let Some(p) = preset_bin {
+            preferred_names.push(p.to_owned());
+        }
+        preferred_names.push(plugin_id.to_owned());
+        preferred_names.push(repo.default_plugin_id());
+        preferred_names.push(repo.repo.clone());
+    }
+    let (extracted_bin, resolved_bin_name) =
+        select_extracted_binary(&extract_dir, &preferred_names, explicit_bin.is_some())?;
+
+    let install_root = plugin_install_root();
+    let final_bin_name = explicit_bin
+        .or(preset_bin)
+        .unwrap_or_else(|| resolved_bin_name.trim_end_matches(std::env::consts::EXE_SUFFIX));
+    let installed_path =
+        install_binary_atomically(&extracted_bin, &install_root, plugin_id, final_bin_name)?;
+
+    Ok(OnlineInstallOutcome {
+        installed_path,
+        provenance: if is_official {
+            InstallProvenance::Official
+        } else {
+            InstallProvenance::GithubThirdParty
+        },
+        integrity,
+        repo_slug: repo.slug(),
+        resolved_version,
+    })
+}
+
+fn install_from_github_source(
+    req: &GithubInstallRequest<'_>,
+    err: &mut dyn Write,
+) -> Result<OnlineInstallOutcome, String> {
+    let plugin_id = req.plugin_id;
+    let repo = req.repo;
+    let version = req.version;
+    let explicit_bin = req.explicit_bin;
+    let preset_bin = req.preset_bin;
+    let is_official = req.is_official;
+    let json_mode = req.json_mode;
+    let git_base = std::env::var("MONO_PLUGIN_GIT_BASE_URL")
+        .unwrap_or_else(|_| "https://github.com".to_owned());
+    let git_base = git_base.trim_end_matches('/');
+    let clone_url = format!("{git_base}/{}.git", repo.slug());
+
+    let src_dir = plugin_source_root().join(format!("{}__{}", repo.owner, repo.repo));
+    if let Some(parent) = src_dir.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+
+    if !json_mode {
+        let _ = writeln!(
+            err,
+            "Building plugin '{}' from source ({})...",
+            plugin_id,
+            repo.slug()
+        );
+    }
+
+    if src_dir.join(".git").exists() {
+        let fetch = Command::new("git")
+            .args([
+                "-C",
+                &src_dir.display().to_string(),
+                "fetch",
+                "--depth",
+                "1",
+                "origin",
+            ])
+            .status()
+            .map_err(|e| format!("failed to run git fetch: {e}"))?;
+        if !fetch.success() {
+            return Err(format!("git fetch failed for {}", repo.slug()));
+        }
+        let target_ref = version.unwrap_or("FETCH_HEAD");
+        let checkout = Command::new("git")
+            .args(["-C", &src_dir.display().to_string(), "checkout", "-q", target_ref])
+            .status()
+            .map_err(|e| format!("failed to run git checkout: {e}"))?;
+        if !checkout.success() {
+            return Err(format!(
+                "git checkout '{target_ref}' failed for {}",
+                repo.slug()
+            ));
+        }
+    } else {
+        let mut cmd = Command::new("git");
+        cmd.args(["clone", "--depth", "1"]);
+        if let Some(tag) = version {
+            cmd.args(["--branch", tag]);
+        }
+        cmd.arg(&clone_url).arg(&src_dir);
+        let status = cmd
+            .status()
+            .map_err(|e| format!("failed to run git clone: {e}"))?;
+        if !status.success() {
+            return Err(format!("git clone failed for '{clone_url}'"));
+        }
+    }
+
+    let manifest_path = src_dir.join("Cargo.toml");
+    let mut build_cmd = Command::new("cargo");
+    build_cmd
+        .arg("build")
+        .arg("--release")
+        .arg("--manifest-path")
+        .arg(&manifest_path);
+    if let Some(bin) = explicit_bin.or(preset_bin) {
+        build_cmd.arg("--bin").arg(bin);
+    }
+    let build_status = build_cmd
+        .status()
+        .map_err(|e| format!("failed to run cargo build: {e}"))?;
+    if !build_status.success() {
+        return Err(format!(
+            "cargo build --release failed for '{}'",
+            repo.slug()
+        ));
+    }
+
+    let release_dir = src_dir.join("target/release");
+    let mut preferred = Vec::new();
+    if let Some(b) = explicit_bin {
+        preferred.push(b.to_owned());
+    } else {
+        if let Some(p) = preset_bin {
+            preferred.push(p.to_owned());
+        }
+        preferred.push(plugin_id.to_owned());
+        preferred.push(repo.default_plugin_id());
+        preferred.push(repo.repo.clone());
+    }
+    let built_path = preferred
+        .iter()
+        .map(|name| release_dir.join(exe_filename(name)))
+        .find(|p| p.is_file())
+        .ok_or_else(|| {
+            format!(
+                "cargo build succeeded for '{}' but expected binary was not found in '{}'; pass --bin <name>",
+                repo.slug(),
+                release_dir.display()
+            )
+        })?;
+    let bin_name = explicit_bin
+        .or(preset_bin)
+        .unwrap_or_else(|| {
+            built_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(plugin_id)
+                .trim_end_matches(std::env::consts::EXE_SUFFIX)
+        });
+    let installed_path =
+        install_binary_atomically(&built_path, &plugin_install_root(), plugin_id, bin_name)?;
+
+    Ok(OnlineInstallOutcome {
+        installed_path,
+        provenance: if is_official {
+            InstallProvenance::Official
+        } else {
+            InstallProvenance::GithubThirdParty
+        },
+        integrity: "source-built",
+        repo_slug: repo.slug(),
+        resolved_version: version.unwrap_or("main").to_owned(),
+    })
+}
+
+struct ResolvedPluginDefaults {
+    kind: PluginKind,
     args: Vec<String>,
     deps: Vec<String>,
     opt_deps: Vec<String>,
-    socket: Option<PathBuf>,
+}
+
+fn resolve_plugin_defaults(
+    preset: Option<&monoharness_gateway::PluginPreset>,
+    parsed_kind: Option<PluginKind>,
+    args: &[String],
+    deps: &[String],
+    opt_deps: &[String],
+) -> ResolvedPluginDefaults {
+    ResolvedPluginDefaults {
+        kind: parsed_kind
+            .or_else(|| preset.map(|p| p.kind))
+            .unwrap_or(PluginKind::Adapter),
+        args: if !args.is_empty() {
+            args.to_vec()
+        } else {
+            preset.map_or_else(Vec::new, |p| p.default_args.clone())
+        },
+        deps: if !deps.is_empty() {
+            deps.to_vec()
+        } else {
+            preset.map_or_else(Vec::new, |p| p.dependencies.clone())
+        },
+        opt_deps: if !opt_deps.is_empty() {
+            opt_deps.to_vec()
+        } else {
+            preset.map_or_else(Vec::new, |p| p.optional_dependencies.clone())
+        },
+    }
+}
+
+fn install_via_github(
+    from_source: bool,
+    req: &GithubInstallRequest<'_>,
+    err: &mut dyn Write,
+) -> Result<OnlineInstallOutcome, String> {
+    if from_source {
+        install_from_github_source(req, err)
+    } else {
+        install_from_github_release(req, err)
+    }
+}
+
+fn cmd_plugin_install(
+    config_path: Option<&Path>,
+    json_mode: bool,
+    opts: PluginInstallArgs,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<u8, String> {
-    if names.is_empty() {
-        return Err("provide at least one plugin id to install".to_owned());
-    }
+    let PluginInstallArgs {
+        names,
+        command,
+        kind,
+        args,
+        deps,
+        opt_deps,
+        socket,
+        version,
+        from_source,
+        no_download,
+        repo,
+        id: id_override,
+        bin: bin_override,
+        allow_unverified,
+    } = opts;
     if command.is_some() && socket.is_some() {
         return Err("cannot specify both --command and --socket".to_owned());
     }
-    if names.len() > 1 && (command.is_some() || socket.is_some()) {
+    if no_download && from_source {
+        return Err("cannot combine --no-download and --from-source".to_owned());
+    }
+    if no_download && repo.is_some() {
+        return Err("cannot combine --no-download and --repo".to_owned());
+    }
+    if allow_unverified && no_download {
+        return Err("cannot combine --allow-unverified and --no-download".to_owned());
+    }
+    if allow_unverified && from_source {
+        return Err("cannot combine --allow-unverified and --from-source".to_owned());
+    }
+    if repo.is_some() && !names.is_empty() {
+        return Err("pass either positional plugin target(s) or --repo, not both".to_owned());
+    }
+    if repo.is_none() && names.is_empty() {
+        return Err("provide at least one plugin id or --repo <owner/repo>".to_owned());
+    }
+    if names.len() > 1
+        && (command.is_some()
+            || socket.is_some()
+            || version.is_some()
+            || from_source
+            || id_override.is_some()
+            || bin_override.is_some()
+            || allow_unverified)
+    {
         return Err(
-            "--command and --socket can only be used when installing a single plugin".to_owned(),
+            "--command, --socket, --version, --from-source, --id, --bin, and --allow-unverified can only be used with a single plugin"
+                .to_owned(),
         );
     }
+
+    let validated_version = version
+        .as_deref()
+        .map(validate_version_tag)
+        .transpose()?;
+    let validated_bin = bin_override
+        .as_deref()
+        .map(validate_binary_name)
+        .transpose()?;
+    let validated_id_override = id_override
+        .as_deref()
+        .map(validate_plugin_id)
+        .transpose()?;
 
     let parsed_kind = match kind {
         Some(raw) => Some(PluginKind::parse(&raw).ok_or_else(|| {
@@ -274,87 +1076,225 @@ fn cmd_plugin_install(
     };
 
     let (_, paths) = load_paths(config_path)?;
-    let mut specs = Vec::with_capacity(names.len());
+    let install_root = plugin_install_root();
 
-    for raw_name in names {
-        let id = validate_plugin_id(&raw_name)?;
-        let preset = find_plugin_preset(&id);
-
-        if preset.is_none() && command.is_none() && socket.is_none() {
-            let known = known_plugin_preset_ids();
-            return Err(format!(
-                "unknown built-in plugin '{id}' (known presets: {}); pass --command <path> or --socket <path> for custom plugins",
-                known.join(", ")
-            ));
+    // Normalize either `--repo <spec>` or single positional GitHub target vs positional IDs.
+    let explicit_github_target: Option<GitHubRepoSpec> = if let Some(ref repo_raw) = repo {
+        if command.is_some() || socket.is_some() {
+            return Err("cannot combine --repo with --command or --socket".to_owned());
         }
+        Some(parse_github_repo_spec(repo_raw)?)
+    } else if names.len() == 1 && looks_like_github_target(&names[0]) {
+        if command.is_some() || socket.is_some() {
+            return Err(
+                "cannot combine a GitHub repository target with --command or --socket".to_owned(),
+            );
+        }
+        Some(parse_github_repo_spec(&names[0])?)
+    } else {
+        None
+    };
 
-        let resolved_kind = parsed_kind
-            .or_else(|| preset.as_ref().map(|p| p.kind))
-            .unwrap_or(PluginKind::Adapter);
+    struct PendingInstall {
+        spec: PluginConfig,
+        provenance: InstallProvenance,
+        integrity: &'static str,
+        repo: Option<String>,
+        version: Option<String>,
+    }
 
-        let resolved_args = if !args.is_empty() {
-            args.clone()
-        } else if let Some(p) = &preset {
-            p.default_args.clone()
-        } else {
-            Vec::new()
-        };
+    let mut installs: Vec<PendingInstall> = Vec::new();
 
-        let resolved_deps = if !deps.is_empty() {
-            deps.clone()
-        } else if let Some(p) = &preset {
-            p.dependencies.clone()
-        } else {
-            Vec::new()
-        };
+    if let Some(repo_spec) = explicit_github_target {
+        let derived_id = validated_id_override
+            .clone()
+            .unwrap_or_else(|| repo_spec.default_plugin_id());
+        let id = validate_plugin_id(&derived_id)?;
+        let preset = find_plugin_preset(&id);
+        let is_official = official_release_repo(&id).is_some_and(|r| r == repo_spec.slug());
+        let resolved =
+            resolve_plugin_defaults(preset.as_ref(), parsed_kind, &args, &deps, &opt_deps);
 
-        let resolved_opt_deps = if !opt_deps.is_empty() {
-            opt_deps.clone()
-        } else if let Some(p) = &preset {
-            p.optional_dependencies.clone()
-        } else {
-            Vec::new()
-        };
+        let outcome = install_via_github(
+            from_source,
+            &GithubInstallRequest {
+                plugin_id: &id,
+                repo: &repo_spec,
+                version: validated_version.as_deref(),
+                explicit_bin: validated_bin.as_deref(),
+                preset_bin: preset.as_ref().map(|p| p.binary.as_str()),
+                allow_unverified,
+                is_official,
+                json_mode,
+            },
+            err,
+        )?;
 
-        let transport = if let Some(sock) = &socket {
-            BodyTransportConfig::UnixSocket { path: sock.clone() }
-        } else if let Some(cmd) = &command {
-            let trimmed = cmd.trim();
-            if trimmed.is_empty() {
-                return Err("--command must not be empty".to_owned());
-            }
-            BodyTransportConfig::Stdio {
-                command: trimmed.to_owned(),
-                args: resolved_args,
-            }
-        } else {
-            let p = preset
-                .as_ref()
-                .expect("checked preset is Some when command and socket are None");
-            let (cmd, found) = resolve_builtin_command(p);
-            if !found && !json_mode {
-                let _ = writeln!(
-                    err,
-                    "[warn] built-in binary '{}' not found near current_exe or target/; recording command = '{}'",
-                    p.binary, p.binary
-                );
-            }
-            BodyTransportConfig::Stdio {
-                command: cmd,
-                args: resolved_args,
-            }
-        };
-
-        specs.push(PluginConfig {
-            id,
-            display_name: preset.map(|p| p.display_name),
-            enabled: true,
-            kind: resolved_kind,
-            transport,
-            dependencies: resolved_deps,
-            optional_dependencies: resolved_opt_deps,
-            sandbox: false,
+        installs.push(PendingInstall {
+            spec: PluginConfig {
+                id,
+                display_name: preset.map(|p| p.display_name),
+                enabled: true,
+                kind: resolved.kind,
+                transport: BodyTransportConfig::Stdio {
+                    command: outcome.installed_path.display().to_string(),
+                    args: resolved.args,
+                },
+                dependencies: resolved.deps,
+                optional_dependencies: resolved.opt_deps,
+                sandbox: false,
+            },
+            provenance: outcome.provenance,
+            integrity: outcome.integrity,
+            repo: Some(outcome.repo_slug),
+            version: Some(outcome.resolved_version),
         });
+    } else {
+        for raw_name in names {
+            let id = match validated_id_override {
+                Some(ref ov) => ov.clone(),
+                None => validate_plugin_id(&raw_name)?,
+            };
+            let preset = find_plugin_preset(&id);
+
+            if preset.is_none() && command.is_none() && socket.is_none() {
+                let known = known_plugin_preset_ids();
+                return Err(format!(
+                    "unknown built-in plugin '{id}' (known presets: {}); pass --repo <owner/repo>, --command <path>, or --socket <path>",
+                    known.join(", ")
+                ));
+            }
+
+            let resolved =
+                resolve_plugin_defaults(preset.as_ref(), parsed_kind, &args, &deps, &opt_deps);
+            let resolved_kind = resolved.kind;
+            let resolved_args = resolved.args;
+            let resolved_deps = resolved.deps;
+            let resolved_opt_deps = resolved.opt_deps;
+
+            let (transport, provenance, integrity, repo_used, version_used) =
+                if let Some(sock) = &socket {
+                    (
+                        BodyTransportConfig::UnixSocket { path: sock.clone() },
+                        InstallProvenance::Local,
+                        "local",
+                        None,
+                        None,
+                    )
+                } else if let Some(cmd) = &command {
+                    let trimmed = cmd.trim();
+                    if trimmed.is_empty() {
+                        return Err("--command must not be empty".to_owned());
+                    }
+                    (
+                        BodyTransportConfig::Stdio {
+                            command: trimmed.to_owned(),
+                            args: resolved_args,
+                        },
+                        InstallProvenance::Local,
+                        "local",
+                        None,
+                        None,
+                    )
+                } else {
+                    let p = preset
+                        .as_ref()
+                        .expect("checked preset is Some when command and socket are None");
+                    let local_installed =
+                        installed_plugin_binary_path(&install_root, &id, &p.binary);
+                    let existing_local = if local_installed.is_file() {
+                        Some(local_installed)
+                    } else {
+                        discover_builtin_binary(p)
+                    };
+
+                    if no_download {
+                        let (cmd, found) = match existing_local {
+                            Some(path) => (path.display().to_string(), true),
+                            None => resolve_builtin_command(p),
+                        };
+                        if !found && !json_mode {
+                            let _ = writeln!(
+                                err,
+                                "[warn] built-in binary '{}' not found near current_exe or target/; recording command = '{}'",
+                                p.binary, p.binary
+                            );
+                        }
+                        (
+                            BodyTransportConfig::Stdio {
+                                command: cmd,
+                                args: resolved_args,
+                            },
+                            InstallProvenance::Local,
+                            "local",
+                            None,
+                            None,
+                        )
+                    } else if validated_version.is_none()
+                        && !from_source
+                        && let Some(local_path) = existing_local
+                    {
+                        (
+                            BodyTransportConfig::Stdio {
+                                command: local_path.display().to_string(),
+                                args: resolved_args,
+                            },
+                            InstallProvenance::Local,
+                            "local",
+                            None,
+                            None,
+                        )
+                    } else {
+                        let Some(repo_slug) = official_release_repo(&id) else {
+                            return Err(format!(
+                                "plugin '{id}' has no public online release; build locally or pass --no-download / --command <path>"
+                            ));
+                        };
+                        let repo_spec = parse_github_repo_spec(repo_slug)?;
+                        let outcome = install_via_github(
+                            from_source,
+                            &GithubInstallRequest {
+                                plugin_id: &id,
+                                repo: &repo_spec,
+                                version: validated_version.as_deref(),
+                                explicit_bin: validated_bin.as_deref(),
+                                preset_bin: Some(p.binary.as_str()),
+                                allow_unverified,
+                                is_official: true,
+                                json_mode,
+                            },
+                            err,
+                        )?;
+                        (
+                            BodyTransportConfig::Stdio {
+                                command: outcome.installed_path.display().to_string(),
+                                args: resolved_args,
+                            },
+                            outcome.provenance,
+                            outcome.integrity,
+                            Some(outcome.repo_slug),
+                            Some(outcome.resolved_version),
+                        )
+                    }
+                };
+
+            installs.push(PendingInstall {
+                spec: PluginConfig {
+                    id,
+                    display_name: preset.map(|p| p.display_name),
+                    enabled: true,
+                    kind: resolved_kind,
+                    transport,
+                    dependencies: resolved_deps,
+                    optional_dependencies: resolved_opt_deps,
+                    sandbox: false,
+                },
+                provenance,
+                integrity,
+                repo: repo_used,
+                version: version_used,
+            });
+        }
     }
 
     if !paths.config_path.exists() {
@@ -362,7 +1302,7 @@ fn cmd_plugin_install(
             .map_err(|e| e.to_string())?;
     }
 
-    let specs_for_update = specs.clone();
+    let specs_for_update: Vec<PluginConfig> = installs.iter().map(|i| i.spec.clone()).collect();
     update_config_with_backup(&paths.config_path, &paths.secrets_path, |doc| {
         let plugins_item = doc.entry("plugins").or_insert_with(|| {
             let mut t = Table::new();
@@ -383,8 +1323,16 @@ fn cmd_plugin_install(
     .map_err(|e| e.to_string())?;
 
     if json_mode {
-        let summaries: Vec<ConfiguredPluginSummary> =
-            specs.iter().map(plugin_config_to_summary).collect();
+        let summaries: Vec<InstalledPluginSummary> = installs
+            .iter()
+            .map(|item| InstalledPluginSummary {
+                config: plugin_config_to_summary(&item.spec),
+                source: item.provenance.as_str(),
+                integrity: item.integrity,
+                repo: item.repo.clone(),
+                version: item.version.clone(),
+            })
+            .collect();
         write_json_pretty(
             out,
             &json!({
@@ -394,12 +1342,14 @@ fn cmd_plugin_install(
             }),
         )?;
     } else {
-        for spec in &specs {
+        for item in &installs {
             writeln!(
                 out,
-                "installed plugin '{}' (kind={}) into {}",
-                spec.id,
-                spec.kind.as_str(),
+                "installed plugin '{}' (kind={}, source={}, integrity={}) into {}",
+                item.spec.id,
+                item.spec.kind.as_str(),
+                item.provenance.as_str(),
+                item.integrity,
                 paths.config_path.display()
             )
             .map_err(|e| e.to_string())?;
@@ -622,27 +1572,9 @@ pub(crate) fn cmd_plugin(
     match args.action {
         PluginSubcommand::List => cmd_plugin_list(config_path, json_mode, out),
         PluginSubcommand::Catalog { id, locale } => cmd_plugin_catalog(json_mode, locale, id, out),
-        PluginSubcommand::Install {
-            names,
-            command,
-            kind,
-            args,
-            deps,
-            opt_deps,
-            socket,
-        } => cmd_plugin_install(
-            config_path,
-            json_mode,
-            names,
-            command,
-            kind,
-            args,
-            deps,
-            opt_deps,
-            socket,
-            out,
-            err,
-        ),
+        PluginSubcommand::Install(opts) => {
+            cmd_plugin_install(config_path, json_mode, *opts, out, err)
+        }
         PluginSubcommand::Enable { id } => {
             cmd_plugin_set_enabled(config_path, json_mode, id, true, out)
         }

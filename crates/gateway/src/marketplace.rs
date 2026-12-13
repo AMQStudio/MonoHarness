@@ -49,6 +49,9 @@ pub struct OfficialCatalogEntry {
     pub kind: PluginKind,
     pub tier: PluginTier,
     pub binary: String,
+    /// Canonical public GitHub repository (`owner/repo`) for published releases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_repo: Option<String>,
     /// Capability ids from the source manifest technical metadata.
     #[serde(default)]
     pub capabilities: Vec<String>,
@@ -172,6 +175,230 @@ impl fmt::Display for MarketplaceError {
 }
 
 impl std::error::Error for MarketplaceError {}
+
+/// Canonical GitHub `owner/repo` release repositories for published first-party plugins ONLY.
+/// Private and experimental bodies (`a2a-bridge`, `ros2-bridge`, `voice`, `sim-actuator`)
+/// are deliberately excluded and never published here.
+pub const OFFICIAL_PLUGIN_RELEASE_REPOS: &[(&str, &str)] = &[
+    ("telegram", "AMQStudio/mono-telegram"),
+    ("whatsapp", "AMQStudio/mono-whatsapp"),
+    ("workspace", "AMQStudio/mono-workspace"),
+    ("web-search", "AMQStudio/mono-web-search"),
+    ("mcp-bridge", "AMQStudio/mono-mcp-bridge"),
+];
+
+/// Returns the canonical GitHub `owner/repo` for a published official plugin `id`,
+/// or `None` for experimental/private or unknown plugins.
+#[must_use]
+pub fn official_release_repo(id: &str) -> Option<&'static str> {
+    OFFICIAL_PLUGIN_RELEASE_REPOS
+        .iter()
+        .find(|(plugin_id, _)| *plugin_id == id)
+        .map(|(_, repo)| *repo)
+}
+
+/// Supported Rust release target triples for prebuilt plugin archives.
+pub const SUPPORTED_RELEASE_TARGETS: [&str; 5] = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+];
+
+/// Maps `(std::env::consts::OS, std::env::consts::ARCH)` to a supported release target triple.
+#[must_use]
+pub fn release_target_for_platform(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        ("linux", "x86_64") => Some("x86_64-unknown-linux-gnu"),
+        ("linux", "aarch64") => Some("aarch64-unknown-linux-gnu"),
+        ("macos", "x86_64") => Some("x86_64-apple-darwin"),
+        ("macos", "aarch64") => Some("aarch64-apple-darwin"),
+        ("windows", "x86_64") => Some("x86_64-pc-windows-msvc"),
+        _ => None,
+    }
+}
+
+/// Returns the release target triple for the current host platform, if supported.
+#[must_use]
+pub fn current_release_target() -> Option<&'static str> {
+    release_target_for_platform(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// Normalized GitHub repository identifier (`owner/repo`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitHubRepoSpec {
+    pub owner: String,
+    pub repo: String,
+}
+
+impl GitHubRepoSpec {
+    /// Canonical `owner/repo` slug.
+    #[must_use]
+    pub fn slug(&self) -> String {
+        format!("{}/{}", self.owner, self.repo)
+    }
+
+    /// Canonical HTTPS clone URL.
+    #[must_use]
+    pub fn https_clone_url(&self) -> String {
+        format!("https://github.com/{}/{}.git", self.owner, self.repo)
+    }
+
+    /// Default plugin ID derived from repository name (stripping leading `mono-` when non-empty).
+    #[must_use]
+    pub fn default_plugin_id(&self) -> String {
+        let lower = self.repo.to_ascii_lowercase();
+        let stripped = lower.strip_prefix("mono-").unwrap_or(&lower);
+        if stripped.is_empty() {
+            lower
+        } else {
+            stripped.to_owned()
+        }
+    }
+}
+
+/// Returns `true` when `raw` looks like a GitHub target (`github:...`, `https://github.com/...`, or `owner/repo`).
+#[must_use]
+pub fn looks_like_github_target(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.starts_with("github:")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("http://")
+        || trimmed.contains('/')
+}
+
+fn is_valid_github_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && !segment.contains("..")
+        && segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// Parses `owner/repo`, `github:owner/repo`, or `https://github.com/owner/repo[.git]`.
+/// Rejects insecure `http://`, non-GitHub hosts, whitespace, extra segments, and path traversal.
+pub fn parse_github_repo_spec(raw: &str) -> Result<GitHubRepoSpec, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("GitHub repository specifier must not be empty".to_owned());
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err(format!(
+            "invalid GitHub repository '{trimmed}': must not contain whitespace"
+        ));
+    }
+
+    let path_part = if let Some(rest) = trimmed.strip_prefix("github:") {
+        rest
+    } else if let Some(rest) = trimmed.strip_prefix("https://github.com/") {
+        rest
+    } else if trimmed.contains("://") {
+        return Err(format!(
+            "invalid GitHub repository '{trimmed}': only HTTPS GitHub URLs (`https://github.com/<owner>/<repo>`), `github:<owner>/<repo>`, or `<owner>/<repo>` are accepted"
+        ));
+    } else {
+        trimmed
+    };
+
+    let clean = path_part.trim_end_matches('/');
+    let mut parts = clean.split('/');
+    let (Some(owner), Some(raw_repo), None) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(format!(
+            "invalid GitHub repository '{trimmed}': expected '<owner>/<repo>'"
+        ));
+    };
+    let repo = raw_repo.strip_suffix(".git").unwrap_or(raw_repo);
+
+    if !is_valid_github_segment(owner) || !is_valid_github_segment(repo) {
+        return Err(format!(
+            "invalid GitHub repository '{trimmed}': unsafe or malformed owner/repo segment"
+        ));
+    }
+
+    Ok(GitHubRepoSpec {
+        owner: owner.to_owned(),
+        repo: repo.to_owned(),
+    })
+}
+
+/// Parses `SHA256SUMS.txt` and returns the validated 64-hex SHA-256 digest for `asset_name`.
+pub fn parse_sha256sums_entry(sums_text: &str, asset_name: &str) -> Result<String, String> {
+    if sums_text.trim().is_empty() {
+        return Err("SHA256SUMS.txt manifest is empty".to_owned());
+    }
+    let expected_name = asset_name.trim();
+    if expected_name.is_empty() {
+        return Err("asset name must not be empty for SHA-256 verification".to_owned());
+    }
+
+    for line in sums_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((digest_raw, rest_raw)) = trimmed.split_once(char::is_whitespace) else {
+            continue;
+        };
+        let file_raw = rest_raw.trim_start();
+        let file_name = file_raw
+            .strip_prefix('*')
+            .unwrap_or(file_raw)
+            .strip_prefix("./")
+            .unwrap_or(file_raw.strip_prefix('*').unwrap_or(file_raw));
+        if file_name == expected_name {
+            if !is_valid_sha256_hex(digest_raw) {
+                return Err(format!(
+                    "integrity check failed: malformed SHA-256 digest for '{expected_name}' in SHA256SUMS.txt"
+                ));
+            }
+            return Ok(digest_raw.to_ascii_lowercase());
+        }
+    }
+
+    Err(format!(
+        "integrity check failed: no checksum entry for '{expected_name}' in SHA256SUMS.txt"
+    ))
+}
+
+/// Verifies `bytes` against `SHA256SUMS.txt` for `asset_name`. Fails closed on any error.
+pub fn verify_bytes_with_sha256sums(
+    bytes: &[u8],
+    sums_text: &str,
+    asset_name: &str,
+) -> Result<String, String> {
+    let expected = parse_sha256sums_entry(sums_text, asset_name)?;
+    let actual = sha256_hex(bytes);
+    if !actual.eq_ignore_ascii_case(&expected) {
+        return Err(format!(
+            "integrity check failed: SHA-256 mismatch for '{asset_name}' (expected {expected}, got {actual})"
+        ));
+    }
+    Ok(actual)
+}
+
+/// Recorded source provenance of an installed plugin entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InstallProvenance {
+    Official,
+    GithubThirdParty,
+    Local,
+}
+
+impl InstallProvenance {
+    /// Canonical provenance tag for CLI and JSON output.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Official => "official",
+            Self::GithubThirdParty => "github-third-party",
+            Self::Local => "local",
+        }
+    }
+}
 
 fn is_valid_sha256_hex(value: &str) -> bool {
     value.len() == 64
@@ -349,6 +576,20 @@ impl OfficialCatalog {
                     entry.id
                 )));
             }
+            if let Some(repo) = &entry.release_repo {
+                if entry.tier == PluginTier::Experimental {
+                    return Err(MarketplaceError::Validation(format!(
+                        "experimental entry '{}' must not declare a public release_repo",
+                        entry.id
+                    )));
+                }
+                parse_github_repo_spec(repo).map_err(|detail| {
+                    MarketplaceError::Validation(format!(
+                        "entry '{}' has invalid release_repo: {detail}",
+                        entry.id
+                    ))
+                })?;
+            }
         }
         Ok(())
     }
@@ -363,13 +604,15 @@ impl OfficialCatalog {
                     entry.id
                 ))
             })?;
+            let expected_repo = official_release_repo(&entry.id);
             let mismatch = entry.display_name != preset.display_name
                 || entry.description != preset.description
                 || entry.kind != preset.kind
                 || entry.tier != preset.tier
                 || entry.binary != preset.binary
                 || entry.requested_access.secrets != preset.secret_hints
-                || entry.requested_access.pairing_required != preset.needs_pairing;
+                || entry.requested_access.pairing_required != preset.needs_pairing
+                || (expected_repo.is_some() && entry.release_repo.as_deref() != expected_repo);
             if mismatch {
                 return Err(MarketplaceError::Validation(format!(
                     "catalog entry '{}' metadata does not match plugin preset '{}'",
@@ -758,5 +1001,134 @@ mod tests {
             OfficialCatalog::parse(&text),
             Err(MarketplaceError::Parse(_))
         ));
+    }
+
+    #[test]
+    fn official_release_repos_cover_only_public_production_plugins() {
+        assert_eq!(
+            official_release_repo("telegram"),
+            Some("AMQStudio/mono-telegram")
+        );
+        assert_eq!(
+            official_release_repo("whatsapp"),
+            Some("AMQStudio/mono-whatsapp")
+        );
+        assert_eq!(
+            official_release_repo("workspace"),
+            Some("AMQStudio/mono-workspace")
+        );
+        assert_eq!(
+            official_release_repo("web-search"),
+            Some("AMQStudio/mono-web-search")
+        );
+        assert_eq!(
+            official_release_repo("mcp-bridge"),
+            Some("AMQStudio/mono-mcp-bridge")
+        );
+        for private_or_experimental in ["a2a-bridge", "ros2-bridge", "voice", "sim-actuator"] {
+            assert_eq!(
+                official_release_repo(private_or_experimental),
+                None,
+                "experimental body '{private_or_experimental}' must never map to a public release repo"
+            );
+        }
+
+        let catalog = shipped();
+        assert_eq!(
+            catalog.find_entry("telegram").unwrap().release_repo.as_deref(),
+            Some("AMQStudio/mono-telegram")
+        );
+        assert_eq!(
+            catalog.find_entry("whatsapp").unwrap().release_repo.as_deref(),
+            Some("AMQStudio/mono-whatsapp")
+        );
+
+        let mut bad = catalog.clone();
+        bad.entries[0].tier = PluginTier::Experimental;
+        assert!(matches!(
+            bad.validate(),
+            Err(MarketplaceError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn release_target_mapping_covers_five_supported_platforms() {
+        assert_eq!(
+            release_target_for_platform("linux", "x86_64"),
+            Some("x86_64-unknown-linux-gnu")
+        );
+        assert_eq!(
+            release_target_for_platform("linux", "aarch64"),
+            Some("aarch64-unknown-linux-gnu")
+        );
+        assert_eq!(
+            release_target_for_platform("macos", "x86_64"),
+            Some("x86_64-apple-darwin")
+        );
+        assert_eq!(
+            release_target_for_platform("macos", "aarch64"),
+            Some("aarch64-apple-darwin")
+        );
+        assert_eq!(
+            release_target_for_platform("windows", "x86_64"),
+            Some("x86_64-pc-windows-msvc")
+        );
+        assert_eq!(release_target_for_platform("freebsd", "x86_64"), None);
+    }
+
+    #[test]
+    fn github_repo_spec_parses_supported_forms_and_rejects_unsafe_inputs() {
+        for raw in [
+            "acme/mono-custom",
+            "github:acme/mono-custom",
+            "https://github.com/acme/mono-custom",
+            "https://github.com/acme/mono-custom.git",
+            "https://github.com/acme/mono-custom/",
+        ] {
+            let parsed = parse_github_repo_spec(raw).expect(raw);
+            assert_eq!(parsed.owner, "acme");
+            assert_eq!(parsed.repo, "mono-custom");
+            assert_eq!(parsed.slug(), "acme/mono-custom");
+            assert_eq!(parsed.default_plugin_id(), "custom");
+        }
+
+        for bad in [
+            "",
+            "just-owner",
+            "acme/repo/extra",
+            "../evil",
+            "acme/..",
+            "http://github.com/acme/mono-custom",
+            "https://gitlab.com/acme/mono-custom",
+            "acme/mono custom",
+        ] {
+            assert!(
+                parse_github_repo_spec(bad).is_err(),
+                "must reject unsafe repo spec '{bad}'"
+            );
+        }
+    }
+
+    #[test]
+    fn sha256sums_verification_fails_closed_on_missing_malformed_or_tampered() {
+        let bytes = b"binary-payload-v1";
+        let digest = sha256_hex(bytes);
+        let asset = "body-telegram-v0.1.0-x86_64-unknown-linux-gnu.tar.gz";
+        let sums = format!("{digest}  {asset}\n");
+
+        assert_eq!(
+            verify_bytes_with_sha256sums(bytes, &sums, asset).unwrap(),
+            digest
+        );
+
+        // Starred / ./ prefix format also works.
+        let starred = format!("{digest} *./{asset}\n");
+        assert!(verify_bytes_with_sha256sums(bytes, &starred, asset).is_ok());
+
+        // Missing manifest, missing asset entry, malformed hex, and tampered bytes all fail closed.
+        assert!(verify_bytes_with_sha256sums(bytes, "", asset).is_err());
+        assert!(verify_bytes_with_sha256sums(bytes, "deadbeef  other.tar.gz\n", asset).is_err());
+        assert!(verify_bytes_with_sha256sums(bytes, &format!("not-hex  {asset}\n"), asset).is_err());
+        assert!(verify_bytes_with_sha256sums(b"tampered", &sums, asset).is_err());
     }
 }

@@ -5,4 +5,5 @@ pub mod link;
 pub mod plugin;
 pub mod secret;
 pub mod serve;
+pub mod service;
 pub mod update;
