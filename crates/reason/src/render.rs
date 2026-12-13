@@ -11,6 +11,7 @@ use monoharness_core::{
     AutoRecallTriggerState, CommitmentSlotItem, ContextPlan, ContextSections, ContextSegment,
     ContextSlotKind, CoreSelfCard, CoreSelfSnapshot, MemoryBasis, ModelPurpose, PrincipleSeverity,
     ProcedureEntry, SourceLedgerCard, Store, StoreError, TrustSegmentKind, ValveSelfSnapshot,
+    WorkingMemoryState, is_web_or_mcp_capability, is_workspace_or_shell_capability,
     self_guide_template_table,
 };
 use monoharness_protocol::{
@@ -152,9 +153,11 @@ fn neutralize_control_tags(input: &str) -> String {
         "SELF_CARD",
         "SOURCE_CARDS",
         "COMMITMENTS",
+        "WORKING_MEMORY",
         "WORKING_SET",
         "RECALLED",
         "PLACE_TAIL",
+        "CAPABILITY_DISCIPLINE",
         "RUNTIME",
         "TEMPORAL",
         "TASK",
@@ -594,6 +597,15 @@ pub fn render_context_plan_for_purpose(
     slots_in_order.push(ContextSlotKind::DynamicCaps);
     dynamic_context.push_str(&render_dynamic_caps(&sections.dynamic_caps));
 
+    // Out-of-the-box capability-triggered discipline (ModelPurpose::Reason only; absent when no matching capabilities)
+    if purpose == ModelPurpose::Reason
+        && let Some(discipline) =
+            render_capability_discipline(&sections.static_core_caps, &sections.dynamic_caps)
+    {
+        dynamic_context.push('\n');
+        dynamic_context.push_str(&discipline);
+    }
+
     // Procedures (with defensive schema-hash validation)
     slots_in_order.push(ContextSlotKind::Procedures);
     let (proc_text, extra_stale) = render_procedures(sections, extras);
@@ -614,6 +626,13 @@ pub fn render_context_plan_for_purpose(
     slots_in_order.push(ContextSlotKind::Commitments);
     dynamic_context.push('\n');
     dynamic_context.push_str(&render_commitments(&sections.commitments));
+
+    // Structured Working Memory (pinned ahead of rolling history, immune to tail eviction)
+    if let Some(wm) = sections.working_memory.as_ref().filter(|w| !w.is_empty()) {
+        slots_in_order.push(ContextSlotKind::WorkingMemory);
+        dynamic_context.push('\n');
+        dynamic_context.push_str(&render_working_memory(wm, extras));
+    }
 
     // Working set + just-in-time working-set cues
     slots_in_order.push(ContextSlotKind::WorkingSet);
@@ -739,10 +758,10 @@ fn render_slot_0_anchor(sections: &ContextSections, purpose: ModelPurpose) -> St
     }
     let contract = match purpose {
         ModelPurpose::Reason => {
-            "output_contract: motivation in 1..=5; confidence_0_20 in 0..=20; think/believe are private and NOT shown to users; to reply visibly to a user, emit act='act' with an available capability_id (e.g. 'chat.speak'), places=[trigger place] (room/place IDs only), people=[] to reply to the whole room or strictly actor IDs (never put a place ID into people), and payload as UTF-8 reply text; classify label must be non-empty. Keep direct factual answers concise. When a user explicitly asks for a yes/no answer or a single option letter, put that exact word or option letter first at the start of payload before any explanation; when asked to list matching names/items, output only the matching names/items without mentioning excluded ones. In normal replies, use natural channel names and local times rather than opaque internal IDs (e.g. per_*, wa:dm:*, ev:*) or raw UTC timestamps unless explicitly asked. When asked where or when a fact was stated, trace the earliest declarative user segment's place and time, and state uncertainty honestly if exact episodic provenance is missing or gist-only.\n"
+            "output_contract: motivation in 1..=5; confidence_0_20 in 0..=20; think/believe are private and NOT shown to users; to reply visibly to a user, emit act='act' with an available capability_id (e.g. 'chat.speak'), places=[trigger place] (room/place IDs only), people=[] to reply to the whole room or strictly actor IDs (never put a place ID into people), and payload as UTF-8 reply text; classify label must be non-empty. Keep direct factual answers concise. When a user explicitly asks for a yes/no answer or a single option letter, put that exact word or option letter first at the start of payload before any explanation; when asked to list matching names/items, output only the matching names/items without mentioning excluded ones. In normal replies, use natural channel names and local times rather than opaque internal IDs (e.g. per_*, wa:dm:*, ev:*) or raw UTC timestamps unless explicitly asked. When asked where or when a fact was stated, trace the earliest declarative user segment's place and time, and state uncertainty honestly if exact episodic provenance is missing or gist-only. Before stating you lack information about a past event, user fact, or task detail, invoke memory.recall with targeted keywords if initial recall is incomplete.\n"
         }
         ModelPurpose::Consolidate => {
-            "output_contract: emit a ThoughtBatch JSON object {\"acts\":[{\"act\":\"consolidate\",\"output\":{\"consolidate_kind\":\"gist\",\"summary\":\"...\",\"about_ids\":[...],\"places\":[...],\"people\":[...],\"domain\":null}}]}; do NOT include motivation or confidence_0_20; preserve concrete dates, actors, places, and facts in summary.\n"
+            "output_contract: emit a ThoughtBatch JSON object {\"acts\":[{\"act\":\"consolidate\",\"output\":{\"consolidate_kind\":\"gist\",\"summary\":\"...\",\"about_ids\":[...],\"places\":[...],\"people\":[...],\"domain\":null}}]}; do NOT include motivation or confidence_0_20; preserve BOTH conversational facts (exact entities, actors, places, absolute ISO dates, preferences and preference updates) AND technical artifacts (exact file paths, line ranges, symbol names, command outputs, error messages, architectural decisions, and remaining subtasks) in summary.\n"
         }
         ModelPurpose::Classify => {
             "output_contract: emit a ClassificationVerdict JSON object {\"label\":\"...\",\"score\":null,\"rationale\":null}; classify label must be non-empty; do NOT include motivation or confidence_0_20.\n"
@@ -783,6 +802,41 @@ fn render_dynamic_caps(caps: &[CapabilityDescriptor]) -> String {
     }
     out.push_str("[/DYNAMIC_CAPABILITIES]");
     out
+}
+
+fn render_capability_discipline(
+    static_core_caps: &[CapabilityDescriptor],
+    dynamic_caps: &[CapabilityDescriptor],
+) -> Option<String> {
+    let mut has_workspace_or_shell = false;
+    let mut has_web_or_mcp = false;
+    for cap in static_core_caps.iter().chain(dynamic_caps.iter()) {
+        let id = cap.id.as_str();
+        if is_workspace_or_shell_capability(id) {
+            has_workspace_or_shell = true;
+        }
+        if is_web_or_mcp_capability(id) {
+            has_web_or_mcp = true;
+        }
+    }
+    if !has_workspace_or_shell && !has_web_or_mcp {
+        return None;
+    }
+
+    let mut out = String::new();
+    out.push_str("[CAPABILITY_DISCIPLINE]\n");
+    if has_workspace_or_shell {
+        out.push_str(
+            "workspace_discipline: read relevant files before editing; make minimal scoped changes; verify with tests/lints and never fabricate command outputs; keep [WORKING_MEMORY] accurate via working_memory.update as plans, touched files, verification results, and decisions change.\n",
+        );
+    }
+    if has_web_or_mcp {
+        out.push_str(
+            "grounding_discipline: ground claims strictly in returned tool outputs; cite exact URLs or sources returned by tools and never invent citations.\n",
+        );
+    }
+    out.push_str("[/CAPABILITY_DISCIPLINE]");
+    Some(out)
 }
 
 fn write_capability_line(out: &mut String, cap: &CapabilityDescriptor) {
@@ -1004,6 +1058,100 @@ fn render_commitments(commitments: &[CommitmentSlotItem]) -> String {
     out
 }
 
+fn render_working_memory(wm: &WorkingMemoryState, extras: &RenderExtras) -> String {
+    let mut out = String::new();
+    out.push_str("[WORKING_MEMORY]\n");
+    let taint_str = match wm.taint {
+        monoharness_protocol::Taint::Trusted => "trusted",
+        monoharness_protocol::Taint::Provisional => "provisional",
+        monoharness_protocol::Taint::Untrusted => "untrusted",
+    };
+    let updated_disp = if wm.updated_at_ms.as_millis() == 0 {
+        "none".to_owned()
+    } else {
+        let utc = format_absolute_utc(wm.updated_at_ms);
+        match extras
+            .timezone
+            .as_deref()
+            .and_then(|tz| format_local_short(wm.updated_at_ms, tz))
+        {
+            Some(local) => format!("{utc} ({local})"),
+            None => utc,
+        }
+    };
+    let _ = writeln!(
+        out,
+        "revision: {} taint={} updated_at={}",
+        wm.revision, taint_str, updated_disp
+    );
+
+    if let Some(goal) = &wm.active_goal {
+        let _ = writeln!(out, "active_goal: {}", sanitize_single_line(goal));
+    }
+    if !wm.constraints.is_empty() {
+        out.push_str("constraints:\n");
+        for c in &wm.constraints {
+            let _ = writeln!(out, "- {}", sanitize_single_line(c));
+        }
+    }
+    if !wm.plan_steps.is_empty() {
+        out.push_str("plan_steps:\n");
+        for step in &wm.plan_steps {
+            let _ = writeln!(
+                out,
+                "- [{}] {}",
+                step.status.as_str(),
+                sanitize_single_line(&step.step)
+            );
+        }
+    }
+    if !wm.touched_artifacts.is_empty() {
+        out.push_str("touched_artifacts:\n");
+        for art in &wm.touched_artifacts {
+            let mut line = format!("- {}", sanitize_single_line(&art.path));
+            if !art.symbols.is_empty() {
+                let syms: Vec<String> = art
+                    .symbols
+                    .iter()
+                    .map(|s| sanitize_single_line(s))
+                    .collect();
+                let _ = write!(line, " symbols=[{}]", syms.join(","));
+            }
+            if let Some(note) = &art.note {
+                let _ = write!(line, " note={}", sanitize_single_line(note));
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    if !wm.verification_state.is_empty() {
+        out.push_str("verification_state:\n");
+        for v in &wm.verification_state {
+            let mut line = format!(
+                "- [{}] cmd={}",
+                v.status.as_str(),
+                sanitize_single_line(&v.command)
+            );
+            if let Some(summary) = &v.summary {
+                let _ = write!(line, " summary={}", sanitize_single_line(summary));
+            }
+            if let Some(err) = &v.error_trace {
+                let _ = write!(line, " error={}", sanitize_single_line(err));
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    if !wm.decisions.is_empty() {
+        out.push_str("decisions:\n");
+        for d in &wm.decisions {
+            let _ = writeln!(out, "- {}", sanitize_single_line(d));
+        }
+    }
+    out.push_str("[/WORKING_MEMORY]");
+    out
+}
+
 fn render_working_set(sections: &ContextSections, extras: &RenderExtras) -> (String, Vec<String>) {
     let mut out = String::new();
     out.push_str("[WORKING_SET]\n");
@@ -1207,7 +1355,7 @@ fn render_task(task: &monoharness_core::ModelTask, extras: &RenderExtras) -> Str
         }
         ModelTask::ConsolidateEpisode { events } => {
             out.push_str(
-                "Consolidate this finished episode into memory. Reply with exactly one `consolidate` act whose output has consolidate_kind \"gist\": a self-contained summary of what happened and what was said (who, what, when as absolute dates, where), about_ids listing the ids of the events it covers, and the places and people involved.\n",
+                "Consolidate this finished episode into lossless memory. Reply with exactly one `consolidate` act whose output has consolidate_kind \"gist\": a self-contained summary preserving (1) conversational episodes: exact entities, actors, places, absolute ISO-8601 dates, stated preferences, and preference updates; AND (2) technical/coding episodes: exact file paths, line ranges, symbol names, command outputs, error messages/traces, architectural decisions, and remaining subtasks. Set about_ids to the event ids it covers, plus places and people involved.\n",
             );
             out.push_str("events:\n");
             if events.is_empty() {

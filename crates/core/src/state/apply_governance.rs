@@ -130,6 +130,16 @@ impl CoreState {
                 .recompute_centroids_from_entries(&self.memory_entries);
             self.belief_book
                 .recompute_after_forget(target_event_ids, target_actor_ids);
+            if target_actor_ids
+                .iter()
+                .any(|a| self.working_memory.audience.contains(a))
+                || self
+                    .working_memory
+                    .last_event_id
+                    .is_some_and(|eid| target_event_ids.contains(&eid))
+            {
+                self.working_memory = WorkingMemoryState::default();
+            }
             self.unconsolidated_count = self.episode_book.unconsolidated_events.len();
             if let Some(run) = &mut self.pending_sleep_run {
                 run.covered_event_ids

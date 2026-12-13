@@ -329,6 +329,14 @@ pub(super) fn encode_detail_percept(w: &mut BinWriter, detail: &EventDetail) -> 
             w.u8(*conf_0_20);
             w.u8(u8::from(*correct));
         }
+        EventDetail::WorkingMemoryUpdated {
+            update,
+            trigger_event_id,
+        } => {
+            w.u8(43);
+            crate::working_memory::encode_working_memory_update(w, update);
+            w.opt_u64(trigger_event_id.map(EventId::as_u64));
+        }
         _ => return false,
     }
     true
@@ -723,6 +731,10 @@ pub(super) fn decode_detail_percept(
         38 => Ok(Some(EventDetail::CalibrationRecorded {
             conf_0_20: r.u8()?,
             correct: r.u8()? != 0,
+        })),
+        43 => Ok(Some(EventDetail::WorkingMemoryUpdated {
+            update: crate::working_memory::decode_working_memory_update(r)?,
+            trigger_event_id: r.opt_u64()?.map(EventId::new),
         })),
         _ => Ok(None),
     }

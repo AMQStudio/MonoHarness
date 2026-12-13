@@ -16,7 +16,7 @@ use crate::event::{BinReader, BinWriter, EventFormatError, LogSeq};
 use crate::state::CoreState;
 
 const SNAPSHOT_MAGIC: &[u8; 4] = b"MGSN";
-const SNAPSHOT_VERSION: u16 = 15;
+const SNAPSHOT_VERSION: u16 = 16;
 
 pub fn encode_snapshot(state: &CoreState) -> Vec<u8> {
     let mut w = BinWriter::new();
@@ -44,9 +44,9 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoreState, EventFormatError> {
         ));
     }
     let version = r.u16()?;
-    if version != SNAPSHOT_VERSION {
+    if version != SNAPSHOT_VERSION && version != 15 {
         return Err(EventFormatError::MalformedRecord(format!(
-            "unsupported snapshot version {version} (supported {SNAPSHOT_VERSION})"
+            "unsupported snapshot version {version} (supported 15..={SNAPSHOT_VERSION})"
         )));
     }
 
@@ -59,7 +59,7 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoreState, EventFormatError> {
     let core_maps = core::decode_core_maps(&mut r)?;
     let core_tail = core::decode_core_tail(&mut r, version)?;
     let ctx_books = books::decode_context_and_books(&mut r, version)?;
-    let tail = tail::decode_tail(&mut r)?;
+    let tail = tail::decode_tail(&mut r, version)?;
 
     let startup_recovery_pending = !core_maps.unconsumed_inputs.is_empty();
     Ok(CoreState {
@@ -128,5 +128,6 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoreState, EventFormatError> {
         recorded_config: tail.recorded_config,
         config_loaded_count: tail.config_loaded_count,
         consecutive_automated_turns_by_place: tail.consecutive_automated_turns_by_place,
+        working_memory: tail.working_memory,
     })
 }

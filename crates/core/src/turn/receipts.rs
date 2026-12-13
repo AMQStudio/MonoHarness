@@ -11,6 +11,7 @@ use crate::event::{
     NumericFeatures,
 };
 use crate::ports::{Doors, Store};
+use crate::working_memory::extract_working_memory_update_from_receipt;
 use crate::{Core, CoreError, Effect};
 
 use super::context_emit::{
@@ -175,6 +176,7 @@ pub(super) fn handle_receipt_input<S: Store>(
         }),
     );
     append_and_apply(core, verdict)?;
+    maybe_record_working_memory_from_receipt(core, &stored, &receipt, cause_id, now)?;
     if core.state().recalibration_pending {
         flush_recalibration_if_pending(
             core,
@@ -678,6 +680,82 @@ fn handle_receipt_expectations<S: Store>(
     }
 
     Ok(effects)
+}
+
+fn maybe_record_working_memory_from_receipt<S: Store>(
+    core: &mut Core<S>,
+    stored_receipt: &EventRecord,
+    receipt: &monoharness_protocol::Receipt,
+    cause_id: Option<monoharness_protocol::EventId>,
+    now: Time,
+) -> Result<(), CoreError> {
+    let Some(action_eid) = cause_id else {
+        return Ok(());
+    };
+    let Some(action_ev) = core.store().get(action_eid)? else {
+        return Ok(());
+    };
+
+    let active_goal_if_unset = if core.state().working_memory.active_goal.is_none() {
+        let soul_id = core.state().soul_actor_id.clone();
+        action_ev
+            .caused_by
+            .iter()
+            .filter_map(|&cid| core.store().get(cid).ok().flatten())
+            .find(|rec| {
+                rec.kind == EventKind::Percept
+                    && rec.actor != soul_id
+                    && !rec.payload.is_empty()
+            })
+            .and_then(|rec| {
+                let s = String::from_utf8_lossy(rec.payload.as_bytes())
+                    .trim()
+                    .to_owned();
+                (!s.is_empty()).then_some(s)
+            })
+    } else {
+        None
+    };
+
+    let Some(update) = extract_working_memory_update_from_receipt(
+        &receipt.capability_id,
+        action_ev.payload.as_bytes(),
+        receipt.outcome,
+        receipt.reason_code.as_deref(),
+        receipt.detail.as_deref(),
+        active_goal_if_unset.as_deref(),
+        now,
+    ) else {
+        return Ok(());
+    };
+
+    let mut preview = core.state().working_memory.clone();
+    preview.apply_update(
+        &update,
+        stored_receipt.id,
+        &stored_receipt.audience,
+        stored_receipt.taint,
+        now,
+    );
+    let summary = preview.summary_text();
+    let wm_ev = EventRecord::derived_from(
+        stored_receipt,
+        EventKind::LearningChange,
+        now,
+        ActorId::new("core"),
+        stored_receipt.place.clone(),
+        stored_receipt.audience.clone(),
+        None,
+        NumericFeatures::default(),
+        OpaquePayload::from_bytes(summary.as_bytes()),
+        Vec::new(),
+        Some(EventDetail::WorkingMemoryUpdated {
+            update,
+            trigger_event_id: Some(stored_receipt.id),
+        }),
+    );
+    append_and_apply(core, wm_ev)?;
+    Ok(())
 }
 
 

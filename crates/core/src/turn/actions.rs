@@ -137,7 +137,8 @@ pub(super) fn handle_model_result_input<S: Store>(
 
     let batch_has_tool_act = acts.iter().any(|a| match a {
         ThoughtAct::Act { capability_id, .. } => {
-            !is_communicative_capability(core.state(), capability_id)
+            capability_id.as_str() != "working_memory.update"
+                && !is_communicative_capability(core.state(), capability_id)
                 && (capability_id.as_str() == "memory.recall"
                     || core.state().capability_descriptors.is_empty()
                     || wake_snapshot.as_ref().map_or_else(
@@ -1059,6 +1060,7 @@ pub(super) fn handle_model_result_input<S: Store>(
 
                 // Guard 2: Unknown / non-disclosed capability (7.5)
                 if capability_id.as_str() != "memory.recall"
+                    && capability_id.as_str() != "working_memory.update"
                     && !core.state().capability_descriptors.is_empty()
                 {
                     let disclosed = wake_snapshot.as_ref().map_or_else(
@@ -1204,7 +1206,9 @@ pub(super) fn handle_model_result_input<S: Store>(
                 }
 
                 // Guard 5: `[0, 20]` confidence + `1-5` motivation bars & `P_rc` report control (7.4)
-                if capability_id.as_str() != "memory.recall" {
+                if capability_id.as_str() != "memory.recall"
+                    && capability_id.as_str() != "working_memory.update"
+                {
                     let (think_val, think_cost, think_dom) = match &last_think_stakes {
                         Some((v, c, d)) => (*v, *c, d.clone()),
                         None => (None, None, None),
@@ -1440,7 +1444,8 @@ pub(super) fn handle_model_result_input<S: Store>(
                     continue;
                 }
 
-                let is_non_comm_tool = !is_communicative_capability(core.state(), &capability_id);
+                let is_non_comm_tool = !is_communicative_capability(core.state(), &capability_id)
+                    && capability_id.as_str() != "working_memory.update";
                 let mut dispatched = dispatch_action_and_open_predictions(
                     core,
                     &stored_thought,

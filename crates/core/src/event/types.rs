@@ -826,6 +826,10 @@ pub enum EventDetail {
         config: Box<CoreConfig>,
         config_blake3: [u8; 32],
     },
+    WorkingMemoryUpdated {
+        update: crate::working_memory::WorkingMemoryUpdate,
+        trigger_event_id: Option<EventId>,
+    },
 }
 
 /// Legacy Phase-0 (`v1`) event record layout supported for backward-compatible upcasting.

@@ -43,6 +43,7 @@ use crate::gate::{
 use crate::ledger::PerceptionLedger;
 use crate::privacy::build_visible_scope;
 use crate::recall::{ImportanceInputs, MemoryBasis, MemoryEntry};
+use crate::working_memory::WorkingMemoryState;
 
 const MAX_PLACE_HISTORY_ENTRIES: usize = 64;
 const MAX_TALK_TURNS_PER_PLACE: usize = 512;
@@ -169,6 +170,9 @@ pub struct CoreState {
     /// Per-place count of consecutive automated-actor/soul turns (resets to 0 on non-automated turn).
     #[serde(default)]
     pub consecutive_automated_turns_by_place: BTreeMap<PlaceId, u32>,
+    /// Event-sourced, per-soul structured Working Memory state.
+    #[serde(default)]
+    pub working_memory: WorkingMemoryState,
 }
 
 impl Default for CoreState {
@@ -247,6 +251,7 @@ impl CoreState {
             recorded_config: None,
             config_loaded_count: 0,
             consecutive_automated_turns_by_place: BTreeMap::new(),
+            working_memory: WorkingMemoryState::default(),
         }
     }
 
