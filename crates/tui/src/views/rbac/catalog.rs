@@ -97,7 +97,7 @@ impl CapabilityCatalog {
             groups.insert(0, default_core_group());
             seen.insert("core".into());
         }
-        for p in plugins {
+        for p in plugins.iter().filter(|p| p.installed) {
             if seen.insert(p.id.clone()) {
                 groups.push(plugin_group(p, Vec::new()));
             }
@@ -110,7 +110,7 @@ impl CapabilityCatalog {
     pub fn fallback(plugins: &[PluginUiEntry]) -> Self {
         let mut groups = vec![default_core_group()];
         let mut seen = BTreeSet::from(["core".to_owned()]);
-        for p in plugins {
+        for p in plugins.iter().filter(|p| p.installed) {
             if seen.insert(p.id.clone()) {
                 groups.push(plugin_group(p, Vec::new()));
             }

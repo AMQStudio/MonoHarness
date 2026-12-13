@@ -317,7 +317,19 @@ pub fn config_patch_with_schema(
                 num_json(spec, spec.validate(raw)?)
             }
         }
-        Edit::List(items) => json!(items),
+        Edit::List(items) => {
+            if id == "user_memory.read" {
+                const VALID: [&str; 4] = ["profile", "preference", "fact", "context"];
+                for cat in items {
+                    if !VALID.contains(&cat.as_str()) {
+                        return Err(format!(
+                            "invalid user_memory category '{cat}' (allowed: profile, preference, fact, context)"
+                        ));
+                    }
+                }
+            }
+            json!(items)
+        }
         Edit::Map { old, new } => return map_patch(id, old, new),
     };
     Ok(nested(&path, value))

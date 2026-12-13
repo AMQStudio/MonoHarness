@@ -354,6 +354,13 @@ impl TuiAppState {
             return Vec::new();
         };
         match row.id.as_str() {
+            "pd:start" | "pd:stop" | "pd:restart" if self.gateway_offline => {
+                self.set_toast(
+                    "Start/stop requires a running gateway (config edits and installs still work offline)",
+                    false,
+                );
+                Vec::new()
+            }
             "pd:start" => {
                 self.set_plugin_state(&pid, PluginUiState::Starting);
                 vec![AppAction::StartPlugin {
@@ -643,11 +650,28 @@ impl TuiAppState {
             self.set_toast(format!("Plugin '{plugin_id}' has no built-in preset"), true);
             return;
         };
-        let found = discover_builtin_binary(&preset).map(|p| p.display().to_string());
-        let hint = format!(
-            "Build it with: {} (or put '{}' on PATH)",
-            preset.build_hint, preset.binary
+        let installed_bin = monoharness_gateway::marketplace::installed_plugin_binary_path(
+            &monoharness_gateway::marketplace::plugin_install_root(),
+            &preset.id,
+            &preset.binary,
         );
+        let found = if installed_bin.is_file() {
+            Some(installed_bin)
+        } else {
+            discover_builtin_binary(&preset)
+        }
+        .map(|p| p.display().to_string());
+        let hint = if let Some(repo) = monoharness_gateway::official_release_repo(plugin_id) {
+            format!(
+                "Press Enter to download & verify from {repo} (or build: {})",
+                preset.build_hint
+            )
+        } else {
+            format!(
+                "Build it with: {} (or put '{}' on PATH)",
+                preset.build_hint, preset.binary
+            )
+        };
         self.settings.install = Some(InstallFlow {
             plugin_id: plugin_id.to_owned(),
             kind: preset.kind,
@@ -678,6 +702,18 @@ impl TuiAppState {
             KeyCode::Enter => {
                 let flow = flow.clone();
                 let Some(cmd) = flow.command.clone() else {
+                    if monoharness_gateway::official_release_repo(&flow.plugin_id).is_some() {
+                        self.settings.install = None;
+                        self.set_toast(
+                            format!("Installing '{}' from official release...", flow.plugin_id),
+                            false,
+                        );
+                        return vec![AppAction::Gov(crate::views::marketplace::install_request(
+                            &flow.plugin_id,
+                            false,
+                            false,
+                        ))];
+                    }
                     self.set_toast(
                         format!("'{}' was not found; build it first", flow.binary),
                         true,
@@ -927,6 +963,8 @@ pub fn render_install_with_hitmap(
     );
     let footer = if flow.command.is_some() {
         " Enter installs · e toggle enable · k toggle kind · Esc cancels"
+    } else if monoharness_gateway::official_release_repo(&flow.plugin_id).is_some() {
+        " Enter downloads & installs official release · Esc closes"
     } else {
         " Nothing is enabled until the binary exists · Esc closes"
     };

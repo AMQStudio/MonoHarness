@@ -58,6 +58,13 @@ pub const TUI_BODY_ID: &str = "body-tui";
 /// Place owned by the TUI chat body.
 pub const TUI_PLACE: &str = "cli:terminal";
 
+/// Non-intrusive release update notice populated by the startup background check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateNotice {
+    pub version: String,
+    pub url: String,
+}
+
 /// Something pushed to the TUI event loop by a client or the chat body.
 #[derive(Debug)]
 pub enum RuntimeEvent {
@@ -117,6 +124,8 @@ pub enum RuntimeEvent {
     Promises(Vec<monoharness_gateway::PromiseListItem>),
     /// Result of a souls/grants/delegations admin operation. See SoulsEvent.
     Souls(SoulsEvent),
+    /// A newer GitHub release version was detected by the background update check.
+    UpdateAvailable(UpdateNotice),
 }
 
 /// Page of the owner's event log.

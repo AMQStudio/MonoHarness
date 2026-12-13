@@ -1,8 +1,8 @@
 # OpenSpec Domain Index
 
-This index organizes all **69** active specifications under `openspec/specs/` into **8 canonical domains**.
+This index organizes all **70** active specifications under `openspec/specs/` into **8 canonical domains**.
 
-**Total specs indexed:** `4 + 5 + 13 + 5 + 7 + 26 + 6 + 3 = 69`
+**Total specs indexed:** `4 + 5 + 13 + 5 + 7 + 27 + 6 + 3 = 70`
 
 ---
 
@@ -60,8 +60,8 @@ Capability plugin ports, standalone plugin repositories, official & online plugi
 - [`online-plugin-marketplace`](online-plugin-marketplace/spec.md)
 - [`standalone-plugin-repositories`](standalone-plugin-repositories/spec.md)
 
-## 6. `cli-and-tui` (26)
-Interactive CLI, plugin lifecycle UX, OS background service management (`mono service`), and the full interactive terminal UI (`interactive-tui` + 22 `tui-*` specifications).
+## 6. `cli-and-tui` (27)
+Interactive CLI, plugin lifecycle UX, OS background service management (`mono service`), and the full interactive terminal UI (`interactive-tui` + 23 `tui-*` specifications).
 
 - [`cli`](cli/spec.md)
 - [`cli-plugin-lifecycle-and-ux`](cli-plugin-lifecycle-and-ux/spec.md)
@@ -77,6 +77,7 @@ Interactive CLI, plugin lifecycle UX, OS background service management (`mono se
 - [`tui-friendly-labels-and-settings`](tui-friendly-labels-and-settings/spec.md)
 - [`tui-gateway-ownership`](tui-gateway-ownership/spec.md)
 - [`tui-mouse-and-scrolling`](tui-mouse-and-scrolling/spec.md)
+- [`tui-multibot-ux`](tui-multibot-ux/spec.md)
 - [`tui-observability-views`](tui-observability-views/spec.md)
 - [`tui-overlay-and-input-core`](tui-overlay-and-input-core/spec.md)
 - [`tui-people-and-links`](tui-people-and-links/spec.md)

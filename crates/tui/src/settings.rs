@@ -23,6 +23,78 @@ use crate::selector::Selector;
 use crate::settings_fields::toml_value_at_key;
 use crate::views::rbac::RbacViewState;
 
+/// Scope selector for `/settings`: Gateway-wide Global vs Per-Bot (`Bot: <name>`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SettingsScope {
+    #[default]
+    Global,
+    Bot {
+        soul_id: String,
+        display_name: String,
+        is_default: bool,
+    },
+}
+
+impl SettingsScope {
+    /// Full display label in the `/settings` scope bar.
+    #[must_use]
+    pub fn label(&self) -> String {
+        match self {
+            Self::Global => "Global (Gateway)".to_owned(),
+            Self::Bot { display_name, .. } => format!("Bot: {display_name}"),
+        }
+    }
+
+    /// Compact label for narrow viewports.
+    #[must_use]
+    pub fn short_label(&self) -> String {
+        match self {
+            Self::Global => "Global".to_owned(),
+            Self::Bot { display_name, .. } => format!("Bot:{display_name}"),
+        }
+    }
+
+    /// `true` for the gateway-wide Global scope.
+    #[must_use]
+    pub const fn is_global(&self) -> bool {
+        matches!(self, Self::Global)
+    }
+
+    /// `true` when scoped to the default soul (`Mono`).
+    #[must_use]
+    pub const fn is_default_bot(&self) -> bool {
+        matches!(
+            self,
+            Self::Bot {
+                is_default: true,
+                ..
+            }
+        )
+    }
+
+    /// Returns the targeted `soul_id` when scoped to any bot.
+    #[must_use]
+    pub fn soul_id(&self) -> Option<&str> {
+        match self {
+            Self::Global => None,
+            Self::Bot { soul_id, .. } => Some(soul_id.as_str()),
+        }
+    }
+
+    /// Returns the `soul_id` only when scoped to an extra (non-default) bot.
+    #[must_use]
+    pub fn extra_soul_id(&self) -> Option<&str> {
+        match self {
+            Self::Bot {
+                soul_id,
+                is_default: false,
+                ..
+            } => Some(soul_id.as_str()),
+            _ => None,
+        }
+    }
+}
+
 /// All 8 tabs in the `/settings` modal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsTab {
@@ -79,6 +151,52 @@ impl SettingsTab {
             "runtime" | "identity" => Self::Runtime,
             _ => Self::Runtime,
         }
+    }
+
+    /// Tabs visible for `scope` (Global vs Per-Bot).
+    #[must_use]
+    pub const fn tabs_for_scope(scope: &SettingsScope) -> &'static [Self] {
+        match scope {
+            SettingsScope::Global => &[
+                Self::Appearance,
+                Self::Model,
+                Self::Providers,
+                Self::Plugins,
+                Self::Runtime,
+            ],
+            SettingsScope::Bot { .. } => &[
+                Self::SoulBrain,
+                Self::Model,
+                Self::Valve,
+                Self::Rbac,
+                Self::Plugins,
+            ],
+        }
+    }
+
+    /// Default tab when entering `scope`.
+    #[must_use]
+    pub const fn default_for_scope(scope: &SettingsScope) -> Self {
+        match scope {
+            SettingsScope::Global => Self::Appearance,
+            SettingsScope::Bot { .. } => Self::SoulBrain,
+        }
+    }
+
+    /// Next tab within `scope` (wraps around).
+    #[must_use]
+    pub fn next_in_scope(self, scope: &SettingsScope) -> Self {
+        let tabs = Self::tabs_for_scope(scope);
+        let idx = tabs.iter().position(|t| *t == self).unwrap_or(0);
+        tabs[(idx + 1) % tabs.len()]
+    }
+
+    /// Previous tab within `scope` (wraps around).
+    #[must_use]
+    pub fn prev_in_scope(self, scope: &SettingsScope) -> Self {
+        let tabs = Self::tabs_for_scope(scope);
+        let idx = tabs.iter().position(|t| *t == self).unwrap_or(0);
+        tabs[(idx + tabs.len() - 1) % tabs.len()]
     }
 
     /// Next tab (wraps around).
@@ -387,10 +505,19 @@ pub struct RbacHints {
 #[derive(Debug, Clone)]
 pub struct SettingsModalState {
     pub open: bool,
+    pub scope: SettingsScope,
     pub tab: SettingsTab,
     pub section_index: usize,
     pub selected_index: usize,
     pub scroll_offset: usize,
+    /// Cached Gateway-global configuration (used when viewing Global scope and as fallback baseline for Bots).
+    pub global_cfg: Option<GatewayConfig>,
+    /// Cached effective configuration for the currently inspected Bot scope.
+    pub scoped_soul_cfg: Option<GatewayConfig>,
+    /// Raw `soul_config` override object for `scoped_soul_id` (to distinguish Inherited vs Override).
+    pub scoped_soul_raw: Option<JsonValue>,
+    /// Soul id that `scoped_soul_cfg` / `scoped_soul_raw` belong to.
+    pub scoped_soul_id: Option<String>,
     /// Two-tier UX toggle: when `false` (default), hides `SettingTier::Advanced` settings and
     /// `PluginTier::Experimental` presets unless matched by `/` search or `Ctrl+K` jump.
     pub show_advanced: bool,
@@ -426,10 +553,15 @@ impl Default for SettingsModalState {
     fn default() -> Self {
         Self {
             open: false,
+            scope: SettingsScope::Global,
             tab: SettingsTab::default(),
             section_index: 0,
             selected_index: 0,
             scroll_offset: 0,
+            global_cfg: None,
+            scoped_soul_cfg: None,
+            scoped_soul_raw: None,
+            scoped_soul_id: None,
             show_advanced: false,
             search_focused: false,
             search_query: String::new(),
@@ -716,6 +848,10 @@ pub struct ProviderSummary {
 pub struct RowsCtx<'a> {
     pub prefs: &'a TuiPreferences,
     pub cfg: &'a GatewayConfig,
+    pub global_cfg: &'a GatewayConfig,
+    pub scope: &'a SettingsScope,
+    pub soul_raw: Option<&'a JsonValue>,
+    pub available_update: Option<&'a crate::client::UpdateNotice>,
     pub paths: &'a ResolvedPaths,
     pub secrets: &'a SecretsUiSummary,
     pub plugins: &'a [PluginUiEntry],
@@ -943,22 +1079,66 @@ fn read_tui_setting_value(desc: &SettingDescriptor, prefs: &TuiPreferences) -> S
     fallback_value_from_toml_or_default(desc, None)
 }
 
+fn is_soul_override(soul_raw: Option<&JsonValue>, key: &str) -> bool {
+    let Some(raw) = soul_raw else {
+        return false;
+    };
+    if let Some(val) = monoharness_gateway::json_value_at_key(raw, key)
+        && !val.is_null()
+    {
+        return true;
+    }
+    match key {
+        "model.provider" => raw.get("provider").is_some_and(|v| !v.is_null()),
+        "model.model" => raw.get("model").is_some_and(|v| !v.is_null()),
+        "soul.name" => raw.get("display_name").is_some_and(|v| !v.is_null()),
+        "soul.language" => raw.get("language").is_some_and(|v| !v.is_null()),
+        "soul.timezone" => raw.get("timezone").is_some_and(|v| !v.is_null()),
+        "soul.seed" => raw.get("seed").is_some_and(|v| !v.is_null()),
+        _ => false,
+    }
+}
+
 fn read_gateway_setting_value(
     desc: &SettingDescriptor,
     cfg_tree: &JsonValue,
     ctx: &RowsCtx<'_>,
 ) -> SettingValueKind {
     use SettingValueKind as V;
+    let is_extra_bot = ctx.scope.extra_soul_id().is_some();
     match desc.key.as_str() {
         "model.provider" => {
             let m = &ctx.cfg.model;
-            return V::Action(
-                m.catalog_provider
+            let cur = m
+                .catalog_provider
+                .clone()
+                .unwrap_or_else(|| m.provider.as_str().to_owned());
+            if is_extra_bot {
+                if is_soul_override(ctx.soul_raw, "model.provider") {
+                    return V::Action(format!("Override: {cur}"));
+                }
+                let global_prov = ctx
+                    .global_cfg
+                    .model
+                    .catalog_provider
                     .clone()
-                    .unwrap_or_else(|| m.provider.as_str().to_owned()),
-            );
+                    .unwrap_or_else(|| ctx.global_cfg.model.provider.as_str().to_owned());
+                return V::Action(format!("Inherited from Global ({global_prov})"));
+            }
+            return V::Action(cur);
         }
-        "model.model" => return V::Action(ctx.model_name.to_owned()),
+        "model.model" => {
+            if is_extra_bot {
+                if is_soul_override(ctx.soul_raw, "model.model") {
+                    return V::Action(format!("Override: {}", ctx.model_name));
+                }
+                return V::Action(format!(
+                    "Inherited from Global ({})",
+                    ctx.global_cfg.model.model
+                ));
+            }
+            return V::Action(ctx.model_name.to_owned());
+        }
         "data_dir" => {
             return V::Path(ctx.cfg.data_dir.as_ref().map_or_else(
                 || ctx.paths.data_dir.display().to_string(),
@@ -998,12 +1178,30 @@ fn read_gateway_setting_value(
     fallback_value_from_toml_or_default(desc, ctx.config_raw)
 }
 
-fn row_from_descriptor(desc: &SettingDescriptor, value: SettingValueKind) -> SettingRow {
+fn row_from_descriptor(
+    desc: &SettingDescriptor,
+    value: SettingValueKind,
+    ctx: &RowsCtx<'_>,
+) -> SettingRow {
+    let description = if ctx.scope.extra_soul_id().is_some()
+        && matches!(desc.section.as_str(), "soul" | "model" | "valve")
+        && desc.key != "model.provider"
+        && desc.key != "model.model"
+    {
+        let tag = if is_soul_override(ctx.soul_raw, &desc.key) {
+            "[Override]"
+        } else {
+            "[Inherited from Global]"
+        };
+        format!("{tag} {}", desc.description)
+    } else {
+        desc.description.clone()
+    };
     SettingRow {
         id: desc.key.clone(),
         section: desc.subsection.clone(),
         label: friendly_setting_descriptor(desc).format_inline(),
-        description: desc.description.clone(),
+        description,
         value,
         tier: desc.tier,
         apply_mode: Some(desc.apply_mode),
@@ -1016,15 +1214,24 @@ fn schema_rows_for_tab(tab: SettingsTab, ctx: &RowsCtx<'_>) -> Vec<SettingRow> {
     let mut rows = Vec::new();
     let mut emitted_extra_headers = false;
     let mut emitted_prices = false;
+    let is_extra_bot = ctx.scope.extra_soul_id().is_some();
 
     for desc in &ctx.schema.settings {
-        if SettingsTab::for_schema_section(&desc.section) != tab {
+        let owns_tab = match (ctx.scope, desc.section.as_str()) {
+            (SettingsScope::Global, "embeddings") => tab == SettingsTab::Model,
+            (SettingsScope::Bot { .. }, "embeddings") => false,
+            _ => SettingsTab::for_schema_section(&desc.section) == tab,
+        };
+        if !owns_tab {
+            continue;
+        }
+        if is_extra_bot && desc.key == "soul.core_config" {
             continue;
         }
         match desc.managed_by_view.as_deref() {
             None => {
                 let val = read_gateway_setting_value(desc, &cfg_tree, ctx);
-                rows.push(row_from_descriptor(desc, val));
+                rows.push(row_from_descriptor(desc, val, ctx));
             }
             Some("model.extra_headers") if !emitted_extra_headers => {
                 emitted_extra_headers = true;
@@ -1074,7 +1281,7 @@ fn build_tab_rows_unfiltered(tab: SettingsTab, ctx: &RowsCtx<'_>) -> Vec<Setting
         SettingsTab::Appearance => {
             let mut rows: Vec<SettingRow> = tui_settings_schema()
                 .iter()
-                .map(|desc| row_from_descriptor(desc, read_tui_setting_value(desc, ctx.prefs)))
+                .map(|desc| row_from_descriptor(desc, read_tui_setting_value(desc, ctx.prefs), ctx))
                 .collect();
             rows.push(make_row(
                 "keys.edit",
@@ -1087,9 +1294,104 @@ fn build_tab_rows_unfiltered(tab: SettingsTab, ctx: &RowsCtx<'_>) -> Vec<Setting
             ));
             rows
         }
-        SettingsTab::SoulBrain | SettingsTab::Model | SettingsTab::Valve => {
-            schema_rows_for_tab(tab, ctx)
+        SettingsTab::SoulBrain => {
+            let mut rows = schema_rows_for_tab(tab, ctx);
+            if ctx.scope.extra_soul_id().is_some() {
+                let write = ctx
+                    .soul_raw
+                    .and_then(|r| r.pointer("/user_memory/write"))
+                    .and_then(JsonValue::as_bool)
+                    .unwrap_or(false);
+                let read_cats: Vec<String> = ctx
+                    .soul_raw
+                    .and_then(|r| r.pointer("/user_memory/read"))
+                    .and_then(JsonValue::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(JsonValue::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_else(|| vec!["profile".to_owned(), "preference".to_owned()]);
+                let places: Vec<String> = ctx
+                    .soul_raw
+                    .and_then(|r| r.get("places"))
+                    .and_then(JsonValue::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(JsonValue::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                rows.push(make_row(
+                    "user_memory.write",
+                    "Delegation & Memory",
+                    "Shared User Memory Write (user_memory.write)",
+                    "Allow this bot to promote structured facts into shared UserMemory",
+                    V::Bool(write),
+                    SettingTier::Primary,
+                    Some(ApplyMode::Live),
+                ));
+                rows.push(make_row(
+                    "user_memory.read",
+                    "Delegation & Memory",
+                    "Shared User Memory Read (user_memory.read)",
+                    "Categories readable by this bot (profile, preference, fact, context)",
+                    V::List(read_cats),
+                    SettingTier::Primary,
+                    Some(ApplyMode::Live),
+                ));
+                rows.push(make_row(
+                    "places",
+                    "Delegation & Memory",
+                    "Bound Places (places)",
+                    "Place IDs scoped to this bot (empty = inherit / unrestricted)",
+                    V::List(places),
+                    SettingTier::Advanced,
+                    Some(ApplyMode::Live),
+                ));
+            }
+            rows.push(make_row(
+                "soul.open_souls",
+                "Delegation & Memory",
+                "Manage Souls, Grants & Delegations (/souls)",
+                "Open the Souls panel for bot creation, owner grants, and inter-bot delegations",
+                V::Action("Open /souls".to_owned()),
+                SettingTier::Primary,
+                None,
+            ));
+            rows
         }
+        SettingsTab::Model => {
+            let mut rows = schema_rows_for_tab(tab, ctx);
+            if ctx.scope.extra_soul_id().is_some() {
+                let has_any_override = is_soul_override(ctx.soul_raw, "model.provider")
+                    || is_soul_override(ctx.soul_raw, "model.model")
+                    || is_soul_override(ctx.soul_raw, "model.reasoning_effort")
+                    || is_soul_override(ctx.soul_raw, "model.temperature")
+                    || is_soul_override(ctx.soul_raw, "model.daily_token_budget")
+                    || is_soul_override(ctx.soul_raw, "model.max_output_tokens");
+                rows.push(make_row(
+                    "model.reset_inherit",
+                    "Provider & Model",
+                    "Reset Model Pin to Inherit Global",
+                    format!(
+                        "Clear per-bot model/provider overrides and inherit Global ({})",
+                        ctx.global_cfg.model.model
+                    ),
+                    V::Action(if has_any_override {
+                        "Reset to Inherit".to_owned()
+                    } else {
+                        "Already Inherited".to_owned()
+                    }),
+                    SettingTier::Primary,
+                    Some(ApplyMode::Live),
+                ));
+            }
+            rows
+        }
+        SettingsTab::Valve => schema_rows_for_tab(tab, ctx),
         SettingsTab::Rbac => {
             let mut out = Vec::new();
             let rbac = ctx.cfg.rbac.as_ref();
@@ -1112,7 +1414,11 @@ fn build_tab_rows_unfiltered(tab: SettingsTab, ctx: &RowsCtx<'_>) -> Vec<Setting
                         format!("rbac.role.{name}"),
                         "Fallback & Roles",
                         format!("role {name}"),
-                        format!("allow=[{}] deny=[{}]", role.allow.join(","), role.deny.join(",")),
+                        format!(
+                            "allow=[{}] deny=[{}]",
+                            role.allow.join(","),
+                            role.deny.join(",")
+                        ),
                         V::Action(format!(
                             "base={} approval={} allow={} deny={}",
                             role.base.as_str(),
@@ -1169,7 +1475,11 @@ fn build_tab_rows_unfiltered(tab: SettingsTab, ctx: &RowsCtx<'_>) -> Vec<Setting
                         "Places & Bases",
                         format!("place {}", place.as_str()),
                         "Per-place narrowing: allow / deny capability patterns",
-                        V::Action(format!("allow={} deny={}", rule.allow.len(), rule.deny.len())),
+                        V::Action(format!(
+                            "allow={} deny={}",
+                            rule.allow.len(),
+                            rule.deny.len()
+                        )),
                         SettingTier::Advanced,
                         Some(ApplyMode::Live),
                     ));
@@ -1262,59 +1572,148 @@ fn build_tab_rows_unfiltered(tab: SettingsTab, ctx: &RowsCtx<'_>) -> Vec<Setting
             }
             out
         }
-        SettingsTab::Plugins => ctx
-            .plugins
-            .iter()
-            .map(|p| {
-                let kind_badge = match p.kind {
-                    PluginKind::Adapter => "[Adapter]",
-                    PluginKind::Capability => "[Capabilities]",
-                };
-                let exp_badge = if p.tier == PluginTier::Experimental {
-                    " [Experimental]"
-                } else {
-                    ""
-                };
-                let status_label = if !p.installed {
-                    "available (press i to install)".to_owned()
-                } else {
-                    format!("{} {} (enabled={})", p.state.dot_glyph(), p.state.label(), p.enabled)
-                };
-                let preset_desc = ctx
-                    .schema
-                    .plugin_presets
-                    .iter()
-                    .find(|pr| pr.id == p.id)
-                    .map(|pr| pr.description.as_str());
-                let desc = match preset_desc {
-                    Some(d) => {
-                        format!("{d} · Space: Start/Stop · Enter: Details & TOML · i: Install · d: Remove")
-                    }
-                    None => {
-                        "Space: Start/Stop · Enter: Details & TOML · i: Install · d: Remove"
-                            .to_owned()
-                    }
-                };
-                // Configured plugins are always Primary; uninstalled Experimental presets are Advanced.
-                let tier = if p.installed || p.tier == PluginTier::Production {
-                    SettingTier::Primary
-                } else {
-                    SettingTier::Advanced
-                };
-                make_row(
-                    format!("plugin.{}", p.id),
-                    "Configured & Catalog",
-                    format!("{}{} {}", friendly_plugin(&p.id).format_inline(), exp_badge, kind_badge),
-                    desc,
-                    V::Action(status_label),
-                    tier,
+        SettingsTab::Plugins => {
+            if ctx.scope.extra_soul_id().is_some() {
+                let mut rows: Vec<SettingRow> = Vec::new();
+                let explicit_arr: Option<Vec<String>> = ctx
+                    .soul_raw
+                    .and_then(|r| r.get("plugins"))
+                    .and_then(JsonValue::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(JsonValue::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    });
+                for p in ctx.plugins.iter().filter(|p| p.installed) {
+                    let kind_badge = match p.kind {
+                        PluginKind::Adapter => "[Adapter]",
+                        PluginKind::Capability => "[Capabilities]",
+                    };
+                    let enabled_for_soul = if let Some(arr) = &explicit_arr {
+                        arr.iter().any(|id| id == &p.id)
+                    } else {
+                        p.enabled
+                    };
+                    rows.push(make_row(
+                        format!("soul_plugin.{}", p.id),
+                        "Soul Channels & Plugins",
+                        format!("{} {}", friendly_plugin(&p.id).format_inline(), kind_badge),
+                        format!(
+                            "Toggle whether '{}' runs for this bot (status: {})",
+                            p.id,
+                            p.state.label()
+                        ),
+                        V::Bool(enabled_for_soul),
+                        SettingTier::Primary,
+                        Some(ApplyMode::Live),
+                    ));
+                }
+                if rows.is_empty() {
+                    rows.push(make_row(
+                        "soul_plugin.open_global",
+                        "Soul Channels & Plugins",
+                        "No plugins installed globally yet",
+                        "Switch to Global (Gateway) -> Plugins or press m for Marketplace to install plugins",
+                        V::Action("Open Marketplace".to_owned()),
+                        SettingTier::Primary,
+                        None,
+                    ));
+                }
+                rows.push(make_row(
+                    "secrets.add_env",
+                    "Plugin [env] Secrets",
+                    "[ + Add / Update Per-Bot [env] Secret ]",
+                    "Write masked per-bot plugin secret via secrets.set (0600)",
+                    V::Action("Add Key".to_owned()),
+                    SettingTier::Primary,
                     Some(ApplyMode::Live),
-                )
-            })
-            .collect(),
+                ));
+                for env_key in &ctx.secrets.env_keys {
+                    rows.push(make_row(
+                        format!("secrets.env.{env_key}"),
+                        "Plugin [env] Secrets",
+                        format!("[env] {env_key}"),
+                        "Press Enter to set/rotate per-bot secret, d to unset",
+                        V::MaskedSecret { is_set: true },
+                        SettingTier::Primary,
+                        Some(ApplyMode::Live),
+                    ));
+                }
+                rows
+            } else {
+                ctx.plugins
+                    .iter()
+                    .map(|p| {
+                        let kind_badge = match p.kind {
+                            PluginKind::Adapter => "[Adapter]",
+                            PluginKind::Capability => "[Capabilities]",
+                        };
+                        let exp_badge = if p.tier == PluginTier::Experimental {
+                            " [Experimental]"
+                        } else {
+                            ""
+                        };
+                        let status_label = if !p.installed {
+                            "available (press i to install)".to_owned()
+                        } else {
+                            format!(
+                                "{} {} (enabled={})",
+                                p.state.dot_glyph(),
+                                p.state.label(),
+                                p.enabled
+                            )
+                        };
+                        let preset_desc = ctx
+                            .schema
+                            .plugin_presets
+                            .iter()
+                            .find(|pr| pr.id == p.id)
+                            .map(|pr| pr.description.as_str());
+                        let desc = match preset_desc {
+                            Some(d) => {
+                                format!("{d} · Space: Start/Stop · Enter: Details & TOML · i: Install · d: Remove")
+                            }
+                            None => {
+                                "Space: Start/Stop · Enter: Details & TOML · i: Install · d: Remove"
+                                    .to_owned()
+                            }
+                        };
+                        // Configured plugins are always Primary; uninstalled Experimental presets are Advanced.
+                        let tier = if p.installed || p.tier == PluginTier::Production {
+                            SettingTier::Primary
+                        } else {
+                            SettingTier::Advanced
+                        };
+                        make_row(
+                            format!("plugin.{}", p.id),
+                            "Configured & Catalog",
+                            format!("{}{} {}", friendly_plugin(&p.id).format_inline(), exp_badge, kind_badge),
+                            desc,
+                            V::Action(status_label),
+                            tier,
+                            Some(ApplyMode::Live),
+                        )
+                    })
+                    .collect()
+            }
+        }
         SettingsTab::Runtime => {
             let mut rows = schema_rows_for_tab(SettingsTab::Runtime, ctx);
+            let update_val = match ctx.available_update {
+                Some(u) => format!("{} available (run 'mono update')", u.version),
+                None => format!("Up to date (v{})", env!("CARGO_PKG_VERSION")),
+            };
             rows.extend([
+                make_row(
+                    "app.update",
+                    "Resolved Paths",
+                    "MonoHarness Version & Update",
+                    "Current TUI/CLI release check (run `mono update` in terminal to upgrade)",
+                    V::ReadOnly(update_val),
+                    SettingTier::Primary,
+                    None,
+                ),
                 make_row(
                     "paths.config",
                     "Resolved Paths",
@@ -1367,6 +1766,10 @@ pub fn build_settings_rows(
         &RowsCtx {
             prefs,
             cfg,
+            global_cfg: cfg,
+            scope: &SettingsScope::Global,
+            soul_raw: None,
+            available_update: None,
             paths,
             secrets,
             plugins,
@@ -1414,9 +1817,10 @@ pub fn build_settings_rows_with(
     }
 
     let q = q_trimmed.to_ascii_lowercase();
-    let mut tabs = Vec::with_capacity(SettingsTab::ALL.len());
+    let scope_tabs = SettingsTab::tabs_for_scope(ctx.scope);
+    let mut tabs = Vec::with_capacity(scope_tabs.len());
     tabs.push(tab);
-    for &t in &SettingsTab::ALL {
+    for &t in scope_tabs {
         if t != tab {
             tabs.push(t);
         }

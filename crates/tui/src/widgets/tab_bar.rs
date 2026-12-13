@@ -93,6 +93,29 @@ pub fn render_tab_bar(
     palette: &ThemePalette,
     hitmap: &mut HitMap,
 ) {
+    render_tab_bar_with_target(area, buf, bar, palette, hitmap, HitTarget::Tab);
+}
+
+/// Renders a scope selector bar (`[ Global (Gateway) ] | [ Bot: Mono ] ...`) onto `area`
+/// and records [`HitTarget::ScopeTab`] rectangles for every visible enabled scope tab.
+pub fn render_scope_bar(
+    area: Rect,
+    buf: &mut Buffer,
+    bar: &TabBar,
+    palette: &ThemePalette,
+    hitmap: &mut HitMap,
+) {
+    render_tab_bar_with_target(area, buf, bar, palette, hitmap, HitTarget::ScopeTab);
+}
+
+fn render_tab_bar_with_target(
+    area: Rect,
+    buf: &mut Buffer,
+    bar: &TabBar,
+    palette: &ThemePalette,
+    hitmap: &mut HitMap,
+    make_target: fn(usize) -> HitTarget,
+) {
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -134,6 +157,7 @@ pub fn render_tab_bar(
             false,
             palette,
             hitmap,
+            make_target,
         );
         return;
     }
@@ -149,6 +173,7 @@ pub fn render_tab_bar(
             false,
             palette,
             hitmap,
+            make_target,
         );
         return;
     }
@@ -164,6 +189,7 @@ pub fn render_tab_bar(
             false,
             palette,
             hitmap,
+            make_target,
         );
         return;
     }
@@ -207,6 +233,7 @@ pub fn render_tab_bar(
         right_arrow,
         palette,
         hitmap,
+        make_target,
     );
 }
 
@@ -221,6 +248,7 @@ fn draw_slice(
     right_arrow: bool,
     palette: &ThemePalette,
     hitmap: &mut HitMap,
+    make_target: fn(usize) -> HitTarget,
 ) {
     let right_edge = area.x.saturating_add(area.width);
     let mut cur_x = area.x;
@@ -287,7 +315,7 @@ fn draw_slice(
             drawn_w,
         );
         if item.enabled {
-            hitmap.record(Rect::new(cur_x, area.y, drawn_w, 1), HitTarget::Tab(idx));
+            hitmap.record(Rect::new(cur_x, area.y, drawn_w, 1), make_target(idx));
         }
         cur_x = cur_x.saturating_add(drawn_w);
     }

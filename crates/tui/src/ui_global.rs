@@ -119,6 +119,13 @@ impl TuiAppState {
         let ctx = RowsCtx {
             prefs: &self.prefs,
             cfg: &self.gateway_cfg,
+            global_cfg: self
+                .settings
+                .global_cfg
+                .as_ref()
+                .unwrap_or(&self.gateway_cfg),
+            soul_raw: self.settings.scoped_soul_raw.as_ref(),
+            scope: &self.settings.scope,
             paths: &self.paths,
             secrets: &self.secrets_summary,
             plugins: &self.plugins,
@@ -128,6 +135,7 @@ impl TuiAppState {
             schema: &self.config_schema,
             show_advanced: true,
             config_raw: self.config_snapshot_toml.as_ref(),
+            available_update: self.available_update.as_ref(),
         };
         for (tab, row) in all_settings_rows(&ctx) {
             if matches!(row.value, crate::settings::SettingValueKind::ReadOnly(_)) {
@@ -383,12 +391,7 @@ impl TuiAppState {
             PaletteTarget::Setting { tab, id } => self.open_settings_row(tab, &id),
             PaletteTarget::Chat(id) => {
                 self.settings.close();
-                if self.chats.chats.iter().any(|c| c.id == id) {
-                    self.chats.active_chat_id = id;
-                    self.persist_chats();
-                    self.auto_scroll = true;
-                }
-                Vec::new()
+                self.select_sidebar_chat(&id).unwrap_or_default()
             }
             PaletteTarget::Effort(level) => self.apply_reasoning_effort_str(&level),
         }

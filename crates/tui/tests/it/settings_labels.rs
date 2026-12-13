@@ -257,13 +257,35 @@ fn live_config_snapshot_and_mouse_scroll_and_tab_clicks_work_cleanly() {
         "vertical wheel must advance selection"
     );
 
-    // Locate the Runtime tab in the rendered tab row and click it.
-    let tab_row = hit.settings_area.y + 2;
+    // Click the Global scope tab (row + 2), then locate Runtime in the Global tab row (row + 3).
+    let scope_row = hit.settings_area.y + 2;
+    let global_col = (hit.settings_area.x..hit.settings_area.right())
+        .find(|&x| {
+            matches!(
+                hitmap.hit_test(x, scope_row),
+                Some(monoharness_tui::core::hitmap::HitTarget::ScopeTab(0))
+            )
+        })
+        .expect("Global scope tab hit rect");
+    let _ = state.handle_settings_mouse(mouse_click(global_col, scope_row), &hitmap);
+    assert!(state.settings.scope.is_global());
+
+    harness.draw_with(|area, buf| {
+        hit.clear();
+        hitmap.clear();
+        state.render_settings_overlay_with_hitmap(area, buf, &palette, &mut hit, &mut hitmap);
+    });
+    let runtime_idx = state
+        .current_scope_tabs()
+        .iter()
+        .position(|&t| t == SettingsTab::Runtime)
+        .expect("Runtime in Global tabs");
+    let tab_row = hit.settings_area.y + 3;
     let runtime_col = (hit.settings_area.x..hit.settings_area.right())
         .find(|&x| {
             matches!(
                 hitmap.hit_test(x, tab_row),
-                Some(monoharness_tui::core::hitmap::HitTarget::Tab(7))
+                Some(monoharness_tui::core::hitmap::HitTarget::Tab(idx)) if *idx == runtime_idx
             )
         })
         .expect("Runtime tab hit rect");
@@ -282,6 +304,9 @@ fn every_config_key_has_a_settings_row_editor_or_documented_exclusion() {
     let ctx = RowsCtx {
         prefs: &state.prefs,
         cfg: &state.gateway_cfg,
+        global_cfg: &state.gateway_cfg,
+        soul_raw: None,
+        scope: &state.settings.scope,
         paths: &state.paths,
         secrets: &state.secrets_summary,
         plugins: &state.plugins,
@@ -291,6 +316,7 @@ fn every_config_key_has_a_settings_row_editor_or_documented_exclusion() {
         schema: &state.config_schema,
         show_advanced: true,
         config_raw: state.config_snapshot_toml.as_ref(),
+        available_update: None,
     };
     let row_ids: Vec<String> = all_settings_rows(&ctx)
         .into_iter()
@@ -512,6 +538,15 @@ fn two_tier_primary_advanced_toggle_and_plugin_tiers_work_via_keyboard_and_mouse
         );
     }
 
+    let _ = state.open_settings_at(SettingsTab::Model);
+    let _ = state.switch_settings_scope(monoharness_tui::settings::SettingsScope::Global);
+    let model_adv: Vec<String> = state
+        .visible_settings_rows()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert!(model_adv.contains(&"embed.dim_d".to_owned()));
+
     state.open_settings_at(SettingsTab::SoulBrain);
     let soul_adv: Vec<String> = state
         .visible_settings_rows()
@@ -519,7 +554,6 @@ fn two_tier_primary_advanced_toggle_and_plugin_tiers_work_via_keyboard_and_mouse
         .map(|r| r.id)
         .collect();
     assert!(soul_adv.contains(&"soul.seed".to_owned()));
-    assert!(soul_adv.contains(&"embed.dim_d".to_owned()));
 
     // 6. Clicking the rendered "[Show Advanced: ON (a)]" button toggles it back OFF.
     let palette = ThemePalette::for_preset_with_no_color(ThemePreset::Titanium, true);
@@ -586,7 +620,7 @@ fn slash_search_and_ctrl_k_palette_auto_reveal_advanced_settings_and_render_appl
     // 2. With Show Advanced OFF, pressing '/' and typing 'seed' reveals soul.seed tagged [Advanced],
     //    and Esc restores clean Primary view.
     state.settings.show_advanced = false;
-    state.open_settings_at(SettingsTab::Appearance);
+    state.open_settings_at(SettingsTab::Valve);
     state.handle_key_event(key_press(KeyCode::Char('/'), KeyModifiers::NONE));
     for c in "seed".chars() {
         state.handle_key_event(key_press(KeyCode::Char(c), KeyModifiers::NONE));

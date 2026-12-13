@@ -82,7 +82,7 @@ pub use render::{render_app, render_scrollbar, render_to_buffer, scroll_window};
 pub use runtime::{TerminalGuard, TuiLaunchOptions, run_tui, run_tui_with_provider};
 pub use settings::{
     InlineEditState, InlineEditTarget, PluginDetailState, PluginUiEntry, PluginUiState,
-    SecretsUiSummary, SettingRow, SettingValueKind, SettingsModalState, SettingsTab,
+    SecretsUiSummary, SettingRow, SettingValueKind, SettingsModalState, SettingsScope, SettingsTab,
     SetupWizardState, WizardStep, build_settings_rows,
 };
 pub use state::{

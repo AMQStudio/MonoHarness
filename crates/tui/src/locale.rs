@@ -142,11 +142,7 @@ impl UiLocale {
     pub fn new(raw: &str) -> Self {
         let tag = normalize_tag(raw);
         Self {
-            tag: if tag.is_empty() {
-                "en".to_owned()
-            } else {
-                tag
-            },
+            tag: if tag.is_empty() { "en".to_owned() } else { tag },
         }
     }
 
@@ -184,10 +180,7 @@ impl UiLocale {
     /// LC_ALL, then LC_MESSAGES, then LANG (first non-blank wins) and
     /// keeps the full normalized tag.
     #[must_use]
-    pub fn resolve(
-        setting: &LanguageSetting,
-        lookup: impl Fn(&str) -> Option<String>,
-    ) -> Self {
+    pub fn resolve(setting: &LanguageSetting, lookup: impl Fn(&str) -> Option<String>) -> Self {
         match setting {
             LanguageSetting::Id => Self::id(),
             LanguageSetting::En => Self::en(),
@@ -245,7 +238,20 @@ pub struct UiStrings {
     pub due_overdue_word: String,
     /// Relative due word for tomorrow.
     pub due_tomorrow_word: String,
+    /// Sidebar `+ New Chat` label.
+    pub sidebar_new_chat: String,
+    /// Sidebar `+ New Bot` label.
+    pub sidebar_new_bot: String,
+    /// Sidebar `PLUGINS` heading.
+    pub sidebar_plugins: String,
+    /// Sidebar subheader for chats with pending attention/reminders.
+    pub sidebar_needs_attention: String,
+    /// Settings inherited-from-global badge.
+    pub settings_inherited_from_global: String,
+    /// Settings per-bot override badge.
+    pub settings_override: String,
     due_days_left_tpl: String,
+    update_available_banner_tpl: String,
     cannot_reach_owner_tpl: String,
     boot_hint_key_tpl: String,
     boot_hint_plain: String,
@@ -298,11 +304,19 @@ impl UiStrings {
     }
 
     /// "Mono lock last taken by pid {pid} (link: {link})".
+    /// "Mono lock last taken by pid {pid} (link: {link})".
     #[must_use]
     pub fn doctor_lock_last(&self, pid: u32, link: &str) -> String {
         self.doctor_lock_last_tpl
             .replace("{pid}", &pid.to_string())
             .replace("{link}", link)
+    }
+
+    /// "↑ {version} available (mono update)".
+    #[must_use]
+    pub fn update_available_banner(&self, version: &str) -> String {
+        self.update_available_banner_tpl
+            .replace("{version}", version)
     }
 }
 
@@ -311,7 +325,7 @@ const ID_SRC: &str = include_str!("../locales/id.toml");
 
 /// Catalog keys every locale file must provide (parity-tested).
 #[cfg(test)]
-const REQUIRED_KEYS: [&str; 22] = [
+const REQUIRED_KEYS: [&str; 29] = [
     "mono_not_running",
     "connection_lost",
     "doctor_no_lock_holder",
@@ -334,6 +348,13 @@ const REQUIRED_KEYS: [&str; 22] = [
     "due_overdue_word",
     "due_tomorrow_word",
     "due_days_left",
+    "sidebar_new_chat",
+    "sidebar_new_bot",
+    "sidebar_plugins",
+    "sidebar_needs_attention",
+    "settings_inherited_from_global",
+    "settings_override",
+    "update_available_banner",
 ];
 
 type LocaleMap = std::collections::BTreeMap<String, String>;
@@ -373,7 +394,14 @@ fn build_strings(primary: Option<&LocaleMap>, fallback: Option<&LocaleMap>) -> U
         promises_footer: get("promises_footer"),
         due_overdue_word: get("due_overdue_word"),
         due_tomorrow_word: get("due_tomorrow_word"),
+        sidebar_new_chat: get("sidebar_new_chat"),
+        sidebar_new_bot: get("sidebar_new_bot"),
+        sidebar_plugins: get("sidebar_plugins"),
+        sidebar_needs_attention: get("sidebar_needs_attention"),
+        settings_inherited_from_global: get("settings_inherited_from_global"),
+        settings_override: get("settings_override"),
         due_days_left_tpl: get("due_days_left"),
+        update_available_banner_tpl: get("update_available_banner"),
         cannot_reach_owner_tpl: get("cannot_reach_owner"),
         boot_hint_key_tpl: get("boot_hint_key"),
         boot_hint_plain: get("boot_hint_plain"),
@@ -493,24 +521,15 @@ mod tests {
             UiLocale::new("en")
         );
         assert_eq!(
-            UiLocale::resolve(
-                &LanguageSetting::parse("ZH_tw"),
-                lookup(&[])
-            ),
+            UiLocale::resolve(&LanguageSetting::parse("ZH_tw"), lookup(&[])),
             UiLocale::new("zh-tw")
         );
         assert_eq!(
-            UiLocale::resolve(
-                &LanguageSetting::Auto,
-                lookup(&[("LANG", "id_ID.UTF-8")])
-            ),
+            UiLocale::resolve(&LanguageSetting::Auto, lookup(&[("LANG", "id_ID.UTF-8")])),
             UiLocale::new("id-id")
         );
         assert_eq!(
-            UiLocale::resolve(
-                &LanguageSetting::Auto,
-                lookup(&[("LANG", "zh_CN.UTF-8")])
-            ),
+            UiLocale::resolve(&LanguageSetting::Auto, lookup(&[("LANG", "zh_CN.UTF-8")])),
             UiLocale::new("zh-cn")
         );
         assert_eq!(

@@ -244,15 +244,19 @@ impl TuiAppState {
         let source_id = menu.chat_id.clone();
         let previous_active = self.chats.active_chat_id.clone();
         let fork_title = format!("{} (fork)", menu.title);
-        let new_id = self.chats.create_chat(Some(&fork_title)).id.clone();
-        let source_messages = self
+        let (source_messages, source_soul_id) = self
             .chats
             .chats
             .iter()
             .find(|c| c.id == source_id)
-            .map_or_else(Vec::new, |c| c.messages.clone());
+            .map_or_else(
+                || (Vec::new(), None),
+                |c| (c.messages.clone(), c.soul_id.clone()),
+            );
+        let new_id = self.chats.create_chat(Some(&fork_title)).id.clone();
         if let Some(entry) = self.chats.chats.iter_mut().find(|c| c.id == new_id) {
             entry.messages = source_messages;
+            entry.soul_id = source_soul_id;
         }
         let source_timeline = self.timelines.get(&source_id).cloned().unwrap_or_default();
         self.timelines.insert(new_id, source_timeline);

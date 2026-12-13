@@ -1618,7 +1618,7 @@ fn sidebar_promise_badges_spinner_and_ack() {
     state.turn.begin(&state.chats.chats[1].id.clone());
     let (text, _) = render_sidebar_probe(&state);
     assert!(
-        text.contains("Perlu perhatian"),
+        text.contains("Needs attention"),
         "fired group header:\n{text}"
     );
     assert!(text.contains('●'), "fired badges rendered:\n{text}");

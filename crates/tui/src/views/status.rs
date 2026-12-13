@@ -13,6 +13,7 @@ pub struct StatusView {
     pub selected_soul_id: Option<String>,
     /// `hosting` or `attached` (set by the state from the client kind).
     pub link: String,
+    pub available_update: Option<crate::client::UpdateNotice>,
     pub nav: Nav,
 }
 
@@ -74,6 +75,17 @@ impl StatusView {
             ));
             rows.push(kv("data dir", s(v, "/data_dir")));
             rows.push(kv("lock", s(v, "/lock_path")));
+            if let Some(upd) = &self.available_update {
+                rows.push(Row::new(
+                    format!(
+                        "  {:<12} {} available (current {}, run `monoharness update`)",
+                        "update",
+                        upd.version,
+                        env!("CARGO_PKG_VERSION")
+                    ),
+                    Tone::Warn,
+                ));
+            }
             rows.push(Row::new("Model", Tone::Head));
             rows.push(kv("provider", s(v, "/provider")));
             rows.push(kv("model", s(v, "/model")));
