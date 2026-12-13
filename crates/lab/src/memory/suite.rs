@@ -1562,7 +1562,7 @@ const HEAD_TO_HEAD_PARITY_DEVIATIONS: [&str; 5] = [
     "Mem0 cannot set custom HTTP headers or reasoning_effort natively; metering proxy enforces model/effort/session headers for all participants (R-56).",
     "Mem0 ingestion uses infer=False (raw store + FAISS ranking): the free profile model's extraction pass stored zero memories over a 400-turn ingest (measured 2026-12-13); LAB_MEM0_INFER=1 re-enables extraction.",
     "Graphiti structured extraction is routed through chat completions (json_object) instead of the Responses API, which the metering proxy does not serve; reasoning_effort is not emitted by its generic client (R-56).",
-    "Letta reported as gap (Decision 6 Option C) after attempting full-support paths 2026-12-13: Docker unavailable, letta-server pip package is an empty placeholder, Letta Code local backend catalog-locks model handles; never substituted.",
+    "Letta runs the ADE 0.16.0 server via Podman (rootful; rootless user namespaces are blocked under WSL2) with sqlite archival storage; ingestion is one transcript message per conversation instead of per-turn sends.",
     "MonoHarness answers through its core renderer (phase 0 prompt); framework adapters answer through the shared template over recalled context.",
 ];
 
