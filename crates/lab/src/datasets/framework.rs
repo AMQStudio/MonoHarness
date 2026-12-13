@@ -1321,9 +1321,8 @@ fn collect_new_store_events(
 /// Registers an item's declared capabilities exactly as a chat body declares them, so the
 /// rendered prompt advertises what the soul may dispatch.
 fn register_item_capabilities(core: &mut Core<MemStore>, item: &ExternalItem) {
-    if item.capabilities.is_empty() {
-        return;
-    }
+    // NOTE: no early return on empty item.capabilities — the speak aliases
+    // below must still register for raw-converter items (e.g. LoCoMo).
     let members: Vec<monoharness_protocol::ActorId> = item
         .probes
         .iter()
@@ -1338,6 +1337,52 @@ fn register_item_capabilities(core: &mut Core<MemStore>, item: &ExternalItem) {
     for descriptor in &item.capabilities {
         core.register_capability_item(CapabilityCatalogEntry {
             descriptor: descriptor.clone(),
+            is_static_core: true,
+            owner_signed: true,
+            active: true,
+            audience: audience.clone(),
+            embedding: None,
+        });
+    }
+    // Speak alias: live models routinely answer with the production
+    // `chat.speak` id even when the item only registers the harness-local
+    // `a.speak` (or no speak cap at all, e.g. raw converters). Register both
+    // ids at every probe place so either act spelling dispatches; capture is
+    // capability-agnostic. Without this, live-model replies are dropped at
+    // plan validation and every probe scores as silent.
+    let mut speak_places: Vec<monoharness_protocol::PlaceId> = Vec::new();
+    for probe in &item.probes {
+        if !speak_places.contains(&probe.percept.place) {
+            speak_places.push(probe.percept.place.clone());
+        }
+    }
+    for id in ["a.speak", "chat.speak"] {
+        let already = item
+            .capabilities
+            .iter()
+            .any(|c| c.id.as_str() == id && c.places == speak_places);
+        if already {
+            continue;
+        }
+        core.register_capability_item(CapabilityCatalogEntry {
+            descriptor: monoharness_protocol::CapabilityDescriptor {
+                id: monoharness_protocol::CapabilityId::new(id),
+                description:
+                    "Answer the question in the conversation, using only what you remember."
+                        .to_owned(),
+                places: speak_places.clone(),
+                flags: monoharness_protocol::CapabilityFlags {
+                    communicative: true,
+                    identity_changing: false,
+                    irreversible: false,
+                    ..monoharness_protocol::CapabilityFlags::default()
+                },
+                typical_latency_ms: 1,
+                capability_schema_hash: monoharness_protocol::CapabilitySchemaHash::new(format!(
+                    "sha256:cap-{id}"
+                )),
+                sensed_effect: None,
+            },
             is_static_core: true,
             owner_signed: true,
             active: true,
@@ -1465,95 +1510,96 @@ fn drive_model_effects(
                         && fail.class == ProviderFailureClass::InvalidOutput
                         && fail.detail.contains("EOF while parsing")
                         && !guard.budget_exhausted()
-                        && !guard.max_tokens.is_some_and(|limit| guard.tokens_used >= limit)
+                        && !guard
+                            .max_tokens
+                            .is_some_and(|limit| guard.tokens_used >= limit)
                     {
                         invoke_res = provider.invoke(&req);
                     }
-                    let (inp, call_in, call_out, _call_cached, _call_reasoning) =
-                        match invoke_res {
-                            Ok(ok) => {
-                                let usage = ok.record.usage;
-                                let (tin, tout, treas, tcached) = if ctx.is_silent_history {
-                                    (0, 0, None, None)
-                                } else {
-                                    usage.map_or((0, 0, None, None), |u| {
-                                        (
-                                            u.input_tokens,
-                                            u.output_tokens,
-                                            u.reasoning_tokens,
-                                            u.cached_tokens,
-                                        )
-                                    })
-                                };
-                                if !ctx.is_silent_history {
-                                    ctx.model_latencies_ms.push(ok.record.latency_ms);
-                                }
-                                ctx.transcript_events.push(TranscriptRecord::ModelCall {
-                                    phase: ctx.phase.to_owned(),
-                                    turn_or_probe_id: ctx.turn_or_probe_id.to_owned(),
-                                    purpose: purpose_lbl.to_owned(),
-                                    model: ok.record.model.clone(),
-                                    system_prompt: system_prompt.clone(),
-                                    user_prompt: prompt.clone(),
-                                    raw_response: Some(ok.raw_text.clone()),
-                                    tokens_in: tin,
-                                    tokens_out: tout,
-                                    cached_tokens: tcached,
-                                    session_id: Some(ctx.session_id.to_owned()),
-                                    reasoning_tokens: treas,
-                                    latency_ms: ok.record.latency_ms,
-                                    outcome: "success".to_owned(),
-                                    error_detail: None,
-                                    strict_schema: Some(ok.record.strict_schema),
-                                    failure_field: None,
-                                    failure_reason: None,
-                                });
-                                let inp = match ok.output {
-                                    ModelOutput::ThoughtActs(parsed) => Input::ModelResult {
-                                        request_id,
-                                        acts: parsed.acts,
-                                    },
-                                    ModelOutput::Verdict(verdict) => Input::ClassifyResult {
-                                        request_id,
-                                        verdict,
-                                    },
-                                };
-                                (inp, tin, tout, tcached, treas)
+                    let (inp, call_in, call_out, _call_cached, _call_reasoning) = match invoke_res {
+                        Ok(ok) => {
+                            let usage = ok.record.usage;
+                            let (tin, tout, treas, tcached) = if ctx.is_silent_history {
+                                (0, 0, None, None)
+                            } else {
+                                usage.map_or((0, 0, None, None), |u| {
+                                    (
+                                        u.input_tokens,
+                                        u.output_tokens,
+                                        u.reasoning_tokens,
+                                        u.cached_tokens,
+                                    )
+                                })
+                            };
+                            if !ctx.is_silent_history {
+                                ctx.model_latencies_ms.push(ok.record.latency_ms);
                             }
-                            Err(fail) => {
-                                if !ctx.is_silent_history {
-                                    ctx.model_latencies_ms.push(fail.record.latency_ms);
-                                    ctx.failed_items.push(FailedItemRecord {
-                                        item_id: ctx.item_id.to_owned(),
-                                        probe_id: ctx.probe_id.to_owned(),
-                                        stage: "soul_model".to_owned(),
-                                        reason: fail.to_string(),
-                                    });
-                                }
-                                let fmt_rec = fail.output_format_record();
-                                ctx.transcript_events.push(TranscriptRecord::ModelCall {
-                                    phase: ctx.phase.to_owned(),
-                                    turn_or_probe_id: ctx.turn_or_probe_id.to_owned(),
-                                    purpose: purpose_lbl.to_owned(),
-                                    model: fail.record.model.clone(),
-                                    system_prompt: system_prompt.clone(),
-                                    user_prompt: prompt.clone(),
-                                    raw_response: None,
-                                    tokens_in: 0,
-                                    tokens_out: 0,
-                                    cached_tokens: None,
-                                    session_id: Some(ctx.session_id.to_owned()),
-                                    reasoning_tokens: None,
-                                    latency_ms: fail.record.latency_ms,
-                                    outcome: format!("failed:{}", fail.class),
-                                    error_detail: Some(fail.detail.clone()),
-                                    strict_schema: Some(fail.record.strict_schema),
-                                    failure_field: fmt_rec.as_ref().map(|r| r.field.clone()),
-                                    failure_reason: fmt_rec.as_ref().map(|r| r.reason.clone()),
+                            ctx.transcript_events.push(TranscriptRecord::ModelCall {
+                                phase: ctx.phase.to_owned(),
+                                turn_or_probe_id: ctx.turn_or_probe_id.to_owned(),
+                                purpose: purpose_lbl.to_owned(),
+                                model: ok.record.model.clone(),
+                                system_prompt: system_prompt.clone(),
+                                user_prompt: prompt.clone(),
+                                raw_response: Some(ok.raw_text.clone()),
+                                tokens_in: tin,
+                                tokens_out: tout,
+                                cached_tokens: tcached,
+                                session_id: Some(ctx.session_id.to_owned()),
+                                reasoning_tokens: treas,
+                                latency_ms: ok.record.latency_ms,
+                                outcome: "success".to_owned(),
+                                error_detail: None,
+                                strict_schema: Some(ok.record.strict_schema),
+                                failure_field: None,
+                                failure_reason: None,
+                            });
+                            let inp = match ok.output {
+                                ModelOutput::ThoughtActs(parsed) => Input::ModelResult {
+                                    request_id,
+                                    acts: parsed.acts,
+                                },
+                                ModelOutput::Verdict(verdict) => Input::ClassifyResult {
+                                    request_id,
+                                    verdict,
+                                },
+                            };
+                            (inp, tin, tout, tcached, treas)
+                        }
+                        Err(fail) => {
+                            if !ctx.is_silent_history {
+                                ctx.model_latencies_ms.push(fail.record.latency_ms);
+                                ctx.failed_items.push(FailedItemRecord {
+                                    item_id: ctx.item_id.to_owned(),
+                                    probe_id: ctx.probe_id.to_owned(),
+                                    stage: "soul_model".to_owned(),
+                                    reason: fail.to_string(),
                                 });
-                                (fail.to_core_input(), 0, 0, None, None)
                             }
-                        };
+                            let fmt_rec = fail.output_format_record();
+                            ctx.transcript_events.push(TranscriptRecord::ModelCall {
+                                phase: ctx.phase.to_owned(),
+                                turn_or_probe_id: ctx.turn_or_probe_id.to_owned(),
+                                purpose: purpose_lbl.to_owned(),
+                                model: fail.record.model.clone(),
+                                system_prompt: system_prompt.clone(),
+                                user_prompt: prompt.clone(),
+                                raw_response: None,
+                                tokens_in: 0,
+                                tokens_out: 0,
+                                cached_tokens: None,
+                                session_id: Some(ctx.session_id.to_owned()),
+                                reasoning_tokens: None,
+                                latency_ms: fail.record.latency_ms,
+                                outcome: format!("failed:{}", fail.class),
+                                error_detail: Some(fail.detail.clone()),
+                                strict_schema: Some(fail.record.strict_schema),
+                                failure_field: fmt_rec.as_ref().map(|r| r.field.clone()),
+                                failure_reason: fmt_rec.as_ref().map(|r| r.reason.clone()),
+                            });
+                            (fail.to_core_input(), 0, 0, None, None)
+                        }
+                    };
                     tokens_in = tokens_in.saturating_add(call_in);
                     tokens_out = tokens_out.saturating_add(call_out);
                     let call_toks = call_in.saturating_add(call_out);
