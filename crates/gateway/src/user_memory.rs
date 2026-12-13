@@ -77,6 +77,25 @@ impl UserMemoryStore {
     /// Current facts for `persons` in `categories`: keyed facts keep only the
     /// latest value; keyless facts are all retained (chronological, capped).
     pub fn facts_for(&self, persons: &[String], categories: &[String]) -> Vec<UserFact> {
+        self.collect_facts(Some(persons), Some(categories), Some(50))
+    }
+
+    /// All current facts, optionally filtered by `person_id` and `categories`.
+    pub fn all_facts(
+        &self,
+        person_id: Option<&str>,
+        categories: Option<&[String]>,
+    ) -> Vec<UserFact> {
+        let persons_owned: Option<Vec<String>> = person_id.map(|p| vec![p.to_owned()]);
+        self.collect_facts(persons_owned.as_deref(), categories, None)
+    }
+
+    fn collect_facts(
+        &self,
+        persons: Option<&[String]>,
+        categories: Option<&[String]>,
+        cap: Option<usize>,
+    ) -> Vec<UserFact> {
         let Ok(store) = self.inner.lock() else {
             return Vec::new();
         };
@@ -86,11 +105,19 @@ impl UserMemoryStore {
         let mut keyed: BTreeMap<(String, String, String), UserFact> = BTreeMap::new();
         let mut keyless: Vec<UserFact> = Vec::new();
         for ev in events {
+            if ev.kind != EventKind::ActorFacts {
+                continue;
+            }
             let Ok(fact) = serde_json::from_slice::<UserFact>(ev.payload.as_bytes()) else {
                 continue;
             };
-            if !persons.iter().any(|p| p == &fact.person_id)
-                || !categories.iter().any(|c| c == &fact.category)
+            if let Some(p) = persons
+                && !p.iter().any(|id| id == &fact.person_id)
+            {
+                continue;
+            }
+            if let Some(c) = categories
+                && !c.iter().any(|cat| cat == &fact.category)
             {
                 continue;
             }
@@ -107,10 +134,45 @@ impl UserMemoryStore {
         let mut out: Vec<UserFact> = keyed.into_values().collect();
         out.extend(keyless);
         out.sort_by_key(|f| f.created_ms);
-        if out.len() > 50 {
-            out = out.split_off(out.len() - 50);
+        if let Some(limit) = cap
+            && out.len() > limit
+        {
+            out = out.split_off(out.len() - limit);
         }
         out
+    }
+
+    /// Distinct actor ids present in the shared user-memory store.
+    pub fn list_actors(&self) -> Result<Vec<ActorId>, String> {
+        let store = self.inner.lock().map_err(|e| e.to_string())?;
+        store.store_actors().map_err(|e| e.to_string())
+    }
+
+    /// Erasable-event count for `actors` (`None` = all) in the shared user-memory store.
+    pub fn inventory_events(&self, actors: Option<&[ActorId]>) -> Result<u64, String> {
+        let store = self.inner.lock().map_err(|e| e.to_string())?;
+        store.inventory_events(actors).map_err(|e| e.to_string())
+    }
+
+    /// Atomically erases all shared user-memory facts matching `actors`, appends a
+    /// `HardForget` tombstone, rewrites segments/snapshots, and verifies zero raw byte residue.
+    pub fn hard_forget_actors(
+        &self,
+        actors: &[ActorId],
+        reason: &str,
+        now: Time,
+    ) -> Result<monoharness_core::HardForgetReport, String> {
+        if actors.is_empty() {
+            return Ok(monoharness_core::HardForgetReport {
+                epoch: 0,
+                erased_event_ids: Vec::new(),
+                byte_scan_clean: true,
+            });
+        }
+        let mut store = self.inner.lock().map_err(|e| e.to_string())?;
+        store
+            .hard_forget_actors(actors, reason, now)
+            .map_err(|e| e.to_string())
     }
 
     /// Renders facts as a context block for wake injection.
@@ -129,5 +191,85 @@ impl UserMemoryStore {
             ));
         }
         lines.join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hard_forget_scrubs_person_facts_with_zero_residue_and_preserves_others() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let store = UserMemoryStore::open(dir.path()).expect("open user memory");
+        store
+            .record(&UserFact {
+                person_id: "per_alice".to_owned(),
+                category: "fact".to_owned(),
+                key: Some("secret_tag".to_owned()),
+                text: "ALICE_PRIVATE_SENSITIVE_STRING_9981".to_owned(),
+                origin_soul_id: "bot-a".to_owned(),
+                source_event_id: Some(7),
+                created_ms: 1_000,
+            })
+            .expect("record alice");
+        store
+            .record(&UserFact {
+                person_id: "per_bob".to_owned(),
+                category: "preference".to_owned(),
+                key: None,
+                text: "BOB_SURVIVING_FACT_1122".to_owned(),
+                origin_soul_id: "soul".to_owned(),
+                source_event_id: None,
+                created_ms: 1_001,
+            })
+            .expect("record bob");
+
+        let actors = store.list_actors().expect("list actors");
+        assert!(actors.contains(&ActorId::new("per_alice")));
+        assert!(actors.contains(&ActorId::new("per_bob")));
+        assert_eq!(
+            store
+                .inventory_events(Some(&[ActorId::new("per_alice")]))
+                .expect("inv alice"),
+            1
+        );
+
+        let report = store
+            .hard_forget_actors(
+                &[ActorId::new("per_alice")],
+                "memory_reset:person",
+                Time::from_millis(2_000),
+            )
+            .expect("hard forget alice");
+        assert!(report.byte_scan_clean, "byte scan must be clean");
+        assert_eq!(report.erased_event_ids.len(), 1);
+        assert!(
+            store
+                .facts_for(&["per_alice".to_owned()], &["fact".to_owned()])
+                .is_empty()
+        );
+        let bob_facts = store.facts_for(&["per_bob".to_owned()], &["preference".to_owned()]);
+        assert_eq!(bob_facts.len(), 1);
+        assert_eq!(bob_facts[0].text, "BOB_SURVIVING_FACT_1122");
+
+        // Verify raw disk files under {data_dir}/user_memory contain zero residue of Alice's fact.
+        let um_dir = dir.path().join("user_memory");
+        let hits = monoharness_store::raw_byte_scan_dir(
+            &um_dir,
+            &[b"ALICE_PRIVATE_SENSITIVE_STRING_9981"],
+        )
+        .expect("byte scan");
+        assert!(hits.is_empty(), "raw disk residue found: {hits:?}");
+
+        // Reopen from disk and confirm Alice's fact never resurrects.
+        drop(store);
+        let reopened = UserMemoryStore::open(dir.path()).expect("reopen");
+        assert!(
+            reopened
+                .all_facts(Some("per_alice"), None)
+                .is_empty()
+        );
+        assert_eq!(reopened.all_facts(Some("per_bob"), None).len(), 1);
     }
 }

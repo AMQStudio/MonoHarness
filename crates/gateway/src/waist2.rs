@@ -971,8 +971,24 @@ impl BodyRouter {
     pub async fn connect_ndjson_stream<R, W>(
         &self,
         reader: R,
+        writer: W,
+        expected_body_id: Option<BodyId>,
+    ) -> Result<BodyId, BodyRpcError>
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        self.connect_ndjson_stream_for_soul(reader, writer, expected_body_id, None)
+            .await
+    }
+
+    /// Connects a bidirectional NDJSON stream and binds it to `soul_id` when specified.
+    pub async fn connect_ndjson_stream_for_soul<R, W>(
+        &self,
+        reader: R,
         mut writer: W,
         expected_body_id: Option<BodyId>,
+        soul_id: Option<String>,
     ) -> Result<BodyId, BodyRpcError>
     where
         R: AsyncRead + Unpin + Send + 'static,
@@ -1173,7 +1189,7 @@ impl BodyRouter {
                     body_id.as_str()
                 )));
             }
-            if let Some(soul) = soul_binding_of(&body_id) {
+            if let Some(soul) = soul_id.or_else(|| soul_binding_of(&body_id)) {
                 st.body_soul.insert(body_id.clone(), soul);
             }
             for place in &discover.places {

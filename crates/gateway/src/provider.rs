@@ -188,6 +188,12 @@ impl DailyBudgetTracker {
         out
     }
 
+    /// Updates the UTC daily token limit without discarding today's recorded usage.
+    pub fn set_limit(&self, daily_limit: u64) {
+        let mut st = self.state.lock_unpoisoned("daily budget lock");
+        st.daily_limit = daily_limit.max(1);
+    }
+
     /// Today's usage per `(purpose, provider, model)`.
     #[must_use]
     pub fn usage_snapshot(&self, now: Time) -> Vec<UsageRow> {
@@ -523,11 +529,42 @@ impl LiveModel {
         }
     }
 
-    /// Swaps in new routes; in-flight calls keep the provider they started with.
+    /// Swaps in new default routes and evicts stale per-soul routes; in-flight calls keep
+    /// the provider they started with. Callers rebuilding a full gateway config with live souls
+    /// should use [`Self::replace_with_souls`].
     pub fn replace(&self, routes: ModelRoutes) {
-        let mut next = LiveRoutes::from_routes(routes);
-        next.soul_routes = self.snapshot().soul_routes.clone();
+        let next = LiveRoutes::from_routes(routes);
         *self.routes.lock_unpoisoned("live model lock") = Arc::new(next);
+    }
+
+    /// Atomically swaps in new default routes and freshly derived per-soul routes (evicting
+    /// any soul whose route was not re-derived).
+    pub fn replace_with_souls(
+        &self,
+        routes: ModelRoutes,
+        soul_routes: std::collections::BTreeMap<String, ModelRoutes>,
+    ) {
+        let mut next = LiveRoutes::from_routes(routes);
+        for (sid, sr) in soul_routes {
+            next.soul_routes.insert(sid, LiveRoutes::from_routes(sr));
+        }
+        *self.routes.lock_unpoisoned("live model lock") = Arc::new(next);
+    }
+
+    /// Returns the non-default soul IDs currently registered in `soul_routes`.
+    #[must_use]
+    pub fn soul_route_ids(&self) -> Vec<String> {
+        self.snapshot().soul_routes.keys().cloned().collect()
+    }
+
+    /// Evicts any registered per-soul routes for `soul_id`.
+    pub fn remove_soul_routes(&self, soul_id: &str) {
+        let mut guard = self.routes.lock_unpoisoned("live routes lock");
+        if guard.soul_routes.contains_key(soul_id) {
+            let mut next = (**guard).clone();
+            next.soul_routes.remove(soul_id);
+            *guard = Arc::new(next);
+        }
     }
 
     fn snapshot(&self) -> Arc<LiveRoutes> {
@@ -540,10 +577,8 @@ impl LiveModel {
         self.snapshot().route(purpose).label.clone()
     }
 
-    /// Provider and model name currently used for `purpose` (the titler uses `Classify`).
-    /// Clones the current default routes as `soul_id`'s own routes (same tenant
-    /// provider credentials; the soul's model pin must already match the gateway
-    /// default — differing pins are refused at bundle creation in the runtime).
+    /// Clones the current default routes as `soul_id`'s own routes when `soul_id` inherits
+    /// the gateway default model/provider.
     pub fn register_soul_from_default(&self, soul_id: &str) {
         let mut guard = self.routes.lock_unpoisoned("live routes lock");
         let mut next = (**guard).clone();
@@ -556,6 +591,7 @@ impl LiveModel {
         *guard = Arc::new(next);
     }
 
+    /// Registers or replaces `soul_id`'s own routes (keyed by `soul_id`).
     pub fn set_soul_routes(&self, soul_id: &str, routes: ModelRoutes) {
         let mut guard = self.routes.lock_unpoisoned("live routes lock");
         let mut next = (**guard).clone();
@@ -600,8 +636,29 @@ impl LiveModel {
         clock: Arc<dyn Clock>,
         usage_tx: Option<UsageSink>,
     ) -> (Arc<dyn ModelProvider>, String) {
-        let snap = self.snapshot();
-        let r = snap.route(purpose);
+        self.metered_route_for_soul(
+            crate::souls::DEFAULT_SOUL_ID,
+            purpose,
+            budget,
+            diagnostics,
+            clock,
+            usage_tx,
+        )
+        .expect("default soul metered route always resolves")
+    }
+
+    /// Fail-closed metered route for `soul_id` (`None` when a non-default soul has no
+    /// registered route).
+    pub(crate) fn metered_route_for_soul(
+        &self,
+        soul_id: &str,
+        purpose: ModelPurpose,
+        budget: DailyBudgetTracker,
+        diagnostics: DiagnosticSink,
+        clock: Arc<dyn Clock>,
+        usage_tx: Option<UsageSink>,
+    ) -> Option<(Arc<dyn ModelProvider>, String)> {
+        let r = self.route_for_soul(soul_id, purpose)?;
         let inner = Arc::clone(
             r.provider
                 .0
@@ -617,7 +674,7 @@ impl LiveModel {
             clock,
             usage_tx,
         });
-        (metered, r.model.clone())
+        Some((metered, r.model))
     }
 }
 
@@ -790,11 +847,23 @@ impl TurnRegistry {
         self.calls.lock_unpoisoned("turn registry lock").len()
     }
 
-    /// Cancels every in-flight `Reason` model call that has not been settled yet: each one
-    /// wins its claim, gets `Input::ModelFailure { reason: "cancelled_by_owner" }` submitted
-    /// into `ingress`, and stops being awaited. Returns the cancelled request ids.
+    /// Cancels every in-flight `Reason` model call (optionally filtered to `soul_id`) that has
+    /// not been settled yet: each one wins its claim, gets
+    /// `Input::ModelFailure { reason: "cancelled_by_owner" }` submitted into `ingress`, and
+    /// stops being awaited. Returns the cancelled request ids.
     pub fn cancel_reasoning(
         &self,
+        ingress: &IngressQueue,
+        diagnostics: &DiagnosticSink,
+        now: Time,
+    ) -> Vec<EventId> {
+        self.cancel_reasoning_for_soul(None, ingress, diagnostics, now)
+    }
+
+    /// Cancels in-flight `Reason` calls belonging to `soul_id` (`None` cancels all souls).
+    pub fn cancel_reasoning_for_soul(
+        &self,
+        soul_id: Option<&str>,
         ingress: &IngressQueue,
         diagnostics: &DiagnosticSink,
         now: Time,
@@ -804,6 +873,13 @@ impl TurnRegistry {
             .lock_unpoisoned("turn registry lock")
             .values()
             .filter(|c| c.purpose == ModelPurpose::Reason)
+            .filter(|c| match soul_id {
+                None => true,
+                Some(sid) if sid == crate::souls::DEFAULT_SOUL_ID => {
+                    c.soul_id.is_none() || c.soul_id.as_deref() == Some(sid)
+                }
+                Some(sid) => c.soul_id.as_deref() == Some(sid),
+            })
             .cloned()
             .collect();
         let mut cancelled = Vec::new();
@@ -889,6 +965,9 @@ pub(crate) struct RenderRuntimeConfig {
     pub valve_toggles: BTreeMap<String, bool>,
     pub model_cache_dir: Option<PathBuf>,
     pub reasoning_effort: Option<monoharness_reason::ReasoningEffort>,
+    pub temperature: Option<f32>,
+    pub max_output_tokens: Option<u32>,
+    pub output_limits: monoharness_reason::OutputLimitProfile,
 }
 
 impl RenderRuntimeConfig {
@@ -932,6 +1011,9 @@ impl RenderRuntimeConfig {
             valve_toggles,
             model_cache_dir,
             reasoning_effort: config.model.reasoning_effort,
+            temperature: config.model.temperature,
+            max_output_tokens: config.model.max_output_tokens,
+            output_limits: config.model.output_limits.clone(),
         }
     }
 
@@ -1005,7 +1087,6 @@ pub struct GatewayModelExecutor {
     live: LiveModel,
     timeout_ms: u64,
     max_output_tokens: Option<u32>,
-    output_limits: monoharness_reason::OutputLimitProfile,
     temperature: Option<f32>,
     working_cue_ms: u64,
     progress_note_ms: u64,
@@ -1020,6 +1101,7 @@ pub struct GatewayModelExecutor {
     /// adapter `chat.typing`) know where the user is waiting.
     wait_places: Arc<Mutex<std::collections::HashMap<u64, monoharness_protocol::PlaceId>>>,
     render_cfg: Arc<RwLock<RenderRuntimeConfig>>,
+    soul_render_cfgs: Arc<RwLock<BTreeMap<String, RenderRuntimeConfig>>>,
     router: Option<crate::waist2::BodyRouter>,
     user_memory: Option<Arc<crate::user_memory::UserMemoryStore>>,
     user_memory_root: Option<std::path::PathBuf>,
@@ -1063,7 +1145,6 @@ impl GatewayModelExecutor {
             live: LiveModel::new(routes),
             timeout_ms: config.runtime.model_timeout_ms,
             max_output_tokens: config.model.max_output_tokens,
-            output_limits: config.model.output_limits.clone(),
             temperature: config.model.temperature,
             working_cue_ms: config.runtime.working_cue_ms,
             progress_note_ms: config.runtime.progress_note_ms,
@@ -1076,6 +1157,7 @@ impl GatewayModelExecutor {
             preview: crate::preview::PreviewHub::default(),
             wait_places: Arc::new(Mutex::new(std::collections::HashMap::new())),
             render_cfg: Arc::new(RwLock::new(RenderRuntimeConfig::from_config(config))),
+            soul_render_cfgs: Arc::new(RwLock::new(BTreeMap::new())),
             router: None,
             user_memory: None,
             user_memory_root: None,
@@ -1112,6 +1194,20 @@ impl GatewayModelExecutor {
     pub(crate) fn reload_render_config(&self, config: &GatewayConfig) {
         *self.render_cfg.write_unpoisoned("render cfg lock") =
             RenderRuntimeConfig::from_config(config);
+    }
+
+    /// Registers or updates a non-default soul's prompt-rendering metadata.
+    pub(crate) fn set_soul_render_config(&self, soul_id: &str, config: &GatewayConfig) {
+        self.soul_render_cfgs
+            .write_unpoisoned("soul render cfg lock")
+            .insert(soul_id.to_owned(), RenderRuntimeConfig::from_config(config));
+    }
+
+    /// Evicts a non-default soul's cached prompt-rendering metadata.
+    pub(crate) fn remove_soul_render_config(&self, soul_id: &str) {
+        self.soul_render_cfgs
+            .write_unpoisoned("soul render cfg lock")
+            .remove(soul_id);
     }
 
     /// Shared handle to live render config (also consumed by `/status`).
@@ -1179,7 +1275,7 @@ impl GatewayModelExecutor {
             .live
             .route_for_soul(crate::souls::DEFAULT_SOUL_ID, purpose)
             .expect("default soul route always resolves");
-        self.prepare_request_with_route(purpose, plan, store, &route)
+        self.prepare_request_with_route(purpose, plan, store, &route, None)
     }
 
     pub(crate) fn prepare_request_for_soul(
@@ -1190,7 +1286,16 @@ impl GatewayModelExecutor {
         store: &dyn Store,
     ) -> Option<monoharness_reason::ModelRequest> {
         let route = self.live.route_for_soul(soul_id, purpose)?;
-        let mut req = self.prepare_request_with_route(purpose, plan, store, &route);
+        let soul_rcfg = if soul_id == crate::souls::DEFAULT_SOUL_ID {
+            None
+        } else {
+            self.soul_render_cfgs
+                .read_unpoisoned("soul render cfg lock")
+                .get(soul_id)
+                .cloned()
+        };
+        let mut req =
+            self.prepare_request_with_route(purpose, plan, store, &route, soul_rcfg.as_ref());
         // Shared user memory injection (Reason wakes only): facts for the
         // persons visible in this plan, filtered by the soul's registry
         // read categories. Private soul memory is never injected here.
@@ -1235,6 +1340,7 @@ impl GatewayModelExecutor {
         plan: &ContextPlan,
         store: &dyn Store,
         route: &Route,
+        rcfg_override: Option<&RenderRuntimeConfig>,
     ) -> monoharness_reason::ModelRequest {
         let request_id = plan.trigger_event_id.unwrap_or(EventId::new(0));
         let mut extras = RenderExtras::default();
@@ -1250,7 +1356,9 @@ impl GatewayModelExecutor {
         let provider_label = route.label.clone();
 
         // Populate data-driven RenderExtras strictly within VisibleScope (Δ_NI = 0).
-        let rcfg = self.render_cfg.read_unpoisoned("render cfg lock").clone();
+        let rcfg = rcfg_override
+            .cloned()
+            .unwrap_or_else(|| self.render_cfg.read_unpoisoned("render cfg lock").clone());
         if !rcfg.soul_timezone.trim().is_empty() {
             extras.timezone = Some(rcfg.soul_timezone.clone());
         }
@@ -1517,8 +1625,9 @@ impl GatewayModelExecutor {
             build_model_request_from_plan(plan, &extras, request_id, purpose, &model_name);
         req.timeout_ms = self.timeout_ms;
         req.max_output_tokens = Some(
-            self.max_output_tokens
-                .unwrap_or_else(|| self.output_limits.for_purpose(purpose)),
+            rcfg.max_output_tokens
+                .or(self.max_output_tokens)
+                .unwrap_or_else(|| rcfg.output_limits.for_purpose(purpose)),
         );
         req.conversation_id = plan
             .place
@@ -1529,7 +1638,7 @@ impl GatewayModelExecutor {
                     .and_then(|s| s.target_place.as_ref())
             })
             .map(|p| conversation_id_for(p.as_str()));
-        req.temperature = self.temperature;
+        req.temperature = rcfg.temperature.or(self.temperature);
         if let Some(place) = plan.place.as_ref().or_else(|| {
             plan.visible_scope
                 .as_ref()
@@ -1607,11 +1716,26 @@ impl GatewayModelExecutor {
         let model = req.model.clone();
         let timeout_ms = req.timeout_ms.max(1);
         let routes = self.live.snapshot();
-        let route = soul_id
-            .as_ref()
-            .and_then(|s| routes.soul_routes.get(s))
-            .map(|lr| lr.route(purpose))
-            .unwrap_or_else(|| routes.route(purpose));
+        let route = match soul_id.as_deref() {
+            Some(s) if s != crate::souls::DEFAULT_SOUL_ID => match routes.soul_routes.get(s) {
+                Some(lr) => lr.route(purpose),
+                None => {
+                    self.diagnostics.log(
+                        self.clock.now(),
+                        LogLevel::Error,
+                        "gateway.model",
+                        &format!(
+                            "no model route registered for soul '{s}'; refusing silent fallback to default route"
+                        ),
+                    );
+                    return Some(Input::ModelFailure {
+                        request_id,
+                        reason: format!("no model route registered for soul '{s}'"),
+                    });
+                }
+            },
+            _ => routes.route(purpose),
+        };
         let provider_ref = route
             .provider
             .0
@@ -2140,5 +2264,29 @@ mod tests {
             .expect("default still resolves");
         assert_eq!(default_again.model, "meta/muse-ember-1.1:free");
         assert!(live.route_for_soul("ghost", ModelPurpose::Reason).is_none());
+
+        // LiveModel::replace evicts stale soul_routes (never clones old routes across config.apply).
+        live.replace(test_routes("anthropic/claude-sonnet-4"));
+        assert_eq!(
+            live.route_for_soul(crate::souls::DEFAULT_SOUL_ID, ModelPurpose::Reason)
+                .expect("new default")
+                .model,
+            "anthropic/claude-sonnet-4"
+        );
+        assert!(
+            live.route_for_soul("bot-a", ModelPurpose::Reason).is_none(),
+            "LiveModel::replace must evict stale soul routes"
+        );
+
+        // replace_with_souls swaps default + freshly derived soul routes atomically.
+        let mut refreshed = std::collections::BTreeMap::new();
+        refreshed.insert("bot-a".to_owned(), test_routes("openai/gpt-4.1"));
+        live.replace_with_souls(test_routes("anthropic/claude-opus-4"), refreshed);
+        assert_eq!(
+            live.route_for_soul("bot-a", ModelPurpose::Reason)
+                .expect("refreshed bot-a")
+                .model,
+            "openai/gpt-4.1"
+        );
     }
 }

@@ -142,6 +142,7 @@ pub enum CatalogEvent {
     },
     ModelSelected {
         choice: ModelChoice,
+        updated_soul: Option<crate::client::SoulView>,
         result: Result<(), String>,
     },
     CustomAdded {
@@ -473,7 +474,7 @@ impl CatalogUi {
             } => self.apply_models(&provider, refresh, result),
             CatalogEvent::KeyTested { provider, result } => self.on_key_tested(&provider, result),
             CatalogEvent::KeySaved { provider, result } => self.on_key_saved(&provider, result),
-            CatalogEvent::ModelSelected { choice, result } => {
+            CatalogEvent::ModelSelected { choice, result, .. } => {
                 return match result {
                     Ok(()) => {
                         self.current_provider = Some(choice.provider.clone());
@@ -639,11 +640,16 @@ async fn select_model(
     ctx: &CatalogSoulCtx,
     choice: ModelChoice,
 ) {
-    let result = apply_patch(client, ctx, model_patch(&choice))
-        .await
-        .map(|_| ());
+    let applied = apply_patch(client, ctx, model_patch(&choice)).await;
+    let updated_soul = applied.as_ref().ok().and_then(|val| {
+        ctx.soul_id
+            .as_ref()
+            .and_then(|_| serde_json::from_value::<crate::client::SoulView>(val.clone()).ok())
+    });
+    let result = applied.map(|_| ());
     let _ = tx.send(RuntimeEvent::Catalog(CatalogEvent::ModelSelected {
         choice,
+        updated_soul,
         result,
     }));
 }
@@ -1265,7 +1271,7 @@ mod gateway_tests {
                 match ev {
                     CatalogEvent::KeyTested { result, .. } => tested = Some(result.unwrap()),
                     CatalogEvent::KeySaved { result, .. } => saved = result.is_ok(),
-                    CatalogEvent::ModelSelected { choice, result } => {
+                    CatalogEvent::ModelSelected { choice, result, .. } => {
                         result.clone().unwrap();
                         selected = Some(choice);
                     }

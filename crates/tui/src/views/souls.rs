@@ -611,9 +611,6 @@ fn task_detail_lines(task: &DelegationTaskView) -> Vec<String> {
     if task.cancel_requested {
         lines.push("cancel requested".to_owned());
     }
-    if !task.routable {
-        lines.push("queued: not yet routable to the target soul".to_owned());
-    }
     if let Some(text) = &task.message_text {
         lines.push(format!("message: {text}"));
     }
