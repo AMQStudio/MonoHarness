@@ -1495,10 +1495,42 @@ pub(crate) fn is_communicative_capability(
     )
 }
 
+/// Returns `true` when `place` is a dynamic adapter conversation target (for example
+/// `wa:dm:<jid>` or `wa:group:<jid>`) whose namespace matches a declared place on the
+/// capability (such as `wa:system`), even if no prior inbound message has been recorded
+/// in `place_participants` yet.
+fn is_dynamic_namespace_place(
+    state: &crate::state::CoreState,
+    capability_id: &CapabilityId,
+    place: &PlaceId,
+) -> bool {
+    let raw = place.as_str();
+    if raw.ends_with(":system") {
+        return false;
+    }
+    let Some((ns, rest)) = raw.split_once(':') else {
+        return false;
+    };
+    if rest.is_empty() {
+        return false;
+    }
+    state
+        .capability_descriptors
+        .get(capability_id)
+        .is_some_and(|d| {
+            !d.places.contains(place)
+                && d.places
+                    .iter()
+                    .any(|dp| dp.as_str().split_once(':').is_some_and(|(dns, _)| dns == ns))
+        })
+}
+
 /// Redirects a communicative act addressed only to places that never hosted a conversation
 /// (for example an adapter's static system place such as `wa:system`) to the wake's own
 /// conversation place, so replies are never swallowed by adapter control places. Acts that
-/// already target the wake place, or any place with recorded participants, are unchanged.
+/// already target the wake place, any place with recorded participants, or an explicit
+/// dynamic conversation place under a declared adapter namespace (such as `wa:dm:...`)
+/// are unchanged.
 pub(crate) fn redirect_communicative_places(
     state: &crate::state::CoreState,
     capability_id: &CapabilityId,
@@ -1515,9 +1547,10 @@ pub(crate) fn redirect_communicative_places(
     {
         return places;
     }
-    let none_conversational = places
-        .iter()
-        .all(|p| !state.place_participants.contains_key(p));
+    let none_conversational = places.iter().all(|p| {
+        !state.place_participants.contains_key(p)
+            && !is_dynamic_namespace_place(state, capability_id, p)
+    });
     if none_conversational {
         vec![wake_place.clone()]
     } else {

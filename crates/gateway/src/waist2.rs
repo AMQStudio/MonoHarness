@@ -2129,8 +2129,26 @@ impl BodyRouter {
                     .filter(|conn| body_supports(conn) && soul_ok(conn))
                     .cloned()
                     .collect();
+                // Dynamic-place adapter fallback (e.g. `wa:dm:...` -> body declaring `wa:system`,
+                // `tg:dm:...` -> body declaring `tg:system`): preserves the target `effective_places`
+                // so multi-adapter setups (like WhatsApp + Door Guard) can initiate outbound DMs
+                // immediately after boot without a prior inbound message.
+                let namespace_match: Option<BodyConnection> =
+                    action.places.iter().find_map(|p| {
+                        let ns = p.as_str().split(':').next()?;
+                        let sys_place = format!("{ns}:system");
+                        let mut matches = providers.iter().filter(|conn| {
+                            conn.places.iter().any(|pl| pl.as_str() == sys_place)
+                        });
+                        let first = matches.next().cloned();
+                        if first.is_some() && matches.next().is_none() {
+                            first
+                        } else {
+                            None
+                        }
+                    });
                 let bound_conn: Option<BodyConnection> =
-                    if providers.len() != 1 && soul_id.is_some() {
+                    if namespace_match.is_none() && providers.len() != 1 && soul_id.is_some() {
                         let mut bound_iter = providers
                             .iter()
                             .filter(|c| st.body_soul.contains_key(&c.body_id));
@@ -2143,7 +2161,9 @@ impl BodyRouter {
                     } else {
                         None
                     };
-                if providers.len() == 1 || bound_conn.is_some() {
+                if let Some(conn) = namespace_match {
+                    (Some(conn), None)
+                } else if providers.len() == 1 || bound_conn.is_some() {
                     let conn = bound_conn
                         .unwrap_or_else(|| providers.into_iter().next().expect("checked len == 1"));
                     if let Some(cap) = conn
