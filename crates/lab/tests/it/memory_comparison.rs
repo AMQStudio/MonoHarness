@@ -843,6 +843,7 @@ fn unparsable_verdict_retries_once_then_records_judge_failure() {
             judge_config: &jcfg,
             project_root: Path::new("."),
             seed: 1,
+            workers: 1,
         },
     )
     .unwrap();
@@ -860,6 +861,7 @@ fn unparsable_verdict_retries_once_then_records_judge_failure() {
             judge_config: &jcfg,
             project_root: Path::new("."),
             seed: 1,
+            workers: 1,
         },
     )
     .unwrap();
@@ -910,6 +912,7 @@ fn locomo_scoring_f1_refusal_and_silence() {
             judge_config: &jcfg,
             project_root: Path::new("."),
             seed: 1,
+            workers: 1,
         },
     )
     .unwrap();
@@ -956,6 +959,7 @@ fn locomo_scoring_f1_refusal_and_silence() {
             judge_config: &jcfg,
             project_root: Path::new("."),
             seed: 1,
+            workers: 1,
         },
     )
     .unwrap();
@@ -1018,6 +1022,7 @@ fn longmemeval_scoring_reports_abstention_apart() {
             judge_config: &jcfg,
             project_root: Path::new("."),
             seed: 1,
+            workers: 1,
         },
     )
     .unwrap();

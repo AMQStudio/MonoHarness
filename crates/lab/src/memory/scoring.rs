@@ -117,6 +117,8 @@ pub struct ScoreContext<'a> {
     pub judge_config: &'a JudgeExecutionConfig<'a>,
     pub project_root: &'a std::path::Path,
     pub seed: u64,
+    /// Parallel judge workers (1 = sequential).
+    pub workers: usize,
 }
 
 /// Scores LoCoMo: per-category official token F1 (categories 1–4 headline), the official
@@ -141,6 +143,16 @@ pub fn score_locomo(
     let mut refusal: Vec<(String, f64)> = Vec::new();
     let mut judge_cat5: Vec<(String, f64)> = Vec::new();
     let mut silent = 0usize;
+    // Judge jobs deferred for parallel execution after the local loop.
+    let mut judge_jobs: Vec<(
+        usize,
+        String,
+        CallAttribution,
+        String,
+        String,
+        String,
+        String,
+    )> = Vec::new();
 
     for pred in predictions {
         let entry = gold.find(&pred.item_id, &pred.probe_id).ok_or_else(|| {
@@ -258,56 +270,19 @@ pub fn score_locomo(
                     }
                 }
             }
-        } else if let Some(runner) = judge {
+        } else if judge.is_some() {
             let prompt = locomo_judge_prompt(&question, &entry.gold_answer, &answer);
             let attribution =
                 CallAttribution::new("judge", "locomo", pred.cluster_id.clone(), "judge");
-            match judge_verdict(
-                runner,
-                &prompt,
-                &attribution,
-                parse_locomo_verdict,
-                &mut judge_verdict_raw,
-            ) {
-                Ok(Some(v)) => {
-                    judge_correct = Some(v);
-                    let val = if v { 1.0 } else { 0.0 };
-                    if cat == 5 {
-                        judge_cat5.push((pred.cluster_id.clone(), val));
-                    } else {
-                        judge_by_cat
-                            .entry(cat)
-                            .or_default()
-                            .push((pred.cluster_id.clone(), val));
-                        if (1..=4).contains(&cat) {
-                            judge_headline.push((pred.cluster_id.clone(), val));
-                        }
-                    }
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    let text = err.to_string();
-                    if text.contains("CostGuard") || text.contains("Authentication") {
-                        return Err(err);
-                    }
-                    judge_failed = true;
-                    failure_reason = Some(text.clone());
-                    score.judge_failures += 1;
-                    judge_config.record_outcome(ScorerItemOutcome {
-                        item_id: pred.item_id.clone(),
-                        probe_id: pred.probe_id.clone(),
-                        cluster_id: pred.cluster_id.clone(),
-                        category: Some(category.clone()),
-                        metric_name: "judge_acc".to_owned(),
-                        score: None,
-                        passed: None,
-                        judge_prompt: Some(prompt),
-                        judge_verdict: judge_verdict_raw.clone(),
-                        failed: true,
-                        failure_reason: Some(text),
-                    });
-                }
-            }
+            judge_jobs.push((
+                score.items.len(),
+                prompt,
+                attribution,
+                pred.item_id.clone(),
+                pred.probe_id.clone(),
+                pred.cluster_id.clone(),
+                category.clone(),
+            ));
         }
 
         score.items.push(MemoryItemScore {
@@ -329,6 +304,76 @@ pub fn score_locomo(
             transcript_rel_path,
         });
         let _ = project_root;
+    }
+
+    // Parallel judge phase: execute deferred verdicts, then apply in item order.
+    if let Some(runner) = judge
+        && !judge_jobs.is_empty()
+    {
+        let jobs: Vec<(String, CallAttribution)> = judge_jobs
+            .iter()
+            .map(|(_, prompt, attribution, ..)| (prompt.clone(), attribution.clone()))
+            .collect();
+        let (results, _) = crate::datasets::runner::map_items_parallel(
+            &jobs,
+            ctx.workers,
+            &crate::guard::CostGuard::default(),
+            |(prompt, attribution), _guard| {
+                let mut raw = None;
+                let out =
+                    judge_verdict(runner, prompt, attribution, parse_locomo_verdict, &mut raw);
+                Ok((out.map_err(|e| e.to_string()), raw))
+            },
+        )?;
+        for ((idx, prompt, _attr, item_id, probe_id, cluster_id, category), (res, raw)) in
+            judge_jobs.iter().zip(results)
+        {
+            let item = &mut score.items[*idx];
+            item.judge_verdict = raw.clone();
+            match res {
+                Ok(Some(v)) => {
+                    item.judge_correct = Some(v);
+                    let val = if v { 1.0 } else { 0.0 };
+                    let cat: u8 = category
+                        .strip_prefix("cat_")
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(4);
+                    if cat == 5 {
+                        judge_cat5.push((cluster_id.clone(), val));
+                    } else {
+                        judge_by_cat
+                            .entry(cat)
+                            .or_default()
+                            .push((cluster_id.clone(), val));
+                        if (1..=4).contains(&cat) {
+                            judge_headline.push((cluster_id.clone(), val));
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(text) => {
+                    if text.contains("CostGuard") || text.contains("Authentication") {
+                        return Err(LabError::Protocol(text));
+                    }
+                    item.judge_failed = true;
+                    item.failure_reason = Some(text.clone());
+                    score.judge_failures += 1;
+                    judge_config.record_outcome(ScorerItemOutcome {
+                        item_id: item_id.clone(),
+                        probe_id: probe_id.clone(),
+                        cluster_id: cluster_id.clone(),
+                        category: Some(category.clone()),
+                        metric_name: "judge_acc".to_owned(),
+                        score: None,
+                        passed: None,
+                        judge_prompt: Some(prompt.clone()),
+                        judge_verdict: raw.clone(),
+                        failed: true,
+                        failure_reason: Some(text),
+                    });
+                }
+            }
+        }
     }
 
     score.n_items = predictions.len();
@@ -421,6 +466,8 @@ pub fn score_longmemeval(
     let mut by_type: BTreeMap<String, Vec<(String, f64)>> = BTreeMap::new();
     let mut abstention: Vec<(String, f64)> = Vec::new();
     let mut silent = 0usize;
+    let mut judge_jobs: Vec<(usize, String, CallAttribution, String, String, String, bool)> =
+        Vec::new();
 
     for pred in predictions {
         let entry = gold.find(&pred.item_id, &pred.probe_id).ok_or_else(|| {
@@ -480,7 +527,7 @@ pub fn score_longmemeval(
                         .push((pred.cluster_id.clone(), val));
                 }
             }
-        } else if let Some(runner) = judge {
+        } else if judge.is_some() {
             let prompt = longmemeval_judge_prompt(
                 &question_type,
                 &question,
@@ -490,37 +537,15 @@ pub fn score_longmemeval(
             );
             let attribution =
                 CallAttribution::new("judge", "longmemeval", pred.cluster_id.clone(), "judge");
-            match judge_verdict(
-                runner,
-                &prompt,
-                &attribution,
-                parse_longmemeval_verdict,
-                &mut judge_verdict_raw,
-            ) {
-                Ok(Some(v)) => {
-                    judge_correct = Some(v);
-                    let val = if v { 1.0 } else { 0.0 };
-                    if is_abs {
-                        abstention.push((pred.cluster_id.clone(), val));
-                    } else {
-                        overall.push((pred.cluster_id.clone(), val));
-                        by_type
-                            .entry(question_type.clone())
-                            .or_default()
-                            .push((pred.cluster_id.clone(), val));
-                    }
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    let text = err.to_string();
-                    if text.contains("CostGuard") || text.contains("Authentication") {
-                        return Err(err);
-                    }
-                    judge_failed = true;
-                    failure_reason = Some(text.clone());
-                    score.judge_failures += 1;
-                }
-            }
+            judge_jobs.push((
+                score.items.len(),
+                prompt,
+                attribution,
+                pred.item_id.clone(),
+                pred.cluster_id.clone(),
+                question_type.clone(),
+                is_abs,
+            ));
         }
 
         score.items.push(MemoryItemScore {
@@ -541,6 +566,61 @@ pub fn score_longmemeval(
             failure_reason,
             transcript_rel_path,
         });
+    }
+
+    if let Some(runner) = judge
+        && !judge_jobs.is_empty()
+    {
+        let jobs: Vec<(String, CallAttribution)> = judge_jobs
+            .iter()
+            .map(|(_, prompt, attribution, ..)| (prompt.clone(), attribution.clone()))
+            .collect();
+        let (results, _) = crate::datasets::runner::map_items_parallel(
+            &jobs,
+            ctx.workers,
+            &crate::guard::CostGuard::default(),
+            |(prompt, attribution), _guard| {
+                let mut raw = None;
+                let out = judge_verdict(
+                    runner,
+                    prompt,
+                    attribution,
+                    parse_longmemeval_verdict,
+                    &mut raw,
+                );
+                Ok((out.map_err(|e| e.to_string()), raw))
+            },
+        )?;
+        for ((idx, _prompt, _attr, _item_id, cluster_id, question_type, is_abs), (res, raw)) in
+            judge_jobs.iter().zip(results)
+        {
+            let item = &mut score.items[*idx];
+            item.judge_verdict = raw;
+            match res {
+                Ok(Some(v)) => {
+                    item.judge_correct = Some(v);
+                    let val = if v { 1.0 } else { 0.0 };
+                    if *is_abs {
+                        abstention.push((cluster_id.clone(), val));
+                    } else {
+                        overall.push((cluster_id.clone(), val));
+                        by_type
+                            .entry(question_type.clone())
+                            .or_default()
+                            .push((cluster_id.clone(), val));
+                    }
+                }
+                Ok(None) => {}
+                Err(text) => {
+                    if text.contains("CostGuard") || text.contains("Authentication") {
+                        return Err(LabError::Protocol(text));
+                    }
+                    item.judge_failed = true;
+                    item.failure_reason = Some(text.clone());
+                    score.judge_failures += 1;
+                }
+            }
+        }
     }
 
     score.n_items = predictions.len();
