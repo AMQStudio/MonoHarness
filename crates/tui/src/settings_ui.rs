@@ -610,6 +610,10 @@ impl TuiAppState {
                     }
                 }
             }
+            KeyCode::Char('m') if !searching && self.settings.tab == SettingsTab::Plugins => {
+                self.settings.open = false;
+                return self.open_gov(crate::views::Panel::Marketplace);
+            }
             KeyCode::Enter => return self.activate_settings_row(self.settings.selected_index),
             _ if searching => {
                 self.settings.sync_input_from_search();
@@ -1154,14 +1158,47 @@ impl TuiAppState {
             if let Ok(cfg) =
                 parse_config_str(raw, &self.paths.config_path, &self.paths.secrets_path)
             {
-                self.model_name = cfg.model.model.clone();
-                self.valve_mode = cfg.valve.mode.clone();
-                self.daily_token_budget = cfg.model.daily_token_budget.max(1);
-                self.gateway_cfg = cfg;
+                let eff_cfg = if let Some(soul_cfg) = val.get("soul_config")
+                    && !soul_cfg.is_null()
+                {
+                    let sid = val
+                        .get("soul_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("soul");
+                    monoharness_gateway::apply_soul_config_overlay(&cfg, sid, "", soul_cfg)
+                        .map(|(c, _)| c)
+                        .unwrap_or(cfg)
+                } else {
+                    cfg
+                };
+                self.model_name = eff_cfg.model.model.clone();
+                self.valve_mode = eff_cfg.valve.mode.clone();
+                self.daily_token_budget = eff_cfg.model.daily_token_budget.max(1);
+                self.gateway_cfg = eff_cfg;
                 self.refresh_plugins_from_config();
             }
         } else {
             let root = val.get("config").unwrap_or(val);
+            if let Some(soul_cfg) = val.get("soul_config")
+                && !soul_cfg.is_null()
+            {
+                let sid = val
+                    .get("soul_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("soul");
+                if let Ok((eff, _)) = monoharness_gateway::apply_soul_config_overlay(
+                    &self.gateway_cfg,
+                    sid,
+                    "",
+                    soul_cfg,
+                ) {
+                    self.model_name = eff.model.model.clone();
+                    self.valve_mode = eff.valve.mode.clone();
+                    self.daily_token_budget = eff.model.daily_token_budget.max(1);
+                    self.gateway_cfg = eff;
+                    self.refresh_plugins_from_config();
+                }
+            }
             if let Some(rbac_val) = root.get("rbac")
                 && let Ok(rbac) = serde_json::from_value::<RbacConfig>(rbac_val.clone())
             {

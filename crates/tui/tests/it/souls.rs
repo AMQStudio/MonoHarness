@@ -424,3 +424,71 @@ fn unscoped_gov_response_never_lands_on_non_default_soul() {
     assert!(state.gov.approvals.items.is_empty());
     assert_eq!(state.gov.pending_count, 0);
 }
+
+#[test]
+fn soul_config_snapshot_overlays_tui_settings_and_marketplace_renders() {
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("dir");
+    let mut state = make_app_state(&dir);
+    state.apply_souls_page(page());
+    state.try_switch_soul("bot-1").expect("switch");
+
+    state.apply_live_config_snapshot(&serde_json::json!({
+        "soul_id": "bot-1",
+        "epoch": 2,
+        "soul_config": {
+            "soul": { "name": "Research Bot", "language": "id", "timezone": "Asia/Jakarta" },
+            "model": { "model": "pinned-soul-model", "daily_token_budget": 42000 },
+            "valve": { "mode": "partial" }
+        }
+    }));
+    assert_eq!(state.model_name, "pinned-soul-model");
+    assert_eq!(state.valve_mode, "partial");
+    assert_eq!(state.daily_token_budget, 42000);
+    assert_eq!(state.gateway_cfg.soul.language, "id");
+    assert_eq!(state.gateway_cfg.soul.timezone, "Asia/Jakarta");
+
+    // /marketplace command opens Panel::Marketplace and parses online_plugins including web-search/mcp-bridge/workspace.
+    let acts = state.open_gov(monoharness_tui::views::Panel::Marketplace);
+    assert!(!acts.is_empty());
+    let _ = state.gov.apply(monoharness_tui::views::GovResponse {
+        tag: monoharness_tui::views::GovTag::MarketplaceCatalog,
+        soul_id: Some("bot-1".to_owned()),
+        result: Ok(serde_json::json!({
+            "online_plugins": [
+                {
+                    "id": "web-search",
+                    "display_name": "Web Search",
+                    "description": "Search the web",
+                    "kind": "capability",
+                    "tier": "production",
+                    "binary": "body-web-search",
+                    "release_repo": "AMQStudio/mono-web-search",
+                    "secrets": ["BRAVE_SEARCH_API_KEY"],
+                    "pairing_required": false,
+                    "installed": false,
+                    "configured": false,
+                    "enabled": false
+                },
+                {
+                    "id": "mcp-bridge",
+                    "display_name": "MCP Bridge",
+                    "description": "Connect MCP servers",
+                    "kind": "capability",
+                    "tier": "production",
+                    "binary": "body-mcp-bridge",
+                    "release_repo": "AMQStudio/mono-mcp-bridge",
+                    "secrets": [],
+                    "pairing_required": false,
+                    "installed": true,
+                    "configured": true,
+                    "enabled": true
+                }
+            ]
+        })),
+    });
+    let vm = state.gov.view_model(0);
+    assert_eq!(vm.title, "Plugin Marketplace");
+    assert_eq!(vm.rows.len(), 2);
+    assert!(vm.rows[0].text.contains("web-search"));
+    assert!(vm.rows[1].text.contains("mcp-bridge"));
+}

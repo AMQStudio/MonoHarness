@@ -277,7 +277,7 @@ fn governance_approvals_policy_people_events_and_status_render_and_navigate() {
                     })),
                 });
             }
-            Panel::Activity => unreachable!(),
+            Panel::Activity | Panel::Marketplace => unreachable!(),
         }
 
         harness.draw_with(|area, buf| {
