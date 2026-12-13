@@ -10,6 +10,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use monoharness_protocol::ProtocolVersion;
 use serde::{Deserialize, Serialize};
@@ -397,6 +401,687 @@ impl InstallProvenance {
             Self::GithubThirdParty => "github-third-party",
             Self::Local => "local",
         }
+    }
+}
+
+static MARKETPLACE_STAGING_SEQ: AtomicU64 = AtomicU64::new(1);
+
+struct StagingDir {
+    path: PathBuf,
+}
+
+impl StagingDir {
+    fn create() -> Result<Self, String> {
+        let seq = MARKETPLACE_STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "monoharness-plugin-stage-{}-{seq}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("failed to create staging dir '{}': {e}", dir.display()))?;
+        Ok(Self { path: dir })
+    }
+}
+
+impl Drop for StagingDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+/// Root directory where downloaded/built plugin binaries are installed.
+#[must_use]
+pub fn plugin_install_root() -> PathBuf {
+    if let Some(override_dir) = std::env::var_os("MONO_PLUGIN_BIN_DIR")
+        && !override_dir.is_empty()
+    {
+        return PathBuf::from(override_dir);
+    }
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME")
+        && !xdg.is_empty()
+    {
+        return PathBuf::from(xdg).join("monoharness").join("plugins");
+    }
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+        && !home.is_empty()
+    {
+        return PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("monoharness")
+            .join("plugins");
+    }
+    PathBuf::from(".monoharness").join("plugins")
+}
+
+/// Root directory where source checkouts for `--from-source` plugin builds live.
+#[must_use]
+pub fn plugin_source_root() -> PathBuf {
+    if let Some(override_dir) = std::env::var_os("MONO_PLUGIN_SRC_DIR")
+        && !override_dir.is_empty()
+    {
+        return PathBuf::from(override_dir);
+    }
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME")
+        && !xdg.is_empty()
+    {
+        return PathBuf::from(xdg).join("monoharness").join("plugin-src");
+    }
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+        && !home.is_empty()
+    {
+        return PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("monoharness")
+            .join("plugin-src");
+    }
+    PathBuf::from(".monoharness").join("plugin-src")
+}
+
+/// Appends the host executable suffix when absent.
+#[must_use]
+pub fn exe_filename(name: &str) -> String {
+    let suffix = std::env::consts::EXE_SUFFIX;
+    if suffix.is_empty() || name.ends_with(suffix) {
+        name.to_owned()
+    } else {
+        format!("{name}{suffix}")
+    }
+}
+
+/// Expected installed path for `plugin_id`/`bin_name` under `root`.
+#[must_use]
+pub fn installed_plugin_binary_path(root: &Path, plugin_id: &str, bin_name: &str) -> PathBuf {
+    root.join(plugin_id).join(exe_filename(bin_name))
+}
+
+/// Atomically installs a staged executable into `<dest_root>/<plugin_id>/<bin_name>` (mode `0755` on Unix).
+pub fn install_binary_atomically(
+    src_bin: &Path,
+    dest_root: &Path,
+    plugin_id: &str,
+    bin_name: &str,
+) -> Result<PathBuf, String> {
+    let plugin_dir = dest_root.join(plugin_id);
+    std::fs::create_dir_all(&plugin_dir).map_err(|e| {
+        format!(
+            "failed to create plugin binary directory '{}': {e}",
+            plugin_dir.display()
+        )
+    })?;
+    let final_path = plugin_dir.join(exe_filename(bin_name));
+    let seq = MARKETPLACE_STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = plugin_dir.join(format!(".install-tmp-{}-{seq}", std::process::id()));
+    std::fs::copy(src_bin, &tmp_path).map_err(|e| {
+        format!(
+            "failed to stage plugin binary '{}' -> '{}': {e}",
+            src_bin.display(),
+            tmp_path.display()
+        )
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o755)).map_err(
+            |e| {
+                let _ = std::fs::remove_file(&tmp_path);
+                format!("failed to chmod 0755 '{}': {e}", tmp_path.display())
+            },
+        )?;
+    }
+    std::fs::rename(&tmp_path, &final_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!(
+            "failed to finalize plugin binary '{}': {e}",
+            final_path.display()
+        )
+    })?;
+    Ok(final_path)
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubReleasePayload {
+    tag_name: Option<String>,
+    #[serde(default)]
+    assets: Vec<GitHubReleaseAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubReleaseAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+fn curl_download_bytes(url: &str, max_time_secs: &str, accept: Option<&str>) -> Result<Vec<u8>, String> {
+    let mut cmd = Command::new("curl");
+    cmd.args(["-fsSL", "--max-time", max_time_secs]);
+    if let Some(hdr) = accept {
+        cmd.args(["-H", &format!("Accept: {hdr}")]);
+    }
+    cmd.args(["-H", "User-Agent: MonoHarness-CLI", url]);
+    let output = cmd
+        .output()
+        .map_err(|e| format!("failed to run curl for '{url}': {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("download failed for '{url}': {}", stderr.trim()));
+    }
+    Ok(output.stdout)
+}
+
+fn select_release_asset<'a>(
+    assets: &'a [GitHubReleaseAsset],
+    target: &str,
+    binary_hint: Option<&str>,
+) -> Result<&'a GitHubReleaseAsset, String> {
+    let is_target_archive = |name: &str| -> bool {
+        if !name.contains(target) {
+            return false;
+        }
+        if cfg!(windows) {
+            name.ends_with(".zip") || name.ends_with(".exe")
+        } else {
+            name.ends_with(".tar.gz") || name.ends_with(".tgz")
+        }
+    };
+    let matches: Vec<&GitHubReleaseAsset> = assets
+        .iter()
+        .filter(|asset| is_target_archive(&asset.name))
+        .collect();
+    if let Some(hint) = binary_hint
+        && let Some(preferred) = matches.iter().find(|asset| asset.name.starts_with(hint))
+    {
+        return Ok(*preferred);
+    }
+    if matches.len() == 1 {
+        return Ok(matches[0]);
+    }
+    if matches.is_empty() {
+        return Err(format!(
+            "no prebuilt release archive found for target '{target}'"
+        ));
+    }
+    let names: Vec<&str> = matches.iter().map(|a| a.name.as_str()).collect();
+    Err(format!(
+        "multiple release archives match target '{target}' ({}); pass --bin <name> to disambiguate",
+        names.join(", ")
+    ))
+}
+
+fn collect_extracted_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    if depth > 3 {
+        return Ok(());
+    }
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| format!("failed to inspect extracted dir '{}': {e}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let meta = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            collect_extracted_files(&path, depth + 1, out)?;
+        } else if meta.is_file() {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn is_non_binary_doc(file_name: &str) -> bool {
+    let lower = file_name.to_ascii_lowercase();
+    lower.starts_with("readme")
+        || lower.starts_with("license")
+        || lower.starts_with("copying")
+        || lower.starts_with("sha256sums")
+        || lower.ends_with(".md")
+        || lower.ends_with(".txt")
+        || lower.ends_with(".json")
+        || lower.ends_with(".toml")
+}
+
+fn select_extracted_binary(
+    extract_dir: &Path,
+    preferred_names: &[String],
+    explicit_bin: bool,
+) -> Result<(PathBuf, String), String> {
+    let mut files = Vec::new();
+    collect_extracted_files(extract_dir, 0, &mut files)?;
+    files.sort();
+
+    for candidate in preferred_names {
+        let expected_exe = exe_filename(candidate);
+        if let Some(found) = files.iter().find(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n == expected_exe || n == candidate)
+        }) {
+            let name = found
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| "invalid UTF-8 binary filename".to_owned())?
+                .to_owned();
+            return Ok((found.clone(), name));
+        }
+    }
+
+    if explicit_bin {
+        return Err(format!(
+            "requested binary '{}' was not found inside release archive",
+            preferred_names.first().map(String::as_str).unwrap_or("")
+        ));
+    }
+
+    let candidates: Vec<&PathBuf> = files
+        .iter()
+        .filter(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| !is_non_binary_doc(n))
+        })
+        .collect();
+    if candidates.len() == 1 {
+        let found = candidates[0];
+        let name = found
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| "invalid UTF-8 binary filename".to_owned())?
+            .to_owned();
+        return Ok((found.clone(), name));
+    }
+
+    Err(
+        "could not uniquely identify plugin binary inside release archive; pass --bin <binary-name>"
+            .to_owned(),
+    )
+}
+
+fn extract_archive(archive_path: &Path, extract_dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(extract_dir)
+        .map_err(|e| format!("failed to create extract dir '{}': {e}", extract_dir.display()))?;
+    let name = archive_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    if name.ends_with(".exe") {
+        let dest = extract_dir.join(name);
+        std::fs::copy(archive_path, &dest).map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    if cfg!(windows) && name.ends_with(".zip") {
+        let script = format!(
+            "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+            archive_path.display().to_string().replace('\'', "''"),
+            extract_dir.display().to_string().replace('\'', "''")
+        );
+        let status = Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .status()
+            .map_err(|e| format!("failed to extract zip archive: {e}"))?;
+        if !status.success() {
+            return Err("Expand-Archive failed extracting release zip".to_owned());
+        }
+        return Ok(());
+    }
+    let status = Command::new("tar")
+        .args([
+            "-xzf",
+            &archive_path.display().to_string(),
+            "-C",
+            &extract_dir.display().to_string(),
+        ])
+        .status()
+        .map_err(|e| format!("failed to run tar to extract release archive: {e}"))?;
+    if !status.success() {
+        return Err(format!("tar failed extracting '{}'", archive_path.display()));
+    }
+    Ok(())
+}
+
+/// Outcome returned by [`install_via_github`].
+#[derive(Debug, Clone)]
+pub struct OnlineInstallOutcome {
+    pub installed_path: PathBuf,
+    pub provenance: InstallProvenance,
+    pub integrity: &'static str,
+    pub repo_slug: String,
+    pub resolved_version: String,
+}
+
+/// Parameters for online GitHub release or source installation.
+pub struct GithubInstallRequest<'a> {
+    pub plugin_id: &'a str,
+    pub repo: &'a GitHubRepoSpec,
+    pub version: Option<&'a str>,
+    pub explicit_bin: Option<&'a str>,
+    pub preset_bin: Option<&'a str>,
+    pub allow_unverified: bool,
+    pub is_official: bool,
+    pub json_mode: bool,
+}
+
+/// Installs a prebuilt GitHub release asset verified against `SHA256SUMS.txt`.
+pub fn install_from_github_release(
+    req: &GithubInstallRequest<'_>,
+    err: Option<&mut dyn Write>,
+) -> Result<OnlineInstallOutcome, String> {
+    let mut sink = std::io::sink();
+    let err: &mut dyn Write = err.unwrap_or(&mut sink);
+    let plugin_id = req.plugin_id;
+    let repo = req.repo;
+    let version = req.version;
+    let explicit_bin = req.explicit_bin;
+    let preset_bin = req.preset_bin;
+    let allow_unverified = req.allow_unverified;
+    let is_official = req.is_official;
+    let json_mode = req.json_mode;
+    if is_official && allow_unverified {
+        return Err(
+            "--allow-unverified is only permitted for third-party --repo installs, never official plugins"
+                .to_owned(),
+        );
+    }
+    let target = current_release_target().ok_or_else(|| {
+        format!(
+            "unsupported platform {}-{} for prebuilt plugin releases; pass --from-source",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        )
+    })?;
+
+    let api_base = std::env::var("MONO_PLUGIN_GITHUB_API_BASE")
+        .unwrap_or_else(|_| "https://api.github.com".to_owned());
+    let api_base = api_base.trim_end_matches('/');
+    let download_base = std::env::var("MONO_PLUGIN_GITHUB_DOWNLOAD_BASE")
+        .unwrap_or_else(|_| "https://github.com".to_owned());
+    let download_base = download_base.trim_end_matches('/');
+
+    let release_url = match version {
+        Some(tag) => format!("{api_base}/repos/{}/releases/tags/{tag}", repo.slug()),
+        None => format!("{api_base}/repos/{}/releases/latest", repo.slug()),
+    };
+
+    if !json_mode {
+        let _ = writeln!(
+            err,
+            "Fetching release metadata for '{}' ({})...",
+            plugin_id,
+            repo.slug()
+        );
+    }
+    let release_raw = curl_download_bytes(&release_url, "15", Some("application/vnd.github+json"))?;
+    let release: GitHubReleasePayload = serde_json::from_slice(&release_raw)
+        .map_err(|e| format!("invalid GitHub release JSON from '{release_url}': {e}"))?;
+    let resolved_version = release
+        .tag_name
+        .clone()
+        .or_else(|| version.map(ToOwned::to_owned))
+        .unwrap_or_else(|| "latest".to_owned());
+
+    let binary_hint = explicit_bin.or(preset_bin);
+    let asset = select_release_asset(&release.assets, target, binary_hint)?;
+
+    let staging = StagingDir::create()?;
+    let archive_path = staging.path.join(&asset.name);
+    let archive_bytes = curl_download_bytes(&asset.browser_download_url, "60", None)?;
+    std::fs::write(&archive_path, &archive_bytes)
+        .map_err(|e| format!("failed to write staged archive: {e}"))?;
+
+    let sums_url = release
+        .assets
+        .iter()
+        .find(|a| a.name == "SHA256SUMS.txt")
+        .map(|a| a.browser_download_url.clone())
+        .unwrap_or_else(|| {
+            format!(
+                "{download_base}/{}/releases/download/{resolved_version}/SHA256SUMS.txt",
+                repo.slug()
+            )
+        });
+
+    let integrity = match curl_download_bytes(&sums_url, "15", None) {
+        Ok(sums_bytes) => {
+            let sums_text = String::from_utf8(sums_bytes).map_err(|_| {
+                "integrity check failed: SHA256SUMS.txt is not valid UTF-8".to_owned()
+            })?;
+            match verify_bytes_with_sha256sums(&archive_bytes, &sums_text, &asset.name) {
+                Ok(_digest) => {
+                    if !json_mode {
+                        let _ = writeln!(err, "SHA-256 checksum verified ({}).", asset.name);
+                    }
+                    "sha256-verified"
+                }
+                Err(msg) => {
+                    if !is_official
+                        && allow_unverified
+                        && msg.contains("no checksum entry")
+                    {
+                        if !json_mode {
+                            let _ = writeln!(
+                                err,
+                                "[warn] {msg}; proceeding only because --allow-unverified was explicitly passed."
+                            );
+                        }
+                        "unverified-override"
+                    } else {
+                        return Err(msg);
+                    }
+                }
+            }
+        }
+        Err(_) => {
+            if !is_official && allow_unverified {
+                if !json_mode {
+                    let _ = writeln!(
+                        err,
+                        "[warn] SHA256SUMS.txt unavailable for {} {}; proceeding only because --allow-unverified was explicitly passed.",
+                        repo.slug(),
+                        resolved_version
+                    );
+                }
+                "unverified-override"
+            } else {
+                return Err(format!(
+                    "integrity check failed: could not download SHA256SUMS.txt for {} {}; refusing to install an unverified artifact",
+                    repo.slug(),
+                    resolved_version
+                ));
+            }
+        }
+    };
+
+    let extract_dir = staging.path.join("extract");
+    extract_archive(&archive_path, &extract_dir)?;
+
+    let mut preferred_names = Vec::new();
+    if let Some(b) = explicit_bin {
+        preferred_names.push(b.to_owned());
+    } else {
+        if let Some(p) = preset_bin {
+            preferred_names.push(p.to_owned());
+        }
+        preferred_names.push(plugin_id.to_owned());
+        preferred_names.push(repo.default_plugin_id());
+        preferred_names.push(repo.repo.clone());
+    }
+    let (extracted_bin, resolved_bin_name) =
+        select_extracted_binary(&extract_dir, &preferred_names, explicit_bin.is_some())?;
+
+    let install_root = plugin_install_root();
+    let final_bin_name = explicit_bin
+        .or(preset_bin)
+        .unwrap_or_else(|| resolved_bin_name.trim_end_matches(std::env::consts::EXE_SUFFIX));
+    let installed_path =
+        install_binary_atomically(&extracted_bin, &install_root, plugin_id, final_bin_name)?;
+
+    Ok(OnlineInstallOutcome {
+        installed_path,
+        provenance: if is_official {
+            InstallProvenance::Official
+        } else {
+            InstallProvenance::GithubThirdParty
+        },
+        integrity,
+        repo_slug: repo.slug(),
+        resolved_version,
+    })
+}
+
+/// Clones and compiles a GitHub Rust plugin repository from source.
+pub fn install_from_github_source(
+    req: &GithubInstallRequest<'_>,
+    err: Option<&mut dyn Write>,
+) -> Result<OnlineInstallOutcome, String> {
+    let mut sink = std::io::sink();
+    let err: &mut dyn Write = err.unwrap_or(&mut sink);
+    let plugin_id = req.plugin_id;
+    let repo = req.repo;
+    let version = req.version;
+    let explicit_bin = req.explicit_bin;
+    let preset_bin = req.preset_bin;
+    let is_official = req.is_official;
+    let json_mode = req.json_mode;
+    let git_base = std::env::var("MONO_PLUGIN_GIT_BASE_URL")
+        .unwrap_or_else(|_| "https://github.com".to_owned());
+    let git_base = git_base.trim_end_matches('/');
+    let clone_url = format!("{git_base}/{}.git", repo.slug());
+
+    let src_dir = plugin_source_root().join(format!("{}__{}", repo.owner, repo.repo));
+    if let Some(parent) = src_dir.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+
+    if !json_mode {
+        let _ = writeln!(
+            err,
+            "Building plugin '{}' from source ({})...",
+            plugin_id,
+            repo.slug()
+        );
+    }
+
+    if src_dir.join(".git").exists() {
+        let fetch = Command::new("git")
+            .args([
+                "-C",
+                &src_dir.display().to_string(),
+                "fetch",
+                "--depth",
+                "1",
+                "origin",
+            ])
+            .status()
+            .map_err(|e| format!("failed to run git fetch: {e}"))?;
+        if !fetch.success() {
+            return Err(format!("git fetch failed for {}", repo.slug()));
+        }
+        let target_ref = version.unwrap_or("FETCH_HEAD");
+        let checkout = Command::new("git")
+            .args(["-C", &src_dir.display().to_string(), "checkout", "-q", target_ref])
+            .status()
+            .map_err(|e| format!("failed to run git checkout: {e}"))?;
+        if !checkout.success() {
+            return Err(format!(
+                "git checkout '{target_ref}' failed for {}",
+                repo.slug()
+            ));
+        }
+    } else {
+        let mut cmd = Command::new("git");
+        cmd.args(["clone", "--depth", "1"]);
+        if let Some(tag) = version {
+            cmd.args(["--branch", tag]);
+        }
+        cmd.arg(&clone_url).arg(&src_dir);
+        let status = cmd
+            .status()
+            .map_err(|e| format!("failed to run git clone: {e}"))?;
+        if !status.success() {
+            return Err(format!("git clone failed for '{clone_url}'"));
+        }
+    }
+
+    let manifest_path = src_dir.join("Cargo.toml");
+    let mut build_cmd = Command::new("cargo");
+    build_cmd
+        .arg("build")
+        .arg("--release")
+        .arg("--manifest-path")
+        .arg(&manifest_path);
+    if let Some(bin) = explicit_bin.or(preset_bin) {
+        build_cmd.arg("--bin").arg(bin);
+    }
+    let build_status = build_cmd
+        .status()
+        .map_err(|e| format!("failed to run cargo build: {e}"))?;
+    if !build_status.success() {
+        return Err(format!(
+            "cargo build --release failed for '{}'",
+            repo.slug()
+        ));
+    }
+
+    let release_dir = src_dir.join("target/release");
+    let mut preferred = Vec::new();
+    if let Some(b) = explicit_bin {
+        preferred.push(b.to_owned());
+    } else {
+        if let Some(p) = preset_bin {
+            preferred.push(p.to_owned());
+        }
+        preferred.push(plugin_id.to_owned());
+        preferred.push(repo.default_plugin_id());
+        preferred.push(repo.repo.clone());
+    }
+    let built_path = preferred
+        .iter()
+        .map(|name| release_dir.join(exe_filename(name)))
+        .find(|p| p.is_file())
+        .ok_or_else(|| {
+            format!(
+                "cargo build succeeded for '{}' but expected binary was not found in '{}'; pass --bin <name>",
+                repo.slug(),
+                release_dir.display()
+            )
+        })?;
+    let bin_name = explicit_bin
+        .or(preset_bin)
+        .unwrap_or_else(|| {
+            built_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(plugin_id)
+                .trim_end_matches(std::env::consts::EXE_SUFFIX)
+        });
+    let installed_path =
+        install_binary_atomically(&built_path, &plugin_install_root(), plugin_id, bin_name)?;
+
+    Ok(OnlineInstallOutcome {
+        installed_path,
+        provenance: if is_official {
+            InstallProvenance::Official
+        } else {
+            InstallProvenance::GithubThirdParty
+        },
+        integrity: "source-built",
+        repo_slug: repo.slug(),
+        resolved_version: version.unwrap_or("main").to_owned(),
+    })
+}
+
+/// Dispatches a release or source GitHub install.
+pub fn install_via_github(
+    from_source: bool,
+    req: &GithubInstallRequest<'_>,
+    err: Option<&mut dyn Write>,
+) -> Result<OnlineInstallOutcome, String> {
+    if from_source {
+        install_from_github_source(req, err)
+    } else {
+        install_from_github_release(req, err)
     }
 }
 

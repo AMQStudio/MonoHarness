@@ -296,6 +296,52 @@ impl GatewayOwner {
         }
     }
 
+    /// Derives the effective [`GatewayConfig`] for a registered non-default soul.
+    pub fn soul_effective_config(&self, sid: &str) -> Result<GatewayConfig, AdminError> {
+        let rec = self
+            .souls
+            .lock_unpoisoned("souls registry lock")
+            .soul_record(sid)
+            .ok_or_else(|| {
+                AdminError::new(
+                    crate::souls::ERR_SOUL_NOT_FOUND,
+                    format!("soul not found: {sid}"),
+                )
+            })?;
+        crate::runtime::soul_effective_gateway_config(&self.config_snapshot(), &rec)
+            .map(|(cfg, _)| cfg)
+            .map_err(AdminError::server)
+    }
+
+    /// Pending approvals for a registered non-default soul (`events` and `valve` are scoped to
+    /// that soul). Default soul callers use [`Self::approvals_pending`] for incremental caching.
+    pub async fn approvals_pending_for_soul(
+        &self,
+        sid: &str,
+    ) -> Result<Vec<crate::governance::PendingApprovalEntry>, AdminError> {
+        self.require_soul_known(Some(sid))?;
+        let eff_cfg = self.soul_effective_config(sid)?;
+        let events = self
+            .handle
+            .read_events_for_soul(Some(sid))
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))?;
+        let secrets = crate::secrets::load_approval_secrets(Some(&self.secrets_path), |k| {
+            std::env::var(k).ok()
+        })
+        .map_err(|e| AdminError::server(e.to_string()))?;
+        let mac_key = crate::secrets::resolve_approval_mac_key(&secrets);
+        let b2p = self.body_to_plugin_map();
+        Ok(crate::governance::pending_approvals_with_router(
+            &events,
+            &self.owner_actor,
+            &crate::governance::build_valve_config(&eff_cfg),
+            mac_key,
+            Some(self.handle.router()),
+            &b2p,
+        ))
+    }
+
     pub fn souls_list(&self) -> Result<Value, AdminError> {
         self.souls
             .lock_unpoisoned("souls registry lock")
@@ -493,10 +539,8 @@ impl GatewayOwner {
         let person_id = params
             .get("person_id")
             .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| AdminError::invalid_params("missing string param 'person_id'"))?
-            .to_owned();
-        let categories: Vec<String> = params
+            .filter(|s| !s.is_empty());
+        let categories: Option<Vec<String>> = params
             .get("categories")
             .and_then(Value::as_array)
             .map(|a| {
@@ -504,14 +548,8 @@ impl GatewayOwner {
                     .filter_map(Value::as_str)
                     .map(ToOwned::to_owned)
                     .collect()
-            })
-            .unwrap_or_else(|| {
-                crate::user_memory::USER_MEMORY_CATEGORIES
-                    .iter()
-                    .map(|s| (*s).to_owned())
-                    .collect()
             });
-        let facts = um.facts_for(&[person_id], &categories);
+        let facts = um.all_facts(person_id, categories.as_deref());
         Ok(json!({ "facts": facts }))
     }
 
@@ -882,6 +920,51 @@ impl GatewayOwner {
 
     /// `usage.get`: `{day_utc, budget:{used,limit,left}, cost_usd, purposes:[{purpose,
     /// provider, model, calls, input_tokens, output_tokens, cost_usd}]}` for today (UTC).
+    /// `usage.get` with additive `soul_id`: an extra soul reports its own per-soul budget
+    /// and usage rows (cost is computed with the gateway price table).
+    pub fn usage_get_soul(&self, soul_id: Option<&str>) -> Result<Value, AdminError> {
+        self.require_soul_known(soul_id)?;
+        let sid = match soul_id {
+            None | Some(crate::souls::DEFAULT_SOUL_ID) => return Ok(self.usage_get()),
+            Some(s) => s,
+        };
+        let now = self.handle.clock().now();
+        let tracker = self.handle.budget_for_soul(Some(sid));
+        let (used, limit) = tracker.snapshot(now);
+        let cfg = self.config_snapshot();
+        let rows = tracker.usage_snapshot(now);
+        let mut total = Some(0.0_f64);
+        let purposes: Vec<Value> = rows
+            .iter()
+            .map(|r| {
+                let cost = self.price_of(&cfg, &r.provider, &r.model).map(|(pi, po)| {
+                    r.counts.input_tokens as f64 / 1e6 * pi
+                        + r.counts.output_tokens as f64 / 1e6 * po
+                });
+                total = match (total, cost) {
+                    (Some(t), Some(c)) => Some(t + c),
+                    _ => None,
+                };
+                json!({
+                    "purpose": r.purpose,
+                    "provider": r.provider,
+                    "model": r.model,
+                    "calls": r.counts.calls,
+                    "input_tokens": r.counts.input_tokens,
+                    "output_tokens": r.counts.output_tokens,
+                    "cost_usd": cost,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "day_utc": now.as_millis() / 86_400_000,
+            "budget": { "used": used, "limit": limit, "left": limit.saturating_sub(used) },
+            "cost_usd": total,
+            "purposes": purposes,
+            "soul_id": sid,
+        }))
+    }
+
     #[must_use]
     pub fn usage_get(&self) -> Value {
         let now = self.handle.clock().now();
@@ -1132,7 +1215,13 @@ impl GatewayOwner {
             &format!("API key saved for provider '{}'", entry.id),
         );
         let cfg = self.config.lock_unpoisoned("owner config lock").clone();
-        let in_use = cfg.model.catalog_provider.as_deref() == Some(entry.id.as_str())
+        // Extra souls pin their own provider: keep the cached secrets fresh for the next
+        // bundle creation, and re-derive their routes when one of them uses this provider.
+        let fresh = self.load_secrets()?;
+        self.handle.set_provider_secrets(&fresh);
+        let soul_uses = self.any_soul_uses_provider(&entry.id);
+        let in_use = soul_uses
+            || cfg.model.catalog_provider.as_deref() == Some(entry.id.as_str())
             || cfg
                 .model
                 .purposes
@@ -1140,7 +1229,7 @@ impl GatewayOwner {
                 .any(|p| p.catalog_provider.as_deref() == Some(entry.id.as_str()));
         let mut rebuilt = false;
         if in_use && cfg.model.provider != crate::config::ModelProviderKind::Scripted {
-            let secrets = self.load_secrets()?;
+            let secrets = fresh;
             self.handle
                 .rebuild_model(&cfg, &secrets)
                 .await
@@ -1220,7 +1309,122 @@ impl GatewayOwner {
             .config
             .lock_unpoisoned("owner config lock")
             .effective_plugins();
+        self.capabilities_list_with(by_body, sup_list, cfg_plugins, true)
+    }
 
+    /// Plugins enabled for a non-default soul (`None` = soul config has no
+    /// `plugins` key, i.e. inherit every gateway plugin).
+    fn soul_enabled_plugins(&self, sid: &str) -> Option<Vec<String>> {
+        let reg = self.souls.lock_unpoisoned("souls registry lock");
+        let rec = reg.soul_record(sid)?;
+        match rec.config_redacted.get("plugins")? {
+            Value::Array(vals) => Some(
+                vals.iter()
+                    .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                    .collect(),
+            ),
+            Value::Object(map) => Some(
+                map.iter()
+                    .filter(|(_, v)| {
+                        v.as_object()
+                            .and_then(|o| o.get("enabled"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true)
+                    })
+                    .map(|(k, _)| k.clone())
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+
+    /// `true` when any registered extra soul pins `provider_id` (flat `provider` key or
+    /// nested `model.provider`).
+    fn any_soul_uses_provider(&self, provider_id: &str) -> bool {
+        let reg = self.souls.lock_unpoisoned("souls registry lock");
+        reg.soul_ids()
+            .into_iter()
+            .filter(|sid| sid.as_str() != crate::souls::DEFAULT_SOUL_ID)
+            .filter_map(|sid| reg.soul_record(&sid))
+            .any(|rec| {
+                let c = &rec.config_redacted;
+                c.get("provider").and_then(Value::as_str) == Some(provider_id)
+                    || c.pointer("/model/provider").and_then(Value::as_str) == Some(provider_id)
+            })
+    }
+
+    /// Refuses unknown / tombstoned souls with [`crate::souls::ERR_SOUL_NOT_FOUND`].
+    pub fn require_soul_known(&self, soul_id: Option<&str>) -> Result<(), AdminError> {
+        match soul_id {
+            Some(sid) if !self.soul_routable_known(sid) => Err(AdminError::new(
+                crate::souls::ERR_SOUL_NOT_FOUND,
+                format!("soul not found: {sid}"),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// `capabilities.list` with additive `soul_id`: the default soul (or `None`) keeps the
+    /// gateway-wide view; a registered extra soul sees only bodies that are unbound or bound to
+    /// it, its own per-soul supervisor plugins, and its enabled plugin allowlist.
+    pub fn capabilities_list_soul(&self, soul_id: Option<&str>) -> Result<Value, AdminError> {
+        self.require_soul_known(soul_id)?;
+        let sid = match soul_id {
+            None | Some(crate::souls::DEFAULT_SOUL_ID) => return Ok(self.capabilities_list()),
+            Some(s) => s,
+        };
+        let router = self.handle.router();
+        let enabled = self.soul_enabled_plugins(sid);
+        let mut sup_list = self
+            .handle
+            .soul_supervisor(sid)
+            .map(|s| s.list())
+            .unwrap_or_default();
+        sup_list.extend(self.supervisor.list());
+        let body_to_plugin: BTreeMap<String, String> = sup_list
+            .iter()
+            .filter_map(|p| p.body_id.clone().map(|b| (b, p.id.clone())))
+            .collect();
+        let is_enabled = |pid: &str| enabled.as_ref().is_none_or(|e| e.iter().any(|x| x == pid));
+        let by_body: BTreeMap<BodyId, Vec<CapabilityDescriptor>> = router
+            .capabilities_by_body()
+            .into_iter()
+            .filter(|(bid, _)| {
+                let bound = router.body_soul(bid);
+                if bound.as_deref().is_some_and(|b| b != sid) {
+                    return false;
+                }
+                match body_to_plugin.get(bid.as_str()) {
+                    Some(pid) => is_enabled(pid),
+                    None => match bound {
+                        Some(_) => bid
+                            .as_str()
+                            .split('@')
+                            .next()
+                            .is_some_and(is_enabled),
+                        None => true,
+                    },
+                }
+            })
+            .collect();
+        let cfg_plugins: Vec<_> = self
+            .config
+            .lock_unpoisoned("owner config lock")
+            .effective_plugins()
+            .into_iter()
+            .filter(|p| is_enabled(&p.id))
+            .collect();
+        let sup_list: Vec<PluginInfo> = sup_list.into_iter().filter(|p| is_enabled(&p.id)).collect();
+        Ok(self.capabilities_list_with(by_body, sup_list, cfg_plugins, false))
+    }
+
+    fn capabilities_list_with(
+        &self,
+        by_body: BTreeMap<BodyId, Vec<CapabilityDescriptor>>,
+        sup_list: Vec<PluginInfo>,
+        cfg_plugins: Vec<crate::config::PluginConfig>,
+        update_cache: bool,
+    ) -> Value {
         let mut sup_by_id: BTreeMap<&str, &PluginInfo> = BTreeMap::new();
         let mut body_to_plugin: BTreeMap<&str, &str> = BTreeMap::new();
         for info in &sup_list {
@@ -1244,7 +1448,7 @@ impl GatewayOwner {
                 cache_dirty = true;
             }
         }
-        if cache_dirty {
+        if cache_dirty && update_cache {
             cache.save(&self.data_dir);
         }
 
@@ -1379,6 +1583,39 @@ impl GatewayOwner {
         }
 
         json!({ "groups": groups, "capabilities": flat_caps })
+    }
+
+    /// `events.since` with additive `soul_id`: reads the selected soul's own event log
+    /// (live bundle or cold on-disk store) and its own per-soul budget.
+    pub async fn events_since_soul(
+        &self,
+        from: usize,
+        soul_id: Option<&str>,
+    ) -> Result<Value, AdminError> {
+        self.require_soul_known(soul_id)?;
+        let sid = match soul_id {
+            None | Some(crate::souls::DEFAULT_SOUL_ID) => return self.events_since(from).await,
+            Some(s) => s,
+        };
+        let events = self
+            .handle
+            .read_events_for_soul(Some(sid))
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))?;
+        let total = events.len();
+        let tail = events.get(from..).unwrap_or_default();
+        let events_json = serde_json::to_value(tail)
+            .map_err(|e| AdminError::server(format!("failed to encode events: {e}")))?;
+        let (used, limit) = self
+            .handle
+            .budget_for_soul(Some(sid))
+            .snapshot(self.handle.clock().now());
+        Ok(json!({
+            "total": total,
+            "events": events_json,
+            "budget": { "used": used, "limit": limit, "cost_usd": Value::Null },
+            "soul_id": sid,
+        }))
     }
 
     /// `events.since`: `{total, events, budget}` with the log entries at index `from..`.
@@ -1731,26 +1968,291 @@ impl GatewayOwner {
         json!({ "plugins": self.supervisor.list() })
     }
 
-    /// `marketplace.catalog`: versioned official catalog with computed approval flags.
+    /// Resolves the supervisor serving `soul_id`: the gateway supervisor for the default soul,
+    /// else the live per-soul supervisor (`None` when that soul has no plugins running yet).
+    fn supervisor_for_soul(
+        &self,
+        soul_id: Option<&str>,
+    ) -> Result<Option<Arc<PluginSupervisor>>, AdminError> {
+        self.require_soul_known(soul_id)?;
+        match soul_id {
+            None | Some(crate::souls::DEFAULT_SOUL_ID) => Ok(None),
+            Some(sid) => Ok(self.handle.soul_supervisor(sid)),
+        }
+    }
+
+    fn is_default_soul(soul_id: Option<&str>) -> bool {
+        matches!(soul_id, None | Some(crate::souls::DEFAULT_SOUL_ID))
+    }
+
+    /// `plugins.list` with additive `soul_id` (per-soul supervisor plugins for extra souls).
+    pub fn plugins_list_soul(&self, soul_id: Option<&str>) -> Result<Value, AdminError> {
+        let sup = self.supervisor_for_soul(soul_id)?;
+        if Self::is_default_soul(soul_id) {
+            return Ok(self.plugins_list());
+        }
+        let plugins = sup.map(|s| s.list()).unwrap_or_default();
+        Ok(json!({ "plugins": plugins, "soul_id": soul_id }))
+    }
+
+    /// `plugins.start|stop|restart` with additive `soul_id`.
+    pub async fn plugins_action_soul(
+        &self,
+        action: &str,
+        id: &str,
+        soul_id: Option<&str>,
+    ) -> Result<(), AdminError> {
+        let sup = self.supervisor_for_soul(soul_id)?;
+        if Self::is_default_soul(soul_id) {
+            return match action {
+                "start" => self.plugins_start(id).await,
+                "stop" => self.plugins_stop(id).await,
+                _ => self.plugins_restart(id).await,
+            };
+        }
+        let sid = soul_id.unwrap_or_default();
+        let sup = sup.ok_or_else(|| {
+            AdminError::invalid_params(format!("plugin '{id}' is not configured for soul '{sid}'"))
+        })?;
+        let outcome = match action {
+            "start" => Some(sup.start(id).await?),
+            "stop" => {
+                sup.stop(id).await?;
+                None
+            }
+            _ => Some(sup.restart(id).await?),
+        };
+        if outcome == Some(crate::supervisor::FirstOutcome::NeedsSetup) {
+            let reason = sup
+                .info(id)
+                .and_then(|i| i.reason)
+                .unwrap_or_else(|| "needs setup".to_owned());
+            return Err(AdminError::invalid_params(format!(
+                "cannot start '{id}': {reason}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// `marketplace.catalog`: versioned official catalog (`entries` preserved) plus
+    /// `online_plugins` covering all release-backed built-in presets (`telegram`, `whatsapp`,
+    /// `workspace`, `web-search`, `mcp-bridge`) with local install/config status.
     pub fn marketplace_catalog(&self) -> Result<Value, AdminError> {
         let catalog = crate::marketplace::official_catalog()
             .map_err(|e| AdminError::server(e.to_string()))?;
-        Ok(catalog.to_query_value())
+        let mut out = catalog.to_query_value();
+        let install_root = crate::marketplace::plugin_install_root();
+        let cfg = self.config_snapshot();
+        let online_plugins: Vec<Value> = crate::plugin_presets::all_plugin_presets()
+            .into_iter()
+            .filter_map(|p| {
+                let repo = crate::marketplace::official_release_repo(&p.id)?;
+                let installed_bin = crate::marketplace::installed_plugin_binary_path(
+                    &install_root,
+                    &p.id,
+                    &p.binary,
+                );
+                let discovered = if installed_bin.is_file() {
+                    Some(installed_bin)
+                } else {
+                    crate::plugin_presets::discover_builtin_binary(&p)
+                };
+                let configured = cfg.plugins.iter().any(|cp| cp.id == p.id);
+                let enabled = cfg.plugins.iter().any(|cp| cp.id == p.id && cp.enabled);
+                Some(json!({
+                    "id": p.id,
+                    "display_name": p.display_name,
+                    "description": p.description,
+                    "kind": p.kind.as_str(),
+                    "tier": p.tier.as_str(),
+                    "binary": p.binary,
+                    "release_repo": repo,
+                    "secrets": p.secret_hints,
+                    "pairing_required": p.needs_pairing,
+                    "installed": discovered.is_some(),
+                    "installed_path": discovered.map(|d| d.display().to_string()),
+                    "configured": configured,
+                    "enabled": enabled,
+                }))
+            })
+            .collect();
+        if let Value::Object(ref mut map) = out {
+            map.insert("online_plugins".to_owned(), Value::Array(online_plugins));
+        }
+        Ok(out)
     }
 
-    /// `marketplace.info`: one official catalog entry by canonical id,
-    /// with optional `locale` resolving beginner-friendly public copy.
+    /// `marketplace.info`: one official catalog entry (or release-backed official preset)
+    /// by canonical id, with optional `locale` resolving beginner-friendly public copy.
     pub fn marketplace_info(&self, id: &str, locale: Option<&str>) -> Result<Value, AdminError> {
         let catalog = crate::marketplace::official_catalog()
             .map_err(|e| AdminError::server(e.to_string()))?;
-        catalog
-            .info_query_value_for_locale(id, locale)
-            .map_err(|e| match e {
-                crate::marketplace::MarketplaceError::UnknownPlugin(_) => {
-                    AdminError::invalid_params(e.to_string())
-                }
-                _ => AdminError::server(e.to_string()),
-            })
+        match catalog.info_query_value_for_locale(id, locale) {
+            Ok(v) => Ok(v),
+            Err(crate::marketplace::MarketplaceError::UnknownPlugin(_)) => {
+                let Some(preset) = crate::plugin_presets::find_plugin_preset(id) else {
+                    return Err(AdminError::invalid_params(format!(
+                        "unknown marketplace plugin '{id}'"
+                    )));
+                };
+                let Some(repo) = crate::marketplace::official_release_repo(id) else {
+                    return Err(AdminError::invalid_params(format!(
+                        "unknown marketplace plugin '{id}'"
+                    )));
+                };
+                let install_root = crate::marketplace::plugin_install_root();
+                let installed_bin = crate::marketplace::installed_plugin_binary_path(
+                    &install_root,
+                    &preset.id,
+                    &preset.binary,
+                );
+                let discovered = if installed_bin.is_file() {
+                    Some(installed_bin)
+                } else {
+                    crate::plugin_presets::discover_builtin_binary(&preset)
+                };
+                let cfg = self.config_snapshot();
+                let configured = cfg.plugins.iter().any(|cp| cp.id == preset.id);
+                Ok(json!({
+                    "schema_version": catalog.schema_version,
+                    "catalog_version": catalog.catalog_version,
+                    "publisher": catalog.publisher,
+                    "entry": {
+                        "id": preset.id,
+                        "display_name": preset.display_name,
+                        "description": preset.description,
+                        "kind": preset.kind.as_str(),
+                        "tier": preset.tier.as_str(),
+                        "binary": preset.binary,
+                        "release_repo": repo,
+                        "requested_access": {
+                            "secrets": preset.secret_hints,
+                            "pairing_required": preset.needs_pairing,
+                        },
+                        "installed": discovered.is_some(),
+                        "installed_path": discovered.map(|d| d.display().to_string()),
+                        "configured": configured,
+                    },
+                    "resolved_copy": {
+                        "display_name": preset.display_name,
+                        "summary": preset.description,
+                        "description": preset.description,
+                    }
+                }))
+            }
+            Err(e) => Err(AdminError::server(e.to_string())),
+        }
+    }
+
+    /// `marketplace.install`: downloads/verifies (via `SHA256SUMS.txt` or `--from-source`) an
+    /// official preset or explicit GitHub repo plugin and registers it in `monoharness.toml`.
+    pub async fn marketplace_install(
+        &self,
+        target: &str,
+        version: Option<&str>,
+        from_source: bool,
+        allow_unverified: bool,
+    ) -> Result<Value, AdminError> {
+        let trimmed = target.trim();
+        if trimmed.is_empty() {
+            return Err(AdminError::invalid_params(
+                "missing string param 'id' or 'repo'",
+            ));
+        }
+        let (plugin_id, repo_spec, is_official, preset_opt) =
+            if crate::marketplace::looks_like_github_target(trimmed) {
+                let spec = crate::marketplace::parse_github_repo_spec(trimmed)
+                    .map_err(AdminError::invalid_params)?;
+                let id = spec.default_plugin_id();
+                let preset = crate::plugin_presets::find_plugin_preset(&id);
+                let official = crate::marketplace::official_release_repo(&id)
+                    .is_some_and(|r| r == spec.slug());
+                (id, spec, official, preset)
+            } else {
+                let preset = crate::plugin_presets::find_plugin_preset(trimmed).ok_or_else(|| {
+                    AdminError::invalid_params(format!("unknown marketplace plugin '{trimmed}'"))
+                })?;
+                let repo_slug =
+                    crate::marketplace::official_release_repo(trimmed).ok_or_else(|| {
+                        AdminError::invalid_params(format!(
+                            "plugin '{trimmed}' has no public online release"
+                        ))
+                    })?;
+                let spec = crate::marketplace::parse_github_repo_spec(repo_slug)
+                    .map_err(AdminError::server)?;
+                (trimmed.to_owned(), spec, true, Some(preset))
+            };
+
+        let ver_owned = version.map(ToOwned::to_owned);
+        let pid_clone = plugin_id.clone();
+        let preset_bin = preset_opt.as_ref().map(|p| p.binary.to_owned());
+        let outcome = tokio::task::spawn_blocking(move || {
+            let req = crate::marketplace::GithubInstallRequest {
+                plugin_id: &pid_clone,
+                repo: &repo_spec,
+                version: ver_owned.as_deref(),
+                explicit_bin: None,
+                preset_bin: preset_bin.as_deref(),
+                allow_unverified,
+                is_official,
+                json_mode: true,
+            };
+            crate::marketplace::install_via_github(from_source, &req, None)
+        })
+        .await
+        .map_err(|e| AdminError::server(format!("install task failed: {e}")))?
+        .map_err(AdminError::server)?;
+
+        let kind = preset_opt
+            .as_ref()
+            .map(|p| p.kind.as_str())
+            .unwrap_or("capability");
+        let args = preset_opt
+            .as_ref()
+            .map(|p| p.default_args.clone())
+            .unwrap_or_default();
+        let deps = preset_opt
+            .as_ref()
+            .map(|p| p.dependencies.clone())
+            .unwrap_or_default();
+        let opt_deps = preset_opt
+            .as_ref()
+            .map(|p| p.optional_dependencies.clone())
+            .unwrap_or_default();
+        let needs_setup = preset_opt
+            .as_ref()
+            .is_some_and(|p| p.needs_pairing || !p.secret_hints.is_empty());
+
+        let mut plugin_entry = json!({
+            "kind": kind,
+            "transport": "stdio",
+            "command": outcome.installed_path.display().to_string(),
+            "args": args,
+            "enabled": !needs_setup,
+        });
+        if !deps.is_empty() {
+            plugin_entry["dependencies"] = json!(deps);
+        }
+        if !opt_deps.is_empty() {
+            plugin_entry["optional_dependencies"] = json!(opt_deps);
+        }
+        let mut plugins_patch = serde_json::Map::new();
+        plugins_patch.insert(plugin_id.clone(), plugin_entry);
+        let patch = json!({ "plugins": plugins_patch });
+        let report = self.config_apply(&patch).await?;
+
+        Ok(json!({
+            "ok": true,
+            "id": plugin_id,
+            "installed_path": outcome.installed_path.display().to_string(),
+            "provenance": outcome.provenance.as_str(),
+            "integrity": outcome.integrity,
+            "repo": outcome.repo_slug,
+            "version": outcome.resolved_version,
+            "enabled": !needs_setup,
+            "needs_setup": needs_setup,
+            "reloaded": report,
+        }))
     }
 
     /// `plugins.start`.
@@ -1893,6 +2395,19 @@ impl GatewayOwner {
             .await
             .map_err(|e| AdminError::server(e.to_string()))?;
         Ok(json!({ "ok": true, "effects_spawned": outcome.effects_spawned }))
+    }
+
+    /// `turn.cancel` with additive `soul_id`: cancels only that soul's in-flight reasoning.
+    pub fn turn_cancel_soul(&self, soul_id: Option<&str>) -> Result<Value, AdminError> {
+        self.require_soul_known(soul_id)?;
+        if soul_id.is_none() {
+            return Ok(self.turn_cancel());
+        }
+        let n = self.handle.cancel_turn_for_soul(soul_id);
+        if n > 0 {
+            self.runlog.info("turn", "turn cancelled by owner");
+        }
+        Ok(json!({ "cancelled": n > 0 }))
     }
 
     /// `turn.cancel`: `{"cancelled": true|false}`.

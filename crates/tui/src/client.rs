@@ -1314,19 +1314,13 @@ impl GatewayClient for InProcessClient {
     }
 
     fn titler_route(&self, soul_id: Option<String>) -> Option<(Arc<dyn ModelProvider>, String)> {
-        // Per-soul classify routes are not exposed by the gateway handle yet; only the
-        // default soul (or legacy no-soul callers) gets a titler route.
-        if let Some(s) = &soul_id {
-            let page = self
-                .owner
-                .souls_list()
-                .ok()
-                .and_then(|v| decode_soul_page(&v).ok());
-            if page.as_ref().is_none_or(|p| p.default_soul_id != *s) {
-                return None;
-            }
+        if let Some(sid) = soul_id.as_deref()
+            && self.owner.require_soul_known(Some(sid)).is_err()
+        {
+            return None;
         }
-        Some(self.handle.metered_classify_route())
+        self.handle
+            .metered_classify_route_for_soul(soul_id.as_deref())
     }
 
     fn register_actors(&self, soul_id: Option<String>, actors: &[ActorId]) {
@@ -1406,13 +1400,14 @@ impl GatewayClient for InProcessClient {
         api_key: String,
         soul_id: Option<String>,
     ) -> Fut<'_, ClientResult<Value>> {
-        let _ = soul_id;
-        Box::pin(async move { self.owner.secrets_set(&provider, &api_key).await })
+        Box::pin(async move {
+            self.owner.require_soul_known(soul_id.as_deref())?;
+            self.owner.secrets_set(&provider, &api_key).await
+        })
     }
 
     fn usage_get(&self, soul_id: Option<String>) -> Fut<'_, ClientResult<Value>> {
-        let _ = soul_id;
-        Box::pin(async move { Ok(self.owner.usage_get()) })
+        Box::pin(async move { self.owner.usage_get_soul(soul_id.as_deref()) })
     }
 
     fn secrets_set_named(
@@ -1422,31 +1417,41 @@ impl GatewayClient for InProcessClient {
         name: String,
         value: Option<String>,
     ) -> Fut<'_, ClientResult<Value>> {
-        let _ = soul_id;
         Box::pin(async move {
+            self.owner.require_soul_known(soul_id.as_deref())?;
             self.owner
                 .secrets_set_named(&section, &name, value.as_deref())
         })
     }
 
     fn plugins_list(&self, soul_id: Option<String>) -> Fut<'_, ClientResult<Vec<PluginInfo>>> {
-        let _ = soul_id;
-        Box::pin(async move { Ok(self.owner.supervisor().list()) })
+        Box::pin(async move {
+            decode_plugins(&self.owner.plugins_list_soul(soul_id.as_deref())?)
+        })
     }
 
     fn plugins_start(&self, soul_id: Option<String>, id: String) -> Fut<'_, ClientResult<()>> {
-        let _ = soul_id;
-        Box::pin(async move { self.owner.plugins_start(&id).await })
+        Box::pin(async move {
+            self.owner
+                .plugins_action_soul("start", &id, soul_id.as_deref())
+                .await
+        })
     }
 
     fn plugins_stop(&self, soul_id: Option<String>, id: String) -> Fut<'_, ClientResult<()>> {
-        let _ = soul_id;
-        Box::pin(async move { self.owner.plugins_stop(&id).await })
+        Box::pin(async move {
+            self.owner
+                .plugins_action_soul("stop", &id, soul_id.as_deref())
+                .await
+        })
     }
 
     fn plugins_restart(&self, soul_id: Option<String>, id: String) -> Fut<'_, ClientResult<()>> {
-        let _ = soul_id;
-        Box::pin(async move { self.owner.plugins_restart(&id).await })
+        Box::pin(async move {
+            self.owner
+                .plugins_action_soul("restart", &id, soul_id.as_deref())
+                .await
+        })
     }
 
     fn submit_turn(
@@ -1454,9 +1459,14 @@ impl GatewayClient for InProcessClient {
         percept: Percept,
         soul_id: Option<String>,
     ) -> Fut<'_, ClientResult<usize>> {
-        let _ = soul_id;
         Box::pin(async move {
-            let v = self.owner.turn_submit_percept(percept).await?;
+            self.owner.require_soul_known(soul_id.as_deref())?;
+            let v = match soul_id.as_deref() {
+                Some(sid) if sid != monoharness_gateway::souls::DEFAULT_SOUL_ID => {
+                    self.owner.turn_submit_percept_to_soul(percept, sid).await?
+                }
+                _ => self.owner.turn_submit_percept(percept).await?,
+            };
             Ok(v.get("effects_spawned")
                 .and_then(Value::as_u64)
                 .map_or(0, |n| n as usize))
@@ -1464,11 +1474,10 @@ impl GatewayClient for InProcessClient {
     }
 
     fn cancel_turn(&self, soul_id: Option<String>) -> Fut<'_, ClientResult<bool>> {
-        let _ = soul_id;
         Box::pin(async move {
             Ok(self
                 .owner
-                .turn_cancel()
+                .turn_cancel_soul(soul_id.as_deref())?
                 .get("cancelled")
                 .and_then(Value::as_bool)
                 .unwrap_or(false))
@@ -1480,8 +1489,9 @@ impl GatewayClient for InProcessClient {
         soul_id: Option<String>,
         from: usize,
     ) -> Fut<'_, ClientResult<EventsPage>> {
-        let _ = soul_id;
-        Box::pin(async move { decode_events_page(&self.owner.events_since(from).await?) })
+        Box::pin(async move {
+            decode_events_page(&self.owner.events_since_soul(from, soul_id.as_deref()).await?)
+        })
     }
 
     fn resolve_approval(&self, params: ApprovalResolveParams) -> Fut<'_, ClientResult<()>> {
@@ -1516,26 +1526,70 @@ impl GatewayClient for InProcessClient {
         place: Option<String>,
         soul_id: Option<String>,
     ) -> Fut<'_, ClientResult<CommandReply>> {
-        let _ = soul_id;
         Box::pin(async move {
             Ok(decode_command_reply(
                 &self
                     .owner
-                    .command_run(&raw, actor.as_deref(), place.as_deref())
-                    .await,
+                    .command_run_soul(&raw, actor.as_deref(), place.as_deref(), soul_id.as_deref())
+                    .await?,
             ))
         })
     }
 
     fn gov_call(&self, method: String, params: Value) -> Fut<'_, ClientResult<Value>> {
         Box::pin(async move {
+            let soul_id = params.get("soul_id").and_then(Value::as_str);
+            self.owner.require_soul_known(soul_id)?;
             if method == "status" {
                 return Ok(self.owner.status());
             }
             if method == "capabilities.list" {
-                return Ok(self.owner.capabilities_list());
+                return self.owner.capabilities_list_soul(soul_id);
+            }
+            if method == "marketplace.catalog" {
+                return self.owner.marketplace_catalog();
+            }
+            if method == "marketplace.info" {
+                let id = params
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ClientError::invalid_params("missing string param 'id'"))?;
+                let locale = params.get("locale").and_then(Value::as_str);
+                return self.owner.marketplace_info(id, locale);
+            }
+            if method == "marketplace.install" {
+                let target = params
+                    .get("id")
+                    .or_else(|| params.get("repo"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        ClientError::invalid_params("missing string param 'id' or 'repo'")
+                    })?;
+                return self
+                    .owner
+                    .marketplace_install(
+                        target,
+                        params.get("version").and_then(Value::as_str),
+                        params
+                            .get("from_source")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        params
+                            .get("allow_unverified")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                    )
+                    .await;
             }
             if method == "config.apply" {
+                if let Some(sid) = soul_id
+                    && sid != monoharness_gateway::souls::DEFAULT_SOUL_ID
+                {
+                    return Err(ClientError::new(
+                        -32011,
+                        "config.apply is default-soul only; use souls.update for per-soul changes",
+                    ));
+                }
                 let patch = params.get("patch").cloned().unwrap_or(Value::Null);
                 let report = self.owner.config_apply(&patch).await?;
                 return Ok(json!({ "ok": true, "reloaded": report }));

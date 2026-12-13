@@ -62,6 +62,12 @@ pub enum Commands {
     Update(UpdateArgs),
     /// Manage background OS service definitions (`install`, `uninstall`, `status`, `print`).
     Service(ServiceArgs),
+    /// Manage isolated souls (`list`, `get`, `create`, `update`, `delete`, `grant`, `revoke`).
+    Souls(SoulsArgs),
+    /// Manage cross-soul delegations (`list`, `get`, `submit`, `cancel`).
+    Delegations(DelegationsArgs),
+    /// Inspect, record, or forget shared user memory facts (`list`, `record`, `forget`).
+    UserMemory(UserMemoryArgs),
 }
 
 #[derive(Debug, Default, Args)]
@@ -455,6 +461,180 @@ pub enum SecretSubcommand {
     },
 }
 
+#[derive(Debug, Args)]
+pub struct SoulsArgs {
+    #[command(subcommand)]
+    pub action: SoulsSubcommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SoulsSubcommand {
+    /// List registered souls (`default` first).
+    List,
+    /// Show one soul's record, redacted config, and epoch.
+    Get { soul_id: String },
+    /// Create a new isolated soul.
+    Create {
+        /// Optional explicit `soul_id` (defaults to slugified display name).
+        #[arg(long)]
+        soul_id: Option<String>,
+        /// Human-readable display name.
+        #[arg(long)]
+        display_name: Option<String>,
+        /// Pin a per-soul model identifier.
+        #[arg(long)]
+        model: Option<String>,
+        /// Pin a per-soul catalog provider or `scripted`.
+        #[arg(long)]
+        provider: Option<String>,
+        /// Override notice/response language (`en` or `id`).
+        #[arg(long)]
+        language: Option<String>,
+        /// Override IANA timezone (e.g. `Asia/Jakarta`).
+        #[arg(long)]
+        timezone: Option<String>,
+        /// Raw JSON `config_patch` object merged with flag overrides.
+        #[arg(long)]
+        config_json: Option<String>,
+        /// Explicit idempotency key.
+        #[arg(long)]
+        idempotency_key: Option<String>,
+        /// Optional capability grant ID when delegated.
+        #[arg(long)]
+        grant_id: Option<String>,
+        /// Optional approval ID if bound.
+        #[arg(long)]
+        approval_id: Option<String>,
+    },
+    /// Update a soul's display name or redacted config (epoch-checked).
+    Update {
+        soul_id: String,
+        /// Expected optimistic-concurrency epoch (auto-resolved if omitted).
+        #[arg(long)]
+        expected_epoch: Option<u64>,
+        #[arg(long)]
+        display_name: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long)]
+        language: Option<String>,
+        #[arg(long)]
+        timezone: Option<String>,
+        #[arg(long)]
+        config_json: Option<String>,
+        #[arg(long)]
+        idempotency_key: Option<String>,
+        #[arg(long)]
+        grant_id: Option<String>,
+        #[arg(long)]
+        approval_id: Option<String>,
+    },
+    /// Tombstone (delete) a non-default soul.
+    Delete {
+        soul_id: String,
+        #[arg(long)]
+        expected_epoch: Option<u64>,
+        #[arg(long)]
+        grant_id: Option<String>,
+        #[arg(long)]
+        approval_id: Option<String>,
+    },
+    /// Issue a bounded capability grant to a bot soul.
+    Grant {
+        #[arg(long)]
+        bot_soul_id: String,
+        /// Comma-separated or repeated capability names (e.g. `souls.create,delegations.submit`).
+        #[arg(long = "ops", required = true)]
+        ops: Vec<String>,
+        #[arg(long, default_value_t = 6)]
+        max_creates: u32,
+        #[arg(long, default_value_t = 6)]
+        rate_per_hour: u32,
+        #[arg(long, default_value_t = 1)]
+        expires_hours: u64,
+    },
+    /// Revoke an active grant by `grant_id`.
+    Revoke { grant_id: String },
+    /// List active and revoked grants.
+    Grants,
+}
+
+#[derive(Debug, Args)]
+pub struct DelegationsArgs {
+    #[command(subcommand)]
+    pub action: DelegationsSubcommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DelegationsSubcommand {
+    /// List delegation tasks (optionally filtered by `soul_id`).
+    List {
+        #[arg(long)]
+        soul_id: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: u64,
+    },
+    /// Show details of a delegation task by `task_id`.
+    Get { task_id: String },
+    /// Submit a cross-soul delegation task.
+    Submit {
+        #[arg(long, default_value = "soul")]
+        sender: String,
+        #[arg(long)]
+        target: String,
+        #[arg(long)]
+        text: String,
+        #[arg(long)]
+        idempotency_key: Option<String>,
+        #[arg(long)]
+        grant_id: Option<String>,
+        #[arg(long)]
+        approval_id: Option<String>,
+        #[arg(long)]
+        reply_to: Option<String>,
+    },
+    /// Cancel a queued/running delegation task by `task_id`.
+    Cancel { task_id: String },
+}
+
+#[derive(Debug, Args)]
+pub struct UserMemoryArgs {
+    #[command(subcommand)]
+    pub action: UserMemorySubcommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum UserMemorySubcommand {
+    /// List shared user memory facts (optionally filtered by `person_id` and categories).
+    List {
+        #[arg(long)]
+        person_id: Option<String>,
+        #[arg(long = "category")]
+        categories: Vec<String>,
+    },
+    /// Record one shared user fact with provenance.
+    Record {
+        #[arg(long)]
+        person_id: String,
+        #[arg(long, default_value = "fact")]
+        category: String,
+        #[arg(long)]
+        key: Option<String>,
+        #[arg(long)]
+        text: String,
+        #[arg(long, default_value = "soul")]
+        origin_soul_id: String,
+    },
+    /// Hard-forget all events and shared user facts for `person_id` across all soul stores.
+    Forget {
+        person_id: String,
+        #[arg(long, default_value = "cli:user_memory_forget")]
+        reason: String,
+    },
+}
+
 /// Result returned by [`execute_cli`] indicating exit status (0 = success, non-zero = error).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CliOutcome {
@@ -522,6 +702,15 @@ pub fn execute_cli(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> CliOut
         Some(Commands::Update(args)) => commands::update::cmd_update(json_mode, args, out, err),
         Some(Commands::Service(args)) => {
             commands::service::cmd_service(config_opt, json_mode, args, out)
+        }
+        Some(Commands::Souls(args)) => {
+            commands::souls::cmd_souls(config_opt, json_mode, args, out)
+        }
+        Some(Commands::Delegations(args)) => {
+            commands::souls::cmd_delegations(config_opt, json_mode, args, out)
+        }
+        Some(Commands::UserMemory(args)) => {
+            commands::souls::cmd_user_memory(config_opt, json_mode, args, out)
         }
     };
 

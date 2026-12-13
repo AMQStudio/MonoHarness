@@ -1967,6 +1967,14 @@ pub(crate) fn handle_runtime_event(
             );
         }
         RuntimeEvent::Catalog(ev) => {
+            let updated_soul = match &ev {
+                crate::catalog_ui::CatalogEvent::ModelSelected {
+                    result: Ok(()),
+                    updated_soul: Some(view),
+                    ..
+                } => Some(view.clone()),
+                _ => None,
+            };
             if let Some(sel) = state.catalog.apply(ev) {
                 state.model_name = sel.model.clone();
                 state.gateway_cfg.model.model = sel.model;
@@ -1976,6 +1984,13 @@ pub(crate) fn handle_runtime_event(
                 state.gateway_cfg.model.catalog_provider = Some(sel.provider);
                 state.gateway_cfg.model.provider =
                     monoharness_gateway::ModelProviderKind::OpenAiCompatible;
+            }
+            if let Some(view) = updated_soul {
+                state.upsert_soul_view(&view);
+                state
+                    .gov
+                    .souls_panel
+                    .refresh_souls(state.souls.clone(), state.default_soul_id.clone());
             }
             if let Some((text, is_error)) = state.catalog.take_toast() {
                 state.set_toast(text, is_error);

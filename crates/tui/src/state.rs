@@ -1665,6 +1665,15 @@ impl TuiAppState {
                 from_plugin: None,
             },
             SlashCommandItem {
+                name: "marketplace".to_owned(),
+                usage: "/marketplace".to_owned(),
+                description: "Browse and install official & GitHub plugins online".to_owned(),
+                current_value: None,
+                icon: "⊕",
+                lab_only: false,
+                from_plugin: None,
+            },
+            SlashCommandItem {
                 name: "reset".to_owned(),
                 usage: "/reset".to_owned(),
                 description: "Erase memory by scope — All, Your Data, or a person".to_owned(),
@@ -3149,6 +3158,7 @@ impl TuiAppState {
             "/status" => self.open_gov(crate::views::Panel::Status),
             "/promises" => self.open_gov(crate::views::Panel::Promises),
             "/souls" => self.open_gov(crate::views::Panel::Souls),
+            "/marketplace" => self.open_gov(crate::views::Panel::Marketplace),
             "/doctor" => vec![AppAction::RunDoctor],
             "/reload" => vec![AppAction::ReloadConfig],
             "/retry" => {
@@ -3915,6 +3925,9 @@ impl TuiAppState {
             Some(crate::views::Panel::Souls) => {
                 self.gov.souls_panel.select_row(row_idx);
             }
+            Some(crate::views::Panel::Marketplace) => {
+                self.gov.marketplace.select_row(row_idx, visible);
+            }
             None => {}
         }
     }
@@ -4034,6 +4047,11 @@ impl TuiAppState {
                                     self.gov.souls_panel.nav_grant.selected.clamp(off, end);
                             }
                         },
+                        Some(crate::views::Panel::Marketplace) => {
+                            self.gov.marketplace.nav.offset = off;
+                            self.gov.marketplace.nav.selected =
+                                self.gov.marketplace.nav.selected.clamp(off, end);
+                        }
                         None => {}
                     }
                 }
