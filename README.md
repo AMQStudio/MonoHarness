@@ -15,7 +15,7 @@
   <a href="#what-it-can-do">What It Does</a> ·
   <a href="#why-monoharness">Why MonoHarness</a> ·
   <a href="#getting-started">Quickstart</a> ·
-  <a href="docs/README.md">Docs</a> ·
+  <a href="https://docs.amqs.net"><strong>Docs</strong></a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
@@ -40,7 +40,7 @@ Unlike traditional chat agents that trap your AI inside disposable sessions and 
 <tr><td><b>No traditional rolling context window</b></td><td>Traditional agents keep stuffing raw chat history into a growing context window — which gets slow, expensive, suffers from "lost in the middle" degradation, and forgets important facts the moment they scroll off. MonoHarness instead <b>assembles a fresh, bounded working context on every turn</b> from persistent memory (only what is relevant + the recent room tail), staying fast, sharp, and low-cost even after months of use.</td></tr>
 <tr><td><b>Just chat to configure &amp; manage it</b></td><td>You don't need to edit config files by hand. Tell your agent directly in chat — <i>"switch model to X"</i>, <i>"set quiet hours at 10 PM"</i>, <i>"install and configure the Telegram plugin"</i>, <i>"give admin role to Alex"</i>, or <i>"diagnose why a plugin stopped"</i> — and its built-in <b>System Concierge</b> inspects and applies changes live (protected by owner verification &amp; approvals).</td></tr>
 <tr><td><b>Built natively for group chats &amp; DMs</b></td><td>Drop the same agent into active group chats without fear. It tracks who is speaking across platforms, knows when to stay quiet vs. step in naturally, enforces per-role permissions (<code>owner</code>, <code>admin</code>, <code>guest</code>, custom), and guarantees that private DM memories never leak into shared group rooms.</td></tr>
-<tr><td><b>Plug in any channel, tool, or adapter</b></td><td>Connect messaging adapters (CLI/TUI, Telegram, WhatsApp), tools (Workspace, Web Search, PDF Reader, any <b>MCP</b> server), or even voice and robotics (<code>voice</code>, <code>a2a-bridge</code>, <code>ros2-bridge</code>). Every integration runs as an isolated plugin over an open JSON-RPC protocol with SDKs in <b>Rust, TypeScript, and Python</b>.</td></tr>
+<tr><td><b>Plug in any channel, tool, or adapter</b></td><td>Connect messaging adapters (CLI/TUI, Telegram, WhatsApp) and tools (Workspace, Web Search, any <b>MCP</b> server). Every integration runs as an isolated plugin over an open JSON-RPC protocol (Waist-2) with clean-room SDKs in <b>Rust, TypeScript, and Python</b> (<code>AMQStudio/mono-sdk</code>).</td></tr>
 <tr><td><b>Works with any AI model or custom relay</b></td><td>26+ built-in providers (OpenAI, Anthropic, Google Gemini, OpenRouter, DeepSeek, Groq, Ollama, vLLM, and more) plus <b>any custom OpenAI-compatible endpoint</b>. Switch models with <code>/model</code> and live auto-discovered reasoning depth with <code>/effort</code>.</td></tr>
 <tr><td><b>Zero black boxes</b></td><td>Press <code>Ctrl+O</code> in chat or run <code>mono log --explain &lt;id&gt;</code> to see exactly why the agent spoke, stayed quiet, allowed a tool, or blocked an action. Replay past logs offline with zero LLM cost.</td></tr>
 </table>
@@ -72,7 +72,7 @@ Most agent harnesses are designed around **disposable chat sessions**, **rolling
 ### Linux, macOS, WSL2
 
 ```bash
-curl -fsSL https://amqs.net/install.sh | bash
+curl -fsSL https://mono.amqs.net/install.sh | bash
 ```
 
 *(Direct GitHub mirror — identical script:)*
@@ -84,7 +84,7 @@ curl -fsSL https://raw.githubusercontent.com/AMQStudio/MonoHarness/main/scripts/
 ### Windows (native, PowerShell)
 
 ```powershell
-irm https://amqs.net/install.ps1 | iex
+irm https://mono.amqs.net/install.ps1 | iex
 ```
 
 *(Direct GitHub mirror:)*
@@ -93,7 +93,7 @@ irm https://amqs.net/install.ps1 | iex
 irm https://raw.githubusercontent.com/AMQStudio/MonoHarness/main/scripts/install.ps1 | iex
 ```
 
-This installs `mono`, `monoharness`, and `monoharness` into `~/.local/bin` (`%LOCALAPPDATA%\MonoHarness\bin` on Windows) and verifies release checksums automatically.
+This installs `monoharness` and its `mono` alias into `~/.local/bin` (`%LOCALAPPDATA%\MonoHarness\bin` on Windows) and verifies release checksums (`SHA256SUMS.txt`) fail-closed automatically.
 
 Then just run:
 
@@ -107,17 +107,19 @@ mono update       # Upgrade to the latest version anytime
 ## Getting Started
 
 ```bash
-mono                          # Launch the terminal UI (chat, setup wizard, settings, RBAC)
-mono update                   # Update to the latest release
-mono update --check           # Check if a newer version is available
-mono serve                    # Run in the background for Telegram, WhatsApp, and plugins
-mono plugin list              # See installed and available plugins
-mono pair whatsapp            # Pair your WhatsApp account interactively
-mono log --explain <id>       # See why the agent spoke, stayed silent, or blocked an action
-mono replay                   # Replay past sessions offline with zero API calls
+mono                                      # Launch the terminal UI (chat, setup wizard, settings, /souls, RBAC)
+mono update                               # Update to the latest GitHub Release (or --from-source)
+mono update --check                       # Check if a newer release is available
+mono serve                                # Run in the foreground for Telegram, WhatsApp, and plugins
+mono service install                      # Install OS background service (systemd / OpenRC / Windows)
+mono plugin list                          # See installed and available plugins
+mono plugin install whatsapp              # Install official plugin (or --repo owner/repo for third-party)
+mono pair whatsapp                        # Pair your WhatsApp account interactively
+mono log --explain <id>                   # See why the agent spoke, stayed silent, or blocked an action
+mono replay                               # Replay past sessions offline with zero API calls
 ```
 
-*(Every command works identically as `mono`, `monoharness`, or `monoharness`.)*
+*(Every command works identically as `mono` or `monoharness`.)*
 
 ### Everyday commands inside chat
 
@@ -138,10 +140,10 @@ mono replay                   # Replay past sessions offline with zero API calls
 
 MonoHarness keeps the core small and runs every channel and tool as an isolated plugin over an open JSON-RPC protocol:
 
-- **Messaging Adapters:** Terminal CLI/TUI, Telegram, WhatsApp
-- **Capabilities & Tools:** Local Workspace, Web Search, PDF Reader, MCP Bridge (connect any Model Context Protocol server)
-- **Experimental & Hardware:** Voice, Agent-to-Agent (`a2a-bridge`), ROS 2 robotics (`ros2-bridge`), Sim Actuator
-- **Write your own in any language:** Official clean-room SDKs in **Rust** (`sdk/rust`), **TypeScript** (`sdk/typescript`), and **Python** (`sdk/python`), validated by `mono conformance`
+- **Messaging Adapters:** Terminal CLI/TUI, Telegram (`mono-telegram`), WhatsApp (`mono-whatsapp`)
+- **Capabilities & Tools:** Local Workspace (`mono-workspace`), Web Search (`mono-web-search`), MCP Bridge (`mono-mcp-bridge` — connect any Model Context Protocol server)
+- **Install Official or Third-Party Plugins:** `mono plugin install <id>` for official releases, or `mono plugin install --repo owner/repo` for any third-party Waist-2 plugin (SHA-256 verified fail-closed)
+- **Write your own in any language:** Official clean-room SDKs in **Rust**, **TypeScript**, and **Python** live in [`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk), validated by `mono conformance`
 
 ---
 
@@ -149,9 +151,10 @@ MonoHarness keeps the core small and runs every channel and tool as an isolated 
 
 Want to dig into the internals or build from source?
 
+- **[`docs.amqs.net`](https://docs.amqs.net)** — Official bilingual (EN/ID) User & Developer Documentation, C4 Architecture, Multi-Soul, Memory Deep Dive, 10-Crate Reference, File Atlas, plus AI-native [`/llms.txt`](https://docs.amqs.net/llms.txt) & `/mcp`
 - **[`ARCHITECTURE.md`](ARCHITECTURE.md)** — Core invariants, four-layer design (`Bodies ↔ Gateway ↔ Valve ↔ Core`), and safety proofs
-- **[`docs/README.md`](docs/README.md)** — Full documentation index (messaging, Valve policies, Waist-2 protocol, conformance, benchmarks)
-- **[`openspec/specs/INDEX.md`](openspec/specs/INDEX.md)** — Canonical behavior specifications
+- **[`docs/README.md`](docs/README.md)** — In-repo technical contracts (Waist-2, Valve, Conformance, Lab Datasets, Eval Logs)
+- **[`openspec/specs/INDEX.md`](openspec/specs/INDEX.md)** — Canonical behavior specifications (54 specs across 7 domains)
 
 <details>
 <summary><strong>Build from source &amp; workspace layout</strong></summary>
@@ -177,7 +180,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 | `crates/{protocol,core,store,reason,valve,gateway}` | Core runtime, SQLite/FTS5/HNSW store, model providers & `EmbeddingGemma 2`, Cedar Valve, Gateway |
 | `crates/{tui,cli}` | Interactive Ratatui TUI and `mono` / `monoharness` CLI |
 | `crates/{conformance,lab}` | Black-box conformance test suite and offline/live evaluation harness |
-| `plugins/` & `sdk/` | Messaging/tool plugins and Rust/TypeScript/Python plugin SDKs |
+| `examples/cleanroom-body` | Minimal standalone Waist-2 external adapter proof |
 
 </details>
 
@@ -212,11 +215,11 @@ The **Figtree** font files in [`assets/Mono_Brand_Kit/03_Font/Figtree/`](assets/
 
 ## Trademarks and forks
 
-In accordance with **Section 6 of the Apache License 2.0**, the open-source license applies **only to the source code**. It does not grant any rights to **Abdul Muqsith (AMQStudio)**'s trademarks, branding, or trade dress — including the **Mono**, **MonoHarness**, **MonoHarness**, and **Harness** names, the **Continuum** symbol, wordmarks, lockups, and brand board under [`assets/Mono_Brand_Kit/`](assets/Mono_Brand_Kit/).
+In accordance with **Section 6 of the Apache License 2.0**, the open-source license applies **only to the source code**. It does not grant any rights to **Abdul Muqsith (AMQStudio)**'s trademarks, branding, or trade dress — including the **Mono**, **MonoHarness**, and **Harness** names, the **Continuum** symbol, wordmarks, lockups, and brand board under [`assets/Mono_Brand_Kit/`](assets/Mono_Brand_Kit/).
 
 If you fork, redistribute, or build on MonoHarness's source code:
 
-- **Use your own branding.** Remove the brand kit assets and replace the Mono, MonoHarness, MonoHarness, and Harness names, wordmarks, and logos in any public fork, redistributed build, website, package, or app listing.
+- **Use your own branding.** Remove the brand kit assets and replace the Mono, MonoHarness, and Harness names, wordmarks, and logos in any public fork, redistributed build, website, package, or app listing.
 - **Be explicitly clear that your project is unofficial.** Do not use our names, wordmarks, logos, or branding in a way that suggests official status, affiliation, or endorsement by Abdul Muqsith (AMQStudio).
 
 Using our trademarks or brand assets in a way that implies official status or affiliation is trademark infringement. See [`TRADEMARK.md`](TRADEMARK.md) and [`assets/Mono_Brand_Kit/LICENSE.md`](assets/Mono_Brand_Kit/LICENSE.md) for the full branding policy.

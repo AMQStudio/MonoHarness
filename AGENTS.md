@@ -9,14 +9,15 @@ refactors.
 - `openspec list`
 - `openspec validate <change-name> --strict`
 - `openspec archive <change-name>`
-- Domain index: `openspec/specs/INDEX.md` (maps all 53 specs into 7 canonical domains)
+- Domain index: `openspec/specs/INDEX.md` (maps all 54 specs into 7 canonical domains)
+- Official docs & AI knowledge portal: `https://docs.amqs.net` (`/llms.txt`, `/mcp`, `/architecture.json`, `/file-map.json`)
 
 ## Workspace Boundaries
 
-- **Runtime core crates**: `crates/{protocol,core,store,valve,reason,gateway,cli}` + production plugins (`plugins/{kit,cli,telegram,whatsapp,web-search,workspace,pdf-reader,mcp-bridge}`). Keep runtime changes minimal and strictly within these crates.
+- **Runtime core crates**: `crates/{protocol,core,store,valve,reason,gateway,cli}`. Keep runtime changes minimal and strictly within these crates.
 - **Interactive UI**: `crates/tui` (terminal operator interface consuming Gateway admin socket / Waist-2 body).
-- **Evaluation & conformance**: `crates/lab` and `crates/conformance` (ablation, dataset converters, black-box TCK; excluded from runtime dependency DAG — candidate for separate excluded Cargo workspace once active `lab-*` changes conclude).
-- **Experimental / hardware plugins**: `plugins/{ros2-bridge,a2a-bridge,sim-actuator,voice}` (isolated Waist-2 binaries; candidate for excluded workspace alongside `plugins/whatsapp` once active bridge changes finish).
+- **Evaluation & conformance**: `crates/lab` and `crates/conformance` (ablation, dataset converters, black-box TCK; excluded from runtime dependency DAG).
+- **External plugins & SDKs**: Extracted to standalone `AMQStudio/mono-*` repositories (`mono-sdk`, `mono-telegram`, `mono-whatsapp`, `mono-workspace`, `mono-web-search`, `mono-mcp-bridge`). Do not re-add in-tree `plugins/` or `sdk/` directories here.
 
 ## Commands
 
