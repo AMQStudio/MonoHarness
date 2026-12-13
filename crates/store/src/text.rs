@@ -2,8 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use monoharness_core::StoreError;
-use monoharness_protocol::EventId;
+use monoharness_core::{StoreError, format_indexed_event_text, is_recall_stopword};
+use monoharness_protocol::{EventId, Time};
 use rusqlite::{Connection, params};
 
 use crate::schema::map_sqlite_err;
@@ -60,7 +60,7 @@ pub fn extract_indexable_text(payload: &[u8]) -> String {
     unwrap_chat_text_envelope_for_indexing(&cleaned).unwrap_or(cleaned)
 }
 
-/// Builds a safe double-quoted FTS5 `OR` query string from alphanumeric tokens in `text`.
+/// Builds a safe double-quoted FTS5 `OR` query string from non-stopword alphanumeric tokens in `text`.
 #[must_use]
 pub fn build_fts5_match_query_str(text: &str) -> Option<String> {
     let mut unique = BTreeSet::new();
@@ -70,6 +70,9 @@ pub fn build_fts5_match_query_str(text: &str) -> Option<String> {
             continue;
         }
         let lower = token.to_lowercase();
+        if is_recall_stopword(&lower) {
+            continue;
+        }
         if unique.insert(lower.clone()) {
             let escaped = lower.replace('"', "\"\"");
             terms.push(format!("\"{escaped}\""));
@@ -93,19 +96,23 @@ pub fn build_fts5_match_query(payload: &[u8]) -> Option<String> {
     build_fts5_match_query_str(&text)
 }
 
-/// Inserts an event's text into the named FTS5 virtual table (`hot_fts` or `shard_fts`).
+/// Inserts an event's text (formatted as `[YYYY-MM-DD] {actor}: {text}`) into the named FTS5
+/// virtual table (`hot_fts` or `shard_fts`).
 pub fn index_event_text(
     conn: &Connection,
     table: &str,
     event_id: EventId,
+    timestamp_ms: Time,
+    actor: &str,
     payload: &[u8],
 ) -> Result<(), StoreError> {
     let text = extract_indexable_text(payload);
-    if text.trim().is_empty() {
+    let formatted = format_indexed_event_text(timestamp_ms, actor, &text);
+    if formatted.is_empty() {
         return Ok(());
     }
     let sql = format!("INSERT INTO {table} (event_id, body_text) VALUES (?1, ?2)");
-    conn.execute(&sql, params![event_id.as_u64() as i64, text])
+    conn.execute(&sql, params![event_id.as_u64() as i64, formatted])
         .map_err(map_sqlite_err)?;
     Ok(())
 }
@@ -165,20 +172,33 @@ pub fn query_fts_table(
 pub fn backfill_json_envelope_hot_fts(conn: &mut Connection) -> Result<usize, StoreError> {
     let to_clean: Vec<(i64, String)> = {
         let mut stmt = conn
-            .prepare("SELECT CAST(event_id AS INTEGER), body_text FROM hot_fts WHERE body_text LIKE '{%'")
+            .prepare(
+                "SELECT CAST(f.event_id AS INTEGER), f.body_text, e.timestamp_ms, e.actor
+                 FROM hot_fts f
+                 LEFT JOIN events e ON e.event_id = CAST(f.event_id AS INTEGER)
+                 WHERE f.body_text LIKE '{%'",
+            )
             .map_err(map_sqlite_err)?;
         let rows = stmt
             .query_map([], |row| {
                 let eid: i64 = row.get(0)?;
                 let body: String = row.get(1)?;
-                Ok((eid, body))
+                let ts: Option<i64> = row.get(2)?;
+                let actor: Option<String> = row.get(3)?;
+                Ok((eid, body, ts, actor))
             })
             .map_err(map_sqlite_err)?;
         let mut acc = Vec::new();
         for item in rows {
-            let (eid, body) = item.map_err(map_sqlite_err)?;
+            let (eid, body, ts, actor) = item.map_err(map_sqlite_err)?;
             if let Some(unwrapped) = unwrap_chat_text_envelope_for_indexing(&body) {
-                acc.push((eid, unwrapped));
+                let formatted = match (ts, actor.as_deref()) {
+                    (Some(ms), Some(act)) if ms >= 0 => {
+                        format_indexed_event_text(Time::from_millis(ms as u64), act, &unwrapped)
+                    }
+                    _ => unwrapped,
+                };
+                acc.push((eid, formatted));
             }
         }
         acc
@@ -295,7 +315,9 @@ mod tests {
         let hits_clean = reopened
             .candidates_by_query_text("Muqsith", None, 10)
             .unwrap();
-        assert_eq!(hits_clean, vec![eid]);
+        assert_eq!(hits_clean.len(), 1);
+        assert_eq!(hits_clean[0].0, eid);
+        assert!(hits_clean[0].1.is_finite());
         let stored = reopened.get(eid).unwrap().expect("raw event intact");
         assert_eq!(stored.payload.as_bytes(), raw_wa);
 
@@ -303,5 +325,70 @@ mod tests {
         drop(reopened);
         let mut conn = rusqlite::Connection::open(cfg.hot_db_path()).unwrap();
         assert_eq!(backfill_json_envelope_hot_fts(&mut conn).unwrap(), 0);
+    }
+
+    #[test]
+    fn fts5_strips_en_id_stopwords_indexes_date_actor_and_preserves_bm25_ranks() {
+        let q = build_fts5_match_query_str(
+            "What did Caroline say yang tentang sunrise on 2023-05-08?",
+        )
+        .expect("non-empty FTS5 query");
+        assert!(q.contains("\"caroline\""), "{q}");
+        assert!(q.contains("\"sunrise\""), "{q}");
+        assert!(q.contains("\"2023\""), "{q}");
+        assert!(q.contains("\"05\""), "{q}");
+        assert!(q.contains("\"08\""), "{q}");
+        assert!(!q.contains("\"what\""), "{q}");
+        assert!(!q.contains("\"did\""), "{q}");
+        assert!(!q.contains("\"yang\""), "{q}");
+        assert!(!q.contains("\"tentang\""), "{q}");
+        assert!(!q.contains("\"on\""), "{q}");
+
+        assert!(build_fts5_match_query_str("what is the yang ini itu").is_none());
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut store = SegmentedStore::open(StoreConfig::new(dir.path())).unwrap();
+        // 2023-05-08T13:14:00Z = 1683551640000 ms
+        let may_8_ms = 1_683_551_640_000;
+        let oct_1_ms = 1_696_118_400_000;
+
+        let ev_may = store
+            .append(EventRecord::new_root(
+                EventKind::Percept,
+                Time::from_millis(may_8_ms),
+                ActorId::new("Caroline"),
+                PlaceId::new("chat:1"),
+                Audience::new([ActorId::new("Caroline"), ActorId::new("soul")]),
+                OriginActor::new(ActorId::new("Caroline")),
+                Taint::Trusted,
+                NumericFeatures::default(),
+                OpaquePayload::from_bytes(b"I painted a sunrise in art class today"),
+                Vec::new(),
+                None,
+            ))
+            .unwrap();
+        let ev_oct = store
+            .append(EventRecord::new_root(
+                EventKind::Percept,
+                Time::from_millis(oct_1_ms),
+                ActorId::new("Melanie"),
+                PlaceId::new("chat:1"),
+                Audience::new([ActorId::new("Melanie"), ActorId::new("soul")]),
+                OriginActor::new(ActorId::new("Melanie")),
+                Taint::Trusted,
+                NumericFeatures::default(),
+                OpaquePayload::from_bytes(b"Painted something nice in class"),
+                Vec::new(),
+                None,
+            ))
+            .unwrap();
+
+        let hits = store
+            .candidates_by_query_text("Caroline painted sunrise on 2023-05-08", None, 10)
+            .unwrap();
+        assert_eq!(hits.first().map(|h| h.0), Some(ev_may));
+        assert!(hits.iter().any(|h| h.0 == ev_oct));
+        // Best BM25 score is strictly lower (more negative) than weaker match.
+        assert!(hits[0].1 <= hits[1].1, "BM25 order must be best-first: {hits:?}");
     }
 }

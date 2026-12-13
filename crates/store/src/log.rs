@@ -117,7 +117,14 @@ where
     )
     .map_err(|err| StoreError::AppendFailed(format!("sqlite insert failed: {err}")))?;
 
-    text::index_event_text(&tx, "hot_fts", assigned_id, record.payload.as_bytes())?;
+    text::index_event_text(
+        &tx,
+        "hot_fts",
+        assigned_id,
+        record.timestamp_ms,
+        record.actor.as_str(),
+        record.payload.as_bytes(),
+    )?;
 
     for att in &record.attachments {
         tx.execute(

@@ -103,8 +103,8 @@ pub use ports::{
 pub use recall::{
     ContextMatchTag, ImportanceInputs, MemoryBasis, MemoryEntry, RecallQuery, RecallResult,
     RecalledItem, RecollectionConstraint, SourceEventFact, classify_context_match,
-    compute_importance, evaluate_familiarity, run_recall,
-    verify_recollection,
+    compute_importance, evaluate_familiarity, format_indexed_event_text, format_utc_date,
+    is_recall_stopword, run_recall, verify_recollection,
 };
 pub use replay::{
     RecordedDecisionValue, ReplayMismatch, ReplayMode, ReplayReport, replay_from_checkpoint,

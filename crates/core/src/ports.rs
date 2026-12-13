@@ -243,14 +243,32 @@ pub trait Store {
         self.candidates_by_text(query_event_id, limit)
     }
 
-    /// Returns candidate event ids matching an explicit query string (used by model-authored
-    /// `memory.recall` acts, strictly filtered by `VisibleScope` in Core).
+    /// Returns ranked `(EventId, bm25_score)` text candidates matching `query_event_id`,
+    /// partitioned by `tag` and ordered best-first (lower/more-negative score is stronger).
+    fn candidates_by_text_partitioned_scored(
+        &self,
+        query_event_id: EventId,
+        tag: Option<&EmbeddingTag>,
+        limit: usize,
+    ) -> Result<Vec<(EventId, f64)>, StoreError> {
+        let hits = self.candidates_by_text_partitioned(query_event_id, tag, limit)?;
+        let len = hits.len();
+        Ok(hits
+            .into_iter()
+            .enumerate()
+            .map(|(idx, id)| (id, -((len.saturating_sub(idx)) as f64)))
+            .collect())
+    }
+
+    /// Returns ranked `(EventId, bm25_score)` candidate pairs matching an explicit query string,
+    /// ordered best-first (lower/more-negative score is stronger in FTS5 BM25), strictly
+    /// filtered by `VisibleScope` in Core.
     fn candidates_by_query_text(
         &self,
         _query_text: &str,
         _exclude_event_id: Option<EventId>,
         _limit: usize,
-    ) -> Result<Vec<EventId>, StoreError> {
+    ) -> Result<Vec<(EventId, f64)>, StoreError> {
         Ok(Vec::new())
     }
 

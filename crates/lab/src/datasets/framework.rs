@@ -773,6 +773,8 @@ pub fn execute_external_item_and_state(
                     failed_items: &mut failed_items,
                     actions_dispatched: &mut actions_dispatched,
                     model_latencies_ms: &mut model_latencies_ms,
+                    probe_event_id: None,
+                    answer_format: None,
                 };
                 let (tick_wakes, _, _, _) = drive_model_effects(
                     &mut core,
@@ -807,7 +809,7 @@ pub fn execute_external_item_and_state(
     for (idx, percept) in item.history.iter().enumerate() {
         let mut p = percept.clone();
         p.protocol_version = CURRENT_PROTOCOL_VERSION;
-        embed_percept_if_configured(&mut p, embedder)?;
+        embed_percept_if_configured(&mut p, embedder, true)?;
         let p_text = String::from_utf8_lossy(p.payload.as_bytes()).into_owned();
         let emb_meta = p.embeddings.first().map(|e| {
             (
@@ -890,6 +892,8 @@ pub fn execute_external_item_and_state(
             failed_items: &mut failed_items,
             actions_dispatched: &mut actions_dispatched,
             model_latencies_ms: &mut model_latencies_ms,
+            probe_event_id: None,
+            answer_format: None,
         };
         let (wakes, _tok_in, _tok_out, _reply) = drive_model_effects(
             &mut core,
@@ -1096,7 +1100,17 @@ fn execute_probe_on_core(
     // Evaluation probes are addressed to the Soul by definition: without an addressee the
     // Gate legitimately holds silence and no answer would ever be produced.
     p.addressees = vec![ActorId::new("soul")];
-    embed_percept_if_configured(&mut p, embedder)?;
+    let answer_format: Option<&'static str> = match std::str::from_utf8(p.payload.as_bytes()) {
+        Ok(raw) => {
+            let (raw_query, fmt) = crate::memory::prompts::split_answer_format_instruction(raw);
+            if fmt.is_some() {
+                p.payload = OpaquePayload::from_bytes(raw_query.as_bytes());
+            }
+            fmt
+        }
+        Err(_) => None,
+    };
+    embed_percept_if_configured(&mut p, embedder, false)?;
     let p_text = String::from_utf8_lossy(p.payload.as_bytes()).into_owned();
     let emb_meta = p.embeddings.first().map(|e| {
         (
@@ -1139,6 +1153,12 @@ fn execute_probe_on_core(
         .map_err(|e| LabError::Protocol(e.to_string()))?;
     let probe_ts = parsed_probe.timestamp_ms.max(last_time);
     let effects = probe_core.step(Input::Percept(Box::new(parsed_probe)), probe_ts, guard)?;
+    let probe_event_id = probe_core
+        .store()
+        .read_after_seq(*last_seq, usize::MAX)?
+        .into_iter()
+        .find(|rec| rec.kind == EventKind::Percept)
+        .map(|rec| rec.id);
     collect_new_store_events(
         probe_core,
         last_seq,
@@ -1165,6 +1185,8 @@ fn execute_probe_on_core(
         failed_items,
         actions_dispatched,
         model_latencies_ms,
+        probe_event_id,
+        answer_format,
     };
     let (probe_wakes, tok_in, tok_out, reply_text) = drive_model_effects(
         probe_core,
@@ -1213,6 +1235,7 @@ pub fn conversation_id_for(seed: u64, item_id: &str) -> String {
 fn embed_percept_if_configured(
     percept: &mut Percept,
     embedder: Option<&dyn Embedder>,
+    is_document: bool,
 ) -> Result<(), LabError> {
     let Some(emb) = embedder else {
         return Ok(());
@@ -1220,12 +1243,23 @@ fn embed_percept_if_configured(
     if !percept.embeddings.is_empty() || percept.payload.is_empty() {
         return Ok(());
     }
-    let Ok(text) = std::str::from_utf8(percept.payload.as_bytes()) else {
-        return Ok(());
-    };
-    if text.trim().is_empty() {
+    if std::str::from_utf8(percept.payload.as_bytes()).is_err() {
         return Ok(());
     }
+    let clean = monoharness_store::text::extract_indexable_text(percept.payload.as_bytes());
+    let text_owned = if is_document {
+        monoharness_core::format_indexed_event_text(
+            percept.timestamp_ms,
+            percept.actor.as_str(),
+            &clean,
+        )
+    } else {
+        clean
+    };
+    if text_owned.trim().is_empty() {
+        return Ok(());
+    }
+    let text = text_owned.as_str();
     match emb.embed(&EmbedInput::document(text)) {
         Ok(Some(tagged)) => {
             percept.embeddings.push(tagged);
@@ -1410,6 +1444,8 @@ struct DriveEffectsContext<'a> {
     failed_items: &'a mut Vec<FailedItemRecord>,
     actions_dispatched: &'a mut usize,
     model_latencies_ms: &'a mut Vec<u64>,
+    probe_event_id: Option<monoharness_protocol::EventId>,
+    answer_format: Option<&'a str>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1468,6 +1504,15 @@ fn drive_model_effects(
                     extras
                         .populate_payloads_from_store(&plan, core.store())
                         .map_err(|e| LabError::Protocol(format!("render extras failed: {e}")))?;
+                    if purpose == ModelPurpose::Reason
+                        && let Some(fmt) = ctx.answer_format
+                        && let Some(target_eid) = ctx.probe_event_id.or(plan.trigger_event_id)
+                        && let Some(existing) = extras.event_payloads.get_mut(&target_eid)
+                        && !existing.contains(fmt)
+                    {
+                        existing.push_str("\n\n");
+                        existing.push_str(fmt);
+                    }
                     let rendered = render_context_plan_with(&plan, &extras);
                     let mut req = rendered.into_model_request(
                         request_id,
@@ -2145,6 +2190,8 @@ mod tests {
             failed_items: &mut failed_items,
             actions_dispatched: &mut actions_dispatched,
             model_latencies_ms: &mut model_latencies_ms,
+            probe_event_id: None,
+            answer_format: None,
         };
         let _ = drive_model_effects(
             &mut core,

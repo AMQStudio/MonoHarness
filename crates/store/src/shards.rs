@@ -588,6 +588,8 @@ fn write_shard_db_file(
                     &tx,
                     "shard_fts",
                     EventId::new(row.event_id as u64),
+                    decoded.timestamp_ms,
+                    decoded.actor.as_str(),
                     decoded.payload.as_bytes(),
                 )?;
             }

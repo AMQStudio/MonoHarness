@@ -11,7 +11,7 @@ use monoharness_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::CoreError;
-use crate::activation::{ActivationTrace, DEFAULT_PETROV_D};
+use crate::activation::{ActivationTrace, DEFAULT_PETROV_D, sigmoid};
 use crate::config::CoreConfig;
 use crate::event::{EventDetail, EventKind, EventRecord};
 use crate::gate::cosine_similarity;
@@ -23,9 +23,12 @@ use crate::recall::recollection::{
 };
 use crate::state::CoreState;
 
-const RECALL_WEIGHT_BASE: f64 = 0.35;
+const RECALL_WEIGHT_RECENCY: f64 = 0.08;
 const RECALL_WEIGHT_CONTEXT: f64 = 0.50;
-const RECALL_WEIGHT_IMPORTANCE: f64 = 0.15;
+const RECALL_WEIGHT_RRF: f64 = 0.35;
+const RECALL_WEIGHT_IMPORTANCE: f64 = 0.12;
+const RRF_K: f64 = 60.0;
+const RANK_TIE_EPS: f64 = 1e-12;
 
 /// Wake-context ranking bonuses (`long-running-recall-context-ranking`): bounded so context
 /// breaks near-ties among visible items but never overrides strong cosine evidence (weight 0.50).
@@ -259,9 +262,9 @@ pub fn run_recall<S: Store>(
         }
     }
 
-    // 2. Text candidates (top-20, partitioned by active_tag where the store reports it,
+    // 2. Text candidates (top-20 BM25-ranked, partitioned by active_tag where the store reports it,
     //    plus explicit model-authored text queries when provided).
-    let mut explicit_text_hits: BTreeSet<EventId> = BTreeSet::new();
+    let mut store_bm25_scores: BTreeMap<EventId, f64> = BTreeMap::new();
     let explicit_query_str = query
         .query_text
         .as_deref()
@@ -277,15 +280,30 @@ pub fn run_recall<S: Store>(
         });
     if let Some(ref q_text) = explicit_query_str {
         let text_hits = store.candidates_by_query_text(q_text, query.query_event_id, text_limit)?;
-        for eid in text_hits {
+        for (eid, bm25_score) in text_hits {
+            if Some(eid) == query.query_event_id {
+                continue;
+            }
             candidate_ids.insert(eid);
-            explicit_text_hits.insert(eid);
+            if bm25_score.is_finite() {
+                store_bm25_scores
+                    .entry(eid)
+                    .and_modify(|prev| *prev = prev.min(bm25_score))
+                    .or_insert(bm25_score);
+            }
         }
     } else if let Some(q_id) = query.query_event_id {
-        let text_hits = store.candidates_by_text_partitioned(q_id, active_tag, text_limit)?;
-        for eid in text_hits {
+        let text_hits =
+            store.candidates_by_text_partitioned_scored(q_id, active_tag, text_limit)?;
+        for (eid, bm25_score) in text_hits {
             if eid != q_id {
                 candidate_ids.insert(eid);
+                if bm25_score.is_finite() {
+                    store_bm25_scores
+                        .entry(eid)
+                        .and_modify(|prev| *prev = prev.min(bm25_score))
+                        .or_insert(bm25_score);
+                }
             }
         }
     }
@@ -401,10 +419,14 @@ pub fn run_recall<S: Store>(
         visible_entries.push(entry);
     }
 
-    // 5. Rank strictly visible candidates using A = w_B * B + w_context * cos + w_importance * imp.
+    // 5. Rank strictly visible candidates using bounded Petrov recency + cosine + RRF(vec, BM25)
+    //    + importance + wake-context bonus. Ranks are computed strictly over visible entries (Δ_NI = 0)
+    //    using tie-preserving competition ranking.
     let d = DEFAULT_PETROV_D;
 
-    let mut ranked: Vec<RecalledItem> = Vec::with_capacity(visible_entries.len());
+    let mut visible_cosines: Vec<Option<f64>> = Vec::with_capacity(visible_entries.len());
+    let mut vec_rank_inputs: Vec<(EventId, f64)> = Vec::new();
+    let mut bm25_rank_inputs: Vec<(EventId, f64)> = Vec::new();
     for entry in &visible_entries {
         // Partition-isolated cosine computation: never mix vectors across incompatible tags.
         let mut best_cos: Option<f64> = store_cosines.get(&entry.event_id).copied();
@@ -422,14 +444,38 @@ pub fn run_recall<S: Store>(
                 }
             }
         }
-        if best_cos.is_none() && explicit_text_hits.contains(&entry.event_id) {
-            best_cos = Some(0.75);
+        visible_cosines.push(best_cos);
+        if let Some(c) = best_cos {
+            vec_rank_inputs.push((entry.event_id, c));
         }
+        if let Some(&bm25) = store_bm25_scores.get(&entry.event_id) {
+            bm25_rank_inputs.push((entry.event_id, bm25));
+        }
+    }
+
+    vec_rank_inputs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let vec_ranks = competition_ranks(&vec_rank_inputs);
+
+    bm25_rank_inputs.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    let bm25_ranks = competition_ranks(&bm25_rank_inputs);
+
+    let max_rrf = 2.0 / (RRF_K + 1.0);
+    let mut ranked: Vec<RecalledItem> = Vec::with_capacity(visible_entries.len());
+    for (entry, best_cos) in visible_entries.iter().zip(visible_cosines) {
         let cos_val = best_cos.unwrap_or(0.0);
 
         let b_val = entry.activation.base_level(now_ms, d);
+        let bounded_recency = sigmoid(b_val);
         let imp_val = entry.importance_score();
         let r_map = 0.0_f64;
+
+        let rrf_vec = vec_ranks
+            .get(&entry.event_id)
+            .map_or(0.0, |&r| 1.0 / (RRF_K + r as f64));
+        let rrf_bm25 = bm25_ranks
+            .get(&entry.event_id)
+            .map_or(0.0, |&r| 1.0 / (RRF_K + r as f64));
+        let rrf_norm = (rrf_vec + rrf_bm25) / max_rrf;
 
         let recollected =
             verify_recollection(entry, query.recollection_constraint.as_ref(), |src_id| {
@@ -444,8 +490,9 @@ pub fn run_recall<S: Store>(
             24.0,
         );
         let wake_term = wake_context_term(query, context_match);
-        let total_score = RECALL_WEIGHT_BASE * b_val
+        let total_score = RECALL_WEIGHT_RECENCY * bounded_recency
             + RECALL_WEIGHT_CONTEXT * cos_val
+            + RECALL_WEIGHT_RRF * rrf_norm
             + RECALL_WEIGHT_IMPORTANCE * imp_val
             + wake_term;
 
@@ -505,6 +552,23 @@ pub fn run_recall<S: Store>(
         recalled_event_ids,
         cited_event_ids: Vec::new(),
     })
+}
+
+/// Assigns 1-based tie-preserving competition ranks from pre-sorted `(EventId, score)` pairs.
+fn competition_ranks(sorted: &[(EventId, f64)]) -> BTreeMap<EventId, usize> {
+    let mut ranks = BTreeMap::new();
+    let mut current_rank = 1_usize;
+    let mut prev_score: Option<f64> = None;
+    for (idx, &(eid, score)) in sorted.iter().enumerate() {
+        if let Some(prev) = prev_score
+            && (score - prev).abs() > RANK_TIE_EPS
+        {
+            current_rank = idx + 1;
+        }
+        ranks.insert(eid, current_rank);
+        prev_score = Some(score);
+    }
+    ranks
 }
 
 /// Bounded wake-context term for `total_score`, computed only from the already-visible
@@ -1058,5 +1122,183 @@ mod tests {
         assert_eq!(res.items[0].total_score, res.items[1].total_score);
         assert_eq!(res.items[0].context_match, ContextMatchTag::Exact);
         assert_eq!(res.items[1].context_match, ContextMatchTag::Exact);
+    }
+
+    #[test]
+    fn old_high_cosine_memory_outranks_recent_low_cosine_greeting() {
+        let store = MemStore::new();
+        let mut state = CoreState::new();
+        let tag = EmbeddingTag {
+            embed_model_ver: "gemma2".to_owned(),
+            dim_d: 256,
+            prompt_regime_id: "default".to_owned(),
+        };
+
+        // 5-month-old May match (cos = 1.0) vs 1-minute-old October greeting (cos = 0.15)
+        // in the exact wake place/people.
+        let now_oct = Time::from_millis(150 * 86_400_000);
+        let may_ts = Time::from_millis(1_000);
+        let greeting_ts = Time::from_millis(now_oct.as_millis() - 60_000);
+
+        let mut may_trace = ActivationTrace::default();
+        may_trace.record(may_ts);
+        let mut may_vec = vec![0.0_f32; 256];
+        may_vec[0] = 1.0;
+
+        let mut greet_trace = ActivationTrace::default();
+        greet_trace.record(greeting_ts);
+        let mut greet_vec = vec![0.0_f32; 256];
+        greet_vec[0] = 0.15;
+        greet_vec[1] = (1.0_f32 - 0.15_f32 * 0.15_f32).sqrt();
+
+        let aud = Audience::new([ActorId::new("alice"), ActorId::new("soul")]);
+        state.upsert_memory_entry(MemoryEntry {
+            event_id: EventId::new(10),
+            source_ids: vec![EventId::new(10)],
+            is_gist: false,
+            timestamp_ms: may_ts,
+            place: PlaceId::new("room:main"),
+            actor: ActorId::new("alice"),
+            origin_actor: OriginActor::new(ActorId::new("alice")),
+            basis: MemoryBasis::Observed,
+            taint: Taint::Trusted,
+            audience: aud.clone(),
+            attachments: Vec::new(),
+            activation: may_trace,
+            importance: ImportanceInputs::default(),
+            embeddings: vec![TaggedEmbedding {
+                tag: tag.clone(),
+                values: may_vec,
+            }],
+            concepts: Vec::new(),
+            superseded_by: None,
+            erased: false,
+        });
+        state.upsert_memory_entry(MemoryEntry {
+            event_id: EventId::new(900),
+            source_ids: vec![EventId::new(900)],
+            is_gist: false,
+            timestamp_ms: greeting_ts,
+            place: PlaceId::new("room:main"),
+            actor: ActorId::new("alice"),
+            origin_actor: OriginActor::new(ActorId::new("alice")),
+            basis: MemoryBasis::Observed,
+            taint: Taint::Trusted,
+            audience: aud.clone(),
+            attachments: Vec::new(),
+            activation: greet_trace,
+            importance: ImportanceInputs::default(),
+            embeddings: vec![TaggedEmbedding {
+                tag: tag.clone(),
+                values: greet_vec,
+            }],
+            concepts: Vec::new(),
+            superseded_by: None,
+            erased: false,
+        });
+
+        let mut q_vec = vec![0.0_f32; 256];
+        q_vec[0] = 1.0;
+        let mut query = RecallQuery::new(VisibleScope::new(aud, Some(PlaceId::new("room:main"))));
+        query.query_embeddings = vec![TaggedEmbedding { tag, values: q_vec }];
+        query.wake_place = Some(PlaceId::new("room:main"));
+        query.wake_people = vec![ActorId::new("alice")];
+
+        let res = run_recall(&store, &state, &query, now_oct, &CoreConfig::default()).unwrap();
+        assert_eq!(
+            res.recalled_event_ids,
+            vec![EventId::new(10), EventId::new(900)],
+            "5-month-old perfect cosine match must outrank 1-minute-old low-cosine greeting"
+        );
+        assert!(res.items[0].total_score > res.items[1].total_score);
+    }
+
+    #[test]
+    fn rrf_combines_bm25_and_vector_ranks_with_strict_non_interference() {
+        let mut store = MemStore::new();
+        let mut state = CoreState::new();
+        let tag = EmbeddingTag {
+            embed_model_ver: "gemma2".to_owned(),
+            dim_d: 4,
+            prompt_regime_id: "default".to_owned(),
+        };
+        let aud = Audience::new([ActorId::new("alice"), ActorId::new("soul")]);
+        let priv_aud = Audience::new([ActorId::new("bob_private"), ActorId::new("soul")]);
+
+        // id_vec_only: slightly higher vector cosine (0.82), no lexical match.
+        // id_hybrid: good vector cosine (0.78) AND strong BM25 match ("ceramic pottery kiln").
+        let cases = [
+            (1_u64, "talking about weather and coffee", [0.82, 0.57, 0.0, 0.0], &aud),
+            (2_u64, "ceramic pottery kiln glaze workshop", [0.78, 0.625, 0.0, 0.0], &aud),
+            (3_u64, "ceramic pottery kiln private secret", [0.99, 0.14, 0.0, 0.0], &priv_aud),
+        ];
+
+        for (id_num, text, vec, item_aud) in cases {
+            let emb = TaggedEmbedding {
+                tag: tag.clone(),
+                values: vec.to_vec(),
+            };
+            let rec = EventRecord::new_root(
+                EventKind::Percept,
+                Time::from_millis(1_000 + id_num),
+                ActorId::new("alice"),
+                PlaceId::new("room:main"),
+                (*item_aud).clone(),
+                OriginActor::new(ActorId::new("alice")),
+                Taint::Trusted,
+                Default::default(),
+                monoharness_protocol::OpaquePayload::from_bytes(text.as_bytes()),
+                Vec::new(),
+                Some(EventDetail::PerceptMeta {
+                    addressees: Vec::new(),
+                    named: Vec::new(),
+                    reply_to: None,
+                    correlation_id: None,
+                    embeddings: vec![emb.clone()],
+                    is_dyadic_chat: true,
+                    answered: 0.0,
+                    channel: None,
+                    peer_expertise_margin: None,
+                }),
+            );
+            let eid = store.append(rec).unwrap();
+            store.insert_vector(eid, emb.clone());
+            let mut tr = ActivationTrace::default();
+            tr.record(Time::from_millis(1_000));
+            state.upsert_memory_entry(MemoryEntry {
+                event_id: eid,
+                source_ids: vec![eid],
+                is_gist: false,
+                timestamp_ms: Time::from_millis(1_000),
+                place: PlaceId::new("room:main"),
+                actor: ActorId::new("alice"),
+                origin_actor: OriginActor::new(ActorId::new("alice")),
+                basis: MemoryBasis::Observed,
+                taint: Taint::Trusted,
+                audience: (*item_aud).clone(),
+                attachments: Vec::new(),
+                activation: tr,
+                importance: ImportanceInputs::default(),
+                embeddings: vec![emb],
+                concepts: Vec::new(),
+                superseded_by: None,
+                erased: false,
+            });
+        }
+
+        let mut q = RecallQuery::new(VisibleScope::new(aud, Some(PlaceId::new("room:main"))));
+        q.query_embeddings = vec![TaggedEmbedding {
+            tag,
+            values: vec![1.0, 0.0, 0.0, 0.0],
+        }];
+        q.query_text = Some("ceramic pottery kiln".to_owned());
+
+        let res = run_recall(&store, &state, &q, Time::from_millis(5_000), &CoreConfig::default())
+            .unwrap();
+        assert_eq!(
+            res.recalled_event_ids,
+            vec![EventId::new(2), EventId::new(1)],
+            "BM25+vector dual-match must outrank slightly higher vector-only match, and private #3 must be excluded"
+        );
     }
 }

@@ -539,7 +539,17 @@ fn parse_single_act(
             &["act", "target_id", "new_version", "places", "people"],
             &["condition", "due_ms", "expiry_ms", "domain"],
         ),
-        "consolidate" => (&["act", "output"], &["act", "output"], &[]),
+        "consolidate" => (
+            &[
+                "act",
+                "output",
+                "motivation",
+                "confidence_0_20",
+                "used_ids",
+            ],
+            &["act", "output"],
+            &[],
+        ),
         other => {
             return Err(FailedWake::new(
                 format!("{prefix}.act"),
@@ -760,6 +770,8 @@ fn validate_consolidate_output(
                 "places",
                 "people",
                 "domain",
+                "motivation",
+                "confidence_0_20",
             ],
             &[
                 "consolidate_kind",
@@ -778,6 +790,8 @@ fn validate_consolidate_output(
                 "contrastive_success_ids",
                 "failure_ids",
                 "domain",
+                "motivation",
+                "confidence_0_20",
             ],
             &[
                 "consolidate_kind",
@@ -796,6 +810,8 @@ fn validate_consolidate_output(
                 "required_cap_ids",
                 "capability_schema_hash",
                 "domain",
+                "motivation",
+                "confidence_0_20",
             ],
             &[
                 "consolidate_kind",

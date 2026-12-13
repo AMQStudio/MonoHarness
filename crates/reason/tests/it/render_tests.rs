@@ -2068,3 +2068,39 @@ fn enriched_owner_runtime_card_preserves_static_prefix_and_isolates_non_owners()
     assert!(!guest_rendered.dynamic_context.contains("rbac:"));
     assert!(!guest_rendered.dynamic_context.contains("fallback_role="));
 }
+
+#[test]
+fn consolidate_and_classify_anchor_contracts_do_not_request_rubric_fields() {
+    use monoharness_core::ModelTask;
+
+    let mut consolidate_plan = sample_plan(false, None);
+    consolidate_plan.sections.task = Some(ModelTask::ConsolidateEpisode {
+        events: Vec::new(),
+    });
+    let cons_rendered = render_context_plan(&consolidate_plan);
+    assert!(
+        !cons_rendered.static_prefix.contains("motivation in 1..=5"),
+        "Consolidate [ANCHOR] must NOT request motivation rubric: {}",
+        cons_rendered.static_prefix
+    );
+    assert!(
+        !cons_rendered.static_prefix.contains("confidence_0_20 in 0..=20"),
+        "Consolidate [ANCHOR] must NOT request confidence_0_20 rubric: {}",
+        cons_rendered.static_prefix
+    );
+    assert!(cons_rendered.static_prefix.contains("consolidate"));
+
+    let mut classify_plan = sample_plan(false, None);
+    classify_plan.sections.task = Some(ModelTask::ConditionMet {
+        condition: "alice arrived".to_owned(),
+    });
+    let clf_rendered = render_context_plan(&classify_plan);
+    assert!(!clf_rendered.static_prefix.contains("motivation in 1..=5"));
+    assert!(!clf_rendered.static_prefix.contains("confidence_0_20 in 0..=20"));
+    assert!(clf_rendered.static_prefix.contains("ClassificationVerdict"));
+
+    // Reason continues to emit the reasoning output_contract.
+    let reason_rendered = render_context_plan(&sample_plan(false, None));
+    assert!(reason_rendered.static_prefix.contains("motivation in 1..=5"));
+    assert!(reason_rendered.static_prefix.contains("confidence_0_20 in 0..=20"));
+}

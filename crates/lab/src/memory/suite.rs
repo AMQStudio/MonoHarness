@@ -299,16 +299,11 @@ fn gold_question_map(
     for item in items {
         for probe in &item.probes {
             let text = String::from_utf8_lossy(probe.percept.payload.as_bytes()).into_owned();
-            let question = text
-                .split(&format!("\n\n{LOCOMO_ANSWER_FORMAT_V1}"))
-                .next()
-                .unwrap_or(&text)
-                .split(&format!("\n\n{LONGMEMEVAL_ANSWER_FORMAT_V1}"))
-                .next()
-                .unwrap_or(&text)
-                .trim()
-                .to_owned();
-            map.insert((item.item_id.clone(), probe.probe_id.clone()), question);
+            let (question, _) = crate::memory::prompts::split_answer_format_instruction(&text);
+            map.insert(
+                (item.item_id.clone(), probe.probe_id.clone()),
+                question.to_owned(),
+            );
         }
     }
     map

@@ -532,6 +532,31 @@ pub fn render_context_plan(plan: &ContextPlan) -> RenderedContext {
 /// Renders a [`ContextPlan`] + [`RenderExtras`] into a deterministic prompt following exact plan order.
 #[must_use]
 pub fn render_context_plan_with(plan: &ContextPlan, extras: &RenderExtras) -> RenderedContext {
+    render_context_plan_for_purpose(plan, extras, infer_purpose_from_plan(plan))
+}
+
+/// Infers [`ModelPurpose`] from a [`ContextPlan`]'s `sections.task` for callers without an explicit purpose.
+#[must_use]
+pub fn infer_purpose_from_plan(plan: &ContextPlan) -> ModelPurpose {
+    match &plan.sections.task {
+        Some(monoharness_core::ModelTask::ConsolidateEpisode { .. }) => ModelPurpose::Consolidate,
+        Some(
+            monoharness_core::ModelTask::ConditionMet { .. }
+            | monoharness_core::ModelTask::GoalProgress { .. }
+            | monoharness_core::ModelTask::SilenceReask { .. }
+            | monoharness_core::ModelTask::GistFaithful { .. },
+        ) => ModelPurpose::Classify,
+        None => ModelPurpose::Reason,
+    }
+}
+
+/// Renders a [`ContextPlan`] + [`RenderExtras`] for an explicit [`ModelPurpose`].
+#[must_use]
+pub fn render_context_plan_for_purpose(
+    plan: &ContextPlan,
+    extras: &RenderExtras,
+    purpose: ModelPurpose,
+) -> RenderedContext {
     let sections = &plan.sections;
     let mut slots_in_order = Vec::with_capacity(14);
 
@@ -540,7 +565,7 @@ pub fn render_context_plan_with(plan: &ContextPlan, extras: &RenderExtras) -> Re
 
     // Slot 0: IdentityAnchor + OwnerSigned PrincipleDescriptors (never dropped)
     slots_in_order.push(ContextSlotKind::Slot0Anchor);
-    static_prefix.push_str(&render_slot_0_anchor(sections));
+    static_prefix.push_str(&render_slot_0_anchor(sections, purpose));
 
     // Static Core Capabilities (<= 4 OwnerSigned tools, deterministically sorted)
     slots_in_order.push(ContextSlotKind::StaticCoreCaps);
@@ -653,11 +678,11 @@ pub fn build_model_request_from_plan(
     purpose: ModelPurpose,
     model: impl Into<String>,
 ) -> ModelRequest {
-    let rendered = render_context_plan_with(plan, extras);
+    let rendered = render_context_plan_for_purpose(plan, extras, purpose);
     rendered.into_model_request(request_id, purpose, model, extras.attachments.clone())
 }
 
-fn render_slot_0_anchor(sections: &ContextSections) -> String {
+fn render_slot_0_anchor(sections: &ContextSections, purpose: ModelPurpose) -> String {
     let mut out = String::new();
     out.push_str("[ANCHOR]\n");
     match &sections.slot_0_anchor {
@@ -712,9 +737,18 @@ fn render_slot_0_anchor(sections: &ContextSections) -> String {
             );
         }
     }
-    out.push_str(
-        "output_contract: motivation in 1..=5; confidence_0_20 in 0..=20; think/believe are private and NOT shown to users; to reply visibly to a user, emit act='act' with an available capability_id (e.g. 'chat.speak'), places=[trigger place] (room/place IDs only), people=[] to reply to the whole room or strictly actor IDs (never put a place ID into people), and payload as UTF-8 reply text; classify label must be non-empty. Keep direct factual answers concise. When a user explicitly asks for a yes/no answer or a single option letter, put that exact word or option letter first at the start of payload before any explanation; when asked to list matching names/items, output only the matching names/items without mentioning excluded ones. In normal replies, use natural channel names and local times rather than opaque internal IDs (e.g. per_*, wa:dm:*, ev:*) or raw UTC timestamps unless explicitly asked. When asked where or when a fact was stated, trace the earliest declarative user segment's place and time, and state uncertainty honestly if exact episodic provenance is missing or gist-only.\n",
-    );
+    let contract = match purpose {
+        ModelPurpose::Reason => {
+            "output_contract: motivation in 1..=5; confidence_0_20 in 0..=20; think/believe are private and NOT shown to users; to reply visibly to a user, emit act='act' with an available capability_id (e.g. 'chat.speak'), places=[trigger place] (room/place IDs only), people=[] to reply to the whole room or strictly actor IDs (never put a place ID into people), and payload as UTF-8 reply text; classify label must be non-empty. Keep direct factual answers concise. When a user explicitly asks for a yes/no answer or a single option letter, put that exact word or option letter first at the start of payload before any explanation; when asked to list matching names/items, output only the matching names/items without mentioning excluded ones. In normal replies, use natural channel names and local times rather than opaque internal IDs (e.g. per_*, wa:dm:*, ev:*) or raw UTC timestamps unless explicitly asked. When asked where or when a fact was stated, trace the earliest declarative user segment's place and time, and state uncertainty honestly if exact episodic provenance is missing or gist-only.\n"
+        }
+        ModelPurpose::Consolidate => {
+            "output_contract: emit a ThoughtBatch JSON object {\"acts\":[{\"act\":\"consolidate\",\"output\":{\"consolidate_kind\":\"gist\",\"summary\":\"...\",\"about_ids\":[...],\"places\":[...],\"people\":[...],\"domain\":null}}]}; do NOT include motivation or confidence_0_20; preserve concrete dates, actors, places, and facts in summary.\n"
+        }
+        ModelPurpose::Classify => {
+            "output_contract: emit a ClassificationVerdict JSON object {\"label\":\"...\",\"score\":null,\"rationale\":null}; classify label must be non-empty; do NOT include motivation or confidence_0_20.\n"
+        }
+    };
+    out.push_str(contract);
     out.push_str("[/ANCHOR]");
     out
 }

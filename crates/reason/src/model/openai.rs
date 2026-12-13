@@ -686,7 +686,12 @@ impl OpenAiModelProvider {
             0
         };
         if active_compat_level > 0 {
-            apply_compat_level(&mut payload, request.response_schema, active_compat_level);
+            apply_compat_level(
+                &mut payload,
+                request.response_schema,
+                request.purpose,
+                active_compat_level,
+            );
         }
 
         let mut retry = RetryBudget::new(start, timeout_ms, self.config.max_retries);
@@ -803,6 +808,7 @@ impl OpenAiModelProvider {
                                     if apply_compat_level(
                                         &mut payload,
                                         request.response_schema,
+                                        request.purpose,
                                         active_compat_level,
                                     ) {
                                         stepped = true;
@@ -1065,10 +1071,26 @@ and optional keys \"score\" (number or null) and \"rationale\" (string or null).
 Example: {\"label\":\"Short Topic Title\"}\n\
 [/OUTPUT_SCHEMA]";
 
-fn inject_prompt_schema_if_needed(payload: &mut Value, mode: ResponseSchemaMode) -> bool {
+const CONSOLIDATE_PROMPT_SCHEMA: &str = "\n\n[OUTPUT_SCHEMA]\n\
+Return ONLY a single raw JSON object (no markdown fences, no commentary) with ONLY the top-level key \"acts\" (array).\n\
+Emit one \"consolidate\" act with NO \"motivation\" or \"confidence_0_20\" fields:\n\
+{\"acts\":[{\"act\":\"consolidate\",\"output\":{\"consolidate_kind\":\"gist\",\"summary\":\"<self-contained summary with absolute dates, actors, places, facts>\",\"about_ids\":[1,2],\"places\":[\"<place_id>\"],\"people\":[\"<actor_id>\"],\"domain\":null}}]}\n\
+[/OUTPUT_SCHEMA]";
+
+fn inject_prompt_schema_if_needed(
+    payload: &mut Value,
+    mode: ResponseSchemaMode,
+    purpose: monoharness_core::ModelPurpose,
+) -> bool {
     let hint = match mode {
         ResponseSchemaMode::None => return false,
-        ResponseSchemaMode::ThoughtBatchStrict => THOUGHT_BATCH_PROMPT_SCHEMA,
+        ResponseSchemaMode::ThoughtBatchStrict => {
+            if purpose == monoharness_core::ModelPurpose::Consolidate {
+                CONSOLIDATE_PROMPT_SCHEMA
+            } else {
+                THOUGHT_BATCH_PROMPT_SCHEMA
+            }
+        }
         ResponseSchemaMode::ClassificationVerdictStrict => CLASSIFY_PROMPT_SCHEMA,
     };
     let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) else {
@@ -1130,7 +1152,12 @@ fn strip_markdown_json_fence(raw: &str) -> String {
 /// - Level 3: removes `response_format`, `max_tokens`, and `temperature` while keeping `[OUTPUT_SCHEMA]`.
 ///
 /// Returns `true` if any field or message was modified.
-fn apply_compat_level(payload: &mut Value, mode: ResponseSchemaMode, level: u8) -> bool {
+fn apply_compat_level(
+    payload: &mut Value,
+    mode: ResponseSchemaMode,
+    purpose: monoharness_core::ModelPurpose,
+    level: u8,
+) -> bool {
     let mut changed = false;
     if let Some(obj) = payload.as_object_mut() {
         if level >= 1 {
@@ -1162,7 +1189,7 @@ fn apply_compat_level(payload: &mut Value, mode: ResponseSchemaMode, level: u8) 
             }
         }
     }
-    if level >= 2 && inject_prompt_schema_if_needed(payload, mode) {
+    if level >= 2 && inject_prompt_schema_if_needed(payload, mode, purpose) {
         changed = true;
     }
     changed

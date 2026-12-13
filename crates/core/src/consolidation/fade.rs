@@ -36,6 +36,23 @@ pub fn is_protected_preference_anchor(
             .any(|c| c == PREFERENCE_ANCHOR_CONCEPT)
 }
 
+/// Returns the set of source `EventId`s covered by at least one active, non-erased,
+/// non-superseded, vector-indexed gist memory entry.
+#[must_use]
+pub fn covered_by_indexed_gists(memories: &BTreeMap<EventId, MemoryEntry>) -> BTreeSet<EventId> {
+    let mut covered = BTreeSet::new();
+    for entry in memories.values() {
+        if entry.is_gist
+            && !entry.erased
+            && entry.superseded_by.is_none()
+            && !entry.embeddings.is_empty()
+        {
+            covered.extend(entry.source_ids.iter().copied());
+        }
+    }
+    covered
+}
+
 /// Identifies non-erased memories with stored vectors whose guarded Petrov base-level
 /// activation `B` falls strictly below `config.vector_fade_threshold`, excluding durable
 /// preference anchors and capping per-cycle pruning at [`DEFAULT_MAX_FADE_FRACTION`].
@@ -75,11 +92,13 @@ pub fn select_fade_candidates_guarded(
         return Vec::new();
     }
     let frac = max_fade_fraction.clamp(0.0, 1.0);
+    let covered = covered_by_indexed_gists(memories);
     let mut out = Vec::new();
 
     for (&eid, entry) in memories {
         if entry.erased
             || entry.embeddings.is_empty()
+            || !covered.contains(&eid)
             || is_protected_preference_anchor(entry, protected_anchors)
         {
             continue;
@@ -170,6 +189,11 @@ mod tests {
         );
         // Explicitly protected anchor (id=101, oldest of all!)
         memories.insert(EventId::new(101), make_stale_memory(101, 50, Vec::new()));
+        // Covering active, vector-indexed gist over ids 1..=12 and anchors.
+        let mut gist = make_stale_memory(900, 200, Vec::new());
+        gist.is_gist = true;
+        gist.source_ids = (1..=12).chain([100, 101]).map(EventId::new).collect();
+        memories.insert(EventId::new(900), gist);
 
         let t_snapshot = Time::from_millis(45 * 86_400_000);
         let protected = BTreeSet::from([EventId::new(101)]);
@@ -195,11 +219,56 @@ mod tests {
         let zero = select_fade_candidates_guarded(&memories, t_snapshot, &cfg, &protected, 0.0);
         assert!(zero.is_empty());
 
-        // Single eligible item with 0.25 fraction still releases at least 1.
+        // Single eligible covered item with 0.25 fraction still releases at least 1.
         let mut single = BTreeMap::new();
         single.insert(EventId::new(1), make_stale_memory(1, 1_000, Vec::new()));
+        let mut single_gist = make_stale_memory(901, 2_000, Vec::new());
+        single_gist.is_gist = true;
+        single_gist.source_ids = vec![EventId::new(1)];
+        single.insert(EventId::new(901), single_gist);
         let single_cands = select_fade_candidates(&single, t_snapshot, &cfg);
         assert_eq!(single_cands.len(), 1);
         assert_eq!(single_cands[0].event_id, EventId::new(1));
+    }
+
+    #[test]
+    fn fade_refuses_to_select_unconsolidated_or_unindexed_events() {
+        let cfg = CoreConfig::default();
+        let t_snapshot = Time::from_millis(45 * 86_400_000);
+        let mut memories = BTreeMap::new();
+        // 1: unconsolidated; 2: covered only by gist without embeddings; 3: covered by superseded gist;
+        // 4: covered by erased gist; 5: covered by active vector-indexed gist.
+        for id in 1..=5u64 {
+            memories.insert(EventId::new(id), make_stale_memory(id, id * 1_000, Vec::new()));
+        }
+        let mut gist_no_vec = make_stale_memory(901, 6_000, Vec::new());
+        gist_no_vec.is_gist = true;
+        gist_no_vec.source_ids = vec![EventId::new(2)];
+        gist_no_vec.embeddings.clear();
+        memories.insert(EventId::new(901), gist_no_vec);
+
+        let mut gist_sup = make_stale_memory(902, 7_000, Vec::new());
+        gist_sup.is_gist = true;
+        gist_sup.source_ids = vec![EventId::new(3)];
+        gist_sup.superseded_by = Some(EventId::new(999));
+        memories.insert(EventId::new(902), gist_sup);
+
+        let mut gist_erased = make_stale_memory(903, 8_000, Vec::new());
+        gist_erased.is_gist = true;
+        gist_erased.source_ids = vec![EventId::new(4)];
+        gist_erased.erased = true;
+        memories.insert(EventId::new(903), gist_erased);
+
+        let mut gist_ok = make_stale_memory(904, 9_000, Vec::new());
+        gist_ok.is_gist = true;
+        gist_ok.source_ids = vec![EventId::new(5)];
+        memories.insert(EventId::new(904), gist_ok);
+
+        let cands = select_fade_candidates(&memories, t_snapshot, &cfg);
+        assert_eq!(
+            cands.iter().map(|c| c.event_id).collect::<Vec<_>>(),
+            vec![EventId::new(5)],
+            "only event covered by an active, non-superseded, vector-indexed gist may fade"
+        );
     }
 }

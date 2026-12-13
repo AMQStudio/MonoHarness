@@ -1984,3 +1984,119 @@ fn both_dialects_retry_transient_429_503_and_transport_errors_and_never_retry_40
         assert!(t0.elapsed() < Duration::from_millis(500));
     }
 }
+
+#[test]
+fn consolidate_round_trip_tolerates_rubric_fields_and_persists_indexed_gist() {
+    use monoharness_core::{Core, CoreConfig, Input, MemStore, NoopDoors, Store};
+    use monoharness_protocol::{
+        ActorId, Audience, EmbeddingTag, OpaquePayload, Percept, PlaceId, TaggedEmbedding, Time,
+    };
+    use monoharness_reason::{ParseOptions, parse_thought_output, parse_thought_output_with_options};
+
+    let raw_with_rubric = serde_json::json!({
+        "acts": [{
+            "act": "consolidate",
+            "motivation": 3,
+            "confidence_0_20": 16,
+            "used_ids": [2],
+            "output": {
+                "consolidate_kind": "gist",
+                "summary": "On 2023-05-08 Caroline painted a sunrise in art class.",
+                "about_ids": [2],
+                "places": ["room:art"],
+                "people": ["Caroline"],
+                "domain": null
+            }
+        }]
+    })
+    .to_string();
+
+    let parsed = parse_thought_output(&raw_with_rubric)
+        .expect("consolidate with harmless rubric fields must parse cleanly");
+    assert_eq!(parsed.acts.len(), 1);
+    assert_eq!(parsed.rubrics, vec![None]);
+
+    let strict_parsed =
+        parse_thought_output_with_options(&raw_with_rubric, ParseOptions::strict_explicit_nulls())
+            .expect("strict_explicit_nulls also accepts harmless rubric fields on consolidate");
+    assert_eq!(strict_parsed.acts, parsed.acts);
+
+    // Round-trip through Core: persists the gist event and indexes its centroid vector.
+    let mut core = Core::open(MemStore::new(), CoreConfig::default()).unwrap();
+    let mut doors = NoopDoors;
+    let tag = EmbeddingTag {
+        embed_model_ver: "gemma2".to_owned(),
+        dim_d: 4,
+        prompt_regime_id: "t_d".to_owned(),
+    };
+    let mut p = Percept::minimal(
+        ActorId::new("Caroline"),
+        PlaceId::new("room:art"),
+        Audience::new([ActorId::new("Caroline"), ActorId::new("soul")]),
+        Time::from_millis(1_683_551_640_000),
+        OpaquePayload::from_bytes(b"I painted a sunrise today"),
+    );
+    p.addressees = vec![ActorId::new("soul")];
+    p.embeddings = vec![TaggedEmbedding {
+        tag: tag.clone(),
+        values: vec![1.0, 0.0, 0.0, 0.0],
+    }];
+    let eff = core
+        .step(
+            Input::Percept(Box::new(p)),
+            Time::from_millis(1_683_551_640_000),
+            &mut doors,
+        )
+        .unwrap();
+    let req_id = eff
+        .iter()
+        .find_map(|e| match e {
+            monoharness_core::Effect::Model { plan, .. } => plan.trigger_event_id,
+            _ => None,
+        })
+        .unwrap();
+
+    let cons_json = serde_json::json!({
+        "acts": [{
+            "act": "consolidate",
+            "motivation": 3,
+            "confidence_0_20": 16,
+            "output": {
+                "consolidate_kind": "gist",
+                "summary": "On 2023-05-08 Caroline painted a sunrise in art class.",
+                "about_ids": [req_id.as_u64()],
+                "places": ["room:art"],
+                "people": ["Caroline"],
+                "domain": null
+            }
+        }]
+    })
+    .to_string();
+    let parsed_cons = parse_thought_output(&cons_json).unwrap();
+    core.step(
+        Input::ModelResult {
+            request_id: req_id,
+            acts: parsed_cons.acts,
+        },
+        Time::from_millis(1_683_551_650_000),
+        &mut doors,
+    )
+    .unwrap();
+
+    let gist_entry = core
+        .state()
+        .memory_entries
+        .values()
+        .find(|m| m.is_gist)
+        .expect("Core must create gist MemoryEntry");
+    assert!(!gist_entry.embeddings.is_empty(), "gist must carry centroid embedding");
+    assert!(core.store().get(gist_entry.event_id).unwrap().is_some());
+    let vec_hits = core
+        .store()
+        .candidates_by_vector(&tag, &[1.0, 0.0, 0.0, 0.0], 5)
+        .unwrap();
+    assert!(
+        vec_hits.iter().any(|(id, _)| *id == gist_entry.event_id),
+        "gist vector must be indexed in store"
+    );
+}

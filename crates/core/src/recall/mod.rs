@@ -4,6 +4,7 @@
 pub mod engine;
 pub mod importance;
 pub mod recollection;
+pub mod text_utils;
 
 pub use crate::privacy::visible_scope;
 pub use engine::{
@@ -15,3 +16,4 @@ pub use recollection::{
     ContextMatchTag, MemoryBasis, MemoryEntry, RecollectionConstraint, SourceEventFact,
     classify_context_match, evaluate_familiarity, verify_recollection,
 };
+pub use text_utils::{format_indexed_event_text, format_utc_date, is_recall_stopword};
