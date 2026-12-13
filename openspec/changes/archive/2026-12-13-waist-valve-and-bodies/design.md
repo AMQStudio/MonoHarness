@@ -126,4 +126,20 @@ bodies/
 Non-blocking calibration constants intentionally deferred to empirical Lab / human UX trials:
 - `max_prompts_per_hour` ceiling (starts `6/h`, `[2, 20]`) and `C_daily` proactive notification cap (starts `8/day`, `[3, 25]`).
 - Chat Body optional soft chunk length `L_soft` and inter-bubble pace `d_gap` beyond hard platform limits (`d_art = 0 ms` fixed).
+
+Calibration measured 2026-12-13 (owner-requested live run, free
+`meta/muse-ember-1.1:free` profile substituted for the paid profile;
+x86 WSL — ARM EmbeddingGemma profiling deferred to an ARM host):
+- Model-call latency (when2speak pilot telemetry, n=54): p50 12.5 s,
+  p95 26.5 s, max 44.6 s. `L_soft` soft-chunk window should exceed p95
+  turn latency: retain `L_soft ≈ 30 s` guidance; `d_gap` unchanged
+  (platform-bound, `d_art = 0 ms` fixed).
+- Prompt rates (pm_bench stage3 records, 80-step virtual week):
+  10 go-decisions/week ≈ 0.06/h ≈ 1.4/day — far below caps, so
+  `max_prompts_per_hour = 6` ([2,20]) and `C_daily = 8` ([3,25]) are
+  retained as ceilings that bind only in dense weeks.
+- Digest salience: go-rate 10/55 ≈ 18% of percepts warranted action;
+  `S_digest` threshold retained.
+- EmbeddingGemma 2 sidecar (CPU, x86): ~50–200 ms/text under parallel
+  load in pilot runs; ARM numbers deferred (no ARM host available).
 - Phase-3 optional remote transport parity (WebSocket / HTTP+JSON / gRPC) beyond core NDJSON `stdio` and Unix domain sockets.

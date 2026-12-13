@@ -1561,7 +1561,7 @@ const HEAD_TO_HEAD_PARTICIPANTS: [(&str, Option<&str>); 5] = [
 const HEAD_TO_HEAD_PARITY_DEVIATIONS: [&str; 5] = [
     "Mem0 cannot set custom HTTP headers or reasoning_effort natively; metering proxy enforces model/effort/session headers for all participants (R-56).",
     "Mem0 ingestion uses infer=False (raw store + FAISS ranking): the free profile model's extraction pass stored zero memories over a 400-turn ingest (measured 2026-12-13); LAB_MEM0_INFER=1 re-enables extraction.",
-    "Graphiti structured extraction is routed through chat completions (json_object) instead of the Responses API, which the metering proxy does not serve; reasoning_effort is not emitted by its generic client (R-56).",
+    "Graphiti skipped in this run by owner decision (per-turn extraction ingest cost); when run, structured extraction routes through chat completions (json_object) instead of the Responses API, which the metering proxy does not serve (R-56).",
     "Letta runs the ADE 0.16.0 server via Podman (rootful; rootless user namespaces are blocked under WSL2) with sqlite archival storage; ingestion is one transcript message per conversation instead of per-turn sends.",
     "MonoHarness answers through its core renderer (phase 0 prompt); framework adapters answer through the shared template over recalled context.",
 ];
@@ -1650,6 +1650,16 @@ fn run_head_to_head(
     let mut summary_rows: Vec<String> = Vec::new();
 
     for (participant, slug) in HEAD_TO_HEAD_PARTICIPANTS {
+        if participant == "zep_graphiti" {
+            // Owner decision 2026-12-13: skip Graphiti in this pilot run —
+            // its per-turn extraction ingest over a full LoCoMo conversation
+            // dominates the run budget. Recorded as a gap, never substituted.
+            gaps.push(
+                "zep_graphiti: skipped by owner decision (per-turn extraction ingest cost); adapter implemented and embedded-FalkorDB verified separately"
+                    .to_owned(),
+            );
+            continue;
+        }
         let pdir = opts.run_dir.join("participants").join(participant);
         fs::create_dir_all(pdir.join("items"))?;
         let mut adapter: Option<MemoryAdapterHandle> = None;
