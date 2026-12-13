@@ -1,0 +1,104 @@
+name: Nightly Quality (Coverage, Mutants, Hack & Bloat)
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  coverage:
+    name: Coverage (cargo-llvm-cov)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain with llvm-tools-preview
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+
+      - name: Install system dependencies (cvc5, mold, clang)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang mold cvc5
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-llvm-cov & cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov,nextest
+
+      - name: Generate LCOV coverage report
+        run: |
+          cargo llvm-cov nextest --workspace --exclude monoharness-lab --lcov --output-path lcov.info
+          cargo llvm-cov report --summary-only
+
+      - name: Upload LCOV artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lcov-coverage
+          path: lcov.info
+          retention-days: 14
+
+  mutation-testing:
+    name: Mutation Testing (cargo-mutants)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cvc5
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cvc5
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants
+
+      - name: Run mutation tests on protocol & valve
+        run: |
+          cargo mutants -p monoharness-protocol -p monoharness-valve --timeout 60 --output mutants.out || true
+
+      - name: Upload mutation testing report
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-mutants-report
+          path: mutants.out
+          retention-days: 14
+
+  feature-matrix-and-bloat:
+    name: Feature Matrix (cargo-hack) & Binary Size (cargo-bloat)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-hack & cargo-bloat
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hack,cargo-bloat
+
+      - name: Feature powerset check (core & protocol)
+        run: |
+          cargo hack check -p monoharness-protocol -p monoharness-core --feature-powerset
+
+      - name: Release binary size breakdown (monoharness-cli)
+        run: |
+          cargo bloat --release -p monoharness-cli --crates -n 25
