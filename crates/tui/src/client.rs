@@ -1425,9 +1425,7 @@ impl GatewayClient for InProcessClient {
     }
 
     fn plugins_list(&self, soul_id: Option<String>) -> Fut<'_, ClientResult<Vec<PluginInfo>>> {
-        Box::pin(async move {
-            decode_plugins(&self.owner.plugins_list_soul(soul_id.as_deref())?)
-        })
+        Box::pin(async move { decode_plugins(&self.owner.plugins_list_soul(soul_id.as_deref())?) })
     }
 
     fn plugins_start(&self, soul_id: Option<String>, id: String) -> Fut<'_, ClientResult<()>> {
@@ -1490,7 +1488,12 @@ impl GatewayClient for InProcessClient {
         from: usize,
     ) -> Fut<'_, ClientResult<EventsPage>> {
         Box::pin(async move {
-            decode_events_page(&self.owner.events_since_soul(from, soul_id.as_deref()).await?)
+            decode_events_page(
+                &self
+                    .owner
+                    .events_since_soul(from, soul_id.as_deref())
+                    .await?,
+            )
         })
     }
 

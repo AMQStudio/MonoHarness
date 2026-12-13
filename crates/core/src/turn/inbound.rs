@@ -1,19 +1,15 @@
 //! Inbound percept, identity, body-state, and actor-facts turn execution.
 
-
 use monoharness_protocol::{
-    ActorId, Audience, CURRENT_PROTOCOL_VERSION,
-    ChannelId, EventId, ExpectKind, OpaquePayload, OriginActor,
-    PlaceId, Taint, Time,
+    ActorId, Audience, CURRENT_PROTOCOL_VERSION, ChannelId, EventId, ExpectKind, OpaquePayload,
+    OriginActor, PlaceId, Taint, Time,
 };
 
 use crate::event::{
     DecisionOutcome, DoorKind, EventDetail, EventKind, EventRecord, ExpectationLifecycleState,
     NumericFeatures,
 };
-use crate::expectations::{
-    ExpectationRecord, PendingClassifyKind, max_matching_cosine,
-};
+use crate::expectations::{ExpectationRecord, PendingClassifyKind, max_matching_cosine};
 use crate::gate::{DecisionReason, DecisionTrace};
 use crate::ports::{DoorDecision, Doors, ModelPurpose, Store};
 use crate::rng::SeededRng;
@@ -21,16 +17,14 @@ use crate::state::{encode_actor_facts_from_msg, encode_body_status, encode_ident
 use crate::{Core, CoreError, Effect};
 
 use super::context_emit::{
-    append_and_apply, build_classify_plan, record_classify_refusal, wake_reasoning_for_event_with_extra,
+    append_and_apply, build_classify_plan, record_classify_refusal,
+    wake_reasoning_for_event_with_extra,
 };
 use super::sleep_and_beliefs::flush_recalibration_if_pending;
 
 const DEFAULT_SILENCE_SAMPLE_RATE: f64 = 0.20;
 const DEFAULT_PATIENCE_MS: u64 = 2_000;
 const DEFAULT_RESPONSE_EXPIRY_QUANTILE: f64 = 0.90;
-
-
-
 
 pub(super) fn handle_percept_input<S: Store>(
     core: &mut Core<S>,
@@ -790,13 +784,7 @@ pub(super) fn handle_body_state_input<S: Store>(
         }),
     );
     append_and_apply(core, dec)?;
-    flush_recalibration_if_pending(
-        core,
-        &stored,
-        "body_state_capability_change",
-        now,
-        doors,
-    )?;
+    flush_recalibration_if_pending(core, &stored, "body_state_capability_change", now, doors)?;
     Ok(Vec::new())
 }
 
@@ -1087,4 +1075,3 @@ fn process_free_text_conditions_on_percept<S: Store>(
 
     Ok(())
 }
-

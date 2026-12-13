@@ -147,4 +147,3 @@ impl LatencySketch {
         (total, cdf)
     }
 }
-

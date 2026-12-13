@@ -94,9 +94,8 @@ fn installer_failure_message(from_source: bool, code: i32) -> String {
 }
 
 fn fetch_latest_release(repo: &str) -> Result<Option<ReleaseInfo>, String> {
-    let url = std::env::var("MONO_UPDATE_CHECK_URL").unwrap_or_else(|_| {
-        format!("https://api.github.com/repos/{repo}/releases/latest")
-    });
+    let url = std::env::var("MONO_UPDATE_CHECK_URL")
+        .unwrap_or_else(|_| format!("https://api.github.com/repos/{repo}/releases/latest"));
     let output = Command::new("curl")
         .args([
             "-fsSL",
@@ -179,7 +178,10 @@ pub fn cmd_update(
                         out,
                         "Current version: v{CURRENT_VERSION}. No tagged GitHub release published yet."
                     );
-                    let _ = writeln!(out, "Run `mono update --from-source` to update from `main`.");
+                    let _ = writeln!(
+                        out,
+                        "Run `mono update --from-source` to update from `main`."
+                    );
                 }
             }
         }
@@ -282,7 +284,10 @@ mod tests {
         assert_eq!(shell_quote("v1.2.3"), "'v1.2.3'");
         assert_eq!(shell_quote("a'b"), "'a'\\''b'");
         assert_eq!(shell_quote(""), "''");
-        assert_eq!(ps_quote("https://example.invalid/i.ps1"), "'https://example.invalid/i.ps1'");
+        assert_eq!(
+            ps_quote("https://example.invalid/i.ps1"),
+            "'https://example.invalid/i.ps1'"
+        );
         assert_eq!(ps_quote("a'b"), "'a''b'");
     }
 

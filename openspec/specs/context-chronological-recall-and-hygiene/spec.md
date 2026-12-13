@@ -1,7 +1,7 @@
 # context-chronological-recall-and-hygiene Specification
 
 ## Purpose
-TBD - created by archiving change context-chronological-recall-and-hygiene. Update Purpose after archive.
+Defines chronological context assembly, Memory v4 hybrid recall (bounded Petrov recency, competition-rank RRF, language-agnostic ranked BM25 IDF, and `[YYYY-MM-DD] {actor}: {text}` indexing), purpose-scoped consolidation with gated vector fade, lossless technical compaction, out-of-the-box capability-triggered `[CAPABILITY_DISCIPLINE]`, and pinned event-sourced `[WORKING_MEMORY]`.
 
 ## Requirements
 
@@ -81,22 +81,34 @@ Every rendered context segment in `[RECALLED]`, `[WORKING_SET]`, `[PLACE_TAIL]`,
 - **THEN** the rendered `[RECALLED]` segment header includes `place=wa:dm:123` (and any configured/plugin-declared display label for that place's body) rather than omitting `place`
 
 ### Requirement: Chat Text Envelopes Are Unwrapped Before Full-Text and Vector Indexing
-Generic messaging JSON text envelopes (`{"type":"text",...,"text":"..."}`) SHALL be unwrapped to clean message text before full-text indexing, full-text query tokenization, and pre-queue embedding generation so JSON wrapper keys (`"type"`, `"text"`, `"message_id"`) do not distort cross-channel retrieval. Opening an existing store SHALL automatically backfill any legacy JSON-wrapped FTS5 entries idempotently without modifying raw event records.
+Chat JSON envelopes SHALL be unwrapped before FTS5 indexing, querying, and document embedding; non-empty indexed events SHALL carry `[YYYY-MM-DD] {actor}: {text}` in FTS5 and Lab document embeddings; `build_fts5_match_query_str` SHALL remain 100% language-agnostic (zero hardcoded stopword wordlists, relying on FTS5 `bm25()` IDF + RRF); and `candidates_by_query_text` SHALL return ranked `(EventId, f64)` BM25 hits. Opening an existing store SHALL backfill legacy JSON-wrapped FTS5 rows idempotently.
 
 #### Scenario: JSON-wrapped messaging query retrieves plain-text terminal memory cleanly
 - **WHEN** a plain-text fact is stored from `cli:terminal` and a later JSON-envelope chat message queries that topic
 - **THEN** FTS5 indexing and query tokenization exclude JSON wrapper keys (`type`, `text`, `message_id`), pre-queue embeddings encode the unwrapped message text, and opening a legacy store cleans previously indexed JSON-wrapped FTS5 rows automatically
 
+#### Scenario: Date- and actor-scoped FTS5 query matches indexed event without hardcoded stopword lists
+- **WHEN** an event from `Caroline` on `2023-05-08` with payload `"I went to the support group"` is indexed and queried with `"What did Caroline say tentang sunrise on 2023-05-08?"`
+- **THEN** `build_fts5_match_query_str` preserves valid Unicode tokens across languages without hardcoded wordlists and `candidates_by_query_text` returns `(event_id, bm25_score)` matching `"caroline"` and `"2023"` / `"05"` / `"08"` via BM25 IDF ranking
+
 ### Requirement: Language-Agnostic Anaphoric Recall Blending and Model-Authored Recall Queries
-For short follow-up triggers, passive recall SHALL structurally incorporate decayed embeddings from recent visible turns in the active thread without hard-coded keyword lists. Explicit `memory.recall` acts SHALL honor model-authored query parameters (`query`, optional `after_ms`/`before_ms`, optional `place`, optional `limit`) strictly within `VisibleScope` (`Δ_NI = 0`).
+For short triggers (`<= 64` bytes), passive recall SHALL blend decayed recent visible thread embeddings ONLY within a 1-hour (`3_600_000 ms`) gap, strictly post-`VisibleScope` (`Δ_NI = 0`). Reasoning wakes SHALL disclose `memory.recall` in `[STATIC_CORE_CAPABILITIES]` with empty `places` to keep `static_prefix` cache-identical across places. Explicit `memory.recall` acts SHALL honor model-authored parameters within `VisibleScope`.
 
 #### Scenario: Model-authored `memory.recall` query retrieves an older fact across channels within `VisibleScope`
 - **WHEN** the model emits `memory.recall` with payload `{"query":"kopi tubruk"}` for an owner turn on `tg:dm:456`
 - **THEN** Core executes recall using the query text strictly filtered by `VisibleScope`, returns matching earlier events (including `cli:terminal` records for the same linked owner), and never returns events belonging to other audiences
 
 #### Scenario: Short follow-up trigger blends recent thread embeddings without keyword lists
-- **WHEN** a short trigger arrives in an active thread whose preceding turn carries an embedding for an earlier topic
+- **WHEN** a short trigger arrives in an active thread whose preceding turn (within 1 hour) carries an embedding for an earlier topic
 - **THEN** passive recall incorporates the decayed recent-thread embedding alongside the trigger embedding while remaining language-agnostic and strictly post-`VisibleScope`
+
+#### Scenario: Short trigger across a greater-than-1h session gap does not blend prior session embeddings
+- **WHEN** a short trigger (`<= 64` bytes) arrives more than 1 hour after the latest `place_history` turn
+- **THEN** `blend_short_trigger_thread_embeddings` leaves `query_embeddings` unblended with the stale session's vectors
+
+#### Scenario: Reasoning wakes expose `memory.recall` in `[STATIC_CORE_CAPABILITIES]` while keeping `static_prefix` cache-safe
+- **WHEN** two reasoning wakes run on different places (`wa:dm:1` vs `tg:dm:2`)
+- **THEN** both render `memory.recall` inside `[STATIC_CORE_CAPABILITIES]` with identical `static_prefix` and `static_prefix_digest`
 
 ### Requirement: Cache-Safe Static Prefix and Dynamic Runtime Block
 The cacheable system prefix (`static_prefix`) SHALL remain immutable across turns, place switches, and token usage. Volatile per-wake state (active scope/place, valve runtime flags, model/effort, context budget/evictions, and RBAC-scoped telemetry) SHALL render in a dynamic `[RUNTIME]` block before `[TEMPORAL]`, and `static_prefix_digest` SHALL match the rendered static prefix byte-for-byte.
@@ -127,15 +139,23 @@ The dynamic `[RUNTIME]` block SHALL emit `degraded_capabilities` strictly from l
 - **THEN** the rendered `[RUNTIME]` block omits `degraded_capabilities: [web.search]` so the model remains free to invoke `web.search`
 
 ### Requirement: Wake-context term in recall ranking
-When `wake_place` is present, `run_recall` SHALL add a bounded wake-context term (≤0.15; Exact 0.15, Partial place/people/time 0.06/0.04/0.02, else 0) from the context-match tag, strictly after `VisibleScope`/erased/time-mode filtering. Absent `wake_place`, the term SHALL be 0. Scoring SHALL NOT mutate stored events.
+`run_recall` SHALL score visible candidates with bounded recency (`0.08 * sigmoid(B)`), cosine (`0.50 * cos`), normalized RRF (`0.35 * rrf_norm`, `k=60`) over visible vector and BM25 competition ranks, importance (`0.12 * imp`), and bounded wake-context bonus (`<=0.15` when `wake_place` is set, else `0`), strictly post-`VisibleScope` (`Δ_NI = 0`) without mutating stored events.
+
+#### Scenario: Old high-cosine memory outranks recent low-cosine greeting
+- **WHEN** a 5-month-old visible memory has high vector cosine (`1.0`) and/or top BM25 match and a 1-minute-old visible greeting in the wake place has low cosine (`<= 0.20`) and no BM25 match
+- **THEN** the 5-month-old memory achieves a strictly higher `total_score` and ranks first
+
+#### Scenario: Hybrid RRF boosts items supported by both vector similarity and BM25 lexical rank
+- **WHEN** `run_recall` evaluates visible candidates with both `query_embeddings` and text/BM25 hits from `candidates_by_query_text`
+- **THEN** `rrf_norm` combines visible vector rank and visible BM25 rank without leaking invisible items into visible ranks (`Δ_NI = 0`)
 
 #### Scenario: Equal-evidence same-place fact outranks other-place fact on passive wake
-- **WHEN** passive wake recall (`wake_place` set) scores two visible current items with equal base-level, cosine, and importance, one from the wake place and one from another place
+- **WHEN** passive wake recall (`wake_place` set) scores two visible current items with equal base-level, cosine, BM25 rank, and importance, one from the wake place and one from another place
 - **THEN** the wake-place item ranks first, and both items keep full `source_ids` and origin `place` provenance
 
 #### Scenario: No wake place preserves baseline ordering exactly
 - **WHEN** `run_recall` executes with `wake_place` absent (explicit `memory.recall` without wake context)
-- **THEN** ordering equals baseline `0.35*B + 0.50*cos + 0.15*importance` under (`is_current` DESC, `total_score` DESC, `event_id` ASC)
+- **THEN** ordering equals the bounded-recency + RRF baseline (`0.08*sigmoid(B) + 0.50*cos + 0.35*rrf_norm + 0.12*importance`) under (`is_current` DESC, `total_score` DESC, `event_id` ASC)
 
 #### Scenario: Wake context never admits an invisible audience
 - **WHEN** an entry from a non-visible audience would receive the maximum wake-context term for the wake place and people
@@ -167,3 +187,54 @@ When `wake_place` is present, `run_recall` SHALL add a bounded wake-context term
 #### Scenario: Unlimited budget displays as unlimited
 - **WHEN** a wake renders under the default unlimited budget in the dynamic runtime block or the owner context reply
 - **THEN** the budget shows as unlimited (never the raw maximum integer), the static prefix is unchanged, and default config round-trips through JSON and binary codec with the unlimited value intact
+
+### Requirement: Purpose-Scoped `[ANCHOR]` Output Contracts and Tolerant Consolidation Parsing
+`render_slot_0_anchor` SHALL select `[ANCHOR]` `output_contract` by `ModelPurpose`: `Consolidate` SHALL NOT request `motivation`, `confidence_0_20`, `chat.speak`, or `classify` labels, and `Classify` SHALL specify `ClassificationVerdict`. `parse_single_act` SHALL tolerate and ignore optional harmless rubric fields (`motivation`, `confidence_0_20`, `used_ids`) on `"consolidate"` acts without changing `strict_thought_batch_schema()`.
+
+#### Scenario: Consolidation prompt omits rubric fields and round-trips cleanly
+- **WHEN** a `ContextPlan` with `ModelTask::ConsolidateEpisode` is rendered and the model returns a `consolidate` `gist` act (with or without harmless `motivation`/`confidence_0_20` fields)
+- **THEN** `[ANCHOR]` does not ask for `motivation` or `confidence_0_20`, `parse_thought_output` succeeds, and `Core` persists and indexes the resulting gist
+
+### Requirement: Persisted and Indexed Gist Gate for Petrov Vector Fade
+`select_fade_candidates_guarded` and sleep-cycle vector release in `crates/core/src/turn/sleep_and_beliefs.rs` SHALL NEVER select or call `store.release_vector()` on an event unless it is covered by an active, non-erased, non-superseded, persisted, and vector-indexed gist event (`is_gist == true`, `!embeddings.is_empty()`).
+
+#### Scenario: Unconsolidated or unindexed events keep their vectors during sleep fade
+- **WHEN** a stale memory (`B < vector_fade_threshold`) has no covering persisted, vector-indexed gist (or its covering gist was superseded/conflict-rejected or lacks vectors/store persistence)
+- **THEN** `select_fade_candidates_guarded` excludes it and `sleep_and_beliefs.rs` does not call `store.release_vector()` on it
+
+### Requirement: Benchmark Answer-Format Boilerplate Separated from Retrieval Queries
+In `crates/lab`, benchmark answer-format instructions (`LOCOMO_ANSWER_FORMAT_V1`, `LONGMEMEVAL_ANSWER_FORMAT_V1`) SHALL be stripped from probe query payloads before embedding (`embed_percept_if_configured`) and `Core` FTS5 querying, and attached only to the rendered prompt payload in `RenderExtras` for `ModelPurpose::Reason`.
+
+#### Scenario: Probe embedding and FTS5 see raw question while model prompt retains answer format
+- **WHEN** `execute_probe_on_core` runs a LoCoMo or LongMemEval probe containing `LOCOMO_ANSWER_FORMAT_V1` or `LONGMEMEVAL_ANSWER_FORMAT_V1`
+- **THEN** the probe percept stored in `Core` and passed to the embedder contains only the raw question, while the rendered `[TRIGGER]` sent to the model includes the answer-format instruction
+
+### Requirement: Event-Sourced Structured Working Memory
+`monoharness-core` SHALL maintain a per-soul, event-sourced `WorkingMemoryState` (`active_goal`, `constraints`, `plan_steps`, `touched_artifacts`, `verification_state`, `decisions`) updated via `EventKind::LearningChange` (`EventDetail::WorkingMemoryUpdated`) from `working_memory.update` acts and automatic tool-receipt extraction, persisted across snapshots and replay, and cleared on matching `HardForget`.
+
+#### Scenario: Multi-step coding session retains exact paths, error traces, and plan steps across >32 turns, compaction, and store reopen
+- **WHEN** a coding session runs across more than 32 turns involving `working_memory.update` and workspace/shell tool receipts (file edits and a failing test/lint command with error trace), undergoes sleep consolidation and snapshot/store reopen, and faces tight `max_context_bytes` eviction
+- **THEN** `[WORKING_MEMORY]` survives tail eviction and store reopen intact and preserves `active_goal`, `plan_steps` (`pending | in_progress | done | blocked`), `touched_artifacts` paths/symbols, `verification_state` command and error trace, and `decisions`
+
+### Requirement: Pinned `[WORKING_MEMORY]` Context Slot
+When non-empty and allowed by `VisibleScope` (`Δ_NI = 0`), `ContextPlan` and `render_context_plan_with` SHALL emit `[WORKING_MEMORY]` ahead of rolling history (`[WORKING_SET]`, `[RECALLED]`, `[PLACE_TAIL]`), immune to `enforce_context_budget` tail eviction, and SHALL omit `[WORKING_MEMORY]` when empty or out of scope.
+
+#### Scenario: Empty or out-of-scope working memory is omitted while non-empty working memory stays pinned
+- **WHEN** `WorkingMemoryState` is empty or belongs to a different `Audience` outside the active wake's `VisibleScope`
+- **THEN** `[WORKING_MEMORY]` is omitted from `ContextPlan` and rendered prompts (`Δ_NI = 0`)
+- **WHEN** `WorkingMemoryState` is non-empty and within `VisibleScope` under a tight context byte budget
+- **THEN** `[WORKING_MEMORY]` is rendered before `[WORKING_SET]`, `[RECALLED]`, and `[PLACE_TAIL]` and is never evicted
+
+### Requirement: Out-of-the-Box Capability-Triggered Prompt Discipline
+`render_context_plan_for_purpose` (`ModelPurpose::Reason`) SHALL inject compact capability discipline in `[CAPABILITY_DISCIPLINE]` strictly from active capabilities in `SelectedTools` without manual role presets, while keeping `[ANCHOR]` balanced (encouraging `memory.recall` before refusing) and `[SELF_GUIDE]` within `SELF_GUIDE_MAX_TOKENS`.
+
+#### Scenario: Capability-triggered guidance appears only when matching capabilities are disclosed
+- **WHEN** `SelectedTools` includes workspace/file/shell capabilities (`workspace.*`, `fs.*`, `file.*`, `shell.*`, `exec.*`, `terminal.*`, `bash`) or web/search/MCP capabilities (`web.*`, `web_search.*`, `search.*`, `mcp.*`, `fetch.*`)
+- **THEN** `[CAPABILITY_DISCIPLINE]` emits engineering discipline (read before edit, minimal scoped changes, verify with tests/lint, never fabricate outputs, keep working memory accurate) or citation-grounding discipline (ground claims in returned outputs, cite exact URLs/sources, never invent citations) respectively, and omits each block completely when its capabilities are absent
+
+### Requirement: Lossless Technical and Episodic Sleep Compaction Prompts
+`ModelPurpose::Consolidate` prompts (`render_slot_0_anchor`, `ModelTask::ConsolidateEpisode`, and `CONSOLIDATE_PROMPT_SCHEMA`) SHALL instruct the consolidator to preserve BOTH conversational episodes (entities, actors, places, absolute ISO dates, preferences/updates) AND technical episodes (file paths, line ranges, symbols, command outputs, errors, decisions, remaining subtasks).
+
+#### Scenario: Consolidation prompt explicitly requires technical artifacts alongside conversational facts
+- **WHEN** a `ContextPlan` with `ModelTask::ConsolidateEpisode` is rendered for `ModelPurpose::Consolidate`
+- **THEN** both `[ANCHOR]` and `[TASK]` explicitly require preserving file paths, line ranges, symbol names, command outputs, error messages, decisions, and remaining subtasks alongside entities, absolute dates, and preference updates

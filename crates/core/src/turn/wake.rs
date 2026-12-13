@@ -1,6 +1,5 @@
 //! ModelFailure, Tick, deferred-act flushing, and due-expectation wake scheduling.
 
-
 use monoharness_protocol::{
     ActionId, ActorId, Audience, CatchupPolicy, EventId, ExpectKind, OpaquePayload, OriginActor,
     PlaceId, Taint, Time,
@@ -10,20 +9,15 @@ use crate::event::{
     DecisionOutcome, EventDetail, EventKind, EventRecord, ExpectationLifecycleState,
     NumericFeatures,
 };
-use crate::expectations::{
-    ExpectationRecord, advance_recurrence_schedule,
-};
+use crate::expectations::{ExpectationRecord, advance_recurrence_schedule};
 use crate::ports::{Doors, Store};
 use crate::{Core, CoreError, Effect};
 
 use super::context_emit::{
-    append_and_apply,
-    dispatch_action_and_open_predictions, wake_reasoning_for_event,
+    append_and_apply, dispatch_action_and_open_predictions, wake_reasoning_for_event,
     wake_reasoning_for_expectation,
 };
 use super::sleep_and_beliefs::maybe_run_sleep_consolidation;
-
-
 
 use super::*;
 
@@ -113,8 +107,7 @@ pub(super) fn handle_tick_input<S: Store>(
     // Spec: "A tick that changes state SHALL be recorded; a tick that changes nothing SHALL leave no event."
     let needs_recovery = core.state().startup_recovery_pending;
     let has_pending_sleep = core.state().pending_sleep_run.is_some();
-    if !needs_recovery && !has_pending_sleep && core.next_due().is_none_or(|due| now < due)
-    {
+    if !needs_recovery && !has_pending_sleep && core.next_due().is_none_or(|due| now < due) {
         return Ok(Vec::new());
     }
     let mut effects = Vec::new();
@@ -252,7 +245,6 @@ pub(super) fn flush_deferred_dependents<S: Store>(
     }
     Ok(effects)
 }
-
 
 fn handle_due_expectations<S: Store>(
     core: &mut Core<S>,
@@ -534,4 +526,3 @@ fn handle_due_expectations<S: Store>(
 
     Ok(effects)
 }
-

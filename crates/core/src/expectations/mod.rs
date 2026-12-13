@@ -24,10 +24,10 @@ use crate::event::{
 };
 pub mod patience_sketch;
 
+use crate::gate::{ExpectationCue, PromiseSummary, cosine_similarity};
 pub use patience_sketch::{
     LatencySketch, PATIENCE_NUM_BUCKETS, bucket_midpoint_ms, bucket_upper_ms, normal_cdf,
 };
-use crate::gate::{ExpectationCue, PromiseSummary, cosine_similarity};
 
 const DEFAULT_LATENCY_SIGMA_LN: f64 = 1.2;
 const DEFAULT_LATENCY_PRIOR_N0: f64 = 4.0;
@@ -523,8 +523,7 @@ impl WakeGateCalibrator {
             let q10 = (positives[idx] - DEFAULT_WAKE_GATE_MARGIN).clamp(0.0, 1.0);
             let n = positives.len() as f64;
             let n0 = DEFAULT_LATENCY_PRIOR_N0;
-            self.wake_gate_lo =
-                ((n0 * DEFAULT_WAKE_GATE_LO + n * q10) / (n0 + n)).clamp(0.0, 1.0);
+            self.wake_gate_lo = ((n0 * DEFAULT_WAKE_GATE_LO + n * q10) / (n0 + n)).clamp(0.0, 1.0);
         }
     }
 
@@ -1827,8 +1826,7 @@ fn decode_sketch(r: &mut BinReader<'_>) -> Result<LatencySketch, EventFormatErro
 #[cfg(test)]
 mod tests {
     use super::{
-        PlaceDistanceStats, ResponseLatencyTracker, WakeGateCalibrator,
-        advance_recurrence_schedule,
+        PlaceDistanceStats, ResponseLatencyTracker, WakeGateCalibrator, advance_recurrence_schedule,
     };
     use monoharness_protocol::{ChannelId, EventId, PlaceId, RecurrenceSchedule, Time};
 

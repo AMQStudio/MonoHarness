@@ -3,18 +3,18 @@
 //! Retains all deterministic books (`BeliefBook`, `ExpectationBook`, `EpisodeBook`, `SkillBook`,
 //! `PerceptionLedger`, `MemoryEntry` index).
 
-pub mod snapshot;
 mod apply_actions;
 mod apply_governance;
 mod apply_percept;
 mod apply_sleep;
+pub mod snapshot;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use monoharness_protocol::{
-    ActionId, ActorId, Audience, BodyId, BodyStatus, CapabilityDescriptor, CapabilityId,
-    ChannelId, DeclassToken, DomainId, EventId, ExpectKind, HAct, OpaquePayload, OwnerSigned,
-    PlaceId, Receipt, ReceiptOutcome, Taint, TerminationReason, Time, VisibleScope,
+    ActionId, ActorId, Audience, BodyId, BodyStatus, CapabilityDescriptor, CapabilityId, ChannelId,
+    DeclassToken, DomainId, EventId, ExpectKind, HAct, OpaquePayload, OwnerSigned, PlaceId,
+    Receipt, ReceiptOutcome, Taint, TerminationReason, Time, VisibleScope,
 };
 use serde::{Deserialize, Serialize};
 
@@ -663,8 +663,8 @@ fn merge_capability_descriptor(
 #[cfg(test)]
 mod wave_c_track1_tests {
     use monoharness_protocol::{
-        ActionId, ActorId, Audience, CapabilityId, OpaquePayload, OriginActor, Percept,
-        PlaceId, Taint, Time,
+        ActionId, ActorId, Audience, CapabilityId, OpaquePayload, OriginActor, Percept, PlaceId,
+        Taint, Time,
     };
 
     use super::*;
@@ -701,9 +701,21 @@ mod wave_c_track1_tests {
                 )
                 .expect("step");
         }
-        assert!(core.state().actor_exchanges.contains_key(&ActorId::new("alice")));
-        assert!(core.state().actor_exchanges.contains_key(&ActorId::new("bob")));
-        assert!(core.state().actor_exchanges.contains_key(&ActorId::new("carol")));
+        assert!(
+            core.state()
+                .actor_exchanges
+                .contains_key(&ActorId::new("alice"))
+        );
+        assert!(
+            core.state()
+                .actor_exchanges
+                .contains_key(&ActorId::new("bob"))
+        );
+        assert!(
+            core.state()
+                .actor_exchanges
+                .contains_key(&ActorId::new("carol"))
+        );
 
         // Soul action in a >3 recipient room also updates actor_exchanges for all recipients.
         let act_rec = EventRecord::new_root(
@@ -725,7 +737,11 @@ mod wave_c_track1_tests {
             }),
         );
         core.state_mut().apply_event(&act_rec);
-        assert!(core.state().actor_exchanges.contains_key(&ActorId::new("dave")));
+        assert!(
+            core.state()
+                .actor_exchanges
+                .contains_key(&ActorId::new("dave"))
+        );
     }
 
     #[test]
@@ -759,5 +775,4 @@ mod wave_c_track1_tests {
         // duplicate of the refusal above.
         assert_eq!(core.state().next_action_seq, 2);
     }
-
 }

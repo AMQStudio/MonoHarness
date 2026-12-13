@@ -910,10 +910,9 @@ impl GatewayHandle {
             return self.budget.clone();
         }
         let guard = self.soul_budgets.lock_unpoisoned("soul budgets lock");
-        guard
-            .get(sid)
-            .cloned()
-            .unwrap_or_else(|| DailyBudgetTracker::new(self.clock.now(), self.budget.snapshot(self.clock.now()).1))
+        guard.get(sid).cloned().unwrap_or_else(|| {
+            DailyBudgetTracker::new(self.clock.now(), self.budget.snapshot(self.clock.now()).1)
+        })
     }
 
     /// The owner-only draft preview hub: the TUI subscribes here (never an adapter or body).
@@ -1423,9 +1422,7 @@ async fn shutdown_all_soul_supervisors(supervisors: &SoulSupervisors) {
 }
 
 type SoulSupervisors = Arc<
-    std::sync::Mutex<
-        std::collections::BTreeMap<String, Arc<crate::supervisor::PluginSupervisor>>,
-    >,
+    std::sync::Mutex<std::collections::BTreeMap<String, Arc<crate::supervisor::PluginSupervisor>>>,
 >;
 
 type SoulBudgets = Arc<std::sync::Mutex<std::collections::BTreeMap<String, DailyBudgetTracker>>>;
@@ -2366,9 +2363,9 @@ fn apply_rbac_override(cfg: &mut GatewayConfig, rbac_val: &serde_json::Value) {
         rbac.roles = roles;
     }
     if let Some(ar_val) = map.get("actor_roles")
-        && let Ok(ar) = serde_json::from_value::<
-            std::collections::BTreeMap<ActorId, Vec<String>>,
-        >(ar_val.clone())
+        && let Ok(ar) = serde_json::from_value::<std::collections::BTreeMap<ActorId, Vec<String>>>(
+            ar_val.clone(),
+        )
     {
         rbac.actor_roles = ar;
     }
@@ -2446,19 +2443,13 @@ pub fn apply_soul_config_overlay(
         cfg.soul.seed = seed;
     }
 
-    if let Some(enabled) = c
-        .pointer("/providers/enabled")
-        .and_then(|v| v.as_array())
-    {
+    if let Some(enabled) = c.pointer("/providers/enabled").and_then(|v| v.as_array()) {
         cfg.enabled_providers = enabled
             .iter()
             .filter_map(|v| v.as_str().map(ToOwned::to_owned))
             .collect();
     }
-    if let Some(custom_map) = c
-        .pointer("/providers/custom")
-        .and_then(|v| v.as_object())
-    {
+    if let Some(custom_map) = c.pointer("/providers/custom").and_then(|v| v.as_object()) {
         for (name, val) in custom_map {
             let Some(obj) = val.as_object() else {
                 cfg.custom_providers.retain(|e| e.id != *name);
@@ -2478,9 +2469,8 @@ pub fn apply_soul_config_overlay(
                     .get("keyless")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                let entry = monoharness_reason::model::catalog::custom_entry(
-                    name, url, dialect, keyless,
-                );
+                let entry =
+                    monoharness_reason::model::catalog::custom_entry(name, url, dialect, keyless);
                 monoharness_reason::model::catalog::register_custom(entry.clone());
                 cfg.custom_providers.retain(|e| e.id != *name);
                 cfg.custom_providers.push(entry);
@@ -2723,7 +2713,11 @@ fn soul_plugin_secret_names(
     target: &str,
 ) -> Vec<String> {
     let mut names = reg.plugin_secret_names(target);
-    if let Some(p_obj) = rec.config_redacted.get("plugins").and_then(|v| v.as_object()) {
+    if let Some(p_obj) = rec
+        .config_redacted
+        .get("plugins")
+        .and_then(|v| v.as_object())
+    {
         for pval in p_obj.values() {
             if let Some(arr) = pval.get("env_allowlist").and_then(|v| v.as_array()) {
                 for item in arr.iter().filter_map(|v| v.as_str()) {
@@ -2853,14 +2847,11 @@ async fn ensure_soul_bundle<S: Store>(
         require_soul_catalog_credentials(&eff_cfg, &args.provider_secrets).map_err(|e| {
             format!("soul '{target}' model routing failed closed (no fallback to default): {e}")
         })?;
-        let soul_routes =
-            build_model_routes_async(&eff_cfg, &args.provider_secrets, main_override)
-                .await
-                .map_err(|e| {
-                    format!(
-                        "soul '{target}' model routing failed closed (no fallback to default): {e}"
-                    )
-                })?;
+        let soul_routes = build_model_routes_async(&eff_cfg, &args.provider_secrets, main_override)
+            .await
+            .map_err(|e| {
+                format!("soul '{target}' model routing failed closed (no fallback to default): {e}")
+            })?;
         args.live_model.set_soul_routes(target, soul_routes);
     } else {
         args.live_model.register_soul_from_default(target);
@@ -3458,8 +3449,14 @@ fn inventory_all_stores<S: Store, D: DoorController>(
     let mut total = 0u64;
     for bundle in bundles.values() {
         let count = match bundle {
-            SoulBundle::Default(c) => c.store().inventory_events(actors).map_err(GatewayError::from)?,
-            SoulBundle::Extra(c, _, _) => c.store().inventory_events(actors).map_err(GatewayError::from)?,
+            SoulBundle::Default(c) => c
+                .store()
+                .inventory_events(actors)
+                .map_err(GatewayError::from)?,
+            SoulBundle::Extra(c, _, _) => c
+                .store()
+                .inventory_events(actors)
+                .map_err(GatewayError::from)?,
         };
         total = total.saturating_add(count);
     }

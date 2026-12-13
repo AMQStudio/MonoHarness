@@ -540,10 +540,8 @@ impl GatewayOwner {
             .get("person_id")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty());
-        let categories: Option<Vec<String>> = params
-            .get("categories")
-            .and_then(Value::as_array)
-            .map(|a| {
+        let categories: Option<Vec<String>> =
+            params.get("categories").and_then(Value::as_array).map(|a| {
                 a.iter()
                     .filter_map(Value::as_str)
                     .map(ToOwned::to_owned)
@@ -1397,11 +1395,7 @@ impl GatewayOwner {
                 match body_to_plugin.get(bid.as_str()) {
                     Some(pid) => is_enabled(pid),
                     None => match bound {
-                        Some(_) => bid
-                            .as_str()
-                            .split('@')
-                            .next()
-                            .is_some_and(is_enabled),
+                        Some(_) => bid.as_str().split('@').next().is_some_and(is_enabled),
                         None => true,
                     },
                 }
@@ -1414,7 +1408,8 @@ impl GatewayOwner {
             .into_iter()
             .filter(|p| is_enabled(&p.id))
             .collect();
-        let sup_list: Vec<PluginInfo> = sup_list.into_iter().filter(|p| is_enabled(&p.id)).collect();
+        let sup_list: Vec<PluginInfo> =
+            sup_list.into_iter().filter(|p| is_enabled(&p.id)).collect();
         Ok(self.capabilities_list_with(by_body, sup_list, cfg_plugins, false))
     }
 
@@ -2169,9 +2164,12 @@ impl GatewayOwner {
                     .is_some_and(|r| r == spec.slug());
                 (id, spec, official, preset)
             } else {
-                let preset = crate::plugin_presets::find_plugin_preset(trimmed).ok_or_else(|| {
-                    AdminError::invalid_params(format!("unknown marketplace plugin '{trimmed}'"))
-                })?;
+                let preset =
+                    crate::plugin_presets::find_plugin_preset(trimmed).ok_or_else(|| {
+                        AdminError::invalid_params(format!(
+                            "unknown marketplace plugin '{trimmed}'"
+                        ))
+                    })?;
                 let repo_slug =
                     crate::marketplace::official_release_repo(trimmed).ok_or_else(|| {
                         AdminError::invalid_params(format!(

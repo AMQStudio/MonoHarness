@@ -188,8 +188,9 @@ mod tests {
         assert_eq!(from_env, "/custom/python3");
 
         // 2. Blank env var is ignored and falls back to python3 when no venv exists.
-        let fallback =
-            resolve_adapter_python_with(ws.path(), |k| (k == ENV_ADAPTER_PYTHON).then(|| "   ".to_owned()));
+        let fallback = resolve_adapter_python_with(ws.path(), |k| {
+            (k == ENV_ADAPTER_PYTHON).then(|| "   ".to_owned())
+        });
         assert_eq!(fallback, "python3");
 
         // 3. lab/adapters/.venv/bin/python used when the env var is absent.
@@ -220,7 +221,10 @@ mod tests {
 
         let err = LocalEmbedSidecar::start(&missing_script, &model_dir, ws.path())
             .expect_err("missing script must fail");
-        assert!(err.contains("sidecar script not found"), "unexpected err: {err}");
+        assert!(
+            err.contains("sidecar script not found"),
+            "unexpected err: {err}"
+        );
 
         let script = ws.path().join("mock_sidecar.py");
         fs::write(&script, "print('READY http://127.0.0.1:0 cpu')\n").expect("write script");
@@ -273,7 +277,10 @@ mod tests {
         let err = LocalEmbedSidecar::start(&script, &model_dir, ws.path())
             .expect_err("empty URL must fail");
         assert!(err.contains("empty URL"), "unexpected err: {err}");
-        assert!(err.contains("empty url stderr"), "missing stderr in err: {err}");
+        assert!(
+            err.contains("empty url stderr"),
+            "missing stderr in err: {err}"
+        );
     }
 
     #[cfg(unix)]

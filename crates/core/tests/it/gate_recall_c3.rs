@@ -1001,7 +1001,11 @@ fn automated_peer_turn_allocation_suppressed_after_two_consecutive_turns_and_hum
     let mut p1 = make_percept("bot_a", place, &["bot_a", "per_alice", "soul"], 1_000);
     p1.addressees = vec![ActorId::new("soul")];
     let eff1 = core
-        .step(Input::Percept(Box::new(p1)), Time::from_millis(1_000), &mut doors)
+        .step(
+            Input::Percept(Box::new(p1)),
+            Time::from_millis(1_000),
+            &mut doors,
+        )
         .expect("turn 1");
     assert!(matches!(eff1.as_slice(), [Effect::Model { .. }]));
     assert_eq!(
@@ -1015,7 +1019,11 @@ fn automated_peer_turn_allocation_suppressed_after_two_consecutive_turns_and_hum
     let mut p2 = make_percept("bot_a", place, &["bot_a", "per_alice", "soul"], 1_100);
     p2.addressees = vec![ActorId::new("soul")];
     let eff2 = core
-        .step(Input::Percept(Box::new(p2)), Time::from_millis(1_100), &mut doors)
+        .step(
+            Input::Percept(Box::new(p2)),
+            Time::from_millis(1_100),
+            &mut doors,
+        )
         .expect("turn 2");
     assert!(matches!(eff2.as_slice(), [Effect::Model { .. }]));
     assert_eq!(
@@ -1030,9 +1038,16 @@ fn automated_peer_turn_allocation_suppressed_after_two_consecutive_turns_and_hum
     let mut p3 = make_percept("bot_a", place, &["bot_a", "per_alice", "soul"], 1_200);
     p3.addressees = vec![ActorId::new("soul")];
     let eff3 = core
-        .step(Input::Percept(Box::new(p3)), Time::from_millis(1_200), &mut doors)
+        .step(
+            Input::Percept(Box::new(p3)),
+            Time::from_millis(1_200),
+            &mut doors,
+        )
         .expect("turn 3");
-    assert!(eff3.is_empty(), "peer mention after >=2 consecutive turns must not force Commitment");
+    assert!(
+        eff3.is_empty(),
+        "peer mention after >=2 consecutive turns must not force Commitment"
+    );
     let last_dec = core
         .store()
         .read_in_order(None, 200)
@@ -1079,7 +1094,11 @@ fn automated_peer_turn_allocation_suppressed_after_two_consecutive_turns_and_hum
     let mut p4 = make_percept("bot_a", place, &["bot_a", "per_alice", "soul"], 1_400);
     p4.addressees = vec![ActorId::new("soul")];
     let eff4 = core
-        .step(Input::Percept(Box::new(p4)), Time::from_millis(1_400), &mut doors)
+        .step(
+            Input::Percept(Box::new(p4)),
+            Time::from_millis(1_400),
+            &mut doors,
+        )
         .expect("turn 4");
     assert!(matches!(eff4.as_slice(), [Effect::Model { .. }]));
 
@@ -1104,8 +1123,14 @@ fn open_wait_expertise_jitter_spreads_multibot_chorus_while_preserving_human_onl
     use monoharness_core::gate::compute_open_wait_jitter_ms;
 
     // Human-only rooms stay jitter-free regardless of soul seed.
-    assert_eq!(compute_open_wait_jitter_ms(11, EventId::new(1), 2, false, None), 0);
-    assert_eq!(compute_open_wait_jitter_ms(99, EventId::new(1), 2, false, None), 0);
+    assert_eq!(
+        compute_open_wait_jitter_ms(11, EventId::new(1), 2, false, None),
+        0
+    );
+    assert_eq!(
+        compute_open_wait_jitter_ms(99, EventId::new(1), 2, false, None),
+        0
+    );
 
     // Multi-bot room with automated peers + expertise margin spreads deterministically.
     let first = compute_open_wait_jitter_ms(7, EventId::new(1), 2, true, Some(0.8));
@@ -1120,8 +1145,14 @@ fn open_wait_expertise_jitter_spreads_multibot_chorus_while_preserving_human_onl
         saw_positive = saw_positive || j > 0;
         saw_different = saw_different || j != first;
     }
-    assert!(saw_positive, "expertise margin must defer the generalist due_ms");
-    assert!(saw_different, "per-event jitter must spread multibot due_ms values");
+    assert!(
+        saw_positive,
+        "expertise margin must defer the generalist due_ms"
+    );
+    assert!(
+        saw_different,
+        "per-event jitter must spread multibot due_ms values"
+    );
 }
 
 #[test]
@@ -1143,7 +1174,11 @@ fn short_anaphoric_trigger_blends_recent_thread_embeddings_without_audience_leak
     p_orig.addressees = vec![ActorId::new("soul")];
     p_orig.embeddings = vec![make_emb(tag.clone(), [1.0, 0.0, 0.0])];
     let _ = core
-        .step(Input::Percept(Box::new(p_orig)), Time::from_millis(1_000), &mut doors)
+        .step(
+            Input::Percept(Box::new(p_orig)),
+            Time::from_millis(1_000),
+            &mut doors,
+        )
         .unwrap();
     let orig_id = core
         .store()
@@ -1160,7 +1195,11 @@ fn short_anaphoric_trigger_blends_recent_thread_embeddings_without_audience_leak
     p_prev.addressees = vec![ActorId::new("soul")];
     p_prev.embeddings = vec![make_emb(tag.clone(), [1.0, 0.0, 0.0])];
     let _ = core
-        .step(Input::Percept(Box::new(p_prev)), Time::from_millis(5_000), &mut doors)
+        .step(
+            Input::Percept(Box::new(p_prev)),
+            Time::from_millis(5_000),
+            &mut doors,
+        )
         .unwrap();
 
     // 3. Short follow-up trigger (<= 64 bytes) with orthogonal embedding [0, 1, 0].
@@ -1170,7 +1209,11 @@ fn short_anaphoric_trigger_blends_recent_thread_embeddings_without_audience_leak
     p_short.addressees = vec![ActorId::new("soul")];
     p_short.embeddings = vec![make_emb(tag.clone(), [0.0, 1.0, 0.0])];
     let effects = core
-        .step(Input::Percept(Box::new(p_short)), Time::from_millis(8_000), &mut doors)
+        .step(
+            Input::Percept(Box::new(p_short)),
+            Time::from_millis(8_000),
+            &mut doors,
+        )
         .unwrap();
     let plan = effects
         .iter()
@@ -1193,7 +1236,11 @@ fn short_anaphoric_trigger_blends_recent_thread_embeddings_without_audience_leak
     p_guest.addressees = vec![ActorId::new("soul")];
     p_guest.embeddings = vec![make_emb(tag, [0.0, 1.0, 0.0])];
     let guest_effects = core
-        .step(Input::Percept(Box::new(p_guest)), Time::from_millis(9_000), &mut doors)
+        .step(
+            Input::Percept(Box::new(p_guest)),
+            Time::from_millis(9_000),
+            &mut doors,
+        )
         .unwrap();
     if let Some(guest_plan) = guest_effects.iter().find_map(|e| match e {
         Effect::Model { plan, .. } => Some(plan),
@@ -1223,7 +1270,11 @@ fn explicit_memory_recall_act_honors_model_authored_json_query_within_visible_sc
     p_cli.payload = OpaquePayload::from_bytes(b"kopi favoritku kopi tubruk".as_slice());
     p_cli.addressees = vec![ActorId::new("soul")];
     let _ = core
-        .step(Input::Percept(Box::new(p_cli)), Time::from_millis(1_000), &mut doors)
+        .step(
+            Input::Percept(Box::new(p_cli)),
+            Time::from_millis(1_000),
+            &mut doors,
+        )
         .unwrap();
     let cli_id = core
         .store()
@@ -1238,7 +1289,11 @@ fn explicit_memory_recall_act_honors_model_authored_json_query_within_visible_sc
     p_wa.payload = OpaquePayload::from_bytes(b"kopi tubruk ?".as_slice());
     p_wa.addressees = vec![ActorId::new("soul")];
     let _ = core
-        .step(Input::Percept(Box::new(p_wa)), Time::from_millis(2_000), &mut doors)
+        .step(
+            Input::Percept(Box::new(p_wa)),
+            Time::from_millis(2_000),
+            &mut doors,
+        )
         .unwrap();
 
     // 2. Owner triggers turn on tg:dm:42 with unrelated words.
@@ -1246,7 +1301,11 @@ fn explicit_memory_recall_act_honors_model_authored_json_query_within_visible_sc
     p_tg.payload = OpaquePayload::from_bytes(b"dimana aku ngomong itu?".as_slice());
     p_tg.addressees = vec![ActorId::new("soul")];
     let tg_effects = core
-        .step(Input::Percept(Box::new(p_tg)), Time::from_millis(5_000), &mut doors)
+        .step(
+            Input::Percept(Box::new(p_tg)),
+            Time::from_millis(5_000),
+            &mut doors,
+        )
         .unwrap();
     let tg_req_id = tg_effects
         .iter()
@@ -1308,7 +1367,11 @@ fn explicit_memory_recall_act_honors_model_authored_json_query_within_visible_sc
     p_guest.payload = OpaquePayload::from_bytes(b"cari kopi tubruk".as_slice());
     p_guest.addressees = vec![ActorId::new("soul")];
     let g_eff = core
-        .step(Input::Percept(Box::new(p_guest)), Time::from_millis(6_000), &mut doors)
+        .step(
+            Input::Percept(Box::new(p_guest)),
+            Time::from_millis(6_000),
+            &mut doors,
+        )
         .unwrap();
     let g_req_id = g_eff
         .iter()
@@ -1366,8 +1429,12 @@ fn short_trigger_does_not_blend_across_large_session_gap_and_exposes_memory_reca
     p_fact.payload = OpaquePayload::from_bytes(b"pottery class on May 7".as_slice());
     p_fact.addressees = vec![ActorId::new("soul")];
     p_fact.embeddings = vec![make_emb(tag.clone(), [1.0, 0.0, 0.0])];
-    core.step(Input::Percept(Box::new(p_fact)), Time::from_millis(1_000), &mut doors)
-        .unwrap();
+    core.step(
+        Input::Percept(Box::new(p_fact)),
+        Time::from_millis(1_000),
+        &mut doors,
+    )
+    .unwrap();
 
     // 2. Direct-topic fact at wa:dm:match with vector [0, 1, 0] (matches probe directly).
     let mut p_match = make_percept("per_owner", "wa:dm:match", &["per_owner", "soul"], 2_000);

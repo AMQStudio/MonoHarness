@@ -2266,12 +2266,12 @@ mod tests {
         assert!(live.route_for_soul("ghost", ModelPurpose::Reason).is_none());
 
         // LiveModel::replace evicts stale soul_routes (never clones old routes across config.apply).
-        live.replace(test_routes("anthropic/claude-sonnet-4"));
+        live.replace(test_routes("vendor-b/model-alpha"));
         assert_eq!(
             live.route_for_soul(crate::souls::DEFAULT_SOUL_ID, ModelPurpose::Reason)
                 .expect("new default")
                 .model,
-            "anthropic/claude-sonnet-4"
+            "vendor-b/model-alpha"
         );
         assert!(
             live.route_for_soul("bot-a", ModelPurpose::Reason).is_none(),
@@ -2280,13 +2280,13 @@ mod tests {
 
         // replace_with_souls swaps default + freshly derived soul routes atomically.
         let mut refreshed = std::collections::BTreeMap::new();
-        refreshed.insert("bot-a".to_owned(), test_routes("openai/gpt-4.1"));
-        live.replace_with_souls(test_routes("anthropic/claude-opus-4"), refreshed);
+        refreshed.insert("bot-a".to_owned(), test_routes("vendor-a/model-gamma"));
+        live.replace_with_souls(test_routes("vendor-b/model-beta"), refreshed);
         assert_eq!(
             live.route_for_soul("bot-a", ModelPurpose::Reason)
                 .expect("refreshed bot-a")
                 .model,
-            "openai/gpt-4.1"
+            "vendor-a/model-gamma"
         );
     }
 }

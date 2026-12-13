@@ -3,15 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use monoharness_protocol::{
-    ActionId, ActorId, Audience,
-    CapabilityDescriptor, CapabilityId, CapabilitySchemaHash, DomainId, EventId, OpaquePayload,
-    OwnerSigned, PlaceId, TaggedEmbedding, Time,
-    VisibleScope,
+    ActionId, ActorId, Audience, CapabilityDescriptor, CapabilityId, CapabilitySchemaHash,
+    DomainId, EventId, OpaquePayload, OwnerSigned, PlaceId, TaggedEmbedding, Time, VisibleScope,
 };
 
-use crate::state::{
-    CoreState, WakeSnapshotRecord,
-};
 use crate::beliefs::{BeliefBook, BeliefLogEntry, BeliefRecord, BetaCredence};
 use crate::consolidation::{
     EpisodeBook, EpisodeRecord, EpisodeState, FailureEpisodeRecord, LessonEntry, PendingSleepRun,
@@ -22,8 +17,7 @@ use crate::context::{
     PrincipleSeverity, ProcedureEntry,
 };
 use crate::event::{
-    BinReader, BinWriter, EventFormatError, LogSeq,
-    decode_expect_kind, decode_taint,
+    BinReader, BinWriter, EventFormatError, LogSeq, decode_expect_kind, decode_taint,
     encode_expect_kind, encode_taint,
 };
 use crate::ledger::{
@@ -31,9 +25,13 @@ use crate::ledger::{
     SelfCalibrationStats, ToldLedgerItem, WitnessedFactSummary,
 };
 use crate::recall::MemoryBasis;
+use crate::state::{CoreState, WakeSnapshotRecord};
 
-
-use super::core::{decode_audience, decode_declass_tokens, decode_tagged_embeddings, encode_audience, encode_declass_tokens, encode_tagged_embeddings, encode_tagged_embedding, decode_tagged_embedding, encode_capability_descriptors, decode_capability_descriptors};
+use super::core::{
+    decode_audience, decode_capability_descriptors, decode_declass_tokens, decode_tagged_embedding,
+    decode_tagged_embeddings, encode_audience, encode_capability_descriptors,
+    encode_declass_tokens, encode_tagged_embedding, encode_tagged_embeddings,
+};
 
 pub(super) struct ContextAndBooks {
     pub(super) identity_anchor: Option<OwnerSigned<IdentityAnchor>>,
@@ -718,7 +716,8 @@ fn decode_belief_book(r: &mut BinReader<'_>) -> Result<BeliefBook, EventFormatEr
     }
     let ac_len = r.u32()? as usize;
     for _ in 0..ac_len {
-        book.active_claims.insert(r.string()?, EventId::new(r.u64()?));
+        book.active_claims
+            .insert(r.string()?, EventId::new(r.u64()?));
     }
     let sr_len = r.u32()? as usize;
     for _ in 0..sr_len {
@@ -1514,4 +1513,3 @@ fn decode_fixed_32(r: &mut BinReader<'_>) -> Result<[u8; 32], EventFormatError> 
     out.copy_from_slice(&bytes);
     Ok(out)
 }
-

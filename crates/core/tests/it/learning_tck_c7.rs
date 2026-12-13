@@ -22,12 +22,18 @@ impl Doors for RecordingContextDoors {
         monoharness_core::DoorDecision::Allow
     }
 
-    fn context(&mut self, plan: &mut monoharness_core::ContextPlan) -> monoharness_core::DoorDecision {
+    fn context(
+        &mut self,
+        plan: &mut monoharness_core::ContextPlan,
+    ) -> monoharness_core::DoorDecision {
         self.plans.push(plan.clone());
         monoharness_core::DoorDecision::Allow
     }
 
-    fn action(&mut self, _action: &mut monoharness_protocol::Action) -> monoharness_core::DoorDecision {
+    fn action(
+        &mut self,
+        _action: &mut monoharness_protocol::Action,
+    ) -> monoharness_core::DoorDecision {
         monoharness_core::DoorDecision::Allow
     }
 }
@@ -450,7 +456,11 @@ fn promisee_aware_source_cards_cover_tick_and_wake_participants() {
     assert!(charlie_card.open_requests_count >= 1);
     assert_eq!(charlie_card.false_belief_count, 1);
     assert!(charlie_card.reliability_beta > charlie_card.reliability_alpha);
-    assert!(!core.build_source_cards(&[ActorId::new("charlie")]).is_empty());
+    assert!(
+        !core
+            .build_source_cards(&[ActorId::new("charlie")])
+            .is_empty()
+    );
 }
 
 #[test]

@@ -784,8 +784,8 @@ fn config_loader_rejects_unknown_key_out_of_range_missing_path_and_preserves_for
 
     // 5. Missing explicit path fails naming path and does not fall back to default.
     let missing_path = dir.path().join("does_not_exist.json");
-    let err_missing = load_core_config_or_default(Some(&missing_path))
-        .expect_err("reject missing explicit path");
+    let err_missing =
+        load_core_config_or_default(Some(&missing_path)).expect_err("reject missing explicit path");
     assert!(matches!(err_missing, ConfigLoadError::Read { .. }));
     assert!(
         err_missing.to_string().contains("does_not_exist.json"),
@@ -896,8 +896,7 @@ fn hard_forget_never_erases_config_loaded_and_post_erasure_replay_uses_recorded_
     assert!(rep.is_exact(), "divergence: {:?}", rep.mismatches);
     assert_eq!(rep.verified_decisions, 1);
 
-    let full_rep =
-        replay_from_checkpoint(core_post.store(), None, ReplayMode::Pinned).unwrap();
+    let full_rep = replay_from_checkpoint(core_post.store(), None, ReplayMode::Pinned).unwrap();
     assert!(
         full_rep.is_exact(),
         "full replay divergence: {:?}",
@@ -962,7 +961,11 @@ fn e2e_core_step_auto_indexes_vectors_paraphrase_recall_and_backfill_on_reopen()
     let events = core.store().read_in_order(None, 50).unwrap();
     let allergy_id = events
         .iter()
-        .find(|e| e.payload.as_bytes().starts_with(b"The patient avoids shellfish"))
+        .find(|e| {
+            e.payload
+                .as_bytes()
+                .starts_with(b"The patient avoids shellfish")
+        })
         .expect("allergy event stored")
         .id;
     let weather_id = events
@@ -1007,8 +1010,7 @@ fn e2e_core_step_auto_indexes_vectors_paraphrase_recall_and_backfill_on_reopen()
     assert!(
         post_recall_events
             .iter()
-            .any(|e| e.kind == EventKind::MemoryUsed
-                && e.caused_by.contains(&allergy_id)),
+            .any(|e| e.kind == EventKind::MemoryUsed && e.caused_by.contains(&allergy_id)),
         "recall with record_uses must record MemoryUsed for paraphrased fact"
     );
 
@@ -1154,7 +1156,13 @@ fn e2e_core_step_auto_indexes_vectors_paraphrase_recall_and_backfill_on_reopen()
     );
 
     let res_reopened = reopened_core
-        .recall(&RecallQuery { record_uses: false, ..q_para }, Time::from_millis(5_000))
+        .recall(
+            &RecallQuery {
+                record_uses: false,
+                ..q_para
+            },
+            Time::from_millis(5_000),
+        )
         .unwrap();
     assert_eq!(res_reopened.items[0].event_id, allergy_id);
 
@@ -1261,8 +1269,16 @@ fn inventory_counts_match_forget_matching_rules_across_hot_and_shards() {
 
     let alice = [ActorId::new("alice")];
     let bob = [ActorId::new("bob")];
-    assert_eq!(store.inventory_actor_events(&alice).unwrap(), 2, "alice: 1 sealed + 1 hot");
-    assert_eq!(store.inventory_actor_events(&bob).unwrap(), 1, "bob: 1 sealed");
+    assert_eq!(
+        store.inventory_actor_events(&alice).unwrap(),
+        2,
+        "alice: 1 sealed + 1 hot"
+    );
+    assert_eq!(
+        store.inventory_actor_events(&bob).unwrap(),
+        1,
+        "bob: 1 sealed"
+    );
     assert_eq!(
         store.inventory_total_events().unwrap(),
         3,
@@ -1282,19 +1298,26 @@ fn inventory_counts_match_forget_matching_rules_across_hot_and_shards() {
         .unwrap();
     assert_eq!(report.erased_event_ids.len(), 2);
     assert_eq!(store.inventory_actor_events(&alice).unwrap(), 0);
-    assert_eq!(store.inventory_actor_events(&bob).unwrap(), 1, "bob survives alice purge");
+    assert_eq!(
+        store.inventory_actor_events(&bob).unwrap(),
+        1,
+        "bob survives alice purge"
+    );
 }
 
 #[test]
 fn e2e_working_memory_persists_across_segmented_store_snapshot_and_reopen() {
-    use monoharness_core::{CapabilityCatalogEntry, Input, ModelPurpose, NoopDoors, VerificationStatus};
+    use monoharness_core::{
+        CapabilityCatalogEntry, Input, ModelPurpose, NoopDoors, VerificationStatus,
+    };
     use monoharness_protocol::{
         CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash, Percept,
         Receipt, ReceiptOutcome, TerminationReason, ThoughtAct,
     };
 
     let dir = TempDir::new().unwrap();
-    let store_cfg = StoreConfig::new(dir.path()).with_vector_backend(VectorBackendConfig::BruteForceFlat);
+    let store_cfg =
+        StoreConfig::new(dir.path()).with_vector_backend(VectorBackendConfig::BruteForceFlat);
     let store = SegmentedStore::open(store_cfg.clone()).unwrap();
     let core_cfg = CoreConfig {
         sleep_min_episodes: 2,
@@ -1342,7 +1365,11 @@ fn e2e_working_memory_persists_across_segmented_store_snapshot_and_reopen() {
     );
     p1.addressees = vec![ActorId::new("soul")];
     let eff1 = core
-        .step(Input::Percept(Box::new(p1)), Time::from_millis(1_000), &mut doors)
+        .step(
+            Input::Percept(Box::new(p1)),
+            Time::from_millis(1_000),
+            &mut doors,
+        )
         .unwrap();
     let req1 = eff1
         .iter()
@@ -1483,7 +1510,11 @@ fn e2e_working_memory_persists_across_segmented_store_snapshot_and_reopen() {
         );
         pi.addressees = vec![ActorId::new("soul")];
         let _ = core
-            .step(Input::Percept(Box::new(pi)), Time::from_millis(ts), &mut doors)
+            .step(
+                Input::Percept(Box::new(pi)),
+                Time::from_millis(ts),
+                &mut doors,
+            )
             .unwrap();
     }
     drop(core);
@@ -1492,7 +1523,10 @@ fn e2e_working_memory_persists_across_segmented_store_snapshot_and_reopen() {
     let reopened_store = SegmentedStore::open(store_cfg).unwrap();
     let mut reopened = Core::open(reopened_store, core_cfg).unwrap();
     let wm = &reopened.state().working_memory;
-    assert_eq!(wm.active_goal.as_deref(), Some("Refactor parser and verify tests"));
+    assert_eq!(
+        wm.active_goal.as_deref(),
+        Some("Refactor parser and verify tests")
+    );
     assert_eq!(wm.touched_artifacts[0].path, "crates/reason/src/parse.rs");
     assert_eq!(wm.verification_state[0].status, VerificationStatus::Failed);
     assert!(

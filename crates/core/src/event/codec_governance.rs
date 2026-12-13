@@ -1,15 +1,13 @@
 //! MGEV binary codecs for door verdicts, failures, hard-forget, declassification, self-card, and config details.
 
+/// Historical domain transition kind preserved strictly for wire tag `31` log decoding.
+use super::*;
+use crate::config::{CURRENT_CORE_CONFIG_VERSION, CoreConfig};
 #[allow(unused_imports)]
 use core::fmt;
 use monoharness_protocol::{
-    ActorId, Audience, CapabilityId,
-    DeclassToken, EventId, OwnerSigned, PlaceId,
-    Time,
+    ActorId, Audience, CapabilityId, DeclassToken, EventId, OwnerSigned, PlaceId, Time,
 };
-use crate::config::{CURRENT_CORE_CONFIG_VERSION, CoreConfig};
-/// Historical domain transition kind preserved strictly for wire tag `31` log decoding.
-use super::*;
 
 pub(super) fn encode_detail_governance(w: &mut BinWriter, detail: &EventDetail) -> bool {
     match detail {
@@ -336,4 +334,3 @@ mod tests {
         assert_eq!(reader.remaining(), 0);
     }
 }
-

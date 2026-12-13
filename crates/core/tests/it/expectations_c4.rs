@@ -1312,12 +1312,7 @@ fn judged_silence_seeded_sample_reproducible_missed_reask_and_sibling_answer() {
             break;
         }
     }
-    let mut sib_ans = make_percept(
-        "per_bob",
-        "room:3",
-        &["per_alice", "per_bob", "soul"],
-        ts_s,
-    );
+    let mut sib_ans = make_percept("per_bob", "room:3", &["per_alice", "per_bob", "soul"], ts_s);
     sib_ans.addressees = vec![ActorId::new("per_alice")];
     core_sib
         .step(

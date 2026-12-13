@@ -280,7 +280,10 @@ fn working_memory_survives_over_32_turns_compaction_and_replay() -> Result<(), C
     // Run 34 additional turns (past >32 turns, >16 place_tail limit, tight budget, and sleep compaction).
     for turn in 0..34u64 {
         let ts = 20_000 + turn * 20_000;
-        let msg = format!("Follow-up iteration #{turn}: please verify status and edge cases {}", "x".repeat(80));
+        let msg = format!(
+            "Follow-up iteration #{turn}: please verify status and edge cases {}",
+            "x".repeat(80)
+        );
         let eff = core.step(
             Input::Percept(Box::new(owner_percept(&msg, ts))),
             t(ts),
@@ -303,15 +306,13 @@ fn working_memory_survives_over_32_turns_compaction_and_replay() -> Result<(), C
                     .iter()
                     .any(|a| a.path == "crates/core/src/turn/actions.rs")
             );
-            assert!(
-                wm.verification_state.iter().any(|v| {
-                    v.command == "cargo test -p monoharness-core"
-                        && v.status == VerificationStatus::Failed
-                        && v.error_trace
-                            .as_deref()
-                            .is_some_and(|e| e.contains("error[E0308]"))
-                })
-            );
+            assert!(wm.verification_state.iter().any(|v| {
+                v.command == "cargo test -p monoharness-core"
+                    && v.status == VerificationStatus::Failed
+                    && v.error_trace
+                        .as_deref()
+                        .is_some_and(|e| e.contains("error[E0308]"))
+            }));
             let _ = core.step(
                 Input::ModelResult {
                     request_id: tid,
@@ -373,16 +374,24 @@ fn working_memory_survives_over_32_turns_compaction_and_replay() -> Result<(), C
     let replay_full = monoharness_core::replay_log(core.store(), Default::default())?;
     assert!(replay_ckpt.is_exact());
     assert!(replay_full.is_exact());
-    assert_eq!(replay_ckpt.state.working_memory, core.state().working_memory);
-    assert_eq!(replay_full.state.working_memory, core.state().working_memory);
+    assert_eq!(
+        replay_ckpt.state.working_memory,
+        core.state().working_memory
+    );
+    assert_eq!(
+        replay_full.state.working_memory,
+        core.state().working_memory
+    );
     assert_eq!(
         replay_full.state.working_memory.touched_artifacts[0].path,
         "crates/core/src/turn/actions.rs"
     );
     assert!(
-        replay_full.state.working_memory.decisions.contains(
-            &"Use EventKind::LearningChange with MGEV tag 43".to_owned()
-        )
+        replay_full
+            .state
+            .working_memory
+            .decisions
+            .contains(&"Use EventKind::LearningChange with MGEV tag 43".to_owned())
     );
     assert_eq!(
         replay_full.state.working_memory.plan_steps[1].status,
@@ -462,7 +471,12 @@ fn working_memory_enforces_visible_scope_and_hard_forget() -> Result<(), CoreErr
     );
 
     // HardForget on owner clears working_memory.
-    core.hard_forget(Vec::new(), vec![ActorId::new("owner")], "forget owner", t(4_000))?;
+    core.hard_forget(
+        Vec::new(),
+        vec![ActorId::new("owner")],
+        "forget owner",
+        t(4_000),
+    )?;
     assert!(core.state().working_memory.is_empty());
     Ok(())
 }

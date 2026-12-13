@@ -553,7 +553,11 @@ struct GitHubReleaseAsset {
     browser_download_url: String,
 }
 
-fn curl_download_bytes(url: &str, max_time_secs: &str, accept: Option<&str>) -> Result<Vec<u8>, String> {
+fn curl_download_bytes(
+    url: &str,
+    max_time_secs: &str,
+    accept: Option<&str>,
+) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new("curl");
     cmd.args(["-fsSL", "--max-time", max_time_secs]);
     if let Some(hdr) = accept {
@@ -700,8 +704,12 @@ fn select_extracted_binary(
 }
 
 fn extract_archive(archive_path: &Path, extract_dir: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(extract_dir)
-        .map_err(|e| format!("failed to create extract dir '{}': {e}", extract_dir.display()))?;
+    std::fs::create_dir_all(extract_dir).map_err(|e| {
+        format!(
+            "failed to create extract dir '{}': {e}",
+            extract_dir.display()
+        )
+    })?;
     let name = archive_path
         .file_name()
         .and_then(|n| n.to_str())
@@ -736,7 +744,10 @@ fn extract_archive(archive_path: &Path, extract_dir: &Path) -> Result<(), String
         .status()
         .map_err(|e| format!("failed to run tar to extract release archive: {e}"))?;
     if !status.success() {
-        return Err(format!("tar failed extracting '{}'", archive_path.display()));
+        return Err(format!(
+            "tar failed extracting '{}'",
+            archive_path.display()
+        ));
     }
     Ok(())
 }
@@ -855,10 +866,7 @@ pub fn install_from_github_release(
                     "sha256-verified"
                 }
                 Err(msg) => {
-                    if !is_official
-                        && allow_unverified
-                        && msg.contains("no checksum entry")
-                    {
+                    if !is_official && allow_unverified && msg.contains("no checksum entry") {
                         if !json_mode {
                             let _ = writeln!(
                                 err,
@@ -980,7 +988,13 @@ pub fn install_from_github_source(
         }
         let target_ref = version.unwrap_or("FETCH_HEAD");
         let checkout = Command::new("git")
-            .args(["-C", &src_dir.display().to_string(), "checkout", "-q", target_ref])
+            .args([
+                "-C",
+                &src_dir.display().to_string(),
+                "checkout",
+                "-q",
+                target_ref,
+            ])
             .status()
             .map_err(|e| format!("failed to run git checkout: {e}"))?;
         if !checkout.success() {
@@ -1047,15 +1061,13 @@ pub fn install_from_github_source(
                 release_dir.display()
             )
         })?;
-    let bin_name = explicit_bin
-        .or(preset_bin)
-        .unwrap_or_else(|| {
-            built_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(plugin_id)
-                .trim_end_matches(std::env::consts::EXE_SUFFIX)
-        });
+    let bin_name = explicit_bin.or(preset_bin).unwrap_or_else(|| {
+        built_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(plugin_id)
+            .trim_end_matches(std::env::consts::EXE_SUFFIX)
+    });
     let installed_path =
         install_binary_atomically(&built_path, &plugin_install_root(), plugin_id, bin_name)?;
 
@@ -1720,11 +1732,19 @@ mod tests {
 
         let catalog = shipped();
         assert_eq!(
-            catalog.find_entry("telegram").unwrap().release_repo.as_deref(),
+            catalog
+                .find_entry("telegram")
+                .unwrap()
+                .release_repo
+                .as_deref(),
             Some("AMQStudio/mono-telegram")
         );
         assert_eq!(
-            catalog.find_entry("whatsapp").unwrap().release_repo.as_deref(),
+            catalog
+                .find_entry("whatsapp")
+                .unwrap()
+                .release_repo
+                .as_deref(),
             Some("AMQStudio/mono-whatsapp")
         );
 
@@ -1813,7 +1833,9 @@ mod tests {
         // Missing manifest, missing asset entry, malformed hex, and tampered bytes all fail closed.
         assert!(verify_bytes_with_sha256sums(bytes, "", asset).is_err());
         assert!(verify_bytes_with_sha256sums(bytes, "deadbeef  other.tar.gz\n", asset).is_err());
-        assert!(verify_bytes_with_sha256sums(bytes, &format!("not-hex  {asset}\n"), asset).is_err());
+        assert!(
+            verify_bytes_with_sha256sums(bytes, &format!("not-hex  {asset}\n"), asset).is_err()
+        );
         assert!(verify_bytes_with_sha256sums(b"tampered", &sums, asset).is_err());
     }
 }

@@ -853,8 +853,8 @@ mod tests {
 
     #[test]
     fn store_backed_recall_respects_vector_top_k_without_scanning_all_memory_entries() {
-        use std::cell::Cell;
         use crate::ports::SnapshotCheckpoint;
+        use std::cell::Cell;
 
         struct CountingStore {
             inner: MemStore,
@@ -882,7 +882,10 @@ mod tests {
             fn get(&self, id: EventId) -> Result<Option<EventRecord>, crate::StoreError> {
                 self.inner.get(id)
             }
-            fn snapshot(&mut self, checkpoint: SnapshotCheckpoint) -> Result<(), crate::StoreError> {
+            fn snapshot(
+                &mut self,
+                checkpoint: SnapshotCheckpoint,
+            ) -> Result<(), crate::StoreError> {
                 self.inner.snapshot(checkpoint)
             }
             fn latest_checkpoint(&self) -> Result<Option<SnapshotCheckpoint>, crate::StoreError> {
@@ -950,7 +953,9 @@ mod tests {
                 OriginActor::new(ActorId::new("alice")),
                 Taint::Trusted,
                 Default::default(),
-                monoharness_protocol::OpaquePayload::from_bytes(format!("memory-{idx}").into_bytes()),
+                monoharness_protocol::OpaquePayload::from_bytes(
+                    format!("memory-{idx}").into_bytes(),
+                ),
                 Vec::new(),
                 Some(EventDetail::PerceptMeta {
                     addressees: Vec::new(),
@@ -992,7 +997,10 @@ mod tests {
         let mut query = RecallQuery::new(scope);
         let mut q_vals = vec![0.0_f32; 256];
         q_vals[0] = 1.0;
-        query.query_embeddings = vec![TaggedEmbedding { tag, values: q_vals }];
+        query.query_embeddings = vec![TaggedEmbedding {
+            tag,
+            values: q_vals,
+        }];
         query.limit = 100;
 
         let cfg = CoreConfig {
@@ -1049,7 +1057,10 @@ mod tests {
             &CoreConfig::default(),
         )
         .unwrap();
-        assert_eq!(res.recalled_event_ids, vec![EventId::new(21), EventId::new(20)]);
+        assert_eq!(
+            res.recalled_event_ids,
+            vec![EventId::new(21), EventId::new(20)]
+        );
         assert_eq!(res.items[0].context_match, ContextMatchTag::Exact);
         assert_eq!(
             res.items[1].context_match,
@@ -1072,10 +1083,18 @@ mod tests {
         let mut query = wake_context_query();
         query.wake_place = None;
         query.wake_people = Vec::new();
-        let res =
-            run_recall(&store, &state, &query, Time::from_millis(5_000), &CoreConfig::default())
-                .unwrap();
-        assert_eq!(res.recalled_event_ids, vec![EventId::new(20), EventId::new(21)]);
+        let res = run_recall(
+            &store,
+            &state,
+            &query,
+            Time::from_millis(5_000),
+            &CoreConfig::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            res.recalled_event_ids,
+            vec![EventId::new(20), EventId::new(21)]
+        );
         assert_eq!(res.items[0].total_score, res.items[1].total_score);
     }
 
@@ -1096,7 +1115,12 @@ mod tests {
         let now = Time::from_millis(5_000);
         let res_with = run_recall(&store, &with_private, &query, now, &cfg).unwrap();
         let res_without = run_recall(&store, &without_private, &query, now, &cfg).unwrap();
-        assert!(res_with.items.iter().all(|i| i.event_id != EventId::new(99)));
+        assert!(
+            res_with
+                .items
+                .iter()
+                .all(|i| i.event_id != EventId::new(99))
+        );
         assert_eq!(res_with.recalled_event_ids, res_without.recalled_event_ids);
         assert_eq!(
             res_with.recalled_event_ids,
@@ -1118,7 +1142,10 @@ mod tests {
             &CoreConfig::default(),
         )
         .unwrap();
-        assert_eq!(res.recalled_event_ids, vec![EventId::new(30), EventId::new(31)]);
+        assert_eq!(
+            res.recalled_event_ids,
+            vec![EventId::new(30), EventId::new(31)]
+        );
         assert_eq!(res.items[0].total_score, res.items[1].total_score);
         assert_eq!(res.items[0].context_match, ContextMatchTag::Exact);
         assert_eq!(res.items[1].context_match, ContextMatchTag::Exact);
@@ -1228,9 +1255,24 @@ mod tests {
         // id_vec_only: slightly higher vector cosine (0.82), no lexical match.
         // id_hybrid: good vector cosine (0.78) AND strong BM25 match ("ceramic pottery kiln").
         let cases = [
-            (1_u64, "talking about weather and coffee", [0.82, 0.57, 0.0, 0.0], &aud),
-            (2_u64, "ceramic pottery kiln glaze workshop", [0.78, 0.625, 0.0, 0.0], &aud),
-            (3_u64, "ceramic pottery kiln private secret", [0.99, 0.14, 0.0, 0.0], &priv_aud),
+            (
+                1_u64,
+                "talking about weather and coffee",
+                [0.82, 0.57, 0.0, 0.0],
+                &aud,
+            ),
+            (
+                2_u64,
+                "ceramic pottery kiln glaze workshop",
+                [0.78, 0.625, 0.0, 0.0],
+                &aud,
+            ),
+            (
+                3_u64,
+                "ceramic pottery kiln private secret",
+                [0.99, 0.14, 0.0, 0.0],
+                &priv_aud,
+            ),
         ];
 
         for (id_num, text, vec, item_aud) in cases {
@@ -1293,8 +1335,14 @@ mod tests {
         }];
         q.query_text = Some("ceramic pottery kiln".to_owned());
 
-        let res = run_recall(&store, &state, &q, Time::from_millis(5_000), &CoreConfig::default())
-            .unwrap();
+        let res = run_recall(
+            &store,
+            &state,
+            &q,
+            Time::from_millis(5_000),
+            &CoreConfig::default(),
+        )
+        .unwrap();
         assert_eq!(
             res.recalled_event_ids,
             vec![EventId::new(2), EventId::new(1)],

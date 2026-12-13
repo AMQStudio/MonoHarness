@@ -1003,7 +1003,9 @@ pub fn enforce_context_budget(sections: &mut ContextSections) -> Vec<DroppedCont
 
 #[cfg(test)]
 mod tests {
-    use monoharness_protocol::{CapabilityFlags, CapabilityId, CapabilitySchemaHash, Time, VisibleScope};
+    use monoharness_protocol::{
+        CapabilityFlags, CapabilityId, CapabilitySchemaHash, Time, VisibleScope,
+    };
 
     use super::*;
     use crate::consolidation::compute_procedure_schema_hash;
@@ -1182,16 +1184,17 @@ mod tests {
         // 4 other owner-signed static capabilities + 1 custom communicative capability with
         // `pin_static_core = true` (not literally "chat.speak") + 1 custom `gateway_internal = true`
         // capability (not literally "approval.prompt").
-        let mut caps: Vec<CapabilityCatalogEntry> = ["a.static", "b.static", "c.static", "d.static"]
-            .into_iter()
-            .map(|id| {
-                let mut e = make_cap_entry(id, "h-static");
-                e.is_static_core = true;
-                e.owner_signed = true;
-                e.audience = aud.clone();
-                e
-            })
-            .collect();
+        let mut caps: Vec<CapabilityCatalogEntry> =
+            ["a.static", "b.static", "c.static", "d.static"]
+                .into_iter()
+                .map(|id| {
+                    let mut e = make_cap_entry(id, "h-static");
+                    e.is_static_core = true;
+                    e.owner_signed = true;
+                    e.audience = aud.clone();
+                    e
+                })
+                .collect();
 
         let mut custom_pinned = make_cap_entry("z.custom.announce", "h-announce");
         custom_pinned.descriptor.flags.pin_static_core = true;

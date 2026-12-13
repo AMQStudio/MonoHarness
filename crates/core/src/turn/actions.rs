@@ -3,14 +3,12 @@
 use std::collections::BTreeSet;
 
 use monoharness_protocol::{
-    Action, ActionId, ActorId, Audience, CURRENT_PROTOCOL_VERSION, CapabilityId, ConsolidateOutput, DomainId, EventId, ExpectKind, OpaquePayload, OriginActor,
-    PlaceId, Taint, ThoughtAct, Time,
+    Action, ActionId, ActorId, Audience, CURRENT_PROTOCOL_VERSION, CapabilityId, ConsolidateOutput,
+    DomainId, EventId, ExpectKind, OpaquePayload, OriginActor, PlaceId, Taint, ThoughtAct, Time,
 };
 
 use crate::beliefs::{DEFAULT_DOMAIN_ID, parse_basis_str, verify_claimed_basis};
-use crate::consolidation::{
-    RecordLessonParams, RegisterProcedureParams, join_episode_taint,
-};
+use crate::consolidation::{RecordLessonParams, RegisterProcedureParams, join_episode_taint};
 use crate::context::{
     AutoRecallTriggerState, ModelTask, PrincipleSeverity, calibrate_confidence_0_20,
     compute_report_threshold,
@@ -20,17 +18,17 @@ use crate::event::{
     NumericFeatures,
 };
 use crate::expectations::{
-    DeferredDependentAct, PendingClassifyKind,
-    is_fulfilled_state, map_resolve_outcome,
+    DeferredDependentAct, PendingClassifyKind, is_fulfilled_state, map_resolve_outcome,
 };
 use crate::ports::{Doors, ModelPurpose, Store};
 use crate::recall::{MemoryBasis, MemoryEntry};
 use crate::{Core, CoreError, Effect};
 
 use super::context_emit::{
-    append_and_apply, build_task_plan, check_citation_lock,
-    dispatch_action_and_open_predictions, execute_memory_recall_act, find_linked_expectation_for_act, join_min_taint, record_act_refused, record_classify_refusal,
-    record_withheld, task_segment_for, wake_reasoning_for_event, wake_reasoning_for_event_with_extra,
+    append_and_apply, build_task_plan, check_citation_lock, dispatch_action_and_open_predictions,
+    execute_memory_recall_act, find_linked_expectation_for_act, join_min_taint, record_act_refused,
+    record_classify_refusal, record_withheld, task_segment_for, wake_reasoning_for_event,
+    wake_reasoning_for_event_with_extra,
 };
 use super::sleep_and_beliefs::maybe_extract_procedure_from_goal;
 use super::wake::flush_deferred_dependents;
@@ -38,8 +36,6 @@ use super::wake::flush_deferred_dependents;
 const DEFAULT_GOAL_EXPIRY_MS: u64 = 86_400_000;
 const AUTO_RECALL_MAX_ATTEMPTS: u8 = 2;
 const DEFAULT_SPEAKING_BAR: u8 = 3;
-
-
 
 pub(super) fn handle_model_result_input<S: Store>(
     core: &mut Core<S>,
@@ -66,9 +62,7 @@ pub(super) fn handle_model_result_input<S: Store>(
     let mut turn_taint = causing.as_ref().map_or(Taint::Untrusted, |c| c.taint);
     for act in &acts {
         let ids: &[EventId] = match act {
-            ThoughtAct::Think { used_ids, .. } | ThoughtAct::Act { used_ids, .. } => {
-                used_ids
-            }
+            ThoughtAct::Think { used_ids, .. } | ThoughtAct::Act { used_ids, .. } => used_ids,
             ThoughtAct::Expect { about_ids, .. } => about_ids,
             _ => &[],
         };
@@ -191,12 +185,9 @@ pub(super) fn handle_model_result_input<S: Store>(
                 domain,
                 ..
             } => {
-                if let Some(bad_id) = check_citation_lock(
-                    core,
-                    wake_snapshot.as_ref(),
-                    &turn_created_ids,
-                    &used_ids,
-                )? {
+                if let Some(bad_id) =
+                    check_citation_lock(core, wake_snapshot.as_ref(), &turn_created_ids, &used_ids)?
+                {
                     let dv = EventRecord::derived_from(
                         &stored_thought,
                         EventKind::DoorVerdict,
@@ -212,23 +203,12 @@ pub(super) fn handle_model_result_input<S: Store>(
                             door: DoorKind::Action,
                             target_event_id: Some(stored_thought.id),
                             rule: "citation_lock".to_owned(),
-                            verdict: format!(
-                                "refuse: ungrounded citation {}",
-                                bad_id.as_u64()
-                            ),
+                            verdict: format!("refuse: ungrounded citation {}", bad_id.as_u64()),
                             removed_ids: Vec::new(),
                         }),
                     );
                     append_and_apply(core, dv)?;
-                    record_withheld(
-                        core,
-                        &stored_thought,
-                        0,
-                        0.0,
-                        0.0,
-                        "citation_lock",
-                        now,
-                    )?;
+                    record_withheld(core, &stored_thought, 0, 0.0, 0.0, "citation_lock", now)?;
                     break;
                 }
 
@@ -236,8 +216,7 @@ pub(super) fn handle_model_result_input<S: Store>(
                     let imp_val = f64::from(imp).clamp(0.0, 1.0);
                     for &uid in &used_ids {
                         if let Some(entry) = core.state_mut().memory_entries.get_mut(&uid) {
-                            entry.importance.i_reason =
-                                entry.importance.i_reason.max(imp_val);
+                            entry.importance.i_reason = entry.importance.i_reason.max(imp_val);
                         }
                     }
                 }
@@ -397,12 +376,11 @@ pub(super) fn handle_model_result_input<S: Store>(
                 }
 
                 let effective_due = due_ms.unwrap_or(expiry_ms);
-                let effective_expiry =
-                    if expect_kind == ExpectKind::Goal && expiry_ms <= now {
-                        now.saturating_add_ms(DEFAULT_GOAL_EXPIRY_MS)
-                    } else {
-                        expiry_ms
-                    };
+                let effective_expiry = if expect_kind == ExpectKind::Goal && expiry_ms <= now {
+                    now.saturating_add_ms(DEFAULT_GOAL_EXPIRY_MS)
+                } else {
+                    expiry_ms
+                };
                 let urgency = match expect_kind {
                     ExpectKind::Monitor => 0.0,
                     ExpectKind::Promise | ExpectKind::Goal => 1.0,
@@ -510,23 +488,12 @@ pub(super) fn handle_model_result_input<S: Store>(
                             door: DoorKind::Action,
                             target_event_id: Some(stored_thought.id),
                             rule: "immutable_revise".to_owned(),
-                            verdict: format!(
-                                "refuse: immutable_target {}",
-                                target_id.as_u64()
-                            ),
+                            verdict: format!("refuse: immutable_target {}", target_id.as_u64()),
                             removed_ids: Vec::new(),
                         }),
                     );
                     append_and_apply(core, dv)?;
-                    record_withheld(
-                        core,
-                        &stored_thought,
-                        0,
-                        0.0,
-                        0.0,
-                        "immutable_revise",
-                        now,
-                    )?;
+                    record_withheld(core, &stored_thought, 0, 0.0, 0.0, "immutable_revise", now)?;
                     continue;
                 }
 
@@ -590,8 +557,7 @@ pub(super) fn handle_model_result_input<S: Store>(
 
                     // Match pending sleep episode (preventing duplicate gists on resumed runs, `12.1`).
                     let matched_ep_id = {
-                        let about_set: BTreeSet<EventId> =
-                            about_ids.iter().copied().collect();
+                        let about_set: BTreeSet<EventId> = about_ids.iter().copied().collect();
                         core.state()
                             .episode_book
                             .episodes
@@ -616,9 +582,7 @@ pub(super) fn handle_model_result_input<S: Store>(
 
                     let gist_embeddings: Vec<monoharness_protocol::TaggedEmbedding> = {
                         let ep_embs: Vec<monoharness_protocol::TaggedEmbedding> = matched_ep_id
-                            .and_then(|ep_id| {
-                                core.state().episode_book.episodes.get(&ep_id)
-                            })
+                            .and_then(|ep_id| core.state().episode_book.episodes.get(&ep_id))
                             .and_then(|ep| ep.centroid.clone())
                             .into_iter()
                             .collect();
@@ -658,17 +622,16 @@ pub(super) fn handle_model_result_input<S: Store>(
                     }
 
                     if let Some(ep_id) = matched_ep_id {
-                        let (prev_gist, ep_state_label, ep_events) = if let Some(ep) =
-                            core.state().episode_book.episodes.get(&ep_id)
-                        {
-                            (
-                                ep.gist_id,
-                                ep.state.as_str().to_owned(),
-                                ep.event_ids.clone(),
-                            )
-                        } else {
-                            (None, "sealed".to_owned(), about_ids.clone())
-                        };
+                        let (prev_gist, ep_state_label, ep_events) =
+                            if let Some(ep) = core.state().episode_book.episodes.get(&ep_id) {
+                                (
+                                    ep.gist_id,
+                                    ep.state.as_str().to_owned(),
+                                    ep.event_ids.clone(),
+                                )
+                            } else {
+                                (None, "sealed".to_owned(), about_ids.clone())
+                            };
                         let ep_closed = EventRecord::derived_from(
                             &stored_thought,
                             EventKind::EpisodeClosed,
@@ -743,12 +706,7 @@ pub(super) fn handle_model_result_input<S: Store>(
                                 });
                             }
                             Err(reason) => {
-                                record_classify_refusal(
-                                    core,
-                                    &stored_thought,
-                                    now,
-                                    &reason,
-                                )?;
+                                record_classify_refusal(core, &stored_thought, now, &reason)?;
                             }
                         }
                     }
@@ -912,8 +870,10 @@ pub(super) fn handle_model_result_input<S: Store>(
                         taint: stored_thought.taint,
                         now_ms: now,
                     };
-                    if let Some(lesson) =
-                        core.state_mut().skill_book.record_consolidated_lesson(params)
+                    if let Some(lesson) = core
+                        .state_mut()
+                        .skill_book
+                        .record_consolidated_lesson(params)
                     {
                         let l_rec = EventRecord::derived_from(
                             &stored_thought,
@@ -980,12 +940,7 @@ pub(super) fn handle_model_result_input<S: Store>(
                     if to_state == ExpectationLifecycleState::Reached
                         && exp.kind == ExpectKind::Goal
                     {
-                        maybe_extract_procedure_from_goal(
-                            core,
-                            &exp,
-                            &stored_thought,
-                            now,
-                        )?;
+                        maybe_extract_procedure_from_goal(core, &exp, &stored_thought, now)?;
                     }
                     if is_fulfilled_state(to_state) {
                         let mut unblocked =
@@ -1013,9 +968,7 @@ pub(super) fn handle_model_result_input<S: Store>(
                         &snap.wake_place,
                     );
                 }
-                people.retain(|person| {
-                    !places.iter().any(|pl| pl.as_str() == person.as_str())
-                });
+                people.retain(|person| !places.iter().any(|pl| pl.as_str() == person.as_str()));
                 let action_seq = core.state().next_action_seq.max(1);
                 let action_id = ActionId::new(format!("act-{action_seq}"));
                 let mut act_taint = stored_thought.taint;
@@ -1041,12 +994,9 @@ pub(super) fn handle_model_result_input<S: Store>(
                 action.validate(CURRENT_PROTOCOL_VERSION)?;
 
                 // Guard 1: CitationLock (7.3)
-                if let Some(bad_id) = check_citation_lock(
-                    core,
-                    wake_snapshot.as_ref(),
-                    &turn_created_ids,
-                    &used_ids,
-                )? {
+                if let Some(bad_id) =
+                    check_citation_lock(core, wake_snapshot.as_ref(), &turn_created_ids, &used_ids)?
+                {
                     record_act_refused(
                         core,
                         &stored_thought,
@@ -1119,10 +1069,7 @@ pub(super) fn handle_model_result_input<S: Store>(
                     if p.payload.forbid_untrusted_taint && act_taint == Taint::Untrusted {
                         anchor_rule = Some((
                             "principle_audit_taint",
-                            format!(
-                                "refuse: principle {} rejects untrusted act",
-                                p.payload.id
-                            ),
+                            format!("refuse: principle {} rejects untrusted act", p.payload.id),
                         ));
                         break;
                     }
@@ -1216,9 +1163,7 @@ pub(super) fn handle_model_result_input<S: Store>(
                     let eff_domain = domain.clone().or(think_dom);
                     let dom_offset = eff_domain
                         .as_ref()
-                        .and_then(|d| {
-                            core.state().domain_calibration_offsets.get(d).copied()
-                        })
+                        .and_then(|d| core.state().domain_calibration_offsets.get(d).copied())
                         .unwrap_or(0.0);
                     let c_cal = calibrate_confidence_0_20(confidence_0_20, dom_offset);
                     let p_rc = compute_report_threshold(
@@ -1242,22 +1187,20 @@ pub(super) fn handle_model_result_input<S: Store>(
                     }
 
                     let has_explicit_stakes = think_val.is_some() || think_cost.is_some();
-                    let existing_ar =
-                        core.state().auto_recall_states.get(&request_id).cloned();
+                    let existing_ar = core.state().auto_recall_states.get(&request_id).cloned();
                     let should_check_prc =
                         !turn_allocated || has_explicit_stakes || existing_ar.is_some();
 
                     if should_check_prc && c_cal < p_rc {
                         let is_communicative =
                             is_communicative_capability(core.state(), &capability_id);
-                        let mut ar =
-                            existing_ar.unwrap_or(AutoRecallTriggerState {
-                                active: true,
-                                attempt: 0,
-                                max_attempts: AUTO_RECALL_MAX_ATTEMPTS,
-                                coarser_grain_allowed: false,
-                                last_reason: None,
-                            });
+                        let mut ar = existing_ar.unwrap_or(AutoRecallTriggerState {
+                            active: true,
+                            attempt: 0,
+                            max_attempts: AUTO_RECALL_MAX_ATTEMPTS,
+                            coarser_grain_allowed: false,
+                            last_reason: None,
+                        });
                         if core.config().auto_recall_enabled
                             && ar.attempt < AUTO_RECALL_MAX_ATTEMPTS
                         {
@@ -1405,12 +1348,13 @@ pub(super) fn handle_model_result_input<S: Store>(
 
                 if let Some(eid) = linked_exp_id
                     && let Some(exp) = core.state().expectation_book.expectations.get(&eid)
-                    && let Some(dep_id) =
-                        exp.promise_meta.as_ref().and_then(|m| m.depends_on)
+                    && let Some(dep_id) = exp.promise_meta.as_ref().and_then(|m| m.depends_on)
                     && core.state().expectation_book.is_dependency_open(dep_id)
                 {
-                    core.state_mut().expectation_book.deferred_acts.push(
-                        DeferredDependentAct {
+                    core.state_mut()
+                        .expectation_book
+                        .deferred_acts
+                        .push(DeferredDependentAct {
                             expectation_id: eid,
                             depends_on: dep_id,
                             thought_event_id: stored_thought.id,
@@ -1419,8 +1363,7 @@ pub(super) fn handle_model_result_input<S: Store>(
                             stakes: 1.0,
                             act_embeddings,
                             expected_reply_embeddings: Vec::new(),
-                        },
-                    );
+                        });
                     let dv = EventRecord::derived_from(
                         &stored_thought,
                         EventKind::DoorVerdict,
@@ -1532,9 +1475,11 @@ fn is_dynamic_namespace_place(
         .get(capability_id)
         .is_some_and(|d| {
             !d.places.contains(place)
-                && d.places
-                    .iter()
-                    .any(|dp| dp.as_str().split_once(':').is_some_and(|(dns, _)| dns == ns))
+                && d.places.iter().any(|dp| {
+                    dp.as_str()
+                        .split_once(':')
+                        .is_some_and(|(dns, _)| dns == ns)
+                })
         })
 }
 
@@ -1614,4 +1559,3 @@ fn centroid_from_about_ids(
         values: sum.into_iter().map(|v| (v * inv) as f32).collect(),
     })
 }
-

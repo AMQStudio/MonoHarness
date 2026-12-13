@@ -116,8 +116,7 @@ impl ServiceContext {
             if p.is_absolute() {
                 p.to_path_buf()
             } else {
-                std::env::current_dir()
-                    .map_or_else(|_| p.to_path_buf(), |cwd| cwd.join(p))
+                std::env::current_dir().map_or_else(|_| p.to_path_buf(), |cwd| cwd.join(p))
             }
         });
 
@@ -172,7 +171,9 @@ pub fn validate_service_name(raw: &str) -> Result<String, String> {
         );
     }
     if trimmed.starts_with('.') || trimmed.contains("..") {
-        return Err(format!("invalid service name '{trimmed}': must not start with '.' or contain '..'"));
+        return Err(format!(
+            "invalid service name '{trimmed}': must not start with '.' or contain '..'"
+        ));
     }
     if !trimmed
         .chars()
@@ -290,7 +291,11 @@ fn build_service_spec(
     match platform {
         ServicePlatform::Systemd => {
             let unit_name = format!("{name}.service");
-            let unit_path = ctx.config_root()?.join("systemd").join("user").join(&unit_name);
+            let unit_path = ctx
+                .config_root()?
+                .join("systemd")
+                .join("user")
+                .join(&unit_name);
 
             let mut exec_tokens = vec![systemd_quote_arg(&bin_str)];
             for arg in &serve_args {
@@ -345,11 +350,7 @@ fn build_service_spec(
             ];
             let status_command = ServiceCommandSpec::new(
                 "systemctl",
-                vec![
-                    "--user".to_owned(),
-                    "is-active".to_owned(),
-                    unit_name,
-                ],
+                vec!["--user".to_owned(), "is-active".to_owned(), unit_name],
             );
 
             Ok(GeneratedService {
@@ -392,7 +393,11 @@ fn build_service_spec(
                 "description=\"MonoHarness Gateway Daemon ({})\"",
                 posix_double_quote_inner(name)
             );
-            let _ = writeln!(content, "command=\"{}\"", posix_double_quote_inner(&bin_str));
+            let _ = writeln!(
+                content,
+                "command=\"{}\"",
+                posix_double_quote_inner(&bin_str)
+            );
             let _ = writeln!(
                 content,
                 "command_args=\"{}\"",
@@ -472,7 +477,10 @@ fn build_service_spec(
                 .join(" ");
 
             let mut content = String::new();
-            let _ = writeln!(content, "# MonoHarness Windows Task Scheduler registration ({name})");
+            let _ = writeln!(
+                content,
+                "# MonoHarness Windows Task Scheduler registration ({name})"
+            );
             let _ = writeln!(
                 content,
                 "$action = New-ScheduledTaskAction -Execute {} -Argument {}",
@@ -866,7 +874,9 @@ pub fn execute_service_with(
         ServiceSubcommand::Uninstall => {
             cmd_service_uninstall(&spec, args.dry_run, json_mode, runner, out)
         }
-        ServiceSubcommand::Status => cmd_service_status(&spec, args.dry_run, json_mode, runner, out),
+        ServiceSubcommand::Status => {
+            cmd_service_status(&spec, args.dry_run, json_mode, runner, out)
+        }
     }
 }
 
@@ -939,7 +949,10 @@ mod tests {
     #[test]
     fn validates_service_name_and_rejects_traversal() {
         assert_eq!(validate_service_name("monoharness").unwrap(), "monoharness");
-        assert_eq!(validate_service_name("mono-prod_1.test").unwrap(), "mono-prod_1.test");
+        assert_eq!(
+            validate_service_name("mono-prod_1.test").unwrap(),
+            "mono-prod_1.test"
+        );
         assert!(validate_service_name("").is_err());
         assert!(validate_service_name("../evil").is_err());
         assert!(validate_service_name("bad/name").is_err());
@@ -981,7 +994,10 @@ mod tests {
             posix_double_quote_inner("/opt/My \"App\"/$HOME"),
             "/opt/My \\\"App\\\"/\\$HOME"
         );
-        assert_eq!(ps_single_quote("C:\\Bob's\\mono.exe"), "'C:\\Bob''s\\mono.exe'");
+        assert_eq!(
+            ps_single_quote("C:\\Bob's\\mono.exe"),
+            "'C:\\Bob''s\\mono.exe'"
+        );
         assert_eq!(
             windows_quote_arg("C:\\Program Files\\Mono\\mono.exe"),
             "\"C:\\Program Files\\Mono\\mono.exe\""
@@ -1013,7 +1029,9 @@ mod tests {
         assert_eq!(code, 0);
         assert!(runner.calls.borrow().is_empty());
         let printed = String::from_utf8(out).unwrap();
-        assert!(printed.contains("ExecStart=\"/opt/My Bin/monoharness\" serve --config \"/etc/mono/my config.toml\""));
+        assert!(printed.contains(
+            "ExecStart=\"/opt/My Bin/monoharness\" serve --config \"/etc/mono/my config.toml\""
+        ));
         assert!(printed.contains("Restart=on-failure"));
         assert!(printed.contains("RestartSec=5"));
         assert!(printed.contains("WantedBy=default.target"));
@@ -1107,7 +1125,10 @@ mod tests {
             &mut out,
         )
         .unwrap();
-        assert!(runner.calls.borrow().is_empty(), "dry-run must not invoke runner");
+        assert!(
+            runner.calls.borrow().is_empty(),
+            "dry-run must not invoke runner"
+        );
         let script_path = tmp.path().join("etc-init-d/monoharness");
         assert!(!script_path.exists(), "dry-run must not write file");
         let payload: serde_json::Value = serde_json::from_slice(&out).unwrap();
@@ -1116,7 +1137,9 @@ mod tests {
         let content = payload["content"].as_str().unwrap();
         assert!(content.starts_with("#!/sbin/openrc-run\n"));
         assert!(content.contains("command=\"/usr/local/bin/monoharness\""));
-        assert!(content.contains("command_args=\"serve --config /etc/monoharness/monoharness.toml\""));
+        assert!(
+            content.contains("command_args=\"serve --config /etc/monoharness/monoharness.toml\"")
+        );
         assert!(content.contains("command_background=true"));
         assert!(content.contains("need net"));
 

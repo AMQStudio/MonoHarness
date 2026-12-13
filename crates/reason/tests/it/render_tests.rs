@@ -314,16 +314,15 @@ fn identical_plan_renders_byte_identical_and_preserves_structural_slot_order() {
         "[ANCHOR] output_contract must include direct-answer rule"
     );
     assert!(
-        r1.full_prompt
-            .contains("never put a place ID into people"),
+        r1.full_prompt.contains("never put a place ID into people"),
         "[ANCHOR] output_contract must clarify places vs people"
     );
     assert!(
         r1.full_prompt
             .contains("Keep direct factual answers concise.")
-            && r1.full_prompt.contains(
-                "output only the matching names/items without mentioning excluded ones"
-            ),
+            && r1
+                .full_prompt
+                .contains("output only the matching names/items without mentioning excluded ones"),
         "[ANCHOR] output_contract must include concise direct-answer and matching-only list rule"
     );
     assert!(r1.full_prompt.contains("2023-11-13T18:26:40.000Z"));
@@ -477,7 +476,11 @@ fn long_input_over_32k_renders_untruncated_with_stable_static_prefix() {
             _ => None,
         })
         .expect("long plan");
-    let long_trigger = long_plan.sections.trigger.as_ref().expect("long trigger retained");
+    let long_trigger = long_plan
+        .sections
+        .trigger
+        .as_ref()
+        .expect("long trigger retained");
     assert!(long_trigger.estimated_bytes > 32_768);
     let long_trigger_id = long_trigger.event_id.expect("long trigger id");
     assert!(
@@ -502,8 +505,14 @@ fn long_input_over_32k_renders_untruncated_with_stable_static_prefix() {
     assert!(r_long.full_prompt.contains(&long_run));
     assert!(r_long.full_prompt.contains("LONGSTART"));
     assert!(r_long.full_prompt.contains("LONGEND"));
-    assert!(r_long.full_prompt.contains("bytes="), "runtime card shows context bytes");
-    assert!(r_long.full_prompt.contains("/unlimited"), "unlimited budget must not print a giant number");
+    assert!(
+        r_long.full_prompt.contains("bytes="),
+        "runtime card shows context bytes"
+    );
+    assert!(
+        r_long.full_prompt.contains("/unlimited"),
+        "unlimited budget must not print a giant number"
+    );
     assert!(!r_long.full_prompt.contains("18446744073709551615"));
 }
 
@@ -716,7 +725,10 @@ fn self_guide_zero_drift_parity_baseline_and_single_switch_flip_for_all_22_mecha
         Vec::new(),
     ));
     let fallback_rendered = render_context_plan(&fallback_plan);
-    assert_eq!(all_on_rendered.dynamic_context, fallback_rendered.dynamic_context);
+    assert_eq!(
+        all_on_rendered.dynamic_context,
+        fallback_rendered.dynamic_context
+    );
     assert_eq!(fallback_rendered.self_guide, all_on_rendered.self_guide);
 }
 
@@ -1537,9 +1549,24 @@ fn recalled_renders_chronologically_and_skips_place_tail_duplicates() {
     // plus a duplicate of place_tail id=25.
     plan.sections.recalled = vec![
         make_seg(ContextSlotKind::Recalled, 30, 1_700_000_300_000, "third"),
-        make_seg(ContextSlotKind::Recalled, 25, 1_700_000_200_000, "dup_of_tail"),
-        make_seg(ContextSlotKind::Recalled, 12, 1_700_000_100_000, "tie_second"),
-        make_seg(ContextSlotKind::Recalled, 10, 1_700_000_100_000, "tie_first"),
+        make_seg(
+            ContextSlotKind::Recalled,
+            25,
+            1_700_000_200_000,
+            "dup_of_tail",
+        ),
+        make_seg(
+            ContextSlotKind::Recalled,
+            12,
+            1_700_000_100_000,
+            "tie_second",
+        ),
+        make_seg(
+            ContextSlotKind::Recalled,
+            10,
+            1_700_000_100_000,
+            "tie_first",
+        ),
     ];
 
     let rendered = render_context_plan_with(&plan, &RenderExtras::default());
@@ -1795,9 +1822,9 @@ fn recalled_wa_segment_in_tg_turn_preserves_place_provenance_timezone_and_anchor
         "segment time must include local wall-clock alongside UTC"
     );
     assert!(
-        rendered
-            .dynamic_context
-            .contains("model: provider=openai_compat id=deepseek-chat ctx_window=128000 effort=medium"),
+        rendered.dynamic_context.contains(
+            "model: provider=openai_compat id=deepseek-chat ctx_window=128000 effort=medium"
+        ),
         "owner [RUNTIME] must render model/ctx_window/effort:\n{}",
         rendered.dynamic_context
     );
@@ -1925,20 +1952,45 @@ fn static_prefix_and_digest_stay_byte_identical_across_places_budgets_and_non_ow
 
     // Owner wake sees budget, model, connected_bodies, and live degraded_capabilities in [RUNTIME],
     // while historical CoreSelfCard.degraded_capabilities (web.search) does NOT trigger self-censorship.
-    assert!(r_a.dynamic_context.contains("scope: audience=2 place=wa:dm:1"));
-    assert!(r_a.dynamic_context.contains("context: bytes=2400/12000 dropped=0"));
-    assert!(r_a.dynamic_context.contains("daily_budget: tokens=1000/500000"));
-    assert!(r_a.dynamic_context.contains("connected_bodies: [Telegram, WhatsApp]"));
-    assert!(r_a.dynamic_context.contains("degraded_capabilities: [live.offline_cap]"));
     assert!(
-        !r_a.dynamic_context.contains("degraded_capabilities: [web.search]"),
+        r_a.dynamic_context
+            .contains("scope: audience=2 place=wa:dm:1")
+    );
+    assert!(
+        r_a.dynamic_context
+            .contains("context: bytes=2400/12000 dropped=0")
+    );
+    assert!(
+        r_a.dynamic_context
+            .contains("daily_budget: tokens=1000/500000")
+    );
+    assert!(
+        r_a.dynamic_context
+            .contains("connected_bodies: [Telegram, WhatsApp]")
+    );
+    assert!(
+        r_a.dynamic_context
+            .contains("degraded_capabilities: [live.offline_cap]")
+    );
+    assert!(
+        !r_a.dynamic_context
+            .contains("degraded_capabilities: [web.search]"),
         "historical CoreSelfCard.degraded_capabilities must not label live tools offline"
     );
 
     // Guest wake sees non-sensitive scope/context/runtime but MUST redact owner topology & budget.
-    assert!(r_b.dynamic_context.contains("scope: audience=5 place=tg:dm:2 declass=2"));
-    assert!(r_b.dynamic_context.contains("context: bytes=11900/12000 dropped=1"));
-    assert!(r_b.dynamic_context.contains("caller_role=guest caller_owner=false"));
+    assert!(
+        r_b.dynamic_context
+            .contains("scope: audience=5 place=tg:dm:2 declass=2")
+    );
+    assert!(
+        r_b.dynamic_context
+            .contains("context: bytes=11900/12000 dropped=1")
+    );
+    assert!(
+        r_b.dynamic_context
+            .contains("caller_role=guest caller_owner=false")
+    );
     assert!(!r_b.dynamic_context.contains("gpt-5.4"));
     assert!(!r_b.dynamic_context.contains("daily_budget:"));
     assert!(!r_b.dynamic_context.contains("connected_bodies:"));
@@ -2039,7 +2091,10 @@ fn enriched_owner_runtime_card_preserves_static_prefix_and_isolates_non_owners()
 
     // static_prefix and static_prefix_digest MUST remain byte-identical!
     assert_eq!(baseline.static_prefix, owner_rendered.static_prefix);
-    assert_eq!(baseline.static_prefix_digest, owner_rendered.static_prefix_digest);
+    assert_eq!(
+        baseline.static_prefix_digest,
+        owner_rendered.static_prefix_digest
+    );
     assert_eq!(owner_rendered.static_prefix, guest_rendered.static_prefix);
     assert_eq!(
         owner_rendered.static_prefix_digest,
@@ -2075,9 +2130,7 @@ fn consolidate_and_classify_anchor_contracts_do_not_request_rubric_fields() {
     use monoharness_core::ModelTask;
 
     let mut consolidate_plan = sample_plan(false, None);
-    consolidate_plan.sections.task = Some(ModelTask::ConsolidateEpisode {
-        events: Vec::new(),
-    });
+    consolidate_plan.sections.task = Some(ModelTask::ConsolidateEpisode { events: Vec::new() });
     let cons_rendered = render_context_plan(&consolidate_plan);
     assert!(
         !cons_rendered.static_prefix.contains("motivation in 1..=5"),
@@ -2085,7 +2138,9 @@ fn consolidate_and_classify_anchor_contracts_do_not_request_rubric_fields() {
         cons_rendered.static_prefix
     );
     assert!(
-        !cons_rendered.static_prefix.contains("confidence_0_20 in 0..=20"),
+        !cons_rendered
+            .static_prefix
+            .contains("confidence_0_20 in 0..=20"),
         "Consolidate [ANCHOR] must NOT request confidence_0_20 rubric: {}",
         cons_rendered.static_prefix
     );
@@ -2097,13 +2152,25 @@ fn consolidate_and_classify_anchor_contracts_do_not_request_rubric_fields() {
     });
     let clf_rendered = render_context_plan(&classify_plan);
     assert!(!clf_rendered.static_prefix.contains("motivation in 1..=5"));
-    assert!(!clf_rendered.static_prefix.contains("confidence_0_20 in 0..=20"));
+    assert!(
+        !clf_rendered
+            .static_prefix
+            .contains("confidence_0_20 in 0..=20")
+    );
     assert!(clf_rendered.static_prefix.contains("ClassificationVerdict"));
 
     // Reason continues to emit the reasoning output_contract.
     let reason_rendered = render_context_plan(&sample_plan(false, None));
-    assert!(reason_rendered.static_prefix.contains("motivation in 1..=5"));
-    assert!(reason_rendered.static_prefix.contains("confidence_0_20 in 0..=20"));
+    assert!(
+        reason_rendered
+            .static_prefix
+            .contains("motivation in 1..=5")
+    );
+    assert!(
+        reason_rendered
+            .static_prefix
+            .contains("confidence_0_20 in 0..=20")
+    );
 }
 
 #[test]
@@ -2117,7 +2184,11 @@ fn working_memory_renders_pinned_ahead_of_rolling_history_and_omits_when_empty()
     let empty_plan = sample_plan(false, None);
     let empty_rendered = render_context_plan(&empty_plan);
     assert!(!empty_rendered.full_prompt.contains("[WORKING_MEMORY]"));
-    assert!(!empty_rendered.slots_in_order.contains(&ContextSlotKind::WorkingMemory));
+    assert!(
+        !empty_rendered
+            .slots_in_order
+            .contains(&ContextSlotKind::WorkingMemory)
+    );
 
     // 2. When populated, [WORKING_MEMORY] renders ahead of [WORKING_SET], [RECALLED], and [PLACE_TAIL].
     let mut populated_plan = sample_plan(false, None);
@@ -2156,12 +2227,36 @@ fn working_memory_renders_pinned_ahead_of_rolling_history_and_omits_when_empty()
 
     let rendered = render_context_plan(&populated_plan);
     assert!(rendered.full_prompt.contains("[WORKING_MEMORY]"));
-    assert!(rendered.full_prompt.contains("active_goal: Implement Track 2 working memory"));
-    assert!(rendered.full_prompt.contains("- [done] Create working_memory.rs"));
-    assert!(rendered.full_prompt.contains("crates/core/src/working_memory.rs symbols=[WorkingMemoryState]"));
-    assert!(rendered.full_prompt.contains("cmd=cargo test -p monoharness-core"));
-    assert!(rendered.full_prompt.contains("error=error[E0308]: mismatched types"));
-    assert!(rendered.full_prompt.contains("Use MGEV tag 43 on LearningChange"));
+    assert!(
+        rendered
+            .full_prompt
+            .contains("active_goal: Implement Track 2 working memory")
+    );
+    assert!(
+        rendered
+            .full_prompt
+            .contains("- [done] Create working_memory.rs")
+    );
+    assert!(
+        rendered
+            .full_prompt
+            .contains("crates/core/src/working_memory.rs symbols=[WorkingMemoryState]")
+    );
+    assert!(
+        rendered
+            .full_prompt
+            .contains("cmd=cargo test -p monoharness-core")
+    );
+    assert!(
+        rendered
+            .full_prompt
+            .contains("error=error[E0308]: mismatched types")
+    );
+    assert!(
+        rendered
+            .full_prompt
+            .contains("Use MGEV tag 43 on LearningChange")
+    );
 
     let wm_slot_idx = rendered
         .slots_in_order
@@ -2183,7 +2278,9 @@ fn working_memory_renders_pinned_ahead_of_rolling_history_and_omits_when_empty()
         .iter()
         .position(|s| *s == ContextSlotKind::PlaceTail)
         .expect("PlaceTail slot");
-    assert!(wm_slot_idx < ws_slot_idx && ws_slot_idx < rec_slot_idx && rec_slot_idx < tail_slot_idx);
+    assert!(
+        wm_slot_idx < ws_slot_idx && ws_slot_idx < rec_slot_idx && rec_slot_idx < tail_slot_idx
+    );
 
     let wm_pos = rendered.full_prompt.find("[WORKING_MEMORY]").unwrap();
     let ws_pos = rendered.full_prompt.find("[WORKING_SET]").unwrap();
@@ -2216,7 +2313,10 @@ fn capability_discipline_is_triggered_strictly_by_active_capabilities_without_ro
     let r_ws = render_context_plan(&ws_plan);
     assert!(r_ws.full_prompt.contains("[CAPABILITY_DISCIPLINE]"));
     assert!(r_ws.full_prompt.contains("workspace_discipline:"));
-    assert!(r_ws.full_prompt.contains("read relevant files before editing"));
+    assert!(
+        r_ws.full_prompt
+            .contains("read relevant files before editing")
+    );
     assert!(r_ws.full_prompt.contains("never fabricate command outputs"));
     assert!(!r_ws.full_prompt.contains("grounding_discipline:"));
 
@@ -2242,9 +2342,8 @@ fn capability_discipline_is_triggered_strictly_by_active_capabilities_without_ro
     assert!(r_both.full_prompt.contains("workspace_discipline:"));
     assert!(r_both.full_prompt.contains("grounding_discipline:"));
 
-    both_plan.sections.task = Some(monoharness_core::ModelTask::ConsolidateEpisode {
-        events: Vec::new(),
-    });
+    both_plan.sections.task =
+        Some(monoharness_core::ModelTask::ConsolidateEpisode { events: Vec::new() });
     let r_cons = render_context_plan(&both_plan);
     assert!(!r_cons.full_prompt.contains("[CAPABILITY_DISCIPLINE]"));
 }
@@ -2252,9 +2351,8 @@ fn capability_discipline_is_triggered_strictly_by_active_capabilities_without_ro
 #[test]
 fn consolidate_prompt_preserves_both_episodic_and_technical_artifacts() {
     let mut plan = sample_plan(false, None);
-    plan.sections.task = Some(monoharness_core::ModelTask::ConsolidateEpisode {
-        events: Vec::new(),
-    });
+    plan.sections.task =
+        Some(monoharness_core::ModelTask::ConsolidateEpisode { events: Vec::new() });
     let rendered = render_context_plan(&plan);
 
     for needle in [

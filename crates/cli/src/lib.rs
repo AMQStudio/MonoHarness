@@ -676,7 +676,9 @@ pub fn execute_cli(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> CliOut
                 })
             }
         }
-        Some(Commands::Serve(args)) => commands::serve::cmd_serve(config_opt, json_mode, args, out, err),
+        Some(Commands::Serve(args)) => {
+            commands::serve::cmd_serve(config_opt, json_mode, args, out, err)
+        }
         Some(Commands::Log(args)) => commands::inspect::cmd_log(config_opt, json_mode, args, out),
         Some(Commands::Replay(args)) => {
             commands::inspect::cmd_replay(config_opt, json_mode, args, out, err)
@@ -703,9 +705,7 @@ pub fn execute_cli(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> CliOut
         Some(Commands::Service(args)) => {
             commands::service::cmd_service(config_opt, json_mode, args, out)
         }
-        Some(Commands::Souls(args)) => {
-            commands::souls::cmd_souls(config_opt, json_mode, args, out)
-        }
+        Some(Commands::Souls(args)) => commands::souls::cmd_souls(config_opt, json_mode, args, out),
         Some(Commands::Delegations(args)) => {
             commands::souls::cmd_delegations(config_opt, json_mode, args, out)
         }

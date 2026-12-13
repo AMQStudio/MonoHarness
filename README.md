@@ -37,10 +37,11 @@ Unlike traditional chat agents that trap your AI inside disposable sessions and 
 
 <table>
 <tr><td><b>One continuous memory — no disposable "sessions"</b></td><td>MonoHarness does not treat every new chat as a blank slate. Whether you open a fresh terminal thread, message it on Telegram, or come back weeks later on WhatsApp, it is the <b>same persistent agent</b> that remembers who you are, what you're working on, and what you promised — and if you tell it to forget something, it erases it everywhere.</td></tr>
-<tr><td><b>No traditional rolling context window</b></td><td>Traditional agents keep stuffing raw chat history into a growing context window — which gets slow, expensive, suffers from "lost in the middle" degradation, and forgets important facts the moment they scroll off. MonoHarness instead <b>assembles a fresh, bounded working context on every turn</b> from persistent memory (only what is relevant + the recent room tail), staying fast, sharp, and low-cost even after months of use.</td></tr>
+<tr><td><b>Memory v4 &amp; Working Memory</b></td><td>Instead of stuffing raw chat transcripts into a slow, expensive rolling window, MonoHarness <b>assembles a fresh, bounded working context per turn</b> using hybrid recall (bounded Petrov recency + cosine + BM25 RRF + <code>memory.recall</code>), an event-sourced <code>[WORKING_MEMORY]</code> ledger that survives 30+ turns and compaction, out-of-the-box capability-triggered discipline (no manual role presets), and lossless technical compaction.</td></tr>
 <tr><td><b>Just chat to configure &amp; manage it</b></td><td>You don't need to edit config files by hand. Tell your agent directly in chat — <i>"switch model to X"</i>, <i>"set quiet hours at 10 PM"</i>, <i>"install and configure the Telegram plugin"</i>, <i>"give admin role to Alex"</i>, or <i>"diagnose why a plugin stopped"</i> — and its built-in <b>System Concierge</b> inspects and applies changes live (protected by owner verification &amp; approvals).</td></tr>
 <tr><td><b>Built natively for group chats &amp; DMs</b></td><td>Drop the same agent into active group chats without fear. It tracks who is speaking across platforms, knows when to stay quiet vs. step in naturally, enforces per-role permissions (<code>owner</code>, <code>admin</code>, <code>guest</code>, custom), and guarantees that private DM memories never leak into shared group rooms.</td></tr>
-<tr><td><b>Plug in any channel, tool, or adapter</b></td><td>Connect messaging adapters (CLI/TUI, Telegram, WhatsApp) and tools (Workspace, Web Search, any <b>MCP</b> server). Every integration runs as an isolated plugin over an open JSON-RPC protocol (Waist-2) with clean-room SDKs in <b>Rust, TypeScript, and Python</b> (<code>AMQStudio/mono-sdk</code>).</td></tr>
+<tr><td><b>Multi-soul isolation &amp; hard forgetting</b></td><td>Run multiple isolated souls inside one process (each with its own event log, model pin, Valve/RBAC policy, language/timezone, and stdio plugin instances) plus opt-in shared <code>UserMemoryStore</code>. When you trigger <code>/reset</code>, <code>mono user-memory forget</code>, or <code>hard_forget</code>, MonoHarness scrubs matching records atomically across the default store, every live and cold extra soul store, and shared user memory—verified by raw disk byte scan.</td></tr>
+<tr><td><b>Plug in any channel, tool, or adapter</b></td><td>Connect messaging adapters (CLI/TUI, Telegram, WhatsApp) and tools (Workspace, Web Search, any <b>MCP</b> server) via <code>mono plugin install</code> or TUI <code>/marketplace</code>. Every integration runs as an isolated plugin over an open JSON-RPC protocol (Waist-2) with clean-room SDKs in <b>Rust, TypeScript, and Python</b> (<code>AMQStudio/mono-sdk</code>).</td></tr>
 <tr><td><b>Works with any AI model or custom relay</b></td><td>26+ built-in providers (OpenAI, Anthropic, Google Gemini, OpenRouter, DeepSeek, Groq, Ollama, vLLM, and more) plus <b>any custom OpenAI-compatible endpoint</b>. Switch models with <code>/model</code> and live auto-discovered reasoning depth with <code>/effort</code>.</td></tr>
 <tr><td><b>Zero black boxes</b></td><td>Press <code>Ctrl+O</code> in chat or run <code>mono log --explain &lt;id&gt;</code> to see exactly why the agent spoke, stayed quiet, allowed a tool, or blocked an action. Replay past logs offline with zero LLM cost.</td></tr>
 </table>
@@ -107,7 +108,7 @@ mono update       # Upgrade to the latest version anytime
 ## Getting Started
 
 ```bash
-mono                                      # Launch the terminal UI (chat, setup wizard, settings, /souls, RBAC)
+mono                                      # Launch the terminal UI (chat, setup wizard, settings, /souls, /marketplace)
 mono update                               # Update to the latest GitHub Release (or --from-source)
 mono update --check                       # Check if a newer release is available
 mono serve                                # Run in the foreground for Telegram, WhatsApp, and plugins
@@ -115,6 +116,9 @@ mono service install                      # Install OS background service (syste
 mono plugin list                          # See installed and available plugins
 mono plugin install whatsapp              # Install official plugin (or --repo owner/repo for third-party)
 mono pair whatsapp                        # Pair your WhatsApp account interactively
+mono souls list                           # List/manage isolated souls (create, update, grant, delete)
+mono delegations list                     # Inspect/submit/cancel cross-soul delegations
+mono user-memory list                     # Inspect, record, or hard-forget shared user memory facts
 mono log --explain <id>                   # See why the agent spoke, stayed silent, or blocked an action
 mono replay                               # Replay past sessions offline with zero API calls
 ```
@@ -153,8 +157,8 @@ Want to dig into the internals or build from source?
 
 - **[`docs.amqs.net`](https://docs.amqs.net)** — Official bilingual (EN/ID) User & Developer Documentation, C4 Architecture, Multi-Soul, Memory Deep Dive, 10-Crate Reference, File Atlas, plus AI-native [`/llms.txt`](https://docs.amqs.net/llms.txt) & `/mcp`
 - **[`ARCHITECTURE.md`](ARCHITECTURE.md)** — Core invariants, four-layer design (`Bodies ↔ Gateway ↔ Valve ↔ Core`), and safety proofs
-- **[`docs/README.md`](docs/README.md)** — In-repo technical contracts (Waist-2, Valve, Conformance, Lab Datasets, Eval Logs)
-- **[`openspec/specs/INDEX.md`](openspec/specs/INDEX.md)** — Canonical behavior specifications (54 specs across 7 domains)
+- **[`docs/README.md`](docs/README.md)** — In-repo technical contracts (Memory v4 & Working Memory, Multi-Soul & Privacy, Waist-2, Valve, Conformance, Lab Datasets, Eval Logs)
+- **[`openspec/specs/INDEX.md`](openspec/specs/INDEX.md)** — Canonical behavior specifications (69 specs across 8 domains)
 
 <details>
 <summary><strong>Build from source &amp; workspace layout</strong></summary>

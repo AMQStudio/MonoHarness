@@ -220,9 +220,8 @@ impl BeliefLogEntry {
     #[must_use]
     pub const fn timestamp_ms(&self) -> Time {
         match self {
-            Self::BeliefRecorded { timestamp_ms, .. } | Self::EvidenceApplied { timestamp_ms, .. } => {
-                *timestamp_ms
-            }
+            Self::BeliefRecorded { timestamp_ms, .. }
+            | Self::EvidenceApplied { timestamp_ms, .. } => *timestamp_ms,
         }
     }
 
@@ -627,7 +626,10 @@ impl BeliefBook {
                     if let (Some(pl), Some(pat)) = (place, pattern_id) {
                         let peer_rel = source_actor
                             .as_ref()
-                            .map(|a| self.source_reliability_at(a, &domain, timestamp_ms).expected())
+                            .map(|a| {
+                                self.source_reliability_at(a, &domain, timestamp_ms)
+                                    .expected()
+                            })
                             .unwrap_or(1.0);
                         let w_obs = if source_actor.is_some() {
                             CONV_VICARIOUS_DISCOUNT * peer_rel.clamp(CONV_PEER_FLOOR, 1.0)
@@ -716,7 +718,10 @@ impl BeliefBook {
         now_ms: Time,
     ) -> BetaCredence {
         if let Some(actor) = source_actor {
-            if let Some(rel) = self.source_reliability.get(&(actor.clone(), domain.clone())) {
+            if let Some(rel) = self
+                .source_reliability
+                .get(&(actor.clone(), domain.clone()))
+            {
                 let mut c = *rel;
                 c.decay_toward_prior(now_ms, CREDENCE_LAMBDA_DOMAIN, CREDENCE_PERIOD_MS);
                 return c;
@@ -999,7 +1004,10 @@ mod tests {
             true,
         );
         assert!(book.beliefs[&EventId::new(10)].is_current());
-        assert_eq!(book.beliefs[&EventId::new(20)].replaced_by, Some(EventId::new(21)));
+        assert_eq!(
+            book.beliefs[&EventId::new(20)].replaced_by,
+            Some(EventId::new(21))
+        );
         assert_eq!(
             book.active_claim_for_domain(&tools_domain, "pref:verbosity"),
             Some(EventId::new(10))
@@ -1044,10 +1052,14 @@ mod tests {
         assert!(fast_7d > 0.5 && slow_7d > 0.85);
 
         // 3. OwnerSigned IdentityAnchor & principles never decay (lambda = 1.0).
-        let mut invariant_cred = BetaCredence::with_counts(1.0, 1.0, 11.0, 1.0, Time::from_millis(t0));
+        let mut invariant_cred =
+            BetaCredence::with_counts(1.0, 1.0, 11.0, 1.0, Time::from_millis(t0));
         let expected_before = invariant_cred.expected();
         invariant_cred.decay_toward_prior(t_7d, 1.0, CREDENCE_PERIOD_MS);
-        assert_eq!(invariant_cred.expected().to_bits(), expected_before.to_bits());
+        assert_eq!(
+            invariant_cred.expected().to_bits(),
+            expected_before.to_bits()
+        );
 
         let signed_payload = OwnerSigned {
             payload: OpaquePayload::from_bytes(b"immutable-owner-anchor".as_slice()),
@@ -1075,7 +1087,10 @@ mod tests {
 
         // 4. Log rebuild preserves domain isolation and fast credences identically.
         let rebuilt = book.rebuild_from_log();
-        assert_eq!(rebuilt.active_claims_by_domain, book.active_claims_by_domain);
+        assert_eq!(
+            rebuilt.active_claims_by_domain,
+            book.active_claims_by_domain
+        );
         assert_eq!(
             rebuilt.effective_preference_at(EventId::new(21), t_7d),
             Some((fast_7d, slow_7d))

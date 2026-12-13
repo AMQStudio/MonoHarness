@@ -26,11 +26,13 @@ refactors.
 
 ## Dependencies & Documentation
 
+- **Mandatory Docs Sync (`docs.amqs.net`)**: Whenever any feature, behavior, CLI/TUI command, config schema, plugin contract, memory pipeline, or architecture changes, you **MUST** update both in-repo documentation (`docs/`, `README.md`, `openspec/specs/`) **and** the official documentation site **`https://docs.amqs.net`** (local repo `../MonoDocs`, keeping bilingual EN/ID pages and AI portal artifacts `/llms.txt`, `/architecture.json`, `/file-map.json` in sync) before considering the change complete.
 - Always target the **latest stable release** of Rust (`rustup` stable, Edition 2024), TypeScript/Python runtimes, and Cargo/npm/PyPI dependencies pinned in lockfiles (`Cargo.lock`, `uv.lock`, `package-lock.json`) rather than freezing stale patch versions in specs.
 - Query the **`context7`** MCP (`resolve-library-id` -> `query-docs`) for up-to-date official documentation and APIs before implementing code, SDK adapters, or external benchmark wrappers (`cedar-policy`, `cedar-policy-symcc`, `rusqlite`, `usearch`, `hnsw_rs`, `ort`, `jsonrpsee`, `schemars`, `proptest`, `criterion`, `mem0`, `letta-client`, `langgraph`, `graphiti`, etc.).
 
 ## Gotchas
 
+- **No Language or Scenario Hardcoding (Multilingual / i18n First)**: NEVER hardcode language-specific wordlists (e.g. stopword tables), language-locked heuristics, or scenario-specific strings in core/store/reason/gateway logic. Always use language-agnostic mechanisms (such as corpus BM25 IDF + multilingual embeddings like EmbeddingGemma 2) and proper i18n. Internal system prompts, anchors, contracts, and default templates MUST default to **English**.
 - Load Rust toolchain with `source "$HOME/.cargo/env"` before running `cargo` commands.
 - Only the owner changes the invariants in `ARCHITECTURE.md`.
 - Never read `lab/scenarios/sealed/`.

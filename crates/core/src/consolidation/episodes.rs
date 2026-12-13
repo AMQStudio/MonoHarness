@@ -370,17 +370,13 @@ impl EpisodeBook {
         }
 
         while slot_ids.len() >= MAX_ACTIVE_THREADS_PER_SCOPE {
-            if let Some(oldest_id) = slot_ids
-                .iter()
-                .copied()
-                .min_by_key(|id| {
-                    let end_ms = self
-                        .episodes
-                        .get(id)
-                        .map_or(Time::from_millis(0), |e| e.end_ms);
-                    (end_ms, *id)
-                })
-            {
+            if let Some(oldest_id) = slot_ids.iter().copied().min_by_key(|id| {
+                let end_ms = self
+                    .episodes
+                    .get(id)
+                    .map_or(Time::from_millis(0), |e| e.end_ms);
+                (end_ms, *id)
+            }) {
                 if let Some(ep) = self.episodes.get_mut(&oldest_id) {
                     ep.state = EpisodeState::Sealed;
                 }
@@ -446,8 +442,7 @@ impl EpisodeBook {
     /// Soft-closes qualifying `Open` tails at `t_snapshot` into `Provisional` across all active slots.
     pub fn soft_close_idle_tails(&mut self, t_snapshot: Time, config: &CoreConfig) -> Vec<EventId> {
         let mut transitioned = Vec::new();
-        let mut active_ids: BTreeSet<EventId> =
-            self.active_by_place.values().copied().collect();
+        let mut active_ids: BTreeSet<EventId> = self.active_by_place.values().copied().collect();
         for slots in self.active_slots.values() {
             for &eid in slots {
                 active_ids.insert(eid);
@@ -901,17 +896,26 @@ mod tests {
             &cfg,
         );
         assert_eq!(out2.episode_id, out1.episode_id);
-        assert_eq!(book.thread_for_event(EventId::new(11)), Some(out1.episode_id));
+        assert_eq!(
+            book.thread_for_event(EventId::new(11)),
+            Some(out1.episode_id)
+        );
 
         let ep = book.episodes.get(&out1.episode_id).expect("episode");
         let c_before = ep.centroid.as_ref().expect("centroid");
-        assert!(c_before.values[0] > 0.5, "centroid initially mixes event 10");
+        assert!(
+            c_before.values[0] > 0.5,
+            "centroid initially mixes event 10"
+        );
 
         // Hard-forget event 11 -> surviving partial episode (ep_id=10) must immediately clear centroid (C-8)
         // and scrub event_threads for event 11.
         book.forget(&[EventId::new(11)], &[]);
         assert_eq!(book.thread_for_event(EventId::new(11)), None);
-        let ep_after = book.episodes.get(&out1.episode_id).expect("surviving episode");
+        let ep_after = book
+            .episodes
+            .get(&out1.episode_id)
+            .expect("surviving episode");
         assert_eq!(ep_after.event_ids, vec![EventId::new(10)]);
         assert!(
             ep_after.centroid.is_none(),
@@ -1039,8 +1043,14 @@ mod tests {
             &cfg,
         );
         assert_eq!(b2.episode_id, b1.episode_id);
-        assert_eq!(book.thread_for_event(EventId::new(102)), Some(EventId::new(100)));
-        assert_eq!(book.thread_for_event(EventId::new(103)), Some(EventId::new(101)));
+        assert_eq!(
+            book.thread_for_event(EventId::new(102)),
+            Some(EventId::new(100))
+        );
+        assert_eq!(
+            book.thread_for_event(EventId::new(103)),
+            Some(EventId::new(101))
+        );
 
         // Open 5 more orthogonal/distinct slots -> cap at M=6 must seal oldest end_ms slot (a1, end_ms=3000).
         let mut sealed_first = None;
@@ -1071,7 +1081,9 @@ mod tests {
         }
         assert_eq!(sealed_first, Some(a1.episode_id));
         assert_eq!(book.episodes[&a1.episode_id].state, EpisodeState::Sealed);
-        assert!(book.active_threads_for_scope(&place, &group_aud).len() <= MAX_ACTIVE_THREADS_PER_SCOPE);
+        assert!(
+            book.active_threads_for_scope(&place, &group_aud).len() <= MAX_ACTIVE_THREADS_PER_SCOPE
+        );
     }
 
     #[test]
@@ -1080,7 +1092,11 @@ mod tests {
         let cfg = CoreConfig::default();
         let mut book = EpisodeBook::new();
         let place = PlaceId::new("room:shared");
-        let aud_pub = Audience::new([ActorId::new("alice"), ActorId::new("bob"), ActorId::new("soul")]);
+        let aud_pub = Audience::new([
+            ActorId::new("alice"),
+            ActorId::new("bob"),
+            ActorId::new("soul"),
+        ]);
         let aud_priv = Audience::new([ActorId::new("alice"), ActorId::new("soul")]);
         let emb = TaggedEmbedding {
             tag,
@@ -1140,7 +1156,10 @@ mod tests {
         assert!(!book.episodes.contains_key(&priv_ep.episode_id));
         assert!(!book.episode_audiences.contains_key(&priv_ep.episode_id));
         assert!(book.thread_for_event(priv_ep.episode_id).is_none());
-        assert!(book.tier2_temporal_rollup_candidates(&place, &aud_priv).is_empty());
+        assert!(
+            book.tier2_temporal_rollup_candidates(&place, &aud_priv)
+                .is_empty()
+        );
         assert_eq!(
             book.tier2_temporal_rollup_candidates(&place, &aud_pub),
             vec![pub_ep.episode_id]

@@ -60,16 +60,15 @@ pub use context::{
     AutoRecallTriggerState, CapabilityCatalogEntry, CommitmentSlotItem, ContextSections,
     ContextSegment, ContextSlotKind, CoreSelfCard, CoreSelfSnapshot, DroppedContextItem,
     IdentityAnchor, ModelTask, PrincipleAuditVerdict, PrincipleDescriptor, PrincipleSeverity,
-    ProcedureEntry, SelectedToolSet, SelfGuideTemplateEntry, SourceLedgerCard,
-    ToolSelectionBudget, TrustSegmentKind, ValveSelfSnapshot, VisibleScopeSummary,
-    calibrate_confidence_0_20, classify_trust_segment, compute_report_threshold,
-    compute_static_prefix_digest, enforce_context_budget, estimate_record_bytes,
-    segment_from_event, segment_from_recalled, select_tools_for_context,
-    self_guide_template_table,
+    ProcedureEntry, SelectedToolSet, SelfGuideTemplateEntry, SourceLedgerCard, ToolSelectionBudget,
+    TrustSegmentKind, ValveSelfSnapshot, VisibleScopeSummary, calibrate_confidence_0_20,
+    classify_trust_segment, compute_report_threshold, compute_static_prefix_digest,
+    enforce_context_budget, estimate_record_bytes, segment_from_event, segment_from_recalled,
+    select_tools_for_context, self_guide_template_table,
 };
 pub use event::{
-    CredenceRebaseRecord, DecisionOutcome, DomainTransitionKind, DomainTransitionRecord,
-    DoorKind, EventDetail, EventFormat, EventFormatError, EventKind, EventRecord, EventRecordV1,
+    CredenceRebaseRecord, DecisionOutcome, DomainTransitionKind, DomainTransitionRecord, DoorKind,
+    EventDetail, EventFormat, EventFormatError, EventKind, EventRecord, EventRecordV1,
     ExpectationLifecycleState, LogSeq, NumericFeatures,
 };
 pub use expectations::{
@@ -98,14 +97,13 @@ pub use r#loop::{
 pub use mem_store::MemStore;
 pub use ports::{
     ContextPlan, DoorDecision, Doors, HardForgetReport, ModelPurpose, NoopDoors,
-    SnapshotCheckpoint, Store,
-    StoreError,
+    SnapshotCheckpoint, Store, StoreError,
 };
 pub use recall::{
     ContextMatchTag, ImportanceInputs, MemoryBasis, MemoryEntry, RecallQuery, RecallResult,
     RecalledItem, RecollectionConstraint, SourceEventFact, classify_context_match,
     compute_importance, evaluate_familiarity, format_indexed_event_text, format_utc_date,
-    is_recall_stopword, run_recall, verify_recollection,
+    run_recall, verify_recollection,
 };
 pub use replay::{
     RecordedDecisionValue, ReplayMismatch, ReplayMode, ReplayReport, replay_from_checkpoint,
@@ -735,7 +733,8 @@ impl<S: Store> Core<S> {
                 let mut members = lesson.audience.members.clone();
                 members.insert(self.state.soul_actor_id.clone());
                 lesson.audience = Audience::new(members);
-                if let Some(stored_lesson) = self.state.skill_book.lessons.get_mut(&lesson.lesson_id)
+                if let Some(stored_lesson) =
+                    self.state.skill_book.lessons.get_mut(&lesson.lesson_id)
                 {
                     stored_lesson.audience = lesson.audience.clone();
                 }

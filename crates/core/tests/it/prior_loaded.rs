@@ -53,12 +53,9 @@ fn restart_with_same_config_appends_none_and_edited_config_appends_one() {
     );
 
     // Reopen with an edited CoreConfig -> appends one config_loaded.
-    let cfg_b = CoreConfig {
-        seed: 99,
-        ..cfg_a
-    };
-    let core_b = Core::open(core_same.store().clone(), cfg_b.clone())
-        .expect("reopen with edited config");
+    let cfg_b = CoreConfig { seed: 99, ..cfg_a };
+    let core_b =
+        Core::open(core_same.store().clone(), cfg_b.clone()).expect("reopen with edited config");
     let events_b = core_b
         .store()
         .read_in_order(None, usize::MAX)
@@ -94,10 +91,7 @@ fn trace_pinned_replay_verifies_full_log_and_checkpoint_across_config_changes() 
     let ckpt_a = core_a.take_snapshot("under_a").expect("snapshot A");
     let store_after_a = core_a.store().clone();
 
-    let cfg_b = CoreConfig {
-        seed: 43,
-        ..cfg_a
-    };
+    let cfg_b = CoreConfig { seed: 43, ..cfg_a };
     let mut core_b = Core::open(store_after_a, cfg_b).expect("open B");
     let mut p2 = make_percept("per_alice", "room:two", 2_000, b"second under B");
     p2.addressees = vec![ActorId::new("soul")];
@@ -110,9 +104,7 @@ fn trace_pinned_replay_verifies_full_log_and_checkpoint_across_config_changes() 
         .expect("step under B");
 
     let events = core_b.store().read_in_order(None, usize::MAX).unwrap();
-    let mut decisions = events
-        .iter()
-        .filter(|e| e.kind == EventKind::Decision);
+    let mut decisions = events.iter().filter(|e| e.kind == EventKind::Decision);
     assert_eq!(decisions.clone().count(), 2);
     assert!(matches!(
         decisions.nth(1).expect("second decision").detail,
@@ -122,8 +114,8 @@ fn trace_pinned_replay_verifies_full_log_and_checkpoint_across_config_changes() 
         })
     ));
 
-    let full_rep = replay_from_checkpoint(core_b.store(), None, ReplayMode::Pinned)
-        .expect("full replay");
+    let full_rep =
+        replay_from_checkpoint(core_b.store(), None, ReplayMode::Pinned).expect("full replay");
     assert!(
         full_rep.is_exact(),
         "full replay diverged: {:?}",
@@ -131,9 +123,8 @@ fn trace_pinned_replay_verifies_full_log_and_checkpoint_across_config_changes() 
     );
     assert_eq!(full_rep.verified_decisions, 2);
 
-    let ckpt_rep =
-        replay_from_checkpoint(core_b.store(), Some(&ckpt_a), ReplayMode::Pinned)
-            .expect("checkpoint replay");
+    let ckpt_rep = replay_from_checkpoint(core_b.store(), Some(&ckpt_a), ReplayMode::Pinned)
+        .expect("checkpoint replay");
     assert!(
         ckpt_rep.is_exact(),
         "ckpt replay diverged: {:?}",
@@ -306,4 +297,3 @@ fn consolidated_gist_attaches_episode_centroid_and_is_recalled_by_vector_partiti
         res.items
     );
 }
-

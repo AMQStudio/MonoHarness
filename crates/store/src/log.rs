@@ -379,9 +379,15 @@ pub fn backfill_missing_hot_vectors(
             .map_err(map_sqlite_err)?;
         while let Some(row) = rows.next().map_err(map_sqlite_err)? {
             let kind_code: i64 = row.get(0).map_err(map_sqlite_err)?;
-            let raw = row.get_ref(1).map_err(map_sqlite_err)?.as_blob().map_err(|e| {
-                StoreError::Backend(format!("invalid events.raw_bytes blob during backfill: {e}"))
-            })?;
+            let raw = row
+                .get_ref(1)
+                .map_err(map_sqlite_err)?
+                .as_blob()
+                .map_err(|e| {
+                    StoreError::Backend(format!(
+                        "invalid events.raw_bytes blob during backfill: {e}"
+                    ))
+                })?;
             if kind_code == released_code {
                 let rec = EventRecord::decode_and_upcast(raw)?;
                 released_ids.extend(rec.vector_released_event_ids());
@@ -448,9 +454,13 @@ fn collect_prior_released_vector_ids(
             .query(params![backfilled_seq as i64, released_code])
             .map_err(map_sqlite_err)?;
         while let Some(row) = rows.next().map_err(map_sqlite_err)? {
-            let raw = row.get_ref(0).map_err(map_sqlite_err)?.as_blob().map_err(|e| {
-                StoreError::Backend(format!("invalid VectorReleased raw_bytes: {e}"))
-            })?;
+            let raw = row
+                .get_ref(0)
+                .map_err(map_sqlite_err)?
+                .as_blob()
+                .map_err(|e| {
+                    StoreError::Backend(format!("invalid VectorReleased raw_bytes: {e}"))
+                })?;
             let rec = EventRecord::decode_and_upcast(raw)?;
             released.extend(rec.vector_released_event_ids());
         }
@@ -462,9 +472,13 @@ fn collect_prior_released_vector_ids(
             .map_err(map_sqlite_err)?;
         let mut rows = stmt.query(params![released_code]).map_err(map_sqlite_err)?;
         while let Some(row) = rows.next().map_err(map_sqlite_err)? {
-            let raw = row.get_ref(0).map_err(map_sqlite_err)?.as_blob().map_err(|e| {
-                StoreError::Backend(format!("invalid VectorReleased raw_bytes: {e}"))
-            })?;
+            let raw = row
+                .get_ref(0)
+                .map_err(map_sqlite_err)?
+                .as_blob()
+                .map_err(|e| {
+                    StoreError::Backend(format!("invalid VectorReleased raw_bytes: {e}"))
+                })?;
             let rec = EventRecord::decode_and_upcast(raw)?;
             released.extend(rec.vector_released_event_ids());
         }

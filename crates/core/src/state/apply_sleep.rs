@@ -52,36 +52,36 @@ impl CoreState {
 
     pub(super) fn apply_verdict_event(&mut self, record: &EventRecord) {
         match &record.detail {
-        Some(EventDetail::ConditionVerdict {
-            expectation_id,
-            target_event_id,
-            similarity,
-            met,
-            ..
-        }) => {
-            self.expectation_book.wake_gate.record_verdict(
-                *target_event_id,
-                *expectation_id,
-                *similarity,
-                *met,
-            );
-            self.expectation_book
-                .pending_classify
-                .remove(target_event_id);
-        }
-        Some(EventDetail::CalibrationRecorded { conf_0_20, correct }) => {
-            self.ledger.record_calibration_outcome(*conf_0_20, *correct);
-            self.calibration_samples = self.ledger.calibration.samples;
-            self.calibration_brier_sum = self.ledger.calibration.brier_sum;
-        }
-        Some(EventDetail::BudgetUpdated { used, limit }) => {
-            self.daily_budget_used = *used;
-            self.daily_budget_limit = *limit;
-            if self.ledger.update_budget(*used, *limit) {
-                self.recalibration_pending = true;
+            Some(EventDetail::ConditionVerdict {
+                expectation_id,
+                target_event_id,
+                similarity,
+                met,
+                ..
+            }) => {
+                self.expectation_book.wake_gate.record_verdict(
+                    *target_event_id,
+                    *expectation_id,
+                    *similarity,
+                    *met,
+                );
+                self.expectation_book
+                    .pending_classify
+                    .remove(target_event_id);
             }
-        }
-        _ => {}
+            Some(EventDetail::CalibrationRecorded { conf_0_20, correct }) => {
+                self.ledger.record_calibration_outcome(*conf_0_20, *correct);
+                self.calibration_samples = self.ledger.calibration.samples;
+                self.calibration_brier_sum = self.ledger.calibration.brier_sum;
+            }
+            Some(EventDetail::BudgetUpdated { used, limit }) => {
+                self.daily_budget_used = *used;
+                self.daily_budget_limit = *limit;
+                if self.ledger.update_budget(*used, *limit) {
+                    self.recalibration_pending = true;
+                }
+            }
+            _ => {}
         }
     }
 
@@ -138,12 +138,8 @@ impl CoreState {
                 } else {
                     record.id
                 };
-                self.ledger.record_told_claim(
-                    src,
-                    eid,
-                    claim_key.clone(),
-                    record.timestamp_ms,
-                );
+                self.ledger
+                    .record_told_claim(src, eid, claim_key.clone(), record.timestamp_ms);
             }
         }
     }
@@ -239,120 +235,120 @@ impl CoreState {
 
     pub(super) fn apply_sleep_run_event(&mut self, record: &EventRecord) {
         match &record.detail {
-        Some(EventDetail::SleepRun {
-            completed: false, ..
-        }) => {
-            self.last_sleep_seq = record.seq;
-        }
-        _ => {
-            self.pending_sleep_run = None;
-            self.last_sleep_ms = Some(record.timestamp_ms);
-            self.last_sleep_seq = record.seq;
-            self.anchor_check_pending_post_sleep = true;
-            self.unconsolidated_count = self.episode_book.unconsolidated_events.len();
-        }
+            Some(EventDetail::SleepRun {
+                completed: false, ..
+            }) => {
+                self.last_sleep_seq = record.seq;
+            }
+            _ => {
+                self.pending_sleep_run = None;
+                self.last_sleep_ms = Some(record.timestamp_ms);
+                self.last_sleep_seq = record.seq;
+                self.anchor_check_pending_post_sleep = true;
+                self.unconsolidated_count = self.episode_book.unconsolidated_events.len();
+            }
         }
     }
 
     pub(super) fn apply_learning_change_event(&mut self, record: &EventRecord) {
         match &record.detail {
-        Some(EventDetail::LessonRecorded {
-            lesson_id,
-            pattern,
-            failure_signature,
-            failure_ids,
-            contrastive_success_ids,
-            domain,
-        }) => {
-            if !self.skill_book.lessons.contains_key(lesson_id) {
-                let _ = self.skill_book.record_consolidated_lesson(
-                    crate::consolidation::RecordLessonParams {
-                        lesson_id: Some(*lesson_id),
-                        pattern: pattern.clone(),
-                        failure_signature: failure_signature.clone(),
-                        failure_ids: failure_ids.clone(),
-                        contrastive_success_ids: contrastive_success_ids.clone(),
+            Some(EventDetail::LessonRecorded {
+                lesson_id,
+                pattern,
+                failure_signature,
+                failure_ids,
+                contrastive_success_ids,
+                domain,
+            }) => {
+                if !self.skill_book.lessons.contains_key(lesson_id) {
+                    let _ = self.skill_book.record_consolidated_lesson(
+                        crate::consolidation::RecordLessonParams {
+                            lesson_id: Some(*lesson_id),
+                            pattern: pattern.clone(),
+                            failure_signature: failure_signature.clone(),
+                            failure_ids: failure_ids.clone(),
+                            contrastive_success_ids: contrastive_success_ids.clone(),
+                            domain: domain.clone(),
+                            audience: record.audience.clone(),
+                            taint: record.taint,
+                            now_ms: record.timestamp_ms,
+                        },
+                    );
+                }
+            }
+            Some(EventDetail::ProcedureUpdated {
+                procedure_id,
+                name,
+                steps,
+                required_cap_ids,
+                capability_schema_hash,
+                domain,
+                state_code,
+                reason,
+            }) => {
+                let parsed_state = ProcedureLifecycleState::from_code(*state_code)
+                    .unwrap_or(ProcedureLifecycleState::Active);
+                if let Some(existing) = self.skill_book.procedures.get_mut(procedure_id) {
+                    existing.state = parsed_state;
+                    if reason.is_some() {
+                        existing.retired_reason = reason.clone();
+                    }
+                    if parsed_state == ProcedureLifecycleState::Retired
+                        && existing.retired_at_ms.is_none()
+                    {
+                        existing.retired_at_ms = Some(record.timestamp_ms);
+                    }
+                    existing.updated_at_ms = record.timestamp_ms;
+                    self.procedures
+                        .insert(*procedure_id, existing.to_context_entry());
+                } else {
+                    let tp = TrackedProcedure {
+                        procedure_id: *procedure_id,
+                        name: name.clone(),
+                        steps: steps.clone(),
+                        required_cap_ids: required_cap_ids.clone(),
+                        capability_schema_hash: capability_schema_hash.clone(),
                         domain: domain.clone(),
+                        places: Vec::new(),
+                        actors: Vec::new(),
                         audience: record.audience.clone(),
+                        owner_signed: false,
+                        embedding: None,
+                        source_goal_id: None,
+                        source_event_ids: record.caused_by.clone(),
                         taint: record.taint,
-                        now_ms: record.timestamp_ms,
-                    },
+                        state: parsed_state,
+                        retired_reason: reason.clone(),
+                        retired_at_ms: (parsed_state == ProcedureLifecycleState::Retired)
+                            .then_some(record.timestamp_ms),
+                        created_at_ms: record.timestamp_ms,
+                        updated_at_ms: record.timestamp_ms,
+                        alpha: 1.0,
+                        beta: 1.0,
+                        trial_count: 0,
+                        success_count: 0,
+                        cusum_baseline_p0: None,
+                        cusum_stat: 0.0,
+                        warn_count: 0,
+                    };
+                    self.procedures.insert(*procedure_id, tp.to_context_entry());
+                    self.skill_book.procedures.insert(*procedure_id, tp);
+                }
+            }
+            Some(EventDetail::WorkingMemoryUpdated {
+                update,
+                trigger_event_id,
+            }) => {
+                let eid = trigger_event_id.unwrap_or(record.id);
+                self.working_memory.apply_update(
+                    update,
+                    eid,
+                    &record.audience,
+                    record.taint,
+                    record.timestamp_ms,
                 );
             }
-        }
-        Some(EventDetail::ProcedureUpdated {
-            procedure_id,
-            name,
-            steps,
-            required_cap_ids,
-            capability_schema_hash,
-            domain,
-            state_code,
-            reason,
-        }) => {
-            let parsed_state = ProcedureLifecycleState::from_code(*state_code)
-                .unwrap_or(ProcedureLifecycleState::Active);
-            if let Some(existing) = self.skill_book.procedures.get_mut(procedure_id) {
-                existing.state = parsed_state;
-                if reason.is_some() {
-                    existing.retired_reason = reason.clone();
-                }
-                if parsed_state == ProcedureLifecycleState::Retired
-                    && existing.retired_at_ms.is_none()
-                {
-                    existing.retired_at_ms = Some(record.timestamp_ms);
-                }
-                existing.updated_at_ms = record.timestamp_ms;
-                self.procedures
-                    .insert(*procedure_id, existing.to_context_entry());
-            } else {
-                let tp = TrackedProcedure {
-                    procedure_id: *procedure_id,
-                    name: name.clone(),
-                    steps: steps.clone(),
-                    required_cap_ids: required_cap_ids.clone(),
-                    capability_schema_hash: capability_schema_hash.clone(),
-                    domain: domain.clone(),
-                    places: Vec::new(),
-                    actors: Vec::new(),
-                    audience: record.audience.clone(),
-                    owner_signed: false,
-                    embedding: None,
-                    source_goal_id: None,
-                    source_event_ids: record.caused_by.clone(),
-                    taint: record.taint,
-                    state: parsed_state,
-                    retired_reason: reason.clone(),
-                    retired_at_ms: (parsed_state == ProcedureLifecycleState::Retired)
-                        .then_some(record.timestamp_ms),
-                    created_at_ms: record.timestamp_ms,
-                    updated_at_ms: record.timestamp_ms,
-                    alpha: 1.0,
-                    beta: 1.0,
-                    trial_count: 0,
-                    success_count: 0,
-                    cusum_baseline_p0: None,
-                    cusum_stat: 0.0,
-                    warn_count: 0,
-                };
-                self.procedures.insert(*procedure_id, tp.to_context_entry());
-                self.skill_book.procedures.insert(*procedure_id, tp);
-            }
-        }
-        Some(EventDetail::WorkingMemoryUpdated {
-            update,
-            trigger_event_id,
-        }) => {
-            let eid = trigger_event_id.unwrap_or(record.id);
-            self.working_memory.apply_update(
-                update,
-                eid,
-                &record.audience,
-                record.taint,
-                record.timestamp_ms,
-            );
-        }
-        _ => {}
+            _ => {}
         }
     }
 }

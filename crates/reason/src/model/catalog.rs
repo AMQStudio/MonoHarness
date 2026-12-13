@@ -118,7 +118,10 @@ pub fn register_custom(entry: CatalogEntry) {
 /// Named custom providers registered in this process, in registration order.
 #[must_use]
 pub fn custom_entries() -> Vec<&'static CatalogEntry> {
-    custom_registry().read().expect("custom registry lock").clone()
+    custom_registry()
+        .read()
+        .expect("custom registry lock")
+        .clone()
 }
 
 /// Built-in entries followed by registered custom providers.
@@ -150,10 +153,20 @@ pub fn custom_name_from_url(url: &str) -> String {
         .trim();
     let name: String = host
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
         .collect();
     let name = name.trim_matches('-').to_owned();
-    if name.is_empty() { "custom-provider".to_owned() } else { name }
+    if name.is_empty() {
+        "custom-provider".to_owned()
+    } else {
+        name
+    }
 }
 
 /// Builds a named custom provider entry (key-requiring unless `keyless`).

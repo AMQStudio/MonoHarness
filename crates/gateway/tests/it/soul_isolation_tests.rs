@@ -1470,7 +1470,10 @@ async fn hard_forget_scrubs_default_live_cold_souls_and_user_memory() {
         .expect("connect");
 
     let before_inv = client
-        .call("memory.inventory", json!({"scope": "person", "person_id": "per_alice"}))
+        .call(
+            "memory.inventory",
+            json!({"scope": "person", "person_id": "per_alice"}),
+        )
         .await
         .expect("inventory before");
     assert!(before_inv["events"].as_u64().unwrap_or(0) >= 4);
@@ -1486,7 +1489,10 @@ async fn hard_forget_scrubs_default_live_cold_souls_and_user_memory() {
     assert_eq!(forget_res["byte_scan_clean"], true);
 
     let after_inv = client
-        .call("memory.inventory", json!({"scope": "person", "person_id": "per_alice"}))
+        .call(
+            "memory.inventory",
+            json!({"scope": "person", "person_id": "per_alice"}),
+        )
         .await
         .expect("inventory after");
     assert_eq!(
@@ -1536,7 +1542,9 @@ async fn per_soul_settings_rbac_valve_and_reload_valve() {
     owner
         .souls_create(&json!({"soul_id": "bot-cfg", "idempotency_key": "cfg-1"}))
         .expect("create bot-cfg");
-    let rec = owner.souls_get(&json!({"soul_id": "bot-cfg"})).expect("get");
+    let rec = owner
+        .souls_get(&json!({"soul_id": "bot-cfg"}))
+        .expect("get");
     let epoch = rec["epoch"].as_u64().expect("epoch");
 
     let updated = owner
@@ -1596,7 +1604,12 @@ async fn per_soul_settings_rbac_valve_and_reload_valve() {
     assert_eq!(usage["budget"]["limit"], 12345);
 
     let new_cfg = owner.config_snapshot();
-    assert!(rt.handle().reload_valve(&new_cfg).await.expect("reload_valve"));
+    assert!(
+        rt.handle()
+            .reload_valve(&new_cfg)
+            .await
+            .expect("reload_valve")
+    );
     rt.shutdown().await;
 }
 
@@ -1650,7 +1663,10 @@ async fn admin_socket_parity_for_registered_non_default_soul() {
     );
 
     for (method, params) in [
-        ("commands.run", json!({"text": "/status", "soul_id": "bot-rpc"})),
+        (
+            "commands.run",
+            json!({"text": "/status", "soul_id": "bot-rpc"}),
+        ),
         ("capabilities.list", json!({"soul_id": "bot-rpc"})),
         ("plugins.list", json!({"soul_id": "bot-rpc"})),
         ("events.query", json!({"soul_id": "bot-rpc"})),

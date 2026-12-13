@@ -2149,20 +2149,19 @@ impl BodyRouter {
                 // `tg:dm:...` -> body declaring `tg:system`): preserves the target `effective_places`
                 // so multi-adapter setups (like WhatsApp + Door Guard) can initiate outbound DMs
                 // immediately after boot without a prior inbound message.
-                let namespace_match: Option<BodyConnection> =
-                    action.places.iter().find_map(|p| {
-                        let ns = p.as_str().split(':').next()?;
-                        let sys_place = format!("{ns}:system");
-                        let mut matches = providers.iter().filter(|conn| {
-                            conn.places.iter().any(|pl| pl.as_str() == sys_place)
-                        });
-                        let first = matches.next().cloned();
-                        if first.is_some() && matches.next().is_none() {
-                            first
-                        } else {
-                            None
-                        }
-                    });
+                let namespace_match: Option<BodyConnection> = action.places.iter().find_map(|p| {
+                    let ns = p.as_str().split(':').next()?;
+                    let sys_place = format!("{ns}:system");
+                    let mut matches = providers
+                        .iter()
+                        .filter(|conn| conn.places.iter().any(|pl| pl.as_str() == sys_place));
+                    let first = matches.next().cloned();
+                    if first.is_some() && matches.next().is_none() {
+                        first
+                    } else {
+                        None
+                    }
+                });
                 let bound_conn: Option<BodyConnection> =
                     if namespace_match.is_none() && providers.len() != 1 && soul_id.is_some() {
                         let mut bound_iter = providers

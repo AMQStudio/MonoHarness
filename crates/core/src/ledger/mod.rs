@@ -639,7 +639,14 @@ impl PerceptionLedger {
     where
         F: Fn(&ActorId) -> f64,
     {
-        self.build_source_cards_in_scope(participants, expectations, soul_id, None, &[], closeness_fn)
+        self.build_source_cards_in_scope(
+            participants,
+            expectations,
+            soul_id,
+            None,
+            &[],
+            closeness_fn,
+        )
     }
 
     /// Builds compact `source_cards` strictly filtered by `VisibleScope` (`Δ_NI = 0`) when provided.

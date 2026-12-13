@@ -106,11 +106,10 @@ pub fn load_core_config_from_str(
         }
     }
 
-    let config: CoreConfig =
-        serde_json::from_value(val).map_err(|e| ConfigLoadError::Parse {
-            path: source_path.map(|p| p.display().to_string()),
-            detail: e.to_string(),
-        })?;
+    let config: CoreConfig = serde_json::from_value(val).map_err(|e| ConfigLoadError::Parse {
+        path: source_path.map(|p| p.display().to_string()),
+        detail: e.to_string(),
+    })?;
     LoadedCoreConfig::from_config(config)
 }
 

@@ -466,10 +466,7 @@ fn k_corrob_taint_never_upgrades_and_conventions_discounted() {
             .len(),
         1
     );
-    assert!(
-        core.state().belief_book.beliefs[&echo2]
-            .is_uncorroborated_stranger_claim(2)
-    );
+    assert!(core.state().belief_book.beliefs[&echo2].is_uncorroborated_stranger_claim(2));
 
     // Distinct independent actors for a novel claim (`bob` + `carol`) meet `k_corrob = 2`,
     // while min-trust taint remains Untrusted (never laundered to Trusted).
@@ -1393,7 +1390,9 @@ fn sleep_fade_refuses_to_release_vectors_without_persisted_indexed_gist() {
     // Advance 31 days (> 720h, B < -3.29) WITHOUT creating any gist!
     let day_31 = 1_000 + 31 * 86_400_000;
     let due = core.next_due().unwrap_or(Time::from_millis(day_31));
-    let _ = core.step(Input::Tick, due.max(Time::from_millis(day_31)), &mut doors).unwrap();
+    let _ = core
+        .step(Input::Tick, due.max(Time::from_millis(day_31)), &mut doors)
+        .unwrap();
 
     // `ev1` MUST retain its vector in both CoreState and Store!
     assert!(
@@ -1401,7 +1400,10 @@ fn sleep_fade_refuses_to_release_vectors_without_persisted_indexed_gist() {
         "unconsolidated event vector must NOT be faded"
     );
     let tag = e1.tag.clone();
-    let store_hits = core.store().candidates_by_vector(&tag, &[1.0, 0.0, 0.0, 0.0], 5).unwrap();
+    let store_hits = core
+        .store()
+        .candidates_by_vector(&tag, &[1.0, 0.0, 0.0, 0.0], 5)
+        .unwrap();
     assert!(
         store_hits.iter().any(|(id, _)| *id == ev1),
         "unconsolidated event vector must NOT be deleted from store"

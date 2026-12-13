@@ -425,18 +425,23 @@ pub fn inventory_total_events(hot_conn: &Connection, shards_dir: &Path) -> Resul
     Ok(total)
 }
 
-fn count_matching_in_conn(conn: &Connection, actors: Option<&BTreeSet<ActorId>>) -> Result<u64, StoreError> {
+fn count_matching_in_conn(
+    conn: &Connection,
+    actors: Option<&BTreeSet<ActorId>>,
+) -> Result<u64, StoreError> {
     let prior_kind_code = i64::from(EventKind::ConfigLoaded.code());
     let mut stmt = conn
         .prepare("SELECT kind_code, actor, origin_actor FROM events")
         .map_err(map_sqlite_err)?;
-    let rows = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-        ))
-    }).map_err(map_sqlite_err)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(map_sqlite_err)?;
     let mut count = 0u64;
     for row in rows {
         let (kind_code, actor, origin) = row.map_err(map_sqlite_err)?;
@@ -459,7 +464,10 @@ fn count_matching_in_conn(conn: &Connection, actors: Option<&BTreeSet<ActorId>>)
 
 /// Distinct actor ids appearing as event actor or origin_actor across
 /// hot DB and sealed shards.
-pub fn list_store_actors(hot_conn: &Connection, shards_dir: &Path) -> Result<Vec<ActorId>, StoreError> {
+pub fn list_store_actors(
+    hot_conn: &Connection,
+    shards_dir: &Path,
+) -> Result<Vec<ActorId>, StoreError> {
     let mut actors = BTreeSet::new();
     collect_actors_in_conn(hot_conn, &mut actors)?;
     for shard in shards::list_shards(hot_conn)? {
@@ -469,13 +477,18 @@ pub fn list_store_actors(hot_conn: &Connection, shards_dir: &Path) -> Result<Vec
     Ok(actors.into_iter().collect())
 }
 
-fn collect_actors_in_conn(conn: &Connection, out: &mut BTreeSet<ActorId>) -> Result<(), StoreError> {
+fn collect_actors_in_conn(
+    conn: &Connection,
+    out: &mut BTreeSet<ActorId>,
+) -> Result<(), StoreError> {
     let mut stmt = conn
         .prepare("SELECT actor, origin_actor FROM events")
         .map_err(map_sqlite_err)?;
-    let rows = stmt.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    }).map_err(map_sqlite_err)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(map_sqlite_err)?;
     for row in rows {
         let (actor, origin) = row.map_err(map_sqlite_err)?;
         out.insert(ActorId::new(actor.as_str()));

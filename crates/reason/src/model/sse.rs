@@ -25,7 +25,10 @@ pub(crate) fn read_sse<R: Read>(
     let mut line = String::new();
     loop {
         line.clear();
-        let n = reader.by_ref().take(MAX_SSE_LINE_BYTES as u64).read_line(&mut line)?;
+        let n = reader
+            .by_ref()
+            .take(MAX_SSE_LINE_BYTES as u64)
+            .read_line(&mut line)?;
         if n == 0 {
             if !data.is_empty() {
                 on_data(&data);
@@ -108,7 +111,11 @@ impl<'a> ChatStreamFolder<'a> {
         {
             self.usage = Some(u.clone());
         }
-        if let Some(choice) = v.get("choices").and_then(Value::as_array).and_then(|c| c.first()) {
+        if let Some(choice) = v
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|c| c.first())
+        {
             if let Some(delta) = choice.get("delta") {
                 if let Some(t) = delta.get("content").and_then(Value::as_str)
                     && !t.is_empty()
@@ -295,7 +302,11 @@ impl<'a> GenerateContentStreamFolder<'a> {
         {
             self.usage_metadata = Some(u.clone());
         }
-        if let Some(cand) = v.get("candidates").and_then(Value::as_array).and_then(|c| c.first()) {
+        if let Some(cand) = v
+            .get("candidates")
+            .and_then(Value::as_array)
+            .and_then(|c| c.first())
+        {
             if let Some(parts) = cand
                 .get("content")
                 .and_then(|c| c.get("parts"))

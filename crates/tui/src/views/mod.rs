@@ -907,7 +907,9 @@ impl GovState {
                 } else {
                     self.marketplace.installing_id = Some(text.clone());
                     self.marketplace.status_message = Some(format!("Installing '{text}'..."));
-                    vec![AppAction::Gov(marketplace::install_request(&text, false, true))]
+                    vec![AppAction::Gov(marketplace::install_request(
+                        &text, false, true,
+                    ))]
                 }
             }
         };

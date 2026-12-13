@@ -5,8 +5,8 @@ use std::path::Path;
 use monoharness_conformance::{run_body_conformance, run_core_conformance};
 use monoharness_core::{EventRecord, ReplayMode, Store};
 use monoharness_gateway::governance::{
-    EventFilter, JobCtl, explain_decision, filter_events, inspector_trace_events,
-    parse_event_kind, policy_report, replay_events,
+    EventFilter, JobCtl, explain_decision, filter_events, inspector_trace_events, parse_event_kind,
+    policy_report, replay_events,
 };
 use monoharness_store::{SegmentedStore, StoreConfig};
 use serde_json::json;
@@ -254,10 +254,7 @@ pub(crate) fn cmd_inspector(
         writeln!(
             out,
             "valve_mode={} symcc_status={:?} solver={} counterexamples={}",
-            report.valve_mode,
-            proof.status,
-            proof.solver,
-            proof.counterexamples
+            report.valve_mode, proof.status, proof.solver, proof.counterexamples
         )
         .map_err(|e| e.to_string())?;
         let t = report.rule_toggles;

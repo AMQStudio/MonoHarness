@@ -1,29 +1,24 @@
 //! Receipt and action-cancellation turn execution and expectation reconciliation.
 
-
 use monoharness_protocol::{
-    ActionId, ActorId, Audience, ExpectKind, OpaquePayload, OriginActor,
-    PlaceId, ReceiptOutcome, Taint, TerminationReason, Time,
+    ActionId, ActorId, Audience, ExpectKind, OpaquePayload, OriginActor, PlaceId, ReceiptOutcome,
+    Taint, TerminationReason, Time,
 };
 
 use crate::event::{
-    EventDetail, EventKind, EventRecord, ExpectationLifecycleState,
-    NumericFeatures,
+    EventDetail, EventKind, EventRecord, ExpectationLifecycleState, NumericFeatures,
 };
 use crate::ports::{Doors, Store};
 use crate::working_memory::extract_working_memory_update_from_receipt;
 use crate::{Core, CoreError, Effect};
 
 use super::context_emit::{
-    append_and_apply, wake_reasoning_for_event_with_extra,
-    wake_reasoning_for_expectation,
+    append_and_apply, wake_reasoning_for_event_with_extra, wake_reasoning_for_expectation,
 };
 use super::sleep_and_beliefs::flush_recalibration_if_pending;
 
 const DEFAULT_PROMISE_RETRY_MAX: u32 = 3;
 const DEFAULT_PROMISE_RETRY_BASE_MS: u64 = 1_000;
-
-
 
 use super::wake::flush_deferred_dependents;
 
@@ -107,8 +102,16 @@ pub(super) fn handle_receipt_input<S: Store>(
     };
 
     let receipt_payload_text = match (
-        receipt.reason_code.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-        receipt.detail.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        receipt
+            .reason_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        receipt
+            .detail
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
     ) {
         (Some(code), Some(det)) => Some(format!("{code}: {det}")),
         (Some(code), None) => Some(code.to_owned()),
@@ -178,13 +181,7 @@ pub(super) fn handle_receipt_input<S: Store>(
     append_and_apply(core, verdict)?;
     maybe_record_working_memory_from_receipt(core, &stored, &receipt, cause_id, now)?;
     if core.state().recalibration_pending {
-        flush_recalibration_if_pending(
-            core,
-            &stored,
-            "capability_receipt_change",
-            now,
-            doors,
-        )?;
+        flush_recalibration_if_pending(core, &stored, "capability_receipt_change", now, doors)?;
     }
     let mut effects = handle_receipt_expectations(core, &stored, &receipt, now, doors)?;
 
@@ -205,8 +202,7 @@ pub(super) fn handle_receipt_input<S: Store>(
         ReceiptOutcome::Failed => !non_fault && receipt_payload_text.is_some(),
         ReceiptOutcome::Held | ReceiptOutcome::Unknown => false,
     };
-    if effects.is_empty() && cause_id.is_some() && is_non_comm_tool && has_actionable_feedback
-    {
+    if effects.is_empty() && cause_id.is_some() && is_non_comm_tool && has_actionable_feedback {
         let mut wake_trigger = stored.clone();
         if let Some(action_eid) = cause_id
             && let Ok(Some(action_ev)) = core.store().get(action_eid)
@@ -223,13 +219,8 @@ pub(super) fn handle_receipt_input<S: Store>(
         if let Some(cid) = cause_id {
             extra_ids.push(cid);
         }
-        let mut follow_up = wake_reasoning_for_event_with_extra(
-            core,
-            &wake_trigger,
-            &extra_ids,
-            now,
-            doors,
-        )?;
+        let mut follow_up =
+            wake_reasoning_for_event_with_extra(core, &wake_trigger, &extra_ids, now, doors)?;
         effects.append(&mut follow_up);
     }
 
@@ -606,8 +597,8 @@ fn handle_receipt_expectations<S: Store>(
                 && exp.retry_count < DEFAULT_PROMISE_RETRY_MAX
             {
                 let next_count = exp.retry_count + 1;
-                let delay_ms = DEFAULT_PROMISE_RETRY_BASE_MS
-                    .saturating_mul(1u64 << (next_count - 1).min(20));
+                let delay_ms =
+                    DEFAULT_PROMISE_RETRY_BASE_MS.saturating_mul(1u64 << (next_count - 1).min(20));
                 let next_retry_at_ms = now.saturating_add_ms(delay_ms);
                 let retry_rec = EventRecord::derived_from(
                     stored_receipt,
@@ -703,9 +694,7 @@ fn maybe_record_working_memory_from_receipt<S: Store>(
             .iter()
             .filter_map(|&cid| core.store().get(cid).ok().flatten())
             .find(|rec| {
-                rec.kind == EventKind::Percept
-                    && rec.actor != soul_id
-                    && !rec.payload.is_empty()
+                rec.kind == EventKind::Percept && rec.actor != soul_id && !rec.payload.is_empty()
             })
             .and_then(|rec| {
                 let s = String::from_utf8_lossy(rec.payload.as_bytes())
@@ -757,5 +746,3 @@ fn maybe_record_working_memory_from_receipt<S: Store>(
     append_and_apply(core, wm_ev)?;
     Ok(())
 }
-
-

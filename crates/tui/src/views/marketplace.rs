@@ -41,12 +41,20 @@ pub struct MarketplaceView {
 
 #[must_use]
 pub fn catalog_request() -> GovRequest {
-    GovRequest::new(GovTag::MarketplaceCatalog, "marketplace.catalog", &json!({}))
+    GovRequest::new(
+        GovTag::MarketplaceCatalog,
+        "marketplace.catalog",
+        &json!({}),
+    )
 }
 
 #[must_use]
 pub fn info_request(id: &str) -> GovRequest {
-    GovRequest::new(GovTag::MarketplaceInfo, "marketplace.info", &json!({ "id": id }))
+    GovRequest::new(
+        GovTag::MarketplaceInfo,
+        "marketplace.info",
+        &json!({ "id": id }),
+    )
 }
 
 #[must_use]
@@ -192,7 +200,9 @@ impl MarketplaceView {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         self.status_message = Some(if needs_setup {
-            format!("Installed '{id}' ({version}) at {path} — configure secrets/pairing in /settings")
+            format!(
+                "Installed '{id}' ({version}) at {path} — configure secrets/pairing in /settings"
+            )
         } else {
             format!("Installed & enabled '{id}' ({version}) at {path}")
         });
@@ -304,8 +314,9 @@ impl MarketplaceView {
             rows,
             selected: (!self.items.is_empty()).then_some(self.nav.selected),
             offset: self.nav.offset,
-            footer: "Enter/i: install  b: build source  d: info  g: GitHub repo  r: refresh  Esc: close"
-                .to_owned(),
+            footer:
+                "Enter/i: install  b: build source  d: info  g: GitHub repo  r: refresh  Esc: close"
+                    .to_owned(),
             empty: if self.loaded {
                 "No marketplace plugins returned by gateway.".to_owned()
             } else {

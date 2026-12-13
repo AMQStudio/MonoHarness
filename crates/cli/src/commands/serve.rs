@@ -68,10 +68,7 @@ fn select_plugins(
         .collect())
 }
 
-async fn wait_for_shutdown(
-    exit_after_ms: Option<u64>,
-    shutdown_rx: Option<oneshot::Receiver<()>>,
-) {
+async fn wait_for_shutdown(exit_after_ms: Option<u64>, shutdown_rx: Option<oneshot::Receiver<()>>) {
     let ctrl_c = tokio::signal::ctrl_c();
 
     #[cfg(unix)]

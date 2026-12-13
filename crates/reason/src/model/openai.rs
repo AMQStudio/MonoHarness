@@ -127,7 +127,11 @@ pub fn supported_efforts_for_model(
     if supports_reasoning == Some(false) {
         return Vec::new();
     }
-    vec![ReasoningEffort::Low, ReasoningEffort::Medium, ReasoningEffort::High]
+    vec![
+        ReasoningEffort::Low,
+        ReasoningEffort::Medium,
+        ReasoningEffort::High,
+    ]
 }
 
 /// Protocol headers that extra headers must never override (`model-providers` spec).
@@ -669,7 +673,10 @@ impl OpenAiModelProvider {
             }
             if stream.is_some() {
                 obj.insert("stream".to_owned(), json!(true));
-                obj.insert("stream_options".to_owned(), json!({ "include_usage": true }));
+                obj.insert(
+                    "stream_options".to_owned(),
+                    json!({ "include_usage": true }),
+                );
             }
             obj.insert(limit_param.to_owned(), json!(effective_limit));
             if let Some(temp) = request.temperature {
@@ -786,10 +793,9 @@ impl OpenAiModelProvider {
                             emitted_text = folded.emitted_text;
                             match read {
                                 Ok(()) => Ok(folded.envelope.to_string()),
-                                Err(e) => Err((
-                                    e.kind() == std::io::ErrorKind::TimedOut,
-                                    e.to_string(),
-                                )),
+                                Err(e) => {
+                                    Err((e.kind() == std::io::ErrorKind::TimedOut, e.to_string()))
+                                }
                             }
                         }
                         _ => resp.text().map_err(|e| (e.is_timeout(), e.to_string())),
@@ -1128,9 +1134,7 @@ fn strip_markdown_json_fence(raw: &str) -> String {
     let Some(rest) = trimmed.strip_prefix("```") else {
         return raw.to_owned();
     };
-    let after_lang = rest
-        .find('\n')
-        .map_or(rest, |idx| &rest[idx + 1..]);
+    let after_lang = rest.find('\n').map_or(rest, |idx| &rest[idx + 1..]);
     let Some(inner) = after_lang.trim_end().strip_suffix("```") else {
         return raw.to_owned();
     };
@@ -1178,7 +1182,10 @@ fn apply_compat_level(
                 .and_then(Value::as_str)
                 == Some("json_schema")
         {
-            obj.insert("response_format".to_owned(), json!({ "type": "json_object" }));
+            obj.insert(
+                "response_format".to_owned(),
+                json!({ "type": "json_object" }),
+            );
             changed = true;
         }
         if level >= 3 {
@@ -1366,10 +1373,16 @@ mod tests {
                     );
                     let _ = stream.write_all(resp.as_bytes());
                 } else {
-                    assert!(parsed.get("max_tokens").is_some(), "expected max_tokens fallback: {parsed}");
+                    assert!(
+                        parsed.get("max_tokens").is_some(),
+                        "expected max_tokens fallback: {parsed}"
+                    );
                     assert_eq!(parsed["response_format"]["type"], "json_object");
                     let sys = parsed["messages"][0]["content"].as_str().unwrap_or("");
-                    assert!(sys.contains("[OUTPUT_SCHEMA]"), "expected prompt schema injection: {sys}");
+                    assert!(
+                        sys.contains("[OUTPUT_SCHEMA]"),
+                        "expected prompt schema injection: {sys}"
+                    );
                     // Also verify fenced JSON unwrapping at compat level >= 2.
                     let ok = r#"{"model":"test-model","choices":[{"message":{"content":"```json\n{\"acts\":[]}\n```"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#;
                     let resp = format!(
@@ -1400,7 +1413,9 @@ mod tests {
         assert_eq!(req_count.load(Ordering::SeqCst), 3);
 
         // Second call uses latched compat level 2 immediately (1 HTTP request, zero 400s!).
-        let ok2 = provider.invoke(&req1).expect("latched compat succeeds on first try");
+        let ok2 = provider
+            .invoke(&req1)
+            .expect("latched compat succeeds on first try");
         assert!(ok2.raw_text.contains("acts"));
         assert_eq!(req_count.load(Ordering::SeqCst), 4);
 
@@ -1473,7 +1488,10 @@ mod tests {
                     let _ = stream.write_all(resp.as_bytes());
                 } else {
                     let sys = parsed["messages"][0]["content"].as_str().unwrap_or("");
-                    assert!(sys.contains("[OUTPUT_SCHEMA]"), "stage 3 must preserve [OUTPUT_SCHEMA]");
+                    assert!(
+                        sys.contains("[OUTPUT_SCHEMA]"),
+                        "stage 3 must preserve [OUTPUT_SCHEMA]"
+                    );
                     let ok = r#"{"model":"test-model","choices":[{"message":{"content":"{\"acts\":[]}"},"finish_reason":"stop"}]}"#;
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ok}",
@@ -1515,14 +1533,22 @@ mod tests {
         let custom = vec!["off".to_owned(), "high".to_owned(), "max".to_owned()];
         assert_eq!(
             supported_efforts_for_model(Some(&custom), Some(true)),
-            vec![ReasoningEffort::Off, ReasoningEffort::High, ReasoningEffort::Max]
+            vec![
+                ReasoningEffort::Off,
+                ReasoningEffort::High,
+                ReasoningEffort::Max
+            ]
         );
         // Explicit supports_reasoning = false returns empty.
         assert!(supported_efforts_for_model(None, Some(false)).is_empty());
         // Unknown / offline model gets conservative standard subset (never guesses xhigh/max).
         assert_eq!(
             supported_efforts_for_model(None, None),
-            vec![ReasoningEffort::Low, ReasoningEffort::Medium, ReasoningEffort::High]
+            vec![
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High
+            ]
         );
     }
 }

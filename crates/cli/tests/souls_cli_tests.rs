@@ -120,10 +120,7 @@ fn cli_souls_delegations_and_user_memory_lifecycle_with_json() {
         ]),
         "souls grant",
     );
-    let gid = grant["grant_id"]
-        .as_str()
-        .expect("grant_id")
-        .to_owned();
+    let gid = grant["grant_id"].as_str().expect("grant_id").to_owned();
     let revoked = parse_json(
         &run_bin(&["--config", cfg_s, "--json", "souls", "revoke", &gid]),
         "souls revoke",

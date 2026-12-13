@@ -5,17 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use monoharness_protocol::{
     ActionId, ActorFacts, ActorId, AttachmentHandle, Audience, BodyId, BodyStatus,
     CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash, ChannelId,
-    DeclassToken, EmbeddingTag, EventId, ModalitySlot, OpaquePayload, OriginActor,
-    OwnerSigned, PlaceId, Receipt, ReceiptOutcome, TaggedEmbedding, TerminationReason, Time,
+    DeclassToken, EmbeddingTag, EventId, ModalitySlot, OpaquePayload, OriginActor, OwnerSigned,
+    PlaceId, Receipt, ReceiptOutcome, TaggedEmbedding, TerminationReason, Time,
 };
 
-use crate::state::{
-    ActorFactsEntry, CoreState, InFlightAction,
-    PendingApprovalEntry,
-};
 use crate::activation::ActivationTrace;
 use crate::event::{
-    BinReader, BinWriter, EventFormatError, EventRecord, decode_opt_sensed_effect, decode_taint, encode_opt_sensed_effect, encode_taint,
+    BinReader, BinWriter, EventFormatError, EventRecord, decode_opt_sensed_effect, decode_taint,
+    encode_opt_sensed_effect, encode_taint,
 };
 use crate::expectations::ExpectationBook;
 use crate::gate::{
@@ -23,7 +20,7 @@ use crate::gate::{
     PromiseSummary,
 };
 use crate::recall::{ImportanceInputs, MemoryBasis, MemoryEntry};
-
+use crate::state::{ActorFactsEntry, CoreState, InFlightAction, PendingApprovalEntry};
 
 pub(super) struct DecodedCoreMaps {
     pub(super) identity: Option<OwnerSigned<OpaquePayload>>,
@@ -116,7 +113,12 @@ pub(super) fn encode_core_maps(w: &mut BinWriter, state: &CoreState) {
         }
         w.opt_f32(receipt.progress);
         w.opt_u64(receipt.delivered_units);
-        w.opt_str(receipt.h_act.as_ref().map(monoharness_protocol::HAct::as_str));
+        w.opt_str(
+            receipt
+                .h_act
+                .as_ref()
+                .map(monoharness_protocol::HAct::as_str),
+        );
         w.u64(receipt.timestamp_ms.as_millis());
     }
 
@@ -175,7 +177,6 @@ pub(super) fn encode_core_maps(w: &mut BinWriter, state: &CoreState) {
             w.u8(u8::from(is_soul));
         }
     }
-
 }
 
 pub(super) fn decode_core_maps(r: &mut BinReader<'_>) -> Result<DecodedCoreMaps, EventFormatError> {
@@ -454,7 +455,6 @@ pub(super) fn encode_core_tail(w: &mut BinWriter, state: &CoreState) {
     encode_logged_declass_tokens(w, &state.logged_declass_tokens);
     state.expectation_book.encode(w);
     encode_capability_descriptors(w, &state.capability_descriptors);
-
 }
 
 pub(super) fn decode_core_tail(
@@ -667,7 +667,9 @@ pub(super) fn encode_activation_trace(w: &mut BinWriter, tr: &ActivationTrace) {
     w.u64(tr.last_ms.as_millis());
 }
 
-pub(super) fn decode_activation_trace(r: &mut BinReader<'_>) -> Result<ActivationTrace, EventFormatError> {
+pub(super) fn decode_activation_trace(
+    r: &mut BinReader<'_>,
+) -> Result<ActivationTrace, EventFormatError> {
     Ok(ActivationTrace {
         count: r.u64()?,
         first_ms: Time::from_millis(r.u64()?),
@@ -719,7 +721,9 @@ pub(super) fn decode_tagged_embeddings(
     Ok(out)
 }
 
-pub(super) fn decode_tagged_embedding(r: &mut BinReader<'_>) -> Result<TaggedEmbedding, EventFormatError> {
+pub(super) fn decode_tagged_embedding(
+    r: &mut BinReader<'_>,
+) -> Result<TaggedEmbedding, EventFormatError> {
     let embed_model_ver = r.string()?;
     let dim_d = r.u32()?;
     let prompt_regime_id = r.string()?;
@@ -1099,7 +1103,9 @@ pub(super) fn encode_declass_tokens(w: &mut BinWriter, tokens: &[DeclassToken]) 
     }
 }
 
-pub(super) fn decode_declass_tokens(r: &mut BinReader<'_>) -> Result<Vec<DeclassToken>, EventFormatError> {
+pub(super) fn decode_declass_tokens(
+    r: &mut BinReader<'_>,
+) -> Result<Vec<DeclassToken>, EventFormatError> {
     let len = r.u32()? as usize;
     let mut out = Vec::with_capacity(len.min(1024));
     for _ in 0..len {

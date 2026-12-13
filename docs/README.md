@@ -12,6 +12,8 @@ This in-repo `docs/` directory holds only the **normative technical contracts** 
 
 | Document | Scope |
 |---|---|
+| [`memory-architecture.md`](memory-architecture.md) | Memory v4 hybrid recall (bounded Petrov recency + cosine + BM25 RRF, `[YYYY-MM-DD] actor: text`, gated vector fade, `memory.recall`), event-sourced `[WORKING_MEMORY]`, capability-triggered `[CAPABILITY_DISCIPLINE]`, and lossless technical sleep compaction. |
+| [`multi-soul.md`](multi-soul.md) | Multi-soul single-process isolation, per-soul differing model pins & `config.apply` refresh, full per-soul config/RBAC/Valve/plugins, complete `hard_forget` across all souls + `UserMemoryStore`, Admin Socket parity, TUI `/marketplace`, and CLI `souls` / `delegations` / `user-memory`. |
 | [`waist2.md`](waist2.md) | Waist-2 (`monoharness.body.v1`) JSON-RPC 2.0 NDJSON protocol, 12 methods, dynamic place ownership, attachments (`<= 256 KiB` inline + `blob/put\|get`), error codes, and Rust/TS/Python SDK examples. |
 | [`messaging-bodies.md`](messaging-bodies.md) | Practical integration guide for WhatsApp, Telegram, and external chat bridges (`PlaceId`/`ActorId` conventions, `VisibleScope` audience rules, dynamic place routing, UX hygiene, `monoharness.toml`, and `monoharness serve`). |
 | [`valve.md`](valve.md) | Cedar + `cedar-policy-symcc` (`cvc5`) policy Valve, Absolute Lines 1 & 2, Four Doors & First-and-Last ordering, `R_0..R_3` `PendingApproval`, `H_act`, taint quarantine, and DST quiet hours. |
