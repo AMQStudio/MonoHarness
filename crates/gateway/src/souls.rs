@@ -144,9 +144,7 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
         let model_part = rest.split(':').next().unwrap_or("");
         !model_part.is_empty() && model_part != "." && model_part != ".."
     };
-    let tz_ok = |s: &str| {
-        wellformed(s, 64, "/_+-") && jiff::tz::TimeZone::get(s.trim()).is_ok()
-    };
+    let tz_ok = |s: &str| wellformed(s, 64, "/_+-") && jiff::tz::TimeZone::get(s.trim()).is_ok();
     let soul_section_ok = |map: &serde_json::Map<String, Value>| {
         map.iter().all(|(k, val)| match (k.as_str(), val) {
             ("name", Value::Null) => true,
@@ -169,24 +167,26 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
                 no_ctrl_or_traversal(s, 128) && wellformed(s, 128, "._/-:")
             }
             ("provider_options", Value::Null) => true,
-            ("provider_options", Value::Object(po)) => po.iter().all(|(pk, pv)| match (pk.as_str(), pv) {
-                ("base_url", Value::Null) => true,
-                ("base_url", Value::String(s)) => {
-                    no_ctrl_or_traversal(s, 512)
-                        && (s.starts_with("https://") || s.starts_with("http://"))
-                }
-                ("dialect", Value::Null) => true,
-                ("dialect", Value::String(s)) => s == "openai_chat" || s == "messages_api",
-                _ => false,
-            }),
+            ("provider_options", Value::Object(po)) => {
+                po.iter().all(|(pk, pv)| match (pk.as_str(), pv) {
+                    ("base_url", Value::Null) => true,
+                    ("base_url", Value::String(s)) => {
+                        no_ctrl_or_traversal(s, 512)
+                            && (s.starts_with("https://") || s.starts_with("http://"))
+                    }
+                    ("dialect", Value::Null) => true,
+                    ("dialect", Value::String(s)) => s == "openai_chat" || s == "messages_api",
+                    _ => false,
+                })
+            }
             ("daily_token_budget", Value::Null) => true,
             ("daily_token_budget", Value::Number(n)) => n.as_u64().is_some(),
             ("max_output_tokens", Value::Null) => true,
             ("max_output_tokens", Value::Number(n)) => n.as_u64().is_some_and(|v| v > 0),
             ("temperature", Value::Null) => true,
-            ("temperature", Value::Number(n)) => {
-                n.as_f64().is_some_and(|f| f.is_finite() && (0.0..=2.0).contains(&f))
-            }
+            ("temperature", Value::Number(n)) => n
+                .as_f64()
+                .is_some_and(|f| f.is_finite() && (0.0..=2.0).contains(&f)),
             ("reasoning_effort", Value::Null) => true,
             ("reasoning_effort", Value::String(s)) => matches!(
                 s.as_str(),
@@ -222,7 +222,8 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
                 wellformed(pk, 128, "._/-:")
                     && (pv.is_null()
                         || pv.as_object().is_some_and(|po| {
-                            po.keys().all(|k| k == "input_per_mtok" || k == "output_per_mtok")
+                            po.keys()
+                                .all(|k| k == "input_per_mtok" || k == "output_per_mtok")
                                 && po.values().all(|v| v.as_f64().is_some_and(|f| f >= 0.0))
                         }))
             }),
@@ -279,14 +280,8 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
                 n.as_u64().is_some_and(|v| (1..=1_000).contains(&v))
             }
             (
-                "guest_access"
-                | "cedar_abac"
-                | "line2_scope"
-                | "taint_blocking"
-                | "pending_approval"
-                | "budget_guard"
-                | "chain_brake"
-                | "quiet_hours"
+                "guest_access" | "cedar_abac" | "line2_scope" | "taint_blocking"
+                | "pending_approval" | "budget_guard" | "chain_brake" | "quiet_hours"
                 | "proactive_cap",
                 Value::Bool(_),
             ) => true,
@@ -321,15 +316,26 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
                                 }
                                 ("command" | "socket_path", Value::Null) => true,
                                 ("command" | "socket_path", Value::String(s)) => {
-                                    !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)
+                                    !s.is_empty()
+                                        && s.len() <= 512
+                                        && !s.chars().any(char::is_control)
                                 }
-                                ("args" | "dependencies" | "optional_dependencies" | "env_allowlist", Value::Array(items)) => {
+                                (
+                                    "args"
+                                    | "dependencies"
+                                    | "optional_dependencies"
+                                    | "env_allowlist",
+                                    Value::Array(items),
+                                ) => {
                                     items.len() <= 64
                                         && items.iter().all(|i| {
-                                            i.as_str().is_some_and(|s| !s.chars().any(char::is_control))
+                                            i.as_str()
+                                                .is_some_and(|s| !s.chars().any(char::is_control))
                                         })
                                 }
-                                ("permissions" | "settings", Value::Null | Value::Object(_)) => true,
+                                ("permissions" | "settings", Value::Null | Value::Object(_)) => {
+                                    true
+                                }
                                 _ => false,
                             })
                         }))
@@ -2465,8 +2471,7 @@ mod tests {
             "<redacted>"
         );
         assert_eq!(
-            settings_patch_ok["config"]["model"]["model"],
-            "gpt-4o",
+            settings_patch_ok["config"]["model"]["model"], "gpt-4o",
             "merge patch must preserve model when updating soul/valve/plugins"
         );
 

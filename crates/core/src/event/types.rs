@@ -3,10 +3,10 @@
 use core::fmt;
 
 use monoharness_protocol::{
-    ActionId, ActorId, AttachmentHandle, Audience, BodyId, BodyStatus, CapabilityDescriptor, CapabilityId, CapabilitySchemaHash, ChannelId, CorrelationId,
-    DeclassToken, DomainId, EventId, ExpectKind, FModal, HAct,
-    OpaquePayload, OrientScore, OriginActor, OwnerSigned, PlaceId, PromiseMeta, ReceiptOutcome, RecurrenceSpec, TaggedEmbedding, Taint, TerminationReason,
-    Time,
+    ActionId, ActorId, AttachmentHandle, Audience, BodyId, BodyStatus, CapabilityDescriptor,
+    CapabilityId, CapabilitySchemaHash, ChannelId, CorrelationId, DeclassToken, DomainId, EventId,
+    ExpectKind, FModal, HAct, OpaquePayload, OrientScore, OriginActor, OwnerSigned, PlaceId,
+    PromiseMeta, ReceiptOutcome, RecurrenceSpec, TaggedEmbedding, Taint, TerminationReason, Time,
 };
 use serde::{Deserialize, Serialize};
 
@@ -867,4 +867,3 @@ pub struct EventRecord {
     pub attachments: Vec<AttachmentHandle>,
     pub detail: Option<EventDetail>,
 }
-

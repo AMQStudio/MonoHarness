@@ -6,8 +6,8 @@ mod core;
 mod tail;
 
 pub(crate) use core::{
-    decode_actor_facts, decode_identity_payload, encode_actor_facts_from_msg,
-    encode_body_status, encode_identity_payload, parse_body_status,
+    decode_actor_facts, decode_identity_payload, encode_actor_facts_from_msg, encode_body_status,
+    encode_identity_payload, parse_body_status,
 };
 
 use monoharness_protocol::Time;
@@ -54,7 +54,6 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoreState, EventFormatError> {
     let epoch = r.u64()?;
     let next_action_seq = r.u64()?;
     let last_timestamp_ms = r.opt_u64()?.map(Time::from_millis);
-
 
     let core_maps = core::decode_core_maps(&mut r)?;
     let core_tail = core::decode_core_tail(&mut r, version)?;

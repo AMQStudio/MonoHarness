@@ -149,8 +149,7 @@ impl CoreState {
                         );
                         if !non_fault {
                             self.reliability_beta += 1.0;
-                            let detail_snippet =
-                                String::from_utf8_lossy(record.payload.as_bytes());
+                            let detail_snippet = String::from_utf8_lossy(record.payload.as_bytes());
                             let trimmed = detail_snippet.trim();
                             if !trimmed.is_empty() {
                                 let capped: String = trimmed.chars().take(240).collect();
@@ -200,30 +199,30 @@ impl CoreState {
 
     pub(super) fn apply_expectation_opened_event(&mut self, record: &EventRecord) {
         match &record.detail {
-        Some(EventDetail::ExpectationOpened {
-            expectation_id,
-            target_event_id,
-            kind: ExpectKind::Wait,
-            place,
-            sender,
-            medium,
-            due_ms,
-            ..
-        }) => {
-            self.open_waits.insert(
-                *expectation_id,
-                OpenWait {
-                    expectation_id: *expectation_id,
-                    target_event_id: *target_event_id,
-                    place: place.clone(),
-                    sender: sender.clone(),
-                    medium: medium.clone(),
-                    audience: record.audience.clone(),
-                    opened_at_ms: record.timestamp_ms,
-                    due_ms: *due_ms,
-                },
-            );
-        }
+            Some(EventDetail::ExpectationOpened {
+                expectation_id,
+                target_event_id,
+                kind: ExpectKind::Wait,
+                place,
+                sender,
+                medium,
+                due_ms,
+                ..
+            }) => {
+                self.open_waits.insert(
+                    *expectation_id,
+                    OpenWait {
+                        expectation_id: *expectation_id,
+                        target_event_id: *target_event_id,
+                        place: place.clone(),
+                        sender: sender.clone(),
+                        medium: medium.clone(),
+                        audience: record.audience.clone(),
+                        opened_at_ms: record.timestamp_ms,
+                        due_ms: *due_ms,
+                    },
+                );
+            }
             Some(EventDetail::ExpectationRecordOpened { .. }) => {
                 self.apply_expectation_record_opened(record);
             }
@@ -233,39 +232,39 @@ impl CoreState {
 
     fn apply_expectation_record_opened(&mut self, record: &EventRecord) {
         if let Some(EventDetail::ExpectationRecordOpened {
-        expectation_id,
-        origin_event_id,
-        target_event_id,
-        kind,
-        places,
-        people,
-        domain,
-        condition,
-        condition_embeddings,
-        due_ms,
-        expiry_ms,
-        recurrence,
-        promise_meta,
-        urgency_weight,
-        action_id,
-        capability_id,
-        channel,
-        lat_min_ms,
-        lat_max_ms,
-        delta_pred,
-        sigma_channel,
-        correlation_id,
-        declared_sensor,
-        act_embeddings,
-        expected_reply_embeddings,
-        is_judged_silence,
-        silence_propensity,
-        silence_sender,
-        stakes,
-        medium,
-        about_ids,
-        accept_done_receipt,
-        expected_latency_ms,
+            expectation_id,
+            origin_event_id,
+            target_event_id,
+            kind,
+            places,
+            people,
+            domain,
+            condition,
+            condition_embeddings,
+            due_ms,
+            expiry_ms,
+            recurrence,
+            promise_meta,
+            urgency_weight,
+            action_id,
+            capability_id,
+            channel,
+            lat_min_ms,
+            lat_max_ms,
+            delta_pred,
+            sigma_channel,
+            correlation_id,
+            declared_sensor,
+            act_embeddings,
+            expected_reply_embeddings,
+            is_judged_silence,
+            silence_propensity,
+            silence_sender,
+            stakes,
+            medium,
+            about_ids,
+            accept_done_receipt,
+            expected_latency_ms,
         }) = &record.detail
         {
             let effect_spec = if *kind == ExpectKind::Effect {
@@ -369,104 +368,104 @@ impl CoreState {
             Some(EventDetail::ExpectationTransition { .. }) => {
                 self.apply_expectation_transition(record);
             }
-        Some(EventDetail::ExpectationRevised {
-            expectation_id,
-            new_version,
-            condition,
-            due_ms,
-            expiry_ms,
-            places,
-            people,
-            domain,
-            ..
-        }) => {
-            if let Some(exp) = self.expectation_book.expectations.get_mut(expectation_id) {
-                exp.version = *new_version;
-                exp.updated_at_ms = record.timestamp_ms;
-                if let Some(cond) = condition {
-                    exp.condition = cond.clone();
-                }
-                if let Some(due) = due_ms {
-                    exp.due_ms = *due;
-                    exp.due_woken = false;
-                    exp.is_overdue = *due <= record.timestamp_ms;
-                }
-                if let Some(expiry) = expiry_ms {
-                    exp.expiry_ms = *expiry;
-                }
-                if !places.is_empty() {
-                    exp.places = places.clone();
-                }
-                if !people.is_empty() {
-                    exp.people = people.clone();
-                }
-                if domain.is_some() {
-                    exp.domain = domain.clone();
-                }
-            }
-            self.sync_expectation_entry(*expectation_id);
-        }
-        Some(EventDetail::ExpectationRetryScheduled {
-            expectation_id,
-            action_id,
-            retry_count,
-            next_retry_at_ms,
-        }) => {
-            if let Some(exp) = self.expectation_book.expectations.get_mut(expectation_id) {
-                exp.last_action_id = Some(action_id.clone());
-                exp.retry_count = *retry_count;
-                exp.next_retry_at_ms = Some(*next_retry_at_ms);
-                exp.updated_at_ms = record.timestamp_ms;
-            }
-        }
-        Some(EventDetail::MonitorFired {
-            expectation_id,
-            fired_at_ms,
-            next_due_ms,
-            coalesced,
-            skipped_slots,
-        }) => {
-            if let Some(exp) = self.expectation_book.expectations.get_mut(expectation_id) {
-                exp.due_ms = *next_due_ms;
-                exp.updated_at_ms = record.timestamp_ms;
-                let ms = exp.monitor_spec.get_or_insert_with(MonitorState::default);
-                if *coalesced || *skipped_slots == 0 {
-                    ms.last_fired_ms = Some(*fired_at_ms);
-                    if *coalesced {
-                        ms.catchup_fired_count = ms.catchup_fired_count.saturating_add(1);
+            Some(EventDetail::ExpectationRevised {
+                expectation_id,
+                new_version,
+                condition,
+                due_ms,
+                expiry_ms,
+                places,
+                people,
+                domain,
+                ..
+            }) => {
+                if let Some(exp) = self.expectation_book.expectations.get_mut(expectation_id) {
+                    exp.version = *new_version;
+                    exp.updated_at_ms = record.timestamp_ms;
+                    if let Some(cond) = condition {
+                        exp.condition = cond.clone();
+                    }
+                    if let Some(due) = due_ms {
+                        exp.due_ms = *due;
+                        exp.due_woken = false;
+                        exp.is_overdue = *due <= record.timestamp_ms;
+                    }
+                    if let Some(expiry) = expiry_ms {
+                        exp.expiry_ms = *expiry;
+                    }
+                    if !places.is_empty() {
+                        exp.places = places.clone();
+                    }
+                    if !people.is_empty() {
+                        exp.people = people.clone();
+                    }
+                    if domain.is_some() {
+                        exp.domain = domain.clone();
                     }
                 }
-                ms.skipped_slots = ms.skipped_slots.saturating_add(*skipped_slots);
+                self.sync_expectation_entry(*expectation_id);
             }
-            self.sync_expectation_entry(*expectation_id);
-        }
-        Some(EventDetail::ExpectationLinked {
-            expectation_id,
-            linked_event_id,
-            action_id,
-        }) => {
-            if let Some(exp) = self.expectation_book.expectations.get_mut(expectation_id) {
-                if !exp.goal_chain_ids.contains(linked_event_id) {
-                    exp.goal_chain_ids.push(*linked_event_id);
-                }
-                if let Some(aid) = action_id
-                    && !exp.linked_action_ids.contains(aid)
-                {
-                    exp.linked_action_ids.push(aid.clone());
+            Some(EventDetail::ExpectationRetryScheduled {
+                expectation_id,
+                action_id,
+                retry_count,
+                next_retry_at_ms,
+            }) => {
+                if let Some(exp) = self.expectation_book.expectations.get_mut(expectation_id) {
+                    exp.last_action_id = Some(action_id.clone());
+                    exp.retry_count = *retry_count;
+                    exp.next_retry_at_ms = Some(*next_retry_at_ms);
+                    exp.updated_at_ms = record.timestamp_ms;
                 }
             }
-        }
-        _ => {}
+            Some(EventDetail::MonitorFired {
+                expectation_id,
+                fired_at_ms,
+                next_due_ms,
+                coalesced,
+                skipped_slots,
+            }) => {
+                if let Some(exp) = self.expectation_book.expectations.get_mut(expectation_id) {
+                    exp.due_ms = *next_due_ms;
+                    exp.updated_at_ms = record.timestamp_ms;
+                    let ms = exp.monitor_spec.get_or_insert_with(MonitorState::default);
+                    if *coalesced || *skipped_slots == 0 {
+                        ms.last_fired_ms = Some(*fired_at_ms);
+                        if *coalesced {
+                            ms.catchup_fired_count = ms.catchup_fired_count.saturating_add(1);
+                        }
+                    }
+                    ms.skipped_slots = ms.skipped_slots.saturating_add(*skipped_slots);
+                }
+                self.sync_expectation_entry(*expectation_id);
+            }
+            Some(EventDetail::ExpectationLinked {
+                expectation_id,
+                linked_event_id,
+                action_id,
+            }) => {
+                if let Some(exp) = self.expectation_book.expectations.get_mut(expectation_id) {
+                    if !exp.goal_chain_ids.contains(linked_event_id) {
+                        exp.goal_chain_ids.push(*linked_event_id);
+                    }
+                    if let Some(aid) = action_id
+                        && !exp.linked_action_ids.contains(aid)
+                    {
+                        exp.linked_action_ids.push(aid.clone());
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
     fn apply_expectation_transition(&mut self, record: &EventRecord) {
         if let Some(EventDetail::ExpectationTransition {
-        expectation_id,
-        action_id,
-        h_act,
-        to_state,
-        ..
+            expectation_id,
+            action_id,
+            h_act,
+            to_state,
+            ..
         }) = &record.detail
         {
             if let Some(aid) = action_id
@@ -500,8 +499,7 @@ impl CoreState {
                     if exp.kind == ExpectKind::Response
                         && let Some(rs) = &exp.response_spec
                     {
-                        let elapsed =
-                            record.timestamp_ms.saturating_sub_ms(exp.created_at_ms);
+                        let elapsed = record.timestamp_ms.saturating_sub_ms(exp.created_at_ms);
                         let place = exp
                             .places
                             .first()
@@ -602,11 +600,8 @@ impl CoreState {
 
     pub(super) fn apply_actor_facts_event(&mut self, record: &EventRecord) {
         if let Ok(entry) = snapshot::decode_actor_facts(record.payload.as_bytes()) {
-            self.belief_book.set_actor_prior(
-                record.actor.clone(),
-                entry.alpha_0,
-                entry.beta_0,
-            );
+            self.belief_book
+                .set_actor_prior(record.actor.clone(), entry.alpha_0, entry.beta_0);
             self.ledger.set_actor_facts(
                 record.actor.clone(),
                 entry.alpha_0,

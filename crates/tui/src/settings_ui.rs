@@ -1161,10 +1161,7 @@ impl TuiAppState {
                 let eff_cfg = if let Some(soul_cfg) = val.get("soul_config")
                     && !soul_cfg.is_null()
                 {
-                    let sid = val
-                        .get("soul_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("soul");
+                    let sid = val.get("soul_id").and_then(Value::as_str).unwrap_or("soul");
                     monoharness_gateway::apply_soul_config_overlay(&cfg, sid, "", soul_cfg)
                         .map(|(c, _)| c)
                         .unwrap_or(cfg)
@@ -1182,10 +1179,7 @@ impl TuiAppState {
             if let Some(soul_cfg) = val.get("soul_config")
                 && !soul_cfg.is_null()
             {
-                let sid = val
-                    .get("soul_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("soul");
+                let sid = val.get("soul_id").and_then(Value::as_str).unwrap_or("soul");
                 if let Ok((eff, _)) = monoharness_gateway::apply_soul_config_overlay(
                     &self.gateway_cfg,
                     sid,

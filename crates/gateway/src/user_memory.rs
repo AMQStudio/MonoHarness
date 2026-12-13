@@ -265,11 +265,7 @@ mod tests {
         // Reopen from disk and confirm Alice's fact never resurrects.
         drop(store);
         let reopened = UserMemoryStore::open(dir.path()).expect("reopen");
-        assert!(
-            reopened
-                .all_facts(Some("per_alice"), None)
-                .is_empty()
-        );
+        assert!(reopened.all_facts(Some("per_alice"), None).is_empty());
         assert_eq!(reopened.all_facts(Some("per_bob"), None).len(), 1);
     }
 }

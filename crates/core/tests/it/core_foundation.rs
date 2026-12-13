@@ -547,8 +547,8 @@ fn core_open_verifies_blake3_replays_tail_and_resumes_interrupted_input_once() {
     let id_later = crash_store.append(p_later_ts).unwrap();
     let id_earlier = crash_store.append(p_earlier_ts).unwrap();
 
-    let recovered = Core::open(crash_store, CoreConfig::default())
-        .expect("recover interrupted inputs");
+    let recovered =
+        Core::open(crash_store, CoreConfig::default()).expect("recover interrupted inputs");
     // Resumed in timestamp-then-LogSeq order: id_earlier (300ms) before id_later (400ms).
     assert_eq!(
         recovered.recovery_report().resumed_inputs,
@@ -558,8 +558,8 @@ fn core_open_verifies_blake3_replays_tail_and_resumes_interrupted_input_once() {
     assert!(recovered.state().in_flight_actions.is_empty());
 
     // Reopening again must NOT re-resume already-resumed inputs.
-    let reopened_again = Core::open(recovered.store().clone(), CoreConfig::default())
-        .expect("second reopen");
+    let reopened_again =
+        Core::open(recovered.store().clone(), CoreConfig::default()).expect("second reopen");
     assert!(reopened_again.recovery_report().resumed_inputs.is_empty());
 }
 
@@ -572,7 +572,10 @@ fn config_validation_rejects_out_of_range_and_fails_open() {
         max_wait_ms: 0.0,
         ..default_cfg.clone()
     };
-    assert!(matches!(bad_cfg.validate(), Err(monoharness_core::ConfigError::OutOfRange { .. })));
+    assert!(matches!(
+        bad_cfg.validate(),
+        Err(monoharness_core::ConfigError::OutOfRange { .. })
+    ));
 
     let open_err = Core::open(MemStore::new(), bad_cfg).expect_err("invalid config must fail");
     assert!(matches!(open_err, CoreError::Config(_)));
@@ -643,8 +646,12 @@ fn model_failure_preserves_causing_place_audience_origin_taint_and_fallback_unkn
     let mut p = make_percept("per_owner", "cli:terminal", 50, b"hello");
     p.origin_actor = Some(OriginActor::new(ActorId::new("per_owner")));
     p.taint = Taint::Trusted;
-    core.step(Input::Percept(Box::new(p)), Time::from_millis(50), &mut doors)
-        .unwrap();
+    core.step(
+        Input::Percept(Box::new(p)),
+        Time::from_millis(50),
+        &mut doors,
+    )
+    .unwrap();
 
     let percept_ev = core
         .store()

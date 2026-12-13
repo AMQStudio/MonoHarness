@@ -394,18 +394,12 @@ fn cmd_plugin_install(
         );
     }
 
-    let validated_version = version
-        .as_deref()
-        .map(validate_version_tag)
-        .transpose()?;
+    let validated_version = version.as_deref().map(validate_version_tag).transpose()?;
     let validated_bin = bin_override
         .as_deref()
         .map(validate_binary_name)
         .transpose()?;
-    let validated_id_override = id_override
-        .as_deref()
-        .map(validate_plugin_id)
-        .transpose()?;
+    let validated_id_override = id_override.as_deref().map(validate_plugin_id).transpose()?;
 
     let parsed_kind = match kind {
         Some(raw) => Some(PluginKind::parse(&raw).ok_or_else(|| {
@@ -511,23 +505,71 @@ fn cmd_plugin_install(
             let resolved_deps = resolved.deps;
             let resolved_opt_deps = resolved.opt_deps;
 
-            let (transport, provenance, integrity, repo_used, version_used) =
-                if let Some(sock) = &socket {
+            let (transport, provenance, integrity, repo_used, version_used) = if let Some(sock) =
+                &socket
+            {
+                (
+                    BodyTransportConfig::UnixSocket { path: sock.clone() },
+                    InstallProvenance::Local,
+                    "local",
+                    None,
+                    None,
+                )
+            } else if let Some(cmd) = &command {
+                let trimmed = cmd.trim();
+                if trimmed.is_empty() {
+                    return Err("--command must not be empty".to_owned());
+                }
+                (
+                    BodyTransportConfig::Stdio {
+                        command: trimmed.to_owned(),
+                        args: resolved_args,
+                    },
+                    InstallProvenance::Local,
+                    "local",
+                    None,
+                    None,
+                )
+            } else {
+                let p = preset
+                    .as_ref()
+                    .expect("checked preset is Some when command and socket are None");
+                let local_installed = installed_plugin_binary_path(&install_root, &id, &p.binary);
+                let existing_local = if local_installed.is_file() {
+                    Some(local_installed)
+                } else {
+                    discover_builtin_binary(p)
+                };
+
+                if no_download {
+                    let (cmd, found) = match existing_local {
+                        Some(path) => (path.display().to_string(), true),
+                        None => resolve_builtin_command(p),
+                    };
+                    if !found && !json_mode {
+                        let _ = writeln!(
+                            err,
+                            "[warn] built-in binary '{}' not found near current_exe or target/; recording command = '{}'",
+                            p.binary, p.binary
+                        );
+                    }
                     (
-                        BodyTransportConfig::UnixSocket { path: sock.clone() },
+                        BodyTransportConfig::Stdio {
+                            command: cmd,
+                            args: resolved_args,
+                        },
                         InstallProvenance::Local,
                         "local",
                         None,
                         None,
                     )
-                } else if let Some(cmd) = &command {
-                    let trimmed = cmd.trim();
-                    if trimmed.is_empty() {
-                        return Err("--command must not be empty".to_owned());
-                    }
+                } else if validated_version.is_none()
+                    && !from_source
+                    && let Some(local_path) = existing_local
+                {
                     (
                         BodyTransportConfig::Stdio {
-                            command: trimmed.to_owned(),
+                            command: local_path.display().to_string(),
                             args: resolved_args,
                         },
                         InstallProvenance::Local,
@@ -536,86 +578,38 @@ fn cmd_plugin_install(
                         None,
                     )
                 } else {
-                    let p = preset
-                        .as_ref()
-                        .expect("checked preset is Some when command and socket are None");
-                    let local_installed =
-                        installed_plugin_binary_path(&install_root, &id, &p.binary);
-                    let existing_local = if local_installed.is_file() {
-                        Some(local_installed)
-                    } else {
-                        discover_builtin_binary(p)
+                    let Some(repo_slug) = official_release_repo(&id) else {
+                        return Err(format!(
+                            "plugin '{id}' has no public online release; build locally or pass --no-download / --command <path>"
+                        ));
                     };
-
-                    if no_download {
-                        let (cmd, found) = match existing_local {
-                            Some(path) => (path.display().to_string(), true),
-                            None => resolve_builtin_command(p),
-                        };
-                        if !found && !json_mode {
-                            let _ = writeln!(
-                                err,
-                                "[warn] built-in binary '{}' not found near current_exe or target/; recording command = '{}'",
-                                p.binary, p.binary
-                            );
-                        }
-                        (
-                            BodyTransportConfig::Stdio {
-                                command: cmd,
-                                args: resolved_args,
-                            },
-                            InstallProvenance::Local,
-                            "local",
-                            None,
-                            None,
-                        )
-                    } else if validated_version.is_none()
-                        && !from_source
-                        && let Some(local_path) = existing_local
-                    {
-                        (
-                            BodyTransportConfig::Stdio {
-                                command: local_path.display().to_string(),
-                                args: resolved_args,
-                            },
-                            InstallProvenance::Local,
-                            "local",
-                            None,
-                            None,
-                        )
-                    } else {
-                        let Some(repo_slug) = official_release_repo(&id) else {
-                            return Err(format!(
-                                "plugin '{id}' has no public online release; build locally or pass --no-download / --command <path>"
-                            ));
-                        };
-                        let repo_spec = parse_github_repo_spec(repo_slug)?;
-                        let outcome = install_via_github(
-                            from_source,
-                            &GithubInstallRequest {
-                                plugin_id: &id,
-                                repo: &repo_spec,
-                                version: validated_version.as_deref(),
-                                explicit_bin: validated_bin.as_deref(),
-                                preset_bin: Some(p.binary.as_str()),
-                                allow_unverified,
-                                is_official: true,
-                                json_mode,
-                            },
-                            Some(err),
-                        )?;
-                        (
-                            BodyTransportConfig::Stdio {
-                                command: outcome.installed_path.display().to_string(),
-                                args: resolved_args,
-                            },
-                            outcome.provenance,
-                            outcome.integrity,
-                            Some(outcome.repo_slug),
-                            Some(outcome.resolved_version),
-                        )
-                    }
-                };
+                    let repo_spec = parse_github_repo_spec(repo_slug)?;
+                    let outcome = install_via_github(
+                        from_source,
+                        &GithubInstallRequest {
+                            plugin_id: &id,
+                            repo: &repo_spec,
+                            version: validated_version.as_deref(),
+                            explicit_bin: validated_bin.as_deref(),
+                            preset_bin: Some(p.binary.as_str()),
+                            allow_unverified,
+                            is_official: true,
+                            json_mode,
+                        },
+                        Some(err),
+                    )?;
+                    (
+                        BodyTransportConfig::Stdio {
+                            command: outcome.installed_path.display().to_string(),
+                            args: resolved_args,
+                        },
+                        outcome.provenance,
+                        outcome.integrity,
+                        Some(outcome.repo_slug),
+                        Some(outcome.resolved_version),
+                    )
+                }
+            };
 
             installs.push(PendingInstall {
                 spec: PluginConfig {

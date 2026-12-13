@@ -175,8 +175,7 @@ fn resolve_secret_input_value(
         if name.is_empty() {
             return Err("--from-env variable name must not be empty".to_owned());
         }
-        std::env::var(name)
-            .map_err(|_| format!("environment variable '{name}' is not set"))?
+        std::env::var(name).map_err(|_| format!("environment variable '{name}' is not set"))?
     } else if from_stdin {
         let mut line = String::new();
         stdin_reader
@@ -210,16 +209,14 @@ fn cmd_secret_set(
     out: &mut dyn Write,
 ) -> Result<u8, String> {
     let key = validate_secret_key(&params.key)?;
-    let secret_val = resolve_secret_input_value(
-        params.value,
-        params.from_env,
-        params.stdin,
-        stdin_reader,
-    )?;
+    let secret_val =
+        resolve_secret_input_value(params.value, params.from_env, params.stdin, stdin_reader)?;
 
     let mut doc = read_or_init_secrets_doc(secrets_path)?;
     if params.env_scope {
-        let env_item = doc.entry("env").or_insert_with(|| Item::Table(Table::new()));
+        let env_item = doc
+            .entry("env")
+            .or_insert_with(|| Item::Table(Table::new()));
         let env_tbl = env_item
             .as_table_like_mut()
             .ok_or_else(|| "secret section '[env]' must be a TOML table".to_owned())?;

@@ -16,4 +16,4 @@ pub use recollection::{
     ContextMatchTag, MemoryBasis, MemoryEntry, RecollectionConstraint, SourceEventFact,
     classify_context_match, evaluate_familiarity, verify_recollection,
 };
-pub use text_utils::{format_indexed_event_text, format_utc_date, is_recall_stopword};
+pub use text_utils::{format_indexed_event_text, format_utc_date};

@@ -1,31 +1,35 @@
-# OpenSpec Domain Index (Phase A — Non-Breaking)
+# OpenSpec Domain Index
 
-This index organizes all **54** active specifications under `openspec/specs/` into **7 canonical domains** without renaming or moving existing spec directories while active changes still reference legacy capability paths. Physical folder consolidation (Phase B) will follow once remaining active changes archive.
+This index organizes all **69** active specifications under `openspec/specs/` into **8 canonical domains**.
 
-**Total specs indexed:** `4 + 4 + 8 + 5 + 5 + 25 + 3 = 54`
+**Total specs indexed:** `4 + 5 + 13 + 5 + 7 + 26 + 6 + 3 = 69`
 
 ---
 
 ## 1. `core-loop-and-memory` (4)
-Core event loop, replay/state transitions, chronological context assembly, and active-inference memory consolidation.
+Core event loop, replay/state transitions, chronological context assembly, Memory v4 hybrid recall, event-sourced working memory, capability-triggered discipline, and active-inference memory consolidation.
 
 - [`slim-core-harness`](slim-core-harness/spec.md)
 - [`context-chronological-recall-and-hygiene`](context-chronological-recall-and-hygiene/spec.md)
 - [`proactive-group-embed-s1`](proactive-group-embed-s1/spec.md)
 - [`v3-synaptic-active-inference`](v3-synaptic-active-inference/spec.md)
 
-## 2. `valve-rbac-and-approvals` (4)
+## 2. `valve-rbac-and-approvals` (5)
 Four-door Valve enforcement, Cedar/RBAC default-deny authorization, HITL approval governance, and guest access policies.
 
+- [`valve`](valve/spec.md)
 - [`hitl-governance`](hitl-governance/spec.md)
 - [`rbac-default-deny-and-discovery`](rbac-default-deny-and-discovery/spec.md)
 - [`guest-access`](guest-access/spec.md)
 - [`guest-dm-converse`](guest-dm-converse/spec.md)
 
-## 3. `gateway-runtime-and-config` (8)
-Single-owner Gateway runtime, multi-body daemon orchestration, TOML configuration & live reload, declarative `config.schema` registry, agent config concierge capabilities, people/identity stability, and runtime hardening.
+## 3. `gateway-runtime-and-config` (13)
+Single-owner Gateway runtime, multi-soul isolation & privacy erasure, multi-body daemon orchestration, TOML configuration & live reload, declarative `config.schema` registry, agent config concierge capabilities, people/identity stability, release integrity, and runtime hardening.
 
+- [`gateway`](gateway/spec.md)
+- [`gateway-admin`](gateway-admin/spec.md)
 - [`gateway-multi-body-daemon`](gateway-multi-body-daemon/spec.md)
+- [`multi-soul-complete-and-privacy`](multi-soul-complete-and-privacy/spec.md)
 - [`config-reload`](config-reload/spec.md)
 - [`config-schema-registry`](config-schema-registry/spec.md)
 - [`agent-config-concierge`](agent-config-concierge/spec.md)
@@ -33,6 +37,8 @@ Single-owner Gateway runtime, multi-body daemon orchestration, TOML configuratio
 - [`people-editor`](people-editor/spec.md)
 - [`adapter-identity-stability`](adapter-identity-stability/spec.md)
 - [`adapter-readiness`](adapter-readiness/spec.md)
+- [`cargo-low-resource-dev-mode`](cargo-low-resource-dev-mode/spec.md)
+- [`release-integrity`](release-integrity/spec.md)
 
 ## 4. `providers-and-embedders` (5)
 Model provider catalog, multi-dialect wire adapters, per-provider secrets, model picker/login, and purpose-based routing & usage tracking.
@@ -43,20 +49,23 @@ Model provider catalog, multi-dialect wire adapters, per-provider secrets, model
 - [`provider-config-cleanup`](provider-config-cleanup/spec.md)
 - [`provider-key-scope`](provider-key-scope/spec.md)
 
-## 5. `plugins-and-messaging` (5)
-Capability plugin ports, canonical Waist-2 bodies (`bodies`, slated to move to `protocol-and-waist2` in Phase B), Telegram & WhatsApp messaging bodies, unified plugin RBAC/approval routing, and multi-agent coordination.
+## 5. `plugins-and-messaging` (7)
+Capability plugin ports, standalone plugin repositories, official & online plugin marketplace, Telegram & WhatsApp messaging bodies, unified plugin RBAC/approval routing, and multi-agent coordination.
 
-- [`bodies`](bodies/spec.md)
 - [`capability-plugins-port`](capability-plugins-port/spec.md)
 - [`messaging-bodies-telegram-whatsapp`](messaging-bodies-telegram-whatsapp/spec.md)
 - [`unified-plugins-rbac-approvals`](unified-plugins-rbac-approvals/spec.md)
 - [`multi-agent-coordination`](multi-agent-coordination/spec.md)
+- [`official-plugin-marketplace`](official-plugin-marketplace/spec.md)
+- [`online-plugin-marketplace`](online-plugin-marketplace/spec.md)
+- [`standalone-plugin-repositories`](standalone-plugin-repositories/spec.md)
 
-## 6. `cli-and-tui` (25)
-Interactive CLI chat, plugin lifecycle UX, and the full interactive terminal UI (`interactive-tui` + 22 `tui-*` specifications).
+## 6. `cli-and-tui` (26)
+Interactive CLI, plugin lifecycle UX, OS background service management (`mono service`), and the full interactive terminal UI (`interactive-tui` + 22 `tui-*` specifications).
 
-- [`cli-interactive-chat`](cli-interactive-chat/spec.md)
+- [`cli`](cli/spec.md)
 - [`cli-plugin-lifecycle-and-ux`](cli-plugin-lifecycle-and-ux/spec.md)
+- [`cli-service-manager`](cli-service-manager/spec.md)
 - [`interactive-tui`](interactive-tui/spec.md)
 - [`tui-activity-feed`](tui-activity-feed/spec.md)
 - [`tui-approvals-panel`](tui-approvals-panel/spec.md)
@@ -81,15 +90,19 @@ Interactive CLI chat, plugin lifecycle UX, and the full interactive terminal UI 
 - [`tui-turn-control`](tui-turn-control/spec.md)
 - [`tui-verification-harness`](tui-verification-harness/spec.md)
 
-## 7. `lab-evaluation` (3)
-Offline & live evaluation harnesses, conversation samples, and multi-day lab benchmarks.
+## 7. `lab-evaluation` (6)
+Offline & live evaluation harnesses, benchmark datasets & memory comparisons, conversation samples, and multi-day lab benchmarks.
 
+- [`benchmark-datasets`](benchmark-datasets/spec.md)
+- [`benchmark-evaluation`](benchmark-evaluation/spec.md)
 - [`lab-e2e-conversation-samples`](lab-e2e-conversation-samples/spec.md)
 - [`lab-live-eval-hygiene`](lab-live-eval-hygiene/spec.md)
+- [`memory-comparison`](memory-comparison/spec.md)
 - [`multiday-chat-lab`](multiday-chat-lab/spec.md)
 
----
+## 8. `protocol-and-waist2` (3)
+Canonical Waist-2 JSON-RPC protocol, edge bodies contract, and standalone black-box conformance TCK.
 
-## Reserved for Phase B (Follow-Up Physical Consolidation)
-
-- **8. `protocol-and-waist2` (reserved):** Will consolidate `waist2-protocol`, `bodies`, `conformance-tck`, `valve`, `gateway`, and `cli` once the active `waist-valve-and-bodies` change finishes and archives, while `lab-datasets` / `lab-memory-comparison` fold into `lab-evaluation`.
+- [`waist2-protocol`](waist2-protocol/spec.md)
+- [`bodies`](bodies/spec.md)
+- [`conformance-tck`](conformance-tck/spec.md)

@@ -9,9 +9,8 @@ use std::fs;
 use std::sync::{Mutex, RwLock};
 
 use monoharness_core::{
-    HardForgetReport,
-    ActivationTrace, EventDetail, EventKind, EventRecord, LogSeq, SnapshotCheckpoint, Store,
-    StoreError,
+    ActivationTrace, EventDetail, EventKind, EventRecord, HardForgetReport, LogSeq,
+    SnapshotCheckpoint, Store, StoreError,
 };
 use monoharness_protocol::{
     ActorId, Audience, EmbeddingTag, EventId, OriginActor, PlaceId, TaggedEmbedding, Taint, Time,
@@ -165,7 +164,6 @@ impl SegmentedStore {
         let vecs = self.vectors.get_mut().expect("vector index lock poisoned");
         forget::execute_hard_forget(&self.config.root_dir, conn, vecs.as_mut(), selector)
     }
-
 
     /// Distinct actor ids present in the log (hot DB + sealed shards).
     pub fn list_actors(&self) -> Result<Vec<ActorId>, StoreError> {
@@ -474,7 +472,6 @@ impl Store for SegmentedStore {
             byte_scan_clean: report.byte_scan_clean,
         })
     }
-
 
     fn store_actors(&self) -> Result<Vec<ActorId>, StoreError> {
         SegmentedStore::list_actors(self)

@@ -7,29 +7,30 @@ impl CoreState {
     /// mutating `self` (strictly reading pre-event `VisibleScope`-filtered state).
     #[must_use]
     pub fn appraise_percept_record(&self, percept: &EventRecord) -> GateOutcome {
-        let (addressees, _named, reply_to, embeddings, _peer_expertise_margin) = match &percept.detail {
-            Some(EventDetail::PerceptMeta {
-                addressees,
-                named,
-                reply_to,
-                embeddings,
-                peer_expertise_margin,
-                ..
-            }) => (
-                addressees.as_slice(),
-                named.as_slice(),
-                *reply_to,
-                embeddings.as_slice(),
-                *peer_expertise_margin,
-            ),
-            _ => (
-                &[][..],
-                &[][..],
-                percept.caused_by.first().copied(),
-                &[][..],
-                None,
-            ),
-        };
+        let (addressees, _named, reply_to, embeddings, _peer_expertise_margin) =
+            match &percept.detail {
+                Some(EventDetail::PerceptMeta {
+                    addressees,
+                    named,
+                    reply_to,
+                    embeddings,
+                    peer_expertise_margin,
+                    ..
+                }) => (
+                    addressees.as_slice(),
+                    named.as_slice(),
+                    *reply_to,
+                    embeddings.as_slice(),
+                    *peer_expertise_margin,
+                ),
+                _ => (
+                    &[][..],
+                    &[][..],
+                    percept.caused_by.first().copied(),
+                    &[][..],
+                    None,
+                ),
+            };
 
         let visible_scope = self.visible_scope_for(
             percept.audience.clone(),
@@ -47,7 +48,6 @@ impl CoreState {
 
         decide_gate(commitments)
     }
-
 
     fn evaluate_percept_commitments(
         &self,
@@ -154,7 +154,6 @@ impl CoreState {
         }
     }
 
-
     pub(super) fn apply_completed_percept(
         &mut self,
         percept: &EventRecord,
@@ -242,7 +241,6 @@ impl CoreState {
             _ => (Vec::new(), Vec::new(), Vec::new(), None, None),
         };
 
-
         self.apply_completed_percept_and_episodes(
             percept,
             _trace,
@@ -328,7 +326,6 @@ impl CoreState {
         }
     }
 
-
     pub(super) fn record_talk_turn(&mut self, place: &PlaceId, timestamp_ms: Time, is_soul: bool) {
         let turns = self.talk_turns.entry(place.clone()).or_default();
         turns.push((timestamp_ms, is_soul));
@@ -343,5 +340,4 @@ impl CoreState {
             turns.drain(0..drain);
         }
     }
-
 }

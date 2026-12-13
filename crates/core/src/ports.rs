@@ -3,8 +3,8 @@
 use core::fmt;
 
 use monoharness_protocol::{
-    ActorId, Time,
-    Action, Audience, EmbeddingTag, EventId, Percept, PlaceId, TaggedEmbedding, VisibleScope,
+    Action, ActorId, Audience, EmbeddingTag, EventId, Percept, PlaceId, TaggedEmbedding, Time,
+    VisibleScope,
 };
 use serde::{Deserialize, Serialize};
 
@@ -147,7 +147,6 @@ pub trait Store {
             "store does not support hard_forget".to_owned(),
         ))
     }
-
 
     /// Distinct actor ids appearing as event actor or origin actor.
     /// Default computes from the full log; durable stores override.

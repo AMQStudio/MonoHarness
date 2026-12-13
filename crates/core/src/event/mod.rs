@@ -9,15 +9,13 @@ pub use types::*;
 
 pub(crate) use codec_governance::{decode_core_config, encode_core_config};
 pub(crate) use codec_percept::{
-    decode_taint, decode_tagged_embeddings_bin, encode_taint, encode_tagged_embeddings_bin,
+    decode_tagged_embeddings_bin, decode_taint, encode_tagged_embeddings_bin, encode_taint,
 };
 pub(crate) use codec_turn::{
     decode_expect_kind, decode_opt_promise_meta, decode_opt_recurrence_spec,
-    decode_opt_sensed_effect, decode_term_reason, encode_expect_kind,
-    encode_opt_promise_meta, encode_opt_recurrence_spec, encode_opt_sensed_effect,
-    encode_term_reason,
+    decode_opt_sensed_effect, decode_term_reason, encode_expect_kind, encode_opt_promise_meta,
+    encode_opt_recurrence_spec, encode_opt_sensed_effect, encode_term_reason,
 };
-
 
 use monoharness_protocol::{
     ActorId, AttachmentHandle, Audience, EmbeddingTag, EventId, OpaquePayload, OriginActor,
@@ -568,7 +566,6 @@ impl EventRecord {
 
 const MAGIC: &[u8; 4] = b"MGEV";
 
-
 fn encode_opt_detail(w: &mut BinWriter, detail: Option<&EventDetail>) {
     let Some(detail) = detail else {
         w.u8(0);
@@ -723,10 +720,14 @@ impl<'a> BinReader<'a> {
 
     pub(crate) fn skip(&mut self, n: usize) -> Result<(), EventFormatError> {
         let Some(end) = self.pos.checked_add(n) else {
-            return Err(EventFormatError::MalformedRecord("length overflow".to_owned()));
+            return Err(EventFormatError::MalformedRecord(
+                "length overflow".to_owned(),
+            ));
         };
         if end > self.buf.len() {
-            return Err(EventFormatError::MalformedRecord("unexpected EOF".to_owned()));
+            return Err(EventFormatError::MalformedRecord(
+                "unexpected EOF".to_owned(),
+            ));
         }
         self.pos = end;
         Ok(())
@@ -1170,8 +1171,11 @@ mod tests {
             EventKind::ConfigLoaded.current_version()
         );
 
-        let future =
-            EventRecord::encode_with_version_for_test(EventKind::ConfigLoaded, 99, EventId::new(10));
+        let future = EventRecord::encode_with_version_for_test(
+            EventKind::ConfigLoaded,
+            99,
+            EventId::new(10),
+        );
         let err = EventRecord::decode_and_upcast(&future)
             .expect_err("must reject future config_loaded version");
         assert!(matches!(

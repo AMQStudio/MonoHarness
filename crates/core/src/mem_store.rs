@@ -7,7 +7,7 @@ use monoharness_protocol::{ActorId, EmbeddingTag, EventId, TaggedEmbedding, Time
 
 use crate::event::{EventDetail, EventKind, EventRecord, LogSeq};
 use crate::ports::{HardForgetReport, SnapshotCheckpoint, Store, StoreError};
-use crate::recall::{format_indexed_event_text, is_recall_stopword};
+use crate::recall::format_indexed_event_text;
 
 /// Deterministic, ordered in-memory [`Store`] storing raw encoded event bytes keyed by [`LogSeq`].
 #[derive(Debug, Clone, Default)]
@@ -123,7 +123,9 @@ impl Store for MemStore {
         let set: BTreeSet<ActorId> = actors.iter().cloned().collect();
         let mut erased = Vec::new();
         for seq in self.raw_logs.keys().copied().collect::<Vec<_>>() {
-            let Some(raw) = self.raw_logs.get(&seq) else { continue };
+            let Some(raw) = self.raw_logs.get(&seq) else {
+                continue;
+            };
             let rec = self.decode_at(seq, raw)?;
             if rec.kind == EventKind::ConfigLoaded {
                 continue;
@@ -423,11 +425,8 @@ impl MemStore {
                 }
             }
             let body = String::from_utf8_lossy(record.payload.as_bytes());
-            let indexed = format_indexed_event_text(
-                record.timestamp_ms,
-                record.actor.as_str(),
-                &body,
-            );
+            let indexed =
+                format_indexed_event_text(record.timestamp_ms, record.actor.as_str(), &body);
             if indexed.is_empty() {
                 continue;
             }
@@ -488,6 +487,5 @@ fn tokenize_query_terms(text: &str) -> BTreeSet<String> {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|tok| !tok.is_empty())
         .map(str::to_lowercase)
-        .filter(|tok| !is_recall_stopword(tok))
         .collect()
 }

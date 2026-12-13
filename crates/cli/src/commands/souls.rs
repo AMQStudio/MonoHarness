@@ -24,7 +24,9 @@ fn mint_idem(prefix: &str, now_ms: u64) -> String {
     format!("cli-{prefix}-{now_ms}-{n}")
 }
 
-fn load_registry_ctx(config_opt: Option<&Path>) -> Result<(Option<GatewayConfig>, std::path::PathBuf, u64), String> {
+fn load_registry_ctx(
+    config_opt: Option<&Path>,
+) -> Result<(Option<GatewayConfig>, std::path::PathBuf, u64), String> {
     let (cfg, paths) = load_paths(config_opt)?;
     let now_ms = SystemClock::new().now().as_millis();
     Ok((cfg, paths.data_dir, now_ms))
@@ -318,13 +320,21 @@ pub fn cmd_souls(
         } => {
             let operations: Vec<String> = ops
                 .into_iter()
-                .flat_map(|s| s.split(',').map(str::trim).map(ToOwned::to_owned).collect::<Vec<_>>())
+                .flat_map(|s| {
+                    s.split(',')
+                        .map(str::trim)
+                        .map(ToOwned::to_owned)
+                        .collect::<Vec<_>>()
+                })
                 .filter(|s| !s.is_empty())
                 .collect();
             if operations.is_empty() {
-                return Err("at least one --ops capability (e.g. souls.create) is required".to_owned());
+                return Err(
+                    "at least one --ops capability (e.g. souls.create) is required".to_owned(),
+                );
             }
-            let expires_at_ms = now_ms.saturating_add(expires_hours.max(1).saturating_mul(3_600_000));
+            let expires_at_ms =
+                now_ms.saturating_add(expires_hours.max(1).saturating_mul(3_600_000));
             let pv = json!({
                 "bot_soul_id": bot_soul_id,
                 "operations": operations,
@@ -369,8 +379,7 @@ pub fn cmd_souls(
             let dn = s.get("display_name").and_then(Value::as_str).unwrap_or("");
             let st = s.get("state").and_then(Value::as_str).unwrap_or("");
             let ep = s.get("epoch").and_then(Value::as_u64).unwrap_or(0);
-            writeln!(out, "{sid:<16} {dn:<20} state={st} epoch={ep}")
-                .map_err(|e| e.to_string())?;
+            writeln!(out, "{sid:<16} {dn:<20} state={st} epoch={ep}").map_err(|e| e.to_string())?;
         }
     } else if let Some(arr) = val.get("grants").and_then(Value::as_array) {
         if arr.is_empty() {
@@ -636,7 +645,9 @@ pub fn cmd_user_memory(
                             continue;
                         }
                         let mut store = SegmentedStore::open(StoreConfig::new(dir.clone()))
-                            .map_err(|e| format!("failed to open soul store '{}': {e}", dir.display()))?;
+                            .map_err(|e| {
+                                format!("failed to open soul store '{}': {e}", dir.display())
+                            })?;
                         let report = store
                             .hard_forget_actors(&actors, &reason, now)
                             .map_err(|e| format!("soul store hard_forget failed: {e}"))?;

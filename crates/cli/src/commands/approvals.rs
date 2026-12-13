@@ -7,8 +7,8 @@ use monoharness_gateway::{
     resolve_approval_mac_key,
 };
 use monoharness_protocol::{
-    ActionId, ActorId, ApprovalResolveParams, Audience,
-    OpaquePayload, OriginActor, PlaceId, ReceiptOutcome, Taint, Waist2Headers,
+    ActionId, ActorId, ApprovalResolveParams, Audience, OpaquePayload, OriginActor, PlaceId,
+    ReceiptOutcome, Taint, Waist2Headers,
 };
 use monoharness_valve::{Valve, ValveConfig, ValveSnapshot};
 use serde_json::json;

@@ -1,15 +1,15 @@
 //! MGEV binary codecs for percept, decision, memory, belief, episode, sleep, and learning details.
 
+/// Historical domain transition kind preserved strictly for wire tag `31` log decoding.
+use super::*;
+use crate::gate::{DecisionReason, DecisionTrace};
+use crate::recall::MemoryBasis;
 #[allow(unused_imports)]
 use core::fmt;
 use monoharness_protocol::{
-    ActorId, CapabilityId, CapabilitySchemaHash, ChannelId, CorrelationId, DomainId, EmbeddingTag, EventId, FModal, ModalitySlot, OrientScore, PlaceId, TaggedEmbedding, Taint,
-    Time,
+    ActorId, CapabilityId, CapabilitySchemaHash, ChannelId, CorrelationId, DomainId, EmbeddingTag,
+    EventId, FModal, ModalitySlot, OrientScore, PlaceId, TaggedEmbedding, Taint, Time,
 };
-use crate::gate::{DecisionReason, DecisionTrace};
-use crate::recall::MemoryBasis;
-/// Historical domain transition kind preserved strictly for wire tag `31` log decoding.
-use super::*;
 
 pub(super) fn encode_detail_percept(w: &mut BinWriter, detail: &EventDetail) -> bool {
     match detail {
@@ -66,7 +66,11 @@ pub(super) fn encode_detail_percept(w: &mut BinWriter, detail: &EventDetail) -> 
             channel,
             peer_expertise_margin,
         } => {
-            w.u8(if peer_expertise_margin.is_some() { 42 } else { 13 });
+            w.u8(if peer_expertise_margin.is_some() {
+                42
+            } else {
+                13
+            });
             w.u32(addressees.len() as u32);
             for a in addressees {
                 w.str(a.as_str());
@@ -780,7 +784,6 @@ pub(super) fn decode_modality(code: u8) -> Result<ModalitySlot, EventFormatError
     }
 }
 
-
 pub(super) fn encode_numeric_features(w: &mut BinWriter, nf: &NumericFeatures) {
     match nf.f_modal {
         Some(FModal(vals)) => {
@@ -836,7 +839,9 @@ pub(super) fn skip_numeric_features(r: &mut BinReader<'_>) -> Result<(), EventFo
     Ok(())
 }
 
-pub(super) fn decode_numeric_features(r: &mut BinReader<'_>) -> Result<NumericFeatures, EventFormatError> {
+pub(super) fn decode_numeric_features(
+    r: &mut BinReader<'_>,
+) -> Result<NumericFeatures, EventFormatError> {
     let f_modal = match r.u8()? {
         0 => None,
         1 => {
@@ -884,7 +889,6 @@ pub(super) fn decode_numeric_features(r: &mut BinReader<'_>) -> Result<NumericFe
         slots,
     })
 }
-
 
 pub(crate) fn encode_tagged_embedding(w: &mut BinWriter, emb: &TaggedEmbedding) {
     w.str(&emb.tag.embed_model_ver);
@@ -956,7 +960,6 @@ pub(crate) fn decode_tagged_embeddings_bin(
     Ok(out)
 }
 
-
 pub(super) fn encode_decision_trace(w: &mut BinWriter, tr: &DecisionTrace) {
     w.u8(u8::from(tr.commitment_bypass));
     w.u8(u8::from(tr.self_caused));
@@ -990,4 +993,3 @@ pub(super) fn decode_decision_trace(
         reason,
     })
 }
-

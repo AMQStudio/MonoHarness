@@ -441,11 +441,8 @@ pub(super) fn maybe_run_sleep_consolidation<S: Store>(
 
     // 3. Guarded Petrov vector fade (`A-01`, `13.3`).
     //    NEVER release vectors of events not yet covered by a persisted, indexed gist/summary event.
-    let fade_cands = select_fade_candidates(
-        &core.state().memory_entries,
-        t_snapshot,
-        core.config(),
-    );
+    let fade_cands =
+        select_fade_candidates(&core.state().memory_entries, t_snapshot, core.config());
     for cand in fade_cands {
         if !has_persisted_indexed_gist(core, cand.event_id)? {
             continue;

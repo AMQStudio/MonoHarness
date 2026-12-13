@@ -540,13 +540,7 @@ fn parse_single_act(
             &["condition", "due_ms", "expiry_ms", "domain"],
         ),
         "consolidate" => (
-            &[
-                "act",
-                "output",
-                "motivation",
-                "confidence_0_20",
-                "used_ids",
-            ],
+            &["act", "output", "motivation", "confidence_0_20", "used_ids"],
             &["act", "output"],
             &[],
         ),

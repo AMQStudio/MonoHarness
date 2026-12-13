@@ -110,10 +110,7 @@ fn scrub(text: &str, key: Option<&SecretString>) -> String {
     redact_secrets(text, &secrets)
 }
 
-fn send(
-    req: RequestBuilder,
-    key: Option<&SecretString>,
-) -> Result<(u16, String), DiscoveryError> {
+fn send(req: RequestBuilder, key: Option<&SecretString>) -> Result<(u16, String), DiscoveryError> {
     let resp = req.send().map_err(|e| {
         // `without_url` keeps a query-string key out of the message.
         DiscoveryError::Network(scrub(&e.without_url().to_string(), key))
@@ -124,7 +121,12 @@ fn send(
         .map_err(|e| DiscoveryError::Network(scrub(&e.without_url().to_string(), key)))?;
     if !(200..300).contains(&status) {
         let mut detail = scrub(&body, key);
-        detail.truncate(detail.char_indices().nth(300).map_or(detail.len(), |(i, _)| i));
+        detail.truncate(
+            detail
+                .char_indices()
+                .nth(300)
+                .map_or(detail.len(), |(i, _)| i),
+        );
         return Err(DiscoveryError::Http { status, detail });
     }
     Ok((status, body))
@@ -178,10 +180,8 @@ fn parse_openai_models(body: &str) -> Result<Vec<ModelInfo>, DiscoveryError> {
                 "effort_levels",
             ] {
                 if let Some(arr) = item.get(key).and_then(Value::as_array) {
-                    let levels = normalize_effort_strings(
-                        arr.iter().filter_map(Value::as_str),
-                        false,
-                    );
+                    let levels =
+                        normalize_effort_strings(arr.iter().filter_map(Value::as_str), false);
                     if !levels.is_empty() {
                         info.supported_efforts = Some(levels);
                         info.supports_reasoning = Some(true);
@@ -297,8 +297,14 @@ pub fn list_models(
                     info.context_length = item.get("max_input_tokens").and_then(Value::as_u64);
                     out.push(info);
                 }
-                let more = root.get("has_more").and_then(Value::as_bool).unwrap_or(false);
-                after = root.get("last_id").and_then(Value::as_str).map(str::to_owned);
+                let more = root
+                    .get("has_more")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                after = root
+                    .get("last_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
                 if !more || after.is_none() {
                     break;
                 }
@@ -351,9 +357,12 @@ pub fn list_models(
                         continue;
                     };
                     // Keep chat-capable models only when the method list is present.
-                    if let Some(methods) =
-                        item.get("supportedGenerationMethods").and_then(Value::as_array)
-                        && !methods.iter().any(|m| m.as_str() == Some("generateContent"))
+                    if let Some(methods) = item
+                        .get("supportedGenerationMethods")
+                        .and_then(Value::as_array)
+                        && !methods
+                            .iter()
+                            .any(|m| m.as_str() == Some("generateContent"))
                     {
                         continue;
                     }
@@ -390,7 +399,13 @@ pub fn list_models(
 fn cache_path(dir: &Path, provider_id: &str) -> PathBuf {
     let safe: String = provider_id
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     dir.join(format!("{safe}.json"))
 }
@@ -537,7 +552,9 @@ pub fn parse_models_dev_registry(
     let root: Value =
         serde_json::from_str(body).map_err(|e| DiscoveryError::Parse(e.to_string()))?;
     let Some(providers_obj) = root.as_object() else {
-        return Err(DiscoveryError::Parse("expected top-level JSON object".to_owned()));
+        return Err(DiscoveryError::Parse(
+            "expected top-level JSON object".to_owned(),
+        ));
     };
 
     #[derive(Default)]
@@ -596,7 +613,8 @@ pub fn parse_models_dev_registry(
             .max_by(|(e1, c1), (e2, c2)| c1.cmp(c2).then_with(|| e1.len().cmp(&e2.len())))
             .map(|(e, _)| e)
             .unwrap_or_default();
-        let supports_reasoning = !best_efforts.is_empty() || tally.reasoning_yes >= tally.reasoning_no;
+        let supports_reasoning =
+            !best_efforts.is_empty() || tally.reasoning_yes >= tally.reasoning_no;
         by_model.insert(
             bare,
             ModelEffortMeta {
@@ -674,7 +692,9 @@ pub fn refresh_effort_registry_if_stale(cache_dir: &Path) -> Option<EffortRegist
     {
         return cached;
     }
-    if std::env::var("MONOHARNESS_DISABLE_MODELS_DEV").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
+    if std::env::var("MONOHARNESS_DISABLE_MODELS_DEV")
+        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    {
         return cached;
     }
     let client = Client::builder()

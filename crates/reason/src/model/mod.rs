@@ -651,7 +651,10 @@ mod tests {
         assert_eq!(parse_retry_after_ms(" 3 ", now), Some(3_000));
         assert_eq!(parse_retry_after_ms("", now), None);
         assert_eq!(parse_retry_after_ms("not-a-date", now), None);
-        assert_eq!(parse_retry_after_ms("Wed, 31 Feb 2024 00:00:00 GMT", now), None);
+        assert_eq!(
+            parse_retry_after_ms("Wed, 31 Feb 2024 00:00:00 GMT", now),
+            None
+        );
 
         // 2023-11-14 22:13:20 UTC == 1_700_000_000; +12s == 22:13:32 GMT.
         assert_eq!(

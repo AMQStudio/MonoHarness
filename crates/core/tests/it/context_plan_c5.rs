@@ -406,8 +406,15 @@ fn long_input_over_32k_survives_default_budget_and_finite_overflow() -> Result<(
     let trigger = plan.sections.trigger.expect("trigger retained");
     assert!(trigger.estimated_bytes > 32_768);
     let trigger_id = trigger.event_id.expect("trigger id");
-    assert!(plan.dropped_items.iter().all(|d| d.event_id != Some(trigger_id)));
-    let rec = core.store().get(trigger_id)?.expect("stored trigger record");
+    assert!(
+        plan.dropped_items
+            .iter()
+            .all(|d| d.event_id != Some(trigger_id))
+    );
+    let rec = core
+        .store()
+        .get(trigger_id)?
+        .expect("stored trigger record");
     assert_eq!(rec.payload.len(), long_payload.len());
 
     // Finite tiny budget: trigger alone exceeds budget, still never dropped.
@@ -442,11 +449,22 @@ fn long_input_over_32k_survives_default_budget_and_finite_overflow() -> Result<(
             _ => None,
         })
         .expect("overflow plan");
-    assert!(plan2.sections.trigger.is_some(), "trigger survives finite overflow");
-    assert!(plan2.sections.slot_0_anchor.is_some());
-    let trigger2_id = plan2.sections.trigger.expect("trigger2").event_id.expect("trigger2 id");
     assert!(
-        plan2.dropped_items.iter().all(|d| d.event_id != Some(trigger2_id)),
+        plan2.sections.trigger.is_some(),
+        "trigger survives finite overflow"
+    );
+    assert!(plan2.sections.slot_0_anchor.is_some());
+    let trigger2_id = plan2
+        .sections
+        .trigger
+        .expect("trigger2")
+        .event_id
+        .expect("trigger2 id");
+    assert!(
+        plan2
+            .dropped_items
+            .iter()
+            .all(|d| d.event_id != Some(trigger2_id)),
         "finite budget must never record a trigger drop"
     );
     Ok(())
@@ -865,12 +883,23 @@ fn report_control_formula_auto_recall_coarser_grain_and_allocated_vs_unallocated
 
     // Seed an active chain event so an unallocated reply wakes via commitment (`continues_active_chain`)
     // while `turn_allocated` stays `false` (`addressees: []`, `orient = 0.2 < 0.5`).
-    let seed_p = basic_percept("bob", "room:chat", &["soul", "bob", "carol"], &["soul"], b"hi soul", 50, vec![]);
+    let seed_p = basic_percept(
+        "bob",
+        "room:chat",
+        &["soul", "bob", "carol"],
+        &["soul"],
+        b"hi soul",
+        50,
+        vec![],
+    );
     let eff_seed = core.step(Input::Percept(Box::new(seed_p)), t(50), &mut doors)?;
     let seed_id = eff_seed
         .iter()
         .find_map(|e| match e {
-            Effect::Model { purpose: ModelPurpose::Reason, plan } => plan.trigger_event_id,
+            Effect::Model {
+                purpose: ModelPurpose::Reason,
+                plan,
+            } => plan.trigger_event_id,
             _ => None,
         })
         .expect("seed wake");
@@ -1747,7 +1776,10 @@ impl Doors for StrictScopeDoors {
                 ids.insert(id);
             }
         }
-        let removed_ids: Vec<EventId> = ids.into_iter().filter(|id| !self.known.contains(id)).collect();
+        let removed_ids: Vec<EventId> = ids
+            .into_iter()
+            .filter(|id| !self.known.contains(id))
+            .collect();
         if removed_ids.is_empty() {
             DoorDecision::Allow
         } else {
@@ -1912,10 +1944,7 @@ fn non_communicative_tool_receipt_preserves_detail_and_wakes_follow_up_on_conver
     let receipt_id = follow_up_plan
         .trigger_event_id
         .expect("follow-up wake is triggered by the receipt");
-    let stored_receipt = core
-        .store()
-        .get(receipt_id)?
-        .expect("receipt event stored");
+    let stored_receipt = core.store().get(receipt_id)?.expect("receipt event stored");
     assert_eq!(stored_receipt.place, PlaceId::new("cli:terminal"));
     assert_eq!(stored_receipt.timestamp_ms, t(1_200));
 
@@ -1987,7 +2016,13 @@ fn mixed_tool_and_communicative_batch_withholds_premature_speak_until_receipt_wa
             status: BodyStatus::Ready,
             capabilities: vec![
                 cap_desc("chat.speak", "send reply", "h-chat", true, false),
-                cap_desc("workspace.read", "read a workspace file", "h-ws", false, false),
+                cap_desc(
+                    "workspace.read",
+                    "read a workspace file",
+                    "h-ws",
+                    false,
+                    false,
+                ),
             ],
             timestamp_ms: t(10),
         }),
@@ -2059,7 +2094,11 @@ fn mixed_tool_and_communicative_batch_withholds_premature_speak_until_receipt_wa
             _ => None,
         })
         .collect();
-    assert_eq!(dispatched.len(), 1, "only non-communicative tool act may dispatch");
+    assert_eq!(
+        dispatched.len(),
+        1,
+        "only non-communicative tool act may dispatch"
+    );
     assert_eq!(dispatched[0].capability_id.as_str(), "workspace.read");
     let tool_action_id = dispatched[0].action_id.clone();
 
@@ -2127,7 +2166,10 @@ fn mixed_tool_and_communicative_batch_withholds_premature_speak_until_receipt_wa
             _ => None,
         })
         .expect("grounded follow-up chat.speak must dispatch");
-    assert_eq!(reply.payload.as_bytes(), b"The file says: actual note content");
+    assert_eq!(
+        reply.payload.as_bytes(),
+        b"The file says: actual note content"
+    );
 
     // Reversed order [chat.speak, workspace.read] also gates premature chat.speak.
     let eff2 = core.step(
@@ -2293,7 +2335,9 @@ fn line2_door_verdict_records_sorted_opaque_removed_ids_with_zero_payload_leakag
     // MGEV binary round-trip preserves removed_ids and contains zero bytes of stripped private content.
     let encoded = dv.encode_bytes();
     assert!(
-        !encoded.windows(secret.len()).any(|w| w == secret.as_bytes()),
+        !encoded
+            .windows(secret.len())
+            .any(|w| w == secret.as_bytes()),
         "DoorVerdict must never leak stripped payload text"
     );
     let decoded = EventRecord::decode_and_upcast(&encoded).expect("decode MGEV with removed_ids");

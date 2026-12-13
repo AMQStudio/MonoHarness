@@ -11,14 +11,8 @@ pub const CURRENT_CORE_CONFIG_VERSION: u16 = 1;
 /// Validation error produced by [`CoreConfig::validate`] or [`CoreConfig::from_json_str`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigError {
-    UnsupportedVersion {
-        found: u16,
-        max_supported: u16,
-    },
-    OutOfRange {
-        field: &'static str,
-        detail: String,
-    },
+    UnsupportedVersion { found: u16, max_supported: u16 },
+    OutOfRange { field: &'static str, detail: String },
     Parse(String),
 }
 
@@ -293,6 +287,5 @@ mod tests {
                 ..
             })
         ));
-
     }
 }

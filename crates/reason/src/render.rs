@@ -925,8 +925,10 @@ fn procedure_schema_valid(
     if !proc_item.active || proc_item.retired || proc_item.required_cap_ids.is_empty() {
         return false;
     }
-    let mut pairs: Vec<(monoharness_protocol::CapabilityId, monoharness_protocol::CapabilitySchemaHash)> =
-        Vec::with_capacity(proc_item.required_cap_ids.len());
+    let mut pairs: Vec<(
+        monoharness_protocol::CapabilityId,
+        monoharness_protocol::CapabilitySchemaHash,
+    )> = Vec::with_capacity(proc_item.required_cap_ids.len());
     for req_id in &proc_item.required_cap_ids {
         match active_hashes.get(req_id.as_str()) {
             Some(&active_hash) => pairs.push((
@@ -937,9 +939,8 @@ fn procedure_schema_valid(
             None => return true,
         }
     }
-    let computed = monoharness_core::compute_procedure_schema_hash(
-        pairs.iter().map(|(id, hash)| (id, hash)),
-    );
+    let computed =
+        monoharness_core::compute_procedure_schema_hash(pairs.iter().map(|(id, hash)| (id, hash)));
     computed == proc_item.capability_schema_hash
 }
 
@@ -1378,7 +1379,10 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
 
     // 1. Active scope / target place (moved from static [SELF_GUIDE] to keep static_prefix cacheable)
     if let Some(guide) = &sections.self_guide_snapshot {
-        let mut line = format!("scope: audience={}", guide.visible_scope_summary.audience_count);
+        let mut line = format!(
+            "scope: audience={}",
+            guide.visible_scope_summary.audience_count
+        );
         if let Some(place) = &guide.visible_scope_summary.target_place {
             let _ = write!(line, " place={}", sanitize_single_line(place.as_str()));
             if let Some(label) = extras.place_labels.get(place) {
@@ -1628,9 +1632,7 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
     // 5. Live degraded capabilities (strictly from Gateway runtime status, never historical
     // CoreSelfCard error counts so past one-off failures never cause permanent self-censorship;
     // owner-only when runtime marks non-owner).
-    if allow_owner_topology
-        && let Some(rt) = &extras.runtime
-    {
+    if allow_owner_topology && let Some(rt) = &extras.runtime {
         let mut degraded: BTreeSet<String> = BTreeSet::new();
         for cap in &rt.degraded_capabilities {
             let clean = sanitize_single_line(cap);
@@ -1646,7 +1648,8 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
 
     // 6. VisibleScope participant labels & role context
     for (actor_id, meta) in &extras.actor_labels {
-        let mut parts: Vec<String> = vec![format!("actor={}", sanitize_single_line(actor_id.as_str()))];
+        let mut parts: Vec<String> =
+            vec![format!("actor={}", sanitize_single_line(actor_id.as_str()))];
         let mut has_meta = false;
         if let Some(name) = &meta.display_name {
             let clean = sanitize_single_line(name);
@@ -1778,7 +1781,12 @@ pub fn render_segment(
         .and_then(|m| m.display_name.as_deref())
         .map(sanitize_single_line)
         .filter(|s| !s.is_empty())
-        .map(|name| format!("{} ({name})", sanitize_single_line(origin_actor_id.as_str())))
+        .map(|name| {
+            format!(
+                "{} ({name})",
+                sanitize_single_line(origin_actor_id.as_str())
+            )
+        })
         .unwrap_or_else(|| sanitize_single_line(origin_actor_id.as_str()));
 
     let place_part = match &seg.place {

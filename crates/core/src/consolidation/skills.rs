@@ -421,7 +421,10 @@ impl SkillBook {
 
     /// Records a lesson explicitly proposed by `ThoughtAct::Consolidate { output: Lesson { .. } }`,
     /// enforcing the minimum-failure-episodes and bounded-contrasts invariants (`14.1`).
-    pub fn record_consolidated_lesson(&mut self, params: RecordLessonParams) -> Option<LessonEntry> {
+    pub fn record_consolidated_lesson(
+        &mut self,
+        params: RecordLessonParams,
+    ) -> Option<LessonEntry> {
         let RecordLessonParams {
             lesson_id,
             pattern,
@@ -711,8 +714,7 @@ impl SkillBook {
         let previous_state = proc_entry.state;
         let posterior_mean = proc_entry.posterior_mean();
 
-        if proc_entry.cusum_baseline_p0.is_none()
-            && proc_entry.trial_count >= PROC_CUSUM_N_MIN_LOCK
+        if proc_entry.cusum_baseline_p0.is_none() && proc_entry.trial_count >= PROC_CUSUM_N_MIN_LOCK
         {
             let emp = (proc_entry.success_count as f64) / (proc_entry.trial_count as f64);
             proc_entry.cusum_baseline_p0 = Some(emp.clamp(0.5, 0.99));
@@ -722,7 +724,8 @@ impl SkillBook {
                     proc_entry.state = ProcedureLifecycleState::Active;
                 } else if posterior_mean < PROC_THETA_RETIRE {
                     proc_entry.state = ProcedureLifecycleState::Retired;
-                    proc_entry.retired_reason = Some("posterior_reliability_below_retire".to_owned());
+                    proc_entry.retired_reason =
+                        Some("posterior_reliability_below_retire".to_owned());
                     proc_entry.retired_at_ms = Some(now_ms);
                 }
             }
@@ -816,17 +819,18 @@ impl SkillBook {
         let actor_set: BTreeSet<ActorId> = erased_actors.iter().cloned().collect();
 
         self.failure_episodes.retain(|rec| {
-            !ev_set.contains(&rec.episode_id)
-                && !rec.actors.iter().any(|a| actor_set.contains(a))
+            !ev_set.contains(&rec.episode_id) && !rec.actors.iter().any(|a| actor_set.contains(a))
         });
         self.success_episodes.retain(|rec| {
-            !ev_set.contains(&rec.episode_id)
-                && !rec.actors.iter().any(|a| actor_set.contains(a))
+            !ev_set.contains(&rec.episode_id) && !rec.actors.iter().any(|a| actor_set.contains(a))
         });
         self.lessons.retain(|&lid, l| {
             !ev_set.contains(&lid)
                 && !l.failure_ids.iter().any(|id| ev_set.contains(id))
-                && !l.contrastive_success_ids.iter().any(|id| ev_set.contains(id))
+                && !l
+                    .contrastive_success_ids
+                    .iter()
+                    .any(|id| ev_set.contains(id))
                 && !l.actors.iter().any(|a| actor_set.contains(a))
                 && !actor_set.iter().any(|a| l.audience.contains(a))
         });
@@ -1019,7 +1023,10 @@ mod tests {
             )
             .expect("single-room multi-session trial procedure admitted");
         assert_eq!(trial_proc.state, ProcedureLifecycleState::Trial);
-        assert_eq!(ProcedureLifecycleState::from_code(trial_proc.state.code()), Some(ProcedureLifecycleState::Trial));
+        assert_eq!(
+            ProcedureLifecycleState::from_code(trial_proc.state.code()),
+            Some(ProcedureLifecycleState::Trial)
+        );
 
         // 2 successes promote Trial -> Active (posterior_mean >= 0.65).
         book.monitor_procedure_outcome(
@@ -1028,14 +1035,20 @@ mod tests {
             Some(TerminationReason::Normal),
             Time::from_millis(3_000),
         );
-        assert_eq!(book.procedures[&EventId::new(501)].state, ProcedureLifecycleState::Trial);
+        assert_eq!(
+            book.procedures[&EventId::new(501)].state,
+            ProcedureLifecycleState::Trial
+        );
         book.monitor_procedure_outcome(
             EventId::new(501),
             ReceiptOutcome::Done,
             Some(TerminationReason::Normal),
             Time::from_millis(4_000),
         );
-        assert_eq!(book.procedures[&EventId::new(501)].state, ProcedureLifecycleState::Active);
+        assert_eq!(
+            book.procedures[&EventId::new(501)].state,
+            ProcedureLifecycleState::Active
+        );
 
         // 4 more successes (total 6 -> post-lock verified, posterior_mean >= 0.80, cusum == 0) -> Stable!
         for step in 0..4u64 {
@@ -1046,8 +1059,14 @@ mod tests {
                 Time::from_millis(5_000 + step * 1_000),
             );
         }
-        assert_eq!(book.procedures[&EventId::new(501)].state, ProcedureLifecycleState::Stable);
-        assert_eq!(ProcedureLifecycleState::from_code(ProcedureLifecycleState::Stable.code()), Some(ProcedureLifecycleState::Stable));
+        assert_eq!(
+            book.procedures[&EventId::new(501)].state,
+            ProcedureLifecycleState::Stable
+        );
+        assert_eq!(
+            ProcedureLifecycleState::from_code(ProcedureLifecycleState::Stable.code()),
+            Some(ProcedureLifecycleState::Stable)
+        );
 
         // Add a second lower-reliability procedure to verify Bayesian UCB ranking.
         book.extract_procedure_from_goal_chain(
@@ -1070,10 +1089,17 @@ mod tests {
         )
         .expect("second proc");
         // Give 502 6 trials with 3 failures -> lower posterior mean at same trial count!
-        for (idx, ok) in [true, false, true, false, true, false].into_iter().enumerate() {
+        for (idx, ok) in [true, false, true, false, true, false]
+            .into_iter()
+            .enumerate()
+        {
             book.monitor_procedure_outcome(
                 EventId::new(502),
-                if ok { ReceiptOutcome::Done } else { ReceiptOutcome::Failed },
+                if ok {
+                    ReceiptOutcome::Done
+                } else {
+                    ReceiptOutcome::Failed
+                },
                 Some(TerminationReason::Normal),
                 Time::from_millis(10_000 + (idx as u64) * 1_000),
             );

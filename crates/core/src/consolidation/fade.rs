@@ -239,7 +239,10 @@ mod tests {
         // 1: unconsolidated; 2: covered only by gist without embeddings; 3: covered by superseded gist;
         // 4: covered by erased gist; 5: covered by active vector-indexed gist.
         for id in 1..=5u64 {
-            memories.insert(EventId::new(id), make_stale_memory(id, id * 1_000, Vec::new()));
+            memories.insert(
+                EventId::new(id),
+                make_stale_memory(id, id * 1_000, Vec::new()),
+            );
         }
         let mut gist_no_vec = make_stale_memory(901, 6_000, Vec::new());
         gist_no_vec.is_gist = true;

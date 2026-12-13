@@ -2495,12 +2495,13 @@ output_limit_param = "max_tokens"
 
 #[test]
 fn probe_strips_answer_format_before_embedding_and_fts_while_keeping_in_prompt_and_exposing_memory_recall()
-{
+ {
     use monoharness_core::CoreConfig;
     use monoharness_lab::CostGuard;
     use monoharness_lab::datasets::framework::{
         ExternalProbe, SILENT_THINK_JSON, TranscriptRecord, execute_external_item_with_embedder,
     };
+    use monoharness_protocol::{EmbeddingTag, TaggedEmbedding};
     use monoharness_reason::embed::{
         EmbedContent, EmbedError, EmbedInput, EmbedModality, Embedder, TaskPrefix,
     };
@@ -2508,7 +2509,6 @@ fn probe_strips_answer_format_before_embedding_and_fts_while_keeping_in_prompt_a
         ModelCallFailure, ModelCallSuccess, ModelProvider, ModelRequest, ScriptedModelProvider,
         ScriptedReply,
     };
-    use monoharness_protocol::{EmbeddingTag, TaggedEmbedding};
 
     struct RecordingEmbedder {
         seen_inputs: Mutex<Vec<String>>,
@@ -2651,8 +2651,7 @@ fn probe_strips_answer_format_before_embedding_and_fts_while_keeping_in_prompt_a
     let emb_inputs = embedder.seen_inputs.lock().unwrap();
     assert_eq!(emb_inputs.len(), 2);
     assert_eq!(
-        emb_inputs[0],
-        "[2023-05-08] Caroline: I went to the LGBTQ support group today!",
+        emb_inputs[0], "[2023-05-08] Caroline: I went to the LGBTQ support group today!",
         "history embedding must carry [YYYY-MM-DD] actor: text prefix"
     );
     assert_eq!(
@@ -2665,7 +2664,9 @@ fn probe_strips_answer_format_before_embedding_and_fts_while_keeping_in_prompt_a
         .transcript_events
         .iter()
         .find_map(|ev| match ev {
-            TranscriptRecord::Percept { phase, text, .. } if phase == "probe" => Some(text.as_str()),
+            TranscriptRecord::Percept { phase, text, .. } if phase == "probe" => {
+                Some(text.as_str())
+            }
             _ => None,
         })
         .expect("probe percept in transcript");
@@ -2679,13 +2680,13 @@ fn probe_strips_answer_format_before_embedding_and_fts_while_keeping_in_prompt_a
             .iter()
             .any(|s| s.contains("[STATIC_CORE_CAPABILITIES]") && s.contains("memory.recall")),
         "system prompt must expose memory.recall in [STATIC_CORE_CAPABILITIES]: {:?}",
-        &*sys_prompts
+        *sys_prompts
     );
     assert!(
         user_prompts
             .iter()
             .any(|u| u.contains(raw_question) && u.contains(LOCOMO_ANSWER_FORMAT_V1)),
         "rendered user prompt must retain LOCOMO_ANSWER_FORMAT_V1: {:?}",
-        &*user_prompts
+        *user_prompts
     );
 }

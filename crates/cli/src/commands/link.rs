@@ -90,8 +90,14 @@ pub(crate) fn cmd_link(
             nonce2,
             owner_confirmed,
         } => {
-            let payload =
-                link_verify_json(&resolver, &challenge, &nonce1, &nonce2, owner_confirmed, now)?;
+            let payload = link_verify_json(
+                &resolver,
+                &challenge,
+                &nonce1,
+                &nonce2,
+                owner_confirmed,
+                now,
+            )?;
             if json_mode {
                 write_json_pretty(out, &payload)?;
             } else {

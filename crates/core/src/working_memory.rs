@@ -430,11 +430,7 @@ impl WorkingMemoryState {
                 .filter(|n| !n.is_empty());
             let mut clean_syms = Vec::new();
             for s in &art.symbols {
-                push_unique_bounded(
-                    &mut clean_syms,
-                    &clean_bounded(s, 96),
-                    MAX_ARTIFACT_SYMBOLS,
-                );
+                push_unique_bounded(&mut clean_syms, &clean_bounded(s, 96), MAX_ARTIFACT_SYMBOLS);
             }
 
             if let Some(pos) = self
@@ -767,7 +763,8 @@ pub fn parse_working_memory_update_json(payload: &[u8]) -> Result<WorkingMemoryU
         update.clear_active_goal = true;
     }
 
-    if let Some(goal) = get_key(obj, &["active_goal", "goal", "objective"]).and_then(JsonVal::as_str)
+    if let Some(goal) =
+        get_key(obj, &["active_goal", "goal", "objective"]).and_then(JsonVal::as_str)
     {
         let clean = clean_bounded(goal, MAX_GOAL_CHARS);
         if !clean.is_empty() {
@@ -779,7 +776,11 @@ pub fn parse_working_memory_update_json(payload: &[u8]) -> Result<WorkingMemoryU
         let mut items = Vec::new();
         for item in arr {
             if let Some(s) = item.as_str() {
-                push_unique_bounded(&mut items, &clean_bounded(s, MAX_NOTE_CHARS), MAX_CONSTRAINTS);
+                push_unique_bounded(
+                    &mut items,
+                    &clean_bounded(s, MAX_NOTE_CHARS),
+                    MAX_CONSTRAINTS,
+                );
             }
         }
         update.constraints = Some(items);
@@ -844,9 +845,8 @@ pub fn parse_working_memory_update_json(payload: &[u8]) -> Result<WorkingMemoryU
         update.plan_steps = Some(steps);
     }
 
-    if let Some(arr) =
-        get_key(obj, &["touched_artifacts", "upsert_artifacts", "artifacts"])
-            .and_then(JsonVal::as_array)
+    if let Some(arr) = get_key(obj, &["touched_artifacts", "upsert_artifacts", "artifacts"])
+        .and_then(JsonVal::as_array)
     {
         for item in arr {
             if let Some(art_obj) = item.as_object() {
@@ -873,7 +873,11 @@ pub fn parse_working_memory_update_json(payload: &[u8]) -> Result<WorkingMemoryU
                 } else if let Some(sym) =
                     get_key(art_obj, &["symbol", "function"]).and_then(JsonVal::as_str)
                 {
-                    push_unique_bounded(&mut symbols, &clean_bounded(sym, 96), MAX_ARTIFACT_SYMBOLS);
+                    push_unique_bounded(
+                        &mut symbols,
+                        &clean_bounded(sym, 96),
+                        MAX_ARTIFACT_SYMBOLS,
+                    );
                 }
                 let note = get_key(art_obj, &["note", "change", "summary"])
                     .and_then(JsonVal::as_str)
@@ -951,9 +955,7 @@ pub fn parse_working_memory_update_json(payload: &[u8]) -> Result<WorkingMemoryU
         }
     }
 
-    if let Some(arr) =
-        get_key(obj, &["decisions", "add_decisions"]).and_then(JsonVal::as_array)
-    {
+    if let Some(arr) = get_key(obj, &["decisions", "add_decisions"]).and_then(JsonVal::as_array) {
         for item in arr {
             if let Some(s) = item.as_str() {
                 push_unique_bounded(
@@ -1782,16 +1784,31 @@ mod tests {
         let update = parse_working_memory_update_json(payload).expect("parse update");
         let mut state = WorkingMemoryState::default();
         let aud = Audience::new([ActorId::new("owner"), ActorId::new("soul")]);
-        state.apply_update(&update, EventId::new(10), &aud, Taint::Trusted, Time::from_millis(1_000));
+        state.apply_update(
+            &update,
+            EventId::new(10),
+            &aud,
+            Taint::Trusted,
+            Time::from_millis(1_000),
+        );
 
-        assert_eq!(state.active_goal.as_deref(), Some("Implement track 2 working memory"));
+        assert_eq!(
+            state.active_goal.as_deref(),
+            Some("Implement track 2 working memory")
+        );
         assert_eq!(state.constraints.len(), 2);
         assert_eq!(state.plan_steps.len(), 3);
         assert_eq!(state.plan_steps[0].status, PlanStepStatus::Done);
         assert_eq!(state.plan_steps[1].status, PlanStepStatus::InProgress);
         assert_eq!(state.plan_steps[2].status, PlanStepStatus::Pending);
-        assert_eq!(state.touched_artifacts[0].path, "crates/core/src/working_memory.rs");
-        assert_eq!(state.verification_state[0].status, VerificationStatus::Failed);
+        assert_eq!(
+            state.touched_artifacts[0].path,
+            "crates/core/src/working_memory.rs"
+        );
+        assert_eq!(
+            state.verification_state[0].status,
+            VerificationStatus::Failed
+        );
         assert_eq!(
             state.verification_state[0].error_trace.as_deref(),
             Some("assertion failed at line 42")
@@ -1804,9 +1821,18 @@ mod tests {
             br#"{"verification_state":[{"command":"cargo test -p monoharness-core","status":"passed","summary":"121 passed"}]}"#,
         )
         .expect("parse update 2");
-        state.apply_update(&update2, EventId::new(11), &aud, Taint::Trusted, Time::from_millis(2_000));
+        state.apply_update(
+            &update2,
+            EventId::new(11),
+            &aud,
+            Taint::Trusted,
+            Time::from_millis(2_000),
+        );
         assert_eq!(state.verification_state.len(), 1);
-        assert_eq!(state.verification_state[0].status, VerificationStatus::Passed);
+        assert_eq!(
+            state.verification_state[0].status,
+            VerificationStatus::Passed
+        );
         assert_eq!(state.verification_state[0].error_trace, None);
         assert_eq!(state.revision, 2);
     }
@@ -1825,7 +1851,10 @@ mod tests {
         .expect("artifact update");
         assert_eq!(edit_up.active_goal.as_deref(), Some("Fix render prompt"));
         assert_eq!(edit_up.upsert_artifacts.len(), 1);
-        assert_eq!(edit_up.upsert_artifacts[0].path, "crates/reason/src/render.rs");
+        assert_eq!(
+            edit_up.upsert_artifacts[0].path,
+            "crates/reason/src/render.rs"
+        );
         assert_eq!(
             edit_up.upsert_artifacts[0].symbols,
             vec!["render_context_plan_for_purpose"]

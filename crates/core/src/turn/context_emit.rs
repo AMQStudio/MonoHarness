@@ -63,7 +63,13 @@ pub(super) fn wake_reasoning_for_event_with_extra<S: Store>(
         Some(EventDetail::PerceptMeta { embeddings, .. }) => embeddings.clone(),
         _ => Vec::new(),
     };
-    blend_short_trigger_thread_embeddings(core.state(), trigger, &scope, now, &mut query_embeddings);
+    blend_short_trigger_thread_embeddings(
+        core.state(),
+        trigger,
+        &scope,
+        now,
+        &mut query_embeddings,
+    );
     let mut wake_people: Vec<ActorId> = vec![trigger.actor.clone()];
     for m in &trigger.audience.members {
         if m != &core.state().soul_actor_id && !wake_people.contains(m) {
@@ -543,8 +549,7 @@ fn parse_memory_recall_payload(payload: &[u8]) -> ParsedRecallActPayload {
         let after_ms = extract_json_u64_field(trimmed, "after_ms");
         let before_ms = extract_json_u64_field(trimmed, "before_ms");
         let place = extract_json_str_field(trimmed, "place").map(PlaceId::new);
-        let limit = extract_json_u64_field(trimmed, "limit")
-            .and_then(|v| usize::try_from(v).ok());
+        let limit = extract_json_u64_field(trimmed, "limit").and_then(|v| usize::try_from(v).ok());
         if query.is_some()
             || after_ms.is_some()
             || before_ms.is_some()
@@ -684,7 +689,9 @@ fn blend_short_trigger_thread_embeddings(
         if hist_entry.event_id == trigger.id {
             continue;
         }
-        if trigger.timestamp_ms.saturating_sub_ms(hist_entry.timestamp_ms)
+        if trigger
+            .timestamp_ms
+            .saturating_sub_ms(hist_entry.timestamp_ms)
             > MAX_THREAD_BLEND_GAP_MS
         {
             continue;
@@ -1041,7 +1048,6 @@ fn run_context_door_and_emit<S: Store>(
     }])
 }
 
-
 pub(super) fn append_and_apply<S: Store>(
     core: &mut Core<S>,
     mut record: EventRecord,
@@ -1213,16 +1219,13 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
                     .cloned();
                 let body_declared_ms = cap_desc
                     .as_ref()
-                    .map_or(DEFAULT_PATIENCE_MS, |d| {
-                        d.typical_latency_ms.max(1)
-                    });
+                    .map_or(DEFAULT_PATIENCE_MS, |d| d.typical_latency_ms.max(1));
 
                 // Open Effect prediction (declared sensor effect or echo tracker).
                 // Only honor LLM-supplied `expected_effect` when the body capability actually
                 // declares a physical `sensed_effect` (or when no catalog entry exists in unit tests).
-                let body_allows_sensed = cap_desc
-                    .as_ref()
-                    .is_none_or(|d| d.sensed_effect.is_some());
+                let body_allows_sensed =
+                    cap_desc.as_ref().is_none_or(|d| d.sensed_effect.is_some());
                 let sensed = if body_allows_sensed {
                     action
                         .expected_effect
@@ -1504,7 +1507,6 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
     }
     Ok(effects)
 }
-
 
 fn select_caps_for_scope<S: Store>(
     core: &Core<S>,
@@ -2421,7 +2423,11 @@ mod tests {
             Time::from_millis(ts_ms),
             ActorId::new(actor),
             PlaceId::new("room:group"),
-            Audience::new([ActorId::new("alice"), ActorId::new("bob"), ActorId::new("soul")]),
+            Audience::new([
+                ActorId::new("alice"),
+                ActorId::new("bob"),
+                ActorId::new("soul"),
+            ]),
             OriginActor::new(ActorId::new(actor)),
             Taint::Trusted,
             NumericFeatures::default(),

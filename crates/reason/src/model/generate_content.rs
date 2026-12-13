@@ -16,9 +16,8 @@ use serde_json::{Value, json};
 use crate::model::{
     CallOutcome, MessagePart, MessageRole, ModelCallFailure, ModelCallRecord, ModelCallSuccess,
     ModelProvider, ModelRequest, OutputLimitProfile, ProviderFailureClass, ResponseSchemaMode,
-    RetryBudget, TokenUsage, classify_http_status, decode_model_response,
-    is_retryable_http_status, is_retryable_transport_error, parse_retry_after_ms,
-    validate_extra_header_name,
+    RetryBudget, TokenUsage, classify_http_status, decode_model_response, is_retryable_http_status,
+    is_retryable_transport_error, parse_retry_after_ms, validate_extra_header_name,
 };
 use crate::parse::{
     anyof_response_schema, strict_classification_verdict_schema, strict_thought_batch_schema,
@@ -158,7 +157,10 @@ impl GenerateContentModelProvider {
     fn endpoint_for(&self, model: &str, streaming: bool) -> String {
         let model = normalize_model_id(model);
         if streaming {
-            format!("{}/models/{model}:streamGenerateContent?alt=sse", self.base_url)
+            format!(
+                "{}/models/{model}:streamGenerateContent?alt=sse",
+                self.base_url
+            )
         } else {
             format!("{}/models/{model}:generateContent", self.base_url)
         }
@@ -390,7 +392,8 @@ impl GenerateContentModelProvider {
                     let mut emitted_text = false;
                     let body_result: Result<String, (bool, String)> = match stream.as_deref_mut() {
                         Some(sink) if status.is_success() && is_event_stream => {
-                            let mut folder = crate::model::sse::GenerateContentStreamFolder::new(sink);
+                            let mut folder =
+                                crate::model::sse::GenerateContentStreamFolder::new(sink);
                             let read = crate::model::sse::read_sse(resp, |d| folder.feed(d));
                             let folded = folder.finish();
                             emitted_text = folded.emitted_text;
@@ -402,7 +405,9 @@ impl GenerateContentModelProvider {
                                 )),
                             }
                         }
-                        _ => resp.text().map_err(|err| (err.is_timeout(), err.to_string())),
+                        _ => resp
+                            .text()
+                            .map_err(|err| (err.is_timeout(), err.to_string())),
                     };
                     match body_result {
                         Ok(body) => {

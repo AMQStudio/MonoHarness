@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use monoharness_core::{StoreError, format_indexed_event_text, is_recall_stopword};
+use monoharness_core::{StoreError, format_indexed_event_text};
 use monoharness_protocol::{EventId, Time};
 use rusqlite::{Connection, params};
 
@@ -60,7 +60,10 @@ pub fn extract_indexable_text(payload: &[u8]) -> String {
     unwrap_chat_text_envelope_for_indexing(&cleaned).unwrap_or(cleaned)
 }
 
-/// Builds a safe double-quoted FTS5 `OR` query string from non-stopword alphanumeric tokens in `text`.
+/// Builds a safe double-quoted FTS5 `OR` query string from unique alphanumeric Unicode tokens in `text`.
+///
+/// Language-agnostic by design: FTS5 `bm25()` IDF naturally down-weights high-frequency terms in
+/// any language without hardcoded stopword tables.
 #[must_use]
 pub fn build_fts5_match_query_str(text: &str) -> Option<String> {
     let mut unique = BTreeSet::new();
@@ -70,9 +73,6 @@ pub fn build_fts5_match_query_str(text: &str) -> Option<String> {
             continue;
         }
         let lower = token.to_lowercase();
-        if is_recall_stopword(&lower) {
-            continue;
-        }
         if unique.insert(lower.clone()) {
             let escaped = lower.replace('"', "\"\"");
             terms.push(format!("\"{escaped}\""));
@@ -246,7 +246,9 @@ mod tests {
     use super::*;
     use crate::{SegmentedStore, StoreConfig};
     use monoharness_core::{EventKind, EventRecord, NumericFeatures, Store};
-    use monoharness_protocol::{ActorId, Audience, OpaquePayload, OriginActor, PlaceId, Taint, Time};
+    use monoharness_protocol::{
+        ActorId, Audience, OpaquePayload, OriginActor, PlaceId, Taint, Time,
+    };
 
     #[test]
     fn chat_json_envelopes_unwrap_before_fts5_indexing_and_querying() {
@@ -328,23 +330,17 @@ mod tests {
     }
 
     #[test]
-    fn fts5_strips_en_id_stopwords_indexes_date_actor_and_preserves_bm25_ranks() {
-        let q = build_fts5_match_query_str(
-            "What did Caroline say yang tentang sunrise on 2023-05-08?",
-        )
-        .expect("non-empty FTS5 query");
+    fn fts5_is_language_agnostic_indexes_date_actor_and_preserves_bm25_ranks() {
+        let q = build_fts5_match_query_str("What did Caroline say tentang sunrise on 2023-05-08?")
+            .expect("non-empty FTS5 query");
         assert!(q.contains("\"caroline\""), "{q}");
         assert!(q.contains("\"sunrise\""), "{q}");
         assert!(q.contains("\"2023\""), "{q}");
         assert!(q.contains("\"05\""), "{q}");
         assert!(q.contains("\"08\""), "{q}");
-        assert!(!q.contains("\"what\""), "{q}");
-        assert!(!q.contains("\"did\""), "{q}");
-        assert!(!q.contains("\"yang\""), "{q}");
-        assert!(!q.contains("\"tentang\""), "{q}");
-        assert!(!q.contains("\"on\""), "{q}");
-
-        assert!(build_fts5_match_query_str("what is the yang ini itu").is_none());
+        // Language-agnostic: no hardcoded wordlists drop valid tokens in any language.
+        assert!(q.contains("\"tentang\""), "{q}");
+        assert!(build_fts5_match_query_str("   !!! ???   ").is_none());
 
         let dir = tempfile::TempDir::new().unwrap();
         let mut store = SegmentedStore::open(StoreConfig::new(dir.path())).unwrap();
@@ -389,6 +385,9 @@ mod tests {
         assert_eq!(hits.first().map(|h| h.0), Some(ev_may));
         assert!(hits.iter().any(|h| h.0 == ev_oct));
         // Best BM25 score is strictly lower (more negative) than weaker match.
-        assert!(hits[0].1 <= hits[1].1, "BM25 order must be best-first: {hits:?}");
+        assert!(
+            hits[0].1 <= hits[1].1,
+            "BM25 order must be best-first: {hits:?}"
+        );
     }
 }

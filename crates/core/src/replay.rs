@@ -63,10 +63,7 @@ impl ReplayReport {
 }
 
 /// Replays the full log from seq `0` in `mode`.
-pub fn replay_log<S: Store>(
-    store: &S,
-    mode: ReplayMode,
-) -> Result<ReplayReport, CoreError> {
+pub fn replay_log<S: Store>(store: &S, mode: ReplayMode) -> Result<ReplayReport, CoreError> {
     replay_from_checkpoint(store, None, mode)
 }
 
@@ -163,8 +160,7 @@ pub fn replay_from_checkpoint<S: Store>(
                                     salience, tr.probability
                                 ),
                             });
-                        } else if let Some((field, detail)) =
-                            verify_trace_pinned(&recorded_val, tr)
+                        } else if let Some((field, detail)) = verify_trace_pinned(&recorded_val, tr)
                             && mismatches.is_empty()
                         {
                             mismatches.push(ReplayMismatch {
@@ -206,13 +202,19 @@ fn verify_trace_pinned(
     if rec.outcome != tr.outcome {
         return Some((
             "outcome".to_owned(),
-            format!("event outcome {:?} != trace outcome {:?}", rec.outcome, tr.outcome),
+            format!(
+                "event outcome {:?} != trace outcome {:?}",
+                rec.outcome, tr.outcome
+            ),
         ));
     }
     if rec.reason.is_some_and(|r| r != tr.reason) {
         return Some((
             "reason".to_owned(),
-            format!("event reason {:?} != trace reason {:?}", rec.reason, tr.reason),
+            format!(
+                "event reason {:?} != trace reason {:?}",
+                rec.reason, tr.reason
+            ),
         ));
     }
     if (rec.probability - tr.probability).abs() > 1e-12 {
@@ -238,10 +240,7 @@ fn verify_trace_pinned(
     None
 }
 
-fn find_latest_config_up_to<S: Store>(
-    store: &S,
-    max_seq: LogSeq,
-) -> Result<CoreConfig, CoreError> {
+fn find_latest_config_up_to<S: Store>(store: &S, max_seq: LogSeq) -> Result<CoreConfig, CoreError> {
     let mut found: Option<CoreConfig> = None;
     let mut cursor: Option<LogSeq> = None;
     loop {

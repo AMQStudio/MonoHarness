@@ -180,8 +180,7 @@ fn parse_dotenv_str(raw: &str) -> BTreeMap<String, String> {
     }
     if let Some(bare) = map.get("OPENROUTER") {
         let bare = bare.clone();
-        map.entry(ENV_OPENROUTER_API_KEY.to_owned())
-            .or_insert(bare);
+        map.entry(ENV_OPENROUTER_API_KEY.to_owned()).or_insert(bare);
     }
     map
 }
@@ -372,7 +371,10 @@ impl ProviderSecrets {
             return Some(k.clone());
         }
         for name in &entry.api_key_env {
-            if let Some(v) = env(name).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()) {
+            if let Some(v) = env(name)
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+            {
                 return Some(SecretString::new(v));
             }
         }
@@ -661,9 +663,16 @@ mod tests {
         assert_eq!(all.api_key_for(entry, env).unwrap().expose(), "file-key");
 
         let legacy_only = ProviderSecrets::from_flat_map(&flat(&[("model_api_key", "legacy-key")]));
-        assert_eq!(legacy_only.api_key_for(entry, env).unwrap().expose(), "env-key");
+        assert_eq!(
+            legacy_only.api_key_for(entry, env).unwrap().expose(),
+            "env-key"
+        );
         assert!(legacy_only.api_key_for(entry, no_env).is_none());
-        assert!(ProviderSecrets::default().api_key_for(entry, no_env).is_none());
+        assert!(
+            ProviderSecrets::default()
+                .api_key_for(entry, no_env)
+                .is_none()
+        );
 
         let local = crate::model::catalog::find("lm-studio").expect("lm-studio");
         assert!(legacy_only.api_key_for(local, no_env).is_none());
@@ -679,7 +688,10 @@ mod tests {
         assert!(!dbg.contains("sk-super-secret-value-123"), "{dbg}");
         assert!(dbg.contains("openai"));
         let scrubbed = secrets.redact_text("error with sk-super-secret-value-123 inside");
-        assert!(!scrubbed.contains("sk-super-secret-value-123"), "{scrubbed}");
+        assert!(
+            !scrubbed.contains("sk-super-secret-value-123"),
+            "{scrubbed}"
+        );
     }
 
     #[test]
@@ -692,23 +704,38 @@ mod tests {
             bare.model_api_key.as_ref().map(SecretString::expose),
             Some("sk-bare")
         );
-        assert_eq!(bare.model_endpoint.as_deref(), Some("https://bare.invalid/v1"));
+        assert_eq!(
+            bare.model_endpoint.as_deref(),
+            Some("https://bare.invalid/v1")
+        );
         assert_eq!(
             bare.embed_api_key.as_ref().map(SecretString::expose),
             Some("sk-bare")
         );
-        assert_eq!(bare.embed_endpoint.as_deref(), Some("https://bare.invalid/v1"));
+        assert_eq!(
+            bare.embed_endpoint.as_deref(),
+            Some("https://bare.invalid/v1")
+        );
 
         // Higher-precedence keys override lower ones, while blank values are ignored.
         map.insert(ENV_OPENAI_API_KEY.to_owned(), "sk-env-openai".to_owned());
         map.insert("openai.api_key".to_owned(), "  sk-dot-openai  ".to_owned());
         map.insert("model.api_key".to_owned(), "   ".to_owned());
-        map.insert("openai.base_url".to_owned(), "https://openai.invalid/v1".to_owned());
-        map.insert("model.endpoint_url".to_owned(), "  https://model.invalid/v1 ".to_owned());
+        map.insert(
+            "openai.base_url".to_owned(),
+            "https://openai.invalid/v1".to_owned(),
+        );
+        map.insert(
+            "model.endpoint_url".to_owned(),
+            "  https://model.invalid/v1 ".to_owned(),
+        );
         map.insert("model.endpoint".to_owned(), "\t\n".to_owned());
         let model_override = ProviderSecrets::from_flat_map(&map);
         assert_eq!(
-            model_override.model_api_key.as_ref().map(SecretString::expose),
+            model_override
+                .model_api_key
+                .as_ref()
+                .map(SecretString::expose),
             Some("sk-dot-openai")
         );
         assert_eq!(
@@ -717,7 +744,10 @@ mod tests {
         );
         // Embed falls back to model.endpoint_url and openai.api_key when embed.* are absent.
         assert_eq!(
-            model_override.embed_api_key.as_ref().map(SecretString::expose),
+            model_override
+                .embed_api_key
+                .as_ref()
+                .map(SecretString::expose),
             Some("sk-dot-openai")
         );
         assert_eq!(
@@ -728,7 +758,10 @@ mod tests {
         // Explicit embed keys win for embed_* without disturbing model_*.
         map.insert("model.api_key".to_owned(), "sk-model-top".to_owned());
         map.insert("embed.api_key".to_owned(), "sk-embed-top".to_owned());
-        map.insert("embed.endpoint".to_owned(), "https://embed.invalid/v1".to_owned());
+        map.insert(
+            "embed.endpoint".to_owned(),
+            "https://embed.invalid/v1".to_owned(),
+        );
         let full = ProviderSecrets::from_flat_map(&map);
         assert_eq!(
             full.model_api_key.as_ref().map(SecretString::expose),
@@ -795,10 +828,7 @@ mod tests {
             Some("sk-quoted")
         );
         assert_eq!(map.get("SINGLE").map(String::as_str), Some("sk-single"));
-        assert_eq!(
-            map.get("SPACED").map(String::as_str),
-            Some("spaced-value")
-        );
+        assert_eq!(map.get("SPACED").map(String::as_str), Some("spaced-value"));
         assert!(!map.contains_key("EMPTY"));
         assert!(!map.contains_key("NO_EQUALS_LINE"));
     }

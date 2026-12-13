@@ -1991,7 +1991,9 @@ fn consolidate_round_trip_tolerates_rubric_fields_and_persists_indexed_gist() {
     use monoharness_protocol::{
         ActorId, Audience, EmbeddingTag, OpaquePayload, Percept, PlaceId, TaggedEmbedding, Time,
     };
-    use monoharness_reason::{ParseOptions, parse_thought_output, parse_thought_output_with_options};
+    use monoharness_reason::{
+        ParseOptions, parse_thought_output, parse_thought_output_with_options,
+    };
 
     let raw_with_rubric = serde_json::json!({
         "acts": [{
@@ -2089,7 +2091,10 @@ fn consolidate_round_trip_tolerates_rubric_fields_and_persists_indexed_gist() {
         .values()
         .find(|m| m.is_gist)
         .expect("Core must create gist MemoryEntry");
-    assert!(!gist_entry.embeddings.is_empty(), "gist must carry centroid embedding");
+    assert!(
+        !gist_entry.embeddings.is_empty(),
+        "gist must carry centroid embedding"
+    );
     assert!(core.store().get(gist_entry.event_id).unwrap().is_some());
     let vec_hits = core
         .store()

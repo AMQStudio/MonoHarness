@@ -1,16 +1,16 @@
 //! MGEV binary codecs for action, receipt, expectation, verdict, and body-capability details.
 
+use super::codec_percept::{decode_tagged_embeddings_bin, encode_tagged_embeddings_bin};
+/// Historical domain transition kind preserved strictly for wire tag `31` log decoding.
+use super::*;
 #[allow(unused_imports)]
 use core::fmt;
 use monoharness_protocol::{
-    ActionId, ActorId, BodyId, BodyStatus, CapabilityDescriptor,
-    CapabilityFlags, CapabilityId, CapabilitySchemaHash, CatchupPolicy, ChannelId, CorrelationId, DomainId, EventId, ExpectKind, HAct, PlaceId, PromiseMeta, ReceiptOutcome,
-    RecurrenceSchedule, RecurrenceSpec, SensedEffect, TerminationReason,
-    Time,
+    ActionId, ActorId, BodyId, BodyStatus, CapabilityDescriptor, CapabilityFlags, CapabilityId,
+    CapabilitySchemaHash, CatchupPolicy, ChannelId, CorrelationId, DomainId, EventId, ExpectKind,
+    HAct, PlaceId, PromiseMeta, ReceiptOutcome, RecurrenceSchedule, RecurrenceSpec, SensedEffect,
+    TerminationReason, Time,
 };
-/// Historical domain transition kind preserved strictly for wire tag `31` log decoding.
-use super::*;
-use super::codec_percept::{decode_tagged_embeddings_bin, encode_tagged_embeddings_bin};
 
 pub(super) fn encode_detail_turn(w: &mut BinWriter, detail: &EventDetail) -> bool {
     match detail {
@@ -407,8 +407,16 @@ pub(super) fn decode_detail_turn(
             let progress = r.opt_f32()?;
             let delivered_units = r.opt_u64()?;
             let h_act = r.opt_string()?.map(HAct::new);
-            let reason_code = if r.remaining() > 0 { r.opt_string()? } else { None };
-            let detail = if r.remaining() > 0 { r.opt_string()? } else { None };
+            let reason_code = if r.remaining() > 0 {
+                r.opt_string()?
+            } else {
+                None
+            };
+            let detail = if r.remaining() > 0 {
+                r.opt_string()?
+            } else {
+                None
+            };
             Ok(Some(EventDetail::Receipt {
                 action_id,
                 capability_id,
@@ -740,7 +748,6 @@ pub(crate) fn decode_term_reason(code: u8) -> Result<TerminationReason, EventFor
     }
 }
 
-
 pub(crate) fn encode_expect_kind(kind: ExpectKind) -> u8 {
     match kind {
         ExpectKind::Effect => 1,
@@ -767,7 +774,6 @@ pub(crate) fn decode_expect_kind(code: u8) -> Result<ExpectKind, EventFormatErro
         ))),
     }
 }
-
 
 pub(crate) fn encode_opt_recurrence_spec(w: &mut BinWriter, spec: Option<&RecurrenceSpec>) {
     match spec {
@@ -917,4 +923,3 @@ fn decode_body_status_ev(code: u8) -> Result<BodyStatus, EventFormatError> {
         ))),
     }
 }
-
