@@ -113,7 +113,7 @@ install_prebuilt() {
   local tag="$VERSION"
   if [[ "$tag" == "latest" ]]; then
     local api_url="https://api.github.com/repos/${REPO}/releases/latest"
-    tag="$(curl -fsSL --max-time 10 -H 'Accept: application/vnd.github+json' "$api_url" 2>/dev/null \
+    tag="$(curl --proto '=https' --tlsv1.2 -fsSL --max-time 10 -H 'Accept: application/vnd.github+json' "$api_url" 2>/dev/null \
       | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
     [[ -n "$tag" ]] || return 1
   fi
@@ -125,7 +125,7 @@ install_prebuilt() {
   PREBUILT_TMPDIR="$tmpdir"
 
   info "Downloading ${asset}..."
-  if ! curl -fsSL --max-time 60 "${base_url}/${asset}" -o "${tmpdir}/${asset}" 2>/dev/null; then
+  if ! curl --proto '=https' --tlsv1.2 -fsSL --max-time 60 "${base_url}/${asset}" -o "${tmpdir}/${asset}" 2>/dev/null; then
     warn "No prebuilt asset ${asset} available to download."
     return 1
   fi
@@ -133,7 +133,7 @@ install_prebuilt() {
   # Fail closed: after a successful asset download, a missing checksum
   # manifest is an integrity failure (return 2), never a skipped check and
   # never a reason to fall back to a source build.
-  if ! curl -fsSL --max-time 15 "${base_url}/SHA256SUMS.txt" -o "${tmpdir}/SHA256SUMS.txt" 2>/dev/null; then
+  if ! curl --proto '=https' --tlsv1.2 -fsSL --max-time 15 "${base_url}/SHA256SUMS.txt" -o "${tmpdir}/SHA256SUMS.txt" 2>/dev/null; then
     warn "Integrity check failed: could not download SHA256SUMS.txt for ${tag}. Aborting; refusing to install an unverified prebuilt artifact."
     return 2
   fi

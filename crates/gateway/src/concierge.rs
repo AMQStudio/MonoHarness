@@ -1926,9 +1926,19 @@ async fn handle_plugin_config(
     match action {
         "inspect" => {
             let mut values = serde_json::Map::new();
-            let exists = cfg_file.exists();
-            if exists
-                && let Ok(raw) = std::fs::read_to_string(&cfg_file)
+            let cfg_file_read = cfg_file.clone();
+            let (exists, raw_opt) = tokio::task::spawn_blocking(move || {
+                let exists = cfg_file_read.exists();
+                let raw = if exists {
+                    std::fs::read_to_string(&cfg_file_read).ok()
+                } else {
+                    None
+                };
+                (exists, raw)
+            })
+            .await
+            .unwrap_or((false, None));
+            if let Some(raw) = raw_opt
                 && let Ok(doc) = raw.parse::<toml_edit::DocumentMut>()
             {
                 for (k, item) in doc.iter() {
@@ -1997,35 +2007,47 @@ async fn handle_plugin_config(
                     );
                 }
             }
-            if let Some(parent) = cfg_file.parent()
-                && let Err(e) = std::fs::create_dir_all(parent)
-            {
-                return failed("IO_ERROR", format!("failed to create plugins dir: {e}"));
-            }
-            let existing = std::fs::read_to_string(&cfg_file).unwrap_or_default();
-            let mut doc = existing
-                .parse::<toml_edit::DocumentMut>()
-                .unwrap_or_else(|_| toml_edit::DocumentMut::new());
-            let mut applied_keys = Vec::new();
-            for (k, v) in &patch_obj {
-                match json_to_toml_item(v) {
-                    Some(item) => {
-                        doc[k.as_str()] = item;
-                        applied_keys.push(k.clone());
-                    }
-                    None => {
-                        doc.remove(k.as_str());
-                        applied_keys.push(k.clone());
+            let cfg_file_write = cfg_file.clone();
+            let patch_for_write = patch_obj.clone();
+            let write_res = tokio::task::spawn_blocking(move || -> Result<Vec<String>, String> {
+                if let Some(parent) = cfg_file_write.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("failed to create plugins dir: {e}"))?;
+                }
+                let existing = std::fs::read_to_string(&cfg_file_write).unwrap_or_default();
+                let mut doc = existing
+                    .parse::<toml_edit::DocumentMut>()
+                    .unwrap_or_else(|_| toml_edit::DocumentMut::new());
+                let mut applied_keys = Vec::new();
+                for (k, v) in &patch_for_write {
+                    match json_to_toml_item(v) {
+                        Some(item) => {
+                            doc[k.as_str()] = item;
+                            applied_keys.push(k.clone());
+                        }
+                        None => {
+                            doc.remove(k.as_str());
+                            applied_keys.push(k.clone());
+                        }
                     }
                 }
-            }
-            if cfg_file.exists() {
-                let bak = cfg_file.with_extension("toml.bak");
-                let _ = std::fs::copy(&cfg_file, bak);
-            }
-            if let Err(e) = std::fs::write(&cfg_file, doc.to_string()) {
-                return failed("IO_ERROR", format!("failed to write plugin config: {e}"));
-            }
+                if cfg_file_write.exists() {
+                    let bak = cfg_file_write.with_extension("toml.bak");
+                    let _ = std::fs::copy(&cfg_file_write, bak);
+                }
+                std::fs::write(&cfg_file_write, doc.to_string())
+                    .map_err(|e| format!("failed to write plugin config: {e}"))?;
+                Ok(applied_keys)
+            })
+            .await
+            .map_err(|e| format!("plugin config task failed: {e}"))
+            .and_then(|r| r);
+            let applied_keys = match write_res {
+                Ok(keys) => keys,
+                Err(msg) => return failed("IO_ERROR", msg),
+            };
             let restarted = if args
                 .get("restart")
                 .and_then(Value::as_bool)

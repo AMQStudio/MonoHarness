@@ -138,6 +138,64 @@ def check_workspace_boundaries(errors: list[str]) -> None:
             errors.append(f"[BOUNDARY] Retired in-tree directory '{retired}/' must not be re-added (extracted to AMQStudio/mono-*)")
 
 
+def check_orphan_modules(errors: list[str]) -> None:
+    """Detect orphaned .rs files under crates/*/src/ not referenced by any `mod` or `#[path = ...]`."""
+    mod_re = re.compile(r"\bmod\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\s*;")
+    path_re = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
+
+    for crate_dir in sorted((ROOT / "crates").iterdir()):
+        src_dir = crate_dir / "src"
+        if not src_dir.is_dir():
+            continue
+        all_rs = {p.resolve() for p in src_dir.rglob("*.rs")}
+        roots = [p for p in (src_dir / "lib.rs", src_dir / "main.rs") if p.exists()]
+        bin_dir = src_dir / "bin"
+        if bin_dir.is_dir():
+            roots.extend(bin_dir.glob("*.rs"))
+            roots.extend(bin_dir.glob("*/main.rs"))
+
+        visited: set[Path] = set()
+        queue: list[Path] = [r.resolve() for r in roots]
+
+        while queue:
+            cur = queue.pop()
+            if cur in visited or not cur.exists():
+                continue
+            visited.add(cur)
+            text = cur.read_text(encoding="utf-8", errors="ignore")
+            # Determine directory where child modules live
+            if cur.name in ("lib.rs", "main.rs", "mod.rs"):
+                child_base = cur.parent
+            else:
+                child_base = cur.parent / cur.stem
+
+            # Explicit #[path = "..."] references
+            for pm in path_re.finditer(text):
+                rel_p = pm.group(1)
+                for base in (cur.parent, child_base):
+                    cand = (base / rel_p).resolve()
+                    if cand.exists():
+                        queue.append(cand)
+                        break
+
+            # Standard `mod foo;` declarations
+            for mm in mod_re.finditer(text):
+                mod_name = mm.group(1)
+                for cand in (
+                    (child_base / f"{mod_name}.rs").resolve(),
+                    (child_base / mod_name / "mod.rs").resolve(),
+                    (cur.parent / f"{mod_name}.rs").resolve(),
+                    (cur.parent / mod_name / "mod.rs").resolve(),
+                ):
+                    if cand.exists():
+                        queue.append(cand)
+                        break
+
+        for orphan in sorted(all_rs - visited):
+            rel = orphan.relative_to(ROOT).as_posix()
+            errors.append(f"[ORPHAN] Rust file not loaded in module tree: {rel}")
+
+
 def check_docs_and_hygiene(errors: list[str]) -> None:
     for rel in DOC_FILES_TO_CHECK:
         path = ROOT / rel
@@ -169,6 +227,7 @@ def main() -> int:
     check_dependency_dag(errors)
     check_unsafe_confinement(errors)
     check_workspace_boundaries(errors)
+    check_orphan_modules(errors)
     check_docs_and_hygiene(errors)
 
     if errors:
@@ -181,6 +240,7 @@ def main() -> int:
     print(f"  - Hourglass DAG verified across {len(ALLOWED_WORKSPACE_DEPS)} workspace crates")
     print(f"  - unsafe_code confinement verified (allowed: {sorted(ALLOWED_UNSAFE_FILES)})")
     print("  - Workspace boundaries verified (no in-tree plugins/ or sdk/)")
+    print("  - Orphan Rust module check verified across all 10 crates")
     print(f"  - Docs relative links & git hygiene verified across {len(DOC_FILES_TO_CHECK)} docs")
     return 0
 

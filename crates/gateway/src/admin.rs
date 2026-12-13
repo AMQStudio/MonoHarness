@@ -107,12 +107,21 @@ impl AdminServer {
             path.parent()
                 .unwrap_or(data_dir)
                 .join(format!(".g{:x}.{:x}", std::process::id(), seq));
-        let _ = std::fs::remove_file(&tmp);
-        let listener = UnixListener::bind(&tmp)?;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-        let uid = std::fs::metadata(&tmp)?.uid();
-        let _ = std::fs::remove_file(&path);
-        std::fs::rename(&tmp, &path)?;
+        let tmp_setup = tmp.clone();
+        let path_setup = path.clone();
+        let (listener, uid) = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+            let _ = std::fs::remove_file(&tmp_setup);
+            let std_listener = std::os::unix::net::UnixListener::bind(&tmp_setup)?;
+            std_listener.set_nonblocking(true)?;
+            std::fs::set_permissions(&tmp_setup, std::fs::Permissions::from_mode(0o600))?;
+            let uid = std::fs::metadata(&tmp_setup)?.uid();
+            let _ = std::fs::remove_file(&path_setup);
+            std::fs::rename(&tmp_setup, &path_setup)?;
+            Ok((std_listener, uid))
+        })
+        .await
+        .map_err(std::io::Error::other)??;
+        let listener = UnixListener::from_std(listener)?;
 
         let accept = tokio::spawn(async move {
             loop {
