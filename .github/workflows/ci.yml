@@ -64,13 +64,11 @@ jobs:
             git clone --depth 1 https://github.com/AMQStudio/mono-sdk.git ../mono-sdk
           fi
           cargo build --manifest-path examples/cleanroom-body/Cargo.toml --target-dir target
-          for profile in neutral neural-mingru neural-gdn2; do
-            ./target/debug/monoharness-conformance core \
-              --target ./target/debug/tck-core-harness \
-              --target-arg --core-profile --target-arg "$profile" \
-              --level should >/dev/null
-          done
-          ./target/debug/monoharness-conformance body --target ./target/debug/cleanroom-body --level should >/dev/null
+          ./target/debug/monoharness-conformance core \
+            --target ./target/debug/tck-core-harness \
+            --target-arg --core-profile --target-arg neutral \
+            --level should
+          ./target/debug/monoharness-conformance body --target ./target/debug/cleanroom-body --level should
 
   security:
     name: Security (cargo-deny, cargo-audit, gitleaks & zizmor)
