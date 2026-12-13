@@ -42,15 +42,13 @@ jobs:
           cargo clippy --workspace --all-targets --message-format=json > clippy-report.json || true
           cargo llvm-cov nextest --workspace --exclude monoharness-lab --lcov --output-path lcov.info
 
-      - name: SonarQube Scan (Server or Cloud)
+      - name: SonarQube Cloud Scan
         uses: SonarSource/sonarqube-scan-action@v5
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
 
-      - name: SonarQube Quality Gate Check
+      - name: SonarQube Cloud Quality Gate Check
         uses: SonarSource/sonarqube-quality-gate-action@v1
         timeout-minutes: 5
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
