@@ -9,6 +9,8 @@ dependencies = [
     "letta-client>=0.1.0",
     "langgraph>=0.3.0",
     "langmem>=0.0.1",
-    "graphiti-core>=0.29.3",
+    "graphiti-core[falkordblite]>=0.29.3",
     "hermes-agent>=0.1.0",
+    "torch>=2.0",
+    "transformers>=4.40",
 ]
