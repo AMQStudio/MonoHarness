@@ -1204,6 +1204,11 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
         )
         .map_err(|e| e.to_string())?;
         proxy_cfg.embedder_url = sidecar_guard.as_ref().map(|s| s.url().to_owned());
+        if memory_phase == "head-to-head-pilot" || memory_phase == "head-to-head" {
+            // Containerized participants (Letta via Podman) reach the proxy
+            // through the host gateway, not loopback.
+            proxy_cfg.bind_host = "0.0.0.0".to_owned();
+        }
         let proxy =
             monoharness_lab::memory::MeteringProxy::start(proxy_cfg).map_err(|e| e.to_string())?;
         let memory_opts = monoharness_lab::memory::MemorySuiteOptions {
