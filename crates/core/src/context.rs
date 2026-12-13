@@ -19,6 +19,7 @@ use crate::config::CoreConfig;
 use crate::event::{EventRecord, LogSeq};
 use crate::expectations::max_matching_cosine;
 use crate::recall::{MemoryBasis, RecalledItem, RecollectionConstraint};
+use crate::working_memory::WorkingMemoryState;
 
 /// Opaque owner-signed identity anchor pinned in Slot 0 of [`crate::ports::ContextPlan`] (`R-48`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +122,7 @@ pub enum ContextSlotKind {
     SelfCard,
     SourceCards,
     Commitments,
+    WorkingMemory,
     WorkingSet,
     Recalled,
     PlaceTail,
@@ -669,8 +671,10 @@ pub struct ContextSections {
     pub self_card: CoreSelfCard,
     pub source_cards: Vec<SourceLedgerCard>,
 
-    // --- Commitments, working set, recall, place tail, temporal, trigger ---
+    // --- Commitments, working memory, working set, recall, place tail, temporal, trigger ---
     pub commitments: Vec<CommitmentSlotItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_memory: Option<WorkingMemoryState>,
     pub working_set: Vec<ContextSegment>,
     pub working_set_cues: Vec<String>,
     pub recalled: Vec<ContextSegment>,
@@ -893,6 +897,10 @@ pub fn segment_from_recalled(item: &RecalledItem, soul_id: &ActorId) -> ContextS
 pub fn enforce_context_budget(sections: &mut ContextSections) -> Vec<DroppedContextItem> {
     let mut dropped = Vec::new();
     let compute_total = |s: &ContextSections| -> usize {
+        let wm: usize = s
+            .working_memory
+            .as_ref()
+            .map_or(0, WorkingMemoryState::estimated_bytes);
         let ws: usize = s.working_set.iter().map(|x| x.estimated_bytes).sum();
         let rec: usize = s.recalled.iter().map(|x| x.estimated_bytes).sum();
         let tail: usize = s.place_tail.iter().map(|x| x.estimated_bytes).sum();
@@ -903,7 +911,7 @@ pub fn enforce_context_budget(sections: &mut ContextSections) -> Vec<DroppedCont
                 .map(|x| x.estimated_bytes)
                 .sum::<usize>();
         let cards: usize = s.source_cards.len() * 64 + 128;
-        ws + rec + tail + comm + trig + cards
+        wm + ws + rec + tail + comm + trig + cards
     };
 
     let mut total = compute_total(sections);

@@ -25,6 +25,10 @@ use crate::expectations::{ExpectationRecord, PendingClassifyKind, is_positive_ve
 use crate::ports::{ContextPlan, DoorDecision, Doors, ModelPurpose, Store};
 use crate::recall::{MemoryBasis, RecallQuery, RecallTimeMode, RecalledItem, run_recall};
 use crate::state::{CoreState, WakeSnapshotRecord};
+use crate::working_memory::{
+    WorkingMemoryState, is_web_or_mcp_capability, is_workspace_or_shell_capability,
+    parse_working_memory_update_json,
+};
 use crate::{Core, CoreError, Effect};
 
 use super::sleep_and_beliefs::{maybe_extract_procedure_from_goal, tr_cause_fallback};
@@ -141,6 +145,7 @@ fn assemble_full_context_plan<S: Store>(
         tool_budget,
     );
     ensure_memory_recall_in_static_core(&mut selected_tools.static_core);
+    maybe_disclose_working_memory_update(&catalog, &mut selected_tools);
 
     // 2. Anchor-check cadence & optional [SELF_GUIDE] CoreSelfSnapshot.
     let interval = ANCHOR_CHECK_INTERVAL_WAKES;
@@ -351,6 +356,8 @@ fn assemble_full_context_plan<S: Store>(
         "trigger",
     ));
 
+    let working_memory = visible_working_memory(core.state(), &scope, now);
+
     let mut sections = ContextSections {
         slot_0_anchor: core.state().identity_anchor.clone(),
         slot_0_principles: core.state().principles.clone(),
@@ -362,6 +369,7 @@ fn assemble_full_context_plan<S: Store>(
         self_card,
         source_cards,
         commitments,
+        working_memory,
         working_set,
         working_set_cues: core.state().recent_receipt_cues.clone(),
         recalled,
@@ -424,6 +432,7 @@ fn assemble_full_context_plan<S: Store>(
         .map(|c| c.id.clone())
         .collect();
     disclosed_capabilities.insert(CapabilityId::new("memory.recall"));
+    disclosed_capabilities.insert(CapabilityId::new("working_memory.update"));
 
     let turn_allocated = core.state().lookup_turn_allocated(trigger);
     core.state_mut().active_wake_snapshots.insert(
@@ -584,6 +593,67 @@ fn ensure_memory_recall_in_static_core(static_core: &mut Vec<CapabilityDescripto
     } else if let Some(pos) = static_core.iter().rposition(|c| !c.flags.pin_static_core) {
         static_core[pos] = recall_cap;
         sort_capabilities(static_core);
+    }
+}
+
+fn visible_working_memory(
+    state: &CoreState,
+    scope: &VisibleScope,
+    now: Time,
+) -> Option<WorkingMemoryState> {
+    let wm = &state.working_memory;
+    if wm.is_empty() {
+        return None;
+    }
+    if wm.audience.is_empty() || scope.allows(&wm.audience, wm.last_event_id, now) {
+        Some(wm.clone())
+    } else {
+        None
+    }
+}
+
+/// Discloses built-in `working_memory.update` whenever workspace/file/shell/web/search/MCP
+/// capabilities are active in `catalog`, keeping non-tool chat contexts identical.
+fn maybe_disclose_working_memory_update(
+    catalog: &[crate::context::CapabilityCatalogEntry],
+    selected: &mut SelectedToolSet,
+) {
+    let has_tool_workflow = catalog.iter().any(|c| {
+        c.active
+            && (is_workspace_or_shell_capability(c.descriptor.id.as_str())
+                || is_web_or_mcp_capability(c.descriptor.id.as_str()))
+    });
+    if !has_tool_workflow {
+        return;
+    }
+    if selected
+        .static_core
+        .iter()
+        .chain(selected.dynamic_caps.iter())
+        .any(|c| c.id.as_str() == "working_memory.update")
+    {
+        return;
+    }
+    let wm_cap = CapabilityDescriptor {
+        id: CapabilityId::new("working_memory.update"),
+        description: "Persist structured working memory JSON {\"active_goal\":\"...\",\"constraints\":[...],\"plan_steps\":[{\"step\":\"...\",\"status\":\"pending|in_progress|done|blocked\"}],\"touched_artifacts\":[{\"path\":\"...\",\"symbols\":[...],\"note\":\"...\"}],\"verification_state\":[{\"command\":\"...\",\"status\":\"passed|failed\",\"summary\":\"...\",\"error_trace\":\"...\"}],\"decisions\":[...]} using places=[trigger place].".to_owned(),
+        places: Vec::new(),
+        flags: CapabilityFlags {
+            communicative: false,
+            identity_changing: false,
+            irreversible: false,
+            pin_static_core: false,
+            ..CapabilityFlags::default()
+        },
+        typical_latency_ms: 2,
+        capability_schema_hash: CapabilitySchemaHash::new("core:working_memory.update:v1"),
+        sensed_effect: None,
+    };
+    if selected.static_core.len() < 4 {
+        selected.static_core.push(wm_cap);
+        sort_capabilities(&mut selected.static_core);
+    } else {
+        selected.dynamic_caps.push(wm_cap);
     }
 }
 
@@ -807,6 +877,7 @@ fn run_context_door_and_emit<S: Store>(
             .map(|c| c.id.clone())
             .collect();
         updated.insert(CapabilityId::new("memory.recall"));
+        updated.insert(CapabilityId::new("working_memory.update"));
         snap.disclosed_capabilities = updated;
     }
     let blocked = match door_decision {
@@ -1126,6 +1197,14 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
                 )? {
                     effects.push(eff);
                 }
+            } else if action.capability_id.as_str() == "working_memory.update" {
+                execute_working_memory_update_act(
+                    core,
+                    &stored_action,
+                    &action,
+                    &primary_place,
+                    now,
+                )?;
             } else {
                 let cap_desc = core
                     .state()
@@ -1648,6 +1727,7 @@ pub(super) fn build_consolidate_plan<S: Store>(
 ) -> ContextPlan {
     let soul_id = core.state().soul_actor_id.clone();
     let selected_tools = select_caps_for_scope(core, &scope, now);
+    let working_memory = visible_working_memory(core.state(), &scope, now);
     let trigger_seg = Some(segment_from_event(
         ContextSlotKind::Trigger,
         trigger,
@@ -1664,6 +1744,7 @@ pub(super) fn build_consolidate_plan<S: Store>(
         slot_0_principles: core.state().principles.clone(),
         static_core_caps: selected_tools.static_core,
         dynamic_caps: selected_tools.dynamic_caps,
+        working_memory,
         now_ms: now,
         knowledge_cutoff: core.state().knowledge_cutoff.clone(),
         trigger: trigger_seg,
@@ -1678,6 +1759,97 @@ pub(super) fn build_consolidate_plan<S: Store>(
         sections,
         ..ContextPlan::default()
     }
+}
+
+fn execute_working_memory_update_act<S: Store>(
+    core: &mut Core<S>,
+    action_rec: &EventRecord,
+    action: &Action,
+    primary_place: &PlaceId,
+    now: Time,
+) -> Result<(), CoreError> {
+    match parse_working_memory_update_json(action.payload.as_bytes()) {
+        Ok(update) => {
+            let mut preview = core.state().working_memory.clone();
+            preview.apply_update(
+                &update,
+                action_rec.id,
+                &action.audience,
+                action_rec.taint,
+                now,
+            );
+            let summary = preview.summary_text();
+            let wm_rec = EventRecord::derived_from(
+                action_rec,
+                EventKind::LearningChange,
+                now,
+                ActorId::new("core"),
+                primary_place.clone(),
+                action.audience.clone(),
+                None,
+                NumericFeatures::default(),
+                OpaquePayload::from_bytes(summary.as_bytes()),
+                Vec::new(),
+                Some(EventDetail::WorkingMemoryUpdated {
+                    update,
+                    trigger_event_id: Some(action_rec.id),
+                }),
+            );
+            append_and_apply(core, wm_rec)?;
+
+            let done_receipt = EventRecord::derived_from(
+                action_rec,
+                EventKind::Receipt,
+                now,
+                ActorId::new("core"),
+                primary_place.clone(),
+                action.audience.clone(),
+                None,
+                NumericFeatures::default(),
+                OpaquePayload::default(),
+                Vec::new(),
+                Some(EventDetail::Receipt {
+                    action_id: action.action_id.clone(),
+                    capability_id: action.capability_id.clone(),
+                    outcome: ReceiptOutcome::Done,
+                    reason_code: None,
+                    detail: None,
+                    termination_reason: Some(TerminationReason::Normal),
+                    progress: Some(1.0),
+                    delivered_units: Some(1),
+                    h_act: action.h_act.clone(),
+                }),
+            );
+            append_and_apply(core, done_receipt)?;
+        }
+        Err(reason) => {
+            let refused_receipt = EventRecord::derived_from(
+                action_rec,
+                EventKind::Receipt,
+                now,
+                ActorId::new("core"),
+                primary_place.clone(),
+                action.audience.clone(),
+                None,
+                NumericFeatures::default(),
+                OpaquePayload::from_bytes(reason.as_bytes()),
+                Vec::new(),
+                Some(EventDetail::Receipt {
+                    action_id: action.action_id.clone(),
+                    capability_id: action.capability_id.clone(),
+                    outcome: ReceiptOutcome::Refused,
+                    reason_code: Some("invalid_working_memory_payload".to_owned()),
+                    detail: Some(reason),
+                    termination_reason: Some(TerminationReason::Normal),
+                    progress: None,
+                    delivered_units: None,
+                    h_act: action.h_act.clone(),
+                }),
+            );
+            append_and_apply(core, refused_receipt)?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn handle_classify_result<S: Store>(

@@ -1074,7 +1074,7 @@ Example: {\"label\":\"Short Topic Title\"}\n\
 const CONSOLIDATE_PROMPT_SCHEMA: &str = "\n\n[OUTPUT_SCHEMA]\n\
 Return ONLY a single raw JSON object (no markdown fences, no commentary) with ONLY the top-level key \"acts\" (array).\n\
 Emit one \"consolidate\" act with NO \"motivation\" or \"confidence_0_20\" fields:\n\
-{\"acts\":[{\"act\":\"consolidate\",\"output\":{\"consolidate_kind\":\"gist\",\"summary\":\"<self-contained summary with absolute dates, actors, places, facts>\",\"about_ids\":[1,2],\"places\":[\"<place_id>\"],\"people\":[\"<actor_id>\"],\"domain\":null}}]}\n\
+{\"acts\":[{\"act\":\"consolidate\",\"output\":{\"consolidate_kind\":\"gist\",\"summary\":\"<lossless summary preserving exact ISO dates, entities, preferences/updates, file paths, line ranges, symbols, command outputs, errors, decisions, and remaining subtasks>\",\"about_ids\":[1,2],\"places\":[\"<place_id>\"],\"people\":[\"<actor_id>\"],\"domain\":null}}]}\n\
 [/OUTPUT_SCHEMA]";
 
 fn inject_prompt_schema_if_needed(

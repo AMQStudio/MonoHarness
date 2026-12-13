@@ -1284,3 +1284,256 @@ fn inventory_counts_match_forget_matching_rules_across_hot_and_shards() {
     assert_eq!(store.inventory_actor_events(&alice).unwrap(), 0);
     assert_eq!(store.inventory_actor_events(&bob).unwrap(), 1, "bob survives alice purge");
 }
+
+#[test]
+fn e2e_working_memory_persists_across_segmented_store_snapshot_and_reopen() {
+    use monoharness_core::{CapabilityCatalogEntry, Input, ModelPurpose, NoopDoors, VerificationStatus};
+    use monoharness_protocol::{
+        CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash, Percept,
+        Receipt, ReceiptOutcome, TerminationReason, ThoughtAct,
+    };
+
+    let dir = TempDir::new().unwrap();
+    let store_cfg = StoreConfig::new(dir.path()).with_vector_backend(VectorBackendConfig::BruteForceFlat);
+    let store = SegmentedStore::open(store_cfg.clone()).unwrap();
+    let core_cfg = CoreConfig {
+        sleep_min_episodes: 2,
+        sleep_idle_ms: 10_000,
+        max_context_bytes: 1_536,
+        ..CoreConfig::default()
+    };
+    let mut core = Core::open(store, core_cfg.clone()).unwrap();
+    let mut doors = NoopDoors;
+
+    for (cap_id, comm, pin) in [
+        ("chat.speak", true, true),
+        ("workspace.edit", false, false),
+        ("shell.exec", false, false),
+    ] {
+        core.register_capability_item(CapabilityCatalogEntry {
+            descriptor: CapabilityDescriptor {
+                id: CapabilityId::new(cap_id),
+                description: format!("cap {cap_id}"),
+                places: vec![PlaceId::new("cli:terminal")],
+                flags: CapabilityFlags {
+                    communicative: comm,
+                    pin_static_core: pin,
+                    ..CapabilityFlags::default()
+                },
+                typical_latency_ms: 10,
+                capability_schema_hash: CapabilitySchemaHash::new(format!("h:{cap_id}")),
+                sensed_effect: None,
+            },
+            is_static_core: pin,
+            owner_signed: true,
+            active: true,
+            audience: Audience::new([ActorId::new("owner"), ActorId::new("soul")]),
+            embedding: None,
+        });
+    }
+
+    let aud = Audience::new([ActorId::new("owner"), ActorId::new("soul")]);
+    let mut p1 = Percept::minimal(
+        ActorId::new("owner"),
+        PlaceId::new("cli:terminal"),
+        aud.clone(),
+        Time::from_millis(1_000),
+        OpaquePayload::from_bytes(b"Refactor parser and verify tests"),
+    );
+    p1.addressees = vec![ActorId::new("soul")];
+    let eff1 = core
+        .step(Input::Percept(Box::new(p1)), Time::from_millis(1_000), &mut doors)
+        .unwrap();
+    let req1 = eff1
+        .iter()
+        .find_map(|e| match e {
+            monoharness_core::Effect::Model { plan, .. } => plan.trigger_event_id,
+            _ => None,
+        })
+        .unwrap();
+
+    let eff_act = core
+        .step(
+            Input::ModelResult {
+                request_id: req1,
+                acts: vec![
+                    ThoughtAct::Act {
+                        capability_id: CapabilityId::new("working_memory.update"),
+                        places: vec![PlaceId::new("cli:terminal")],
+                        people: Vec::new(),
+                        payload: OpaquePayload::from_bytes(
+                            br#"{"active_goal":"Refactor parser and verify tests","plan_steps":[{"step":"Edit parse.rs","status":"in_progress"},{"step":"Run cargo test","status":"pending"}],"decisions":["Keep strict schema untouched"]}"#,
+                        ),
+                        motivation: 4,
+                        confidence_0_20: 18,
+                        used_ids: Vec::new(),
+                        expected: None,
+                        domain: None,
+                    },
+                    ThoughtAct::Act {
+                        capability_id: CapabilityId::new("workspace.edit"),
+                        places: vec![PlaceId::new("cli:terminal")],
+                        people: Vec::new(),
+                        payload: OpaquePayload::from_bytes(
+                            br#"{"path":"crates/reason/src/parse.rs","symbol":"parse_single_act"}"#,
+                        ),
+                        motivation: 4,
+                        confidence_0_20: 18,
+                        used_ids: Vec::new(),
+                        expected: None,
+                        domain: None,
+                    },
+                ],
+            },
+            Time::from_millis(1_100),
+            &mut doors,
+        )
+        .unwrap();
+    let edit_action = eff_act
+        .iter()
+        .find_map(|e| match e {
+            monoharness_core::Effect::Dispatch(a) => Some(a.clone()),
+            _ => None,
+        })
+        .unwrap();
+
+    let eff_edit_rcpt = core
+        .step(
+            Input::Receipt(Receipt {
+                action_id: edit_action.action_id,
+                capability_id: CapabilityId::new("workspace.edit"),
+                outcome: ReceiptOutcome::Done,
+                reason_code: None,
+                detail: Some("patched 5 lines".to_owned()),
+                termination_reason: Some(TerminationReason::Normal),
+                progress: Some(1.0),
+                delivered_units: Some(1),
+                h_act: None,
+                timestamp_ms: Time::from_millis(1_200),
+            }),
+            Time::from_millis(1_200),
+            &mut doors,
+        )
+        .unwrap();
+    let req2 = eff_edit_rcpt
+        .iter()
+        .find_map(|e| match e {
+            monoharness_core::Effect::Model { plan, .. } => plan.trigger_event_id,
+            _ => None,
+        })
+        .unwrap();
+
+    let eff_test_act = core
+        .step(
+            Input::ModelResult {
+                request_id: req2,
+                acts: vec![ThoughtAct::Act {
+                    capability_id: CapabilityId::new("shell.exec"),
+                    places: vec![PlaceId::new("cli:terminal")],
+                    people: Vec::new(),
+                    payload: OpaquePayload::from_bytes(
+                        br#"{"command":"cargo test -p monoharness-reason"}"#,
+                    ),
+                    motivation: 4,
+                    confidence_0_20: 18,
+                    used_ids: Vec::new(),
+                    expected: None,
+                    domain: None,
+                }],
+            },
+            Time::from_millis(1_300),
+            &mut doors,
+        )
+        .unwrap();
+    let test_action = eff_test_act
+        .iter()
+        .find_map(|e| match e {
+            monoharness_core::Effect::Dispatch(a) => Some(a.clone()),
+            _ => None,
+        })
+        .unwrap();
+    core.step(
+        Input::Receipt(Receipt {
+            action_id: test_action.action_id,
+            capability_id: CapabilityId::new("shell.exec"),
+            outcome: ReceiptOutcome::Failed,
+            reason_code: Some("EXIT_101".to_owned()),
+            detail: Some("error[E0425]: cannot find value x in parse.rs:99".to_owned()),
+            termination_reason: Some(TerminationReason::Normal),
+            progress: Some(0.0),
+            delivered_units: Some(0),
+            h_act: None,
+            timestamp_ms: Time::from_millis(1_400),
+        }),
+        Time::from_millis(1_400),
+        &mut doors,
+    )
+    .unwrap();
+
+    // Persist snapshot, then run 35 more turns in tail after snapshot.
+    core.take_snapshot("snap_mid").unwrap();
+    for i in 0..35u64 {
+        let ts = 10_000 + i * 1_000;
+        let mut pi = Percept::minimal(
+            ActorId::new("owner"),
+            PlaceId::new("cli:terminal"),
+            aud.clone(),
+            Time::from_millis(ts),
+            OpaquePayload::from_bytes(format!("turn {i} check").as_bytes()),
+        );
+        pi.addressees = vec![ActorId::new("soul")];
+        let _ = core
+            .step(Input::Percept(Box::new(pi)), Time::from_millis(ts), &mut doors)
+            .unwrap();
+    }
+    drop(core);
+
+    // Reopen SegmentedStore + Core and verify structured working memory survives intact.
+    let reopened_store = SegmentedStore::open(store_cfg).unwrap();
+    let mut reopened = Core::open(reopened_store, core_cfg).unwrap();
+    let wm = &reopened.state().working_memory;
+    assert_eq!(wm.active_goal.as_deref(), Some("Refactor parser and verify tests"));
+    assert_eq!(wm.touched_artifacts[0].path, "crates/reason/src/parse.rs");
+    assert_eq!(wm.verification_state[0].status, VerificationStatus::Failed);
+    assert!(
+        wm.verification_state[0]
+            .error_trace
+            .as_deref()
+            .is_some_and(|e| e.contains("error[E0425]"))
+    );
+
+    // Next turn's ContextPlan includes [WORKING_MEMORY] despite tight budget and 35+ turns.
+    let mut p_post = Percept::minimal(
+        ActorId::new("owner"),
+        PlaceId::new("cli:terminal"),
+        aud,
+        Time::from_millis(90_000),
+        OpaquePayload::from_bytes(b"What failed?"),
+    );
+    p_post.addressees = vec![ActorId::new("soul")];
+    let eff_post = reopened
+        .step(
+            Input::Percept(Box::new(p_post)),
+            Time::from_millis(90_000),
+            &mut doors,
+        )
+        .unwrap();
+    let post_plan = eff_post
+        .iter()
+        .find_map(|e| match e {
+            monoharness_core::Effect::Model {
+                purpose: ModelPurpose::Reason,
+                plan,
+            } => Some(plan),
+            _ => None,
+        })
+        .unwrap();
+    assert!(post_plan.sections.working_memory.is_some());
+
+    // FTS5 also indexed the working memory summary event.
+    let fts_hits = reopened
+        .store()
+        .candidates_by_query_text("E0425 parse.rs", None, 10)
+        .unwrap();
+    assert!(!fts_hits.is_empty());
+}

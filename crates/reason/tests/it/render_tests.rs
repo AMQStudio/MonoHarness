@@ -154,6 +154,7 @@ fn sample_plan(with_guide: bool, with_valve: Option<ValveSelfSnapshot>) -> Conte
             condition: String::new(),
             estimated_bytes: 96,
         }],
+        working_memory: None,
         working_set: vec![ContextSegment {
             slot: ContextSlotKind::WorkingSet,
             segment_kind: TrustSegmentKind::Trusted,
@@ -2103,4 +2104,174 @@ fn consolidate_and_classify_anchor_contracts_do_not_request_rubric_fields() {
     let reason_rendered = render_context_plan(&sample_plan(false, None));
     assert!(reason_rendered.static_prefix.contains("motivation in 1..=5"));
     assert!(reason_rendered.static_prefix.contains("confidence_0_20 in 0..=20"));
+}
+
+#[test]
+fn working_memory_renders_pinned_ahead_of_rolling_history_and_omits_when_empty() {
+    use monoharness_core::{
+        PlanStep, PlanStepStatus, TouchedArtifact, VerificationEntry, VerificationStatus,
+        WorkingMemoryState,
+    };
+
+    // 1. When working_memory is None/empty, [WORKING_MEMORY] is omitted completely.
+    let empty_plan = sample_plan(false, None);
+    let empty_rendered = render_context_plan(&empty_plan);
+    assert!(!empty_rendered.full_prompt.contains("[WORKING_MEMORY]"));
+    assert!(!empty_rendered.slots_in_order.contains(&ContextSlotKind::WorkingMemory));
+
+    // 2. When populated, [WORKING_MEMORY] renders ahead of [WORKING_SET], [RECALLED], and [PLACE_TAIL].
+    let mut populated_plan = sample_plan(false, None);
+    populated_plan.sections.working_memory = Some(WorkingMemoryState {
+        active_goal: Some("Implement Track 2 working memory".to_owned()),
+        constraints: vec!["No manual role presets".to_owned()],
+        plan_steps: vec![
+            PlanStep {
+                step: "Create working_memory.rs".to_owned(),
+                status: PlanStepStatus::Done,
+            },
+            PlanStep {
+                step: "Run cargo clippy".to_owned(),
+                status: PlanStepStatus::InProgress,
+            },
+        ],
+        touched_artifacts: vec![TouchedArtifact {
+            path: "crates/core/src/working_memory.rs".to_owned(),
+            symbols: vec!["WorkingMemoryState".to_owned()],
+            note: Some("created".to_owned()),
+        }],
+        verification_state: vec![VerificationEntry {
+            command: "cargo test -p monoharness-core".to_owned(),
+            status: VerificationStatus::Failed,
+            summary: Some("1 failed".to_owned()),
+            error_trace: Some("error[E0308]: mismatched types".to_owned()),
+            recorded_at_ms: t(1_700_000_500_000),
+        }],
+        decisions: vec!["Use MGEV tag 43 on LearningChange".to_owned()],
+        audience: Audience::new([ActorId::new("alice"), ActorId::new("soul")]),
+        taint: Taint::Trusted,
+        last_event_id: Some(EventId::new(19)),
+        updated_at_ms: t(1_700_000_550_000),
+        revision: 3,
+    });
+
+    let rendered = render_context_plan(&populated_plan);
+    assert!(rendered.full_prompt.contains("[WORKING_MEMORY]"));
+    assert!(rendered.full_prompt.contains("active_goal: Implement Track 2 working memory"));
+    assert!(rendered.full_prompt.contains("- [done] Create working_memory.rs"));
+    assert!(rendered.full_prompt.contains("crates/core/src/working_memory.rs symbols=[WorkingMemoryState]"));
+    assert!(rendered.full_prompt.contains("cmd=cargo test -p monoharness-core"));
+    assert!(rendered.full_prompt.contains("error=error[E0308]: mismatched types"));
+    assert!(rendered.full_prompt.contains("Use MGEV tag 43 on LearningChange"));
+
+    let wm_slot_idx = rendered
+        .slots_in_order
+        .iter()
+        .position(|s| *s == ContextSlotKind::WorkingMemory)
+        .expect("WorkingMemory slot");
+    let ws_slot_idx = rendered
+        .slots_in_order
+        .iter()
+        .position(|s| *s == ContextSlotKind::WorkingSet)
+        .expect("WorkingSet slot");
+    let rec_slot_idx = rendered
+        .slots_in_order
+        .iter()
+        .position(|s| *s == ContextSlotKind::Recalled)
+        .expect("Recalled slot");
+    let tail_slot_idx = rendered
+        .slots_in_order
+        .iter()
+        .position(|s| *s == ContextSlotKind::PlaceTail)
+        .expect("PlaceTail slot");
+    assert!(wm_slot_idx < ws_slot_idx && ws_slot_idx < rec_slot_idx && rec_slot_idx < tail_slot_idx);
+
+    let wm_pos = rendered.full_prompt.find("[WORKING_MEMORY]").unwrap();
+    let ws_pos = rendered.full_prompt.find("[WORKING_SET]").unwrap();
+    let rec_pos = rendered.full_prompt.find("[RECALLED]").unwrap();
+    let tail_pos = rendered.full_prompt.find("[PLACE_TAIL]").unwrap();
+    assert!(wm_pos < ws_pos && ws_pos < rec_pos && rec_pos < tail_pos);
+}
+
+#[test]
+fn capability_discipline_is_triggered_strictly_by_active_capabilities_without_role_presets() {
+    // 1. Pure chat / non-workspace / non-search plan must NOT emit [CAPABILITY_DISCIPLINE].
+    let chat_only = sample_plan(true, None);
+    let r_chat = render_context_plan(&chat_only);
+    assert!(
+        !r_chat.full_prompt.contains("[CAPABILITY_DISCIPLINE]"),
+        "capability discipline must be absent when no workspace/shell/web/mcp tools are present"
+    );
+    assert!(
+        r_chat.static_prefix.contains("memory.recall"),
+        "[ANCHOR] should encourage memory.recall before refusing"
+    );
+    assert!(r_chat.self_guide_tokens <= SELF_GUIDE_MAX_TOKENS);
+
+    // 2. Workspace/shell capabilities trigger engineering discipline only.
+    let mut ws_plan = sample_plan(true, None);
+    ws_plan.sections.dynamic_caps = vec![
+        cap_desc("workspace.read", "read file", "h-ws-r", false),
+        cap_desc("shell.exec", "run shell command", "h-sh", false),
+    ];
+    let r_ws = render_context_plan(&ws_plan);
+    assert!(r_ws.full_prompt.contains("[CAPABILITY_DISCIPLINE]"));
+    assert!(r_ws.full_prompt.contains("workspace_discipline:"));
+    assert!(r_ws.full_prompt.contains("read relevant files before editing"));
+    assert!(r_ws.full_prompt.contains("never fabricate command outputs"));
+    assert!(!r_ws.full_prompt.contains("grounding_discipline:"));
+
+    // 3. Web-search / MCP capabilities trigger grounding/citation discipline only.
+    let mut web_plan = sample_plan(true, None);
+    web_plan.sections.dynamic_caps = vec![
+        cap_desc("web.search", "search web", "h-web", false),
+        cap_desc("mcp.context7.query", "query docs", "h-mcp", false),
+    ];
+    let r_web = render_context_plan(&web_plan);
+    assert!(r_web.full_prompt.contains("[CAPABILITY_DISCIPLINE]"));
+    assert!(r_web.full_prompt.contains("grounding_discipline:"));
+    assert!(r_web.full_prompt.contains("cite exact URLs"));
+    assert!(!r_web.full_prompt.contains("workspace_discipline:"));
+
+    // 4. Both capability families present -> both guidance lines emitted; Consolidate omits both.
+    let mut both_plan = sample_plan(true, None);
+    both_plan.sections.dynamic_caps = vec![
+        cap_desc("fs.write", "write file", "h-fs", false),
+        cap_desc("search.web", "search", "h-search", false),
+    ];
+    let r_both = render_context_plan(&both_plan);
+    assert!(r_both.full_prompt.contains("workspace_discipline:"));
+    assert!(r_both.full_prompt.contains("grounding_discipline:"));
+
+    both_plan.sections.task = Some(monoharness_core::ModelTask::ConsolidateEpisode {
+        events: Vec::new(),
+    });
+    let r_cons = render_context_plan(&both_plan);
+    assert!(!r_cons.full_prompt.contains("[CAPABILITY_DISCIPLINE]"));
+}
+
+#[test]
+fn consolidate_prompt_preserves_both_episodic_and_technical_artifacts() {
+    let mut plan = sample_plan(false, None);
+    plan.sections.task = Some(monoharness_core::ModelTask::ConsolidateEpisode {
+        events: Vec::new(),
+    });
+    let rendered = render_context_plan(&plan);
+
+    for needle in [
+        "absolute ISO",
+        "preferences",
+        "file paths",
+        "line ranges",
+        "symbol",
+        "command outputs",
+        "error messages",
+        "decisions",
+        "remaining subtasks",
+    ] {
+        assert!(
+            rendered.full_prompt.contains(needle),
+            "Consolidate prompt missing '{needle}':\n{}",
+            rendered.full_prompt
+        );
+    }
 }
