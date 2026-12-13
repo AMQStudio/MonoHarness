@@ -60,7 +60,10 @@ jobs:
       - name: Phase-3 Waist-2 Conformance Matrix
         run: |
           cargo build --bin monoharness-conformance --bin tck-core-harness
-          cargo build --manifest-path examples/cleanroom-body/Cargo.toml
+          if [ ! -d ../mono-sdk ]; then
+            git clone --depth 1 https://github.com/AMQStudio/mono-sdk.git ../mono-sdk
+          fi
+          cargo build --manifest-path examples/cleanroom-body/Cargo.toml --target-dir target
           for profile in neutral neural-mingru neural-gdn2; do
             ./target/debug/monoharness-conformance core \
               --target ./target/debug/tck-core-harness \
