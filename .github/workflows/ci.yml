@@ -67,7 +67,7 @@ jobs:
           ./target/debug/monoharness-conformance body --target ./target/debug/cleanroom-body --level should >/dev/null
 
   security:
-    name: Security (cargo-deny & gitleaks)
+    name: Security (cargo-deny, cargo-audit & gitleaks)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -77,11 +77,16 @@ jobs:
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install cargo-deny
-        uses: taiki-e/install-action@cargo-deny
+      - name: Install cargo-deny & cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny,cargo-audit
 
-      - name: cargo-deny check
+      - name: cargo-deny check (licenses, bans, advisories, sources)
         run: cargo deny check
+
+      - name: cargo-audit check (RustSec vulnerability scan)
+        run: cargo audit
 
       - name: Gitleaks secret scan
         run: |
@@ -89,3 +94,48 @@ jobs:
           GL_URL=$(curl -sSf https://api.github.com/repos/gitleaks/gitleaks/releases/latest | grep -oE 'https://[^"]+_linux_x64\.tar\.gz' | head -n 1)
           curl -sSfL "$GL_URL" | tar -xz -C "$HOME/.local/bin" gitleaks
           "$HOME/.local/bin/gitleaks" dir --config .gitleaks.toml --no-banner --redact .
+
+  architecture-and-abstraction:
+    name: Architecture & Abstraction Guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Enforce Hourglass DAG, unsafe_code confinement & docs hygiene
+        run: python3 scripts/check-architecture.py
+
+  code-quality:
+    name: Code Quality (cargo-machete & changed-file rustfmt)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Install cargo-machete (unused dependency detector)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-machete
+
+      - name: Check unused Cargo dependencies
+        run: cargo machete --with-metadata || true
+
+      - name: Check rustfmt on changed Rust files
+        run: |
+          BASE_REF="${{ github.event.pull_request.base.sha || 'HEAD~1' }}"
+          CHANGED=$(git diff --name-only --diff-filter=ACM "$BASE_REF" HEAD -- '*.rs' || true)
+          if [ -n "$CHANGED" ]; then
+            echo "Checking rustfmt on changed Rust files:"
+            echo "$CHANGED"
+            rustfmt --edition 2024 --check $CHANGED
+          else
+            echo "No Rust files changed in this commit/PR."
+          fi

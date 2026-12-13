@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Enforce MonoHarness architectural invariants, abstraction boundaries, unsafe_code
+confinement, and repository hygiene in CI.
+
+Checked invariants (aligned with ARCHITECTURE.md & AGENTS.md):
+1. Hourglass dependency DAG (one-way dependencies, no upward/lateral leaks, no lab in runtime).
+2. `unsafe_code` confinement: only `crates/gateway/src/supervisor.rs` may use `unsafe` /
+   `#[allow(unsafe_code)]`; all other crates forbid unsafe code.
+3. Workspace boundary: no in-tree `plugins/` or `sdk/` directories (extracted to AMQStudio/mono-*).
+4. Docs & repo hygiene: zero broken relative Markdown links in root/docs/*.md and zero
+   tracked secret/OS-metadata files (`key.txt`, `.env`, `*:Zone.Identifier`).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
+    "monoharness-protocol": set(),
+    "monoharness-core": {"monoharness-protocol"},
+    "monoharness-store": {"monoharness-protocol", "monoharness-core"},
+    "monoharness-reason": {"monoharness-protocol", "monoharness-core"},
+    "monoharness-valve": {"monoharness-protocol", "monoharness-core"},
+    "monoharness-gateway": {
+        "monoharness-protocol",
+        "monoharness-core",
+        "monoharness-store",
+        "monoharness-reason",
+        "monoharness-valve",
+    },
+    "monoharness-tui": {
+        "monoharness-protocol",
+        "monoharness-core",
+        "monoharness-store",
+        "monoharness-reason",
+        "monoharness-valve",
+        "monoharness-gateway",
+    },
+    "monoharness-cli": {
+        "monoharness-protocol",
+        "monoharness-core",
+        "monoharness-store",
+        "monoharness-reason",
+        "monoharness-valve",
+        "monoharness-gateway",
+        "monoharness-tui",
+        "monoharness-conformance",
+    },
+    "monoharness-conformance": {
+        "monoharness-protocol",
+        "monoharness-core",
+        "monoharness-store",
+    },
+    "monoharness-lab": {
+        "monoharness-protocol",
+        "monoharness-core",
+        "monoharness-store",
+        "monoharness-reason",
+        "monoharness-valve",
+        "monoharness-gateway",
+    },
+}
+
+ALLOWED_UNSAFE_FILES = {
+    "crates/gateway/src/supervisor.rs",
+}
+
+FORBIDDEN_UNSAFE_RE = re.compile(r"(^\s*#\[allow\(unsafe_code\)\]|\bunsafe\s*\{|\bunsafe\s+fn\b|\bunsafe\s+impl\b|\bunsafe\s+trait\b)")
+
+DOC_FILES_TO_CHECK = [
+    "README.md",
+    "AGENTS.md",
+    "ARCHITECTURE.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "docs/README.md",
+    "docs/waist2.md",
+    "docs/conformance.md",
+    "docs/messaging-bodies.md",
+    "docs/valve.md",
+    "docs/lab-datasets.md",
+]
+
+
+def check_dependency_dag(errors: list[str]) -> None:
+    proc = subprocess.run(
+        ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    meta = json.loads(proc.stdout)
+    ws_names = {pkg["name"] for pkg in meta["packages"]}
+
+    for pkg in meta["packages"]:
+        name = pkg["name"]
+        normal_deps = {
+            d["name"]
+            for d in pkg["dependencies"]
+            if d["name"] in ws_names and d.get("kind") is None
+        }
+        if name not in ALLOWED_WORKSPACE_DEPS:
+            errors.append(f"[DAG] Unregistered workspace crate '{name}' — update ALLOWED_WORKSPACE_DEPS in scripts/check-architecture.py")
+            continue
+        forbidden = sorted(normal_deps - ALLOWED_WORKSPACE_DEPS[name])
+        if forbidden:
+            errors.append(
+                f"[DAG] Architecture boundary violation in '{name}': forbidden workspace deps {forbidden} "
+                f"(allowed: {sorted(ALLOWED_WORKSPACE_DEPS[name])})"
+            )
+
+
+def check_unsafe_confinement(errors: list[str]) -> None:
+    for rs_file in sorted((ROOT / "crates").glob("*/src/**/*.rs")):
+        rel = rs_file.relative_to(ROOT).as_posix()
+        if rel in ALLOWED_UNSAFE_FILES:
+            continue
+        text = rs_file.read_text(encoding="utf-8", errors="ignore")
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            stripped = line.lstrip()
+            if stripped.startswith("//"):
+                continue
+            if FORBIDDEN_UNSAFE_RE.search(line):
+                errors.append(f"[UNSAFE] Unauthorized unsafe usage at {rel}:{lineno}: {stripped}")
+
+
+def check_workspace_boundaries(errors: list[str]) -> None:
+    for retired in ("plugins", "sdk"):
+        if (ROOT / retired).exists():
+            errors.append(f"[BOUNDARY] Retired in-tree directory '{retired}/' must not be re-added (extracted to AMQStudio/mono-*)")
+
+
+def check_docs_and_hygiene(errors: list[str]) -> None:
+    for rel in DOC_FILES_TO_CHECK:
+        path = ROOT / rel
+        if not path.exists():
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for match in re.finditer(r"\]\(([^)]+)\)", text):
+            href = match.group(1).split("#")[0].strip()
+            if not href or href.startswith(("http://", "https://", "mailto:")):
+                continue
+            target = (path.parent / href).resolve()
+            if not target.exists():
+                errors.append(f"[DOCS] Broken relative link in {rel}: ({href})")
+
+    proc = subprocess.run(
+        ["git", "ls-files"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    for tracked in proc.stdout.splitlines():
+        if tracked in ("key.txt", ".env") or tracked.endswith(":Zone.Identifier") or tracked.endswith(".pem"):
+            errors.append(f"[HYGIENE] Forbidden tracked file in git: {tracked}")
+
+
+def main() -> int:
+    errors: list[str] = []
+    check_dependency_dag(errors)
+    check_unsafe_confinement(errors)
+    check_workspace_boundaries(errors)
+    check_docs_and_hygiene(errors)
+
+    if errors:
+        print("Architecture & Hygiene Guard FAILED:", file=sys.stderr)
+        for err in errors:
+            print(f"  - {err}", file=sys.stderr)
+        return 1
+
+    print("Architecture & Hygiene Guard PASSED:")
+    print(f"  - Hourglass DAG verified across {len(ALLOWED_WORKSPACE_DEPS)} workspace crates")
+    print(f"  - unsafe_code confinement verified (allowed: {sorted(ALLOWED_UNSAFE_FILES)})")
+    print("  - Workspace boundaries verified (no in-tree plugins/ or sdk/)")
+    print(f"  - Docs relative links & git hygiene verified across {len(DOC_FILES_TO_CHECK)} docs")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
