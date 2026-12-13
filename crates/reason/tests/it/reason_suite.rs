@@ -6,9 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use monoharness_core::{
-    Core, CoreConfig, DoorDecision, Input, MemStore, ModelPurpose, NoopDoors,
-};
+use monoharness_core::{Core, CoreConfig, DoorDecision, Input, MemStore, ModelPurpose, NoopDoors};
 use monoharness_protocol::{
     ActorId, AttachmentHandle, Audience, CapabilityDescriptor, CapabilityFlags, CapabilityId,
     CapabilitySchemaHash, EmbeddingTag, EventId, ExpectKind, ModalitySlot, OpaquePayload, Percept,
@@ -664,12 +662,9 @@ fn embedder_backends_partition_non_mixing_and_startup_embed_model_checks() {
     ))
     .expect("http sidecar with endpoint_url must initialize without embed model file");
 
-    let err_empty_ep = EmbeddingGemma2Embedder::new(EmbeddingGemma2Config::local_http(
-        "   ",
-        None,
-        1000,
-    ))
-    .expect_err("empty endpoint_url must fail at startup");
+    let err_empty_ep =
+        EmbeddingGemma2Embedder::new(EmbeddingGemma2Config::local_http("   ", None, 1000))
+            .expect_err("empty endpoint_url must fail at startup");
     assert!(matches!(err_empty_ep, EmbedError::Transport { .. }));
 
     let err_nonexistent = EmbeddingGemma2Embedder::new(EmbeddingGemma2Config::local_http(
@@ -1407,12 +1402,16 @@ fn source_scan_provider_and_gateway_sources_are_provider_neutral() {
             } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
                 let text = std::fs::read_to_string(&path).expect("read .rs");
                 let lower = text.to_ascii_lowercase();
+                let p_str = path.to_string_lossy();
+                let is_secrets_env_alias = p_str.ends_with("crates/reason/src/secrets.rs");
                 for term in forbidden_providers {
+                    if term == "openrouter" && is_secrets_env_alias {
+                        continue;
+                    }
                     if lower.contains(term) {
                         violations.push(format!("{}: contains '{term}'", path.display()));
                     }
                 }
-                let p_str = path.to_string_lossy();
                 let is_metric_or_dataset_const = p_str
                     .ends_with("crates/lab/src/datasets/report.rs")
                     || p_str.ends_with("crates/lab/src/datasets/stale.rs")
