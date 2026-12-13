@@ -48,7 +48,7 @@ use crate::scenario::ScenarioSet;
 use crate::sha256_hex;
 
 /// Harness behavior version; changing it invalidates item checkpoints.
-pub const MEMORY_HARNESS_VERSION: &str = "memory_harness_v2";
+pub const MEMORY_HARNESS_VERSION: &str = "memory_harness_v3";
 /// Per-request model timeout for memory-suite calls (matches the provider timeout).
 pub const MEMORY_MODEL_TIMEOUT_MS: u64 = 600_000;
 /// Configured model output cap for every MonoHarness and judge call (`model.max_output_tokens`).
