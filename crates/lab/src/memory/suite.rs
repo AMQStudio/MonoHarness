@@ -747,6 +747,7 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
         cfg.output_limit_param = profile_limit_param.clone();
         cfg.profile_name = opts.profile.as_ref().map(|p| p.name.clone());
         cfg.user_agent = Some(format!("monoharness-lab/{}", env!("CARGO_PKG_VERSION")));
+        cfg.compat_fallback_on_400 = true;
         cfg.max_retries = 0;
         cfg.default_timeout_ms = 600_000;
         Some(
@@ -1113,6 +1114,7 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
             judge_config: &judge_config,
             project_root: &opts.run_dir,
             seed: opts.seed,
+            workers: opts.workers,
         };
         let score = if !executed_any {
             fs::read_to_string(
@@ -1839,6 +1841,7 @@ fn run_head_to_head(
                 judge_config,
                 project_root: &pdir,
                 seed: opts.seed,
+                workers: opts.workers,
             };
             let score = if dataset_id == "locomo" {
                 score_locomo(&predictions, &score_ctx)?
