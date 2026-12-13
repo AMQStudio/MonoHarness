@@ -2,13 +2,13 @@
 
 > Normative contract: [`crates/protocol/openrpc/monoharness.body.v1.openrpc.json`](../crates/protocol/openrpc/monoharness.body.v1.openrpc.json) and generated Draft 2020-12 JSON Schemas in [`crates/protocol/jsonschema/`](../crates/protocol/jsonschema/). Byte-identical regeneration and schema validity are checked by [`crates/protocol/tests/it/schema_validation.rs`](../crates/protocol/tests/it/schema_validation.rs).
 
-Waist-2 (`monoharness.body.v1`) is the sole RPC boundary between **Gateway** ([`crates/gateway/`](../crates/gateway/)) and external **Bodies** ([`bodies/`](../bodies/), [`examples/cleanroom-body/`](../examples/cleanroom-body/)). All protocol structs and error codes live in [`crates/protocol/src/waist2.rs`](../crates/protocol/src/waist2.rs) and [`crates/protocol/src/facts.rs`](../crates/protocol/src/facts.rs). Every cross-body invariant follows [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`RESEARCH.md`](../RESEARCH.md) (`R-36`, `R-37`, `R-38`, `R-42`, `R-43`, `R-44`, `R-49`).
+Waist-2 (`monoharness.body.v1`) is the sole RPC boundary between **Gateway** ([`crates/gateway/`](../crates/gateway/)) and external **Bodies** (standalone `AMQStudio/mono-*` adapters and [`examples/cleanroom-body/`](../examples/cleanroom-body/)). All protocol structs and error codes live in [`crates/protocol/src/waist2.rs`](../crates/protocol/src/waist2.rs) and [`crates/protocol/src/facts.rs`](../crates/protocol/src/facts.rs). Every cross-body invariant follows [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`RESEARCH.md`](../RESEARCH.md) (`R-36`, `R-37`, `R-38`, `R-42`, `R-43`, `R-44`, `R-49`).
 
 ---
 
 ## 1. Transport, Framing, and Version Negotiation
 
-- **JSON-RPC 2.0 NDJSON**: One JSON object per newline (`\n`) over `stdio` or a local Unix domain socket (no shared-memory shortcuts). Verified in [`sdk/rust/src/lib.rs`](../sdk/rust/src/lib.rs), [`sdk/typescript/src/index.ts`](../sdk/typescript/src/index.ts), [`sdk/python/monoharness_sdk.py`](../sdk/python/monoharness_sdk.py), and Gateway transport handlers in [`crates/gateway/src/waist2.rs`](../crates/gateway/src/waist2.rs).
+- **JSON-RPC 2.0 NDJSON**: One JSON object per newline (`\n`) over `stdio` or a local Unix domain socket (no shared-memory shortcuts). Verified in the Rust, TypeScript, and Python SDKs ([`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk)) and Gateway transport handlers in [`crates/gateway/src/waist2.rs`](../crates/gateway/src/waist2.rs).
 - **Headers**: Every request parameter object carries `headers: Waist2Headers`:
   - `idempotency_key: string` — dedup key across retries and crash restarts.
   - `protocol_version: { major: u16, minor: u16 }` — currently `{ major: 1, minor: 0 }` (`CURRENT_PROTOCOL_VERSION`).
@@ -48,7 +48,7 @@ Schema definitions: [`Waist2Call.schema.json`](../crates/protocol/jsonschema/Wai
 - On disconnect or crash (`handle_body_disconnect` in [`crates/gateway/src/waist2.rs`](../crates/gateway/src/waist2.rs)), Gateway removes all static and dynamic place bindings belonging to that `body_id` (`st.place_to_body.retain(|_, owner| owner != body_id)`).
 
 ### Idempotency & `SIGKILL` Crash Recovery
-- Bodies cache `(method, headers.idempotency_key)` responses on disk (`MONOHARNESS_BODY_STATE_DIR` in [`plugins/kit/src/runtime.rs`](../plugins/kit/src/runtime.rs) and [`examples/cleanroom-body/src/main.rs`](../examples/cleanroom-body/src/main.rs)) so replaying `action/execute` returns the identical result and receipt without re-executing side effects.
+- Bodies cache `(method, headers.idempotency_key)` responses on disk (`MONOHARNESS_BODY_STATE_DIR`, demonstrated in [`examples/cleanroom-body/src/main.rs`](../examples/cleanroom-body/src/main.rs)) so replaying `action/execute` returns the identical result and receipt without re-executing side effects.
 - After an abrupt crash (`SIGKILL`), Gateway restarts the body (`body/discover`) and issues `state/query` within the `5000 ms` TCK recovery bound (`B-MUST-03`), receiving `InFlight`, `Terminal { receipt }`, or `Unknown`. Gateway also records `Unknown` once on timeout/crash and rejects late conflicting receipts (`gateway_tests::crash_and_timeout_settle_once_as_unknown_while_sibling_runs_and_late_receipt_rejected`).
 
 ### Inline Media Strip (`<= 256 KiB`) & `blob/put` / `blob/get`
@@ -79,7 +79,7 @@ Every [`Receipt`](../crates/protocol/src/facts.rs) carries one of the five canon
 - `delivered_units?: u64`
 - `h_act?: HAct`, `reason_code?: string`, `detail?: string`, `timestamp_ms: Time`
 
-Honest delivery timing (`plugins/kit/src/cues.rs`): Gateway/body cue trackers enforce `d_art_ms = 0` (zero artificial typing delay), emit a non-verbal `working_cue` after `1000 ms`, and a `progress_note` at `10_000 ms` (`gateway_tests::lifecycle_cues_respect_1s_and_10s_boundaries_with_virtual_clock`, `B-SHOULD-02`).
+Honest delivery timing ([`crates/gateway/src/cues.rs`](../crates/gateway/src/cues.rs)): Gateway/body cue trackers enforce `d_art_ms = 0` (zero artificial typing delay), emit a non-verbal `working_cue` after `1000 ms`, and a `progress_note` at `10_000 ms` (`gateway_tests::lifecycle_cues_respect_1s_and_10s_boundaries_with_virtual_clock`, `B-SHOULD-02`).
 
 ---
 
@@ -97,11 +97,11 @@ Gateway is organized around a single `Core`-owner loop ([`crates/gateway/src/run
 
 ---
 
-## 6. Minimal Adapter Examples (`sdk/`)
+## 6. Minimal Adapter Examples ([`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk))
 
 All three SDK shims implement NDJSON framing, version checks, `idempotency_key` deduplication, `state/query`, `-32006` audience guards, and `blob/put`/`blob/get` SHA-256 verification. External bodies adding `SIGKILL` persistence read `MONOHARNESS_BODY_STATE_DIR` (see [`examples/cleanroom-body/src/main.rs`](../examples/cleanroom-body/src/main.rs), 181 LOC, passing `B-MUST-01..07`).
 
-### Rust (`sdk/rust` — [`monoharness_body_sdk`](../sdk/rust/src/lib.rs))
+### Rust (`monoharness_body_sdk` in `AMQStudio/mono-sdk`)
 
 ```rust
 use monoharness_body_sdk::*;
@@ -116,7 +116,7 @@ impl BodyHandler for EchoBody {
 // Use BodyRuntime::run_stdio for in-memory NDJSON or add MONOHARNESS_BODY_STATE_DIR persistence for SIGKILL durability.
 ```
 
-### TypeScript (`sdk/typescript` — [`BodyAdapter`](../sdk/typescript/src/index.ts))
+### TypeScript (`BodyAdapter` in `AMQStudio/mono-sdk`)
 
 ```ts
 import { BodyAdapter, PROTOCOL_VERSION } from "../sdk/typescript/src/index.js";
@@ -130,7 +130,7 @@ const adapter = new BodyAdapter({
 void adapter.runStdio();
 ```
 
-### Python (`sdk/python` — [`monoharness_sdk.py`](../sdk/python/monoharness_sdk.py))
+### Python (`monoharness_sdk.py` in `AMQStudio/mono-sdk`)
 
 ```python
 from monoharness_sdk import BodyAdapter, PROTOCOL_VERSION

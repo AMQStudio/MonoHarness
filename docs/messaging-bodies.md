@@ -165,7 +165,7 @@ kind = "adapter"
 command = "/path/to/Mono/mono-whatsapp/target/release/body-whatsapp"
 args = ["--live"]
 
-# Built-in capability plugins (`plugins/plugin-*`), each self-managing plugins/<id>.toml
+# Standalone capability plugins (installed via `mono plugin install <id>`), each self-managing plugins/<id>.toml
 [plugins.web-search]
 kind = "capability"
 command = "/path/to/MonoHarness/target/release/plugin-web-search"

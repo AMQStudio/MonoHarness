@@ -99,7 +99,7 @@ Repeated runs against a conforming body produce byte-identical JSON output (`bod
 
 ## 5. Clean-Room External Adapter Proof (`examples/cleanroom-body`)
 
-[`examples/cleanroom-body/`](../examples/cleanroom-body/) implements a minimal external Waist-2 body (`cleanroom-body`, `181` LOC in [`src/main.rs`](../examples/cleanroom-body/src/main.rs)) using **only** [`sdk/rust`](../sdk/rust/Cargo.toml) (`monoharness-body-sdk`), `serde`, and `serde_json` (without depending on `monoharness-body-kit` or internal workspace crates).
+[`examples/cleanroom-body/`](../examples/cleanroom-body/) implements a minimal external Waist-2 body (`cleanroom-body`, `181` LOC in [`src/main.rs`](../examples/cleanroom-body/src/main.rs)) using **only** `monoharness-body-sdk` (from [`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk)), `serde`, and `serde_json` (without depending on internal workspace crates).
 
 Build and verify:
 

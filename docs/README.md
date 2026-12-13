@@ -1,6 +1,10 @@
 # MonoHarness Documentation
 
-Index of technical specifications, integration guides, and live evaluation logs in `docs/`.
+> **Official Documentation Portal:** **[`https://docs.amqs.net`](https://docs.amqs.net)** (Bilingual English & Indonesian — User Guide, C4 Architecture, Multi-Soul, Memory & Active Inference Deep Dive, 10-Crate Reference, and Complete File Atlas).
+>
+> **AI Coding Agent Endpoints:** [`https://docs.amqs.net/llms.txt`](https://docs.amqs.net/llms.txt) · `/docs/<path>.md` · `/mcp` · `/manifest.json` · `/architecture.json` · `/file-map.json`.
+
+This in-repo `docs/` directory holds only the **normative technical contracts** and **live evaluation logs** kept alongside source code.
 
 ---
 
