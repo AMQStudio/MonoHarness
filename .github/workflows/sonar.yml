@@ -1,0 +1,48 @@
+name: SonarCloud Analysis
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sonarcloud:
+    name: SonarCloud (Code Quality, Coverage & Security)
+    if: ${{ vars.SONAR_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, llvm-tools-preview
+
+      - name: Install system dependencies (cvc5, mold, clang)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang mold cvc5
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-llvm-cov & cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov,nextest
+
+      - name: Generate Clippy JSON report & LCOV coverage
+        run: |
+          cargo clippy --workspace --all-targets --message-format=json > clippy-report.json || true
+          cargo llvm-cov nextest --workspace --exclude monoharness-lab --lcov --output-path lcov.info
+
+      - name: SonarCloud Scan
+        uses: SonarSource/sonarqube-scan-action@v5
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

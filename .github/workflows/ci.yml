@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -67,7 +70,7 @@ jobs:
           ./target/debug/monoharness-conformance body --target ./target/debug/cleanroom-body --level should >/dev/null
 
   security:
-    name: Security (cargo-deny, cargo-audit & gitleaks)
+    name: Security (cargo-deny, cargo-audit, gitleaks & zizmor)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -77,16 +80,19 @@ jobs:
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install cargo-deny & cargo-audit
+      - name: Install cargo-deny, cargo-audit & zizmor
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-deny,cargo-audit
+          tool: cargo-deny,cargo-audit,zizmor
 
       - name: cargo-deny check (licenses, bans, advisories, sources)
         run: cargo deny check
 
       - name: cargo-audit check (RustSec vulnerability scan)
         run: cargo audit
+
+      - name: zizmor check (GitHub Actions workflow security)
+        run: zizmor --min-severity high .github/workflows/
 
       - name: Gitleaks secret scan
         run: |
@@ -96,7 +102,7 @@ jobs:
           "$HOME/.local/bin/gitleaks" dir --config .gitleaks.toml --no-banner --redact .
 
   architecture-and-abstraction:
-    name: Architecture & Abstraction Guard
+    name: Architecture & Abstraction Guard (DAG, unsafe & cargo-modules)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -107,8 +113,20 @@ jobs:
       - name: Enforce Hourglass DAG, unsafe_code confinement & docs hygiene
         run: python3 scripts/check-architecture.py
 
+      - name: Install cargo-modules (orphan module detector)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-modules
+
+      - name: Check orphan Rust modules across runtime crates
+        run: |
+          for pkg in monoharness-protocol monoharness-core monoharness-store monoharness-reason monoharness-valve monoharness-gateway monoharness-tui monoharness-cli; do
+            echo "Checking orphans in $pkg..."
+            cargo modules orphans --package "$pkg" --deny
+          done
+
   code-quality:
-    name: Code Quality (cargo-machete & changed-file rustfmt)
+    name: Code Quality (cargo-machete, jscpd & changed-file rustfmt)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -127,6 +145,21 @@ jobs:
 
       - name: Check unused Cargo dependencies
         run: cargo machete --with-metadata || true
+
+      - name: Code duplication report (jscpd)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run jscpd duplication analysis on crates/
+        run: |
+          npx --yes jscpd@4 \
+            --format rust \
+            --min-lines 10 \
+            --min-tokens 70 \
+            --ignore "**/tests/**,**/target/**,**/benches/**" \
+            --reporters consoleFull \
+            crates/ || true
 
       - name: Check rustfmt on changed Rust files
         run: |
