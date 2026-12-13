@@ -539,6 +539,7 @@ fn suite_options(tmp: &TempDir, proxy_url: String, phase: MemoryPhase) -> Memory
         max_items_per_dataset: Some(1),
         reuse_from: Vec::new(),
         adapter_scripts_dir: None,
+        workers: 1,
     }
 }
 
@@ -2288,6 +2289,7 @@ for line in sys.stdin:
     opts.judge = Some(std::sync::Arc::new(MockJudge::new(vec![])));
     opts.adapter_scripts_dir = Some(adapters);
     opts.max_items_per_dataset = Some(2);
+    opts.workers = 4;
 
     // The pilot must set LAB_PROXY_API_KEY passthrough harmlessly absent.
     let outcome = run_memory_suite(&opts).expect("head-to-head pilot runs");

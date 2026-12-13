@@ -78,6 +78,18 @@ impl CostGuard {
         }
     }
 
+    /// Merges another guard's counters (parallel worker shards; limits of
+    /// `self` are preserved).
+    pub fn absorb(&mut self, other: CostGuard) {
+        self.tokens_used = self.tokens_used.saturating_add(other.tokens_used);
+        self.cost_usd_used += other.cost_usd_used;
+        for (event_id, wakes) in other.chain_wakes {
+            *self.chain_wakes.entry(event_id).or_insert(0) += wakes;
+        }
+        self.refusals.extend(other.refusals);
+        self.captured_plans.extend(other.captured_plans);
+    }
+
     /// Returns `true` when `max_cost_usd` has been reached or exceeded.
     #[must_use]
     pub fn budget_exhausted(&self) -> bool {
