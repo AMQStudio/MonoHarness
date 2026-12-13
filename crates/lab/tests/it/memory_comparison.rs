@@ -2492,3 +2492,200 @@ output_limit_param = "max_tokens"
 
     drop(proxy);
 }
+
+#[test]
+fn probe_strips_answer_format_before_embedding_and_fts_while_keeping_in_prompt_and_exposing_memory_recall()
+{
+    use monoharness_core::CoreConfig;
+    use monoharness_lab::CostGuard;
+    use monoharness_lab::datasets::framework::{
+        ExternalProbe, SILENT_THINK_JSON, TranscriptRecord, execute_external_item_with_embedder,
+    };
+    use monoharness_reason::embed::{
+        EmbedContent, EmbedError, EmbedInput, EmbedModality, Embedder, TaskPrefix,
+    };
+    use monoharness_reason::model::{
+        ModelCallFailure, ModelCallSuccess, ModelProvider, ModelRequest, ScriptedModelProvider,
+        ScriptedReply,
+    };
+    use monoharness_protocol::{EmbeddingTag, TaggedEmbedding};
+
+    struct RecordingEmbedder {
+        seen_inputs: Mutex<Vec<String>>,
+    }
+    impl Embedder for RecordingEmbedder {
+        fn backend_name(&self) -> &str {
+            "recording-test"
+        }
+        fn model_ver(&self) -> Option<&str> {
+            Some("test-v1")
+        }
+        fn dim_d(&self) -> Option<u32> {
+            Some(4)
+        }
+        fn max_context_tokens(&self) -> Option<usize> {
+            Some(8_192)
+        }
+        fn supported_modalities(&self) -> &'static [EmbedModality] {
+            &[EmbedModality::Text]
+        }
+        fn tag_for(&self, task: TaskPrefix) -> Option<EmbeddingTag> {
+            Some(EmbeddingTag {
+                embed_model_ver: "test-v1".to_owned(),
+                dim_d: 4,
+                prompt_regime_id: task.regime_id().to_owned(),
+            })
+        }
+        fn embed(&self, input: &EmbedInput<'_>) -> Result<Option<TaggedEmbedding>, EmbedError> {
+            if let EmbedContent::Text(txt) = input.content {
+                self.seen_inputs.lock().unwrap().push(txt.to_owned());
+            }
+            Ok(Some(TaggedEmbedding {
+                tag: EmbeddingTag {
+                    embed_model_ver: "test-v1".to_owned(),
+                    dim_d: 4,
+                    prompt_regime_id: input.task.regime_id().to_owned(),
+                },
+                values: vec![1.0, 0.0, 0.0, 0.0],
+            }))
+        }
+    }
+
+    struct RecordingProvider {
+        captured_system: Mutex<Vec<String>>,
+        captured_user: Mutex<Vec<String>>,
+        inner: ScriptedModelProvider,
+    }
+    impl ModelProvider for RecordingProvider {
+        fn provider_name(&self) -> &str {
+            "recording-provider"
+        }
+        fn invoke(&self, req: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
+            for m in &req.messages {
+                let joined = m
+                    .parts
+                    .iter()
+                    .filter_map(|p| match p {
+                        monoharness_reason::MessagePart::Text(t) => Some(t.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                match m.role {
+                    monoharness_reason::MessageRole::System => {
+                        self.captured_system.lock().unwrap().push(joined);
+                    }
+                    monoharness_reason::MessageRole::User => {
+                        self.captured_user.lock().unwrap().push(joined);
+                    }
+                    monoharness_reason::MessageRole::Developer
+                    | monoharness_reason::MessageRole::Assistant => {}
+                }
+            }
+            self.inner.invoke(req)
+        }
+    }
+
+    let aud = Audience::new([ActorId::new("Caroline"), ActorId::new("soul")]);
+    let place = PlaceId::new("locomo_conv_0");
+    let raw_question = "When did Caroline go to the LGBTQ support group?";
+    let probe_with_fmt = format!("{raw_question}\n\n{LOCOMO_ANSWER_FORMAT_V1}");
+
+    let item = ExternalItem {
+        item_id: "conv_0".to_owned(),
+        cluster_id: "conv_0".to_owned(),
+        strata_key: "test".to_owned(),
+        // 2023-05-08T13:14:00Z = 1683551640000 ms
+        history: vec![make_text_percept(
+            "Caroline",
+            place.as_str(),
+            aud.members.iter().cloned(),
+            1_683_551_640_000,
+            "I went to the LGBTQ support group today!",
+        )],
+        checkpoint_group: None,
+        probes: vec![ExternalProbe {
+            probe_id: "qa_0".to_owned(),
+            percept: make_text_percept(
+                "Caroline",
+                place.as_str(),
+                aud.members.iter().cloned(),
+                1_696_118_400_000,
+                probe_with_fmt,
+            ),
+            isolated_checkpoint: true,
+            probe_scope: VisibleScope::new(aud, Some(place)),
+            expected_capability: None,
+        }],
+        history_mode: HistoryMode::StaticSilent,
+        capabilities: Vec::new(),
+    };
+
+    let embedder = RecordingEmbedder {
+        seen_inputs: Mutex::new(Vec::new()),
+    };
+    let mut scripted = ScriptedModelProvider::new();
+    scripted.set_fallback(ScriptedReply::text(SILENT_THINK_JSON));
+    let provider = RecordingProvider {
+        captured_system: Mutex::new(Vec::new()),
+        captured_user: Mutex::new(Vec::new()),
+        inner: scripted,
+    };
+    let mut guard = CostGuard::default();
+
+    let exec = execute_external_item_with_embedder(
+        &item,
+        &CoreConfig::default(),
+        1,
+        &provider,
+        "mock-model",
+        false,
+        &mut guard,
+        Some(&embedder),
+        None,
+        None,
+        None,
+    )
+    .expect("execute item");
+
+    let emb_inputs = embedder.seen_inputs.lock().unwrap();
+    assert_eq!(emb_inputs.len(), 2);
+    assert_eq!(
+        emb_inputs[0],
+        "[2023-05-08] Caroline: I went to the LGBTQ support group today!",
+        "history embedding must carry [YYYY-MM-DD] actor: text prefix"
+    );
+    assert_eq!(
+        emb_inputs[1], raw_question,
+        "probe embedding must NOT include LOCOMO_ANSWER_FORMAT_V1 boilerplate"
+    );
+
+    // Probe percept recorded in transcript also has clean raw question without boilerplate.
+    let probe_percept_text = exec
+        .transcript_events
+        .iter()
+        .find_map(|ev| match ev {
+            TranscriptRecord::Percept { phase, text, .. } if phase == "probe" => Some(text.as_str()),
+            _ => None,
+        })
+        .expect("probe percept in transcript");
+    assert_eq!(probe_percept_text, raw_question);
+
+    // Rendered prompt sent to the model STILL includes LOCOMO_ANSWER_FORMAT_V1 and exposes memory.recall!
+    let sys_prompts = provider.captured_system.lock().unwrap();
+    let user_prompts = provider.captured_user.lock().unwrap();
+    assert!(
+        sys_prompts
+            .iter()
+            .any(|s| s.contains("[STATIC_CORE_CAPABILITIES]") && s.contains("memory.recall")),
+        "system prompt must expose memory.recall in [STATIC_CORE_CAPABILITIES]: {:?}",
+        &*sys_prompts
+    );
+    assert!(
+        user_prompts
+            .iter()
+            .any(|u| u.contains(raw_question) && u.contains(LOCOMO_ANSWER_FORMAT_V1)),
+        "rendered user prompt must retain LOCOMO_ANSWER_FORMAT_V1: {:?}",
+        &*user_prompts
+    );
+}

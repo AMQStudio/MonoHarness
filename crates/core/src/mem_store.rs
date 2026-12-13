@@ -7,6 +7,7 @@ use monoharness_protocol::{ActorId, EmbeddingTag, EventId, TaggedEmbedding, Time
 
 use crate::event::{EventDetail, EventKind, EventRecord, LogSeq};
 use crate::ports::{HardForgetReport, SnapshotCheckpoint, Store, StoreError};
+use crate::recall::{format_indexed_event_text, is_recall_stopword};
 
 /// Deterministic, ordered in-memory [`Store`] storing raw encoded event bytes keyed by [`LogSeq`].
 #[derive(Debug, Clone, Default)]
@@ -316,29 +317,8 @@ impl Store for MemStore {
         query_text: &str,
         exclude_event_id: Option<EventId>,
         limit: usize,
-    ) -> Result<Vec<EventId>, StoreError> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-        let query_tokens = ascii_byte_tokens(query_text.as_bytes());
-        if query_tokens.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut scored: Vec<(EventId, usize)> = Vec::new();
-        for (&seq, raw) in &self.raw_logs {
-            let record = self.decode_at(seq, raw)?;
-            if exclude_event_id == Some(record.id) {
-                continue;
-            }
-            let cand_tokens = ascii_byte_tokens(record.payload.as_bytes());
-            let overlap = query_tokens.intersection(&cand_tokens).count();
-            if overlap > 0 {
-                scored.push((record.id, overlap));
-            }
-        }
-        scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        scored.truncate(limit);
-        Ok(scored.into_iter().map(|(id, _)| id).collect())
+    ) -> Result<Vec<(EventId, f64)>, StoreError> {
+        self.search_bm25_in_memory(query_text, exclude_event_id, None, limit)
     }
 
     fn candidates_by_text_partitioned(
@@ -347,50 +327,24 @@ impl Store for MemStore {
         tag: Option<&EmbeddingTag>,
         limit: usize,
     ) -> Result<Vec<EventId>, StoreError> {
+        let hits = self.candidates_by_text_partitioned_scored(query_event_id, tag, limit)?;
+        Ok(hits.into_iter().map(|(id, _)| id).collect())
+    }
+
+    fn candidates_by_text_partitioned_scored(
+        &self,
+        query_event_id: EventId,
+        tag: Option<&EmbeddingTag>,
+        limit: usize,
+    ) -> Result<Vec<(EventId, f64)>, StoreError> {
         if limit == 0 {
             return Ok(Vec::new());
         }
         let Some(query_record) = self.get(query_event_id)? else {
             return Err(StoreError::NotFound(query_event_id));
         };
-        let query_tokens = ascii_byte_tokens(query_record.payload.as_bytes());
-        if query_tokens.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let mut scored: Vec<(EventId, usize)> = Vec::new();
-        for (&seq, raw) in &self.raw_logs {
-            let record = self.decode_at(seq, raw)?;
-            if record.id == query_event_id {
-                continue;
-            }
-            if let Some(req_tag) = tag {
-                let mut reported_tags: Vec<&EmbeddingTag> = Vec::new();
-                if let Some(embs) = self.vectors.get(&record.id) {
-                    for emb in embs {
-                        reported_tags.push(&emb.tag);
-                    }
-                }
-                if let Some(EventDetail::PerceptMeta { embeddings, .. }) = &record.detail {
-                    for emb in embeddings {
-                        reported_tags.push(&emb.tag);
-                    }
-                }
-                if !reported_tags.is_empty() && !reported_tags.into_iter().any(|t| t == req_tag) {
-                    continue;
-                }
-            }
-            let cand_tokens = ascii_byte_tokens(record.payload.as_bytes());
-            let overlap = cand_tokens
-                .into_iter()
-                .filter(|tok| query_tokens.contains(tok))
-                .count();
-            if overlap > 0 {
-                scored.push((record.id, overlap));
-            }
-        }
-        scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        Ok(scored.into_iter().take(limit).map(|(id, _)| id).collect())
+        let query_text = String::from_utf8_lossy(query_record.payload.as_bytes());
+        self.search_bm25_in_memory(&query_text, Some(query_event_id), tag, limit)
     }
 
     fn index_vector(
@@ -427,10 +381,113 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     }
 }
 
-fn ascii_byte_tokens(bytes: &[u8]) -> std::collections::BTreeSet<Vec<u8>> {
-    bytes
-        .split(|b| !b.is_ascii_alphanumeric())
-        .filter(|slice| !slice.is_empty())
-        .map(|slice| slice.to_ascii_lowercase())
+impl MemStore {
+    fn search_bm25_in_memory(
+        &self,
+        query_text: &str,
+        exclude_event_id: Option<EventId>,
+        tag: Option<&EmbeddingTag>,
+        limit: usize,
+    ) -> Result<Vec<(EventId, f64)>, StoreError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let query_terms = tokenize_query_terms(query_text);
+        if query_terms.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut docs: Vec<(EventId, BTreeMap<String, usize>, usize)> = Vec::new();
+        let mut total_len = 0_usize;
+        let mut df: BTreeMap<String, usize> = BTreeMap::new();
+
+        for (&seq, raw) in &self.raw_logs {
+            let record = self.decode_at(seq, raw)?;
+            if exclude_event_id == Some(record.id) {
+                continue;
+            }
+            if let Some(req_tag) = tag {
+                let mut reported_tags: Vec<&EmbeddingTag> = Vec::new();
+                if let Some(embs) = self.vectors.get(&record.id) {
+                    for emb in embs {
+                        reported_tags.push(&emb.tag);
+                    }
+                }
+                if let Some(EventDetail::PerceptMeta { embeddings, .. }) = &record.detail {
+                    for emb in embeddings {
+                        reported_tags.push(&emb.tag);
+                    }
+                }
+                if !reported_tags.is_empty() && !reported_tags.into_iter().any(|t| t == req_tag) {
+                    continue;
+                }
+            }
+            let body = String::from_utf8_lossy(record.payload.as_bytes());
+            let indexed = format_indexed_event_text(
+                record.timestamp_ms,
+                record.actor.as_str(),
+                &body,
+            );
+            if indexed.is_empty() {
+                continue;
+            }
+            let mut tf: BTreeMap<String, usize> = BTreeMap::new();
+            let mut doc_len = 0_usize;
+            for tok in indexed.split(|c: char| !c.is_alphanumeric()) {
+                if tok.is_empty() {
+                    continue;
+                }
+                doc_len += 1;
+                let lower = tok.to_lowercase();
+                if query_terms.contains(&lower) {
+                    *tf.entry(lower).or_insert(0) += 1;
+                }
+            }
+            total_len += doc_len;
+            for term in tf.keys() {
+                *df.entry(term.clone()).or_insert(0) += 1;
+            }
+            if !tf.is_empty() {
+                docs.push((record.id, tf, doc_len));
+            }
+        }
+
+        if docs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let n_docs = self.raw_logs.len().max(docs.len()) as f64;
+        let avgdl = (total_len as f64 / docs.len() as f64).max(1.0);
+        const K1: f64 = 1.2;
+        const B: f64 = 0.75;
+
+        let mut scored: Vec<(EventId, f64)> = Vec::with_capacity(docs.len());
+        for (eid, tf, doc_len) in docs {
+            let mut bm25 = 0.0_f64;
+            for term in &query_terms {
+                let Some(&f) = tf.get(term) else {
+                    continue;
+                };
+                let n_q = df.get(term).copied().unwrap_or(0) as f64;
+                let idf = ((n_docs - n_q + 0.5) / (n_q + 0.5) + 1.0).ln();
+                let f_f64 = f as f64;
+                let denom = f_f64 + K1 * (1.0 - B + B * (doc_len as f64 / avgdl));
+                bm25 += idf * (f_f64 * (K1 + 1.0)) / denom;
+            }
+            if bm25 > 0.0 {
+                // Negate so more-negative is stronger, matching SQLite FTS5 `bm25()` ordering.
+                scored.push((eid, -bm25));
+            }
+        }
+        scored.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        scored.truncate(limit);
+        Ok(scored)
+    }
+}
+
+fn tokenize_query_terms(text: &str) -> BTreeSet<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|tok| !tok.is_empty())
+        .map(str::to_lowercase)
+        .filter(|tok| !is_recall_stopword(tok))
         .collect()
 }

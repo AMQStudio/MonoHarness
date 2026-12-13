@@ -515,6 +515,16 @@ impl Store for SegmentedStore {
         query_event_id: EventId,
         limit: usize,
     ) -> Result<Vec<EventId>, StoreError> {
+        let hits = self.candidates_by_text_partitioned_scored(query_event_id, None, limit)?;
+        Ok(hits.into_iter().map(|(id, _)| id).collect())
+    }
+
+    fn candidates_by_text_partitioned_scored(
+        &self,
+        query_event_id: EventId,
+        _tag: Option<&EmbeddingTag>,
+        limit: usize,
+    ) -> Result<Vec<(EventId, f64)>, StoreError> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -530,7 +540,7 @@ impl Store for SegmentedStore {
         query_text: &str,
         exclude_event_id: Option<EventId>,
         limit: usize,
-    ) -> Result<Vec<EventId>, StoreError> {
+    ) -> Result<Vec<(EventId, f64)>, StoreError> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -569,7 +579,7 @@ impl Store for SegmentedStore {
 
         let mut ranked: Vec<(EventId, f64)> = best_by_id.into_iter().collect();
         ranked.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-        Ok(ranked.into_iter().take(limit).map(|(id, _)| id).collect())
+        Ok(ranked.into_iter().take(limit).collect())
     }
 
     fn index_vector(

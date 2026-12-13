@@ -1,0 +1,12 @@
+# Tasks: Memory v4 Hybrid Recall and Compaction
+
+- [x] 1.1 Create OpenSpec change `memory-v4-hybrid-recall-and-compaction` (`proposal.md`, `design.md`, `tasks.md`, delta spec) and validate with `--strict`.
+- [x] 2.1 Add shared pure-Rust recall text utilities (`format_utc_date`, `format_indexed_event_text`, `is_recall_stopword`) in `crates/core/src/recall/text_utils.rs` and export from `monoharness-core`.
+- [x] 2.2 Update `Store::candidates_by_query_text` in `crates/core/src/ports.rs`, `SegmentedStore` (`crates/store/src/lib.rs`), and `MemStore` (`crates/core/src/mem_store.rs`) to return ranked `(EventId, f64)` BM25 hits, plus `candidates_by_text_partitioned_scored`.
+- [x] 2.3 Strip EN/ID stopwords in `build_fts5_match_query_str` (`crates/store/src/text.rs`) and `MemStore`, and index `[YYYY-MM-DD] {actor}: {text}` in `log.rs`, `shards.rs`, `text.rs`, and `MemStore`.
+- [x] 3.1 Replace unbounded `RECALL_WEIGHT_BASE * b_val` in `crates/core/src/recall/engine.rs` (using `activation::sigmoid`) with `0.08 * sigmoid(b_val)` + cosine + normalized RRF (`vec_rank` + `bm25_rank`) + importance + wake-context bonus, preserving `Δ_NI = 0` and tie parity.
+- [x] 3.2 Gate `select_fade_candidates_guarded` (`crates/core/src/consolidation/fade.rs`) and `sleep_and_beliefs.rs` so `store.release_vector()` never runs on events not covered by a persisted, non-erased, non-superseded, vector-indexed gist.
+- [x] 3.3 Expose `memory.recall` in `[STATIC_CORE_CAPABILITIES]` (`crates/core/src/turn/context_emit.rs`) with `places=[]` for cache-safe `static_prefix`, and guard `blend_short_trigger_thread_embeddings` against gaps > 1 hour (`3_600_000 ms`).
+- [x] 4.1 Separate `[ANCHOR]` `output_contract` by `ModelPurpose` in `crates/reason/src/render.rs` so `Consolidate` never requests `motivation`/`confidence_0_20`, and tolerate harmless rubric fields on `"consolidate"` acts in `crates/reason/src/parse.rs`.
+- [x] 5.1 Strip `LOCOMO_ANSWER_FORMAT_V1` and `LONGMEMEVAL_ANSWER_FORMAT_V1` in `crates/lab/src/memory/prompts.rs`, `suite.rs`, and `datasets/framework.rs` before embedding and FTS5 querying while retaining the instruction in rendered `RenderExtras`, and format history document embeddings as `[YYYY-MM-DD] {actor}: {text}`.
+- [x] 6.1 Add comprehensive unit & integration tests across `store`, `core`, `reason`, and `lab` covering every fix, run `cargo test` and `cargo clippy -- -D warnings`, save Engram memory, and commit cleanly.

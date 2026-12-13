@@ -1125,9 +1125,24 @@ fn petrov_fade_releases_vector_keeps_text_and_gist_links() {
     )
     .unwrap();
 
-    // Create a gist linking to `ev1`.
+    // Create and persist an indexed gist linking to `ev1`.
+    let gist_rec = EventRecord::new_root(
+        EventKind::Thought,
+        Time::from_millis(day_31),
+        ActorId::new("soul"),
+        PlaceId::new("room1"),
+        Audience::new([ActorId::new("soul"), ActorId::new("alice")]),
+        OriginActor::new(ActorId::new("soul")),
+        Taint::Trusted,
+        NumericFeatures::default(),
+        OpaquePayload::from_bytes(b"alice mentioned rare_keyword_cobalt_archive".as_slice()),
+        Vec::new(),
+        None,
+    );
+    let gist_id = core.store_mut().append(gist_rec).unwrap();
+    core.store_mut().index_vector(gist_id, e1.clone()).unwrap();
     let gist = MemoryEntry {
-        event_id: EventId::new(900),
+        event_id: gist_id,
         source_ids: vec![ev1],
         is_gist: true,
         timestamp_ms: Time::from_millis(day_31),
@@ -1170,7 +1185,7 @@ fn petrov_fade_releases_vector_keeps_text_and_gist_links() {
     let gist_hit = res
         .items
         .iter()
-        .find(|i| i.event_id == EventId::new(900))
+        .find(|i| i.event_id == gist_id)
         .expect("gist resolves");
     assert!(
         gist_hit.recollected,
@@ -1344,4 +1359,56 @@ fn hard_forget_recomputes_credence_and_preserves_two_epoch_replay() {
     let report = core.replay_verify(ReplayMode::Pinned).unwrap();
     assert!(report.is_exact());
     assert!(core.state().identity_anchor.is_none());
+}
+
+#[test]
+fn sleep_fade_refuses_to_release_vectors_without_persisted_indexed_gist() {
+    let cfg = CoreConfig {
+        sleep_idle_ms: 1_000,
+        sleep_min_episodes: 1,
+        ..CoreConfig::default()
+    };
+    let mut core = open_test_core(cfg);
+    let mut doors = NoopDoors;
+
+    let e1 = vec_emb([1.0, 0.0, 0.0, 0.0]);
+    let mut p1 = make_percept(
+        "alice",
+        "room1",
+        Taint::Trusted,
+        1_000,
+        "unconsolidated stale fact",
+        vec![e1.clone()],
+    );
+    p1.dialogue_act_gap = Some(0.0);
+    core.step(
+        Input::Percept(Box::new(p1)),
+        Time::from_millis(1_000),
+        &mut doors,
+    )
+    .unwrap();
+    let ev1 = *core.state().memory_entries.keys().last().unwrap();
+    core.store_mut().insert_vector(ev1, e1.clone());
+
+    // Advance 31 days (> 720h, B < -3.29) WITHOUT creating any gist!
+    let day_31 = 1_000 + 31 * 86_400_000;
+    let due = core.next_due().unwrap_or(Time::from_millis(day_31));
+    let _ = core.step(Input::Tick, due.max(Time::from_millis(day_31)), &mut doors).unwrap();
+
+    // `ev1` MUST retain its vector in both CoreState and Store!
+    assert!(
+        !core.state().memory_entries[&ev1].embeddings.is_empty(),
+        "unconsolidated event vector must NOT be faded"
+    );
+    let tag = e1.tag.clone();
+    let store_hits = core.store().candidates_by_vector(&tag, &[1.0, 0.0, 0.0, 0.0], 5).unwrap();
+    assert!(
+        store_hits.iter().any(|(id, _)| *id == ev1),
+        "unconsolidated event vector must NOT be deleted from store"
+    );
+    let logs = core.store().read_in_order(None, 200).unwrap();
+    assert!(
+        !logs.iter().any(|r| r.kind == EventKind::VectorReleased),
+        "no VectorReleased event may fire for unconsolidated events"
+    );
 }

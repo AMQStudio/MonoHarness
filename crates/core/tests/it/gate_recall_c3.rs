@@ -438,12 +438,13 @@ fn recall_activation_no_vector_long_gap_faded_links_superseded_importance_and_ca
         erased: false,
     });
 
-    // With Petrov activation enabled, heavily-used id_a beats id_b.
+    // Bounded Petrov recency: high-cosine item B (0.95) MUST outrank heavily-used lower-cosine A (0.60).
     let mut q_vec = RecallQuery::new(scope.clone());
     q_vec.query_embeddings = vec![make_emb(tag.clone(), [1.0, 0.0, 0.0])];
     let res_act = core.recall(&q_vec, Time::from_millis(20_000)).unwrap();
-    assert_eq!(res_act.items[0].event_id, id_a);
-    assert_eq!(res_act.items[0].attachments[0].handle_id, "att-blind-1");
+    assert_eq!(res_act.items[0].event_id, id_b);
+    assert_eq!(res_act.items[1].event_id, id_a);
+    assert_eq!(res_act.items[1].attachments[0].handle_id, "att-blind-1");
 
     // 2. Importance ordering: promise-linked beats routine at equal age & similarity.
     let mut tr_eq = ActivationTrace::default();
@@ -1345,4 +1346,87 @@ fn explicit_memory_recall_act_honors_model_authored_json_query_within_visible_sc
             "guest explicit memory.recall must never leak owner's memory"
         );
     }
+}
+
+#[test]
+fn short_trigger_does_not_blend_across_large_session_gap_and_exposes_memory_recall() {
+    let mut core = Core::open(
+        MemStore::new(),
+        CoreConfig {
+            max_recalled_memories: 1,
+            ..CoreConfig::default()
+        },
+    )
+    .unwrap();
+    let mut doors = NoopDoors;
+    let tag = tag_v1();
+
+    // 1. Stale-topic fact at wa:dm:1 with vector [1, 0, 0] (orthogonal to the later probe).
+    let mut p_fact = make_percept("per_owner", "wa:dm:1", &["per_owner", "soul"], 1_000);
+    p_fact.payload = OpaquePayload::from_bytes(b"pottery class on May 7".as_slice());
+    p_fact.addressees = vec![ActorId::new("soul")];
+    p_fact.embeddings = vec![make_emb(tag.clone(), [1.0, 0.0, 0.0])];
+    core.step(Input::Percept(Box::new(p_fact)), Time::from_millis(1_000), &mut doors)
+        .unwrap();
+
+    // 2. Direct-topic fact at wa:dm:match with vector [0, 1, 0] (matches probe directly).
+    let mut p_match = make_percept("per_owner", "wa:dm:match", &["per_owner", "soul"], 2_000);
+    p_match.payload = OpaquePayload::from_bytes(b"painting class on June 1".as_slice());
+    p_match.addressees = vec![ActorId::new("soul")];
+    p_match.embeddings = vec![make_emb(tag.clone(), [0.0, 1.0, 0.0])];
+    core.step(
+        Input::Percept(Box::new(p_match)),
+        Time::from_millis(2_000),
+        &mut doors,
+    )
+    .unwrap();
+
+    // 3. Stale goodbye turn in tg:dm:42 with vector [1, 0, 0], 2 hours (>1h) before probe.
+    let mut p_stale = make_percept("per_owner", "tg:dm:42", &["per_owner", "soul"], 10_000);
+    p_stale.payload = OpaquePayload::from_bytes(b"goodnight".as_slice());
+    p_stale.addressees = vec![ActorId::new("soul")];
+    p_stale.embeddings = vec![make_emb(tag.clone(), [1.0, 0.0, 0.0])];
+    core.step(
+        Input::Percept(Box::new(p_stale)),
+        Time::from_millis(10_000),
+        &mut doors,
+    )
+    .unwrap();
+
+    // 4. Short trigger (<= 64B) arrives 2 hours later (gap > 3_600_000 ms) with vector [0, 1, 0].
+    //    It MUST NOT blend the stale [1, 0, 0] session turn (so wa:dm:match wins over wa:dm:1),
+    //    AND MUST expose `memory.recall` in static_core_caps!
+    let t_later = 10_000 + 2 * 3_600_000;
+    let mut p_short = make_percept("per_owner", "tg:dm:42", &["per_owner", "soul"], t_later);
+    p_short.payload = OpaquePayload::from_bytes(b"who went there?".as_slice());
+    p_short.addressees = vec![ActorId::new("soul")];
+    p_short.embeddings = vec![make_emb(tag, [0.0, 1.0, 0.0])];
+    let eff = core
+        .step(
+            Input::Percept(Box::new(p_short)),
+            Time::from_millis(t_later),
+            &mut doors,
+        )
+        .unwrap();
+    let plan = eff
+        .iter()
+        .find_map(|e| match e {
+            Effect::Model { plan, .. } => Some(plan),
+            _ => None,
+        })
+        .expect("wake plan");
+    assert!(
+        plan.sections
+            .static_core_caps
+            .iter()
+            .any(|c| c.id.as_str() == "memory.recall"),
+        "memory.recall must be disclosed in static_core_caps: {:?}",
+        plan.sections.static_core_caps
+    );
+    assert_eq!(plan.sections.recalled.len(), 1);
+    assert_eq!(
+        plan.sections.recalled[0].place,
+        Some(PlaceId::new("wa:dm:match")),
+        "stale session >1h ago must not blend [1,0,0] into orthogonal short trigger"
+    );
 }

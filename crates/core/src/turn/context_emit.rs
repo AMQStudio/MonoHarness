@@ -3,9 +3,10 @@
 use std::collections::BTreeSet;
 
 use monoharness_protocol::{
-    Action, ActorId, Audience, CURRENT_PROTOCOL_VERSION, CapabilityId, ChannelId, EventId,
-    ExpectKind, OpaquePayload, OriginActor, PlaceId, ReceiptOutcome, TaggedEmbedding, Taint,
-    TerminationReason, Time, VisibleScope,
+    Action, ActorId, Audience, CURRENT_PROTOCOL_VERSION, CapabilityDescriptor, CapabilityFlags,
+    CapabilityId, CapabilitySchemaHash, ChannelId, EventId, ExpectKind, OpaquePayload, OriginActor,
+    PlaceId, ReceiptOutcome, TaggedEmbedding, Taint, TerminationReason, Time, VisibleScope,
+    sort_capabilities,
 };
 
 use crate::activation::{DEFAULT_PETROV_D, closeness_from_trace};
@@ -129,7 +130,7 @@ fn assemble_full_context_plan<S: Store>(
         .skill_book
         .procedure_ucb_scores(DEFAULT_PROC_UCB_C);
     let tool_budget = ToolSelectionBudget::from_config(core.config(), catalog.len());
-    let selected_tools: SelectedToolSet = select_tools_for_context_with_ucb(
+    let mut selected_tools: SelectedToolSet = select_tools_for_context_with_ucb(
         &query_terms,
         query_embeddings,
         &catalog,
@@ -139,6 +140,7 @@ fn assemble_full_context_plan<S: Store>(
         now,
         tool_budget,
     );
+    ensure_memory_recall_in_static_core(&mut selected_tools.static_core);
 
     // 2. Anchor-check cadence & optional [SELF_GUIDE] CoreSelfSnapshot.
     let interval = ANCHOR_CHECK_INTERVAL_WAKES;
@@ -555,8 +557,39 @@ fn parse_memory_recall_payload(payload: &[u8]) -> ParsedRecallActPayload {
     }
 }
 
+/// Ensures built-in `memory.recall` is exposed in `[STATIC_CORE_CAPABILITIES]` with empty
+/// `places` so `static_prefix` remains cache-identical across place switches.
+fn ensure_memory_recall_in_static_core(static_core: &mut Vec<CapabilityDescriptor>) {
+    if static_core.iter().any(|c| c.id.as_str() == "memory.recall") {
+        return;
+    }
+    let recall_cap = CapabilityDescriptor {
+        id: CapabilityId::new("memory.recall"),
+        description: "Search visible long-term memory with keywords or JSON {\"query\":\"...\",\"place\":\"...\",\"after_ms\":...,\"before_ms\":...,\"limit\":...} using places=[trigger place] when initial recall lacks details.".to_owned(),
+        places: Vec::new(),
+        flags: CapabilityFlags {
+            communicative: false,
+            identity_changing: false,
+            irreversible: false,
+            pin_static_core: true,
+            ..CapabilityFlags::default()
+        },
+        typical_latency_ms: 5,
+        capability_schema_hash: CapabilitySchemaHash::new("core:memory.recall:v1"),
+        sensed_effect: None,
+    };
+    if static_core.len() < 4 {
+        static_core.push(recall_cap);
+        sort_capabilities(static_core);
+    } else if let Some(pos) = static_core.iter().rposition(|c| !c.flags.pin_static_core) {
+        static_core[pos] = recall_cap;
+        sort_capabilities(static_core);
+    }
+}
+
 /// Language-agnostic structural embedding blend for short triggers (`<= 64` bytes): incorporates
-/// decayed embeddings from up to 2 recent visible `place_history` turns strictly post-`VisibleScope`.
+/// decayed embeddings from up to 2 recent visible `place_history` turns within a 1-hour gap
+/// strictly post-`VisibleScope`.
 fn blend_short_trigger_thread_embeddings(
     state: &CoreState,
     trigger: &EventRecord,
@@ -565,6 +598,7 @@ fn blend_short_trigger_thread_embeddings(
     query_embeddings: &mut Vec<TaggedEmbedding>,
 ) {
     const SHORT_TRIGGER_MAX_BYTES: usize = 64;
+    const MAX_THREAD_BLEND_GAP_MS: u64 = 3_600_000;
     const DECAY_WEIGHTS: [f32; 2] = [0.60, 0.35];
 
     if trigger.payload.len() > SHORT_TRIGGER_MAX_BYTES {
@@ -578,6 +612,11 @@ fn blend_short_trigger_thread_embeddings(
     let mut blended_count = 0_usize;
     for hist_entry in history.iter().rev() {
         if hist_entry.event_id == trigger.id {
+            continue;
+        }
+        if trigger.timestamp_ms.saturating_sub_ms(hist_entry.timestamp_ms)
+            > MAX_THREAD_BLEND_GAP_MS
+        {
             continue;
         }
         let Some(mem) = state.memory_entries.get(&hist_entry.event_id) else {

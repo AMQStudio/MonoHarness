@@ -10,6 +10,26 @@ pub const LONGMEMEVAL_ANSWER_FORMAT_V1: &str = "Briefly answer the question. If 
 /// Recorded prompt version for the answer-format instruction.
 pub const ANSWER_FORMAT_PROMPT_VERSION: &str = crate::memory::proxy::ANSWER_FORMAT_V1;
 
+/// Separates any appended benchmark answer-format boilerplate (`LOCOMO_ANSWER_FORMAT_V1` or
+/// `LONGMEMEVAL_ANSWER_FORMAT_V1`) from the raw user question so embedding and FTS5 retrieval
+/// never get polluted by prompt-formatting instructions.
+#[must_use]
+pub fn split_answer_format_instruction(text: &str) -> (&str, Option<&'static str>) {
+    for instruction in [LOCOMO_ANSWER_FORMAT_V1, LONGMEMEVAL_ANSWER_FORMAT_V1] {
+        let trimmed = text.trim();
+        if trimmed == instruction {
+            return ("", Some(instruction));
+        }
+        if let Some((question, _)) = trimmed.split_once(&format!("\n\n{instruction}")) {
+            return (question.trim(), Some(instruction));
+        }
+        if let Some(question) = trimmed.strip_suffix(instruction) {
+            return (question.trim(), Some(instruction));
+        }
+    }
+    (text.trim(), None)
+}
+
 /// LoCoMo `ACCURACY_PROMPT` from `mem0ai/mem0` `evaluation/metrics/llm_judge.py`, verbatim.
 pub const LOCOMO_ACCURACY_PROMPT: &str = r#"Your task is to label an answer to a question as ’CORRECT’ or ’WRONG’. You will be given the following data:
     (1) a question (posed by one user to another user), 

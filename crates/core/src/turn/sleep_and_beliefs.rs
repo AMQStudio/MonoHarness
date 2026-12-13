@@ -440,12 +440,16 @@ pub(super) fn maybe_run_sleep_consolidation<S: Store>(
     }
 
     // 3. Guarded Petrov vector fade (`A-01`, `13.3`).
+    //    NEVER release vectors of events not yet covered by a persisted, indexed gist/summary event.
     let fade_cands = select_fade_candidates(
         &core.state().memory_entries,
         t_snapshot,
         core.config(),
     );
     for cand in fade_cands {
+        if !has_persisted_indexed_gist(core, cand.event_id)? {
+            continue;
+        }
         core.store_mut().release_vector(cand.event_id)?;
         let mut fade_ev = EventRecord::derived_from(
             trigger_anchor,
@@ -545,6 +549,27 @@ pub(super) fn maybe_run_sleep_consolidation<S: Store>(
     });
 
     emit_consolidate_effects_for_episodes(core, &pending_eps, t_snapshot, doors)
+}
+
+fn has_persisted_indexed_gist<S: Store>(
+    core: &Core<S>,
+    event_id: EventId,
+) -> Result<bool, CoreError> {
+    for entry in core.state().memory_entries.values() {
+        if entry.is_gist
+            && !entry.erased
+            && entry.superseded_by.is_none()
+            && !entry.embeddings.is_empty()
+            && entry.source_ids.contains(&event_id)
+            && core
+                .store()
+                .get(entry.event_id)?
+                .is_some_and(|rec| !rec.payload.is_empty())
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn emit_consolidate_effects_for_episodes<S: Store>(

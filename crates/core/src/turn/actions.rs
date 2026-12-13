@@ -613,14 +613,22 @@ pub(super) fn handle_model_result_input<S: Store>(
                         continue;
                     }
 
-                    let gist_embeddings: Vec<monoharness_protocol::TaggedEmbedding> =
-                        matched_ep_id
+                    let gist_embeddings: Vec<monoharness_protocol::TaggedEmbedding> = {
+                        let ep_embs: Vec<monoharness_protocol::TaggedEmbedding> = matched_ep_id
                             .and_then(|ep_id| {
                                 core.state().episode_book.episodes.get(&ep_id)
                             })
                             .and_then(|ep| ep.centroid.clone())
                             .into_iter()
                             .collect();
+                        if ep_embs.is_empty() {
+                            centroid_from_about_ids(&about_ids, &core.state().memory_entries)
+                                .into_iter()
+                                .collect()
+                        } else {
+                            ep_embs
+                        }
+                    };
                     let mut trace = crate::activation::ActivationTrace::default();
                     trace.record(now);
                     let gist_entry_embs = gist_embeddings.clone();
@@ -1556,5 +1564,49 @@ pub(crate) fn redirect_communicative_places(
     } else {
         places
     }
+}
+
+fn centroid_from_about_ids(
+    about_ids: &[EventId],
+    memories: &std::collections::BTreeMap<EventId, MemoryEntry>,
+) -> Option<monoharness_protocol::TaggedEmbedding> {
+    let mut target_tag: Option<monoharness_protocol::EmbeddingTag> = None;
+    let mut sum: Vec<f64> = Vec::new();
+    let mut count = 0_usize;
+    for &sid in about_ids {
+        let Some(entry) = memories.get(&sid) else {
+            continue;
+        };
+        let Some(emb) = (match &target_tag {
+            None => entry.embeddings.first(),
+            Some(tag) => entry.embeddings.iter().find(|e| &e.tag == tag),
+        }) else {
+            continue;
+        };
+        if target_tag.is_none() {
+            target_tag = Some(emb.tag.clone());
+            sum.resize(emb.values.len(), 0.0);
+        }
+        if emb.values.len() == sum.len() {
+            for (acc, &v) in sum.iter_mut().zip(emb.values.iter()) {
+                *acc += f64::from(v);
+            }
+            count += 1;
+        }
+    }
+    let tag = target_tag?;
+    if count == 0 {
+        return None;
+    }
+    let norm_sq: f64 = sum.iter().map(|v| v * v).sum();
+    let inv = if norm_sq > 0.0 && norm_sq.is_finite() {
+        1.0 / norm_sq.sqrt()
+    } else {
+        1.0 / (count as f64)
+    };
+    Some(monoharness_protocol::TaggedEmbedding {
+        tag,
+        values: sum.into_iter().map(|v| (v * inv) as f32).collect(),
+    })
 }
 
