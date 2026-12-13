@@ -569,6 +569,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
     let mut seed: u64 = 1;
     let mut live = false;
     let mut workers: usize = 1;
+    let mut memory_only_participants: Vec<String> = Vec::new();
     let mut render_dry_run = false;
     let mut max_cost_usd: Option<f64> = None;
     let mut model_endpoint: Option<String> = None;
@@ -660,6 +661,13 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
                 workers = val
                     .parse::<usize>()
                     .map_err(|_| format!("invalid --workers value '{val}'"))?;
+            }
+            "--only-participant" => {
+                i += 1;
+                let val = args
+                    .get(i)
+                    .ok_or("--only-participant requires a participant name")?;
+                memory_only_participants.push(val.clone());
             }
             "--render-dry-run" => render_dry_run = true,
             "--runs-root" => {
@@ -1165,6 +1173,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
                 reuse_from: Vec::new(),
                 adapter_scripts_dir: None,
                 workers,
+                only_participants: None,
             };
             let outcome = monoharness_lab::memory::run_memory_suite(&memory_opts)
                 .map_err(|e| e.to_string())?;
@@ -1219,6 +1228,11 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
             reuse_from: memory_reuse_from.clone(),
             adapter_scripts_dir: None,
             workers,
+            only_participants: if memory_only_participants.is_empty() {
+                None
+            } else {
+                Some(memory_only_participants.clone())
+            },
         };
         let outcome =
             monoharness_lab::memory::run_memory_suite(&memory_opts).map_err(|e| e.to_string())?;

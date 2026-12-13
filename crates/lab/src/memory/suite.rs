@@ -117,6 +117,8 @@ pub struct MemorySuiteOptions {
     pub adapter_scripts_dir: Option<PathBuf>,
     /// Parallel item workers for execution (1 = sequential).
     pub workers: usize,
+    /// Restrict head-to-head to named participants (others keep prior scores).
+    pub only_participants: Option<Vec<String>>,
 }
 
 /// Per-dataset artifact references.
@@ -1650,6 +1652,13 @@ fn run_head_to_head(
     let mut summary_rows: Vec<String> = Vec::new();
 
     for (participant, slug) in HEAD_TO_HEAD_PARTICIPANTS {
+        if opts
+            .only_participants
+            .as_ref()
+            .is_some_and(|only| !only.iter().any(|p| p == participant))
+        {
+            continue;
+        }
         if participant == "zep_graphiti" {
             // Owner decision 2026-12-13: skip Graphiti in this pilot run —
             // its per-turn extraction ingest over a full LoCoMo conversation
