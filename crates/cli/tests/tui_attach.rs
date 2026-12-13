@@ -55,7 +55,12 @@ impl Serve {
     fn start(home: &Path, cfg: &Path) -> Self {
         let h = home.to_str().expect("utf8");
         let mut child = Command::new(bin())
-            .args(["--config", cfg.to_str().expect("utf8"), "serve", "--allow-empty"])
+            .args([
+                "--config",
+                cfg.to_str().expect("utf8"),
+                "serve",
+                "--allow-empty",
+            ])
             .env("HOME", h)
             .env("XDG_CONFIG_HOME", h)
             .stdin(Stdio::null())
@@ -67,7 +72,10 @@ impl Serve {
         let mut line = String::new();
         out.read_line(&mut line).expect("serve banner");
         assert!(line.contains("monoharness serve running"), "banner: {line}");
-        Self { child, _stdout: out }
+        Self {
+            child,
+            _stdout: out,
+        }
     }
 
     fn pid(&self) -> u32 {
@@ -95,7 +103,12 @@ fn close_overlay(s: &mut PtySession, title: &str) {
 
 fn quit(mut s: PtySession) {
     s.send_keys("/quit\r");
-    assert_eq!(s.wait_exit(Duration::from_secs(15)), Some(0), "{}", s.screen_text());
+    assert_eq!(
+        s.wait_exit(Duration::from_secs(15)),
+        Some(0),
+        "{}",
+        s.screen_text()
+    );
 }
 
 // ---- 7.1: a bad config opens the TUI instead of exiting ---------------------------------------
@@ -105,7 +118,11 @@ fn bad_config_opens_the_tui_with_a_banner_and_retry_boots_the_gateway() {
     let home = temp_home();
     let cfg = write_scripted_config(home.path());
     let good = std::fs::read_to_string(&cfg).expect("read");
-    std::fs::write(&cfg, good.replace("provider = \"scripted\"", "provider = \"nonsense\"")).unwrap();
+    std::fs::write(
+        &cfg,
+        good.replace("provider = \"scripted\"", "provider = \"nonsense\""),
+    )
+    .unwrap();
 
     let mut s = spawn_tui(home.path(), &cfg, 30, 110);
     s.wait_for_text("Configuration error", Duration::from_secs(15));
@@ -145,7 +162,10 @@ fn tui_attaches_to_serve_gets_replies_and_detaching_leaves_serve_running() {
 
     let mut tui = spawn_tui(home.path(), &cfg, 30, 110);
     tui.wait_for_text(
-        &format!("Attached to the gateway hosted by pid {}", serve.pid()),
+        &format!(
+            "Connected to the running Mono (hosted by pid {})",
+            serve.pid()
+        ),
         Duration::from_secs(20),
     );
     tui.send_keys("hello over the socket\r");
@@ -159,7 +179,10 @@ fn tui_attaches_to_serve_gets_replies_and_detaching_leaves_serve_running() {
     // a later TUI attaches again, and chat still works
     let mut again = spawn_tui(home.path(), &cfg, 30, 110);
     again.wait_for_text(
-        &format!("Attached to the gateway hosted by pid {}", serve.pid()),
+        &format!(
+            "Connected to the running Mono (hosted by pid {})",
+            serve.pid()
+        ),
         Duration::from_secs(20),
     );
     again.send_keys("second time\r");
@@ -179,12 +202,18 @@ fn hosting_tui_serves_the_socket_and_a_second_tui_attaches_to_it() {
     let sock = monoharness_gateway::admin_socket_path(&home.path().join("data"));
     let deadline = Instant::now() + Duration::from_secs(10);
     while !sock.exists() {
-        assert!(Instant::now() < deadline, "hosting TUI must serve the admin socket");
+        assert!(
+            Instant::now() < deadline,
+            "hosting TUI must serve the admin socket"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 
     let second = spawn_tui(home.path(), &cfg, 30, 110);
-    second.wait_for_text("Attached to the gateway hosted by pid", Duration::from_secs(20));
+    second.wait_for_text(
+        "Connected to the running Mono (hosted by pid",
+        Duration::from_secs(20),
+    );
     // the first TUI owns the terminal place, so the attached one is a monitor only
     second.wait_for_text("Chat is disabled", Duration::from_secs(10));
     quit(second);
@@ -207,16 +236,27 @@ fn chat_speak_to_the_terminal_place_without_a_tui_gets_a_refused_receipt() {
     let cfg = write_fake_provider_config(home.path(), &fake.base_url(), "");
     let _serve = Serve::start(home.path(), &cfg);
 
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     rt.block_on(async {
-        let mut client = AdminClient::connect(&home.path().join("data")).await.expect("connect");
+        let mut client = AdminClient::connect(&home.path().join("data"))
+            .await
+            .expect("connect");
         client
-            .call("turn.submit", json!({ "text": "anybody there?", "place": "cli:terminal" }))
+            .call(
+                "turn.submit",
+                json!({ "text": "anybody there?", "place": "cli:terminal" }),
+            )
             .await
             .expect("submit");
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            let page = client.call("events.since", json!({ "from": 0 })).await.expect("events");
+            let page = client
+                .call("events.since", json!({ "from": 0 }))
+                .await
+                .expect("events");
             let refused = page["events"].as_array().unwrap().iter().any(|e: &Value| {
                 let d = &e["detail"];
                 d["detail_kind"] == "receipt"
@@ -226,7 +266,10 @@ fn chat_speak_to_the_terminal_place_without_a_tui_gets_a_refused_receipt() {
             if refused {
                 return;
             }
-            assert!(Instant::now() < deadline, "no refused receipt for chat.speak: {page}");
+            assert!(
+                Instant::now() < deadline,
+                "no refused receipt for chat.speak: {page}"
+            );
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     });
@@ -242,7 +285,10 @@ fn silent_turn_ends_busy_with_the_notice() {
     let mut s = spawn_tui(home.path(), &cfg, 30, 110);
     s.wait_for_text("enter send", Duration::from_secs(20));
     s.send_keys("say nothing\r");
-    s.wait_for_text("Mono chose not to reply to this message.", Duration::from_secs(25));
+    s.wait_for_text(
+        "Mono chose not to reply to this message.",
+        Duration::from_secs(25),
+    );
     // the TUI wrote turn.no_reply to the runtime log
     s.send_keys("/log\r");
     s.wait_for_text("turn.no_reply", Duration::from_secs(10));
@@ -303,7 +349,10 @@ fn plugin_autostarts_logs_stderr_and_recovers_after_a_crash() {
     // the plugin stderr line is also in the rotating file under the data dir
     let log = std::fs::read_to_string(home.path().join("data").join("logs").join("tui.log"))
         .expect("tui.log written");
-    assert!(log.contains("plugin:fake") && log.contains("hello-from-plugin"), "{log}");
+    assert!(
+        log.contains("plugin:fake") && log.contains("hello-from-plugin"),
+        "{log}"
+    );
 }
 
 // ---- 2.7: serve uses the supervisor, the run log and serves the admin socket -------------------
@@ -338,14 +387,20 @@ fn serve_supervises_plugins_logs_to_gateway_log_and_answers_on_the_socket() {
     out.read_line(&mut plugin_line).unwrap();
     assert!(banner.contains("connected=1"), "{banner}");
     assert!(
-        plugin_line.contains("plugin=fake") && plugin_line.contains("status=connected")
+        plugin_line.contains("plugin=fake")
+            && plugin_line.contains("status=connected")
             && plugin_line.contains("body_id=body-fake"),
         "{plugin_line}"
     );
 
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     rt.block_on(async {
-        let mut c = AdminClient::connect(&home.path().join("data")).await.expect("connect");
+        let mut c = AdminClient::connect(&home.path().join("data"))
+            .await
+            .expect("connect");
         let status = c.call("status", Value::Null).await.unwrap();
         assert_eq!(status["owner"]["mode"], json!("serve"));
         assert_eq!(status["owner"]["pid"], json!(child.id()));
@@ -361,7 +416,10 @@ fn serve_supervises_plugins_logs_to_gateway_log_and_answers_on_the_socket() {
         if text.contains("plugin:fake") && text.contains("serve-plugin-line") {
             break;
         }
-        assert!(Instant::now() < deadline, "gateway.log lacks the plugin line: {text}");
+        assert!(
+            Instant::now() < deadline,
+            "gateway.log lacks the plugin line: {text}"
+        );
         std::thread::sleep(Duration::from_millis(100));
     }
     let _ = child.kill();

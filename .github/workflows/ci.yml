@@ -102,7 +102,7 @@ jobs:
           "$HOME/.local/bin/gitleaks" dir --config .gitleaks.toml --no-banner --redact .
 
   architecture-and-abstraction:
-    name: Architecture & Abstraction Guard (DAG, unsafe & cargo-modules)
+    name: Architecture & Abstraction Guard (DAG, unsafe, orphans & hygiene)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -110,20 +110,8 @@ jobs:
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Enforce Hourglass DAG, unsafe_code confinement & docs hygiene
+      - name: Enforce Hourglass DAG, unsafe_code confinement, orphan modules & docs hygiene
         run: python3 scripts/check-architecture.py
-
-      - name: Install cargo-modules (orphan module detector)
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-modules
-
-      - name: Check orphan Rust modules across runtime crates
-        run: |
-          for pkg in monoharness-protocol monoharness-core monoharness-store monoharness-reason monoharness-valve monoharness-gateway monoharness-tui monoharness-cli; do
-            echo "Checking orphans in $pkg..."
-            cargo modules orphans --package "$pkg" --lib --deny
-          done
 
   code-quality:
     name: Code Quality (cargo-machete, jscpd & changed-file rustfmt)
@@ -168,7 +156,10 @@ jobs:
           if [ -n "$CHANGED" ]; then
             echo "Checking rustfmt on changed Rust files:"
             echo "$CHANGED"
-            rustfmt --edition 2024 --check $CHANGED
+            for f in $CHANGED; do
+              echo "  checking $f"
+              rustfmt --edition 2024 --check < "$f"
+            done
           else
             echo "No Rust files changed in this commit/PR."
           fi
