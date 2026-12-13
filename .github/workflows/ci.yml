@@ -92,7 +92,7 @@ jobs:
         run: cargo audit
 
       - name: zizmor check (GitHub Actions workflow security)
-        run: zizmor --min-severity high .github/workflows/
+        run: zizmor --config .github/zizmor.yml --min-severity high .github/workflows/
 
       - name: Gitleaks secret scan
         run: |
@@ -122,7 +122,7 @@ jobs:
         run: |
           for pkg in monoharness-protocol monoharness-core monoharness-store monoharness-reason monoharness-valve monoharness-gateway monoharness-tui monoharness-cli; do
             echo "Checking orphans in $pkg..."
-            cargo modules orphans --package "$pkg" --deny
+            cargo modules orphans --package "$pkg" --lib --deny
           done
 
   code-quality:
