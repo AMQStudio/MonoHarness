@@ -31,6 +31,18 @@ PERSONA = (
 HUMAN = "The user is taking part in a memory test conversation."
 
 
+def _container_url(url: str) -> str:
+    """Rewrites loopback hosts to the container-visible host gateway.
+
+    LLM/embedding calls from inside the Letta container to a host-loopback
+    proxy URL (127.0.0.1:<proxy port>) would hit the container itself.
+    """
+    return (
+        url.replace("http://127.0.0.1:", "http://host.containers.internal:")
+        .replace("http://localhost:", "http://host.containers.internal:")
+    )
+
+
 def _server_reachable() -> bool:
     # Direct http.client (urllib follows *_proxy env vars, which broke the
     # loopback probe inside the Lab suite environment).
@@ -111,7 +123,10 @@ class LettaAdapter(MemoryProtocol):
         suffix = "/v1/chat/completions"
         if url.endswith(suffix):
             url = url[: -len(suffix)] + "/v1"
-        return url
+        return _container_url(url)
+
+    def _embedder_endpoint(self) -> str:
+        return _container_url(self.embedder_url)
 
     def _agent_for(self, conversation_id: str) -> str:
         if conversation_id in self.agents:
@@ -131,7 +146,7 @@ class LettaAdapter(MemoryProtocol):
             embedding_config={
                 "embedding_model": "embeddinggemma-2",
                 "embedding_endpoint_type": "openai",
-                "embedding_endpoint": self.embedder_url,
+                "embedding_endpoint": self._embedder_endpoint(),
                 "embedding_dim": 256,
             },
         )
