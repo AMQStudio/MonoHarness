@@ -439,6 +439,9 @@ pub struct MeteringProxyConfig {
     pub output_limits: crate::reason_seam::model::OutputLimitProfile,
     pub usage_paths: ProxyUsagePaths,
     pub pricing: ProfilePricing,
+    /// Bind host (default loopback; head-to-head sets 0.0.0.0 so containerized
+    /// participants such as Letta can reach the proxy via the host gateway).
+    pub bind_host: String,
 }
 
 impl std::fmt::Debug for MeteringProxyConfig {
@@ -485,6 +488,7 @@ impl MeteringProxyConfig {
             output_limits: profile.output_limits.clone(),
             usage_paths: profile.usage_paths.clone(),
             pricing: profile.pricing.clone(),
+            bind_host: "127.0.0.1".to_owned(),
         })
     }
 }
@@ -515,7 +519,7 @@ impl MeteringProxy {
             .create(true)
             .append(true)
             .open(&cfg.ledger_path)?;
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        let listener = std::net::TcpListener::bind((cfg.bind_host.as_str(), 0))?;
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
         let client = reqwest::Client::builder()
@@ -571,7 +575,13 @@ impl MeteringProxy {
     /// Loopback base URL, e.g. `http://127.0.0.1:41234`.
     #[must_use]
     pub fn base_url(&self) -> String {
-        format!("http://{}", self.addr)
+        // Present loopback when bound to 0.0.0.0 so host-local clients dial
+        // 127.0.0.1 (containerized clients rewrite to the host gateway).
+        let mut addr = self.addr;
+        if addr.ip().is_unspecified() {
+            addr.set_ip(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+        }
+        format!("http://{addr}")
     }
 
     /// OpenAI-compatible chat-completions endpoint served by this proxy.
