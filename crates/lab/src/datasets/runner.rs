@@ -424,6 +424,24 @@ where
     Ok((pairs.into_iter().map(|(_, r)| r).collect(), merged))
 }
 
+/// Runs `attempt` up to 5 times, sleeping the backoff schedule between
+/// attempts while `is_limited` holds (rate-limit recovery; provider-level
+/// retries have already been exhausted by then).
+pub(crate) fn retry_rate_limited<T, F, L>(mut attempt: F, is_limited: L) -> Result<T, LabError>
+where
+    F: FnMut() -> Result<T, LabError>,
+    L: Fn(&T) -> bool,
+{
+    for backoff in RATE_LIMIT_BACKOFF_MS {
+        let out = attempt()?;
+        if !is_limited(&out) {
+            return Ok(out);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(backoff));
+    }
+    attempt()
+}
+
 /// Backoff schedule (ms) between per-item retries on rate-limit failures.
 pub(crate) const RATE_LIMIT_BACKOFF_MS: [u64; 4] = [2_000, 5_000, 15_000, 30_000];
 
@@ -1079,33 +1097,29 @@ pub fn execute_external_datasets(
                 }
                 // Per-item retry with backoff on rate-limit failures
                 // (provider-level retries already exhausted by then).
-                for attempt in 0..5 {
-                    let exec = execute_external_item_and_state(
-                        item,
-                        config,
-                        opts.seed,
-                        probe_provider,
-                        &opts.probe_model_name,
-                        opts.live,
-                        wguard,
-                        active_embedder,
-                        None,
-                        None,
-                        None,
-                    )?
-                    .0;
-                    let limited = exec
-                        .failed_items
-                        .iter()
-                        .any(|f| is_rate_limit_reason(&f.reason));
-                    if !limited || attempt == 4 {
-                        return Ok(exec);
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(
-                        RATE_LIMIT_BACKOFF_MS[attempt],
-                    ));
-                }
-                unreachable!("retry loop always returns")
+                retry_rate_limited(
+                    || {
+                        execute_external_item_and_state(
+                            item,
+                            config,
+                            opts.seed,
+                            probe_provider,
+                            &opts.probe_model_name,
+                            opts.live,
+                            wguard,
+                            active_embedder,
+                            None,
+                            None,
+                            None,
+                        )
+                        .map(|pair| pair.0)
+                    },
+                    |exec| {
+                        exec.failed_items
+                            .iter()
+                            .any(|f| is_rate_limit_reason(&f.reason))
+                    },
+                )
             })?;
         guard = merged_guard;
         for (item, exec) in chosen_items.iter().zip(execs) {

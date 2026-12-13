@@ -683,10 +683,10 @@ impl MemoryAdapterHandle {
         if cfg.sealed_mode {
             cmd.env("SEALED_MODE", "1");
         }
-        if let Ok(key) = std::env::var("LAB_PROXY_API_KEY") {
-            if !key.trim().is_empty() {
-                cmd.env("LAB_PROXY_API_KEY", key);
-            }
+        if let Ok(key) = std::env::var("LAB_PROXY_API_KEY")
+            && !key.trim().is_empty()
+        {
+            cmd.env("LAB_PROXY_API_KEY", key);
         }
         for (k, v) in &cfg.extra_env {
             cmd.env(k, v);

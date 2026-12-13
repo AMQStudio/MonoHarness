@@ -921,8 +921,8 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
         // run in parallel below, then merge serially in item order so
         // checkpoint writes and stop semantics match the sequential loop.
         enum ExecSlot {
-            Reused(PathBuf, CompletedItem),
-            Exec(usize),
+            Reused(Box<(PathBuf, CompletedItem)>),
+            Exec,
         }
         let mut slots: Vec<ExecSlot> = Vec::with_capacity(selected.len());
         let mut exec_indices: Vec<usize> = Vec::new();
@@ -938,10 +938,12 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
                 }
             }
             match reused {
-                Some((source_dir, done)) => slots.push(ExecSlot::Reused(source_dir, done)),
+                Some((source_dir, done)) => {
+                    slots.push(ExecSlot::Reused(Box::new((source_dir, done))))
+                }
                 None => {
                     exec_indices.push(idx);
-                    slots.push(ExecSlot::Exec(idx));
+                    slots.push(ExecSlot::Exec);
                 }
             }
         }
@@ -969,50 +971,48 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
                     );
                     // Per-item retry with backoff on rate-limit failures
                     // (provider-level retries already exhausted by then).
-                    for attempt in 0..5 {
-                        let exec = execute_external_item_with_embedder(
-                            item,
-                            &opts.core_config,
-                            opts.seed,
-                            provider.as_ref(),
-                            &profile_model,
-                            opts.live,
-                            wguard,
-                            opts.embedder.as_deref(),
-                            Some(&attribution),
-                            Some(MEMORY_MODEL_TIMEOUT_MS),
-                            Some(MEMORY_MAX_OUTPUT_TOKENS),
-                        )?;
-                        let limited = exec.failed_items.iter().any(|f| {
-                            crate::datasets::runner::is_rate_limit_reason(&f.reason)
-                                || f.reason.contains("authentication")
-                        });
-                        if !limited || attempt == 4 {
-                            let completed_item = CompletedItem {
-                                dataset: (*dataset_id).to_owned(),
-                                item_id: item.item_id.clone(),
-                                cluster_id: item.cluster_id.clone(),
-                                answer_format_version: ANSWER_FORMAT_PROMPT_VERSION.to_owned(),
-                                harness_version: MEMORY_HARNESS_VERSION.to_owned(),
-                                predictions: exec.predictions.clone(),
-                                history_reasoning_mode: exec.history_reasoning_mode.clone(),
-                                total_history_gate_wakes: exec.total_history_gate_wakes,
-                                decisions_go: exec.decisions_go,
-                                decisions_note: exec.decisions_note,
-                                decisions_silent: exec.decisions_silent,
-                                decisions_door_blocked: exec.decisions_door_blocked,
-                                actions_dispatched: exec.actions_dispatched,
-                                percepts_count: exec.percepts_count,
-                                model_latencies_ms: exec.model_latencies_ms.clone(),
-                                failed_items: exec.failed_items.clone(),
-                            };
-                            return Ok(Some((completed_item, exec.transcript_events)));
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(
-                            crate::datasets::runner::RATE_LIMIT_BACKOFF_MS[attempt],
-                        ));
-                    }
-                    unreachable!("retry loop always returns")
+                    let exec = crate::datasets::runner::retry_rate_limited(
+                        || {
+                            execute_external_item_with_embedder(
+                                item,
+                                &opts.core_config,
+                                opts.seed,
+                                provider.as_ref(),
+                                &profile_model,
+                                opts.live,
+                                wguard,
+                                opts.embedder.as_deref(),
+                                Some(&attribution),
+                                Some(MEMORY_MODEL_TIMEOUT_MS),
+                                Some(MEMORY_MAX_OUTPUT_TOKENS),
+                            )
+                        },
+                        |exec| {
+                            exec.failed_items.iter().any(|f| {
+                                crate::datasets::runner::is_rate_limit_reason(&f.reason)
+                                    || f.reason.contains("authentication")
+                            })
+                        },
+                    )?;
+                    let completed_item = CompletedItem {
+                        dataset: (*dataset_id).to_owned(),
+                        item_id: item.item_id.clone(),
+                        cluster_id: item.cluster_id.clone(),
+                        answer_format_version: ANSWER_FORMAT_PROMPT_VERSION.to_owned(),
+                        harness_version: MEMORY_HARNESS_VERSION.to_owned(),
+                        predictions: exec.predictions.clone(),
+                        history_reasoning_mode: exec.history_reasoning_mode.clone(),
+                        total_history_gate_wakes: exec.total_history_gate_wakes,
+                        decisions_go: exec.decisions_go,
+                        decisions_note: exec.decisions_note,
+                        decisions_silent: exec.decisions_silent,
+                        decisions_door_blocked: exec.decisions_door_blocked,
+                        actions_dispatched: exec.actions_dispatched,
+                        percepts_count: exec.percepts_count,
+                        model_latencies_ms: exec.model_latencies_ms.clone(),
+                        failed_items: exec.failed_items.clone(),
+                    };
+                    Ok(Some((completed_item, exec.transcript_events)))
                 },
             )?
         };
@@ -1020,7 +1020,8 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
         let mut exec_iter = exec_results.into_iter();
         for slot in slots {
             match slot {
-                ExecSlot::Reused(source_dir, done) => {
+                ExecSlot::Reused(boxed) => {
+                    let (source_dir, done) = *boxed;
                     if source_dir != opts.run_dir {
                         copy_reused_artifacts(
                             &source_dir,
@@ -1031,7 +1032,7 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
                     }
                     completed.push(done);
                 }
-                ExecSlot::Exec(_) => {
+                ExecSlot::Exec => {
                     let Some((completed_item, transcript_events)) = exec_iter.next().flatten()
                     else {
                         stopped_reason.get_or_insert_with(|| "cost cap reached".to_owned());
@@ -1687,32 +1688,28 @@ fn run_head_to_head(
                             item.item_id.clone(),
                             "answer",
                         );
-                        for attempt in 0..5 {
-                            let exec = execute_external_item_with_embedder(
-                                item,
-                                &opts.core_config,
-                                opts.seed,
-                                provider.as_ref(),
-                                profile_model,
-                                opts.live,
-                                wguard,
-                                opts.embedder.as_deref(),
-                                Some(&attribution),
-                                Some(MEMORY_MODEL_TIMEOUT_MS),
-                                Some(MEMORY_MAX_OUTPUT_TOKENS),
-                            )?;
-                            let limited = exec
-                                .failed_items
-                                .iter()
-                                .any(|f| crate::datasets::runner::is_rate_limit_reason(&f.reason));
-                            if !limited || attempt == 4 {
-                                return Ok(exec);
-                            }
-                            std::thread::sleep(std::time::Duration::from_millis(
-                                crate::datasets::runner::RATE_LIMIT_BACKOFF_MS[attempt],
-                            ));
-                        }
-                        unreachable!("retry loop always returns")
+                        crate::datasets::runner::retry_rate_limited(
+                            || {
+                                execute_external_item_with_embedder(
+                                    item,
+                                    &opts.core_config,
+                                    opts.seed,
+                                    provider.as_ref(),
+                                    profile_model,
+                                    opts.live,
+                                    wguard,
+                                    opts.embedder.as_deref(),
+                                    Some(&attribution),
+                                    Some(MEMORY_MODEL_TIMEOUT_MS),
+                                    Some(MEMORY_MAX_OUTPUT_TOKENS),
+                                )
+                            },
+                            |exec| {
+                                exec.failed_items.iter().any(|f| {
+                                    crate::datasets::runner::is_rate_limit_reason(&f.reason)
+                                })
+                            },
+                        )
                     },
                 )?;
                 guard = merged_guard;
