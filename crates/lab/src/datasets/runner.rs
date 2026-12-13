@@ -363,11 +363,32 @@ where
     R: Send,
     F: Fn(&T, &mut CostGuard) -> Result<R, LabError> + Sync + Send,
 {
+    map_items_parallel_each(items, workers, template, f, |_, _| {})
+}
+
+/// Like [`map_items_parallel`] but invokes `on_item(index, &result)` inside
+/// the worker right after each item completes, so callers can checkpoint
+/// incrementally and survive external timeouts mid-batch.
+pub(crate) fn map_items_parallel_each<T, R, F, C>(
+    items: &[T],
+    workers: usize,
+    template: &CostGuard,
+    f: F,
+    on_item: C,
+) -> Result<(Vec<R>, CostGuard), LabError>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(&T, &mut CostGuard) -> Result<R, LabError> + Sync + Send,
+    C: Fn(usize, &R) + Sync + Send,
+{
     if workers <= 1 || items.len() <= 1 {
         let mut guard = template.clone();
         let mut out = Vec::with_capacity(items.len());
-        for item in items {
-            out.push(f(item, &mut guard)?);
+        for (idx, item) in items.iter().enumerate() {
+            let r = f(item, &mut guard)?;
+            on_item(idx, &r);
+            out.push(r);
         }
         return Ok((out, guard));
     }
@@ -378,6 +399,7 @@ where
     let failure: Mutex<Option<String>> = Mutex::new(None);
     let guards: Mutex<Vec<CostGuard>> = Mutex::new(Vec::new());
     std::thread::scope(|scope| {
+        let on_item = &on_item;
         for _ in 0..workers.min(items.len()) {
             let next = &next;
             let results = &results;
@@ -395,10 +417,13 @@ where
                         break;
                     }
                     match f(&items[idx], &mut guard) {
-                        Ok(r) => results
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .push((idx, r)),
+                        Ok(r) => {
+                            on_item(idx, &r);
+                            results
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push((idx, r));
+                        }
                         Err(err) => {
                             let mut slot = failure.lock().unwrap_or_else(|e| e.into_inner());
                             if slot.is_none() {

@@ -55,12 +55,17 @@ impl LocalEmbedSidecar {
         }
 
         let py = resolve_adapter_python(workspace_root);
+        // Default to CPU: torch CUDA builds report availability under WSL2
+        // (stub driver) but crash on use. `LAB_EMBED_DEVICE=cuda` opts in.
+        let device = std::env::var("LAB_EMBED_DEVICE").unwrap_or_else(|_| "cpu".to_owned());
         let mut child = Command::new(&py)
             .arg(script)
             .arg("--model-path")
             .arg(model_dir)
             .arg("--port")
             .arg("0")
+            .arg("--device")
+            .arg(&device)
             .env("HF_HUB_OFFLINE", "1")
             .env("TRANSFORMERS_OFFLINE", "1")
             .stdout(Stdio::piped())
