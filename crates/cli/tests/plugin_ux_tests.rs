@@ -67,7 +67,7 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
     assert!(after_custom.contains("# Soul configuration"));
     assert!(after_custom.contains("[plugins.custom-tool]"));
 
-    // 2. Install multiple built-in presets in a single command.
+    // 2. Install multiple built-in presets in a single command (offline `--no-download`).
     let install_builtins = Command::new(monoharness_bin())
         .args([
             "--config",
@@ -76,6 +76,7 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
             "install",
             "telegram",
             "workspace",
+            "--no-download",
         ])
         .output()
         .expect("run plugin install telegram workspace");
@@ -251,6 +252,7 @@ fn cli_plugin_install_bootstraps_default_config_when_missing() {
             "plugin",
             "install",
             "web-search",
+            "--no-download",
         ])
         .output()
         .expect("install web-search into missing config");

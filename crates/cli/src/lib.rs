@@ -60,6 +60,8 @@ pub enum Commands {
     Secret(SecretArgs),
     /// Check for or install the latest MonoHarness release (`mono update`).
     Update(UpdateArgs),
+    /// Manage background OS service definitions (`install`, `uninstall`, `status`, `print`).
+    Service(ServiceArgs),
 }
 
 #[derive(Debug, Default, Args)]
@@ -73,6 +75,42 @@ pub struct UpdateArgs {
     /// Build directly from GitHub `main` using Cargo instead of downloading a prebuilt release.
     #[arg(long)]
     pub from_source: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum ServicePlatformArg {
+    #[default]
+    Auto,
+    Systemd,
+    Openrc,
+    Windows,
+}
+
+#[derive(Debug, Args)]
+pub struct ServiceArgs {
+    /// Target service manager (`auto`, `systemd`, `openrc`, or `windows`).
+    #[arg(long, value_enum, global = true, default_value_t = ServicePlatformArg::Auto)]
+    pub platform: ServicePlatformArg,
+    /// Print planned files and commands without writing files or invoking service tools.
+    #[arg(long, global = true)]
+    pub dry_run: bool,
+    /// Service / task name (default `monoharness`).
+    #[arg(long, global = true, default_value = "monoharness")]
+    pub name: String,
+    #[command(subcommand)]
+    pub action: ServiceSubcommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ServiceSubcommand {
+    /// Generate, write, and enable/start the OS background service.
+    Install,
+    /// Stop, disable, and remove the OS background service.
+    Uninstall,
+    /// Query whether the OS background service is installed and active.
+    Status,
+    /// Print the generated service definition to stdout with zero side effects.
+    Print,
 }
 
 #[derive(Debug, Default, Args)]
@@ -297,6 +335,52 @@ pub struct PluginArgs {
     pub action: PluginSubcommand,
 }
 
+#[derive(Debug, Args)]
+pub struct PluginInstallArgs {
+    /// Plugin id(s) or GitHub repo (`owner/repo`, `github:owner/repo`, `https://github.com/owner/repo`).
+    #[arg(required_unless_present = "repo")]
+    pub names: Vec<String>,
+    /// Custom command or binary path (for third-party plugins or overriding a built-in).
+    #[arg(long)]
+    pub command: Option<String>,
+    /// Plugin kind (`adapter` or `capability`).
+    #[arg(long)]
+    pub kind: Option<String>,
+    /// Extra command arguments (repeatable).
+    #[arg(long = "arg")]
+    pub args: Vec<String>,
+    /// Required dependencies (repeatable).
+    #[arg(long = "dep")]
+    pub deps: Vec<String>,
+    /// Optional dependencies (repeatable).
+    #[arg(long = "opt-dep")]
+    pub opt_deps: Vec<String>,
+    /// Unix domain socket path for `unix_socket` transport.
+    #[arg(long)]
+    pub socket: Option<PathBuf>,
+    /// Release tag to download or build from source (e.g. `v0.1.0`; defaults to latest).
+    #[arg(long)]
+    pub version: Option<String>,
+    /// Build the plugin from its GitHub source repository using Cargo.
+    #[arg(long)]
+    pub from_source: bool,
+    /// Configure the preset in `monoharness.toml` without downloading from GitHub Releases.
+    #[arg(long)]
+    pub no_download: bool,
+    /// GitHub repository for third-party or explicit release installs (`owner/repo`, `github:owner/repo`, `https://github.com/owner/repo`).
+    #[arg(long)]
+    pub repo: Option<String>,
+    /// Override `[plugins.<id>]` id when installing from `--repo` or a GitHub target.
+    #[arg(long)]
+    pub id: Option<String>,
+    /// Override binary executable name inside the release archive or built crate.
+    #[arg(long)]
+    pub bin: Option<String>,
+    /// Allow third-party GitHub release install if `SHA256SUMS.txt` is missing (mismatches still fail closed).
+    #[arg(long)]
+    pub allow_unverified: bool,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum PluginSubcommand {
     /// List configured plugins in `monoharness.toml` and discovered built-in plugins.
@@ -309,30 +393,8 @@ pub enum PluginSubcommand {
         /// Official catalog entry id (omit to list all entries).
         id: Option<String>,
     },
-    /// Install one or more built-in or custom plugins into `monoharness.toml`.
-    Install {
-        /// Plugin id(s) to install (e.g. `telegram whatsapp web-search` or a custom id with `--command`/`--socket`).
-        #[arg(required = true)]
-        names: Vec<String>,
-        /// Custom command or binary path (for third-party plugins or overriding a built-in).
-        #[arg(long)]
-        command: Option<String>,
-        /// Plugin kind (`adapter` or `capability`).
-        #[arg(long)]
-        kind: Option<String>,
-        /// Extra command arguments (repeatable).
-        #[arg(long = "arg")]
-        args: Vec<String>,
-        /// Required dependencies (repeatable).
-        #[arg(long = "dep")]
-        deps: Vec<String>,
-        /// Optional dependencies (repeatable).
-        #[arg(long = "opt-dep")]
-        opt_deps: Vec<String>,
-        /// Unix domain socket path for `unix_socket` transport.
-        #[arg(long)]
-        socket: Option<PathBuf>,
-    },
+    /// Install one or more built-in, online GitHub Release, or custom plugins into `monoharness.toml`.
+    Install(Box<PluginInstallArgs>),
     /// Enable a configured `[plugins.<id>]` entry in `monoharness.toml`.
     Enable { id: String },
     /// Disable a configured `[plugins.<id>]` entry in `monoharness.toml`.
@@ -458,6 +520,9 @@ pub fn execute_cli(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> CliOut
             commands::secret::cmd_secret(config_opt, json_mode, args, out)
         }
         Some(Commands::Update(args)) => commands::update::cmd_update(json_mode, args, out, err),
+        Some(Commands::Service(args)) => {
+            commands::service::cmd_service(config_opt, json_mode, args, out)
+        }
     };
 
     match res {

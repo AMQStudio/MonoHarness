@@ -14,6 +14,7 @@
       "kind": "adapter",
       "tier": "production",
       "binary": "body-telegram",
+      "release_repo": "AMQStudio/mono-telegram",
       "capabilities": [
         "chat.speak",
         "chat.send_buttons",
@@ -94,6 +95,7 @@
       "kind": "adapter",
       "tier": "production",
       "binary": "body-whatsapp",
+      "release_repo": "AMQStudio/mono-whatsapp",
       "capabilities": [
         "chat.speak",
         "chat.react",

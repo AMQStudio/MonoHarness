@@ -100,9 +100,12 @@ pub use lock::{
 };
 pub use logging::{DiagnosticRecord, DiagnosticSink, LogLevel};
 pub use marketplace::{
-    ArtifactKind, ArtifactMetadata, LocalizedCopy, MarketplaceError, OFFICIAL_CATALOG_JSON,
-    OFFICIAL_CATALOG_SCHEMA_VERSION, OfficialCatalog, OfficialCatalogEntry, RequestedAccess,
-    VerificationStatus, Waist2Compatibility, official_catalog,
+    ArtifactKind, ArtifactMetadata, GitHubRepoSpec, InstallProvenance, LocalizedCopy,
+    MarketplaceError, OFFICIAL_CATALOG_JSON, OFFICIAL_CATALOG_SCHEMA_VERSION,
+    OFFICIAL_PLUGIN_RELEASE_REPOS, OfficialCatalog, OfficialCatalogEntry, RequestedAccess,
+    SUPPORTED_RELEASE_TARGETS, VerificationStatus, Waist2Compatibility, current_release_target,
+    looks_like_github_target, official_catalog, official_release_repo, parse_github_repo_spec,
+    parse_sha256sums_entry, release_target_for_platform, verify_bytes_with_sha256sums,
 };
 pub use notices::{
     DEFAULT_SOUL_LANGUAGE, GatewayNoticeKind, SUPPORTED_SOUL_LANGUAGES, normalize_soul_language,
