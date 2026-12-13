@@ -2313,8 +2313,8 @@ for line in sys.stdin:
         "langmem start-failure gap missing:\n{text}"
     );
     assert!(
-        text.contains("zep_graphiti: fake unavailable"),
-        "graphiti gap missing:\n{text}"
+        text.contains("zep_graphiti: skipped by owner decision"),
+        "graphiti skip gap missing:\n{text}"
     );
     assert!(
         text.contains("letta: letta gap (Option C)"),
