@@ -1,0 +1,149 @@
+# Spec Delta
+
+## Purpose
+
+Defines the WebUI-first single-binary contract (loopback serving, boot-token session, CSRF/Origin guard, write-only secrets, sandboxed artifact preview, TUI freeze), the per-bot full config contract with free-text instructions, deterministic delegation completion reporting, multimodal attachment pass-through, and `GatewayOwner` session/history/upload helpers.
+
+## ADDED Requirements
+
+### Requirement: WebUI-first single-binary serving on loopback
+The `crates/web` server SHALL bind Axum HTTP/SSE only on `127.0.0.1`, serve the embedded Vite React SPA from `web/dist/` from the same binary as the Gateway, and expose the typed `GatewayOwner` surface to the SPA. It SHALL NOT bind wildcard addresses or require a separate backend process.
+
+#### Scenario: Loopback-only single-binary boot
+- **WHEN** the binary starts the WebUI server
+- **THEN** it listens exclusively on `127.0.0.1`, serves `web/dist/` assets without a second process, and serves API/SSE endpoints on the same listener
+
+### Requirement: Boot-token session with HttpOnly SameSite cookie and CSRF/Origin guard
+Authentication SHALL use a one-time, short-lived boot token printed once at process start, exchanged via `POST /session` for a `HttpOnly; SameSite=Strict` cookie. Every mutating request SHALL additionally require a loopback `Origin`/`Referer` and a CSRF token; cookie possession alone SHALL NOT authorize writes.
+
+#### Scenario: One-time token exchange and guarded mutation
+- **WHEN** a client exchanges the boot token once and then issues a mutating request with the cookie plus valid CSRF/Origin headers
+- **THEN** the session is established and the mutation succeeds; reusing the token, or mutating without CSRF/Origin, is refused
+
+#### Scenario: Cross-origin mutation refused
+- **WHEN** a mutating request arrives with a non-loopback `Origin` or missing CSRF token
+- **THEN** the request is refused before reaching `GatewayOwner`
+
+### Requirement: Write-only secrets and sandboxed artifact preview
+HTTP responses SHALL never echo secret values (secret writes return success flags only). HTML/JS/SVG artifacts SHALL render in a sandboxed frame without same-origin script access to the authenticated session.
+
+#### Scenario: Secret write returns no secret material
+- **WHEN** a client sets a provider secret through the WebUI API
+- **THEN** the response confirms success without containing the secret value
+
+#### Scenario: Artifact preview is sandboxed
+- **WHEN** a generated HTML/SVG artifact is previewed
+- **THEN** it renders in a sandboxed iframe that cannot read the session cookie or call authenticated APIs
+
+### Requirement: TUI freeze policy
+`crates/tui` SHALL receive no new features under WebUI-first; it SHALL remain compiling and passing CI as the explicit `monoharness tui` fallback surface.
+
+#### Scenario: Frozen TUI stays green as fallback
+- **WHEN** CI builds the workspace
+- **THEN** `crates/tui` compiles and its tests pass unchanged, with new human-surface work landing in `crates/web` instead
+
+### Requirement: Per-bot full config contract
+Per-soul config SHALL support `soul.instructions`, `plugins.<id>.{enabled,config}`, `rbac.{allow,deny}`, and `limits.{daily_token_budget,max_output_tokens,max_concurrent_turns}`. `souls.get`, `souls.list`, `souls.create`, and `souls.update` SHALL persist, return, and merge-patch these fields backward-compatibly. Field bounds: instructions ≤ 16,384 bytes with only `\n`/`\t` control chars allowed; secret-like keys inside plugin `config` reject the patch; limits are positive integers.
+
+#### Scenario: Full config round-trips through create, update, restart
+- **WHEN** a soul is created with instructions, a plugin config, RBAC patterns, and limits, then updated and the gateway restarts
+- **THEN** `souls.get` returns all fields, merge-patch updates only the named fields, and pre-existing soul records without the new fields still load
+
+#### Scenario: Invalid instructions and plugin config secrets are rejected
+- **WHEN** a patch carries control characters in `soul.instructions`, exceeds 16,384 bytes, or contains a secret-like key inside `plugins.<id>.config`
+- **THEN** the patch is refused with `invalid_params` and the stored soul is unchanged
+
+### Requirement: Instructions wired into the soul system context
+`soul.instructions` SHALL be injected as a system message into that soul's reasoning context on every `Reason` wake (not `Classify`/`Consolidate`), without requiring callers to use a fake initial percept.
+
+#### Scenario: Instructions reach the provider request
+- **WHEN** a turn runs for a soul with `soul.instructions` set
+- **THEN** the captured `ModelRequest` contains the instructions text as a system message after the static prefix
+
+### Requirement: Strictly narrowing per-soul RBAC and limits
+Per-soul `rbac.allow`/`rbac.deny` SHALL compose with global Valve policy as an intersection that never widens: role allows are retained only when covered by soul allow patterns, and soul deny patterns are unioned (deny wins). Per-soul `limits` SHALL cap effective config at `min(global, soul)` for token budgets, and `max_concurrent_turns` SHALL fail excess in-flight turns closed without invoking a provider.
+
+#### Scenario: Soul RBAC cannot widen global policy
+- **WHEN** global roles allow `chat.speak` and `tool.shell` but the soul allows only `chat.*` and denies `tool.shell`
+- **THEN** the effective config permits `chat.*` paths and denies `tool.shell`, and no soul pattern grants a capability the global config denied
+
+#### Scenario: Concurrency limit fails closed
+- **WHEN** a soul at `max_concurrent_turns` in-flight reasoning calls receives another turn
+- **THEN** the excess call returns a model failure without any provider invocation
+
+### Requirement: Deterministic delegation result_summary
+When a delegated turn completes or fails, the delegation task's `result_summary` SHALL be populated deterministically with the final assistant response (bounded to 8,192 UTF-8-safe bytes) or a concise error summary, persisted in the ledger, and returned by both `delegations.get` and `delegations.list`. Submit SHALL still return promptly with state `running`.
+
+#### Scenario: Completed delegation reports its summary everywhere
+- **WHEN** a delegated turn produces a `chat.speak` reply
+- **THEN** `delegations.get` and `delegations.list` both return state `completed` with `result.summary` containing the reply text
+
+#### Scenario: Failed delegation reports a concise error summary
+- **WHEN** a delegated turn fails in the model call
+- **THEN** the task is `failed` with `result_summary` and error fields populated, in both get and list projections
+
+### Requirement: Multimodal attachment pass-through
+Plan-visible image/PDF attachments SHALL be resolved from custody after `VisibleScope` and context-door checks, MIME-sniffed, size-capped, and attached to the provider request (`image_url` data URIs in the OpenAI-compatible dialect; base64 `image`/`document` source blocks in the Messages-API dialect). Expired, missing, cross-scope, or oversized blobs SHALL degrade to text metadata and never fail the turn or leak other scopes' bytes.
+
+#### Scenario: Image attachment reaches the provider request
+- **WHEN** a chat turn carries a PNG handle stored for that soul
+- **THEN** the provider request contains an image attachment part with the sniffed `image/png` MIME type
+
+#### Scenario: Missing blob degrades gracefully
+- **WHEN** a turn references an expired or unknown handle
+- **THEN** the turn proceeds with a text metadata part naming the unavailable attachment and no provider error occurs
+
+#### Scenario: Cross-scope attachment never resolves
+- **WHEN** a turn for soul A references a handle stored only under soul B (and not under the uploading actor)
+- **THEN** the bytes are not fetched into the request and only text metadata is attached
+
+### Requirement: GatewayOwner session, history, and upload helpers
+`GatewayOwner` SHALL expose typed helpers to list/create/rename/delete chat places scoped to a `soul_id`, read ordered chat messages for a `(soul_id, place)`, and stage uploaded attachment blobs into `AttachmentCustodyStore` returning handle metadata (`handle_id`, `modality_slot`, `mime_type`, `byte_len`, `expires_at_ms`).
+
+#### Scenario: Place lifecycle and ordered history
+- **WHEN** a place is created, renamed, receives two turns, and history is read
+- **THEN** the place lists with its new title and history returns the messages in event order; deleting the place removes it from lists while events remain auditable
+
+#### Scenario: Upload staging returns handle metadata
+- **WHEN** a PNG blob is staged for a soul
+- **THEN** the result carries the custody handle id and sniffed metadata, and a subsequent chat turn can reference the handle
+
+### Requirement: Local owner registration, login, and logout
+The WebUI SHALL persist one local owner (`web_auth.json`, mode `0600`, atomic write) as a PBKDF2-HMAC-SHA256 hash (16-byte salt, ≥100,000 iterations), verified in constant time; plaintext passwords SHALL never be stored. `register` succeeds only once (409 after); `login` rate-limits failures (429); `logout` revokes the session. Auth endpoints stay loopback-pinned; `auth/state` exposes credentials only when authenticated.
+
+#### Scenario: First visit registers exactly once
+- **WHEN** an unregistered browser registers and any client registers again
+- **THEN** the first succeeds with a session cookie and CSRF token, and the second is refused with 409
+
+#### Scenario: Login, logout, and rate limiting
+- **WHEN** credentials are wrong repeatedly, then correct, then the session logs out
+- **THEN** wrong attempts are 401 until the budget trips 429, a correct login issues a fresh session, and the revoked cookie no longer authenticates
+
+### Requirement: VS Code-style plugin UI contribution points
+Plugins SHALL declare optional UI surface in a manifest `[ui]` table: `sidebar_views`, `right_panels`, `status_bar`, `settings_sections`, `commands` — unique ids, relative non-traversing `entry` paths (validated in `crates/gateway`). Contributions SHALL list across enabled plugins; assets SHALL stay confined to the plugin `ui/` root (`nosniff` + CSP); `invoke` SHALL refuse undeclared capabilities, apply RBAC, and surface pending Valve approvals.
+
+#### Scenario: Contributions listed and assets confined
+- **WHEN** an enabled plugin declares a sidebar view and the UI fetches its entry and a `../` traversal attempt
+- **THEN** the contribution is listed, the entry serves with hardened headers, and traversal is rejected without leaking files outside `ui/`
+
+#### Scenario: Invoke never bypasses the Valve
+- **WHEN** the UI invokes an undeclared capability, and when the capability is already held at the Valve door
+- **THEN** the first is refused as unknown and the second returns `approval_required` with the pending approval id, executing nothing
+
+### Requirement: Bot profile fields
+Souls SHALL support `soul.bio` (≤280 chars, no control chars except `\n`) and `soul.avatar_url` (≤350,000 chars; only `/api/attachments/<handle>` or `data:image/(png|jpeg|webp|gif);base64,…`), settable nested or flat, clearable with `null`, and exposed in `souls.list`/`get`/`create`/`update`.
+
+#### Scenario: Profile round-trips and external avatars refuse
+- **WHEN** a bot is created with a bio and an attachment-handle avatar, then patched with a `javascript:` avatar
+- **THEN** create/update return the stored profile fields and the script-URL patch is refused with `invalid_params`, leaving the stored avatar unchanged
+
+### Requirement: TUI-parity operator endpoints
+The WebUI SHALL expose the TUI operator surface via `GatewayOwner`/`governance_call`: usage, people/links, promises, activity, events query/explain, policy, doctor, RBAC get/patch, update check, and soul reset (`confirm:true`; `soft`=owner-linked actors, `hard`=all actors, via `memory.forget`). `GET /api/approvals` SHALL pass through `human_prompt`, `soul_name`, and derived `soul_id` per pending approval.
+
+#### Scenario: Operator reads and guarded reset
+- **WHEN** the UI reads usage/people/promises/activity/events/policy/doctor without a model call, patches RBAC, and resets a soul without confirmation
+- **THEN** reads return the governance projections, the RBAC patch reads back enabled, and the unconfirmed reset is refused while a confirmed hard reset succeeds
+
+#### Scenario: Approval carries its human question
+- **WHEN** an approval is pending whose payload carries a `human_prompt`
+- **THEN** `GET /api/approvals` returns that prompt with the owning soul's display name so the panel can ask in natural language
