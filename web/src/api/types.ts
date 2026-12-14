@@ -112,8 +112,10 @@ export interface MarketplaceEntry {
 export interface Approval {
   id: string;
   soul_id?: string;
+  soul_name?: string;
   action?: string;
   summary?: string;
+  human_prompt?: string;
   risk_tier?: string; // R0..R3
   h_act?: string;
   payload?: unknown;

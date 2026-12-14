@@ -50,7 +50,19 @@ export const mockMarketplace: MarketplaceEntry[] = [
 ];
 
 export const mockApprovals: Approval[] = [
-  { id: "ap-1", soul_id: "soul", action: "workspace.write", summary: "Write notes.md", risk_tier: "R2", h_act: "H_act:workspace.write:notes.md", status: "pending", created_at: "2026-12-14T09:00:00Z" },
+  {
+    id: "ap-1",
+    soul_id: "soul",
+    soul_name: "Mono",
+    action: "workspace.write",
+    summary: "Write notes.md",
+    human_prompt: "May I write the project summary to notes.md?",
+    risk_tier: "R2",
+    h_act: "H_act:workspace.write:notes.md",
+    payload: { path: "notes.md", content: "# Project summary\n\nMonoHarness approvals are now human-first." },
+    status: "pending",
+    created_at: "2026-12-14T09:00:00Z",
+  },
 ];
 
 export const mockDelegations: Delegation[] = [

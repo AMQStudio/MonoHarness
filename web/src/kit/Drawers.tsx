@@ -1,7 +1,8 @@
 import { AnimatePresence, motion } from "motion/react";
 import { ArrowRight, Check, X } from "lucide-react";
 import { useEffect, type ReactNode } from "react";
-import { DICTS } from "../i18n";
+import type { Approval } from "../api/types";
+import { DICTS, type Dictionary } from "../i18n";
 import { useStore } from "../store";
 import { Button } from "./ui/button";
 import { cn } from "@/lib/utils";
@@ -61,8 +62,28 @@ function riskClass(tier?: string): string {
   }
 }
 
+function approvalBotName(a: Approval): string {
+  return a.soul_name?.trim() || a.soul_id?.trim() || "Mono";
+}
+
+function approvalHeadline(a: Approval, t: Dictionary): string {
+  const prompt = a.human_prompt?.trim();
+  if (prompt) return prompt;
+  return t.approvalPermissionFallback
+    .replace("{bot}", approvalBotName(a))
+    .replace("{action}", a.action?.trim() || t.thisAction);
+}
+
+function formatApprovalTime(iso: string | undefined, locale: string): string | undefined {
+  if (!iso) return undefined;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(d);
+}
+
 export function ApprovalsDrawer() {
   const t = useT();
+  const locale = useStore((s) => s.resolvedLocale);
   const open = useStore((s) => s.drawer === "approvals");
   const setDrawer = useStore((s) => s.setDrawer);
   const approvals = useStore((s) => s.approvals);
@@ -77,31 +98,60 @@ export function ApprovalsDrawer() {
         <p className="text-sm text-mutedfg">{t.noApprovals}</p>
       ) : (
         <ol className="space-y-3">
-          {approvals.map((a) => (
-            <li key={a.id} className="rounded-xl border border-border bg-surface2/60 p-3">
-              <div className="mb-2 flex items-center gap-2">
-                {a.risk_tier ? (
-                  <span className={cn("rounded-full border px-2 py-0.5 text-[11px] font-semibold", riskClass(a.risk_tier))}>{a.risk_tier}</span>
-                ) : null}
-                <span className="text-[11px] uppercase tracking-wide text-mutedfg">{a.status}</span>
-                {a.created_at ? <span className="ml-auto text-[11px] text-mutedfg">{a.created_at}</span> : null}
-              </div>
-              {a.h_act ? <p className="mb-1 break-all font-mono text-xs text-fg">{a.h_act}</p> : null}
-              {a.action ? <p className="text-sm font-medium text-fg">{a.action}</p> : null}
-              {a.summary ? <p className="mt-0.5 text-sm text-fg2">{a.summary}</p> : null}
-              {a.soul_id ? <p className="mt-1 text-xs text-mutedfg">{a.soul_id}</p> : null}
-              {a.status === "pending" ? (
-                <div className="mt-3 flex gap-2">
-                  <Button size="sm" onClick={() => void resolveApproval(a.id, "approved")}>
-                    <Check className="size-3.5" /> {t.approve}
-                  </Button>
-                  <Button size="sm" variant="destructive" onClick={() => void resolveApproval(a.id, "denied")}>
-                    <X className="size-3.5" /> {t.denyAction}
-                  </Button>
+          {approvals.map((a) => {
+            const headline = approvalHeadline(a, t);
+            const payloadText = a.payload == null ? undefined : typeof a.payload === "string" ? a.payload : JSON.stringify(a.payload, null, 2);
+            const formattedTime = formatApprovalTime(a.created_at, locale);
+            return (
+              <li key={a.id} className="rounded-xl border border-border bg-surface2/60 p-3">
+                <div className="mb-2 flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-fg">{approvalBotName(a)}</span>
+                  {a.risk_tier ? (
+                    <span className={cn("rounded-full border px-2 py-0.5 text-[11px] font-semibold", riskClass(a.risk_tier))}>{a.risk_tier}</span>
+                  ) : null}
+                  <span className="text-[11px] uppercase tracking-wide text-mutedfg">{a.status}</span>
+                  {formattedTime ? (
+                    <span className="ml-auto text-[11px] text-mutedfg" title={a.created_at}>{formattedTime}</span>
+                  ) : null}
                 </div>
-              ) : null}
-            </li>
-          ))}
+                <p className="text-[15px] font-medium leading-relaxed text-fg">{headline}</p>
+                {a.summary && a.summary !== headline ? <p className="mt-0.5 text-sm text-fg2">{a.summary}</p> : null}
+                <details className="mt-2">
+                  <summary className="cursor-pointer text-xs font-medium text-mutedfg transition-colors hover:text-fg">{t.technicalDetails}</summary>
+                  <div className="mt-2 space-y-2 rounded-lg border border-border bg-surface p-2.5">
+                    {a.h_act ? (
+                      <div>
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-mutedfg">H_act</p>
+                        <p className="mt-0.5 break-all font-mono text-xs text-fg">{a.h_act}</p>
+                      </div>
+                    ) : null}
+                    {a.action ? (
+                      <div>
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-mutedfg">{t.capability}</p>
+                        <p className="mt-0.5 break-all font-mono text-xs text-fg">{a.action}</p>
+                      </div>
+                    ) : null}
+                    {payloadText ? (
+                      <div>
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-mutedfg">{t.payload}</p>
+                        <pre className="thin-scroll mt-0.5 max-h-44 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed text-fg2">{payloadText}</pre>
+                      </div>
+                    ) : null}
+                  </div>
+                </details>
+                {a.status === "pending" ? (
+                  <div className="mt-3 flex gap-2">
+                    <Button size="sm" onClick={() => void resolveApproval(a.id, "approved")}>
+                      <Check className="size-3.5" /> {t.approve}
+                    </Button>
+                    <Button size="sm" variant="destructive" onClick={() => void resolveApproval(a.id, "denied")}>
+                      <X className="size-3.5" /> {t.denyAction}
+                    </Button>
+                  </div>
+                ) : null}
+              </li>
+            );
+          })}
         </ol>
       )}
     </Drawer>

@@ -75,7 +75,7 @@ fn rec(
     )
 }
 
-fn held_action(id: &str, place: &str, ts: u64) -> Action {
+fn held_action_with_payload(id: &str, place: &str, ts: u64, payload: &[u8]) -> Action {
     Action {
         protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
         action_id: ActionId::new(id),
@@ -84,7 +84,7 @@ fn held_action(id: &str, place: &str, ts: u64) -> Action {
         audience: Audience::new([ActorId::new("per_alice")]),
         origin_actor: OriginActor::new(ActorId::new("per_alice")),
         taint: Taint::Trusted,
-        payload: OpaquePayload::from_bytes(br#"{"b":2,"a":1}"#.as_slice()),
+        payload: OpaquePayload::from_bytes(payload),
         correlation_id: None,
         expected_effect: None,
         h_act: None,
@@ -94,7 +94,11 @@ fn held_action(id: &str, place: &str, ts: u64) -> Action {
 
 /// Appends a held action (action + held receipt) at `place`, like the CLI approvals tests.
 fn append_held(store: &mut MemStore, id: &str, place: &str, ts: u64) {
-    let action = held_action(id, place, ts);
+    append_held_with_payload(store, id, place, ts, br#"{"b":2,"a":1}"#);
+}
+
+fn append_held_with_payload(store: &mut MemStore, id: &str, place: &str, ts: u64, payload: &[u8]) {
+    let action = held_action_with_payload(id, place, ts, payload);
     let h_act = compute_h_act(&action, 0);
     store
         .append(rec(
@@ -284,6 +288,46 @@ async fn approvals_list_shows_adapter_hold_and_equals_the_cli_function() {
     assert_eq!(serde_json::to_value(&direct).unwrap(), got["approvals"]);
     assert_eq!(plugin_for_place("tg:group:1"), "tg");
     assert_eq!(plugin_for_place("cli:terminal"), "tui");
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn approvals_list_surfaces_human_prompt_and_soul_name() {
+    let ts = now_ms();
+    let env = boot(
+        move |s| {
+            append_held_with_payload(
+                s,
+                "act-wa-1",
+                "wa:dm:alice",
+                ts,
+                br#"{"path":"notes.md","human_prompt":"May I write the summary to notes.md?"}"#,
+            );
+            append_held_with_payload(s, "act-wa-2", "wa:dm:alice", ts + 2, br#"{"b":2,"a":1}"#);
+        },
+        false,
+    )
+    .await;
+    let mut c = AdminClient::connect(env.dir.path()).await.unwrap();
+    let got = call(&mut c, "approvals.list", Value::Null).await.unwrap();
+    let list = got["approvals"].as_array().unwrap();
+    assert_eq!(list.len(), 2, "{got}");
+    let by_id = |id: &str| {
+        list.iter()
+            .find(|e| e["action_id"] == json!(id))
+            .unwrap_or_else(|| panic!("entry {id} in {got}"))
+    };
+    let prompted = by_id("act-wa-1");
+    assert_eq!(
+        prompted["human_prompt"],
+        json!("May I write the summary to notes.md?")
+    );
+    assert_eq!(prompted["soul_id"], json!("soul"));
+    assert_eq!(prompted["soul_name"], json!("MonoHarness"));
+    let plain = by_id("act-wa-2");
+    assert_eq!(plain["human_prompt"], Value::Null);
+    assert_eq!(plain["soul_id"], json!("soul"));
+    assert_eq!(plain["soul_name"], json!("MonoHarness"));
     env.rt.shutdown().await;
 }
 
