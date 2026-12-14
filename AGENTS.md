@@ -23,10 +23,24 @@ refactors.
 
 - One test: `cargo test -p monoharness-core <test_name>`
 - Lint: `cargo clippy --workspace -- -D warnings`
+- Local CI (before every push): `bash scripts/ci-local.sh` (`--fast` for quick pre-commit, `--all` to include Desloppify)
+
+## Code Intelligence Policy
+
+- Prefer Serena (LSP) for semantic navigation, symbol lookup, references, and dependency analysis.
+- Prefer ast-grep (AST) for structural searches, code pattern detection, and structural refactoring.
+- Use DebugMCP (DAP) for runtime bugs, crashes, hangs, and state inspection when applicable.
+- Use Context7 for up-to-date library and API documentation.
+- Use Engram to persist architectural decisions, discovered bugs, and verified findings.
+- Prefer targeted semantic and structural queries over indiscriminate file reading.
+- Fall back to grep and direct file inspection when specialized tools are unavailable or unsuitable.
+- Validate every code modification through compilation, relevant tests, and static analysis.
+- Never claim a bug is fixed without reproducible evidence.
 
 ## Quality Gates (Mandatory)
 
 - **SonarCloud Pass A / A / A**: Every change pushed to `main` **MUST** pass the SonarCloud Quality Gate with **A** ratings across all three dimensions (**Security = A**, **Reliability = A**, **Maintainability = A**) and zero open security/reliability issues. Verify with `sonar list issues` (or SonarCloud API) and fix root causes rather than suppressing warnings.
+- **Run Local CI Before Push**: Always run `bash scripts/ci-local.sh` locally (or `--fast` for doc/small edits, `--all` to include Desloppify) and verify it passes **before** running `git push` so issues are caught locally instead of causing GitHub Actions churn.
 - **GitHub Actions CI 100% Green**: All CI jobs (`Clippy, Tests & Conformance`, `Web SPA`, `Security`, `Architecture & Abstraction Guard`, `Code Quality`, `CodeQL`, `Install & CLI E2E`) must pass before considering work complete.
 - **Wait for All CI Workflows Before Fixing**: Never patch or push fixes while CI workflows are still running; wait until all active workflows complete so fixing one job does not introduce regressions or churn in another.
 - **Fair & Full Benchmark Adapters (Scientific Integrity — No Cheating / No Assumptions)**: Every competitor and baseline adapter in `lab/adapters/` (`OpenClaw`, `Moltis`, `Hermes Agent`, `Letta`, `Mem0`, `LangGraph/LangMem`, `Zep/Graphiti`, `Stateless ReAct`, etc.) **MUST** be a complete, authentic integration configured strictly per its official documentation (verified via `context7` or official repo docs) — NEVER stub, cripple, misconfigure, or make assumptions about a competitor or about MonoHarness. Use identical model versions, comparable tool surfaces, and fair budgets across all evaluated systems.
