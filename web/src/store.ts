@@ -303,6 +303,7 @@ export const useStore = create<State>((set, get) => ({
     try {
       const res = await api.register(username, password);
       if (!res.ok) { get().toast("err", res.message ?? "Registration failed"); return false; }
+      try { localStorage.removeItem("mono_setup_skipped"); } catch { /* noop */ }
       set({ auth: { registered: true, authenticated: true, username: res.username ?? username, needs_setup: res.needs_setup ?? true } });
       await get().init();
       return true;
