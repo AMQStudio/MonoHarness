@@ -15,11 +15,28 @@ export interface Soul {
   id: string;
   name: string;
   instructions: string;
+  bio?: string;
+  avatar_url?: string;
   is_default: boolean;
   model?: string;
   effort?: string;
   timezone?: string;
   created_at?: string;
+}
+
+/** Built-in local owner auth (`GET /api/auth/state`). */
+export interface AuthState {
+  registered: boolean;
+  authenticated: boolean;
+  username?: string;
+  needs_setup?: boolean;
+}
+
+export interface AuthResult {
+  ok: boolean;
+  username?: string;
+  needs_setup?: boolean;
+  message?: string;
 }
 
 export interface Session {
@@ -56,9 +73,77 @@ export interface UiMessage {
   tool_calls?: ToolCallInfo[];
   attachments?: AttachmentInfo[];
   artifact_ids?: string[];
+  /** Source domains backing this answer (grounding pills), when known. */
+  sources?: string[];
+  started_at?: string;
+  finished_at?: string;
+  duration_ms?: number;
   created_at?: string;
   pending?: boolean;
 }
+
+/** One row of `GET /api/config/schema` (mirrors gateway SettingDescriptor). */
+export interface SettingDescriptor {
+  key: string;
+  label: string;
+  description: string;
+  section: string;
+  subsection: string;
+  kind:
+    | { type: "bool" }
+    | { type: "enum"; options: { value: string; label: string; description?: string }[] }
+    | { type: "number"; min: number; max: number; is_float: boolean }
+    | { type: "text" }
+    | { type: "path"; must_exist?: boolean }
+    | { type: "list" }
+    | { type: "map" }
+    | { type: "secret"; env_hint?: string }
+    | string;
+  tier: "primary" | "advanced" | string;
+  apply_mode: "live" | "restart_required" | string;
+  default_value?: unknown;
+  optional?: boolean;
+  managed_by_view?: string;
+  security_sensitive?: boolean;
+}
+
+export interface ConfigSchema {
+  version?: number;
+  sections: { id: string; label: string; description?: string }[];
+  settings: SettingDescriptor[];
+  exclusions?: { key: string; reason: string }[];
+}
+
+/** RBAC matrix (`GET/PATCH /api/rbac`). Values: "allow" | "deny" | "fallback". */
+export interface RbacState {
+  roles: string[];
+  domains: string[];
+  custom_patterns: string[];
+  /** capability -> role -> decision */
+  matrix: Record<string, Record<string, string>>;
+  actors: { id: string; kind?: string; roles?: string[] }[];
+  places: { id: string; roles?: string[] }[];
+}
+
+/** VS Code-style plugin UI contributions (`GET /api/plugins/contributions`). */
+export interface PluginContribution {
+  id: string;
+  plugin_id: string;
+  plugin_name?: string;
+  title: string;
+  entry?: string;
+  icon?: string;
+}
+
+export interface PluginContributions {
+  sidebar_views: PluginContribution[];
+  right_panels: PluginContribution[];
+  status_bar: PluginContribution[];
+  settings_sections: PluginContribution[];
+  commands: PluginContribution[];
+}
+
+export type ResetMode = "soft" | "hard";
 
 export interface ArtifactVersion {
   version: number;

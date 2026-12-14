@@ -1,7 +1,7 @@
 import { motion } from "motion/react";
 import {
-  Check, ChevronDown, Globe, History, MessageSquarePlus, Moon, Pencil, Plus,
-  Search, Settings as SettingsIcon, ShieldAlert, Sun, Trash2, X,
+  Camera, Check, ChevronDown, FolderOpen, History, LogOut, Moon, MoreHorizontal,
+  Plus, Puzzle, Search, Settings as SettingsIcon, ShieldAlert, Sparkles, Sun, X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { DICTS } from "../i18n";
@@ -9,6 +9,8 @@ import { useStore } from "../store";
 import type { Soul } from "../api/types";
 import { cn } from "@/lib/utils";
 import { BrandLockup, BrandSymbol } from "./Brand";
+import { BotAvatar, resizeAvatar } from "./BotAvatar";
+import { useMonoApi } from "./MonoClientProvider";
 import { GOLDEN } from "./tokens";
 import { Modal } from "./Modal";
 import { Button } from "./ui/button";
@@ -27,14 +29,21 @@ export function NewBotModal({
   editing?: Soul | null;
 }) {
   const t = useT();
+  const api = useMonoApi();
   const createSoul = useStore((s) => s.createSoul);
   const updateSoul = useStore((s) => s.updateSoul);
   const toast = useStore((s) => s.toast);
+  const providers = useStore((s) => s.providers);
+  const setSettings = useStore((s) => s.setSettings);
   const [name, setName] = useState("");
+  const [bio, setBio] = useState("");
   const [instructions, setInstructions] = useState("");
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
+  const [timezone, setTimezone] = useState("");
+  const [avatarUrl, setAvatarUrl] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
+  const fileRef = useRef<HTMLInputElement | null>(null);
 
   // Seed form when opened for editing (keyed by open+editing id via effect-free render sync).
   const seedKey = `${open ? "1" : "0"}:${editing?.id ?? "new"}`;
@@ -42,9 +51,33 @@ export function NewBotModal({
   if (seedKey !== lastSeed) {
     setLastSeed(seedKey);
     setName(editing?.name ?? "");
+    setBio(editing?.bio ?? "");
     setInstructions(editing?.instructions ?? "");
     setModel(editing?.model ?? "");
     setEffort(editing?.effort ?? "");
+    setTimezone(editing?.timezone ?? "");
+    setAvatarUrl(editing?.avatar_url);
+  }
+
+  const modelOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const p of providers) for (const m of p.models ?? []) {
+      if (!seen.has(m.id)) { seen.add(m.id); out.push(m.id); }
+    }
+    return out;
+  }, [providers]);
+
+  async function onPhoto(file: File | undefined) {
+    if (!file) return;
+    try {
+      const dataUri = await resizeAvatar(file);
+      setAvatarUrl(dataUri);
+      try {
+        const att = await api.uploadAttachment(file);
+        if (att.handle) setAvatarUrl(api.attachmentUrl(att.handle));
+      } catch { /* data URI fallback stays */ }
+    } catch { /* keep current photo */ }
   }
 
   async function submit(e: FormEvent) {
@@ -52,11 +85,16 @@ export function NewBotModal({
     if (!name.trim() || busy) return;
     setBusy(true);
     try {
+      const body = {
+        name: name.trim(), bio: bio.trim() || undefined, instructions,
+        avatar_url: avatarUrl, model: model || undefined,
+        effort: effort || undefined, timezone: timezone || undefined,
+      };
       if (editing) {
-        await updateSoul(editing.id, { name: name.trim(), instructions, model: model || undefined, effort: effort || undefined });
+        await updateSoul(editing.id, body);
         toast("ok", t.saved);
       } else {
-        const soul = await createSoul({ name: name.trim(), instructions, model: model || undefined, effort: effort || undefined });
+        const soul = await createSoul(body);
         if (soul) toast("ok", t.created);
       }
       onClose();
@@ -67,10 +105,46 @@ export function NewBotModal({
 
   return (
     <Modal open={open} onClose={onClose} title={editing ? t.editBotTitle : t.createBotTitle}>
-      <form onSubmit={(e) => void submit(e)} className="space-y-4 px-5 py-4">
+      <form onSubmit={(e) => void submit(e)} className="space-y-4 px-5 py-5">
+        <div className="flex items-center gap-4">
+          <BotAvatar soul={{ name: name || editing?.name || "?", avatar_url: avatarUrl, is_default: editing?.is_default ?? false }} size={64} />
+          <div className="space-y-1.5">
+            <p className="text-sm font-medium text-fg">{t.profilePhoto}</p>
+            <div className="flex gap-2">
+              <Button type="button" size="sm" variant="outline" onClick={() => fileRef.current?.click()}>
+                <Camera className="size-3.5" aria-hidden="true" /> {avatarUrl ? t.changePhoto : t.profilePhoto}
+              </Button>
+              {avatarUrl ? (
+                <Button type="button" size="sm" variant="ghost" onClick={() => setAvatarUrl(undefined)}>{t.removePhoto}</Button>
+              ) : null}
+            </div>
+            <p className="text-xs text-mutedfg">{t.dropPhoto}</p>
+          </div>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            aria-label={t.profilePhoto}
+            data-testid="bot-avatar-input"
+            onChange={(e) => { void onPhoto(e.target.files?.[0]); e.target.value = ""; }}
+          />
+        </div>
+        <div
+          className="rounded-xl border border-dashed border-borderstrong px-3 py-2.5 text-center text-[13px] text-mutedfg"
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => { e.preventDefault(); void onPhoto(e.dataTransfer.files?.[0]); }}
+        >
+          {t.dropPhoto}
+        </div>
         <label className="block space-y-1.5">
           <span className="text-sm font-medium">{t.botName}</span>
           <Input value={name} onChange={(e) => setName(e.target.value)} required autoFocus placeholder="Sushi" data-testid="bot-name" />
+        </label>
+        <label className="block space-y-1.5">
+          <span className="text-sm font-medium">{t.bio}</span>
+          <Input value={bio} onChange={(e) => setBio(e.target.value)} placeholder={t.bioHint} data-testid="bot-bio" />
+          <span className="block text-xs text-mutedfg">{t.bioHint}</span>
         </label>
         <label className="block space-y-1.5">
           <span className="text-sm font-medium">{t.botInstructions}</span>
@@ -79,7 +153,17 @@ export function NewBotModal({
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="block space-y-1.5">
             <span className="text-sm font-medium">{t.modelOverride}</span>
-            <Input value={model} onChange={(e) => setModel(e.target.value)} placeholder="meta/muse-ember-1.1:free" className="font-mono text-xs" />
+            <select
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+              className="h-8 w-full rounded-lg border border-border bg-surface px-2 text-sm outline-none focus-visible:border-ring"
+              aria-label={t.modelOverride}
+              data-testid="bot-model"
+            >
+              <option value="">{t.auto}</option>
+              {model && !modelOptions.includes(model) ? <option value={model}>{model}</option> : null}
+              {modelOptions.map((m) => <option key={m} value={m}>{m}</option>)}
+            </select>
           </label>
           <label className="block space-y-1.5">
             <span className="text-sm font-medium">{t.effortOverride}</span>
@@ -91,6 +175,19 @@ export function NewBotModal({
             </select>
           </label>
         </div>
+        <label className="block space-y-1.5">
+          <span className="text-sm font-medium">{t.timezone}</span>
+          <Input value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="Asia/Jakarta" className="font-mono text-xs" />
+        </label>
+        {editing ? (
+          <button
+            type="button"
+            className="text-sm font-medium text-accent underline-offset-4 hover:underline"
+            onClick={() => { onClose(); setSettings(true, editing.id, "valve"); }}
+          >
+            {t.advancedSettings} →
+          </button>
+        ) : null}
         <div className="flex justify-end gap-2 pt-1">
           <Button type="button" variant="outline" onClick={onClose}>{t.cancel}</Button>
           <Button type="submit" disabled={busy || !name.trim()}>{editing ? t.save : t.create}</Button>
@@ -98,6 +195,16 @@ export function NewBotModal({
       </form>
     </Modal>
   );
+}
+
+export function EditBotModal({
+  open, onClose, editing,
+}: {
+  open: boolean;
+  onClose: () => void;
+  editing?: Soul | null;
+}) {
+  return <NewBotModal open={open} onClose={onClose} editing={editing} />;
 }
 
 /**
@@ -162,9 +269,17 @@ export function Sidebar({
   const setQuickSearchOpen = useStore((s) => s.setQuickSearchOpen);
   const theme = useStore((s) => s.theme);
   const setTheme = useStore((s) => s.setTheme);
-  const resolvedLocale = useStore((s) => s.resolvedLocale);
+  const localeSetting = useStore((s) => s.localeSetting);
   const setLocale = useStore((s) => s.setLocale);
   const status = useStore((s) => s.status);
+  const setArtifactOpen = useStore((s) => s.setArtifactOpen);
+  const contributions = useStore((s) => s.contributions);
+  const setActivePluginPanel = useStore((s) => s.setActivePluginPanel);
+  const authUsername = useStore((s) => s.auth?.username);
+  const logout = useStore((s) => s.logout);
+  const setSetupWizardOpen = useStore((s) => s.setSetupWizardOpen);
+  const [openMenu, setOpenMenu] = useState<string | null>(null);
+  const [ownerOpen, setOwnerOpen] = useState(false);
 
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [editingSoul, setEditingSoul] = useState<Soul | null>(null);
@@ -198,10 +313,6 @@ export function Sidebar({
   }, [souls]);
 
 
-  function cycleTheme() {
-    setTheme(theme === "light" ? "dark" : theme === "dark" ? "system" : "light");
-  }
-
   return (
     <>
       {mobileOpen ? (
@@ -220,9 +331,6 @@ export function Sidebar({
           <BrandLockup width={120} className="min-w-[96px]" />
         )}
         <div className={cn("ml-auto flex items-center gap-1", collapsed && "ml-0 flex-col")}>
-          <Button variant="ghost" size="icon-sm" onClick={() => setQuickSearchOpen(true)} aria-label={t.quickSearch} title={`${t.quickSearch} (Ctrl+K)`}>
-            <Search className="size-4" />
-          </Button>
           <Button variant="ghost" size="icon-sm" onClick={toggleSidebar} aria-label={collapsed ? t.expandSidebar : t.collapseSidebar} aria-expanded={!collapsed}>
             {collapsed ? <ChevronDoubleRight /> : <ChevronDoubleLeft />}
           </Button>
@@ -232,6 +340,31 @@ export function Sidebar({
 
       {!collapsed ? (
         <nav className="thin-scroll min-h-0 flex-1 overflow-y-auto px-[13px] pb-[13px]" aria-label={t.searchHint}>
+          <div className="space-y-0.5 pb-[13px]" aria-label={t.settings}>
+            <FooterButton label={t.newChat} onClick={() => void createSession(activeSoulId ?? undefined)}>
+              <Plus className="size-4" />
+            </FooterButton>
+            <FooterButton label={`${t.search} (Ctrl+K)`} hint="Ctrl+K" onClick={() => setQuickSearchOpen(true)}>
+              <Search className="size-4" />
+            </FooterButton>
+            <FooterButton label={t.artifacts} onClick={() => setArtifactOpen(true)}>
+              <FolderOpen className="size-4" />
+            </FooterButton>
+            <FooterButton label={t.plugins} onClick={() => setSettings(true, "global", "plugins")}>
+              <Puzzle className="size-4" />
+            </FooterButton>
+            {(contributions?.sidebar_views ?? []).map((c) => (
+              <FooterButton key={c.id} label={c.title} onClick={() => setActivePluginPanel(c)}>
+                <Puzzle className="size-4" />
+              </FooterButton>
+            ))}
+            <FooterButton label={t.approvals} badge={pendingApprovals} onClick={() => setDrawer("approvals")}>
+              <ShieldAlert className="size-4" />
+            </FooterButton>
+            <FooterButton label={t.delegations} onClick={() => setDrawer("delegations")}>
+              <History className="size-4" />
+            </FooterButton>
+          </div>
           {orderedSouls.map((soul, soulIndex) => {
             const sessions = sessionsBySoul[soul.id] ?? [];
             const open = isExpanded(soul.id);
@@ -248,9 +381,7 @@ export function Sidebar({
                     onClick={() => { void selectSoul(soul.id); setExpanded((prev) => (prev.has(soul.id) ? prev : new Set(prev).add(soul.id))); setMobileOpen(false); }}
                     className="flex min-w-0 items-center gap-2.5 rounded-md text-left"
                   >
-                    <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-surface text-[13px] font-semibold text-carbon border border-border dark:border-0 dark:bg-graphite dark:text-paper" aria-hidden="true">
-                      {soul.name.slice(0, 1).toUpperCase()}
-                    </span>
+                    <BotAvatar soul={soul} size={32} />
                     <span className={cn("min-w-0 max-w-36 truncate text-sm", active ? "font-semibold text-fg" : "font-medium text-fg2")}>{soul.name}</span>
                     {soul.is_default ? (
                       <span className="shrink-0 rounded-full border border-border px-1.5 py-px text-[10px] text-mutedfg">{t.soulDefaultBadge}</span>
@@ -259,25 +390,43 @@ export function Sidebar({
                   <Button variant="ghost" size="icon-sm" className="ml-auto shrink-0" onClick={() => toggleExpanded(soul.id)} aria-expanded={open} aria-label={`${t.toggleSessions}: ${soul.name}`} title={t.toggleSessions}>
                     <ChevronDown className={cn("size-4 text-mutedfg transition-transform", !open && "-rotate-90")} />
                   </Button>
-                  <span className="flex shrink-0 items-center gap-0.5 transition-opacity sm:opacity-0 sm:group-hover/bot:opacity-100 sm:group-focus-within/bot:opacity-100">
-                    <Button variant="ghost" size="icon" aria-label={`${t.newChatForBot}: ${soul.name}`} title={t.newChat} onClick={() => void createSession(soul.id)}>
-                      <MessageSquarePlus className="size-4" />
+                  <div className="relative ml-auto shrink-0">
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      className="transition-opacity sm:opacity-0 sm:group-hover/bot:opacity-100 sm:group-focus-within/bot:opacity-100"
+                      aria-haspopup="menu"
+                      aria-expanded={openMenu === `bot:${soul.id}`}
+                      aria-label={`${t.moreActions}: ${soul.name}`}
+                      title={t.moreActions}
+                      onClick={() => setOpenMenu((m) => (m === `bot:${soul.id}` ? null : `bot:${soul.id}`))}
+                    >
+                      <MoreHorizontal className="size-4" />
                     </Button>
-                    <Button variant="ghost" size="icon" aria-label={`${t.editBot}: ${soul.name}`} title={t.editBot} onClick={() => { setEditingSoul(soul); setNewBotOpen(true); }}>
-                      <Pencil className="size-3.5" />
-                    </Button>
-                    {!soul.is_default ? (
-                      confirmDeleteSoul === soul.id ? (
-                        <Button variant="destructive" size="icon" aria-label={`${t.deleteBot}: ${soul.name}`} title={t.deleteConfirm} onClick={() => { void deleteSoul(soul.id); setConfirmDeleteSoul(null); }}>
-                          <Check className="size-3.5" />
-                        </Button>
-                      ) : (
-                        <Button variant="ghost" size="icon" aria-label={`${t.deleteBot}: ${soul.name}`} title={t.deleteBot} onClick={() => setConfirmDeleteSoul(soul.id)}>
-                          <Trash2 className="size-3.5" />
-                        </Button>
-                      )
+                    {openMenu === `bot:${soul.id}` ? (
+                      <div role="menu" className="absolute right-0 top-full z-30 mt-1 w-48 rounded-xl border border-border bg-surface p-1 shadow-xl">
+                        <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg" aria-label={`${t.newChatForBot}: ${soul.name}`} onClick={() => { setOpenMenu(null); void createSession(soul.id); }}>
+                          <Plus className="size-3.5" aria-hidden="true" /> {t.newChat}
+                        </button>
+                        <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg" aria-label={`${t.editBot}: ${soul.name}`} onClick={() => { setOpenMenu(null); setEditingSoul(soul); setNewBotOpen(true); }}>
+                          <SettingsIcon className="size-3.5" aria-hidden="true" /> {t.editBot}
+                        </button>
+                        {!soul.is_default ? (
+                          confirmDeleteSoul === soul.id ? (
+                            <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg bg-err/10 px-2.5 py-2 text-left text-sm font-medium text-err" aria-label={`${t.deleteBot}: ${soul.name}`} onClick={() => { setOpenMenu(null); void deleteSoul(soul.id); setConfirmDeleteSoul(null); }}>
+                              <Check className="size-3.5" aria-hidden="true" /> {t.deleteConfirm}
+                            </button>
+                          ) : (
+                            <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-err hover:bg-err/10" aria-label={`${t.deleteBot}: ${soul.name}`} onClick={() => setConfirmDeleteSoul(soul.id)}>
+                              {t.deleteBot}
+                            </button>
+                          )
+                        ) : (
+                          <p className="px-2.5 py-2 text-xs text-mutedfg">{t.undeletableHint}</p>
+                        )}
+                      </div>
                     ) : null}
-                  </span>
+                  </div>
                 </div>
 
                 <SoulSessionList open={open}>
@@ -310,20 +459,35 @@ export function Sidebar({
                                 >
                                   {session.title}
                                 </button>
-                                <span className="hidden shrink-0 items-center group-hover/session:flex">
-                                  <Button variant="ghost" size="icon-sm" className="size-6" aria-label={`${t.renameSession}: ${session.title}`} onClick={() => { setRenamingPlace(session.place); setRenameDraft(session.title); }}>
-                                    <Pencil className="size-3" />
+                                <div className="relative shrink-0">
+                                  <Button
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    className="size-6 opacity-0 transition-opacity group-hover/session:opacity-100 group-focus-within/session:opacity-100"
+                                    aria-haspopup="menu"
+                                    aria-expanded={openMenu === `session:${session.place}`}
+                                    aria-label={`${t.moreActions}: ${session.title}`}
+                                    onClick={() => setOpenMenu((m) => (m === `session:${session.place}` ? null : `session:${session.place}`))}
+                                  >
+                                    <MoreHorizontal className="size-3.5" />
                                   </Button>
-                                  {confirmDeletePlace === session.place ? (
-                                    <Button variant="destructive" size="icon-sm" className="size-6" aria-label={`${t.deleteSession}: ${session.title}`} onClick={() => { void deleteSession(session.place, soul.id); setConfirmDeletePlace(null); }}>
-                                      <Check className="size-3" />
-                                    </Button>
-                                  ) : (
-                                    <Button variant="ghost" size="icon-sm" className="size-6" aria-label={`${t.deleteSession}: ${session.title}`} onClick={() => setConfirmDeletePlace(session.place)}>
-                                      <Trash2 className="size-3" />
-                                    </Button>
-                                  )}
-                                </span>
+                                  {openMenu === `session:${session.place}` ? (
+                                    <div role="menu" className="absolute right-0 top-full z-30 mt-1 w-44 rounded-xl border border-border bg-surface p-1 shadow-xl">
+                                      <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg" aria-label={`${t.renameSession}: ${session.title}`} onClick={() => { setOpenMenu(null); setRenamingPlace(session.place); setRenameDraft(session.title); }}>
+                                        {t.renameSession}
+                                      </button>
+                                      {confirmDeletePlace === session.place ? (
+                                        <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg bg-err/10 px-2.5 py-2 text-left text-sm font-medium text-err" aria-label={`${t.deleteSession}: ${session.title}`} onClick={() => { setOpenMenu(null); void deleteSession(session.place, soul.id); setConfirmDeletePlace(null); }}>
+                                          <Check className="size-3.5" aria-hidden="true" /> {t.deleteConfirm}
+                                        </button>
+                                      ) : (
+                                        <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-err hover:bg-err/10" aria-label={`${t.deleteSession}: ${session.title}`} onClick={() => setConfirmDeletePlace(session.place)}>
+                                          {t.deleteSession}
+                                        </button>
+                                      )}
+                                    </div>
+                                  ) : null}
+                                </div>
                               </motion.div>
                             );
                           })
@@ -349,7 +513,7 @@ export function Sidebar({
         <div className="flex flex-col items-center gap-1 px-2 py-2">
           {orderedSouls.map((soul) => (
             <Button key={soul.id} variant="ghost" size="icon" aria-label={soul.name} title={soul.name} onClick={() => void selectSoul(soul.id)} className={cn(activeSoulId === soul.id && "bg-surface2")}>
-              <span className="text-[13px] font-semibold">{soul.name.slice(0, 1).toUpperCase()}</span>
+              <BotAvatar soul={soul} size={28} />
             </Button>
           ))}
           <Button variant="ghost" size="icon" aria-label={t.newBot} title={t.newBot} onClick={() => { setEditingSoul(null); setNewBotOpen(true); }}>
@@ -358,25 +522,127 @@ export function Sidebar({
         </div>
       )}
 
-      <div className={cn("border-t border-border p-[13px] space-y-0.5", collapsed && "flex flex-col items-center")}>
+      <div className={cn("border-t border-border p-[13px]", collapsed && "flex flex-col items-center")}>
         {footerSlot}
-        <FooterButton collapsed={collapsed} label={t.approvals} badge={pendingApprovals} onClick={() => setDrawer("approvals")}>
-          <ShieldAlert className="size-4" />
-        </FooterButton>
-        <FooterButton collapsed={collapsed} label={t.delegations} onClick={() => setDrawer("delegations")}>
-          <History className="size-4" />
-        </FooterButton>
-        <FooterButton collapsed={collapsed} label={t.settings} onClick={() => setSettings(true, activeSoulId ?? "global")}>
-          <SettingsIcon className="size-4" />
-        </FooterButton>
-        <FooterButton collapsed={collapsed} label={`${t.theme}: ${theme === "light" ? t.light : theme === "dark" ? t.dark : t.system}`} visibleLabel={theme === "light" ? t.light : theme === "dark" ? t.dark : t.system} onClick={cycleTheme}>
-          {theme === "dark" ? <Moon className="size-4" /> : <Sun className="size-4" />}
-        </FooterButton>
-        <FooterButton collapsed={collapsed} label={`${t.language}: ${resolvedLocale.toUpperCase()}`} visibleLabel={resolvedLocale.toUpperCase()} onClick={() => setLocale(resolvedLocale === "en" ? "id" : "en")}>
-          <Globe className="size-4" />
-        </FooterButton>
+        {(contributions?.status_bar ?? []).length > 0 ? (
+          <div className="mb-2 flex flex-wrap gap-1">
+            {(contributions?.status_bar ?? []).map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => setActivePluginPanel(c)}
+                className="rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] text-fg2 hover:text-fg"
+                aria-label={c.title}
+              >
+                {c.title}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        <div className="relative">
+          <button
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded={ownerOpen}
+            aria-label={t.profileMenu}
+            title={t.profileMenu}
+            onClick={() => setOwnerOpen((v) => !v)}
+            className={cn(
+              "btn-press flex items-center gap-2.5 rounded-xl px-2 py-2 text-left transition-colors hover:bg-surface2",
+              collapsed ? "justify-center px-1" : "w-full",
+            )}
+          >
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-graphite text-[13px] font-semibold text-paper dark:bg-paper dark:text-carbon" aria-hidden="true">
+              {(authUsername ?? t.owner).slice(0, 1).toUpperCase()}
+            </span>
+            {!collapsed ? (
+              <>
+                <span className="min-w-0 flex-1 truncate text-sm font-medium text-fg">{authUsername ?? t.owner}</span>
+                <ChevronDown className={cn("size-3.5 shrink-0 text-mutedfg transition-transform", ownerOpen && "rotate-180")} aria-hidden="true" />
+              </>
+            ) : null}
+          </button>
+          {ownerOpen ? (
+            <div role="menu" data-testid="owner-popover" className="absolute bottom-full left-0 z-40 mb-2 w-64 rounded-2xl border border-border bg-surface p-2 shadow-2xl" style={collapsed ? { left: 44 } : undefined}>
+              <p className="px-2.5 pb-1.5 pt-1 text-sm font-semibold text-fg">{authUsername ?? t.owner}</p>
+              <p className="-mt-1 px-2.5 pb-2 text-xs text-mutedfg">{t.profileMenu}</p>
+              <button
+                type="button"
+                role="menuitem"
+                aria-label={t.settings}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
+                onClick={() => { setOwnerOpen(false); setSettings(true, "global", "appearance"); }}
+              >
+                <SettingsIcon className="size-4" aria-hidden="true" />
+                <span className="flex-1">{t.settings}</span>
+                <kbd aria-hidden="true" className="rounded border border-border bg-surface2 px-1 font-mono text-[10px] text-mutedfg">Ctrl+Shift+,</kbd>
+              </button>
+              <div className="px-2.5 py-2">
+                <p className="mb-1.5 text-xs font-medium text-mutedfg">{t.language}</p>
+                <div className="flex gap-1.5" role="radiogroup" aria-label={t.language}>
+                  {(["auto", "en", "id"] as const).map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      role="radio"
+                      aria-checked={localeSetting === v}
+                      aria-label={v === "auto" ? t.auto : v.toUpperCase()}
+                      onClick={() => setLocale(v)}
+                      className={cn(
+                        "rounded-full border px-2.5 py-1 text-[13px] font-medium",
+                        localeSetting === v ? "border-accent bg-accent text-accentfg" : "border-border bg-surface2 text-fg2 hover:text-fg",
+                      )}
+                    >
+                      {v === "auto" ? t.auto : v.toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="px-2.5 py-2">
+                <p className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-mutedfg">
+                  {theme === "dark" ? <Moon className="size-3.5" aria-hidden="true" /> : <Sun className="size-3.5" aria-hidden="true" />} {t.theme}
+                </p>
+                <div className="flex gap-1.5" role="radiogroup" aria-label={t.theme}>
+                  {(["light", "dark", "system"] as const).map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      role="radio"
+                      aria-checked={theme === v}
+                      aria-label={v === "light" ? t.light : v === "dark" ? t.dark : t.system}
+                      onClick={() => setTheme(v)}
+                      className={cn(
+                        "rounded-full border px-2.5 py-1 text-[13px] font-medium",
+                        theme === v ? "border-accent bg-accent text-accentfg" : "border-border bg-surface2 text-fg2 hover:text-fg",
+                      )}
+                    >
+                      {v === "light" ? t.light : v === "dark" ? t.dark : t.system}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <button
+                type="button"
+                role="menuitem"
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
+                onClick={() => { setOwnerOpen(false); setSetupWizardOpen(true); }}
+              >
+                <Sparkles className="size-4" aria-hidden="true" /> {t.gettingStarted}
+              </button>
+              <div className="mx-2.5 my-1.5 border-t border-border" role="separator" />
+              <button
+                type="button"
+                role="menuitem"
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-err hover:bg-err/10"
+                onClick={() => { setOwnerOpen(false); void logout(); }}
+              >
+                <LogOut className="size-4" aria-hidden="true" /> {t.logOut}
+              </button>
+            </div>
+          ) : null}
+        </div>
         {!collapsed && status ? (
-          <p className="flex items-center gap-1.5 px-2 pt-1 text-[11px] text-mutedfg">
+          <p className="flex items-center gap-1.5 px-2 pt-1.5 text-[11px] text-mutedfg">
             <span className={cn("size-1.5 rounded-full", status.gateway_online ? "bg-ok" : "bg-err")} />
             {status.gateway_online ? t.gatewayOnline : t.gatewayOffline} · v{status.version}
           </p>
@@ -390,12 +656,13 @@ export function Sidebar({
 }
 
 function FooterButton({
-  collapsed, label, visibleLabel, badge, onClick, children,
+  collapsed, label, visibleLabel, badge, hint, onClick, children,
 }: {
   collapsed?: boolean;
   label: string;
   visibleLabel?: string;
   badge?: number;
+  hint?: string;
   onClick: () => void;
   children: React.ReactNode;
 }) {
@@ -412,6 +679,9 @@ function FooterButton({
     >
       {children}
       {!collapsed ? <span className="min-w-0 flex-1 truncate">{visibleLabel ?? label}</span> : null}
+      {!collapsed && hint ? (
+        <kbd aria-hidden="true" className="rounded border border-border bg-surface px-1 font-mono text-[10px] text-mutedfg">{hint}</kbd>
+      ) : null}
       {badge != null && badge > 0 ? (
         <span className="absolute right-1.5 top-1 flex min-w-5 items-center justify-center rounded-full bg-err px-1 text-[10px] font-semibold leading-4 text-white" aria-label={`${badge} pending`}>
           {badge}

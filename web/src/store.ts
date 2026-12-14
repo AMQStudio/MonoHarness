@@ -10,13 +10,18 @@ const api: MonoApiClient = new Proxy({} as MonoApiClient, {
   get: (_target, prop) => Reflect.get(getMonoApiClient(), prop),
 });
 import type {
-  Approval, Artifact, AttachmentInfo, Delegation, LocaleSetting, MarketplaceEntry,
-  PluginInfo, ProviderInfo, Session, Soul, StatusResponse, ThemeSetting, UiMessage,
+  Approval, Artifact, AttachmentInfo, AuthState, Delegation, LocaleSetting, MarketplaceEntry,
+  PluginContributions, PluginContribution, PluginInfo, ProviderInfo, Session, Soul,
+  StatusResponse, ThemeSetting, UiMessage,
 } from "./api/types";
 import { detectLocale } from "./i18n";
 
 export type SettingsTab =
-  | "appearance" | "soul" | "model" | "valve" | "rbac" | "providers" | "plugins";
+  | "appearance" | "soul" | "model" | "valve" | "rbac" | "providers" | "plugins" | "runtime";
+
+/** Exact TUI scope tabs (crates/tui/src/settings.rs `tabs_for_scope`). */
+export const GLOBAL_SETTINGS_TABS: SettingsTab[] = ["appearance", "model", "providers", "plugins", "runtime"];
+export const BOT_SETTINGS_TABS: SettingsTab[] = ["soul", "model", "valve", "rbac", "plugins"];
 export type DrawerKind = "approvals" | "delegations" | null;
 
 export interface PendingAttachment {
@@ -41,6 +46,11 @@ interface State {
   mobileSidebarOpen: boolean;
   status: StatusResponse | null;
   needsSetup: boolean | null;
+  auth: AuthState | null;
+  setupWizardOpen: boolean;
+  contributions: PluginContributions | null;
+  activePluginPanel: PluginContribution | null;
+  settingsQuery: string;
   souls: Soul[];
   sessionsBySoul: Record<string, Session[]>;
   activeSoulId: string | null;
@@ -75,7 +85,14 @@ interface State {
   loadSoulsAndSessions: () => Promise<void>;
   selectSoul: (soulId: string) => Promise<void>;
   selectSession: (place: string, soulId?: string) => Promise<void>;
-  createSoul: (body: { name: string; instructions?: string; model?: string; effort?: string }) => Promise<Soul | null>;
+  createSoul: (body: { name: string; instructions?: string; bio?: string; avatar_url?: string; model?: string; effort?: string; timezone?: string }) => Promise<Soul | null>;
+  login: (username: string, password: string) => Promise<boolean>;
+  register: (username: string, password: string) => Promise<boolean>;
+  logout: () => Promise<void>;
+  setSetupWizardOpen: (open: boolean) => void;
+  loadContributions: () => Promise<void>;
+  setActivePluginPanel: (c: PluginContribution | null) => void;
+  setSettingsQuery: (q: string) => void;
   updateSoul: (id: string, body: Partial<Soul>) => Promise<void>;
   deleteSoul: (id: string) => Promise<void>;
   createSession: (soulId?: string) => Promise<Session | null>;
@@ -141,6 +158,11 @@ export const useStore = create<State>((set, get) => ({
   mobileSidebarOpen: false,
   status: null,
   needsSetup: null,
+  auth: null,
+  setupWizardOpen: false,
+  contributions: null,
+  activePluginPanel: null,
+  settingsQuery: "",
   souls: [],
   sessionsBySoul: {},
   activeSoulId: null,
@@ -187,9 +209,46 @@ export const useStore = create<State>((set, get) => ({
   setMobileSidebarOpen: (open) => set({ mobileSidebarOpen: open }),
   setNeedsSetup: (v) => set({ needsSetup: v }),
 
+  setSetupWizardOpen: (setupWizardOpen) => set({ setupWizardOpen }),
+  setSettingsQuery: (settingsQuery) => set({ settingsQuery }),
+  setActivePluginPanel: (activePluginPanel) => set({ activePluginPanel }),
+  loadContributions: async () => {
+    try { const contributions = await api.listPluginContributions(); set({ contributions }); } catch { /* noop */ }
+  },
+  login: async (username, password) => {
+    try {
+      const res = await api.login(username, password);
+      if (!res.ok) { get().toast("err", res.message ?? "Sign in failed"); return false; }
+      set({ auth: { registered: true, authenticated: true, username: res.username ?? username, needs_setup: res.needs_setup ?? get().needsSetup ?? undefined } });
+      await get().init();
+      return true;
+    } catch (e) { get().toast("err", e instanceof Error ? e.message : "Sign in failed"); return false; }
+  },
+  register: async (username, password) => {
+    try {
+      const res = await api.register(username, password);
+      if (!res.ok) { get().toast("err", res.message ?? "Registration failed"); return false; }
+      set({ auth: { registered: true, authenticated: true, username: res.username ?? username, needs_setup: res.needs_setup ?? true } });
+      await get().init();
+      return true;
+    } catch (e) { get().toast("err", e instanceof Error ? e.message : "Registration failed"); return false; }
+  },
+  logout: async () => {
+    await api.logout().catch(() => undefined);
+    set({ auth: { registered: get().auth?.registered ?? true, authenticated: false, username: get().auth?.username } });
+  },
+
   init: async () => {
     applyTheme(get().theme);
     set({ resolvedLocale: detectLocale(get().localeSetting) });
+    // Built-in local owner auth gate. If the endpoint is unreachable
+    // (offline preview / non-auth backend), keep the UI usable.
+    try {
+      const auth = await api.getAuthState();
+      set({ auth });
+      if (auth.needs_setup != null) set({ needsSetup: auth.needs_setup });
+      if (!auth.registered || !auth.authenticated) return;
+    } catch { /* offline: proceed unauthenticated-preview */ }
     try {
       const status = await api.getStatus();
       set({ status, needsSetup: status.needs_setup, error: null });
@@ -205,6 +264,7 @@ export const useStore = create<State>((set, get) => ({
       get().loadProviders(),
       get().loadPlugins(),
       get().loadArtifacts(),
+      get().loadContributions(),
     ]);
     const unsubscribe = api.subscribeEvents((ev) => {
       if (typeof ev.type === "string" && (ev.type.includes("approval") || ev.type.includes("status"))) {
@@ -373,7 +433,7 @@ export const useStore = create<State>((set, get) => ({
     const userId = `user-${Date.now()}`;
     const assistantId = `assistant-${Date.now()}`;
     const userMsg: UiMessage = { id: userId, role: "user", text: trimmed, attachments: uploaded.length ? uploaded : undefined };
-    const assistantMsg: UiMessage = { id: assistantId, role: "assistant", text: "", reasoning: "", tool_calls: [], pending: true };
+    const assistantMsg: UiMessage = { id: assistantId, role: "assistant", text: "", reasoning: "", tool_calls: [], pending: true, started_at: new Date().toISOString() };
     set((s) => ({ messages: [...s.messages, userMsg, assistantMsg], isStreaming: true, error: null }));
 
     abortController = new AbortController();
@@ -408,7 +468,13 @@ export const useStore = create<State>((set, get) => ({
         patchAssistant((m) => ({ text: m.text || (e instanceof Error ? e.message : "Stream failed") }));
       }
     } finally {
-      patchAssistant({ pending: false });
+      const startedMs = Date.parse(assistantMsg.started_at ?? "");
+      const finished = new Date();
+      patchAssistant({
+        pending: false,
+        finished_at: finished.toISOString(),
+        duration_ms: Number.isFinite(startedMs) ? Math.max(0, finished.getTime() - startedMs) : undefined,
+      });
       set({ isStreaming: false });
       abortController = null;
     }
