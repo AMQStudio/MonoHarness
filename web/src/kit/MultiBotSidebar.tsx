@@ -1,8 +1,9 @@
 import {
   Camera, Check, ChevronDown, FolderOpen, History, LogOut, Moon, MoreHorizontal,
-  Plus, Puzzle, Search, Settings as SettingsIcon, ShieldAlert, Sparkles, Sun, X,
+  Pencil, Plus, Puzzle, Search, Settings as SettingsIcon, Settings2, ShieldAlert, Sparkles, Sun, Trash2, X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { createPortal } from "react-dom";
 import { DICTS } from "../i18n";
 import { useStore } from "../store";
 import type { Soul } from "../api/types";
@@ -221,7 +222,7 @@ function SoulSessionList({ open, children }: { open: boolean; children: React.Re
       return () => clearTimeout(t);
     }
     setShown(false);
-    const t = setTimeout(() => setMounted(false), 320);
+    const t = setTimeout(() => setMounted(false), 210);
     return () => clearTimeout(t);
   }, [open]);
   if (!mounted) return null;
@@ -229,13 +230,31 @@ function SoulSessionList({ open, children }: { open: boolean; children: React.Re
     <div
       aria-hidden={!open}
       className={cn(
-        "grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+        "grid transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none",
         shown && open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
       )}
     >
       <div className="min-h-0 overflow-hidden">{children}</div>
     </div>
   );
+}
+
+type PortalMenuTarget =
+  | { kind: "bot"; soul: Soul }
+  | { kind: "session"; soul: Soul; sessionPlace: string; sessionTitle: string };
+
+type PortalMenuState = PortalMenuTarget & { x: number; y: number };
+
+const MENU_W = 176;
+const MENU_H = 140;
+
+function clampMenuCoords(rawX: number, rawY: number): { x: number; y: number } {
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1024;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 768;
+  return {
+    x: Math.max(8, Math.min(rawX, vw - MENU_W - 8)),
+    y: Math.max(8, Math.min(rawY, vh - MENU_H - 8)),
+  };
 }
 
 export function Sidebar({
@@ -277,7 +296,8 @@ export function Sidebar({
   const authUsername = useStore((s) => s.auth?.username);
   const logout = useStore((s) => s.logout);
   const setSetupWizardOpen = useStore((s) => s.setSetupWizardOpen);
-  const [openMenu, setOpenMenu] = useState<string | null>(null);
+  const [portalMenu, setPortalMenu] = useState<PortalMenuState | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const [ownerOpen, setOwnerOpen] = useState(false);
 
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -286,6 +306,63 @@ export function Sidebar({
   const [renameDraft, setRenameDraft] = useState("");
   const [confirmDeletePlace, setConfirmDeletePlace] = useState<string | null>(null);
   const [confirmDeleteSoul, setConfirmDeleteSoul] = useState<string | null>(null);
+
+  const menuKey = portalMenu
+    ? (portalMenu.kind === "bot" ? `bot:${portalMenu.soul.id}` : `session:${portalMenu.sessionPlace}`)
+    : null;
+
+  function closePortalMenu() {
+    setPortalMenu(null);
+    setConfirmDeletePlace(null);
+    setConfirmDeleteSoul(null);
+  }
+
+  function openButtonMenu(e: ReactMouseEvent<HTMLButtonElement>, target: PortalMenuTarget) {
+    const nextKey = target.kind === "bot" ? `bot:${target.soul.id}` : `session:${target.sessionPlace}`;
+    if (menuKey === nextKey) {
+      closePortalMenu();
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const vh = typeof window !== "undefined" ? window.innerHeight : 768;
+    const rawX = rect.right >= MENU_W + 8 ? rect.right - MENU_W : rect.left;
+    const rawY = rect.bottom + 4 + MENU_H > vh - 8 ? rect.top - MENU_H - 4 : rect.bottom + 4;
+    const pos = clampMenuCoords(rawX, rawY);
+    setConfirmDeletePlace(null);
+    setConfirmDeleteSoul(null);
+    setPortalMenu({ ...target, ...pos });
+  }
+
+  function openContextMenu(e: ReactMouseEvent, target: PortalMenuTarget) {
+    e.preventDefault();
+    e.stopPropagation();
+    const pos = clampMenuCoords(e.clientX, e.clientY);
+    setConfirmDeletePlace(null);
+    setConfirmDeleteSoul(null);
+    setPortalMenu({ ...target, ...pos });
+  }
+
+  useEffect(() => {
+    if (!portalMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const node = e.target as Node | null;
+      if (menuRef.current && node && menuRef.current.contains(node)) return;
+      if (node instanceof Element && node.closest("[data-sidebar-menu-trigger]")) return;
+      closePortalMenu();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closePortalMenu();
+    };
+    const onResize = () => closePortalMenu();
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [portalMenu]);
 
   const orderedSouls = useMemo(
     () => [...souls].sort((a, b) => Number(b.is_default) - Number(a.is_default)),
@@ -370,6 +447,7 @@ export function Sidebar({
             return (
               <div key={soul.id} className="mb-[13px]">
                 <div
+                  onContextMenu={(e) => openContextMenu(e, { kind: "bot", soul })}
                   className={cn(
                     "group/bot flex items-center gap-1 rounded-lg px-2 py-1.5 hover:bg-surface2",
                   )}
@@ -392,38 +470,16 @@ export function Sidebar({
                     <Button
                       variant="ghost"
                       size="icon-sm"
+                      data-sidebar-menu-trigger="true"
                       className="transition-opacity sm:opacity-0 sm:group-hover/bot:opacity-100 sm:group-focus-within/bot:opacity-100"
                       aria-haspopup="menu"
-                      aria-expanded={openMenu === `bot:${soul.id}`}
+                      aria-expanded={menuKey === `bot:${soul.id}`}
                       aria-label={`${t.moreActions}: ${soul.name}`}
                       title={t.moreActions}
-                      onClick={() => setOpenMenu((m) => (m === `bot:${soul.id}` ? null : `bot:${soul.id}`))}
+                      onClick={(e) => openButtonMenu(e, { kind: "bot", soul })}
                     >
                       <MoreHorizontal className="size-4" />
                     </Button>
-                    {openMenu === `bot:${soul.id}` ? (
-                      <div role="menu" className="absolute right-0 top-full z-30 mt-1 w-48 rounded-xl border border-border bg-surface p-1 shadow-xl">
-                        <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg" aria-label={`${t.newChatForBot}: ${soul.name}`} onClick={() => { setOpenMenu(null); void createSession(soul.id); }}>
-                          <Plus className="size-3.5" aria-hidden="true" /> {t.newChat}
-                        </button>
-                        <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg" aria-label={`${t.editBot}: ${soul.name}`} onClick={() => { setOpenMenu(null); setEditingSoul(soul); setNewBotOpen(true); }}>
-                          <SettingsIcon className="size-3.5" aria-hidden="true" /> {t.editBot}
-                        </button>
-                        {!soul.is_default ? (
-                          confirmDeleteSoul === soul.id ? (
-                            <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg bg-err/10 px-2.5 py-2 text-left text-sm font-medium text-err" aria-label={`${t.deleteBot}: ${soul.name}`} onClick={() => { setOpenMenu(null); void deleteSoul(soul.id); setConfirmDeleteSoul(null); }}>
-                              <Check className="size-3.5" aria-hidden="true" /> {t.deleteConfirm}
-                            </button>
-                          ) : (
-                            <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-err hover:bg-err/10" aria-label={`${t.deleteBot}: ${soul.name}`} onClick={() => setConfirmDeleteSoul(soul.id)}>
-                              {t.deleteBot}
-                            </button>
-                          )
-                        ) : (
-                          <p className="px-2.5 py-2 text-xs text-mutedfg">{t.undeletableHint}</p>
-                        )}
-                      </div>
-                    ) : null}
                   </div>
                 </div>
 
@@ -449,7 +505,11 @@ export function Sidebar({
                               );
                             }
                             return (
-                              <div key={session.place} className={cn("group/session flex items-center gap-0.5 rounded-md hover:bg-surface2", isActive && "bg-surface shadow-sm dark:bg-surface2")}>
+                              <div
+                                key={session.place}
+                                onContextMenu={(e) => openContextMenu(e, { kind: "session", soul, sessionPlace: session.place, sessionTitle })}
+                                className={cn("group/session flex items-center gap-0.5 rounded-md hover:bg-surface2", isActive && "bg-surface shadow-sm dark:bg-surface2")}
+                              >
                                 <button
                                   type="button"
                                   onClick={() => { void selectSession(session.place, soul.id); setMobileOpen(false); }}
@@ -462,30 +522,15 @@ export function Sidebar({
                                   <Button
                                     variant="ghost"
                                     size="icon-sm"
+                                    data-sidebar-menu-trigger="true"
                                     className="size-6 opacity-0 transition-opacity group-hover/session:opacity-100 group-focus-within/session:opacity-100"
                                     aria-haspopup="menu"
-                                    aria-expanded={openMenu === `session:${session.place}`}
+                                    aria-expanded={menuKey === `session:${session.place}`}
                                     aria-label={`${t.moreActions}: ${sessionTitle}`}
-                                    onClick={() => setOpenMenu((m) => (m === `session:${session.place}` ? null : `session:${session.place}`))}
+                                    onClick={(e) => openButtonMenu(e, { kind: "session", soul, sessionPlace: session.place, sessionTitle })}
                                   >
                                     <MoreHorizontal className="size-3.5" />
                                   </Button>
-                                  {openMenu === `session:${session.place}` ? (
-                                    <div role="menu" className="absolute right-0 top-full z-30 mt-1 w-44 rounded-xl border border-border bg-surface p-1 shadow-xl">
-                                      <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg" aria-label={`${t.renameSession}: ${sessionTitle}`} onClick={() => { setOpenMenu(null); setRenamingPlace(session.place); setRenameDraft(sessionTitle); }}>
-                                        {t.renameSession}
-                                      </button>
-                                      {confirmDeletePlace === session.place ? (
-                                        <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg bg-err/10 px-2.5 py-2 text-left text-sm font-medium text-err" aria-label={`${t.deleteSession}: ${sessionTitle}`} onClick={() => { setOpenMenu(null); void deleteSession(session.place, soul.id); setConfirmDeletePlace(null); }}>
-                                          <Check className="size-3.5" aria-hidden="true" /> {t.deleteConfirm}
-                                        </button>
-                                      ) : (
-                                        <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-err hover:bg-err/10" aria-label={`${t.deleteSession}: ${sessionTitle}`} onClick={() => setConfirmDeletePlace(session.place)}>
-                                          {t.deleteSession}
-                                        </button>
-                                      )}
-                                    </div>
-                                  ) : null}
                                 </div>
                               </div>
                             );
@@ -650,6 +695,115 @@ export function Sidebar({
 
       <NewBotModal open={newBotOpen} editing={editingSoul} onClose={() => { setNewBotOpen(false); setEditingSoul(null); }} />
     </aside>
+    {portalMenu && typeof document !== "undefined"
+      ? createPortal(
+          <div
+            ref={menuRef}
+            role="menu"
+            data-testid="sidebar-context-menu"
+            style={{ position: "fixed", left: portalMenu.x, top: portalMenu.y }}
+            className="z-50 w-44 rounded-lg border border-border bg-surface p-1 shadow-lg"
+          >
+            {portalMenu.kind === "bot" ? (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] text-fg2 transition-colors hover:bg-surface2 hover:text-fg"
+                  aria-label={`${t.newChatForBot}: ${portalMenu.soul.name}`}
+                  onClick={() => { const id = portalMenu.soul.id; closePortalMenu(); void createSession(id); }}
+                >
+                  <Plus className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{t.newChat}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] text-fg2 transition-colors hover:bg-surface2 hover:text-fg"
+                  aria-label={`${t.editBot}: ${portalMenu.soul.name}`}
+                  onClick={() => { const s = portalMenu.soul; closePortalMenu(); setEditingSoul(s); setNewBotOpen(true); }}
+                >
+                  <Settings2 className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{t.editBot}</span>
+                </button>
+                {!portalMenu.soul.is_default ? (
+                  confirmDeleteSoul === portalMenu.soul.id ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="flex w-full items-center gap-2 rounded-md bg-err/10 px-2.5 py-1.5 text-left text-[13px] font-medium text-err"
+                      aria-label={`${t.deleteBot}: ${portalMenu.soul.name}`}
+                      onClick={() => { const id = portalMenu.soul.id; closePortalMenu(); void deleteSoul(id); }}
+                    >
+                      <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{t.deleteConfirm}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] text-err transition-colors hover:bg-err/10"
+                      aria-label={`${t.deleteBot}: ${portalMenu.soul.name}`}
+                      onClick={() => setConfirmDeleteSoul(portalMenu.soul.id)}
+                    >
+                      <Trash2 className="size-3.5 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{t.deleteBot}</span>
+                    </button>
+                  )
+                ) : (
+                  <p className="px-2.5 py-1.5 text-xs text-mutedfg">{t.undeletableHint}</p>
+                )}
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] text-fg2 transition-colors hover:bg-surface2 hover:text-fg"
+                  aria-label={`${t.renameSession}: ${portalMenu.sessionTitle}`}
+                  onClick={() => {
+                    const { sessionPlace, sessionTitle } = portalMenu;
+                    closePortalMenu();
+                    setRenamingPlace(sessionPlace);
+                    setRenameDraft(sessionTitle);
+                  }}
+                >
+                  <Pencil className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{t.renameSession}</span>
+                </button>
+                {confirmDeletePlace === portalMenu.sessionPlace ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="flex w-full items-center gap-2 rounded-md bg-err/10 px-2.5 py-1.5 text-left text-[13px] font-medium text-err"
+                    aria-label={`${t.deleteSession}: ${portalMenu.sessionTitle}`}
+                    onClick={() => {
+                      const { sessionPlace, soul } = portalMenu;
+                      closePortalMenu();
+                      void deleteSession(sessionPlace, soul.id);
+                    }}
+                  >
+                    <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{t.deleteConfirm}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] text-err transition-colors hover:bg-err/10"
+                    aria-label={`${t.deleteSession}: ${portalMenu.sessionTitle}`}
+                    onClick={() => setConfirmDeletePlace(portalMenu.sessionPlace)}
+                  >
+                    <Trash2 className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{t.deleteSession}</span>
+                  </button>
+                )}
+              </>
+            )}
+          </div>,
+          document.body,
+        )
+      : null}
     </>
   );
 }

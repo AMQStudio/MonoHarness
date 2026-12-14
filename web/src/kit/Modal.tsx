@@ -40,7 +40,7 @@ export function Modal({
               "relative flex max-h-[92vh] w-full flex-col overflow-hidden rounded-t-2xl border border-border bg-surface shadow-2xl sm:rounded-2xl",
               wide ? "sm:max-w-4xl" : "sm:max-w-lg",
             )}
-            initial={{ opacity: 0, y: 16, scale: 0.99 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 12, scale: 0.99 }}
+            initial={{ opacity: 0, y: 8, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 8, scale: 0.97 }}
             transition={{ type: "spring", stiffness: 380, damping: 32 }}
           >
             <div className="flex items-center justify-between gap-3 border-b border-border px-[21px] py-3.5">

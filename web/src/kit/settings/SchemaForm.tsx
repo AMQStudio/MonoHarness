@@ -1,3 +1,4 @@
+import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useState } from "react";
 import { DICTS } from "../../i18n";
 import { useStore } from "../../store";
@@ -113,15 +114,17 @@ export function SchemaForm({
   }, [config]);
 
   const excluded = useMemo(() => new Set(excludeKeys ?? []), [excludeKeys]);
+  const searching = query.trim().length > 0;
+  const revealed = showAdvanced || searching;
   const rows = useMemo(() => {
+    if (!revealed) return [];
     const scored = schema
       .filter((d) => sections.includes(d.section) && !excluded.has(d.key))
-      .filter((d) => showAdvanced || d.tier !== "advanced" || query.trim().length > 0)
       .map((d) => ({ d, score: fuzzyScore(query, `${d.label} ${d.key} ${d.description} ${d.subsection}`) }))
       .filter((x) => x.score != null)
       .sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
     return scored.map((x) => x.d);
-  }, [schema, sections, excluded, showAdvanced, query]);
+  }, [schema, sections, excluded, revealed, query]);
 
   const dirtyKeys = Object.keys(drafts).filter((k) => {
     const d = schema.find((x) => x.key === k);
@@ -149,15 +152,10 @@ export function SchemaForm({
     }
   }
 
-  if (rows.length === 0 && schema.length > 0) {
-    return <p className="rounded-xl border border-border bg-surface2/60 px-3 py-2.5 text-sm text-mutedfg">{t.noResults}</p>;
-  }
-
   return (
-    <div className="space-y-3" data-testid="schema-form">
+    <div className="space-y-3 border-t border-border pt-4" data-testid="schema-form">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold text-fg">{t.settings}</h3>
-        <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] text-fg2">
+        <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] font-medium text-fg2 hover:text-fg">
           <input
             type="checkbox"
             checked={showAdvanced}
@@ -167,8 +165,24 @@ export function SchemaForm({
           />
           {t.showAdvanced}
         </label>
+        {revealed && rows.length > 0 ? (
+          <span className="text-xs text-mutedfg">{rows.length}</span>
+        ) : null}
       </div>
-      {rows.map((d) => {
+      <AnimatePresence initial={false}>
+        {revealed ? (
+          <motion.div
+            key="schema-rows"
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.16 }}
+            className="space-y-3"
+          >
+            {rows.length === 0 && schema.length > 0 ? (
+              <p className="rounded-xl border border-border bg-surface2/60 px-3 py-2.5 text-sm text-mutedfg">{t.noResults}</p>
+            ) : (
+              rows.map((d) => {
         const type = kindType(d.kind);
         const current = valueAt(config, d.key);
         const draft = drafts[d.key] ?? toDraft(current ?? d.default_value);
@@ -202,9 +216,17 @@ export function SchemaForm({
                   aria-checked={draft === "true"}
                   aria-label={d.label}
                   onClick={() => setDraft(draft === "true" ? "false" : "true")}
-                  className={cn("relative h-6 w-11 rounded-full border border-border transition-colors", draft === "true" ? "bg-accent" : "bg-surface2")}
+                  className={cn(
+                    "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors duration-200",
+                    draft === "true" ? "border-fg bg-fg" : "border-borderstrong bg-surface2",
+                  )}
                 >
-                  <span className={cn("absolute top-0.5 size-[18px] rounded-full bg-paper shadow", draft === "true" ? "right-0.5" : "left-0.5 bg-silver")} />
+                  <span
+                    className={cn(
+                      "block size-[18px] rounded-full shadow-xs transition-transform duration-200 ease-out",
+                      draft === "true" ? "translate-x-[22px] bg-canvas" : "translate-x-[2px] bg-fg/70",
+                    )}
+                  />
                 </button>
               ) : type === "enum" && typeof d.kind === "object" && "options" in d.kind ? (
                 <select id={`schema-${d.key}`} value={draft} onChange={(e) => setDraft(e.target.value)} className={selectCls} aria-label={d.label}>
@@ -232,7 +254,11 @@ export function SchemaForm({
             </div>
           </div>
         );
-      })}
+      })
+            )}
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
       {dirtyKeys.length > 0 ? (
         <div className="sticky bottom-0 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2.5 shadow-lg" role="region" aria-label={t.unsavedChanges}>
           <span className="text-[13px] font-medium text-fg">{t.unsavedChanges} ({dirtyKeys.length})</span>

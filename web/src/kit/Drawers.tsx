@@ -37,8 +37,8 @@ function Drawer({
           />
           <motion.aside
             role="dialog" aria-modal="true" aria-label={title}
-            initial={{ x: 360 }} animate={{ x: 0 }} exit={{ x: 360 }}
-            transition={{ type: "spring", stiffness: 320, damping: 34 }}
+            initial={{ opacity: 0, x: 320 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 320 }}
+            transition={{ type: "spring", stiffness: 380, damping: 32 }}
             className="absolute inset-y-0 right-0 flex w-full max-w-sm flex-col border-l border-border bg-surface shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-border px-4 py-3">
