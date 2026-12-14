@@ -13,8 +13,8 @@ use crate::activation::{DEFAULT_PETROV_D, closeness_from_trace};
 use crate::consolidation::{DEFAULT_PROC_UCB_C, EpisodeBook};
 use crate::context::{
     AutoRecallTriggerState, CommitmentSlotItem, ContextSections, ContextSegment, ContextSlotKind,
-    CoreSelfSnapshot, ModelTask, ProcedureEntry, SelectedToolSet, ToolSelectionBudget,
-    enforce_context_budget, segment_from_event, segment_from_recalled,
+    CoreSelfSnapshot, ModelTask, ProcedureEntry, SelectedToolSet, SimLessonContextItem,
+    ToolSelectionBudget, enforce_context_budget, segment_from_event, segment_from_recalled,
     select_tools_for_context_with_ucb,
 };
 use crate::event::{
@@ -152,6 +152,7 @@ fn assemble_full_context_plan<S: Store>(
     );
     ensure_memory_recall_in_static_core(&mut selected_tools.static_core);
     maybe_disclose_working_memory_update(&catalog, &mut selected_tools);
+    maybe_disclose_artifact_read(core.state(), &scope, now, &mut selected_tools.dynamic_caps);
 
     // 2. Anchor-check cadence & optional [SELF_GUIDE] CoreSelfSnapshot.
     let interval = ANCHOR_CHECK_INTERVAL_WAKES;
@@ -363,6 +364,21 @@ fn assemble_full_context_plan<S: Store>(
     ));
 
     let working_memory = visible_working_memory(core.state(), &scope, now);
+    let mut sim_query_parts = query_terms;
+    if let Some(goal) = working_memory
+        .as_ref()
+        .and_then(|wm| wm.active_goal.as_deref())
+    {
+        sim_query_parts.push(goal.to_owned());
+    }
+    let sim_query_text = sim_query_parts.join(" ");
+    let sim_lessons: Vec<SimLessonContextItem> = core
+        .state()
+        .skill_book
+        .retrieve_relevant_sim_entries(&sim_query_text, query_embeddings, &scope, now, 4)
+        .into_iter()
+        .map(|(entry, _)| SimLessonContextItem::from_problem(entry))
+        .collect();
 
     let mut sections = ContextSections {
         slot_0_anchor: core.state().identity_anchor.clone(),
@@ -372,6 +388,7 @@ fn assemble_full_context_plan<S: Store>(
         dynamic_caps: selected_tools.dynamic_caps,
         procedures: selected_tools.procedures,
         excluded_stale_procedures: selected_tools.excluded_stale_procedures,
+        sim_lessons,
         self_card,
         source_cards,
         commitments,
@@ -439,6 +456,7 @@ fn assemble_full_context_plan<S: Store>(
         .collect();
     disclosed_capabilities.insert(CapabilityId::new("memory.recall"));
     disclosed_capabilities.insert(CapabilityId::new("working_memory.update"));
+    disclosed_capabilities.insert(CapabilityId::new("artifact.read"));
 
     let turn_allocated = core.state().lookup_turn_allocated(trigger);
     core.state_mut().active_wake_snapshots.insert(
@@ -660,6 +678,42 @@ fn maybe_disclose_working_memory_update(
     } else {
         selected.dynamic_caps.push(wm_cap);
     }
+}
+
+/// Discloses built-in `artifact.read` in `[DYNAMIC_CAPABILITIES]` whenever at least one
+/// receipt spillover artifact is visible in `scope`.
+fn maybe_disclose_artifact_read(
+    state: &CoreState,
+    scope: &VisibleScope,
+    now: Time,
+    dynamic_caps: &mut Vec<CapabilityDescriptor>,
+) {
+    let has_visible_artifact = state
+        .receipt_artifacts
+        .values()
+        .any(|art| scope.allows(&art.audience, None, now));
+    if !has_visible_artifact
+        || dynamic_caps
+            .iter()
+            .any(|c| c.id.as_str() == "artifact.read")
+    {
+        return;
+    }
+    dynamic_caps.push(CapabilityDescriptor {
+        id: CapabilityId::new("artifact.read"),
+        description: "Read a line slice from a spilled tool receipt artifact using JSON {\"hash\":\"<16-hex>\",\"offset_line\":1,\"limit_lines\":120} and places=[trigger place].".to_owned(),
+        places: Vec::new(),
+        flags: CapabilityFlags {
+            communicative: false,
+            identity_changing: false,
+            irreversible: false,
+            pin_static_core: false,
+            ..CapabilityFlags::default()
+        },
+        typical_latency_ms: 2,
+        capability_schema_hash: CapabilitySchemaHash::new("core:artifact.read:v1"),
+        sensed_effect: None,
+    });
 }
 
 /// Language-agnostic structural embedding blend for short triggers (`<= 64` bytes): incorporates
@@ -885,6 +939,7 @@ fn run_context_door_and_emit<S: Store>(
             .collect();
         updated.insert(CapabilityId::new("memory.recall"));
         updated.insert(CapabilityId::new("working_memory.update"));
+        updated.insert(CapabilityId::new("artifact.read"));
         snap.disclosed_capabilities = updated;
     }
     let blocked = match door_decision {
@@ -1211,6 +1266,17 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
                     &primary_place,
                     now,
                 )?;
+            } else if action.capability_id.as_str() == "artifact.read" {
+                if let Some(eff) = execute_artifact_read_act(
+                    core,
+                    &stored_action,
+                    &action,
+                    &primary_place,
+                    now,
+                    doors,
+                )? {
+                    effects.push(eff);
+                }
             } else {
                 let cap_desc = core
                     .state()
@@ -1854,6 +1920,187 @@ fn execute_working_memory_update_act<S: Store>(
     Ok(())
 }
 
+#[derive(Debug, Default)]
+struct ParsedArtifactReadPayload {
+    hash: Option<String>,
+    offset_line: Option<usize>,
+    limit_lines: Option<usize>,
+}
+
+fn parse_artifact_read_payload(payload: &[u8]) -> ParsedArtifactReadPayload {
+    let Ok(raw) = std::str::from_utf8(payload) else {
+        return ParsedArtifactReadPayload::default();
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return ParsedArtifactReadPayload::default();
+    }
+    if trimmed.starts_with('{') && trimmed.ends_with('}') {
+        let hash = extract_json_str_field(trimmed, "hash")
+            .or_else(|| extract_json_str_field(trimmed, "artifact"));
+        let offset_line =
+            extract_json_u64_field(trimmed, "offset_line").and_then(|v| usize::try_from(v).ok());
+        let limit_lines =
+            extract_json_u64_field(trimmed, "limit_lines").and_then(|v| usize::try_from(v).ok());
+        return ParsedArtifactReadPayload {
+            hash,
+            offset_line,
+            limit_lines,
+        };
+    }
+    ParsedArtifactReadPayload {
+        hash: Some(trimmed.to_owned()),
+        offset_line: None,
+        limit_lines: None,
+    }
+}
+
+fn slice_artifact_lines(
+    artifact: &crate::state::ReceiptArtifact,
+    offset_line: usize,
+    limit_lines: usize,
+) -> (String, u64) {
+    let offset = offset_line.max(1);
+    let limit = limit_lines.clamp(1, 500);
+    let short_hash = &artifact.hash_hex[..16.min(artifact.hash_hex.len())];
+    let header_reserve = 96_usize;
+    let max_body_bytes = crate::state::ARTIFACT_READ_MAX_BYTES.saturating_sub(header_reserve);
+
+    let mut body = String::new();
+    let mut first_line: Option<usize> = None;
+    let mut last_line: Option<usize> = None;
+    let mut count: u64 = 0;
+
+    for (idx, line) in artifact.content.lines().enumerate() {
+        let line_no = idx + 1;
+        if line_no < offset {
+            continue;
+        }
+        if count as usize >= limit {
+            break;
+        }
+        let formatted = format!("{line_no}: {line}\n");
+        if body.len() + formatted.len() > max_body_bytes {
+            if body.is_empty() {
+                let mut end = max_body_bytes;
+                while end > 0 && !formatted.is_char_boundary(end) {
+                    end -= 1;
+                }
+                body.push_str(&formatted[..end]);
+                first_line = Some(line_no);
+                last_line = Some(line_no);
+                count = 1;
+            }
+            break;
+        }
+        body.push_str(&formatted);
+        if first_line.is_none() {
+            first_line = Some(line_no);
+        }
+        last_line = Some(line_no);
+        count += 1;
+    }
+
+    let range_str = match (first_line, last_line) {
+        (Some(s), Some(e)) => format!("{s}..={e}"),
+        _ => "empty".to_owned(),
+    };
+    let mut out = format!(
+        "[artifact_slice hash={short_hash} lines={range_str} total_lines={}]\n{body}",
+        artifact.total_lines
+    );
+    if out.len() > crate::state::ARTIFACT_READ_MAX_BYTES {
+        let mut end = crate::state::ARTIFACT_READ_MAX_BYTES;
+        while end > 0 && !out.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.truncate(end);
+    }
+    (out, count)
+}
+
+fn execute_artifact_read_act<S: Store>(
+    core: &mut Core<S>,
+    action_rec: &EventRecord,
+    action: &Action,
+    primary_place: &PlaceId,
+    now: Time,
+    doors: &mut dyn Doors,
+) -> Result<Option<Effect>, CoreError> {
+    let scope =
+        core.state()
+            .visible_scope_for(action.audience.clone(), Some(primary_place.clone()), now);
+    let parsed = parse_artifact_read_payload(action.payload.as_bytes());
+    let found = parsed
+        .hash
+        .as_deref()
+        .and_then(|h| core.state().find_visible_receipt_artifact(h, &scope, now));
+
+    let receipt_rec = match found {
+        Some(artifact) => {
+            let (slice_text, lines_count) = slice_artifact_lines(
+                artifact,
+                parsed.offset_line.unwrap_or(1),
+                parsed.limit_lines.unwrap_or(120),
+            );
+            EventRecord::derived_from(
+                action_rec,
+                EventKind::Receipt,
+                now,
+                ActorId::new("core"),
+                primary_place.clone(),
+                action.audience.clone(),
+                None,
+                NumericFeatures::default(),
+                OpaquePayload::from_bytes(slice_text.as_bytes()),
+                Vec::new(),
+                Some(EventDetail::Receipt {
+                    action_id: action.action_id.clone(),
+                    capability_id: action.capability_id.clone(),
+                    outcome: ReceiptOutcome::Done,
+                    reason_code: None,
+                    detail: Some(slice_text),
+                    termination_reason: Some(TerminationReason::Normal),
+                    progress: Some(1.0),
+                    delivered_units: Some(lines_count),
+                    h_act: action.h_act.clone(),
+                }),
+            )
+        }
+        None => {
+            let msg = "artifact not found or outside visible scope".to_owned();
+            EventRecord::derived_from(
+                action_rec,
+                EventKind::Receipt,
+                now,
+                ActorId::new("core"),
+                primary_place.clone(),
+                action.audience.clone(),
+                None,
+                NumericFeatures::default(),
+                OpaquePayload::from_bytes(msg.as_bytes()),
+                Vec::new(),
+                Some(EventDetail::Receipt {
+                    action_id: action.action_id.clone(),
+                    capability_id: action.capability_id.clone(),
+                    outcome: ReceiptOutcome::Refused,
+                    reason_code: Some("artifact_not_found".to_owned()),
+                    detail: Some(msg),
+                    termination_reason: Some(TerminationReason::Normal),
+                    progress: None,
+                    delivered_units: None,
+                    h_act: action.h_act.clone(),
+                }),
+            )
+        }
+    };
+    let stored_receipt = append_and_apply(core, receipt_rec)?;
+    let extra_ids = [stored_receipt.id, action_rec.id];
+    let mut effects =
+        wake_reasoning_for_event_with_extra(core, &stored_receipt, &extra_ids, now, doors)?;
+    Ok(effects.pop())
+}
+
 pub(super) fn handle_classify_result<S: Store>(
     core: &mut Core<S>,
     request_id: EventId,
@@ -2322,6 +2569,20 @@ pub(super) fn record_act_refused<S: Store>(
     verdict: String,
     now: Time,
 ) -> Result<(), CoreError> {
+    record_act_refused_with_reason(core, stored_thought, action, rule, verdict, None, None, now)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn record_act_refused_with_reason<S: Store>(
+    core: &mut Core<S>,
+    stored_thought: &EventRecord,
+    action: &Action,
+    rule: &str,
+    verdict: String,
+    reason_code: Option<String>,
+    detail: Option<String>,
+    now: Time,
+) -> Result<(), CoreError> {
     let dv = EventRecord::derived_from(
         stored_thought,
         EventKind::DoorVerdict,
@@ -2352,14 +2613,14 @@ pub(super) fn record_act_refused<S: Store>(
         stored_thought.audience.clone(),
         None,
         NumericFeatures::default(),
-        OpaquePayload::from_bytes(rule.as_bytes()),
+        OpaquePayload::from_bytes(detail.as_deref().unwrap_or(rule).as_bytes()),
         Vec::new(),
         Some(EventDetail::Receipt {
             action_id: action.action_id.clone(),
             capability_id: action.capability_id.clone(),
             outcome: ReceiptOutcome::Refused,
-            reason_code: None,
-            detail: None,
+            reason_code,
+            detail,
             termination_reason: Some(TerminationReason::Normal),
             progress: None,
             delivered_units: None,

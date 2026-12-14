@@ -101,36 +101,16 @@ pub(super) fn handle_receipt_input<S: Store>(
         receipt.timestamp_ms
     };
 
-    let receipt_payload_text = match (
-        receipt
-            .reason_code
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
-        receipt
-            .detail
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
-    ) {
-        (Some(code), Some(det)) => Some(format!("{code}: {det}")),
-        (Some(code), None) => Some(code.to_owned()),
-        (None, Some(det)) => Some(det.to_owned()),
-        (None, None) => None,
-    };
+    let receipt_payload_text = crate::state::format_receipt_text(
+        receipt.reason_code.as_deref(),
+        receipt.detail.as_deref(),
+    );
     let receipt_payload = match receipt_payload_text.as_deref() {
-        Some(txt) => {
-            let capped = if txt.len() > 4_096 {
-                let mut end = 4_096;
-                while end > 0 && !txt.is_char_boundary(end) {
-                    end -= 1;
-                }
-                &txt[..end]
-            } else {
-                txt
-            };
-            OpaquePayload::from_bytes(capped.as_bytes())
+        Some(txt) if txt.len() > crate::state::RECEIPT_SPILLOVER_THRESHOLD_BYTES => {
+            let spill = crate::state::build_receipt_spillover(txt);
+            OpaquePayload::from_bytes(spill.summary.as_bytes())
         }
+        Some(txt) => OpaquePayload::from_bytes(txt.as_bytes()),
         None => OpaquePayload::default(),
     };
 

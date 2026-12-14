@@ -50,21 +50,24 @@ pub use beliefs::{
 pub use config::{CURRENT_CORE_CONFIG_VERSION, ConfigError, CoreConfig};
 pub use consolidation::{
     EpisodeAdmitParams, EpisodeBook, EpisodeEventOutcome, EpisodeRecord, EpisodeState,
-    ExtractProcedureParams, FadeCandidate, FailureEpisodeRecord, LessonEntry, PendingSleepRun,
-    ProcedureLifecycleState, ProcedureMonitorOutcome, RecordLessonParams, RegisterProcedureParams,
-    SkillBook, SleepTriggerStatus, SuccessEpisodeRecord, TrackedProcedure,
-    compute_procedure_schema_hash, evaluate_sleep_trigger, join_episode_taint, participant_jaccard,
+    ExtractProcedureParams, FadeCandidate, FailureEpisodeRecord, LessonEntry,
+    MAX_SIM_ATTEMPTS_PER_PROBLEM, MAX_SIM_PROBLEMS, PendingSleepRun, ProcedureLifecycleState,
+    ProcedureMonitorOutcome, RecordLessonParams, RecordSimAttemptParams, RegisterProcedureParams,
+    SimAttemptOutcome, SimAttemptRecord, SimModelCondition, SimProblemEntry, SkillBook,
+    SleepTriggerStatus, SuccessEpisodeRecord, TrackedProcedure, compute_procedure_schema_hash,
+    evaluate_sleep_trigger, join_episode_taint, participant_jaccard,
     remaining_unconsolidated_episodes, schema_matches_catalog, select_fade_candidates,
 };
 pub use context::{
     AutoRecallTriggerState, CapabilityCatalogEntry, CommitmentSlotItem, ContextSections,
     ContextSegment, ContextSlotKind, CoreSelfCard, CoreSelfSnapshot, DroppedContextItem,
     IdentityAnchor, ModelTask, PrincipleAuditVerdict, PrincipleDescriptor, PrincipleSeverity,
-    ProcedureEntry, SelectedToolSet, SelfGuideTemplateEntry, SourceLedgerCard, ToolSelectionBudget,
-    TrustSegmentKind, ValveSelfSnapshot, VisibleScopeSummary, calibrate_confidence_0_20,
-    classify_trust_segment, compute_report_threshold, compute_static_prefix_digest,
-    enforce_context_budget, estimate_record_bytes, segment_from_event, segment_from_recalled,
-    select_tools_for_context, self_guide_template_table,
+    ProcedureEntry, SelectedToolSet, SelfGuideTemplateEntry, SimLessonContextItem,
+    SourceLedgerCard, ToolSelectionBudget, TrustSegmentKind, ValveSelfSnapshot,
+    VisibleScopeSummary, calibrate_confidence_0_20, classify_trust_segment,
+    compute_report_threshold, compute_static_prefix_digest, enforce_context_budget,
+    estimate_record_bytes, segment_from_event, segment_from_recalled, select_tools_for_context,
+    self_guide_template_table,
 };
 pub use event::{
     CredenceRebaseRecord, DecisionOutcome, DomainTransitionKind, DomainTransitionRecord, DoorKind,
@@ -111,7 +114,10 @@ pub use replay::{
 };
 pub use rng::{GateDraw, SeededRng};
 pub use state::{
-    ActorFactsEntry, CoreState, InFlightAction, PendingApprovalEntry, WakeSnapshotRecord,
+    ARTIFACT_READ_MAX_BYTES, ActorFactsEntry, CoreState, InFlightAction,
+    MAX_RECEIPT_ARTIFACT_BYTES, MAX_RECEIPT_ARTIFACTS, MAX_RECENT_TOOL_FINGERPRINTS,
+    PendingApprovalEntry, RECEIPT_SPILLOVER_THRESHOLD_BYTES, ReceiptArtifact, ToolCallFingerprint,
+    WakeSnapshotRecord,
 };
 pub use working_memory::{
     PlanStep, PlanStepStatus, TouchedArtifact, VerificationEntry, VerificationStatus,

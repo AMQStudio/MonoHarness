@@ -16,7 +16,7 @@ use crate::event::{BinReader, BinWriter, EventFormatError, LogSeq};
 use crate::state::CoreState;
 
 const SNAPSHOT_MAGIC: &[u8; 4] = b"MGSN";
-const SNAPSHOT_VERSION: u16 = 16;
+const SNAPSHOT_VERSION: u16 = 17;
 
 pub fn encode_snapshot(state: &CoreState) -> Vec<u8> {
     let mut w = BinWriter::new();
@@ -44,7 +44,7 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoreState, EventFormatError> {
         ));
     }
     let version = r.u16()?;
-    if version != SNAPSHOT_VERSION && version != 15 {
+    if !(15..=SNAPSHOT_VERSION).contains(&version) {
         return Err(EventFormatError::MalformedRecord(format!(
             "unsupported snapshot version {version} (supported 15..={SNAPSHOT_VERSION})"
         )));
@@ -128,5 +128,112 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoreState, EventFormatError> {
         config_loaded_count: tail.config_loaded_count,
         consecutive_automated_turns_by_place: tail.consecutive_automated_turns_by_place,
         working_memory: tail.working_memory,
+        receipt_artifacts: tail.receipt_artifacts,
+        recent_tool_fingerprints: tail.recent_tool_fingerprints,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use monoharness_protocol::{
+        ActionId, ActorId, Audience, CapabilityId, EventId, PlaceId, Taint, Time,
+    };
+
+    use super::*;
+    use crate::consolidation::{RecordSimAttemptParams, SimAttemptOutcome, SimModelCondition};
+    use crate::event::LogSeq;
+    use crate::state::{ReceiptArtifact, ToolCallFingerprint};
+    use crate::working_memory::{PlanStep, PlanStepStatus};
+
+    fn encode_for_version(state: &CoreState, version: u16) -> Vec<u8> {
+        let mut w = BinWriter::new();
+        w.raw(SNAPSHOT_MAGIC);
+        w.u16(version);
+        w.u64(state.last_seq.as_u64());
+        w.u64(state.epoch);
+        w.u64(state.next_action_seq);
+        w.opt_u64(state.last_timestamp_ms.map(Time::as_millis));
+
+        core::encode_core_maps(&mut w, state);
+        core::encode_core_tail(&mut w, state);
+        books::encode_context_and_books_for_version(&mut w, state, version);
+        tail::encode_tail_for_version(&mut w, state, version);
+
+        w.finish()
+    }
+
+    #[test]
+    fn snapshot_v16_backward_compatibility_decodes_cleanly_into_v17() {
+        let mut state = CoreState::new();
+        state.last_seq = LogSeq::new(42);
+        state.epoch = 3;
+        state.next_action_seq = 9;
+        state.last_timestamp_ms = Some(Time::from_millis(123_456));
+        state.working_memory.active_goal = Some("Ship v0.1 reliability".to_owned());
+        state.working_memory.plan_steps.push(PlanStep {
+            step: "Verify v16 decode".to_owned(),
+            status: PlanStepStatus::InProgress,
+        });
+
+        let aud = Audience::new([ActorId::new("owner"), ActorId::new("soul")]);
+        state.skill_book.record_sim_attempt(RecordSimAttemptParams {
+            problem_id: Some(EventId::new(77)),
+            root_cause: "cargo: test failure".to_owned(),
+            domain: None,
+            capability_id: Some(CapabilityId::new("shell.exec")),
+            audience: aud.clone(),
+            taint: Taint::Trusted,
+            what: "Ran cargo test with --all-targets".to_owned(),
+            predicted: Some("all tests green".to_owned()),
+            outcome: SimAttemptOutcome::Succeeded,
+            accepted: true,
+            model_condition: SimModelCondition::Universal,
+            embedding: None,
+            source_event_id: Some(EventId::new(77)),
+            timestamp_ms: Time::from_millis(120_000),
+        });
+        state.store_receipt_artifact(ReceiptArtifact {
+            hash_hex: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
+            capability_id: CapabilityId::new("shell.exec"),
+            action_id: ActionId::new("act-5"),
+            audience: aud,
+            taint: Taint::Trusted,
+            total_bytes: 5_000,
+            total_lines: 100,
+            content: "line1\nline2\n".to_owned(),
+            created_at_ms: Time::from_millis(121_000),
+            source_event_ids: vec![EventId::new(77)],
+        });
+        state.record_tool_fingerprint(
+            &PlaceId::new("cli:terminal"),
+            ToolCallFingerprint {
+                capability_id: CapabilityId::new("shell.exec"),
+                args_hash: [0xAB; 32],
+            },
+        );
+
+        // 1. Decode legacy v16 bytes -> preserves working_memory and initializes v17 fields empty.
+        let v16_bytes = encode_for_version(&state, 16);
+        let decoded_v16 = decode_snapshot(&v16_bytes).expect("decode v16 snapshot into v17");
+        assert_eq!(decoded_v16.last_seq, LogSeq::new(42));
+        assert_eq!(
+            decoded_v16.working_memory.active_goal.as_deref(),
+            Some("Ship v0.1 reliability")
+        );
+        assert!(decoded_v16.skill_book.sim_problems.is_empty());
+        assert!(decoded_v16.receipt_artifacts.is_empty());
+        assert!(decoded_v16.recent_tool_fingerprints.is_empty());
+
+        // 2. Decode legacy v15 bytes -> succeeds cleanly with defaults.
+        let v15_bytes = encode_for_version(&state, 15);
+        let decoded_v15 = decode_snapshot(&v15_bytes).expect("decode v15 snapshot into v17");
+        assert_eq!(decoded_v15.last_seq, LogSeq::new(42));
+        assert!(decoded_v15.working_memory.is_empty());
+        assert!(decoded_v15.skill_book.sim_problems.is_empty());
+
+        // 3. Re-encode & round-trip v17 -> preserves all SIM, artifact, and loop-brake state.
+        let v17_bytes = encode_snapshot(&state);
+        let decoded_v17 = decode_snapshot(&v17_bytes).expect("decode v17 snapshot");
+        assert_eq!(decoded_v17, state);
+    }
 }

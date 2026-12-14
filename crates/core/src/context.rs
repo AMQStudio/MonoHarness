@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::blake3;
 use crate::config::CoreConfig;
+use crate::consolidation::{SimModelCondition, SimProblemEntry};
 use crate::event::{EventRecord, LogSeq};
 use crate::expectations::max_matching_cosine;
 use crate::recall::{MemoryBasis, RecalledItem, RecollectionConstraint};
@@ -238,6 +239,66 @@ pub struct ProcedureEntry {
     pub retired: bool,
     pub owner_signed: bool,
     pub embedding: Option<TaggedEmbedding>,
+}
+
+/// Retrieved SIM skill lesson injected into [`ContextSections::sim_lessons`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SimLessonContextItem {
+    pub problem_id: EventId,
+    pub root_cause: String,
+    pub domain: Option<DomainId>,
+    pub capability_id: Option<CapabilityId>,
+    pub model_condition: SimModelCondition,
+    pub proven_fixes: Vec<String>,
+    pub avoid_warnings: Vec<String>,
+    pub taint: Taint,
+    pub estimated_bytes: usize,
+}
+
+impl SimLessonContextItem {
+    /// Projects a [`SimProblemEntry`] into a concise context item preserving both
+    /// recent proven fixes and negative carry-over failure warnings.
+    #[must_use]
+    pub fn from_problem(entry: &SimProblemEntry) -> Self {
+        let proven_fixes: Vec<String> = entry
+            .attempts
+            .iter()
+            .rev()
+            .filter(|a| a.accepted)
+            .take(2)
+            .map(|a| a.what.chars().take(160).collect())
+            .collect();
+        let avoid_warnings: Vec<String> = entry
+            .attempts
+            .iter()
+            .rev()
+            .filter(|a| !a.accepted)
+            .take(2)
+            .map(|a| a.what.chars().take(160).collect())
+            .collect();
+        let model_condition = entry
+            .attempts
+            .iter()
+            .rev()
+            .find(|a| a.accepted)
+            .or_else(|| entry.attempts.last())
+            .map_or(SimModelCondition::Universal, |a| a.model_condition.clone());
+        let estimated_bytes = 96
+            + entry.root_cause.len()
+            + proven_fixes.iter().map(String::len).sum::<usize>()
+            + avoid_warnings.iter().map(String::len).sum::<usize>();
+        Self {
+            problem_id: entry.problem_id,
+            root_cause: entry.root_cause.clone(),
+            domain: entry.domain.clone(),
+            capability_id: entry.capability_id.clone(),
+            model_condition,
+            proven_fixes,
+            avoid_warnings,
+            taint: entry.taint,
+            estimated_bytes,
+        }
+    }
 }
 
 /// Selection budgets for progressive `Tool RAG` disclosure (`R-38`).
@@ -668,6 +729,8 @@ pub struct ContextSections {
     pub dynamic_caps: Vec<CapabilityDescriptor>,
     pub procedures: Vec<ProcedureEntry>,
     pub excluded_stale_procedures: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sim_lessons: Vec<SimLessonContextItem>,
     pub self_card: CoreSelfCard,
     pub source_cards: Vec<SourceLedgerCard>,
 
@@ -911,7 +974,8 @@ pub fn enforce_context_budget(sections: &mut ContextSections) -> Vec<DroppedCont
                 .map(|x| x.estimated_bytes)
                 .sum::<usize>();
         let cards: usize = s.source_cards.len() * 64 + 128;
-        wm + ws + rec + tail + comm + trig + cards
+        let sim: usize = s.sim_lessons.iter().map(|x| x.estimated_bytes).sum();
+        wm + ws + rec + tail + comm + trig + cards + sim
     };
 
     let mut total = compute_total(sections);
@@ -995,6 +1059,19 @@ pub fn enforce_context_budget(sections: &mut ContextSections) -> Vec<DroppedCont
             estimated_bytes: evicted.estimated_bytes,
             reason: "budget_exceeded".to_owned(),
         });
+    }
+
+    // 5. Evict lowest-ranked SIM lessons from tail if still over budget.
+    while total > sections.budget_bytes && !sections.sim_lessons.is_empty() {
+        if let Some(evicted) = sections.sim_lessons.pop() {
+            total = total.saturating_sub(evicted.estimated_bytes);
+            dropped.push(DroppedContextItem {
+                slot: ContextSlotKind::Procedures,
+                event_id: Some(evicted.problem_id),
+                estimated_bytes: evicted.estimated_bytes,
+                reason: "budget_exceeded".to_owned(),
+            });
+        }
     }
 
     sections.total_estimated_bytes = compute_total(sections);

@@ -23,7 +23,7 @@ use crate::beliefs::{BeliefBook, BeliefLogEntry};
 use crate::config::CoreConfig;
 use crate::consolidation::{
     EpisodeAdmitParams, EpisodeBook, EpisodeState, PendingSleepRun, ProcedureLifecycleState,
-    SkillBook, TrackedProcedure,
+    RecordSimAttemptParams, SimAttemptOutcome, SimModelCondition, SkillBook, TrackedProcedure,
 };
 use crate::context::{
     AutoRecallTriggerState, CapabilityCatalogEntry, CoreSelfCard, IdentityAnchor,
@@ -49,6 +49,39 @@ const MAX_PLACE_HISTORY_ENTRIES: usize = 64;
 const MAX_TALK_TURNS_PER_PLACE: usize = 512;
 pub(crate) const DEFAULT_DEG_ALLOC_THRESHOLD: f64 = 0.50;
 const DEFAULT_LATENCY_DECAY_RHO: f64 = 0.995;
+/// Maximum number of content-addressed receipt artifacts kept in [`CoreState`].
+pub const MAX_RECEIPT_ARTIFACTS: usize = 64;
+/// Maximum stored bytes per [`ReceiptArtifact`] (256 KiB).
+pub const MAX_RECEIPT_ARTIFACT_BYTES: usize = 256 * 1024;
+/// Threshold above which tool receipt text spills over into [`CoreState::receipt_artifacts`].
+pub const RECEIPT_SPILLOVER_THRESHOLD_BYTES: usize = 4_096;
+/// Maximum bytes returned by a single internal `artifact.read` slice.
+pub const ARTIFACT_READ_MAX_BYTES: usize = 4_096;
+/// Maximum recent tool-call fingerprints retained per place for loop detection.
+pub const MAX_RECENT_TOOL_FINGERPRINTS: usize = 16;
+
+/// Content-addressed spillover artifact for oversized tool receipt payloads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptArtifact {
+    pub hash_hex: String,
+    pub capability_id: CapabilityId,
+    pub action_id: ActionId,
+    pub audience: Audience,
+    pub taint: Taint,
+    pub total_bytes: usize,
+    pub total_lines: usize,
+    pub content: String,
+    pub created_at_ms: Time,
+    #[serde(default)]
+    pub source_event_ids: Vec<EventId>,
+}
+
+/// Compact fingerprint `(capability_id, blake3(args))` for per-place tool-loop detection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolCallFingerprint {
+    pub capability_id: CapabilityId,
+    pub args_hash: [u8; 32],
+}
 
 /// Tracked in-flight action awaiting a terminal receipt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,6 +206,12 @@ pub struct CoreState {
     /// Event-sourced, per-soul structured Working Memory state.
     #[serde(default)]
     pub working_memory: WorkingMemoryState,
+    /// Bounded content-addressed spillover store for oversized tool receipts.
+    #[serde(default)]
+    pub receipt_artifacts: BTreeMap<String, ReceiptArtifact>,
+    /// Per-place bounded ring (cap 16) of recent non-communicative tool call fingerprints.
+    #[serde(default)]
+    pub recent_tool_fingerprints: BTreeMap<PlaceId, Vec<ToolCallFingerprint>>,
 }
 
 impl Default for CoreState {
@@ -252,6 +291,8 @@ impl CoreState {
             config_loaded_count: 0,
             consecutive_automated_turns_by_place: BTreeMap::new(),
             working_memory: WorkingMemoryState::default(),
+            receipt_artifacts: BTreeMap::new(),
+            recent_tool_fingerprints: BTreeMap::new(),
         }
     }
 
@@ -325,6 +366,113 @@ impl CoreState {
         if self.recent_receipt_cues.len() > 16 {
             let drain = self.recent_receipt_cues.len() - 16;
             self.recent_receipt_cues.drain(0..drain);
+        }
+    }
+
+    /// Inserts or refreshes a content-addressed [`ReceiptArtifact`] with bounded LRU eviction.
+    pub(crate) fn store_receipt_artifact(&mut self, mut artifact: ReceiptArtifact) {
+        if artifact.content.len() > MAX_RECEIPT_ARTIFACT_BYTES {
+            let mut end = MAX_RECEIPT_ARTIFACT_BYTES;
+            while end > 0 && !artifact.content.is_char_boundary(end) {
+                end -= 1;
+            }
+            artifact.content.truncate(end);
+            artifact.total_lines = artifact.content.lines().count().max(1);
+            artifact.hash_hex =
+                crate::blake3::to_hex(&crate::blake3::hash(artifact.content.as_bytes()));
+        }
+        if let Some(existing) = self.receipt_artifacts.get_mut(&artifact.hash_hex) {
+            if existing.audience == artifact.audience {
+                existing.created_at_ms = existing.created_at_ms.max(artifact.created_at_ms);
+                existing.taint = existing.taint.combine(artifact.taint);
+                for eid in artifact.source_event_ids {
+                    if !existing.source_event_ids.contains(&eid) {
+                        existing.source_event_ids.push(eid);
+                    }
+                }
+            }
+            return;
+        }
+        while self.receipt_artifacts.len() >= MAX_RECEIPT_ARTIFACTS {
+            let lru_key = self
+                .receipt_artifacts
+                .iter()
+                .min_by(|(ka, a), (kb, b)| {
+                    a.created_at_ms
+                        .as_millis()
+                        .cmp(&b.created_at_ms.as_millis())
+                        .then_with(|| ka.cmp(kb))
+                })
+                .map(|(k, _)| k.clone());
+            if let Some(key) = lru_key {
+                self.receipt_artifacts.remove(&key);
+            } else {
+                break;
+            }
+        }
+        self.receipt_artifacts
+            .insert(artifact.hash_hex.clone(), artifact);
+    }
+
+    /// Looks up a [`ReceiptArtifact`] by full or prefix hex hash strictly within `scope` (`Δ_NI = 0`).
+    #[must_use]
+    pub(crate) fn find_visible_receipt_artifact(
+        &self,
+        hash_query: &str,
+        scope: &VisibleScope,
+        now_ms: Time,
+    ) -> Option<&ReceiptArtifact> {
+        let stripped = hash_query
+            .trim()
+            .strip_prefix("blake3:")
+            .unwrap_or(hash_query.trim())
+            .to_ascii_lowercase();
+        if stripped.len() < 8 {
+            return None;
+        }
+        let candidate = self.receipt_artifacts.get(&stripped).or_else(|| {
+            self.receipt_artifacts
+                .iter()
+                .find(|(k, _)| k.starts_with(&stripped))
+                .map(|(_, v)| v)
+        })?;
+        scope
+            .allows(&candidate.audience, None, now_ms)
+            .then_some(candidate)
+    }
+
+    /// Returns `true` when dispatching `fp` in `place` would violate the anti-loop detector:
+    /// identical fingerprint repeated `>= 3` times OR `A -> B -> A -> B` ping-pong (`len >= 4`).
+    #[must_use]
+    pub(crate) fn would_trip_tool_loop(&self, place: &PlaceId, fp: &ToolCallFingerprint) -> bool {
+        let Some(window) = self.recent_tool_fingerprints.get(place) else {
+            return false;
+        };
+        let identical_prior = window.iter().filter(|existing| *existing == fp).count();
+        if identical_prior >= 2 {
+            return true;
+        }
+        if window.len() >= 3 {
+            let prev1 = &window[window.len() - 1];
+            let prev2 = &window[window.len() - 2];
+            let prev3 = &window[window.len() - 3];
+            if fp == prev2 && prev1 == prev3 && fp != prev1 {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Appends a tool call fingerprint to `place`'s bounded ring of 16.
+    pub(crate) fn record_tool_fingerprint(&mut self, place: &PlaceId, fp: ToolCallFingerprint) {
+        let ring = self
+            .recent_tool_fingerprints
+            .entry(place.clone())
+            .or_default();
+        ring.push(fp);
+        if ring.len() > MAX_RECENT_TOOL_FINGERPRINTS {
+            let drain = ring.len() - MAX_RECENT_TOOL_FINGERPRINTS;
+            ring.drain(0..drain);
         }
     }
 
@@ -613,6 +761,95 @@ impl CoreState {
     /// Decodes a snapshot payload produced by [`Self::encode_snapshot`].
     pub fn decode_snapshot(bytes: &[u8]) -> Result<Self, crate::event::EventFormatError> {
         snapshot::decode_snapshot(bytes)
+    }
+}
+
+/// Formats canonical receipt text from optional `reason_code` and `detail`.
+#[must_use]
+pub(crate) fn format_receipt_text(
+    reason_code: Option<&str>,
+    detail: Option<&str>,
+) -> Option<String> {
+    match (
+        reason_code.map(str::trim).filter(|s| !s.is_empty()),
+        detail.map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        (Some(code), Some(det)) => Some(format!("{code}: {det}")),
+        (Some(code), None) => Some(code.to_owned()),
+        (None, Some(det)) => Some(det.to_owned()),
+        (None, None) => None,
+    }
+}
+
+/// Spillover computation result for oversized tool receipt outputs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReceiptSpilloverResult {
+    pub(crate) hash_hex: String,
+    pub(crate) total_bytes: usize,
+    pub(crate) total_lines: usize,
+    pub(crate) stored_content: String,
+    pub(crate) summary: String,
+}
+
+fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
+    let mut idx = max_bytes.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn ceil_char_boundary_from_end(s: &str, max_tail_bytes: usize) -> usize {
+    let mut start = s.len().saturating_sub(max_tail_bytes);
+    while start < s.len() && !s.is_char_boundary(start) {
+        start += 1;
+    }
+    start
+}
+
+/// Computes content-addressed spillover content (`<= 256 KiB`) and a deterministic
+/// `<= 4,096`-byte head (~1,800B) + tail (~1,800B) summary with an `artifact.read` pointer.
+#[must_use]
+pub(crate) fn build_receipt_spillover(full_text: &str) -> ReceiptSpilloverResult {
+    let stored_end = floor_char_boundary(full_text, MAX_RECEIPT_ARTIFACT_BYTES);
+    let stored_content = full_text[..stored_end].to_owned();
+    let hash_hex = crate::blake3::to_hex(&crate::blake3::hash(stored_content.as_bytes()));
+    let short_hash = &hash_hex[..16];
+    let total_bytes = full_text.len();
+    let total_lines = stored_content.lines().count().max(1);
+
+    let mut head_budget = 1_800usize;
+    let mut tail_budget = 1_800usize;
+    let mut summary = String::new();
+    for _ in 0..4 {
+        let head_end = floor_char_boundary(&stored_content, head_budget);
+        let tail_start = ceil_char_boundary_from_end(&stored_content, tail_budget).max(head_end);
+        let head = &stored_content[..head_end];
+        let tail = &stored_content[tail_start..];
+        let truncated = total_bytes.saturating_sub(head.len() + tail.len());
+        let pointer = format!(
+            "[artifact:blake3:{short_hash} bytes={total_bytes} lines={total_lines} truncated={truncated} — call artifact.read(hash=\"{short_hash}\", offset_line=1, limit_lines=120) to inspect]"
+        );
+        summary = format!("{head}\n...\n{pointer}\n...\n{tail}");
+        if summary.len() <= RECEIPT_SPILLOVER_THRESHOLD_BYTES {
+            break;
+        }
+        let excess = summary.len() - RECEIPT_SPILLOVER_THRESHOLD_BYTES;
+        let half = (excess / 2).saturating_add(16);
+        head_budget = head_budget.saturating_sub(half);
+        tail_budget = tail_budget.saturating_sub(half);
+    }
+    if summary.len() > RECEIPT_SPILLOVER_THRESHOLD_BYTES {
+        let end = floor_char_boundary(&summary, RECEIPT_SPILLOVER_THRESHOLD_BYTES);
+        summary.truncate(end);
+    }
+
+    ReceiptSpilloverResult {
+        hash_hex,
+        total_bytes,
+        total_lines,
+        stored_content,
+        summary,
     }
 }
 

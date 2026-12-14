@@ -1,0 +1,868 @@
+use std::fmt::Write as _;
+
+use monoharness_core::{
+    CapabilityCatalogEntry, Core, CoreConfig, CoreError, Effect, Input, MAX_RECEIPT_ARTIFACTS,
+    MAX_SIM_ATTEMPTS_PER_PROBLEM, MAX_SIM_PROBLEMS, MemStore, ModelPurpose, NoopDoors,
+    RECEIPT_SPILLOVER_THRESHOLD_BYTES, RecordSimAttemptParams, SimAttemptOutcome,
+    SimModelCondition, SkillBook, Store,
+};
+use monoharness_protocol::{
+    ActionId, ActorId, Audience, CapabilityDescriptor, CapabilityFlags, CapabilityId,
+    CapabilitySchemaHash, DomainId, EmbeddingTag, EventId, OpaquePayload, Percept, PlaceId,
+    Receipt, ReceiptOutcome, TaggedEmbedding, Taint, TerminationReason, ThoughtAct, Time,
+    VisibleScope,
+};
+
+fn t(ms: u64) -> Time {
+    Time::from_millis(ms)
+}
+
+fn cap_entry(id: &str, communicative: bool, pin_static_core: bool) -> CapabilityCatalogEntry {
+    CapabilityCatalogEntry {
+        descriptor: CapabilityDescriptor {
+            id: CapabilityId::new(id),
+            description: format!("capability {id}"),
+            places: vec![PlaceId::new("cli:terminal")],
+            flags: CapabilityFlags {
+                communicative,
+                identity_changing: false,
+                irreversible: false,
+                pin_static_core,
+                ..CapabilityFlags::default()
+            },
+            typical_latency_ms: 10,
+            capability_schema_hash: CapabilitySchemaHash::new(format!("hash:{id}")),
+            sensed_effect: None,
+        },
+        is_static_core: pin_static_core,
+        owner_signed: true,
+        active: true,
+        audience: Audience::new([ActorId::new("owner"), ActorId::new("soul")]),
+        embedding: None,
+    }
+}
+
+fn owner_percept(text: &str, ts_ms: u64) -> Percept {
+    let mut p = Percept::minimal(
+        ActorId::new("owner"),
+        PlaceId::new("cli:terminal"),
+        Audience::new([ActorId::new("owner"), ActorId::new("soul")]),
+        t(ts_ms),
+        OpaquePayload::from_bytes(text.as_bytes()),
+    );
+    p.addressees = vec![ActorId::new("soul")];
+    p
+}
+
+fn extract_reason_plan(effects: &[Effect]) -> Option<&monoharness_core::ContextPlan> {
+    effects.iter().find_map(|e| match e {
+        Effect::Model {
+            purpose: ModelPurpose::Reason,
+            plan,
+        } => Some(plan),
+        _ => None,
+    })
+}
+
+fn extract_dispatched(effects: &[Effect]) -> Vec<monoharness_protocol::Action> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Dispatch(a) => Some(a.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn sim_skillbook_merges_root_cause_preserves_negative_carryover_and_scrubs_on_hard_forget()
+-> Result<(), CoreError> {
+    let mut book = SkillBook::new();
+    let owner_aud = Audience::new([ActorId::new("owner"), ActorId::new("soul")]);
+    let other_aud = Audience::new([ActorId::new("alice"), ActorId::new("soul")]);
+
+    // 1. Merge attempts with normalized root_cause while preserving both failed/rejected and accepted.
+    let p1 = book
+        .record_sim_attempt(RecordSimAttemptParams {
+            problem_id: Some(EventId::new(10)),
+            root_cause: "  Cargo  E0308   Type Mismatch ".to_owned(),
+            domain: Some(DomainId::new("rust")),
+            capability_id: Some(CapabilityId::new("shell.exec")),
+            audience: owner_aud.clone(),
+            taint: Taint::Trusted,
+            what: "Tried casting raw integer without From impl".to_owned(),
+            predicted: Some("build succeeds".to_owned()),
+            outcome: SimAttemptOutcome::Failed,
+            accepted: false,
+            model_condition: SimModelCondition::ModelSpecific("gpt-5".to_owned()),
+            embedding: None,
+            source_event_id: Some(EventId::new(10)),
+            timestamp_ms: t(1_000),
+        })
+        .expect("record failure");
+    let p2 = book
+        .record_sim_attempt(RecordSimAttemptParams {
+            problem_id: None,
+            root_cause: "cargo e0308 type mismatch".to_owned(),
+            domain: None,
+            capability_id: None,
+            audience: owner_aud.clone(),
+            taint: Taint::Provisional,
+            what: "Tried suppressive allow attribute".to_owned(),
+            predicted: None,
+            outcome: SimAttemptOutcome::Rejected,
+            accepted: false,
+            model_condition: SimModelCondition::Universal,
+            embedding: None,
+            source_event_id: Some(EventId::new(11)),
+            timestamp_ms: t(2_000),
+        })
+        .expect("record rejected");
+    let p3 = book
+        .record_sim_attempt(RecordSimAttemptParams {
+            problem_id: None,
+            root_cause: "CARGO E0308 TYPE MISMATCH".to_owned(),
+            domain: None,
+            capability_id: None,
+            audience: owner_aud.clone(),
+            taint: Taint::Trusted,
+            what: "Converted Time::from_millis at call site".to_owned(),
+            predicted: Some("cargo test passes".to_owned()),
+            outcome: SimAttemptOutcome::Succeeded,
+            accepted: true,
+            model_condition: SimModelCondition::Universal,
+            embedding: None,
+            source_event_id: Some(EventId::new(12)),
+            timestamp_ms: t(3_000),
+        })
+        .expect("record fix");
+
+    assert_eq!(p1.problem_id, p2.problem_id);
+    assert_eq!(p1.problem_id, p3.problem_id);
+    assert_eq!(book.sim_problems.len(), 1);
+    assert_eq!(p3.attempts.len(), 3);
+    assert_eq!(p3.taint, Taint::Provisional);
+    assert!(p3.attempts.iter().any(|a| !a.accepted));
+    assert!(p3.attempts.iter().any(|a| a.accepted));
+
+    // Same root_cause in a different audience must stay isolated (never merged across audiences).
+    book.record_sim_attempt(RecordSimAttemptParams {
+        problem_id: Some(EventId::new(20)),
+        root_cause: "cargo e0308 type mismatch".to_owned(),
+        domain: None,
+        capability_id: None,
+        audience: other_aud,
+        taint: Taint::Trusted,
+        what: "Alice private attempt".to_owned(),
+        predicted: None,
+        outcome: SimAttemptOutcome::Failed,
+        accepted: false,
+        model_condition: SimModelCondition::Universal,
+        embedding: None,
+        source_event_id: Some(EventId::new(20)),
+        timestamp_ms: t(3_500),
+    });
+    assert_eq!(book.sim_problems.len(), 2);
+
+    // 2. Enforce MAX_SIM_ATTEMPTS_PER_PROBLEM = 12 while keeping both positive and negative carry-over.
+    for i in 0..15_u64 {
+        book.record_sim_attempt(RecordSimAttemptParams {
+            problem_id: None,
+            root_cause: "cargo e0308 type mismatch".to_owned(),
+            domain: None,
+            capability_id: None,
+            audience: owner_aud.clone(),
+            taint: Taint::Trusted,
+            what: format!("Extra failed attempt {i}"),
+            predicted: None,
+            outcome: SimAttemptOutcome::Failed,
+            accepted: false,
+            model_condition: SimModelCondition::Universal,
+            embedding: None,
+            source_event_id: Some(EventId::new(100 + i)),
+            timestamp_ms: t(4_000 + i * 100),
+        });
+    }
+    let capped_entry = &book.sim_problems[&EventId::new(10)];
+    assert_eq!(capped_entry.attempts.len(), MAX_SIM_ATTEMPTS_PER_PROBLEM);
+    assert!(
+        capped_entry.attempts.iter().any(|a| a.accepted),
+        "accepted fix must not be evicted by repeated failed attempts"
+    );
+    assert!(
+        capped_entry.attempts.iter().any(|a| !a.accepted),
+        "negative carry-over must remain present"
+    );
+
+    // 3. Enforce MAX_SIM_PROBLEMS = 256 cap.
+    for i in 0..(MAX_SIM_PROBLEMS + 10) {
+        book.record_sim_attempt(RecordSimAttemptParams {
+            problem_id: None,
+            root_cause: format!("distinct_problem_{i}"),
+            domain: None,
+            capability_id: None,
+            audience: owner_aud.clone(),
+            taint: Taint::Trusted,
+            what: format!("Attempt for problem {i}"),
+            predicted: None,
+            outcome: SimAttemptOutcome::Failed,
+            accepted: false,
+            model_condition: SimModelCondition::Universal,
+            embedding: None,
+            source_event_id: None,
+            timestamp_ms: t(10_000 + i as u64),
+        });
+    }
+    assert_eq!(book.sim_problems.len(), MAX_SIM_PROBLEMS);
+
+    // 4. Atomic hard_forget scrub by event ID and actor, plus end-to-end Core receipt -> recovery -> forget.
+    book.forget(&[EventId::new(20)], &[]);
+    assert!(!book.sim_problems.contains_key(&EventId::new(20)));
+
+    let mut core = Core::open(MemStore::new(), CoreConfig::default())?;
+    let mut doors = NoopDoors;
+    core.register_capability_item(cap_entry("chat.speak", true, true));
+    core.register_capability_item(cap_entry("shell.exec", false, false));
+
+    let eff = core.step(
+        Input::Percept(Box::new(owner_percept("Run cargo check on core", 1_000))),
+        t(1_000),
+        &mut doors,
+    )?;
+    let req1 = extract_reason_plan(&eff)
+        .expect("wake1")
+        .trigger_event_id
+        .expect("req1");
+    let eff_act1 = core.step(
+        Input::ModelResult {
+            request_id: req1,
+            acts: vec![ThoughtAct::Act {
+                capability_id: CapabilityId::new("shell.exec"),
+                places: vec![PlaceId::new("cli:terminal")],
+                people: Vec::new(),
+                payload: OpaquePayload::from_bytes(b"cargo check --broken"),
+                motivation: 4,
+                confidence_0_20: 15,
+                used_ids: Vec::new(),
+                expected: None,
+                domain: None,
+            }],
+        },
+        t(1_100),
+        &mut doors,
+    )?;
+    let a1 = extract_dispatched(&eff_act1).pop().expect("dispatched a1");
+    let eff_fail = core.step(
+        Input::Receipt(Receipt {
+            action_id: a1.action_id,
+            capability_id: CapabilityId::new("shell.exec"),
+            outcome: ReceiptOutcome::Failed,
+            reason_code: Some("EXIT_101".to_owned()),
+            detail: Some("unexpected argument --broken".to_owned()),
+            termination_reason: Some(TerminationReason::Normal),
+            progress: None,
+            delivered_units: None,
+            h_act: None,
+            timestamp_ms: t(1_200),
+        }),
+        t(1_200),
+        &mut doors,
+    )?;
+    let req2 = extract_reason_plan(&eff_fail)
+        .expect("wake2")
+        .trigger_event_id
+        .expect("req2");
+    let eff_act2 = core.step(
+        Input::ModelResult {
+            request_id: req2,
+            acts: vec![ThoughtAct::Act {
+                capability_id: CapabilityId::new("shell.exec"),
+                places: vec![PlaceId::new("cli:terminal")],
+                people: Vec::new(),
+                payload: OpaquePayload::from_bytes(b"cargo check"),
+                motivation: 4,
+                confidence_0_20: 18,
+                used_ids: Vec::new(),
+                expected: None,
+                domain: None,
+            }],
+        },
+        t(1_300),
+        &mut doors,
+    )?;
+    let a2 = extract_dispatched(&eff_act2).pop().expect("dispatched a2");
+    let _ = core.step(
+        Input::Receipt(Receipt {
+            action_id: a2.action_id,
+            capability_id: CapabilityId::new("shell.exec"),
+            outcome: ReceiptOutcome::Done,
+            reason_code: None,
+            detail: Some("Finished dev target".to_owned()),
+            termination_reason: Some(TerminationReason::Normal),
+            progress: Some(1.0),
+            delivered_units: Some(1),
+            h_act: None,
+            timestamp_ms: t(1_400),
+        }),
+        t(1_400),
+        &mut doors,
+    )?;
+
+    assert_eq!(core.state().skill_book.sim_problems.len(), 1);
+    let entry = core
+        .state()
+        .skill_book
+        .sim_problems
+        .values()
+        .next()
+        .expect("sim entry");
+    assert_eq!(entry.attempts.len(), 2);
+    assert!(!entry.attempts[0].accepted);
+    assert!(entry.attempts[1].accepted);
+
+    // Next wake for owner retrieves the SIM lesson into ContextPlan!
+    let eff_next = core.step(
+        Input::Percept(Box::new(owner_percept(
+            "Run shell.exec EXIT_101 check",
+            2_000,
+        ))),
+        t(2_000),
+        &mut doors,
+    )?;
+    let next_plan = extract_reason_plan(&eff_next).expect("wake next");
+    assert!(
+        !next_plan.sections.sim_lessons.is_empty(),
+        "relevant SIM lesson must be injected into ContextPlan"
+    );
+
+    // HardForget on owner scrubs SIM problems atomically.
+    core.hard_forget(
+        Vec::new(),
+        vec![ActorId::new("owner")],
+        "forget owner",
+        t(3_000),
+    )?;
+    assert!(core.state().skill_book.sim_problems.is_empty());
+
+    Ok(())
+}
+
+#[test]
+fn sim_skillbook_hybrid_retrieval_respects_visible_scope() {
+    let tag = EmbeddingTag {
+        embed_model_ver: "egemma2-256".to_owned(),
+        dim_d: 4,
+        prompt_regime_id: "t_d".to_owned(),
+    };
+    let emb_match = TaggedEmbedding {
+        tag: tag.clone(),
+        values: vec![1.0, 0.0, 0.0, 0.0],
+    };
+    let emb_other = TaggedEmbedding {
+        tag,
+        values: vec![0.0, 1.0, 0.0, 0.0],
+    };
+
+    let mut book = SkillBook::new();
+    let bob_aud = Audience::new([
+        ActorId::new("alice"),
+        ActorId::new("bob"),
+        ActorId::new("soul"),
+    ]);
+    let owner_secret_aud = Audience::new([ActorId::new("owner"), ActorId::new("soul")]);
+
+    book.record_sim_attempt(RecordSimAttemptParams {
+        problem_id: Some(EventId::new(1)),
+        root_cause: "koneksi database terputus timeout".to_owned(),
+        domain: Some(DomainId::new("db")),
+        capability_id: Some(CapabilityId::new("db.query")),
+        audience: bob_aud.clone(),
+        taint: Taint::Trusted,
+        what: "Retry with exponential backoff on socket timeout".to_owned(),
+        predicted: None,
+        outcome: SimAttemptOutcome::Succeeded,
+        accepted: true,
+        model_condition: SimModelCondition::Universal,
+        embedding: Some(emb_match.clone()),
+        source_event_id: Some(EventId::new(1)),
+        timestamp_ms: t(1_000),
+    });
+    book.record_sim_attempt(RecordSimAttemptParams {
+        problem_id: Some(EventId::new(2)),
+        root_cause: "layout css overflow".to_owned(),
+        domain: Some(DomainId::new("ui")),
+        capability_id: Some(CapabilityId::new("ui.render")),
+        audience: bob_aud,
+        taint: Taint::Trusted,
+        what: "Use overflow-x auto".to_owned(),
+        predicted: None,
+        outcome: SimAttemptOutcome::Succeeded,
+        accepted: true,
+        model_condition: SimModelCondition::Universal,
+        embedding: Some(emb_other),
+        source_event_id: Some(EventId::new(2)),
+        timestamp_ms: t(2_000),
+    });
+
+    let bob_scope = VisibleScope::new(
+        Audience::new([ActorId::new("bob"), ActorId::new("soul")]),
+        Some(PlaceId::new("room:shared")),
+    );
+    let baseline: Vec<(EventId, f64)> = book
+        .retrieve_relevant_sim_entries(
+            "timeout koneksi database",
+            std::slice::from_ref(&emb_match),
+            &bob_scope,
+            t(5_000),
+            4,
+        )
+        .into_iter()
+        .map(|(e, s)| (e.problem_id, s))
+        .collect();
+    assert_eq!(baseline.len(), 1);
+    assert_eq!(baseline[0].0, EventId::new(1));
+
+    // Add invisible owner-only entries with identical tokens and high embedding match -> Δ_NI = 0!
+    for i in 10..15_u64 {
+        book.record_sim_attempt(RecordSimAttemptParams {
+            problem_id: Some(EventId::new(i)),
+            root_cause: format!("secret timeout koneksi database {i}"),
+            domain: Some(DomainId::new("db")),
+            capability_id: Some(CapabilityId::new("db.query")),
+            audience: owner_secret_aud.clone(),
+            taint: Taint::Trusted,
+            what: "Owner secret database credentials".to_owned(),
+            predicted: None,
+            outcome: SimAttemptOutcome::Succeeded,
+            accepted: true,
+            model_condition: SimModelCondition::Universal,
+            embedding: Some(emb_match.clone()),
+            source_event_id: Some(EventId::new(i)),
+            timestamp_ms: t(3_000 + i),
+        });
+    }
+
+    let with_secret: Vec<(EventId, f64)> = book
+        .retrieve_relevant_sim_entries(
+            "timeout koneksi database",
+            std::slice::from_ref(&emb_match),
+            &bob_scope,
+            t(5_000),
+            4,
+        )
+        .into_iter()
+        .map(|(e, s)| (e.problem_id, s))
+        .collect();
+    assert_eq!(
+        with_secret, baseline,
+        "invisible entries must not appear OR perturb BM25 IDF / RRF scores (Δ_NI = 0)"
+    );
+}
+
+#[test]
+fn receipt_spillover_stores_content_addressed_artifact_and_artifact_read_slices_within_scope()
+-> Result<(), CoreError> {
+    let mut core = Core::open(MemStore::new(), CoreConfig::default())?;
+    let mut doors = NoopDoors;
+    core.register_capability_item(cap_entry("chat.speak", true, true));
+    core.register_capability_item(cap_entry("shell.exec", false, false));
+
+    let eff1 = core.step(
+        Input::Percept(Box::new(owner_percept("Inspect big build log", 1_000))),
+        t(1_000),
+        &mut doors,
+    )?;
+    let req1 = extract_reason_plan(&eff1)
+        .expect("wake1")
+        .trigger_event_id
+        .expect("req1");
+
+    let eff_act = core.step(
+        Input::ModelResult {
+            request_id: req1,
+            acts: vec![ThoughtAct::Act {
+                capability_id: CapabilityId::new("shell.exec"),
+                places: vec![PlaceId::new("cli:terminal")],
+                people: Vec::new(),
+                payload: OpaquePayload::from_bytes(b"cat build.log"),
+                motivation: 4,
+                confidence_0_20: 16,
+                used_ids: Vec::new(),
+                expected: None,
+                domain: None,
+            }],
+        },
+        t(1_100),
+        &mut doors,
+    )?;
+    let dispatched = extract_dispatched(&eff_act)
+        .pop()
+        .expect("dispatched shell.exec");
+
+    // Generate > 6 KiB multi-line output (120 lines).
+    let mut big_output = String::new();
+    for line_no in 1..=120 {
+        let _ = writeln!(
+            big_output,
+            "LOG_LINE_{line_no:03}: compiling module_{line_no} with deterministic trace payload padding 0123456789abcdef"
+        );
+    }
+    assert!(big_output.len() > RECEIPT_SPILLOVER_THRESHOLD_BYTES);
+
+    let eff_rec = core.step(
+        Input::Receipt(Receipt {
+            action_id: dispatched.action_id,
+            capability_id: CapabilityId::new("shell.exec"),
+            outcome: ReceiptOutcome::Done,
+            reason_code: None,
+            detail: Some(big_output.clone()),
+            termination_reason: Some(TerminationReason::Normal),
+            progress: Some(1.0),
+            delivered_units: Some(1),
+            h_act: None,
+            timestamp_ms: t(1_200),
+        }),
+        t(1_200),
+        &mut doors,
+    )?;
+
+    assert_eq!(core.state().receipt_artifacts.len(), 1);
+    let (full_hash, art) = core
+        .state()
+        .receipt_artifacts
+        .iter()
+        .next()
+        .expect("stored artifact");
+    let short_hash = &full_hash[..16];
+    assert_eq!(art.total_lines, 120);
+    assert_eq!(art.content, big_output.trim());
+
+    let wake_plan = extract_reason_plan(&eff_rec).expect("follow-up wake");
+    assert!(
+        wake_plan
+            .sections
+            .dynamic_caps
+            .iter()
+            .any(|c| c.id.as_str() == "artifact.read"),
+        "artifact.read should be disclosed when visible artifact exists"
+    );
+    let trig_id = wake_plan.trigger_event_id.expect("receipt trigger id");
+    let trig_rec = core.store().get(trig_id)?.expect("stored receipt event");
+    let trig_text = String::from_utf8_lossy(trig_rec.payload.as_bytes());
+    assert!(trig_text.len() <= RECEIPT_SPILLOVER_THRESHOLD_BYTES);
+    assert!(trig_text.contains(&format!("[artifact:blake3:{short_hash}")));
+    assert!(trig_text.contains(&format!("artifact.read(hash=\"{short_hash}\"")));
+
+    // Owner calls artifact.read for lines 40..64 -> Done receipt + follow-up wake with line slice <= 4096B.
+    let read_payload =
+        format!("{{\"hash\":\"{short_hash}\",\"offset_line\":40,\"limit_lines\":25}}");
+    let eff_read = core.step(
+        Input::ModelResult {
+            request_id: trig_id,
+            acts: vec![ThoughtAct::Act {
+                capability_id: CapabilityId::new("artifact.read"),
+                places: vec![PlaceId::new("cli:terminal")],
+                people: Vec::new(),
+                payload: OpaquePayload::from_bytes(read_payload.as_bytes()),
+                motivation: 4,
+                confidence_0_20: 18,
+                used_ids: Vec::new(),
+                expected: None,
+                domain: None,
+            }],
+        },
+        t(1_300),
+        &mut doors,
+    )?;
+    assert!(
+        extract_dispatched(&eff_read).is_empty(),
+        "artifact.read must execute internally without Effect::Dispatch"
+    );
+    let read_plan = extract_reason_plan(&eff_read).expect("artifact.read follow-up wake");
+    let read_receipt_id = read_plan.trigger_event_id.expect("read receipt id");
+    let read_rec = core.store().get(read_receipt_id)?.expect("read receipt");
+    let read_text = String::from_utf8_lossy(read_rec.payload.as_bytes());
+    assert!(read_text.len() <= 4_096);
+    assert!(read_text.contains("40: LOG_LINE_040"));
+    assert!(read_text.contains("64: LOG_LINE_064"));
+    assert!(!read_text.contains("65: LOG_LINE_065"));
+
+    // Guest wake in [guest, soul] attempting artifact.read on owner's hash MUST be refused (Δ_NI = 0).
+    let mut guest_p = Percept::minimal(
+        ActorId::new("guest"),
+        PlaceId::new("room:guest"),
+        Audience::new([ActorId::new("guest"), ActorId::new("soul")]),
+        t(2_000),
+        OpaquePayload::from_bytes(b"Read owner artifact"),
+    );
+    guest_p.addressees = vec![ActorId::new("soul")];
+    let eff_guest = core.step(Input::Percept(Box::new(guest_p)), t(2_000), &mut doors)?;
+    let guest_plan = extract_reason_plan(&eff_guest).expect("guest wake");
+    assert!(
+        !guest_plan
+            .sections
+            .dynamic_caps
+            .iter()
+            .any(|c| c.id.as_str() == "artifact.read"),
+        "guest must not see artifact.read for owner-only artifacts"
+    );
+    let guest_req = guest_plan.trigger_event_id.expect("guest req");
+    let eff_guest_read = core.step(
+        Input::ModelResult {
+            request_id: guest_req,
+            acts: vec![ThoughtAct::Act {
+                capability_id: CapabilityId::new("artifact.read"),
+                places: vec![PlaceId::new("room:guest")],
+                people: Vec::new(),
+                payload: OpaquePayload::from_bytes(read_payload.as_bytes()),
+                motivation: 4,
+                confidence_0_20: 18,
+                used_ids: Vec::new(),
+                expected: None,
+                domain: None,
+            }],
+        },
+        t(2_100),
+        &mut doors,
+    )?;
+    let guest_read_plan = extract_reason_plan(&eff_guest_read).expect("guest read follow-up");
+    let guest_rec_id = guest_read_plan.trigger_event_id.expect("guest receipt id");
+    let guest_rec = core.store().get(guest_rec_id)?.expect("guest receipt");
+    let guest_rec_text = String::from_utf8_lossy(guest_rec.payload.as_bytes());
+    assert!(guest_rec_text.contains("artifact not found or outside visible scope"));
+    assert!(!guest_rec_text.contains("LOG_LINE_"));
+
+    // Verify hard_forget scrubs owner's artifacts atomically.
+    core.hard_forget(
+        Vec::new(),
+        vec![ActorId::new("owner")],
+        "forget owner",
+        t(3_000),
+    )?;
+    assert!(core.state().receipt_artifacts.is_empty());
+
+    // Verify LRU eviction cap (MAX_RECEIPT_ARTIFACTS = 64).
+    for i in 0..(MAX_RECEIPT_ARTIFACTS + 5) {
+        let content = format!("artifact_{i}_padding_{}", "x".repeat(4_200));
+        let eff_p = core.step(
+            Input::Percept(Box::new(owner_percept(
+                &format!("run {i}"),
+                4_000 + (i as u64) * 10,
+            ))),
+            t(4_000 + (i as u64) * 10),
+            &mut doors,
+        )?;
+        let rid = extract_reason_plan(&eff_p)
+            .unwrap()
+            .trigger_event_id
+            .unwrap();
+        let eff_a = core.step(
+            Input::ModelResult {
+                request_id: rid,
+                acts: vec![ThoughtAct::Act {
+                    capability_id: CapabilityId::new("shell.exec"),
+                    places: vec![PlaceId::new("cli:terminal")],
+                    people: Vec::new(),
+                    payload: OpaquePayload::from_bytes(format!("cmd {i}").as_bytes()),
+                    motivation: 4,
+                    confidence_0_20: 18,
+                    used_ids: Vec::new(),
+                    expected: None,
+                    domain: None,
+                }],
+            },
+            t(4_001 + (i as u64) * 10),
+            &mut doors,
+        )?;
+        let act = extract_dispatched(&eff_a).pop().unwrap();
+        let _ = core.step(
+            Input::Receipt(Receipt {
+                action_id: act.action_id,
+                capability_id: CapabilityId::new("shell.exec"),
+                outcome: ReceiptOutcome::Done,
+                reason_code: None,
+                detail: Some(content),
+                termination_reason: Some(TerminationReason::Normal),
+                progress: Some(1.0),
+                delivered_units: Some(1),
+                h_act: None,
+                timestamp_ms: t(4_002 + (i as u64) * 10),
+            }),
+            t(4_002 + (i as u64) * 10),
+            &mut doors,
+        )?;
+    }
+    assert_eq!(core.state().receipt_artifacts.len(), MAX_RECEIPT_ARTIFACTS);
+
+    Ok(())
+}
+
+#[test]
+fn tool_loop_brake_trips_on_identical_and_ping_pong_loops_and_resets_on_human_percept()
+-> Result<(), CoreError> {
+    let mut core = Core::open(MemStore::new(), CoreConfig::default())?;
+    let mut doors = NoopDoors;
+    core.register_capability_item(cap_entry("chat.speak", true, true));
+    core.register_capability_item(cap_entry("shell.exec", false, false));
+    core.register_capability_item(cap_entry("workspace.read", false, false));
+
+    let eff1 = core.step(
+        Input::Percept(Box::new(owner_percept("Check tests", 1_000))),
+        t(1_000),
+        &mut doors,
+    )?;
+    let req1 = extract_reason_plan(&eff1)
+        .unwrap()
+        .trigger_event_id
+        .unwrap();
+
+    // 1. Identical tool call: 1st & 2nd succeed, 3rd trips tool_loop_brake.
+    let mut last_req = req1;
+    for attempt in 1..=3_u64 {
+        let eff = core.step(
+            Input::ModelResult {
+                request_id: last_req,
+                acts: vec![ThoughtAct::Act {
+                    capability_id: CapabilityId::new("shell.exec"),
+                    places: vec![PlaceId::new("cli:terminal")],
+                    people: Vec::new(),
+                    payload: OpaquePayload::from_bytes(b"cargo test"),
+                    motivation: 4,
+                    confidence_0_20: 17,
+                    used_ids: Vec::new(),
+                    expected: None,
+                    domain: None,
+                }],
+            },
+            t(1_100 + attempt * 100),
+            &mut doors,
+        )?;
+        let dispatched = extract_dispatched(&eff);
+        if attempt < 3 {
+            assert_eq!(dispatched.len(), 1, "attempt {attempt} should dispatch");
+            let act = &dispatched[0];
+            let rec_eff = core.step(
+                Input::Receipt(Receipt {
+                    action_id: act.action_id.clone(),
+                    capability_id: CapabilityId::new("shell.exec"),
+                    outcome: ReceiptOutcome::Failed,
+                    reason_code: Some("EXIT_1".to_owned()),
+                    detail: Some("test failed".to_owned()),
+                    termination_reason: Some(TerminationReason::Normal),
+                    progress: None,
+                    delivered_units: None,
+                    h_act: None,
+                    timestamp_ms: t(1_110 + attempt * 100),
+                }),
+                t(1_110 + attempt * 100),
+                &mut doors,
+            )?;
+            last_req = extract_reason_plan(&rec_eff)
+                .unwrap()
+                .trigger_event_id
+                .unwrap();
+        } else {
+            assert!(
+                dispatched.is_empty(),
+                "3rd identical call must trip tool_loop_brake and skip Effect::Dispatch"
+            );
+            assert!(
+                core.state()
+                    .terminal_receipts
+                    .values()
+                    .any(|r| r.outcome == ReceiptOutcome::Refused
+                        && r.reason_code.as_deref() == Some("tool_loop_brake")),
+                "terminal_receipts must record tool_loop_brake refusal"
+            );
+            assert!(
+                core.state()
+                    .recent_receipt_cues
+                    .iter()
+                    .any(|c| c.contains("tool_loop_brake")),
+                "recent_receipt_cues must contain actionable English recovery cue"
+            );
+        }
+    }
+
+    // 2. Non-automated human Percept resets the place's tool fingerprint ring.
+    let eff_reset = core.step(
+        Input::Percept(Box::new(owner_percept("Try again with fresh run", 3_000))),
+        t(3_000),
+        &mut doors,
+    )?;
+    assert!(
+        !core
+            .state()
+            .recent_tool_fingerprints
+            .contains_key(&PlaceId::new("cli:terminal")),
+        "human Percept must clear recent_tool_fingerprints for the place"
+    );
+    let req_reset = extract_reason_plan(&eff_reset)
+        .unwrap()
+        .trigger_event_id
+        .unwrap();
+
+    // 3. Alternating A -> B -> A -> B ping-pong: first 3 calls dispatch, 4th trips tool_loop_brake!
+    let mut seq_req = req_reset;
+    for (idx, (cap, arg)) in [
+        ("shell.exec", "cargo test"),
+        ("workspace.read", "src/lib.rs"),
+        ("shell.exec", "cargo test"),
+        ("workspace.read", "src/lib.rs"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let eff = core.step(
+            Input::ModelResult {
+                request_id: seq_req,
+                acts: vec![ThoughtAct::Act {
+                    capability_id: CapabilityId::new(cap),
+                    places: vec![PlaceId::new("cli:terminal")],
+                    people: Vec::new(),
+                    payload: OpaquePayload::from_bytes(arg.as_bytes()),
+                    motivation: 4,
+                    confidence_0_20: 17,
+                    used_ids: Vec::new(),
+                    expected: None,
+                    domain: None,
+                }],
+            },
+            t(3_100 + (idx as u64) * 100),
+            &mut doors,
+        )?;
+        let dispatched = extract_dispatched(&eff);
+        if idx < 3 {
+            assert_eq!(dispatched.len(), 1, "ping-pong step {idx} should dispatch");
+            let act = &dispatched[0];
+            let rec_eff = core.step(
+                Input::Receipt(Receipt {
+                    action_id: act.action_id.clone(),
+                    capability_id: CapabilityId::new(cap),
+                    outcome: ReceiptOutcome::Done,
+                    reason_code: None,
+                    detail: Some("ok".to_owned()),
+                    termination_reason: Some(TerminationReason::Normal),
+                    progress: Some(1.0),
+                    delivered_units: Some(1),
+                    h_act: None,
+                    timestamp_ms: t(3_110 + (idx as u64) * 100),
+                }),
+                t(3_110 + (idx as u64) * 100),
+                &mut doors,
+            )?;
+            seq_req = extract_reason_plan(&rec_eff)
+                .unwrap()
+                .trigger_event_id
+                .unwrap();
+        } else {
+            assert!(
+                dispatched.is_empty(),
+                "4th ping-pong call (A -> B -> A -> B) must trip tool_loop_brake"
+            );
+            let _ = ActionId::new("checked");
+        }
+    }
+
+    Ok(())
+}

@@ -27,8 +27,8 @@ use crate::{Core, CoreError, Effect};
 use super::context_emit::{
     append_and_apply, build_task_plan, check_citation_lock, dispatch_action_and_open_predictions,
     execute_memory_recall_act, find_linked_expectation_for_act, join_min_taint, record_act_refused,
-    record_classify_refusal, record_withheld, task_segment_for, wake_reasoning_for_event,
-    wake_reasoning_for_event_with_extra,
+    record_act_refused_with_reason, record_classify_refusal, record_withheld, task_segment_for,
+    wake_reasoning_for_event, wake_reasoning_for_event_with_extra,
 };
 use super::sleep_and_beliefs::maybe_extract_procedure_from_goal;
 use super::wake::flush_deferred_dependents;
@@ -134,6 +134,7 @@ pub(super) fn handle_model_result_input<S: Store>(
             capability_id.as_str() != "working_memory.update"
                 && !is_communicative_capability(core.state(), capability_id)
                 && (capability_id.as_str() == "memory.recall"
+                    || capability_id.as_str() == "artifact.read"
                     || core.state().capability_descriptors.is_empty()
                     || wake_snapshot.as_ref().map_or_else(
                         || {
@@ -1011,6 +1012,7 @@ pub(super) fn handle_model_result_input<S: Store>(
                 // Guard 2: Unknown / non-disclosed capability (7.5)
                 if capability_id.as_str() != "memory.recall"
                     && capability_id.as_str() != "working_memory.update"
+                    && capability_id.as_str() != "artifact.read"
                     && !core.state().capability_descriptors.is_empty()
                 {
                     let disclosed = wake_snapshot.as_ref().map_or_else(
@@ -1155,6 +1157,7 @@ pub(super) fn handle_model_result_input<S: Store>(
                 // Guard 5: `[0, 20]` confidence + `1-5` motivation bars & `P_rc` report control (7.4)
                 if capability_id.as_str() != "memory.recall"
                     && capability_id.as_str() != "working_memory.update"
+                    && capability_id.as_str() != "artifact.read"
                 {
                     let (think_val, think_cost, think_dom) = match &last_think_stakes {
                         Some((v, c, d)) => (*v, *c, d.clone()),
@@ -1389,6 +1392,34 @@ pub(super) fn handle_model_result_input<S: Store>(
 
                 let is_non_comm_tool = !is_communicative_capability(core.state(), &capability_id)
                     && capability_id.as_str() != "working_memory.update";
+                let loop_place = wake_snapshot
+                    .as_ref()
+                    .map_or_else(|| stored_thought.place.clone(), |s| s.wake_place.clone());
+                let tool_fp = is_non_comm_tool.then(|| crate::state::ToolCallFingerprint {
+                    capability_id: capability_id.clone(),
+                    args_hash: crate::blake3::hash(payload.as_bytes()),
+                });
+                if let Some(fp) = tool_fp.as_ref()
+                    && core.state().would_trip_tool_loop(&loop_place, fp)
+                {
+                    let recovery_cue = format!(
+                        "tool_loop_brake: blocked repeated or ping-pong call to '{}' in place '{}'; inspect prior tool receipts, change arguments or strategy, or ask the user for guidance.",
+                        capability_id.as_str(),
+                        loop_place.as_str()
+                    );
+                    record_act_refused_with_reason(
+                        core,
+                        &stored_thought,
+                        &action,
+                        "tool_loop_brake",
+                        recovery_cue.clone(),
+                        Some("tool_loop_brake".to_owned()),
+                        Some(recovery_cue),
+                        now,
+                    )?;
+                    continue;
+                }
+
                 let mut dispatched = dispatch_action_and_open_predictions(
                     core,
                     &stored_thought,
@@ -1401,6 +1432,11 @@ pub(super) fn handle_model_result_input<S: Store>(
                     now,
                     doors,
                 )?;
+                if let Some(fp) = tool_fp
+                    && !core.state().pending_approvals.contains_key(&action_id)
+                {
+                    core.state_mut().record_tool_fingerprint(&loop_place, fp);
+                }
                 if is_non_comm_tool && !dispatched.is_empty() {
                     batch_dispatched_tool_act = true;
                 }

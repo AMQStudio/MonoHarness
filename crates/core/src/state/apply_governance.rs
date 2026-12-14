@@ -125,6 +125,15 @@ impl CoreState {
             self.procedures
                 .retain(|_, p| !target_actor_ids.iter().any(|a| p.audience.contains(a)));
             self.skill_book.forget(target_event_ids, target_actor_ids);
+            self.receipt_artifacts.retain(|_, art| {
+                !art.source_event_ids
+                    .iter()
+                    .any(|id| target_event_ids.contains(id))
+                    && !target_actor_ids.iter().any(|a| art.audience.contains(a))
+            });
+            for place in &tainted_places {
+                self.recent_tool_fingerprints.remove(place);
+            }
             self.episode_book.forget(target_event_ids, target_actor_ids);
             self.episode_book
                 .recompute_centroids_from_entries(&self.memory_entries);
