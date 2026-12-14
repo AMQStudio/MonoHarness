@@ -5,7 +5,7 @@ import {
 } from "@assistant-ui/react";
 import { AnimatePresence, motion } from "motion/react";
 import {
-  AlertCircle, ArrowDown, ArrowUp, Check, ChevronRight, ClipboardPaste, Cpu, FileText, FolderOpen,
+  AlertCircle, ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, ClipboardPaste, Cpu, FileText, FolderOpen,
   Gauge, HelpCircle, Menu, MoreHorizontal, PanelRight, Paperclip, Plus, Puzzle, RotateCcw, Settings,
   ShieldAlert, Square, Terminal, X,
 } from "lucide-react";
@@ -142,6 +142,16 @@ const MessageItem: FC = memo(function MessageItem() {
                   {t.openAiProviders}
                 </Button>
               </div>
+              {raw.error_detail || raw.error_code || raw.error_upstream_status !== undefined ? (
+                <details className="mt-1">
+                  <summary className="cursor-pointer text-xs font-medium text-mutedfg hover:text-fg">{t.technicalDetails}</summary>
+                  <div className="mt-1.5 space-y-0.5 font-mono text-[11px] leading-relaxed text-fg2">
+                    {raw.error_code ? <p className="break-words">code: {raw.error_code}</p> : null}
+                    {raw.error_upstream_status !== undefined ? <p>upstream_status: {raw.error_upstream_status}</p> : null}
+                    {raw.error_detail ? <p className="whitespace-pre-wrap break-words">{raw.error_detail}</p> : null}
+                  </div>
+                </details>
+              ) : null}
             </div>
           </div>
         </div>
@@ -226,16 +236,17 @@ interface AutocompleteItem {
 function ComposerInputArea({
   fileInputRef,
   isStreaming,
-  plusOpen,
-  setPlusOpen,
+  openPopover,
+  setOpenPopover,
   pluginsNeedAttention,
 }: {
   fileInputRef: React.RefObject<HTMLInputElement | null>;
   isStreaming: boolean;
-  plusOpen: boolean;
-  setPlusOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  openPopover: null | "add" | "model";
+  setOpenPopover: React.Dispatch<React.SetStateAction<null | "add" | "model">>;
   pluginsNeedAttention: boolean;
 }) {
+  const plusOpen = openPopover === "add";
   const t = useT();
   const api = useMonoApi();
   const aui = useAui();
@@ -406,7 +417,7 @@ function ComposerInputArea({
       return {
         id: `mention-plugin-${p.id}`,
         label: displayName,
-        description: p.enabled ? t.running : t.stopped,
+        description: p.status === "running" ? t.running : t.stopped,
         icon: <PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} size={16} />,
         onSelect: (replace) => replace(`@${displayName} `),
       };
@@ -451,6 +462,7 @@ function ComposerInputArea({
     <div
       className="relative flex items-end gap-1"
       onKeyDown={(e) => {
+        if (e.key === "Escape") setOpenPopover(null);
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "u") {
           e.preventDefault();
           fileInputRef.current?.click();
@@ -514,7 +526,7 @@ function ComposerInputArea({
           title={t.addMenu}
           aria-haspopup="menu"
           aria-expanded={plusOpen}
-          onClick={() => setPlusOpen((v) => !v)}
+          onClick={() => setOpenPopover(plusOpen ? null : "add")}
         >
           <Plus className={cn("size-4 transition-transform duration-150", plusOpen && "rotate-45")} />
         </Button>
@@ -524,7 +536,7 @@ function ComposerInputArea({
               type="button"
               role="menuitem"
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
-              onClick={() => { setPlusOpen(false); fileInputRef.current?.click(); }}
+              onClick={() => { setOpenPopover(null); fileInputRef.current?.click(); }}
             >
               <FileText className="size-4" aria-hidden="true" />
               <span className="flex-1">{t.upload}</span>
@@ -534,7 +546,7 @@ function ComposerInputArea({
               type="button"
               role="menuitem"
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
-              onClick={() => { setPlusOpen(false); setArtifactOpen(true); }}
+              onClick={() => { setOpenPopover(null); setArtifactOpen(true); }}
             >
               <PanelRight className="size-4" aria-hidden="true" />
               <span className="flex-1">{t.yourArtifacts}</span>
@@ -649,7 +661,32 @@ export function Chat() {
   const deleteSession = useStore((s) => s.deleteSession);
   const [titleMenuOpen, setTitleMenuOpen] = useState(false);
   const [confirmDeleteChat, setConfirmDeleteChat] = useState(false);
-  const [plusOpen, setPlusOpen] = useState(false);
+  const [openPopover, setOpenPopover] = useState<null | "add" | "model">(null);
+  const composerRootRef = useRef<HTMLDivElement | null>(null);
+  const setProviderModels = useStore((s) => s.setProviderModels);
+  const api = useMonoApi();
+
+  useEffect(() => {
+    if (!openPopover) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (composerRootRef.current && !composerRootRef.current.contains(e.target as Node)) setOpenPopover(null);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpenPopover(null); };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [openPopover]);
+
+  useEffect(() => {
+    const current = providers.find((p) => p.current) ?? providers.find((p) => p.configured) ?? providers[0];
+    if (!current || current.models?.length) return;
+    let alive = true;
+    void api.listProviderModels(current.id).then((ms) => { if (alive && ms.length) setProviderModels(current.id, ms); }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [providers, api, setProviderModels]);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [nearBottom, setNearBottom] = useState(true);
@@ -898,6 +935,7 @@ export function Chat() {
 
               <div className="shrink-0 px-3 pt-[13px] pb-[21px] sm:px-4">
                 <div
+                  ref={composerRootRef}
                   className={cn("mx-auto w-full max-w-3xl", dragOver && "outline-2 outline-dashed outline-silver rounded-[28px]")}
                   onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
                   onDragLeave={() => setDragOver(false)}
@@ -938,8 +976,8 @@ export function Chat() {
                     <ComposerInputArea
                       fileInputRef={fileInputRef}
                       isStreaming={isStreaming}
-                      plusOpen={plusOpen}
-                      setPlusOpen={setPlusOpen}
+                      openPopover={openPopover}
+                      setOpenPopover={setOpenPopover}
                       pluginsNeedAttention={pluginsNeedAttention}
                     />
                     <div className="flex flex-wrap items-center gap-2 px-2 pb-0.5">
@@ -953,20 +991,25 @@ export function Chat() {
                           ariaLabel={t.model}
                           emptyLabel={t.auto}
                           className="w-44"
+                          open={openPopover === "model"}
+                          onOpenChange={(o) => setOpenPopover(o ? "model" : null)}
                         />
                       </div>
                       <label className="inline-flex items-center gap-1.5 text-[11px] text-mutedfg">
                         <span>{t.effort}</span>
-                        <select
-                          value={composerEffort}
-                          onChange={(e) => setComposerEffort(e.target.value)}
-                          aria-label={t.effort}
-                          className="rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] text-fg outline-none"
-                        >
-                          <option value="low">{t.effortLow}</option>
-                          <option value="medium">{t.effortMedium}</option>
-                          <option value="high">{t.effortHigh}</option>
-                        </select>
+                        <span className="relative inline-flex items-center">
+                          <select
+                            value={composerEffort}
+                            onChange={(e) => setComposerEffort(e.target.value)}
+                            aria-label={t.effort}
+                            className="h-6 appearance-none rounded-full border border-border bg-surface2 py-0 pl-2 pr-6 text-[11px] text-fg outline-none"
+                          >
+                            <option value="low">{t.effortLow}</option>
+                            <option value="medium">{t.effortMedium}</option>
+                            <option value="high">{t.effortHigh}</option>
+                          </select>
+                          <ChevronDown className="pointer-events-none absolute right-1.5 size-3 text-mutedfg" aria-hidden="true" />
+                        </span>
                       </label>
                       <span className="ml-auto hidden items-center gap-1 text-[11px] text-mutedfg sm:inline-flex">
                         <ClipboardPaste className="size-3" /> {t.dropHint}

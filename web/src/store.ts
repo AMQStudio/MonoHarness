@@ -108,6 +108,7 @@ interface State {
   resolveApproval: (id: string, decision: "approved" | "denied") => Promise<void>;
   loadDelegations: () => Promise<void>;
   loadProviders: () => Promise<void>;
+  setProviderModels: (id: string, models: ProviderInfo["models"]) => void;
   loadPlugins: () => Promise<void>;
   loadArtifacts: () => Promise<void>;
   openArtifact: (artifact: Artifact) => void;
@@ -160,7 +161,12 @@ async function streamAssistantTurn(
       } else if (ev.type === "error") {
         const msg = ev.message || "Chat request failed";
         receivedError = msg;
-        patchAssistant({ error: msg });
+        patchAssistant({
+          error: msg,
+          ...(ev.code ? { error_code: ev.code } : {}),
+          ...(ev.upstream_status !== undefined ? { error_upstream_status: ev.upstream_status } : {}),
+          ...(ev.detail ? { error_detail: ev.detail } : {}),
+        });
         get().toast("err", msg);
       } else if (ev.type === "done") {
         break;
@@ -582,10 +588,14 @@ export const useStore = create<State>((set, get) => ({
       const providers = await api.listProviders();
       set((s) => ({
         providers,
-        composerModel: s.composerModel || providers[0]?.models?.[0]?.id || "",
+        composerModel: s.composerModel || providers.find((p) => p.current)?.models?.[0]?.id || providers[0]?.models?.[0]?.id || "",
       }));
     } catch { /* noop */ }
   },
+  setProviderModels: (id, models) =>
+    set((s) => ({
+      providers: s.providers.map((p) => (p.id === id ? { ...p, models, model_count: models?.length ?? p.model_count } : p)),
+    })),
   loadPlugins: async () => {
     try {
       const [plugins, marketplace] = await Promise.all([api.listPlugins(), api.listMarketplace()]);
@@ -616,6 +626,7 @@ export const useStore = create<State>((set, get) => ({
       settingsOpen: open,
       settingsScope: scope ?? s.settingsScope,
       settingsTab: tab ?? s.settingsTab,
+      settingsQuery: open ? s.settingsQuery : "",
     })),
   setDrawer: (drawer) => set({ drawer }),
   setQuickSearchOpen: (quickSearchOpen) => set({ quickSearchOpen }),

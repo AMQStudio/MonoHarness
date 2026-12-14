@@ -81,6 +81,9 @@ export interface UiMessage {
   created_at?: string;
   pending?: boolean;
   error?: string;
+  error_code?: string;
+  error_upstream_status?: number;
+  error_detail?: string;
 }
 
 /** One row of `GET /api/config/schema` (mirrors gateway SettingDescriptor). */
@@ -167,6 +170,10 @@ export interface ProviderInfo {
   id: string;
   name: string;
   configured: boolean;
+  current?: boolean;
+  model_count?: number;
+  keyless?: boolean;
+  default_model?: string;
   models?: ProviderModel[];
   docs_url?: string;
 }
@@ -229,7 +236,7 @@ export type ChatEvent =
   | { type: "tool_result"; tool_call: ToolCallInfo }
   | { type: "artifact"; artifact: Artifact }
   | { type: "done" }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string; code?: string; upstream_status?: number; detail?: string };
 
 export interface GlobalEvent {
   type: string;
