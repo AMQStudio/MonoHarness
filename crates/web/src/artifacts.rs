@@ -33,6 +33,10 @@ fn read_json(path: &PathBuf) -> Value {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArtifactVersion {
+    /// 1-based revision number (`1`, `2`, …); `0` only in legacy files
+    /// written before versioning, normalized on load.
+    #[serde(default)]
+    pub version: u64,
     pub content: String,
     #[serde(default)]
     pub mime_type: Option<String>,
@@ -46,6 +50,10 @@ pub struct Artifact {
     pub content: String,
     #[serde(default = "default_mime")]
     pub mime_type: String,
+    /// UI-facing artifact kind (`markdown`, `code`, …); defaults for
+    /// legacy files without one.
+    #[serde(default = "default_kind")]
+    pub kind: String,
     #[serde(default)]
     pub soul_id: Option<String>,
     #[serde(default)]
@@ -60,12 +68,37 @@ fn default_mime() -> String {
     "text/plain".to_owned()
 }
 
+fn default_kind() -> String {
+    "markdown".to_owned()
+}
+
 impl Artifact {
+    /// Highest revision number present (0 for a versionless legacy record).
+    fn current_version(&self) -> u64 {
+        self.versions.iter().map(|v| v.version).max().unwrap_or(0)
+    }
+
+    /// Next revision number: strictly `max + 1`, never a duplicate.
+    fn next_version(&self) -> u64 {
+        self.current_version() + 1
+    }
+
+    /// Assigns sequential 1-based numbers to legacy entries missing them.
+    fn normalize_versions(&mut self) {
+        for (i, v) in self.versions.iter_mut().enumerate() {
+            if v.version == 0 {
+                v.version = u64::try_from(i + 1).unwrap_or(1);
+            }
+        }
+    }
+
     fn to_json(&self) -> Value {
         json!({
-            "id": self.id, "title": self.title, "content": self.content,
+            "id": self.id, "title": self.title, "kind": self.kind,
+            "content": self.content,
             "mime_type": self.mime_type, "soul_id": self.soul_id, "place": self.place,
             "created_at_ms": self.created_at_ms, "updated_at_ms": self.updated_at_ms,
+            "current_version": self.current_version(),
             "versions": self.versions,
         })
     }
@@ -82,7 +115,7 @@ impl ArtifactStore {
     #[must_use]
     pub fn open(data_dir: &std::path::Path) -> Self {
         let path = data_dir.join("web_artifacts.json");
-        let artifacts = read_json(&path)
+        let mut artifacts: Vec<Artifact> = read_json(&path)
             .get("artifacts")
             .and_then(Value::as_array)
             .map(|arr| {
@@ -91,6 +124,9 @@ impl ArtifactStore {
                     .collect()
             })
             .unwrap_or_default();
+        for art in &mut artifacts {
+            art.normalize_versions();
+        }
         Self { path, artifacts }
     }
 
@@ -135,6 +171,12 @@ impl ArtifactStore {
                 .and_then(Value::as_str)
                 .unwrap_or("text/plain")
                 .to_owned(),
+            kind: params
+                .get("kind")
+                .or_else(|| params.get("type"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map_or_else(default_kind, ToOwned::to_owned),
             soul_id: params
                 .get("soul_id")
                 .and_then(Value::as_str)
@@ -146,6 +188,7 @@ impl ArtifactStore {
             created_at_ms: ts,
             updated_at_ms: ts,
             versions: vec![ArtifactVersion {
+                version: 1,
                 content: params
                     .get("content")
                     .and_then(Value::as_str)
@@ -175,8 +218,19 @@ impl ArtifactStore {
         if let Some(m) = params.get("mime_type").and_then(Value::as_str) {
             art.mime_type = m.to_owned();
         }
+        if let Some(k) = params
+            .get("kind")
+            .or_else(|| params.get("type"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            art.kind = k.to_owned();
+        }
+        art.normalize_versions();
+        let version = art.next_version();
         art.updated_at_ms = ts;
         art.versions.push(ArtifactVersion {
+            version,
             content,
             mime_type: params
                 .get("mime_type")

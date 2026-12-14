@@ -1271,6 +1271,30 @@ impl GatewayOwner {
         &self.runlog
     }
 
+    /// Synchronously registers an in-process NDJSON Waist-2 body whose
+    /// `BodyDiscoverResult` is already known (the gateway-end loops and the
+    /// `Input::BodyState(Ready)` enqueue happen before this returns, so
+    /// capability disclosure is race-free for embedding crates such as the
+    /// web server, whose process owns no other body).
+    pub fn register_inprocess_ndjson_body<R, W>(
+        &self,
+        reader: R,
+        writer: W,
+        discover: monoharness_protocol::BodyDiscoverResult,
+        declared_display_name: Option<String>,
+    ) -> BodyId
+    where
+        R: tokio::io::AsyncRead + Unpin + Send + 'static,
+        W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
+        self.handle.router().register_inprocess_ndjson_body(
+            reader,
+            writer,
+            discover,
+            declared_display_name,
+        )
+    }
+
     /// `status`: `{owner:{pid,mode}, data_dir, provider, model, embedder, plugins, queue_depth}`.
     #[must_use]
     pub fn status(&self) -> Value {

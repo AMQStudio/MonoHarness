@@ -1,6 +1,8 @@
 //! SSE framing helpers and best-effort event-log text extraction shared by
 //! the chat, messages, and global event streams.
 
+use std::collections::{HashMap, HashSet};
+
 use axum::response::sse::Event;
 use serde_json::{Value, json};
 
@@ -53,24 +55,28 @@ pub fn value_text(v: &Value) -> String {
     }
 }
 
-/// Decodes a gateway `chat.speak` act payload (string or UTF-8 byte array) to text.
-fn speak_text(payload: &Value, place: &str) -> String {
+/// Decodes gateway `chat.speak` act payloads (string or UTF-8 byte array)
+/// to texts. With `place = Some`, only acts addressed to that place count;
+/// with `None`, every speak act counts (used for acts in a turn whose
+/// recorded place is the trigger place, whatever the model addressed).
+fn speak_texts(payload: &Value, place: Option<&str>) -> Vec<String> {
     let text = value_text(payload);
     if text.is_empty() {
-        return String::new();
+        return Vec::new();
     }
     let Ok(root) = serde_json::from_str::<Value>(&text) else {
-        return text;
+        return vec![text];
     };
     let Some(acts) = root.get("acts").and_then(Value::as_array) else {
-        return text;
+        return vec![text];
     };
     let mut parts = Vec::new();
     for act in acts {
         if act.get("capability_id").and_then(Value::as_str) != Some("chat.speak") {
             continue;
         }
-        if let Some(places) = act.get("places").and_then(Value::as_array)
+        if let Some(place) = place
+            && let Some(places) = act.get("places").and_then(Value::as_array)
             && !places.iter().any(|p| p.as_str() == Some(place))
         {
             continue;
@@ -80,7 +86,35 @@ fn speak_text(payload: &Value, place: &str) -> String {
             parts.push(t);
         }
     }
-    parts.join("\n\n")
+    parts
+}
+
+/// Speak-act payloads of a ThoughtBatch JSON payload (any addressed
+/// place). Plain-text payloads (e.g. a think record's thought text) are
+/// not speech and yield nothing.
+fn batch_speak_texts(payload: &Value) -> Vec<String> {
+    let text = value_text(payload);
+    let Ok(root) = serde_json::from_str::<Value>(&text) else {
+        return Vec::new();
+    };
+    let Some(acts) = root.get("acts").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut parts = Vec::new();
+    for act in acts {
+        if act.get("capability_id").and_then(Value::as_str) != Some("chat.speak") {
+            continue;
+        }
+        let t = value_text(act.get("payload").unwrap_or(&Value::Null));
+        if !t.is_empty() {
+            parts.push(t);
+        }
+    }
+    parts
+}
+
+fn speak_text(payload: &Value, place: &str) -> String {
+    speak_texts(payload, Some(place)).join("\n\n")
 }
 
 /// Best-effort spoken/user text of one event-log entry at `place`.
@@ -145,23 +179,178 @@ pub fn event_audience(ev: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Numeric event id (`0` when absent).
+#[must_use]
+pub fn event_id_value(ev: &Value) -> u64 {
+    ev.get("id").and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// `caused_by` ancestor ids of one event (empty when absent).
+#[must_use]
+pub fn event_caused_by(ev: &Value) -> Vec<u64> {
+    ev.get("caused_by")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_u64).collect())
+        .unwrap_or_default()
+}
+
+/// One field of the typed `detail` object, flat (`detail_kind` tagged) or
+/// nested under its variant name.
+#[must_use]
+pub fn detail_field<'a>(ev: &'a Value, key: &str) -> Option<&'a Value> {
+    let detail = ev.get("detail")?;
+    if let Some(v) = detail.get(key) {
+        return Some(v);
+    }
+    let Value::Object(map) = detail else {
+        return None;
+    };
+    map.values().find_map(|inner| inner.get(key))
+}
+
+/// Whether `ev` is a dispatched `chat.speak` action.
+#[must_use]
+pub fn is_speak_action(ev: &Value) -> bool {
+    if event_kind(ev) != "action" {
+        return false;
+    }
+    match detail_field(ev, "capability_id") {
+        Some(v) => value_text(v) == "chat.speak",
+        None => ev
+            .get("payload")
+            .is_some_and(|payload| !speak_texts(payload, None).is_empty()),
+    }
+}
+
+/// Spoken text of one dispatched speak action (plain payload text, a
+/// `{text}` envelope, or a ThoughtBatch carrying the act).
+#[must_use]
+pub fn action_text(ev: &Value) -> String {
+    let Some(payload) = ev.get("payload") else {
+        return String::new();
+    };
+    let raw = value_text(payload);
+    if raw.trim().is_empty() {
+        return String::new();
+    }
+    if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+        if v.get("acts").is_some() {
+            return speak_texts(payload, None).join("\n\n");
+        }
+        return value_text(&v);
+    }
+    raw
+}
+
+fn push_unique(texts: &mut Vec<String>, text: String) {
+    if !text.trim().is_empty() && !texts.contains(&text) {
+        texts.push(text);
+    }
+}
+
+/// Assistant reply texts of one turn at `place` from its event window.
+///
+/// Dispatched `chat.speak` actions win: an action counts when recorded at
+/// `place` or when its `caused_by` chain leads to a percept/thought at
+/// `place` (models often address the prompt-example `cli:terminal` even
+/// for `web:*` turns; the action record's place is that wrong address, so
+/// exact-place matching alone would swallow the reply). Falls back to
+/// speak acts inside thought records at `place`. Failure/receipt/withheld
+/// records are never speech.
+#[must_use]
+pub fn turn_reply_texts(events: &[Value], place: &str) -> Vec<String> {
+    let triggers: HashSet<u64> = events
+        .iter()
+        .filter(|ev| {
+            event_place(ev) == place && matches!(event_kind(ev).as_str(), "percept" | "thought")
+        })
+        .map(event_id_value)
+        .filter(|id| *id != 0)
+        .collect();
+    // Trigger place per event id, for resolving a speak action recorded
+    // at the model's addressed place back to its originating conversation.
+    let by_id: HashMap<u64, &Value> = events.iter().map(|e| (event_id_value(e), e)).collect();
+    let trigger_place_of = |ev: &Value| -> Option<String> {
+        event_caused_by(ev).iter().find_map(|cid| {
+            let source = by_id.get(cid)?;
+            matches!(event_kind(source).as_str(), "percept" | "thought")
+                .then(|| event_place(source))
+        })
+    };
+    let mut texts = Vec::new();
+    for ev in events {
+        if !is_speak_action(ev) {
+            continue;
+        }
+        let belongs = match trigger_place_of(ev) {
+            Some(trigger_place) => trigger_place == place,
+            None => event_place(ev) == place || triggers.contains(&event_id_value(ev)),
+        };
+        if belongs {
+            push_unique(&mut texts, action_text(ev));
+        }
+    }
+    if texts.is_empty() {
+        for ev in events {
+            if event_kind(ev) == "thought"
+                && event_place(ev) == place
+                && let Some(payload) = ev.get("payload")
+            {
+                for text in batch_speak_texts(payload) {
+                    push_unique(&mut texts, text);
+                }
+            }
+        }
+    }
+    texts
+}
+
 /// Maps filtered event entries to the UI message list (`UiMessage` shape).
 #[must_use]
 pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) -> Vec<Value> {
+    // id -> (place, kind), for resolving a speak action recorded at a
+    // model-addressed place (often the prompt-example `cli:terminal`)
+    // back to the conversation that triggered it via `caused_by`.
+    let index: HashMap<u64, (String, String)> = events
+        .iter()
+        .map(|ev| (event_id_value(ev), (event_place(ev), event_kind(ev))))
+        .collect();
     let mut out = Vec::new();
     for ev in events {
-        if event_place(ev) != place {
-            continue;
-        }
-        let text = event_text(ev, place);
-        if text.trim().is_empty() {
-            continue;
-        }
         let kind = event_kind(ev);
-        let role = if kind == "percept" || event_actor(ev) == owner_actor {
-            "user"
+        let (text, role) = if kind == "percept" {
+            if event_place(ev) != place {
+                continue;
+            }
+            let text = event_text(ev, place);
+            if text.trim().is_empty() {
+                continue;
+            }
+            (text, "user".to_owned())
+        } else if kind == "action" && is_speak_action(ev) {
+            let triggered_place = event_caused_by(ev).iter().find_map(|cid| {
+                let (p, k) = index.get(cid)?;
+                (k == "percept" || k == "thought").then(|| p.clone())
+            });
+            let effective_place = triggered_place.unwrap_or_else(|| event_place(ev));
+            if effective_place != place {
+                continue;
+            }
+            let text = action_text(ev);
+            if text.trim().is_empty() {
+                continue;
+            }
+            let role = if event_actor(ev) == owner_actor {
+                "user"
+            } else {
+                "assistant"
+            };
+            (text, role.to_owned())
         } else {
-            "assistant"
+            // Thoughts (internal batch), failures, receipts, verdicts and
+            // other records are not chat messages; a dispatched speak
+            // action above carries the visible reply exactly once.
+            continue;
         };
         out.push(json!({
             "id": ev.get("seq").cloned().unwrap_or(Value::Null),
@@ -203,5 +392,32 @@ mod tests {
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0]["role"], "user");
         assert_eq!(msgs[0]["text"], "question");
+    }
+
+    #[test]
+    fn misaddressed_action_resolves_to_trigger_place() {
+        // Model addressed cli:terminal (prompt example) on a web:soul turn:
+        // the action record sits at cli:terminal but caused_by leads to the
+        // web:soul percept, so the reply belongs to web:soul.
+        let percept = json!({"id": 10, "place": "web:soul", "kind": "percept", "actor": "per_owner", "payload": "hi"});
+        let thought = json!({"id": 11, "place": "web:soul", "kind": "thought", "caused_by": [10], "payload": "{\"acts\":[{\"capability_id\":\"chat.speak\",\"places\":[\"cli:terminal\"],\"payload\":\"hello web\"}]}"});
+        let action = json!({"id": 12, "place": "cli:terminal", "kind": "action", "actor": "soul", "caused_by": [11, 10], "detail": {"detail_kind": "action", "capability_id": "chat.speak"}, "payload": "hello web"});
+        let events = vec![percept, thought, action];
+        assert_eq!(
+            turn_reply_texts(&events, "web:soul"),
+            vec!["hello web".to_owned()]
+        );
+        let msgs = messages_from_events(&events, "web:soul", "per_owner");
+        let assistant: Vec<_> = msgs.iter().filter(|m| m["role"] == "assistant").collect();
+        assert_eq!(assistant.len(), 1);
+        assert_eq!(assistant[0]["text"], "hello web");
+        assert!(messages_from_events(&events, "cli:terminal", "per_owner").is_empty());
+    }
+
+    #[test]
+    fn failure_event_is_never_speech() {
+        let failure = json!({"id": 20, "place": "web:soul", "kind": "failure", "detail": {"detail_kind": "failure", "component": "model", "detail": "HTTP 429"}, "payload": "model call failed"});
+        assert!(turn_reply_texts(std::slice::from_ref(&failure), "web:soul").is_empty());
+        assert!(messages_from_events(&[failure], "web:soul", "per_owner").is_empty());
     }
 }
