@@ -339,6 +339,46 @@ describe("settings parity pieces", () => {
     expect(useStore.getState().settingsOpen).toBe(true);
     expect(useStore.getState().settingsTab).toBe("providers");
   });
+
+  it("ChatCanvas composer supports / slash commands and @ mentions popovers with keyboard navigation", async () => {
+    useStore.setState({
+      artifacts: [
+        { id: "art-1", title: "SpecNotes", kind: "markdown", content: "# Spec", current_version: 1, created_at: "2026-12-14T00:00:00Z" },
+      ],
+      contributions: {
+        sidebar_views: [],
+        right_panels: [],
+        status_bar: [],
+        settings_sections: [],
+        commands: [{ id: "ws-search", plugin_id: "plugin-workspace", title: "Workspace: Search files", entry: "search-files" }],
+      },
+    });
+    wrap(<Chat />);
+    const input = await screen.findByPlaceholderText(/Message Mono/i) as HTMLTextAreaElement;
+    input.focus();
+
+    fireEvent.change(input, { target: { value: "/ap", selectionStart: 3 } });
+    const slashMenu = await screen.findByTestId("composer-slash-popover");
+    expect(slashMenu).toHaveTextContent(/\/approvals/i);
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(useStore.getState().drawer).toBe("approvals"));
+    expect(input.value).toBe("");
+
+    fireEvent.change(input, { target: { value: "/", selectionStart: 1 } });
+    const allSlash = await screen.findByTestId("composer-slash-popover");
+    expect(allSlash).toHaveTextContent(/\/search-files/i);
+    fireEvent.keyDown(input, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("composer-slash-popover")).not.toBeInTheDocument());
+
+    fireEvent.change(input, { target: { value: "Ask @", selectionStart: 5 } });
+    const mentionMenu = await screen.findByTestId("composer-mention-popover");
+    expect(mentionMenu).toHaveTextContent(/@Mono/i);
+    expect(mentionMenu).toHaveTextContent(/Workspace/i);
+    expect(mentionMenu).toHaveTextContent(/SpecNotes/i);
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(input.value).toBe("Ask @Mono "));
+  });
 });
 
 describe("PluginWebviewHost", () => {
