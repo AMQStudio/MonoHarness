@@ -125,17 +125,30 @@ function normPlugin(r: Raw): PluginInfo {
     config_toml: r.config_toml ? str(r.config_toml) : undefined,
   };
 }
+function normPayloadText(v: unknown): unknown {
+  if (typeof v !== "string") return v;
+  try {
+    return JSON.parse(v) as unknown;
+  } catch {
+    return v;
+  }
+}
 function normApproval(r: Raw): Approval {
+  const payload = r.payload ?? (r.canonical_payload_utf8 ? normPayloadText(str(r.canonical_payload_utf8)) : undefined);
+  const humanPrompt = typeof r.human_prompt === "string" && r.human_prompt.trim() ? r.human_prompt.trim() : undefined;
+  const soulName = typeof r.soul_name === "string" && r.soul_name.trim() ? r.soul_name.trim() : undefined;
   return {
-    id: str(r.id),
+    id: str(r.id ?? r.action_id),
     soul_id: r.soul_id ? str(r.soul_id) : undefined,
-    action: r.action ? str(r.action) : undefined,
-    summary: r.summary ? str(r.summary) : r.payload ? JSON.stringify(r.payload) : undefined,
+    soul_name: soulName,
+    action: r.action ? str(r.action) : r.capability_id ? str(r.capability_id) : undefined,
+    summary: r.summary ? str(r.summary) : typeof r.payload === "string" ? r.payload : undefined,
+    human_prompt: humanPrompt,
     risk_tier: r.risk_tier ? str(r.risk_tier) : undefined,
     h_act: r.h_act ?? r.H_act ? str(r.h_act ?? r.H_act) : undefined,
-    payload: r.payload,
+    payload,
     status: str(r.status ?? "pending"),
-    created_at: r.created_at ? str(r.created_at) : undefined,
+    created_at: r.created_at ? str(r.created_at) : typeof r.timestamp_ms === "number" ? new Date(r.timestamp_ms).toISOString() : undefined,
   };
 }
 

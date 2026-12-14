@@ -313,6 +313,33 @@ impl GatewayOwner {
             .map_err(AdminError::server)
     }
 
+    /// `(soul_id, display_name)` for approval entries: the registry record's display name when
+    /// present, else the configured default-soul name, else the raw id.
+    fn approval_soul_identity(&self, soul_id: &str) -> (String, String) {
+        let from_registry = {
+            let reg = self.souls.lock_unpoisoned("souls registry lock");
+            reg.soul_record(soul_id)
+                .map(|rec| rec.display_name)
+                .filter(|name| !name.trim().is_empty())
+        };
+        if let Some(name) = from_registry {
+            return (soul_id.to_owned(), name);
+        }
+        if soul_id == crate::souls::DEFAULT_SOUL_ID {
+            let configured = self
+                .config
+                .lock_unpoisoned("owner config lock")
+                .soul
+                .name
+                .trim()
+                .to_owned();
+            if !configured.is_empty() {
+                return (soul_id.to_owned(), configured);
+            }
+        }
+        (soul_id.to_owned(), soul_id.to_owned())
+    }
+
     /// Pending approvals for a registered non-default soul (`events` and `valve` are scoped to
     /// that soul). Default soul callers use [`Self::approvals_pending`] for incremental caching.
     pub async fn approvals_pending_for_soul(
@@ -332,13 +359,16 @@ impl GatewayOwner {
         .map_err(|e| AdminError::server(e.to_string()))?;
         let mac_key = crate::secrets::resolve_approval_mac_key(&secrets);
         let b2p = self.body_to_plugin_map();
-        Ok(crate::governance::pending_approvals_with_router(
+        let (soul_id, soul_name) = self.approval_soul_identity(sid);
+        Ok(crate::governance::pending_approvals_with_router_for_soul(
             &events,
             &self.owner_actor,
             &crate::governance::build_valve_config(&eff_cfg),
             mac_key,
             Some(self.handle.router()),
             &b2p,
+            &soul_id,
+            &soul_name,
         ))
     }
 
@@ -1156,19 +1186,25 @@ impl GatewayOwner {
             .map_err(|e| AdminError::server(e.to_string()))?;
             let mac_key = crate::secrets::resolve_approval_mac_key(&secrets);
             let b2p = self.body_to_plugin_map();
-            cache.entries = crate::governance::pending_approvals_with_router(
+            let (soul_id, soul_name) = self.approval_soul_identity(crate::souls::DEFAULT_SOUL_ID);
+            cache.entries = crate::governance::pending_approvals_with_router_for_soul(
                 &events,
                 &self.owner_actor,
                 &crate::governance::build_valve_config(&cfg),
                 mac_key,
                 Some(self.handle.router()),
                 &b2p,
+                &soul_id,
+                &soul_name,
             );
             cache.last_id = events.last().map(|e| e.id);
         } else if !cache.entries.is_empty() {
             let b2p = self.body_to_plugin_map();
             let router = self.handle.router();
+            let (soul_id, soul_name) = self.approval_soul_identity(crate::souls::DEFAULT_SOUL_ID);
             for entry in &mut cache.entries {
+                entry.soul_id.clone_from(&soul_id);
+                entry.soul_name.clone_from(&soul_name);
                 if let Some(place) = entry.places.first() {
                     entry.origin =
                         crate::governance::resolve_place_plugin(place, Some(router), &b2p, None);

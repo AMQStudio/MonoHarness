@@ -24,8 +24,8 @@ pub use activity::{
 };
 pub use approvals::{
     PendingApprovalEntry, build_valve_config, build_valve_snapshot, canonical_h_act_details,
-    owner_actor_from_cfg, pending_approvals, pending_approvals_with_router, plugin_for_place,
-    resolve_place_plugin,
+    extract_human_prompt, owner_actor_from_cfg, pending_approvals, pending_approvals_with_router,
+    pending_approvals_with_router_for_soul, plugin_for_place, resolve_place_plugin,
 };
 pub use events::{
     EventFilter, EventRow, ExplainDecision, ReplaySummary, TraceIndex, event_summary,

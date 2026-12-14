@@ -17,10 +17,10 @@ use monoharness_reason::{
     EMBEDDING_GEMMA_2_CTX_TOKENS, EMBEDDING_GEMMA_2_DIM, EMBEDDING_GEMMA_2_VER,
     EMBEDDING_GEMMA_300M_VER, EmbedError, EmbedInput, Embedder, EmbeddingGemma2Config,
     EmbeddingGemma2Embedder, EmbeddingGemma300mConfig, EmbeddingGemma300mEmbedder,
-    GenerateContentModelConfig, GenerateContentModelProvider, HashEmbedder,
-    InMemoryAttachmentStore, InfoGapClassifier, ModelOutput, ModelProvider, ModelRequest,
-    MotivationLevel, NoneEmbedder, OpenAiModelConfig, OpenAiModelProvider, ParseOptions,
-    ProcedureCatalogItem, ProviderFailureClass, ProviderSecrets, ScriptedEmbedder,
+    GenerateContentModelConfig, GenerateContentModelProvider, HUMAN_PROMPT_PAYLOAD_KEY,
+    HashEmbedder, InMemoryAttachmentStore, InfoGapClassifier, ModelOutput, ModelProvider,
+    ModelRequest, MotivationLevel, NoneEmbedder, OpenAiModelConfig, OpenAiModelProvider,
+    ParseOptions, ProcedureCatalogItem, ProviderFailureClass, ProviderSecrets, ScriptedEmbedder,
     ScriptedModelProvider, ScriptedReply, SecretError, SecretString, TaskPrefix,
     ToolSelectionBudget, decode_rubric, is_l2_normalized, parse_thought_output,
     parse_thought_output_with_options, partitioned_cosine, resolve_authorized_attachment,
@@ -552,6 +552,112 @@ fn act_people_strips_exact_place_ids_while_keeping_actors() {
         }
         other => panic!("expected Act, got {other:?}"),
     }
+}
+
+fn act_payload_bytes(parsed: &monoharness_reason::ParsedModelActs) -> Vec<u8> {
+    match &parsed.acts[0] {
+        ThoughtAct::Act { payload, .. } => payload.as_bytes().to_vec(),
+        other => panic!("expected Act, got {other:?}"),
+    }
+}
+
+#[test]
+fn human_prompt_embeds_into_json_object_payload_for_approvals() {
+    let raw = json!({
+        "acts": [{
+            "act": "act",
+            "capability_id": "workspace.write",
+            "places": ["room:1"],
+            "people": [],
+            "payload": "{\"path\":\"notes.md\",\"content\":\"hi\"}",
+            "motivation": 4,
+            "confidence_0_20": 18,
+            "used_ids": [],
+            "human_prompt": "May I write the summary to notes.md?"
+        }]
+    })
+    .to_string();
+    let parsed = parse_thought_output(&raw).expect("parse act with human_prompt");
+    let payload: Value =
+        serde_json::from_slice(&act_payload_bytes(&parsed)).expect("payload stays JSON");
+    assert_eq!(
+        payload[HUMAN_PROMPT_PAYLOAD_KEY],
+        json!("May I write the summary to notes.md?")
+    );
+    assert_eq!(payload["path"], json!("notes.md"));
+    assert_eq!(payload["content"], json!("hi"));
+}
+
+#[test]
+fn act_without_human_prompt_parses_with_payload_unchanged() {
+    for extra in [json!({}), json!({ "human_prompt": null })] {
+        let mut act = json!({
+            "act": "act",
+            "capability_id": "workspace.write",
+            "places": ["room:1"],
+            "people": [],
+            "payload": "{\"path\":\"notes.md\"}",
+            "motivation": 4,
+            "confidence_0_20": 18,
+            "used_ids": []
+        });
+        act.as_object_mut()
+            .expect("act object")
+            .extend(extra.as_object().expect("extra object").clone());
+        let parsed = parse_thought_output(&json!({ "acts": [act] }).to_string())
+            .expect("parse act without human_prompt");
+        assert_eq!(
+            act_payload_bytes(&parsed),
+            b"{\"path\":\"notes.md\"}",
+            "absent/null human_prompt must not alter the payload"
+        );
+    }
+}
+
+#[test]
+fn human_prompt_never_corrupts_plain_text_payload() {
+    let raw = json!({
+        "acts": [{
+            "act": "act",
+            "capability_id": "chat.speak",
+            "places": ["room:1"],
+            "people": [],
+            "payload": "hello there",
+            "motivation": 4,
+            "confidence_0_20": 18,
+            "used_ids": [],
+            "human_prompt": "May I reply?"
+        }]
+    })
+    .to_string();
+    let parsed = parse_thought_output(&raw).expect("parse chat act");
+    assert_eq!(act_payload_bytes(&parsed), b"hello there");
+}
+
+#[test]
+fn strict_thought_batch_schema_advertises_human_prompt_for_act() {
+    let schema = strict_thought_batch_schema();
+    let validator = jsonschema::validator_for(&schema).expect("valid batch schema");
+    let batch = json!({
+        "protocol_version": {"major": 1, "minor": 0},
+        "acts": [{
+            "act": "act",
+            "capability_id": "workspace.write",
+            "places": ["room:1"],
+            "people": [],
+            "payload": [123, 125],
+            "motivation": 4,
+            "confidence_0_20": 18,
+            "used_ids": [],
+            "expected": null,
+            "domain": null,
+            "human_prompt": "May I write the summary to notes.md?"
+        }]
+    });
+    assert!(
+        validator.is_valid(&batch),
+        "strict schema must accept human_prompt on act variants"
+    );
 }
 
 #[test]
