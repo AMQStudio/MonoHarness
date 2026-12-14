@@ -163,4 +163,10 @@ export const id: Dictionary = {
   suggestionPlan: "Bantu saya menyusun rencana hari ini",
   suggestionCode: "Tampilkan halaman HTML kecil sebagai artifact",
   suggestionTool: "Jalankan alat dan tampilkan tanda terimanya",
+  toggleSessions: "Tampilkan sesi",
+  globalScopeHint: "Cakupan global berlaku untuk semua jiwa. Pilih jiwa tertentu di atas untuk mengubah identitasnya.",
+  loadModels: "Muat model",
+  useModel: "Pakai",
+  fromTime: "Dari",
+  toTime: "Sampai",
 };

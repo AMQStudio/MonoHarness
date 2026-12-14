@@ -1,4 +1,4 @@
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import { CheckCircle2, XCircle } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { DICTS } from "../i18n";
@@ -75,7 +75,7 @@ export function ScopedSettings({
 
   return (
     <Modal open={open} onClose={close} title={t.settings} wide>
-      <div className="px-5 pt-4">
+      <div className="px-[21px] pt-[13px]">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm font-medium text-fg2">{t.scopeLabel}</span>
           <div className="flex flex-wrap gap-1 rounded-full border border-border bg-surface2 p-1" role="tablist" aria-label={t.scopeLabel}>
@@ -95,7 +95,7 @@ export function ScopedSettings({
               role="tab"
               aria-selected={tab === x.id}
               onClick={() => setSettings(true, scope, x.id)}
-              className={cn("relative shrink-0 px-3 py-2 text-sm font-medium", tab === x.id ? "text-fg" : "text-mutedfg hover:text-fg")}
+              className={cn("relative shrink-0 px-2.5 py-2 text-[13px] font-medium", tab === x.id ? "text-fg" : "text-mutedfg hover:text-fg")}
             >
               {tab === x.id ? (
                 <motion.span layoutId="settings-tab-indicator" className="absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-accent" transition={springSnappy} />
@@ -106,7 +106,9 @@ export function ScopedSettings({
         </div>
       </div>
 
-      <div className="px-5 py-4">
+      <div className="px-[21px] py-[21px]">
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div key={tab} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.18 }}>
         {tab === "appearance" ? <AppearanceTab /> : null}
         {tab === "soul" ? <SoulTab soulId={soulId} soulName={scopedSoul?.name} /> : null}
         {tab === "model" ? <ModelTab soulId={soulId} /> : null}
@@ -119,6 +121,8 @@ export function ScopedSettings({
             onError={(m) => toast("err", m)}
           />
         ) : null}
+          </motion.div>
+        </AnimatePresence>
       </div>
     </Modal>
   );
@@ -218,6 +222,9 @@ function SoulTab({ soulId, soulName }: { soulId?: string; soulName?: string }) {
 
   return (
     <div className="space-y-4">
+      {!soul ? (
+        <p className="rounded-xl border border-border bg-surface2/60 px-3 py-2.5 text-sm text-fg2">{t.globalScopeHint}</p>
+      ) : null}
       <Field label={t.displayName}>
         <Input value={name} onChange={(e) => setName(e.target.value)} disabled={!soul} />
       </Field>
@@ -266,7 +273,7 @@ function ModelTab({ soulId }: { soulId?: string }) {
   const [providerId, setProviderId] = useState("");
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("medium");
-  const [routing, setRouting] = useState("");
+  const [routing, setRouting] = useState<Record<string, string>>({});
   const [fallbacks, setFallbacks] = useState("");
   const [breaker, setBreaker] = useState("5");
   const [cooldown, setCooldown] = useState("60");
@@ -277,7 +284,7 @@ function ModelTab({ soulId }: { soulId?: string }) {
     setProviderId(prov || providers[0]?.id || "");
     setModel(typeof config.model === "string" ? config.model : "");
     setEffort(typeof config.effort === "string" ? config.effort : "medium");
-    setRouting(typeof config.purpose_routing === "string" ? config.purpose_routing : "");
+    setRouting((() => { const r = config.purpose_routing; if (r && typeof r === "object") return r as Record<string, string>; if (typeof r === "string" && r) return { chat: r }; return {}; })());
     setFallbacks(Array.isArray(config.fallback_targets) ? (config.fallback_targets as unknown[]).join("\n") : "");
     setBreaker(String(config.circuit_breaker_threshold ?? "5"));
     setCooldown(String(config.circuit_breaker_cooldown_s ?? "60"));
@@ -291,7 +298,7 @@ function ModelTab({ soulId }: { soulId?: string }) {
       provider: providerId,
       model,
       effort,
-      purpose_routing: routing,
+      purpose_routing: Object.fromEntries(Object.entries(routing).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v)),
       fallback_targets: fallbacks.split("\n").map((x) => x.trim()).filter(Boolean),
       circuit_breaker_threshold: Number(breaker) || 5,
       circuit_breaker_cooldown_s: Number(cooldown) || 60,
@@ -328,8 +335,21 @@ function ModelTab({ soulId }: { soulId?: string }) {
           <Input type="number" min={0} value={cooldown} onChange={(e) => setCooldown(e.target.value)} />
         </Field>
       </div>
-      <Field label={t.purposeRouting} hint="chat=… reasoning=…">
-        <Textarea value={routing} onChange={(e) => setRouting(e.target.value)} rows={2} className="font-mono text-xs" />
+      <Field label={t.purposeRouting} hint="provider/model">
+        <div className="space-y-2">
+          {["chat", "reasoning", "vision", "embedding"].map((purpose) => (
+            <div key={purpose} className="flex items-center gap-2">
+              <span className="w-24 shrink-0 font-mono text-xs text-fg2">{purpose}</span>
+              <Input
+                value={routing[purpose] ?? ""}
+                onChange={(e) => setRouting((prev) => ({ ...prev, [purpose]: e.target.value }))}
+                placeholder="provider/model"
+                className="font-mono text-xs"
+                aria-label={`${t.purposeRouting}: ${purpose}`}
+              />
+            </div>
+          ))}
+        </div>
       </Field>
       <Field label={t.fallbackTargets}>
         <Textarea value={fallbacks} onChange={(e) => setFallbacks(e.target.value)} rows={3} className="font-mono text-xs" placeholder={"provider/model\nprovider/model"} />
@@ -348,6 +368,8 @@ function ValveTab({ soulId }: { soulId?: string }) {
   const { config, save } = useConfig(soulId);
   const [tiers, setTiers] = useState<Record<string, string>>({ R0: "allow", R1: "allow", R2: "ask", R3: "ask" });
   const [quiet, setQuiet] = useState("");
+  const [qStart, setQStart] = useState("22:00");
+  const [qEnd, setQEnd] = useState("07:00");
   const [chain, setChain] = useState("3");
 
   useEffect(() => {
@@ -356,6 +378,8 @@ function ValveTab({ soulId }: { soulId?: string }) {
       R2: String(config.hitl_r2 ?? "ask"), R3: String(config.hitl_r3 ?? "ask"),
     });
     setQuiet(typeof config.quiet_hours === "string" ? config.quiet_hours : "");
+    const qm = typeof config.quiet_hours === "string" ? config.quiet_hours.match(/^(d{2}:d{2})-(d{2}:d{2})$/) : null;
+    if (qm) { setQStart(qm[1]); setQEnd(qm[2]); }
     setChain(String(config.chain_brake_max_depth ?? "3"));
   }, [config]);
 
@@ -388,7 +412,16 @@ function ValveTab({ soulId }: { soulId?: string }) {
         </div>
       ))}
       <Field label={t.quietHours} hint={t.quietHoursHint}>
-        <Input value={quiet} onChange={(e) => setQuiet(e.target.value)} placeholder="22:00-07:00" className="font-mono text-xs" />
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex items-center gap-1.5 text-xs text-mutedfg">
+            {t.fromTime}
+            <Input type="time" value={qStart} aria-label={t.fromTime} onChange={(e) => { setQStart(e.target.value); setQuiet(e.target.value ? `${e.target.value}-${qEnd}` : ""); }} className="w-32 font-mono text-xs" />
+          </label>
+          <label className="flex items-center gap-1.5 text-xs text-mutedfg">
+            {t.toTime}
+            <Input type="time" value={qEnd} aria-label={t.toTime} onChange={(e) => { setQEnd(e.target.value); setQuiet(e.target.value ? `${qStart}-${e.target.value}` : ""); }} className="w-32 font-mono text-xs" />
+          </label>
+        </div>
       </Field>
       <Field label={t.chainBrakes}>
         <Input type="number" min={0} max={10} value={chain} onChange={(e) => setChain(e.target.value)} />
@@ -408,6 +441,7 @@ function RbacTab({ soulId }: { soulId?: string }) {
     return caps;
   }, [plugins]);
 
+  const [rbacFilter, setRbacFilter] = useState("");
   async function toggle(cap: string, allow: boolean) {
     await save({ [`rbac_${cap}`]: allow ? "allow" : "deny" });
   }
@@ -415,6 +449,7 @@ function RbacTab({ soulId }: { soulId?: string }) {
   return (
     <div className="space-y-2">
       <p className="text-sm text-mutedfg">{t.installedOnly}</p>
+      <Input value={rbacFilter} onChange={(e) => setRbacFilter(e.target.value)} placeholder={t.search} aria-label={t.capability} />
       <div className="overflow-hidden rounded-xl border border-border">
         <table className="w-full text-sm">
           <thead>
@@ -424,7 +459,7 @@ function RbacTab({ soulId }: { soulId?: string }) {
             </tr>
           </thead>
           <tbody>
-            {capabilities.map((cap) => {
+            {capabilities.filter((cap) => cap.toLowerCase().includes(rbacFilter.trim().toLowerCase())).map((cap) => {
               const allowed = String(config[`rbac_${cap}`] ?? "allow") !== "deny";
               return (
                 <tr key={cap} className="border-t border-border">
@@ -464,8 +499,17 @@ function ProvidersTab() {
   const loadProviders = useStore((s) => s.loadProviders);
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [results, setResults] = useState<Record<string, "ok" | "fail" | "testing">>({});
+  const [fetchedModels, setFetchedModels] = useState<Record<string, string[]>>({});
+  const setComposerModel = useStore((s) => s.setComposerModel);
 
   useEffect(() => { void loadProviders(); }, [loadProviders]);
+
+  async function loadModels(id: string) {
+    try {
+      const models = await api.listProviderModels(id);
+      setFetchedModels((prev) => ({ ...prev, [id]: models.map((m) => m.id) }));
+    } catch (e) { toast("err", e instanceof Error ? e.message : t.errorGeneric); }
+  }
 
   async function test(id: string) {
     setResults((r) => ({ ...r, [id]: "testing" }));
@@ -520,9 +564,15 @@ function ProvidersTab() {
               {results[p.id] === "testing" ? t.setupTesting : t.testConnection}
             </Button>
           </div>
-          {p.models?.length ? (
-            <p className="mt-2 truncate font-mono text-[11px] text-mutedfg">{p.models.map((m) => m.id).join(" · ")}</p>
-          ) : null}
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            <Button size="xs" variant="outline" onClick={() => void loadModels(p.id)}>{t.loadModels}</Button>
+            {(fetchedModels[p.id] ?? p.models?.map((m) => m.id) ?? []).map((mid) => (
+              <span key={mid} className="inline-flex items-center gap-1 rounded-full border border-border bg-surface2 px-2 py-0.5 font-mono text-[11px] text-fg2">
+                {mid}
+                <button type="button" className="font-sans font-medium text-fg hover:underline" onClick={() => { setComposerModel(mid); toast("ok", `${t.useModel}: ${mid}`); }}>{t.useModel}</button>
+              </span>
+            ))}
+          </div>
         </div>
       ))}
     </div>
@@ -539,6 +589,7 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
   const { save } = useConfig(undefined);
   const [repo, setRepo] = useState("");
   const [tomls, setTomls] = useState<Record<string, string>>({});
+  const [tomlOpen, setTomlOpen] = useState<Record<string, boolean>>({});
   const [pairFor, setPairFor] = useState<string | null>(null);
   const [pairText, setPairText] = useState("");
   const [paired, setPaired] = useState(false);
@@ -600,7 +651,8 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
                 </span>
               </div>
               <div className="mt-2.5 space-y-1.5">
-                <label htmlFor={`toml-${p.id}`} className="text-xs font-medium text-fg2">{t.configToml}</label>
+                <button type="button" aria-expanded={!!tomlOpen[p.id]} onClick={() => setTomlOpen((prev) => ({ ...prev, [p.id]: !prev[p.id] }))} className="text-xs font-medium text-fg2 hover:text-fg">{t.configToml} {tomlOpen[p.id] ? "▾" : "▸"}</button>
+                {tomlOpen[p.id] ? (<>
                 <Textarea
                   id={`toml-${p.id}`}
                   rows={3}
@@ -616,6 +668,7 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
                 >
                   {t.save}
                 </Button>
+                </>) : null}
               </div>
             </div>
           ))}
@@ -665,7 +718,7 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
           <Button size="sm" disabled={!repo.trim()} onClick={() => { void install({ repo: repo.trim() }); setRepo(""); }}>{t.install}</Button>
         </div>
         <p className="mt-1 text-xs text-mutedfg">{t.customRepo}</p>
-        <Button size="sm" variant="outline" className="mt-3" onClick={() => toast("ok", t.updatesOk)}>{t.checkUpdates}</Button>
+        <Button size="sm" variant="outline" className="mt-3" onClick={() => { void loadPlugins().then(() => toast("ok", t.updatesOk)); }}>{t.checkUpdates}</Button>
       </section>
     </div>
   );

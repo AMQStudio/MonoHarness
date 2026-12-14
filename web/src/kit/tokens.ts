@@ -30,3 +30,21 @@ export const BRAND_RULES = {
   flatSymbolBelowPx: 32,
   lockupMinWidthPx: 96,
 } as const;
+
+/**
+ * Golden-ratio (φ = 1.618) layout proportions — applied loosely per NN/g
+ * guidance ("focus on creating a basic grid based on the ratio"):
+ * - Macro spacing follows the Fibonacci/φ scale 4 · 8 · 13 · 21 · 34 · 55
+ *   (section gaps, page insets); micro spacing stays on a 4pt grid.
+ * - Content column : sidebar ≈ φ² : 1  (768 : 288 ≈ 2.67 ≈ φ² = 2.618).
+ * - Type step: heading ≈ body × φ (15px → ~24px); reading line-height φ (1.618).
+ * - Artifact pane default width = content column / φ (768 / 1.618 ≈ 475).
+ */
+export const GOLDEN = {
+  phi: 1.618,
+  spacing: [4, 8, 13, 21, 34, 55],
+  contentColumnPx: 768,
+  sidebarWidthPx: 288,
+  artifactPanePx: 475,
+  readingLineHeight: 1.618,
+} as const;

@@ -148,7 +148,7 @@ const MessageItem: FC = () => {
         className="flex w-full justify-end px-4 py-2"
       >
         <div className="max-w-[85%] sm:max-w-[75%]">
-          <div className="inline-block rounded-3xl bg-surface2 px-4 py-2.5 text-[15px] leading-relaxed text-fg">
+          <div className="inline-block rounded-3xl border border-border bg-surface2 px-4 py-2.5 text-[15px] leading-relaxed text-fg">
             <MessagePrimitive.Parts components={{ Text: UserText }} />
           </div>
           {atts.length > 0 ? (
@@ -351,10 +351,10 @@ export function Chat() {
       <ActionsCtx.Provider value={actions}>
         <main className="flex min-w-0 flex-1 flex-col bg-canvas" aria-label={activeSoul?.name ?? "Mono"}>
           <div className="flex items-center gap-2 border-b border-border bg-canvas px-3 py-2.5">
-            <Button variant="ghost" size="icon" className="sm:hidden" aria-label="Menu" onClick={() => setMobileSidebarOpen(true)}>
+            <Button variant="ghost" size="icon" className="min-h-11 min-w-11 sm:hidden" aria-label="Menu" onClick={() => setMobileSidebarOpen(true)}>
               <Menu className="size-5" />
             </Button>
-            <BrandSymbol size={24} className="sm:hidden" />
+            <BrandSymbol size={24} className={cn("sm:hidden", isStreaming && "animate-pulse")} />
             <span className="min-w-0 flex-1 truncate text-sm font-semibold text-fg">{activeSoul?.name ?? "Mono"}</span>
             <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-mutedfg" title={gatewayOnline ? t.gatewayOnline : t.gatewayOffline}>
               <span className={cn("size-1.5 rounded-full", gatewayOnline ? "bg-ok" : "bg-silver")} />
@@ -375,7 +375,7 @@ export function Chat() {
                 className="thin-scroll min-h-0 flex-1 overflow-y-auto"
               >
                 {messages.length === 0 ? (
-                  <div className="mx-auto flex max-w-xl flex-col items-center px-4 pt-16 text-center sm:pt-24">
+                  <div className="mx-auto flex max-w-xl flex-col items-center px-4 pt-[55px] text-center sm:pt-[89px]">
                     <motion.div
                       initial={{ opacity: 0, y: 10, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }}
                       transition={{ type: "spring", stiffness: 260, damping: 26 }}
@@ -400,7 +400,7 @@ export function Chat() {
                           key={sug}
                           type="button"
                           onClick={() => void sendMessage(sug)}
-                          className="rounded-full border border-border bg-surface px-3 py-1.5 text-sm text-fg2 shadow-sm transition-colors hover:bg-surface2 hover:text-fg"
+                          className="rounded-full border border-border bg-surface px-3 py-1.5 text-sm text-fg2 shadow-sm transition-all hover:-translate-y-0.5 hover:bg-surface2 hover:text-fg"
                         >
                           {sug}
                         </button>
@@ -408,7 +408,7 @@ export function Chat() {
                     </div>
                   </div>
                 ) : (
-                  <div className="mx-auto w-full max-w-3xl py-6">
+                  <div className="mx-auto w-full max-w-3xl py-[21px]">
                     <ThreadPrimitive.Messages components={{ Message: MessageItem }} />
                   </div>
                 )}
@@ -428,7 +428,7 @@ export function Chat() {
                 ) : null}
               </AnimatePresence>
 
-              <div className="shrink-0 px-3 pt-2 pb-3 sm:px-4 sm:pb-4">
+              <div className="shrink-0 px-3 pt-[13px] pb-[21px] sm:px-4">
                 <div
                   className={cn("mx-auto w-full max-w-3xl", dragOver && "outline-2 outline-dashed outline-silver rounded-[28px]")}
                   onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
@@ -490,7 +490,7 @@ export function Chat() {
                         </ComposerPrimitive.Cancel>
                       ) : (
                         <ComposerPrimitive.Send asChild>
-                          <Button type="submit" size="icon" aria-label={t.send} title={t.send} className="rounded-full">
+                          <Button type="submit" size="icon" aria-label={t.send} title={t.send} className="rounded-full transition-transform active:scale-90">
                             <ArrowUp className="size-4" />
                           </Button>
                         </ComposerPrimitive.Send>

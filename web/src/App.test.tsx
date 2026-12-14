@@ -59,6 +59,30 @@ describe("multi-bot sidebar", () => {
     expect(screen.queryByRole("button", { name: /Delete bot: Mono/i })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Delete bot: Sushi/i })).toBeInTheDocument();
   });
+
+  it("expands/collapses only the clicked soul, never the other one", async () => {
+    renderApp();
+    await screen.findByText("Welcome");
+    expect(screen.getByText("Dinner ideas")).toBeInTheDocument();
+    // Collapse Mono via its own chevron: only Mono's sessions hide.
+    fireEvent.click(screen.getByRole("button", { name: /Toggle sessions: Mono/ }));
+    await waitFor(() => {
+      expect(screen.queryByText("Welcome")).not.toBeInTheDocument();
+    });
+    expect(screen.getByText("Dinner ideas")).toBeInTheDocument();
+    // Collapse Sushi: only Sushi's sessions hide, Mono stays collapsed.
+    fireEvent.click(screen.getByRole("button", { name: /Toggle sessions: Sushi/ }));
+    await waitFor(
+      () => {
+        expect(screen.queryByText("Dinner ideas")).not.toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+    // Re-expand Mono: only Mono returns.
+    fireEvent.click(screen.getByRole("button", { name: /Toggle sessions: Mono/ }));
+    expect(await screen.findByText("Welcome")).toBeInTheDocument();
+    expect(screen.queryByText("Dinner ideas")).not.toBeInTheDocument();
+  });
 });
 
 describe("i18n EN/ID", () => {
