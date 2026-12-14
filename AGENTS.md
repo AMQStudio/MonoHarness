@@ -9,13 +9,13 @@ refactors.
 - `openspec list`
 - `openspec validate <change-name> --strict`
 - `openspec archive <change-name>`
-- Domain index: `openspec/specs/INDEX.md` (maps all 54 specs into 7 canonical domains)
+- Domain index: `openspec/specs/INDEX.md` (maps all 73 specs into 8 canonical domains)
 - Official docs & AI knowledge portal: `https://docs.amqs.net` (`/llms.txt`, `/mcp`, `/architecture.json`, `/file-map.json`)
 
 ## Workspace Boundaries
 
-- **Runtime core crates**: `crates/{protocol,core,store,valve,reason,gateway,cli}`. Keep runtime changes minimal and strictly within these crates.
-- **Interactive UI**: `crates/tui` (terminal operator interface consuming Gateway admin socket / Waist-2 body).
+- **Runtime core crates**: `crates/{protocol,core,store,valve,reason,gateway,web,cli}`. Keep runtime changes minimal and strictly within these crates.
+- **Interactive WebUI**: `crates/web` (localhost Axum HTTP/SSE server with embedded SPA) + `web/` (Vite + React 19 + `@assistant-ui/react` + `motion/react` + reusable `web/src/kit/` boundary, following `assets/Mono_Brand_Kit/` and `web/DESIGN.md`). Legacy `crates/tui` is archived outside this repository.
 - **Evaluation & conformance**: `crates/lab` and `crates/conformance` (ablation, dataset converters, black-box TCK; excluded from runtime dependency DAG).
 - **External plugins & SDKs**: Extracted to standalone `AMQStudio/mono-*` repositories (`mono-sdk`, `mono-telegram`, `mono-whatsapp`, `mono-workspace`, `mono-web-search`, `mono-mcp-bridge`). Do not re-add in-tree `plugins/` or `sdk/` directories here.
 

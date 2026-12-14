@@ -1,8 +1,8 @@
 # OpenSpec Domain Index
 
-This index organizes all **72** active specifications under `openspec/specs/` into **8 canonical domains**.
+This index organizes all **73** active specifications under `openspec/specs/` into **8 canonical domains**.
 
-**Total specs indexed:** `5 + 5 + 13 + 6 + 7 + 27 + 6 + 3 = 72`
+**Total specs indexed:** `5 + 5 + 13 + 6 + 7 + 28 + 6 + 3 = 73`
 
 ---
 
@@ -62,9 +62,10 @@ Capability plugin ports, standalone plugin repositories, official & online plugi
 - [`online-plugin-marketplace`](online-plugin-marketplace/spec.md)
 - [`standalone-plugin-repositories`](standalone-plugin-repositories/spec.md)
 
-## 6. `cli-and-tui` (27)
-Interactive CLI, plugin lifecycle UX, OS background service management (`mono service`), and the full interactive terminal UI (`interactive-tui` + 23 `tui-*` specifications).
+## 6. `cli-and-tui` (28)
+WebUI-first localhost server & embedded SPA (`webui-first`), interactive CLI, plugin lifecycle UX, split Backend/WebUI OS background service management (`mono service`), and historical TUI specifications.
 
+- [`webui-first`](webui-first/spec.md)
 - [`cli`](cli/spec.md)
 - [`cli-plugin-lifecycle-and-ux`](cli-plugin-lifecycle-and-ux/spec.md)
 - [`cli-service-manager`](cli-service-manager/spec.md)
