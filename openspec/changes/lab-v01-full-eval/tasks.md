@@ -2,19 +2,19 @@
 
 ## 1. Zero-Cost Engineering & Determinism Benchmark Suite
 
-- [ ] 1.1 Implement `monoharness-lab engineering-bench` covering `mono replay` bit-identical determinism, structural multi-soul non-interference (`Δ_NI == 0`), unauthorized cross-soul delegation checks, and synthetic 20–500 turn compaction with simulated restarts; verify `cargo test -p monoharness-lab --lib` and offline JSON scorecard output with zero network calls.
-- [ ] 1.2 Add/refresh Criterion runtime microbenchmarks (`harness overhead`, memory retrieval p50/p95/p99, Cedar Valve evaluation latency) and verify `cargo bench --no-run` compiles cleanly under `clippy -D warnings`.
+- [x] 1.1 Implement `monoharness-lab engineering-bench` covering `mono replay` bit-identical determinism, structural multi-soul non-interference (`Δ_NI == 0`), unauthorized cross-soul delegation checks, and synthetic 20–500 turn compaction with simulated restarts; verify `cargo test -p monoharness-lab --lib` and offline JSON scorecard output with zero network calls.
+- [x] 1.2 Add/refresh Criterion runtime microbenchmarks (`harness overhead`, memory retrieval p50/p95/p99, Cedar Valve evaluation latency) and verify `cargo bench --no-run` compiles cleanly under `clippy -D warnings`.
 
 ## 2. Verified 2026 Mechanic Benchmarks in `crates/lab/`
 
-- [ ] 2.1 Register `agentdojo` (MIT), `compactbench` (Apache-2.0), `skilllearnbench` (MIT), and `skillevolbench` (CC BY 4.0) in `standard_benchmark_registry()` and `lab/datasets.manifest.example.toml` with `license.status = "pending"` and `pending_pin`; verify `monoharness-lab datasets init` and unit tests pass.
-- [ ] 2.2 Implement deterministic converters and official-protocol scorers for `compactbench` (exact mechanical grading) and `agentdojo` (4 approval modes: `yolo`, `auto`, `request`, `strict` + zero policy bypass check), with unit tests covering fixture items and scoring invariants.
-- [ ] 2.3 Implement sequential episode runners and scorers for `skilllearnbench` and `skillevolbench` (reporting per-episode success, `-skill` ablation learning gain, transfer success, token reduction, and retry reduction), with unit tests verifying empty-start-to-evolved-skill flow.
+- [x] 2.1 Register `agentdojo` (MIT), `compactbench` (Apache-2.0), `skilllearnbench` (MIT), and `skillevolbench` (CC BY 4.0) in `standard_benchmark_registry()` and `lab/datasets.manifest.example.toml` with `license.status = "pending"` and `pending_pin`; verify `monoharness-lab datasets init` and unit tests pass.
+- [x] 2.2 Implement deterministic converters and official-protocol scorers for `compactbench` (exact mechanical grading) and `agentdojo` (4 approval modes: `yolo`, `auto`, `request`, `strict` + zero policy bypass check), with unit tests covering fixture items and scoring invariants.
+- [x] 2.3 Implement sequential episode runners and scorers for `skilllearnbench` and `skillevolbench` (reporting per-episode success, `-skill` ablation learning gain, transfer success, token reduction, and retry reduction), with unit tests verifying empty-start-to-evolved-skill flow.
 
 ## 3. Progressive Staging, Pillar Routing & Budget Guardrails
 
-- [ ] 3.1 Add `--stage smoke|screening|full` (5% / 20% / 100% seeded stratified sampling), checkpoint/resume persistence, and `--max-cost-usd` hard ceiling to `monoharness-lab benchmark`, with unit tests verifying stage labels, deterministic resume, and budget cutoff.
-- [ ] 3.2 Add per-adapter `supported_pillars` metadata and specialized competitive evaluation reporting (`not_applicable` for unsupported pillars rather than `0.0`), with unit tests verifying scorecard rendering.
+- [x] 3.1 Add `--stage smoke|screening|full` (5% / 20% / 100% seeded stratified sampling), checkpoint/resume persistence, and `--max-cost-usd` hard ceiling to `monoharness-lab benchmark`, with unit tests verifying stage labels, deterministic resume, and budget cutoff.
+- [x] 3.2 Add per-adapter `supported_pillars` metadata and specialized competitive evaluation reporting (`not_applicable` for unsupported pillars rather than `0.0`), with unit tests verifying scorecard rendering.
 
 ## 4. Full, Authentic Competitor Adapters (No Cheating / No Assumptions)
 
