@@ -1,5 +1,5 @@
-//! `monoharness` CLI library implementing `tui`, `serve`, `log`, `replay`, `approvals`,
-//! `link`, `conformance`, `inspector`, `plugin`, `pair`, `secret`, `update`, and
+//! `monoharness` CLI library implementing `web`, `serve`, `log`, `replay`, `approvals`,
+//! `link`, `conformance`, `inspector`, `plugin`, `pair`, `secret`, `update`, `service`, and
 //! `export-learning` against `gateway`, `valve`, and `conformance`.
 
 #![forbid(unsafe_code)]
@@ -8,7 +8,7 @@ pub mod commands;
 mod common;
 
 use std::io::{IsTerminal, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use monoharness_conformance::ConformanceLevel;
@@ -34,8 +34,6 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Launch the interactive terminal chat TUI (explicit fallback; bare `monoharness` in a TTY launches the WebUI).
-    Tui(TuiArgs),
     /// Serve the localhost WebUI (also the default when running bare `monoharness` in a TTY).
     Web(WebArgs),
     /// Run a long-lived Gateway daemon connected to configured plugins (`[plugins.<id>]` / `[[bodies]]`).
@@ -94,11 +92,27 @@ pub enum ServicePlatformArg {
     Windows,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ServiceTargetArg {
+    /// 24/7 Gateway daemon (`monoharness serve --allow-empty`).
+    Backend,
+    /// Persistent WebUI service (`monoharness web --no-open --port <port>`).
+    Web,
+    /// Both the 24/7 Gateway daemon and the persistent WebUI service.
+    Both,
+}
+
 #[derive(Debug, Args)]
 pub struct ServiceArgs {
     /// Target service manager (`auto`, `systemd`, `openrc`, or `windows`).
     #[arg(long, value_enum, global = true, default_value_t = ServicePlatformArg::Auto)]
     pub platform: ServicePlatformArg,
+    /// Service target (`backend`, `web`, or `both`); prompts interactively on `install` if omitted in a TTY.
+    #[arg(long, value_enum, global = true)]
+    pub target: Option<ServiceTargetArg>,
+    /// Loopback port for the WebUI service when target is `web` or `both`.
+    #[arg(long, global = true, default_value_t = 3847)]
+    pub port: u16,
     /// Print planned files and commands without writing files or invoking service tools.
     #[arg(long, global = true)]
     pub dry_run: bool,
@@ -119,19 +133,6 @@ pub enum ServiceSubcommand {
     Status,
     /// Print the generated service definition to stdout with zero side effects.
     Print,
-}
-
-#[derive(Debug, Default, Args)]
-pub struct TuiArgs {
-    /// Optional data/store directory override for this session.
-    #[arg(long)]
-    pub data_dir: Option<PathBuf>,
-    /// Start directly in `/lab` simulation mode.
-    #[arg(long)]
-    pub lab: bool,
-    /// Auto-start configured enabled plugins on TUI launch.
-    #[arg(long)]
-    pub with_plugins: bool,
 }
 
 #[derive(Debug, Default, Args)]
@@ -662,12 +663,6 @@ pub struct CliOutcome {
     pub exit_code: u8,
 }
 
-/// Returns `true` only for the explicit `monoharness tui` invocation
-/// (bare `monoharness` in a TTY launches the WebUI instead).
-pub fn is_tui_invocation(cli: &Cli) -> bool {
-    matches!(cli.command, Some(Commands::Tui(_)))
-}
-
 /// Returns `true` when `cli` launches the WebUI: explicit `monoharness web`,
 /// or bare `monoharness` in an interactive TTY without `--json`.
 pub fn is_web_invocation(cli: &Cli) -> bool {
@@ -686,21 +681,9 @@ pub fn execute_cli(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> CliOut
     let res = match cli.command {
         None => {
             if json_mode || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
-                Err("interactive WebUI requires a TTY (without --json); pass a subcommand such as 'monoharness serve', 'monoharness web', or 'monoharness tui', or 'monoharness --help'".to_owned())
+                Err("interactive WebUI requires a TTY (without --json); pass a subcommand such as 'monoharness serve' or 'monoharness web', or 'monoharness --help'".to_owned())
             } else {
                 commands::web::cmd_web(config_opt, WebArgs::default(), out, err)
-            }
-        }
-        Some(Commands::Tui(args)) => {
-            if json_mode {
-                Err("--json is not supported with interactive TUI".to_owned())
-            } else {
-                monoharness_tui::run_tui(monoharness_tui::TuiLaunchOptions {
-                    config_path: config_opt.map(Path::to_path_buf),
-                    data_dir: args.data_dir,
-                    start_in_lab: args.lab,
-                    with_plugins: args.with_plugins,
-                })
             }
         }
         Some(Commands::Web(args)) => {

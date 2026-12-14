@@ -9,7 +9,6 @@ members = [
     "crates/gateway",
     "crates/lab",
     "crates/conformance",
-    "crates/tui",
     "crates/cli",
     "crates/web",
 ]
@@ -43,7 +42,6 @@ monoharness-core = { path = "crates/core" }
 monoharness-store = { path = "crates/store" }
 monoharness-reason = { path = "crates/reason" }
 monoharness-gateway = { path = "crates/gateway" }
-monoharness-tui = { path = "crates/tui" }
 monoharness-web = { path = "crates/web" }
 
 # Keep debug artifacts small on the 14 GiB / btrfs laptop: our own crates carry
