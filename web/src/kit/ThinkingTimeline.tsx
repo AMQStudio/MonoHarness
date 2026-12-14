@@ -93,7 +93,7 @@ export const ThinkingTimeline = memo(function ThinkingTimeline({
     if (!running && !userToggled.current) setOpen(false);
   }, [running]);
 
-  const parsedStart = message.started_at ? Date.parse(message.started_at) : NaN;
+  const parsedStart = message.started_at ? Date.parse(message.started_at) : Number.NaN;
   const startMs = Number.isFinite(parsedStart) ? parsedStart : mountStart.current;
   const elapsedSec = running
     ? Math.max(0, Math.floor((now - startMs) / 1000))
