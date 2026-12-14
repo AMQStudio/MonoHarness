@@ -2,7 +2,7 @@
 name = "monoagens-lab-adapters"
 version = "0.1.0"
 description = "Out-of-process stdio NDJSON baseline adapters for MonoAgens Lab (pinned to Context7 latest stable SDK contracts)"
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.14"
 dependencies = [
     "mem0ai>=2.2.1",
     "faiss-cpu>=1.16",
@@ -10,7 +10,7 @@ dependencies = [
     "langgraph>=0.3.0",
     "langmem>=0.0.1",
     "graphiti-core[falkordblite]>=0.29.3",
-    "hermes-agent>=0.1.0",
+    "hermes-agent @ git+https://github.com/NousResearch/hermes-agent.git@v1.0.3",
     "torch>=2.0",
     "transformers>=4.40",
 ]
