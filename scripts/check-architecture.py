@@ -72,7 +72,7 @@ ALLOWED_UNSAFE_FILES = {
     "crates/gateway/src/supervisor.rs",
 }
 
-FORBIDDEN_UNSAFE_RE = re.compile(r"(^\s*#\[allow\(unsafe_code\)\]|\bunsafe\s*\{|\bunsafe\s+fn\b|\bunsafe\s+impl\b|\bunsafe\s+trait\b)")
+FORBIDDEN_UNSAFE_RE = re.compile(r"(?:(?:^\s*#\[allow\(unsafe_code\)\])|(?:\bunsafe\s*\{)|(?:\bunsafe\s+fn\b)|(?:\bunsafe\s+impl\b)|(?:\bunsafe\s+trait\b))")
 
 DOC_FILES_TO_CHECK = [
     "README.md",

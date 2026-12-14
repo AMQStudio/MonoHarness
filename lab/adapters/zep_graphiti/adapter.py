@@ -15,6 +15,7 @@ import asyncio
 import datetime
 import os
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from common import MemoryProtocol, run_ndjson_loop
@@ -86,7 +87,9 @@ class GraphitiAdapter(MemoryProtocol):
             raise RuntimeError(GRAPHITI_IMPORT_ERR or "graphiti unavailable")
         import redislite
 
-        db_path = os.path.join(self.state_dir or "/tmp", "falkor.rdb")
+        if not self.state_dir:
+            self.state_dir = tempfile.mkdtemp(prefix="zep-graphiti-")
+        db_path = os.path.join(self.state_dir, "falkor.rdb")
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
         self._db = redislite.AsyncFalkorDB(dbfilename=db_path)
         driver = FalkorDriver(falkor_db=self._db)

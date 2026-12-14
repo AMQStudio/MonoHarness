@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 from typing import Any, Dict, List
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -37,7 +38,9 @@ class Mem0Adapter(MemoryProtocol):
     def configure(self) -> None:
         if Mem0Memory is None:
             raise RuntimeError(MEM0_IMPORT_ERR or "mem0 unavailable")
-        faiss_path = os.path.join(self.state_dir or "/tmp", "mem0-faiss")
+        if not self.state_dir:
+            self.state_dir = tempfile.mkdtemp(prefix="mem0-")
+        faiss_path = os.path.join(self.state_dir, "mem0-faiss")
         os.makedirs(faiss_path, exist_ok=True)
         self.client = Mem0Memory.from_config(
             {
