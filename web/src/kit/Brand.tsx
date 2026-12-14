@@ -25,7 +25,7 @@ export function BrandLockup({ width = 120, className }: { width?: number; classN
       alt="MonoHarness"
       width={w}
       className={className}
-      style={{ width: w, height: "auto", display: "block" }}
+      style={{ width: w, height: "auto" }}
       draggable={false}
     />
   );
@@ -45,7 +45,7 @@ export function BrandSymbol({ size = 40, className }: { size?: number; className
       width={size}
       height={size}
       className={className}
-      style={{ width: size, height: size, display: "block" }}
+      style={{ width: size, height: size }}
       draggable={false}
     />
   );
@@ -56,5 +56,5 @@ export function BrandSymbolForTheme({ size = 40, dark, className }: { size?: num
   const src = flat
     ? dark ? "/brand/mono-symbol-flat-on-dark.svg" : "/brand/mono-symbol-flat-on-light.svg"
     : dark ? "/brand/mono-symbol-gradient-on-dark.svg" : "/brand/mono-symbol-gradient-on-light.svg";
-  return <img src={src} alt="" aria-hidden="true" width={size} height={size} className={className} style={{ width: size, height: size, display: "block" }} draggable={false} />;
+  return <img src={src} alt="" aria-hidden="true" width={size} height={size} className={className} style={{ width: size, height: size }} draggable={false} />;
 }

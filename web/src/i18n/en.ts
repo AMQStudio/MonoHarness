@@ -161,6 +161,12 @@ export const en = {
   suggestionPlan: "Help me plan my day",
   suggestionCode: "Show me a small HTML page as an artifact",
   suggestionTool: "Run a tool and show the receipt",
+  toggleSessions: "Toggle sessions",
+  globalScopeHint: "Global scope applies to all souls. Pick a specific soul above to edit its identity.",
+  loadModels: "Load models",
+  useModel: "Use",
+  fromTime: "From",
+  toTime: "To",
 } as const;
 
 export type Dictionary = { [K in keyof typeof en]: string };

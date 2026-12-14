@@ -45,7 +45,7 @@ export function ArtifactSplitPane() {
 
   const [viewingVersion, setViewingVersion] = useState<number | null>(null);
   const [tab, setTab] = useState<"preview" | "code">("preview");
-  const [width, setWidth] = useState(440);
+  const [width, setWidth] = useState(475);
   const [reviseText, setReviseText] = useState("");
   const dragRef = useRef<{ startX: number; startW: number } | null>(null);
 

@@ -29,7 +29,7 @@ export { Skeleton } from "./ui/skeleton";
 
 export { MarkdownText } from "./assistant-ui/markdown-text";
 
-export { BRAND, BRAND_ASSETS, BRAND_RULES } from "./tokens";
+export { BRAND, BRAND_ASSETS, BRAND_RULES, GOLDEN } from "./tokens";
 export { MOTION, springSoft, springSnappy, easeCalm } from "./motion";
 
 export { en, id, DICTS, resolveLocaleSetting, detectLocale, type Dictionary } from "../i18n";

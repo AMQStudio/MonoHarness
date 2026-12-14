@@ -93,12 +93,12 @@
 }
 
 /* Markdown prose (no typography plugin; brand-matched, readable column) */
-.md { @apply text-[15px] leading-[1.65] break-words; }
-.md p { @apply my-3 first:mt-0 last:mb-0; }
+.md { @apply text-[15px] leading-[1.618] break-words; }
+.md p { @apply my-[13px] first:mt-0 last:mb-0; }
 .md ul { @apply my-3 list-disc pl-6 space-y-1; }
 .md ol { @apply my-3 list-decimal pl-6 space-y-1; }
 .md h1 { @apply text-xl font-semibold mt-5 mb-2; }
-.md h2 { @apply text-lg font-semibold mt-5 mb-2; }
+.md h2 { @apply text-lg font-semibold mt-[21px] mb-2; }
 .md h3 { @apply text-base font-semibold mt-4 mb-1.5; }
 .md a { @apply underline underline-offset-2 decoration-silver; }
 .md blockquote { @apply border-l-2 border-silver pl-4 my-3 text-fg2 italic; }
@@ -115,3 +115,12 @@
 .thin-scroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
 .thin-scroll::-webkit-scrollbar-track { background: transparent; }
 .thin-scroll { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+
+/* Smooth theme switching (light <-> dark) without jank; motion transforms unaffected. */
+@media (prefers-reduced-motion: no-preference) {
+  body, aside, main, section, header, footer, [data-slot] {
+    transition-property: background-color, border-color, color, fill, stroke;
+    transition-duration: 0.25s;
+    transition-timing-function: ease;
+  }
+}

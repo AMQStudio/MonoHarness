@@ -38,7 +38,7 @@ export function Modal({
             initial={{ opacity: 0, y: 16, scale: 0.99 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 12, scale: 0.99 }}
             transition={{ type: "spring", stiffness: 380, damping: 32 }}
           >
-            <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3.5">
+            <div className="flex items-center justify-between gap-3 border-b border-border px-[21px] py-3.5">
               <h2 id={labelledBy} className="text-[15px] font-semibold text-fg">{title}</h2>
               <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close"><X className="size-4" /></Button>
             </div>
