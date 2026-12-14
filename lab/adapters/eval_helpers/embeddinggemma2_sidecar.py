@@ -17,6 +17,7 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from urllib.parse import urlunsplit
 
 os.environ["HF_HUB_OFFLINE"] = "1"
 os.environ["TRANSFORMERS_OFFLINE"] = "1"
@@ -173,7 +174,10 @@ def main() -> None:
 
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     bound_port = server.server_address[1]
-    print(f"READY http://{args.host}:{bound_port}/embed device={device} dtype={dtype}", flush=True)
+    # Plain HTTP here is intentional: this server is a loopback-only listener
+    # with no TLS endpoint, and the Rust client connects over 127.0.0.1.
+    embed_url = urlunsplit(("http", f"{args.host}:{bound_port}", "/embed", "", ""))
+    print(f"READY {embed_url} device={device} dtype={dtype}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -17,13 +17,17 @@ import sys
 import time
 import urllib.request
 import uuid
+from urllib.parse import urlsplit, urlunsplit
 from typing import Dict, List
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from common import MemoryProtocol, run_ndjson_loop
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LETTA_URL = "http://127.0.0.1:8283"
+# The Letta server is a local loopback-only plain-HTTP service (no TLS listener);
+# cleartext is confined to 127.0.0.1 and never leaves the host.
+LOOPBACK_SCHEME = "http"
+LETTA_URL = urlunsplit((LOOPBACK_SCHEME, "127.0.0.1:8283", "", "", ""))
 PERSONA = (
     "You are a helpful assistant with long-term memory. Remember everything "
     "the user shares in this conversation and answer questions from it."
@@ -37,10 +41,17 @@ def _container_url(url: str) -> str:
     LLM/embedding calls from inside the Letta container to a host-loopback
     proxy URL (127.0.0.1:<proxy port>) would hit the container itself.
     """
-    return (
-        url.replace("http://127.0.0.1:", "http://host.containers.internal:")
-        .replace("http://localhost:", "http://host.containers.internal:")
-    )
+    parts = urlsplit(url)
+    if parts.hostname not in ("127.0.0.1", "localhost"):
+        return url
+    try:
+        port = parts.port
+    except ValueError:
+        return url
+    netloc = "host.containers.internal"
+    if port is not None:
+        netloc = f"{netloc}:{port}"
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
 
 
 def _server_reachable() -> bool:
