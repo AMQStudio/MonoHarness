@@ -1,0 +1,147 @@
+import { AnimatePresence, motion } from "motion/react";
+import { ArrowRight, Check, X } from "lucide-react";
+import { useEffect, type ReactNode } from "react";
+import { DICTS } from "../i18n";
+import { useStore } from "../store";
+import { Button } from "./ui/button";
+import { cn } from "@/lib/utils";
+
+function useT() {
+  return DICTS[useStore((s) => s.resolvedLocale)];
+}
+
+function Drawer({
+  open, onClose, title, children,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  children: ReactNode;
+}) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  return (
+    <AnimatePresence>
+      {open ? (
+        <div className="fixed inset-0 z-50">
+          <motion.button
+            type="button" aria-label="Close" className="absolute inset-0 bg-carbon/40"
+            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+            onClick={onClose}
+          />
+          <motion.aside
+            role="dialog" aria-modal="true" aria-label={title}
+            initial={{ x: 360 }} animate={{ x: 0 }} exit={{ x: 360 }}
+            transition={{ type: "spring", stiffness: 320, damping: 34 }}
+            className="absolute inset-y-0 right-0 flex w-full max-w-sm flex-col border-l border-border bg-surface shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-border px-4 py-3">
+              <h2 className="text-[15px] font-semibold text-fg">{title}</h2>
+              <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close"><X className="size-4" /></Button>
+            </div>
+            <div className="thin-scroll min-h-0 flex-1 overflow-y-auto p-4">{children}</div>
+          </motion.aside>
+        </div>
+      ) : null}
+    </AnimatePresence>
+  );
+}
+
+function riskClass(tier?: string): string {
+  switch (tier) {
+    case "R3": return "border-err/40 bg-err/10 text-err";
+    case "R2": return "border-warn/40 bg-warn/10 text-warn";
+    case "R1": return "border-border bg-surface2 text-fg2";
+    default: return "border-ok/40 bg-ok/10 text-ok";
+  }
+}
+
+export function ApprovalsDrawer() {
+  const t = useT();
+  const open = useStore((s) => s.drawer === "approvals");
+  const setDrawer = useStore((s) => s.setDrawer);
+  const approvals = useStore((s) => s.approvals);
+  const resolveApproval = useStore((s) => s.resolveApproval);
+  const loadApprovals = useStore((s) => s.loadApprovals);
+
+  useEffect(() => { if (open) void loadApprovals(); }, [open, loadApprovals]);
+
+  return (
+    <Drawer open={open} onClose={() => setDrawer(null)} title={t.approvals}>
+      {approvals.length === 0 ? (
+        <p className="text-sm text-mutedfg">{t.noApprovals}</p>
+      ) : (
+        <ol className="space-y-3">
+          {approvals.map((a) => (
+            <li key={a.id} className="rounded-xl border border-border bg-surface2/60 p-3">
+              <div className="mb-2 flex items-center gap-2">
+                {a.risk_tier ? (
+                  <span className={cn("rounded-full border px-2 py-0.5 text-[11px] font-semibold", riskClass(a.risk_tier))}>{a.risk_tier}</span>
+                ) : null}
+                <span className="text-[11px] uppercase tracking-wide text-mutedfg">{a.status}</span>
+                {a.created_at ? <span className="ml-auto text-[11px] text-mutedfg">{a.created_at}</span> : null}
+              </div>
+              {a.h_act ? <p className="mb-1 break-all font-mono text-xs text-fg">{a.h_act}</p> : null}
+              {a.action ? <p className="text-sm font-medium text-fg">{a.action}</p> : null}
+              {a.summary ? <p className="mt-0.5 text-sm text-fg2">{a.summary}</p> : null}
+              {a.soul_id ? <p className="mt-1 text-xs text-mutedfg">{a.soul_id}</p> : null}
+              {a.status === "pending" ? (
+                <div className="mt-3 flex gap-2">
+                  <Button size="sm" onClick={() => void resolveApproval(a.id, "approved")}>
+                    <Check className="size-3.5" /> {t.approve}
+                  </Button>
+                  <Button size="sm" variant="destructive" onClick={() => void resolveApproval(a.id, "denied")}>
+                    <X className="size-3.5" /> {t.denyAction}
+                  </Button>
+                </div>
+              ) : null}
+            </li>
+          ))}
+        </ol>
+      )}
+    </Drawer>
+  );
+}
+
+export function DelegationsDrawer() {
+  const t = useT();
+  const open = useStore((s) => s.drawer === "delegations");
+  const setDrawer = useStore((s) => s.setDrawer);
+  const delegations = useStore((s) => s.delegations);
+  const loadDelegations = useStore((s) => s.loadDelegations);
+
+  useEffect(() => { if (open) void loadDelegations(); }, [open, loadDelegations]);
+
+  return (
+    <Drawer open={open} onClose={() => setDrawer(null)} title={t.delegations}>
+      {delegations.length === 0 ? (
+        <p className="text-sm text-mutedfg">{t.noDelegations}</p>
+      ) : (
+        <ol className="relative space-y-4 border-l border-border pl-5">
+          {delegations.map((d) => (
+            <li key={d.id} className="relative">
+              <span className="absolute -left-[25px] top-1 size-2.5 rounded-full border-2 border-surface bg-silver" />
+              <p className="flex flex-wrap items-center gap-1.5 text-sm font-medium text-fg">
+                <span>{d.from_soul}</span>
+                <ArrowRight className="size-3.5 text-mutedfg" aria-label={t.delegationTo} />
+                <span>{d.to_soul}</span>
+                <span className="rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] text-fg2">{d.status}</span>
+              </p>
+              {d.result_summary ? (
+                <p className="mt-1 text-sm text-fg2">
+                  <span className="text-mutedfg">{t.resultSummary}: </span>{d.result_summary}
+                </p>
+              ) : null}
+              {d.created_at ? <p className="mt-0.5 text-[11px] text-mutedfg">{d.created_at}</p> : null}
+            </li>
+          ))}
+        </ol>
+      )}
+    </Drawer>
+  );
+}
