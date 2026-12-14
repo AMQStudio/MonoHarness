@@ -46,6 +46,7 @@ interface State {
   mobileSidebarOpen: boolean;
   status: StatusResponse | null;
   needsSetup: boolean | null;
+  bootReady: boolean;
   auth: AuthState | null;
   setupWizardOpen: boolean;
   contributions: PluginContributions | null;
@@ -142,6 +143,14 @@ function storedLocale(): LocaleSetting {
   return "auto";
 }
 
+function isSetupSkipped(): boolean {
+  try {
+    return localStorage.getItem("mono_setup_skipped") === "1";
+  } catch {
+    return false;
+  }
+}
+
 export function applyTheme(theme: ThemeSetting): void {
   if (typeof document === "undefined") return;
   const prefersDark =
@@ -158,6 +167,7 @@ export const useStore = create<State>((set, get) => ({
   mobileSidebarOpen: false,
   status: null,
   needsSetup: null,
+  bootReady: false,
   auth: null,
   setupWizardOpen: false,
   contributions: null,
@@ -243,21 +253,33 @@ export const useStore = create<State>((set, get) => ({
     set({ resolvedLocale: detectLocale(get().localeSetting) });
     // Built-in local owner auth gate. If the endpoint is unreachable
     // (offline preview / non-auth backend), keep the UI usable.
+    const skipped = isSetupSkipped();
     try {
       const auth = await api.getAuthState();
       set({ auth });
-      if (auth.needs_setup != null) set({ needsSetup: auth.needs_setup });
-      if (!auth.registered || !auth.authenticated) return;
+      if (auth.needs_setup != null) set({ needsSetup: auth.needs_setup && !skipped });
+      if (!auth.registered || !auth.authenticated) {
+        set({ bootReady: true });
+        return;
+      }
     } catch { /* offline: proceed unauthenticated-preview */ }
     try {
       const status = await api.getStatus();
-      set({ status, needsSetup: status.needs_setup, error: null });
-      if (status.needs_setup) return;
+      if (!status.needs_setup) {
+        try { localStorage.removeItem("mono_setup_skipped"); } catch { /* noop */ }
+      }
+      const effectiveNeedsSetup = status.needs_setup && !skipped;
+      set({ status, needsSetup: effectiveNeedsSetup, error: null });
+      if (effectiveNeedsSetup) {
+        set({ bootReady: true });
+        return;
+      }
     } catch {
       // Backend offline: keep UI usable; user can enable VITE_MOCK_API=1 for preview.
       set({ status: null, needsSetup: false });
     }
     await get().loadSoulsAndSessions();
+    set({ bootReady: true });
     await Promise.allSettled([
       get().loadApprovals(),
       get().loadDelegations(),
