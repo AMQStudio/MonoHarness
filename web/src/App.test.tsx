@@ -56,16 +56,16 @@ describe("multi-bot sidebar", () => {
     expect(await screen.findByText("Sushi")).toBeInTheDocument();
     expect((await screen.findAllByText("Welcome")).length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole("button", { name: /More actions: Sushi/i }));
-    expect(screen.getByRole("menuitem", { name: /New chat with this bot: Sushi/i })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /New chat with this assistant: Sushi/i })).toBeInTheDocument();
   });
 
   it("never shows a delete button for the default soul Mono", async () => {
     renderApp();
     await screen.findByText("Sushi");
     fireEvent.click(screen.getByRole("button", { name: /More actions: Mono/i }));
-    expect(screen.queryByRole("menuitem", { name: /Delete bot: Mono/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /Delete assistant: Mono/i })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /More actions: Sushi/i }));
-    expect(screen.getByRole("menuitem", { name: /Delete bot: Sushi/i })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /Delete assistant: Sushi/i })).toBeInTheDocument();
   });
 
   it("expands/collapses only the clicked soul, never the other one", async () => {
@@ -120,26 +120,26 @@ describe("i18n EN/ID", () => {
 });
 
 describe("scoped settings", () => {
-  it("opens exact TUI scope tabs: Global has Runtime, per-bot has Soul & Brain/Valve/RBAC", async () => {
+  it("opens exact TUI scope tabs: All assistants has System & Status, per-bot has Assistant & Memory / Safety & Permissions / Access Control", async () => {
     renderApp();
     await screen.findByText("Sushi");
     fireEvent.click(screen.getByRole("button", { name: /Owner profile/i }));
     fireEvent.click(screen.getByRole("menuitem", { name: /^Settings$/i }));
     expect(await screen.findByRole("tab", { name: /^Appearance$/i })).toBeInTheDocument();
-    for (const label of ["Model", "Providers", "Plugins", "Runtime"]) {
+    for (const label of ["AI Model", "AI Providers", "Plugins", "System & Status"]) {
       expect(screen.getByRole("tab", { name: new RegExp(`^${label}$`, "i") })).toBeInTheDocument();
     }
-    expect(screen.queryByRole("tab", { name: /Soul & Brain/i })).not.toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /^Global$/i })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /Assistant & Memory/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /^All assistants$/i })).toBeInTheDocument();
     // Lightbulb explainer opens the tab.
     expect(screen.getByTestId("lightbulb-guide")).toBeInTheDocument();
     // Per-bot scope swaps the tab set (TUI parity).
     fireEvent.click(screen.getByRole("tab", { name: /^Mono$/i }));
-    for (const label of ["Soul & Brain", "Valve", "RBAC"]) {
+    for (const label of ["Assistant & Memory", "Safety & Permissions", "Access Control"]) {
       expect(screen.getByRole("tab", { name: new RegExp(label, "i") })).toBeInTheDocument();
     }
-    expect(screen.queryByRole("tab", { name: /^Runtime$/i })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: /Soul & Brain/i }));
+    expect(screen.queryByRole("tab", { name: /^System & Status$/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: /Assistant & Memory/i }));
     expect(await screen.findByLabelText(/Display name/i)).toBeInTheDocument();
   });
 });
@@ -149,7 +149,7 @@ describe("chat streaming + attachments", () => {
     renderApp();
     await screen.findByText("Welcome");
     fireEvent.click(screen.getByRole("button", { name: /More actions: Mono/i }));
-    fireEvent.click(screen.getByRole("menuitem", { name: /New chat with this bot: Mono/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /New chat with this assistant: Mono/i }));
     fireEvent.click(await screen.findByText("Run a tool and show the receipt"));
     expect(await screen.findByText(/You said: Run a tool/i, undefined, { timeout: 5000 })).toBeInTheDocument();
     const thinking = screen.getByTestId("reasoning-block");
@@ -214,11 +214,11 @@ describe("setup wizard", () => {
       </MotionConfig>,
     );
     expect(screen.getByTestId("setup-wizard")).toBeInTheDocument();
-    expect(screen.getByText(/The Continuum/i)).toBeInTheDocument();
+    expect(screen.getByText(/Memory that stays with you/i)).toBeInTheDocument();
     expect(screen.getByText(/Language & theme/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
     fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
-    expect(await screen.findByLabelText(/Select provider/i)).toBeInTheDocument();
+    expect(await screen.findByLabelText(/Choose AI provider/i)).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByRole("option", { name: "OpenRouter" })).toBeInTheDocument();
     });

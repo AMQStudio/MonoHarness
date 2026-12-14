@@ -12,3 +12,15 @@ export function formatBytes(bytes: number): string {
 export function timeOfDay(date = new Date()): number {
   return date.getHours();
 }
+
+export function displaySessionTitle(
+  session: { title?: string | null; place?: string | null } | null | undefined,
+  fallback: string,
+): string {
+  if (!session) return fallback;
+  const raw = session.title?.trim() ?? "";
+  if (!raw || (session.place && raw === session.place) || /^(web|cli|tui):/i.test(raw)) {
+    return fallback;
+  }
+  return raw;
+}

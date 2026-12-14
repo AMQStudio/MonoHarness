@@ -13,7 +13,7 @@ import {
 } from "react";
 import { DICTS } from "../i18n";
 import { bucketForHour, greetingForDate } from "../lib/greetings";
-import { cn, formatBytes } from "../lib/utils";
+import { cn, displaySessionTitle, formatBytes } from "../lib/utils";
 import { useStore } from "../store";
 import type { AttachmentInfo, UiMessage } from "../api/types";
 import { MarkdownText } from "./assistant-ui/markdown-text";
@@ -206,8 +206,9 @@ export function Chat() {
 
   const activeSessionTitle = useMemo(() => {
     if (!activeSoulId || !activePlace) return null;
-    return (sessionsBySoul[activeSoulId] ?? []).find((s) => s.place === activePlace)?.title ?? null;
-  }, [activeSoulId, activePlace, sessionsBySoul]);
+    const session = (sessionsBySoul[activeSoulId] ?? []).find((s) => s.place === activePlace);
+    return session ? displaySessionTitle(session, t.newChat) : null;
+  }, [activeSoulId, activePlace, sessionsBySoul, t.newChat]);
 
   const pluginsNeedAttention = plugins.some((p) => p.status === "error" || !p.enabled);
 

@@ -1,81 +1,481 @@
-import { AnimatePresence, motion, useReducedMotion, type TargetAndTransition } from "motion/react";
-import { CheckCircle2, ChevronLeft, ChevronRight, ShieldCheck, X, XCircle } from "lucide-react";
+import { AnimatePresence, motion, useReducedMotion, type Transition } from "motion/react";
+import { Check, CheckCircle2, ChevronLeft, ChevronRight, FileText, Globe, MessageCircle, Plus, ShieldCheck, Sparkles, X, XCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { DICTS } from "../i18n";
+import { DICTS, type Dictionary } from "../i18n";
 import { useStore } from "../store";
 import type { LocaleSetting, ThemeSetting } from "../api/types";
 import { BrandSymbol } from "./Brand";
 import { useMonoApi } from "./MonoClientProvider";
+import { springSnappy } from "./motion";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { cn } from "@/lib/utils";
 
 type SlideKind = "continuum" | "bots" | "valve" | "plugins";
 
-/** Lottie-style vector micro-scenes: spring keyframes on transform/opacity
- *  only; with prefers-reduced-motion they render as calm static art. */
-function TourScene({ kind }: { kind: SlideKind }) {
-  const reduce = useReducedMotion();
-  const loop = (animate: TargetAndTransition) =>
-    reduce ? {} : { animate, transition: { duration: 2.6, repeat: Infinity, ease: "easeInOut" as const } };
+const STAGE_EASE = [0.22, 1, 0.36, 1] as const;
+
+function loopTx(duration: number, times?: number[]): Transition {
+  return {
+    duration,
+    times,
+    ease: STAGE_EASE,
+    repeat: Infinity,
+    repeatDelay: 1.1,
+  };
+}
+
+/** Crisp tactile pointer cursor using GPU transforms only. */
+function StageCursor({
+  animate,
+  times,
+  duration = 3.8,
+}: {
+  animate: { x: number[]; y: number[]; scale?: number[]; opacity?: number[] };
+  times: number[];
+  duration?: number;
+}) {
   return (
-    <svg viewBox="0 0 220 130" className="h-32 w-full text-graphite" role="img" aria-hidden="true">
-      {kind === "continuum" ? (
-        <>
-          <motion.g {...loop({ rotate: [0, 360], scale: [1, 1.06, 1] })} style={{ originX: "110px", originY: "65px" }}>
-            <circle cx="110" cy="65" r="34" fill="none" stroke="currentColor" strokeWidth="2" className="text-silver" />
-            <motion.ellipse
-              cx="110" cy="65"
-              fill="none" stroke="currentColor" strokeWidth="2.5"
-              className="text-terra"
-              {...(reduce ? {} : { animate: { rx: [34, 62, 34], ry: [34, 16, 34] }, transition: { duration: 3.2, repeat: Infinity, ease: "easeInOut" } } as never)}
-            />
-          </motion.g>
-          <circle cx="110" cy="65" r="5" fill="currentColor" className="text-graphite" />
-        </>
-      ) : null}
-      {kind === "bots" ? (
-        <>
-          <motion.g {...loop({ rotate: [0, 360] })} style={{ originX: "110px", originY: "65px" }}>
-            <circle cx="110" cy="65" r="46" fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray="3 5" className="text-silver" />
-            {[0, 120, 240].map((deg) => {
-              const rad = (deg * Math.PI) / 180;
-              return <circle key={deg} cx={110 + 46 * Math.cos(rad)} cy={65 + 46 * Math.sin(rad)} r="9" fill="currentColor" className="text-graphite" opacity="0.85" />;
-            })}
-          </motion.g>
-          <circle cx="110" cy="65" r="15" fill="currentColor" className="text-terra" />
-          <circle cx="110" cy="65" r="15" fill="none" stroke="currentColor" strokeWidth="1.5" className="text-carbon" />
-        </>
-      ) : null}
-      {kind === "valve" ? (
-        <>
-          <motion.g {...loop({ scale: [1, 1.05, 1], opacity: [0.85, 1, 0.85] })} style={{ originX: "110px", originY: "65px" }}>
-            <path d="M110 22 L146 36 V66 C146 90 130 104 110 112 C90 104 74 90 74 66 V36 Z" fill="none" stroke="currentColor" strokeWidth="2.5" className="text-graphite" />
-            <path d="M96 66 L106 76 L126 54" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" className="text-terra" />
-          </motion.g>
-          <circle cx="110" cy="65" r="52" fill="none" stroke="currentColor" strokeWidth="1" strokeDasharray="2 6" className="text-silver" />
-        </>
-      ) : null}
-      {kind === "plugins" ? (
-        <>
-          {[[34, 26], [96, 26], [158, 26], [65, 78], [127, 78]].map(([x, y], i) => (
-            <motion.rect
-              key={`${x}-${y}`}
-              x={x} y={y} width="34" height="30" rx="7"
-              fill="none" stroke="currentColor" strokeWidth="2"
-              className={i === 2 ? "text-terra" : "text-graphite"}
-              {...(reduce ? {} : { animate: { y: [0, -5, 0] }, transition: { duration: 2.2, repeat: Infinity, delay: i * 0.22, ease: "easeInOut" } } as never)}
-            />
-          ))}
-          <motion.path d="M52 41 h16 M114 41 h16 M176 41 h16 M83 93 h16 M145 93 h16" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" className="text-silver" {...loop({ opacity: [0.4, 1, 0.4] })} />
-        </>
-      ) : null}
-    </svg>
+    <motion.div
+      aria-hidden="true"
+      className="pointer-events-none absolute left-0 top-0 z-20"
+      animate={animate}
+      transition={loopTx(duration, times)}
+    >
+      <svg width="16" height="18" viewBox="0 0 16 18" fill="none" className="drop-shadow-xs">
+        <path
+          d="M2.2 1.8 L13.4 9.2 L8.1 10.3 L5.2 15.6 Z"
+          className="fill-accent stroke-canvas"
+          strokeWidth="1.4"
+          strokeLinejoin="round"
+        />
+      </svg>
+    </motion.div>
   );
 }
 
+/** Tactile click ring pulse at a fixed coordinate (transform + opacity only). */
+function ClickPulse({
+  x,
+  y,
+  times,
+  duration = 3.8,
+}: {
+  x: number;
+  y: number;
+  times: number[];
+  duration?: number;
+}) {
+  return (
+    <motion.span
+      aria-hidden="true"
+      style={{ left: x, top: y }}
+      className="pointer-events-none absolute z-10 size-5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-accent"
+      animate={{
+        scale: [0.4, 0.4, 1.5, 1.8, 1.8],
+        opacity: [0, 0, 0.65, 0, 0],
+      }}
+      transition={loopTx(duration, times)}
+    />
+  );
+}
+
+/** Scene 1: Continuous Memory — masked text rise into recalled memory card. */
+function MemoryScene({ t, reduce }: { t: Dictionary; reduce: boolean }) {
+  const duration = 3.8;
+  const times = [0, 0.16, 0.36, 0.62, 1];
+  return (
+    <div className="relative flex h-44 w-full flex-col overflow-hidden rounded-xl border border-borderstrong/80 bg-canvas font-sans select-none" aria-hidden="true">
+      <div className="flex items-center justify-between border-b border-border bg-sidebar/70 px-3 py-1.5">
+        <div className="flex items-center gap-1.5">
+          <span className="size-1.5 rounded-full bg-borderstrong" />
+          <span className="size-1.5 rounded-full bg-borderstrong" />
+          <span className="size-1.5 rounded-full bg-borderstrong" />
+        </div>
+        <span className="text-[10px] font-medium tracking-tight text-mutedfg">Mono</span>
+      </div>
+
+      <div className="relative flex flex-1 flex-col justify-center gap-2.5 px-4 py-3">
+        {/* Mask-line reveal + user prompt pill */}
+        <div className="flex flex-col items-end">
+          <motion.div
+            className="overflow-hidden"
+            animate={reduce ? undefined : {
+              y: [12, 0, 0, -2, -2],
+              clipPath: [
+                "inset(100% 0% 0% 0%)",
+                "inset(0% 0% 0% 0%)",
+                "inset(0% 0% 0% 0%)",
+                "inset(0% 0% 0% 0%)",
+                "inset(0% 0% 0% 0%)",
+              ],
+              opacity: [0, 1, 1, 0.88, 0.88],
+            }}
+            transition={reduce ? undefined : loopTx(duration, times)}
+          >
+            <div className="rounded-2xl rounded-br-sm border border-border bg-surface2 px-3 py-1.5 text-[11px] font-medium text-fg shadow-2xs">
+              {t.tourScene1Prompt}
+            </div>
+          </motion.div>
+          <motion.div
+            className="mt-1 h-px w-28 origin-right bg-borderstrong"
+            animate={reduce ? undefined : { scaleX: [0, 1, 1, 0.35, 0.35], opacity: [0, 0.9, 0.9, 0.4, 0.4] }}
+            transition={reduce ? undefined : loopTx(duration, times)}
+          />
+        </div>
+
+        {/* Recalled memory card */}
+        <motion.div
+          className="rounded-xl border border-borderstrong bg-surface px-3 py-2.5 shadow-xs"
+          animate={reduce ? undefined : {
+            y: [16, 16, 12, 0, 0],
+            scale: [0.95, 0.95, 0.96, 1, 1],
+            clipPath: [
+              "inset(100% 0% 0% 0%)",
+              "inset(100% 0% 0% 0%)",
+              "inset(100% 0% 0% 0%)",
+              "inset(0% 0% 0% 0%)",
+              "inset(0% 0% 0% 0%)",
+            ],
+            opacity: [0, 0, 0, 1, 1],
+          }}
+          transition={reduce ? undefined : loopTx(duration, times)}
+        >
+          <div className="flex items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 rounded-full border border-border bg-sidebar px-2 py-0.5 text-[10px] font-medium text-fg2">
+              <Sparkles className="size-2.5 text-terra" />
+              {t.tourScene1Badge}
+            </span>
+          </div>
+          <p className="mt-1.5 text-[12px] font-medium leading-snug text-fg">{t.tourScene1Reply}</p>
+        </motion.div>
+      </div>
+    </div>
+  );
+}
+
+/** Scene 2: Multiple Assistants, One Workspace — cursor selects second assistant and chat slides in. */
+function AssistantsScene({ t, reduce }: { t: Dictionary; reduce: boolean }) {
+  const duration = 3.8;
+  const times = [0, 0.25, 0.4, 0.56, 1];
+  return (
+    <div className="relative flex h-44 w-full overflow-hidden rounded-xl border border-borderstrong/80 bg-canvas font-sans select-none" aria-hidden="true">
+      {/* Mini Sidebar */}
+      <div className="relative flex w-[43%] flex-col border-r border-border bg-sidebar p-2.5">
+        <div className="mb-2 flex items-center gap-1 px-1">
+          <span className="size-1.5 rounded-full bg-borderstrong" />
+          <span className="size-1.5 rounded-full bg-borderstrong" />
+          <span className="size-1.5 rounded-full bg-borderstrong" />
+        </div>
+        <div className="relative space-y-1.5">
+          {/* Active row sliding pill */}
+          <motion.div
+            className="absolute inset-x-0 top-0 h-[38px] rounded-lg border border-borderstrong bg-surface shadow-2xs"
+            animate={reduce ? { y: 44 } : { y: [0, 0, 0, 44, 44] }}
+            transition={reduce ? undefined : loopTx(duration, times)}
+          />
+          <div className="relative z-10 flex h-[38px] items-center gap-2 px-2">
+            <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-accent text-[10px] font-semibold text-accentfg">M</span>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[11px] font-semibold text-fg">Mono</p>
+              <p className="truncate text-[9px] text-mutedfg">{t.tourScene2Sub1}</p>
+            </div>
+          </div>
+          <motion.div
+            className="relative z-10 flex h-[38px] items-center gap-2 px-2"
+            animate={reduce ? undefined : { scale: [1, 1, 0.96, 1, 1] }}
+            transition={reduce ? undefined : loopTx(duration, times)}
+          >
+            <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-graphite text-[10px] font-semibold text-paper">S</span>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[11px] font-semibold text-fg">Sushi</p>
+              <p className="truncate text-[9px] text-mutedfg">{t.tourScene2Sub2}</p>
+            </div>
+          </motion.div>
+        </div>
+      </div>
+
+      {/* Mini Chat Canvas */}
+      <div className="relative flex flex-1 flex-col justify-center overflow-hidden bg-canvas p-3">
+        <motion.div
+          className="absolute inset-x-3 rounded-xl border border-border bg-surface p-2.5 shadow-2xs"
+          animate={reduce ? { y: -64, opacity: 0 } : { y: [0, 0, 0, -56, -56], opacity: [1, 1, 1, 0, 0] }}
+          transition={reduce ? undefined : loopTx(duration, times)}
+        >
+          <div className="flex items-center gap-1.5">
+            <span className="size-2 rounded-full bg-accent" />
+            <span className="text-[10px] font-semibold text-fg">Mono</span>
+          </div>
+          <p className="mt-1.5 text-[11px] leading-snug text-fg2">{t.tourScene2Chat1}</p>
+        </motion.div>
+
+        <motion.div
+          className="rounded-xl border border-borderstrong bg-surface p-2.5 shadow-xs"
+          animate={reduce ? { y: 0, opacity: 1 } : { y: [56, 56, 56, 0, 0], opacity: [0, 0, 0, 1, 1] }}
+          transition={reduce ? undefined : loopTx(duration, times)}
+        >
+          <div className="flex items-center gap-1.5">
+            <span className="size-2 rounded-full bg-terra" />
+            <span className="text-[10px] font-semibold text-fg">Sushi</span>
+          </div>
+          <p className="mt-1.5 text-[11px] leading-snug text-fg">{t.tourScene2Chat2}</p>
+        </motion.div>
+      </div>
+
+      {!reduce ? (
+        <>
+          <ClickPulse x={86} y={102} times={[0, 0.34, 0.4, 0.56, 1]} duration={duration} />
+          <StageCursor
+            duration={duration}
+            times={[0, 0.28, 0.38, 0.46, 1]}
+            animate={{
+              x: [195, 84, 84, 84, 84],
+              y: [118, 98, 98, 98, 98],
+              scale: [1, 1, 0.84, 1, 1],
+              opacity: [0, 1, 1, 1, 0],
+            }}
+          />
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+/** Scene 3: Human-First Permission — permission card springs in, cursor clicks Approve -> Approved ✓ -> Saved ✓. */
+function PermissionScene({ t, reduce }: { t: Dictionary; reduce: boolean }) {
+  const duration = 4.2;
+  const times = [0, 0.16, 0.36, 0.46, 0.68, 1];
+  return (
+    <div className="relative flex h-44 w-full items-center justify-center overflow-hidden rounded-xl border border-borderstrong/80 bg-canvas p-3 font-sans select-none" aria-hidden="true">
+      <motion.div
+        className="w-full max-w-[260px] rounded-xl border border-borderstrong bg-surface p-3 shadow-sm"
+        animate={reduce ? undefined : {
+          y: [14, 0, 0, 0, 0, 0],
+          scale: [0.94, 1, 1, 1, 1, 1],
+          opacity: [0, 1, 1, 1, 1, 1],
+        }}
+        transition={reduce ? undefined : loopTx(duration, times)}
+      >
+        <div className="flex items-center justify-between">
+          <span className="text-[10px] font-semibold text-fg">Mono</span>
+          <span className="rounded-full border border-border bg-sidebar px-1.5 py-0.5 text-[9px] font-semibold text-fg2">R2</span>
+        </div>
+        <p className="mt-1.5 text-[12px] font-semibold text-fg">{t.tourScene3Question}</p>
+        <p className="mt-0.5 text-[10px] text-mutedfg">{t.tourScene3Detail}</p>
+
+        <div className="mt-3 flex items-center justify-end gap-1.5">
+          <span className="rounded-full border border-border bg-surface2 px-2.5 py-1 text-[10px] font-medium text-fg2">
+            {t.cancel}
+          </span>
+          {/* Morphing Carbon -> Approved ✓ -> Saved ✓ pill */}
+          <motion.div
+            className="relative flex h-6 min-w-[78px] items-center justify-center overflow-hidden rounded-full bg-accent px-2.5 text-[10px] font-semibold text-accentfg"
+            animate={reduce ? undefined : { scale: [1, 1, 0.92, 1.04, 1, 1] }}
+            transition={reduce ? undefined : loopTx(duration, times)}
+          >
+            {/* Confirmed green overlay layer (opacity/scale only) */}
+            <motion.span
+              className="absolute inset-0 rounded-full bg-ok"
+              animate={reduce ? { opacity: 1 } : { opacity: [0, 0, 0, 1, 1, 1] }}
+              transition={reduce ? undefined : loopTx(duration, times)}
+            />
+            {/* Label 1: Approve */}
+            <motion.span
+              className="relative z-10 flex items-center gap-1"
+              animate={reduce ? { opacity: 0, y: -14 } : {
+                y: [0, 0, 0, -14, -14, -14],
+                opacity: [1, 1, 1, 0, 0, 0],
+              }}
+              transition={reduce ? undefined : loopTx(duration, times)}
+            >
+              {t.approve}
+            </motion.span>
+            {/* Label 2: Approved ✓ */}
+            <motion.span
+              className="absolute inset-0 z-10 flex items-center justify-center gap-1 text-paper"
+              animate={reduce ? { opacity: 0, y: -14 } : {
+                y: [14, 14, 14, 0, -14, -14],
+                opacity: [0, 0, 0, 1, 0, 0],
+              }}
+              transition={reduce ? undefined : loopTx(duration, times)}
+            >
+              {t.tourScene3Approved} <Check className="size-3" />
+            </motion.span>
+            {/* Label 3: Saved ✓ */}
+            <motion.span
+              className="absolute inset-0 z-10 flex items-center justify-center gap-1 text-paper"
+              animate={reduce ? { opacity: 1, y: 0 } : {
+                y: [14, 14, 14, 14, 0, 0],
+                opacity: [0, 0, 0, 0, 1, 1],
+              }}
+              transition={reduce ? undefined : loopTx(duration, times)}
+            >
+              {t.tourScene3Saved} <Check className="size-3" />
+            </motion.span>
+          </motion.div>
+        </div>
+      </motion.div>
+
+      {!reduce ? (
+        <>
+          <ClickPulse x={246} y={120} times={[0, 0.34, 0.42, 0.56, 1]} duration={duration} />
+          <StageCursor
+            duration={duration}
+            times={[0, 0.24, 0.36, 0.45, 0.65, 1]}
+            animate={{
+              x: [140, 244, 244, 244, 244, 244],
+              y: [152, 118, 118, 118, 118, 118],
+              scale: [1, 1, 0.84, 1, 1, 1],
+              opacity: [0, 1, 1, 1, 0, 0],
+            }}
+          />
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+/** Scene 4: Extensible with Plugins & Artifacts — composer + expands plugin tiles, click opens split-pane preview. */
+function PluginsScene({ t, reduce }: { t: Dictionary; reduce: boolean }) {
+  const duration = 4.2;
+  const times = [0, 0.16, 0.32, 0.52, 0.68, 1];
+  const plugins = [
+    { icon: FileText, label: t.tourScene4Plugin1, selected: true },
+    { icon: Globe, label: t.tourScene4Plugin2, selected: false },
+    { icon: MessageCircle, label: t.tourScene4Plugin3, selected: false },
+  ];
+
+  return (
+    <div className="relative flex h-44 w-full overflow-hidden rounded-xl border border-borderstrong/80 bg-canvas font-sans select-none" aria-hidden="true">
+      {/* Left chat + composer + tiles */}
+      <motion.div
+        className="relative flex flex-1 flex-col justify-between p-3"
+        animate={reduce ? { x: -2 } : { x: [0, 0, 0, 0, -4, -4] }}
+        transition={reduce ? undefined : loopTx(duration, times)}
+      >
+        <div className="w-[74%] rounded-xl border border-border bg-surface p-2 text-[10px] text-fg2 shadow-2xs">
+          {t.tourScene4Prompt}
+        </div>
+
+        {/* Expanding plugin tiles */}
+        <div className="flex flex-wrap gap-1.5">
+          {plugins.map((p, idx) => {
+            const Icon = p.icon;
+            return (
+              <motion.div
+                key={p.label}
+                className={cn(
+                  "relative flex items-center gap-1 overflow-hidden rounded-lg border px-2 py-1 text-[10px] font-medium shadow-2xs",
+                  reduce && p.selected
+                    ? "border-accent bg-accent text-accentfg"
+                    : "border-borderstrong bg-surface text-fg",
+                )}
+                animate={reduce ? undefined : {
+                  y: [10, 10, 0, 0, 0, 0],
+                  scale: p.selected ? [0.88, 0.88, 1, 0.93, 1, 1] : [0.88, 0.88, 1, 1, 1, 1],
+                  opacity: [0, 0, 1, 1, 1, 1],
+                }}
+                transition={reduce ? undefined : {
+                  ...loopTx(duration, times),
+                  delay: idx * 0.04,
+                }}
+              >
+                {!reduce && p.selected ? (
+                  <motion.span
+                    className="absolute inset-0 bg-accent"
+                    animate={{ opacity: [0, 0, 0, 1, 1, 1] }}
+                    transition={loopTx(duration, times)}
+                  />
+                ) : null}
+                <motion.span
+                  className="relative z-10 flex items-center gap-1"
+                  animate={reduce || !p.selected ? undefined : {
+                    color: ["var(--fg)", "var(--fg)", "var(--fg)", "var(--accent-fg)", "var(--accent-fg)", "var(--accent-fg)"],
+                  }}
+                  transition={reduce || !p.selected ? undefined : loopTx(duration, times)}
+                >
+                  <Icon className="size-3" />
+                  {p.label}
+                </motion.span>
+              </motion.div>
+            );
+          })}
+        </div>
+
+        {/* Mini Composer pill with + button */}
+        <div className="flex items-center gap-2 rounded-full border border-borderstrong bg-surface px-2 py-1 shadow-2xs">
+          <motion.span
+            className="flex size-5 items-center justify-center rounded-full bg-accent text-accentfg"
+            animate={reduce ? undefined : { scale: [1, 0.85, 1.05, 1, 1, 1] }}
+            transition={reduce ? undefined : loopTx(duration, times)}
+          >
+            <Plus className="size-3" />
+          </motion.span>
+          <span className="h-1.5 w-20 rounded-full bg-ivory" />
+        </div>
+      </motion.div>
+
+      {/* Mini Split-Pane Artifact Preview sliding in */}
+      <motion.div
+        className="flex w-[44%] flex-col justify-between border-l border-borderstrong bg-surface p-2.5 shadow-sm"
+        animate={reduce ? { x: 0, clipPath: "inset(0% 0% 0% 0%)", opacity: 1 } : {
+          x: [140, 140, 140, 140, 0, 0],
+          clipPath: [
+            "inset(0% 0% 0% 100%)",
+            "inset(0% 0% 0% 100%)",
+            "inset(0% 0% 0% 100%)",
+            "inset(0% 0% 0% 100%)",
+            "inset(0% 0% 0% 0%)",
+            "inset(0% 0% 0% 0%)",
+          ],
+          opacity: [0, 0, 0, 0, 1, 1],
+        }}
+        transition={reduce ? undefined : loopTx(duration, times)}
+      >
+        <div>
+          <div className="flex items-center justify-between border-b border-border pb-1.5">
+            <span className="text-[10px] font-semibold text-fg">{t.tourScene4PreviewTitle}</span>
+            <span className="rounded bg-sidebar px-1 py-0.5 text-[8px] font-medium text-fg2">{t.preview}</span>
+          </div>
+          <p className="mt-2 text-[11px] font-semibold text-fg">{t.tourScene4PreviewLine1}</p>
+          <p className="mt-1 text-[10px] text-fg2">{t.tourScene4PreviewLine2}</p>
+        </div>
+        <div className="space-y-1">
+          <div className="h-1.5 w-full rounded-full bg-surface2" />
+          <div className="h-1.5 w-3/4 rounded-full bg-surface2" />
+        </div>
+      </motion.div>
+
+      {!reduce ? (
+        <>
+          <ClickPulse x={28} y={146} times={[0, 0.1, 0.18, 0.28, 1]} duration={duration} />
+          <ClickPulse x={48} y={92} times={[0, 0.44, 0.52, 0.64, 1]} duration={duration} />
+          <StageCursor
+            duration={duration}
+            times={[0, 0.14, 0.24, 0.48, 0.56, 1]}
+            animate={{
+              x: [90, 26, 26, 46, 46, 46],
+              y: [150, 144, 144, 90, 90, 90],
+              scale: [1, 0.84, 1, 0.84, 1, 1],
+              opacity: [0, 1, 1, 1, 0, 0],
+            }}
+          />
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+function TourStage({ kind, t }: { kind: SlideKind; t: Dictionary }) {
+  const reduce = Boolean(useReducedMotion());
+  if (kind === "continuum") return <MemoryScene t={t} reduce={reduce} />;
+  if (kind === "bots") return <AssistantsScene t={t} reduce={reduce} />;
+  if (kind === "valve") return <PermissionScene t={t} reduce={reduce} />;
+  return <PluginsScene t={t} reduce={reduce} />;
+}
+
 /**
- * Essential-only Getting Started: (1) animated 4-slide welcome tour,
+ * Essential-only Getting Started: (1) Apple-Keynote-style 4-slide mini-UI tour,
  * (2) language & theme, (3) one provider + write-only key + Test & Start
  * (or Skip). Triggered after first registration (`needs_setup`) and
  * re-openable from Owner Profile → Getting Started / Help.
@@ -119,9 +519,9 @@ export function SetupWizard({ onComplete, onClose }: { onComplete?: () => void; 
     if (step !== 0 || reduce) return;
     const id = setInterval(() => {
       if (!pausedRef.current) setSlide((s) => (s + 1) % slides.length);
-    }, 4500);
+    }, 5200);
     return () => clearInterval(id);
-  }, [step, reduce]);
+  }, [step, reduce, slides.length]);
 
   const stepLabels = [t.setupStepTour, t.setupStepPrefs, t.setupStepProvider];
 
@@ -202,21 +602,25 @@ export function SetupWizard({ onComplete, onClose }: { onComplete?: () => void; 
           <motion.div
             key={step}
             initial={{ opacity: 0, x: 24 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -24 }}
-            transition={{ type: "spring", stiffness: 360, damping: 32 }}
+            transition={springSnappy}
           >
             {step === 0 ? (
               <div className="space-y-3">
-                <div className="rounded-xl border border-border bg-surface2/60 px-4 py-3" data-testid="tour-slide">
-                  <TourScene kind={current.kind} key={current.kind} />
+                <div className="overflow-hidden rounded-xl border border-border bg-surface2/50 p-3" data-testid="tour-slide">
                   <AnimatePresence mode="wait" initial={false}>
                     <motion.div
                       key={current.kind}
-                      initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}
-                      transition={{ duration: 0.25 }}
-                      className="text-center"
+                      initial={reduce ? false : { x: 20, clipPath: "inset(0% 0% 0% 10%)", opacity: 0 }}
+                      animate={{ x: 0, clipPath: "inset(0% 0% 0% 0%)", opacity: 1 }}
+                      exit={reduce ? undefined : { x: -20, clipPath: "inset(0% 10% 0% 0%)", opacity: 0 }}
+                      transition={springSnappy}
+                      className="space-y-3"
                     >
-                      <h2 className="text-base font-semibold text-fg">{current.title}</h2>
-                      <p className="mt-1 text-sm leading-relaxed text-fg2">{current.body}</p>
+                      <TourStage kind={current.kind} t={t} />
+                      <div className="px-1 text-center">
+                        <h2 className="text-base font-semibold text-fg">{current.title}</h2>
+                        <p className="mt-1 text-sm leading-relaxed text-fg2">{current.body}</p>
+                      </div>
                     </motion.div>
                   </AnimatePresence>
                 </div>
@@ -233,7 +637,7 @@ export function SetupWizard({ onComplete, onClose }: { onComplete?: () => void; 
                         aria-selected={i === slide}
                         aria-label={s.title}
                         onClick={() => setSlide(i)}
-                        className={cn("h-2 rounded-full transition-all duration-200", i === slide ? "w-6 bg-accent" : "w-2 bg-silver hover:bg-graphite")}
+                        className={cn("h-2 rounded-full transition-transform duration-200", i === slide ? "w-6 bg-accent" : "w-2 bg-silver hover:bg-graphite")}
                       />
                     ))}
                   </div>
