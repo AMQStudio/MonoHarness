@@ -5,8 +5,8 @@ import {
 } from "@assistant-ui/react";
 import { AnimatePresence, motion } from "motion/react";
 import {
-  ArrowDown, ArrowUp, Check, ClipboardPaste, FileText, MoreHorizontal, PanelRight, Plus,
-  Square, Menu, X,
+  AlertCircle, ArrowDown, ArrowUp, Check, ClipboardPaste, FileText, MoreHorizontal, PanelRight, Plus,
+  RotateCcw, Settings, Square, Menu, X,
 } from "lucide-react";
 import {
   createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type FC,
@@ -20,6 +20,7 @@ import { MarkdownText } from "./assistant-ui/markdown-text";
 import { BrandSymbol } from "./Brand";
 import { BotAvatar } from "./BotAvatar";
 import { MessageToolbar, SourcePills, ThinkingTimeline } from "./ThinkingTimeline";
+import { ModelSelect } from "./ProviderBrand";
 import { useMonoApi } from "./MonoClientProvider";
 import { Button } from "./ui/button";
 
@@ -75,10 +76,7 @@ const MessageItem: FC = memo(function MessageItem() {
 
   if (isUser) {
     return (
-      <motion.div
-        initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.18 }}
-        className="flex w-full justify-end px-4 py-2"
-      >
+      <div className="flex w-full justify-end px-4 py-2">
         <div className="max-w-[85%] sm:max-w-[75%]">
           <div className="inline-block rounded-3xl border border-border bg-surface2 px-4 py-2.5 text-[15px] leading-relaxed text-fg">
             <MessagePrimitive.Parts components={{ Text: UserText }} />
@@ -94,21 +92,48 @@ const MessageItem: FC = memo(function MessageItem() {
             </div>
           ) : null}
         </div>
-      </motion.div>
+      </div>
     );
   }
 
   const raw = actions.messageById[String(message.id)];
   const isLast = actions.isLastAssistant(String(message.id));
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.18 }}
-      className="w-full px-4 py-2"
-    >
+    <div className="w-full px-4 py-2">
       {raw ? <ThinkingTimeline message={raw} running={raw.pending ?? false} /> : null}
-      <div className="text-[15px] leading-relaxed text-fg">
-        <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
-      </div>
+      {text ? (
+        <div className="text-[15px] leading-relaxed text-fg">
+          <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
+        </div>
+      ) : null}
+      {raw?.error ? (
+        <div
+          role="alert"
+          data-testid="chat-inline-error"
+          className="mt-2 rounded-xl border border-err/40 bg-err/10 p-3 text-sm text-fg"
+        >
+          <div className="flex items-start gap-2">
+            <AlertCircle className="mt-0.5 size-4 shrink-0 text-err" aria-hidden="true" />
+            <div className="min-w-0 flex-1 space-y-2">
+              <p className="leading-relaxed text-fg">{raw.error}</p>
+              <div className="flex flex-wrap gap-2">
+                <Button size="xs" variant="outline" onClick={() => actions.onRegenerate()}>
+                  <RotateCcw className="size-3" aria-hidden="true" />
+                  {t.retry}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  onClick={() => useStore.getState().setSettings(true, "global", "providers")}
+                >
+                  <Settings className="size-3" aria-hidden="true" />
+                  {t.openAiProviders}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {raw ? <SourcePills message={raw} /> : null}
       {blocks.length > 0 ? (
         <div className="mt-1 flex flex-wrap items-center gap-1.5">
@@ -133,7 +158,7 @@ const MessageItem: FC = memo(function MessageItem() {
           onRegenerate={isLast ? () => actions.onRegenerate() : undefined}
         />
       ) : null}
-    </motion.div>
+    </div>
   );
 });
 
@@ -214,7 +239,7 @@ export function Chat() {
 
   const lastAssistantId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role === "assistant" && messages[i].text) return messages[i].id;
+      if (messages[i].role === "assistant" && (messages[i].text || messages[i].error)) return messages[i].id;
     }
     return null;
   }, [messages]);
@@ -397,7 +422,7 @@ export function Chat() {
                           key={sug}
                           type="button"
                           onClick={() => void sendMessage(sug)}
-                          className="rounded-full border border-border bg-surface px-3 py-1.5 text-sm text-fg2 shadow-sm transition-all hover:-translate-y-0.5 hover:bg-surface2 hover:text-fg"
+                          className="rounded-full border border-border bg-surface px-3 py-1.5 text-sm text-fg2 shadow-sm transition-transform duration-150 hover:-translate-y-0.5 hover:bg-surface2 hover:text-fg"
                         >
                           {sug}
                         </button>
@@ -411,7 +436,7 @@ export function Chat() {
                 )}
               </ThreadPrimitive.Viewport>
 
-              <AnimatePresence>
+              <AnimatePresence initial={false}>
                 {!nearBottom && messages.length > 0 ? (
                   <motion.button
                     type="button"
@@ -557,20 +582,18 @@ export function Chat() {
                       )}
                     </div>
                     <div className="flex flex-wrap items-center gap-2 px-2 pb-0.5">
-                      <label className="inline-flex items-center gap-1.5 text-[11px] text-mutedfg">
+                      <div className="inline-flex items-center gap-1.5 text-[11px] text-mutedfg">
                         <span>{t.model}</span>
-                        <select
+                        <ModelSelect
+                          compact
+                          models={modelOptions.map((m) => ({ id: m.id, name: m.label }))}
                           value={composerModel}
-                          onChange={(e) => setComposerModel(e.target.value)}
-                          aria-label={t.model}
-                          className="max-w-48 truncate rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] text-fg outline-none"
-                        >
-                          <option value="">{t.model}</option>
-                          {modelOptions.map((m) => (
-                            <option key={m.id} value={m.id}>{m.label}</option>
-                          ))}
-                        </select>
-                      </label>
+                          onChange={setComposerModel}
+                          ariaLabel={t.model}
+                          emptyLabel={t.auto}
+                          className="w-44"
+                        />
+                      </div>
                       <label className="inline-flex items-center gap-1.5 text-[11px] text-mutedfg">
                         <span>{t.effort}</span>
                         <select

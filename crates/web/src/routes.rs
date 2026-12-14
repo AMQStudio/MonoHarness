@@ -27,6 +27,7 @@ use crate::auth::{
 };
 use crate::sse::{
     event_audience, event_kind, event_place, event_text, messages_from_events, sse_event,
+    value_text,
 };
 
 const DEFAULT_SOUL_ID: &str = "soul";
@@ -542,7 +543,8 @@ struct ChatStream {
 }
 
 impl ChatStream {
-    /// Queues final assistant texts from the event log (post-turn), then `done`.
+    /// Queues final assistant texts from the event log (post-turn), or an explicit
+    /// `error` event when no assistant output was produced, followed by `done`.
     async fn flush_final(&mut self) {
         // The receipt/assistant event can land just after turn submission
         // returns; poll briefly so the final delta is not lost to a race.
@@ -559,6 +561,7 @@ impl ChatStream {
             tokio::time::sleep(Duration::from_millis(100)).await;
             events = all_events(&self.owner).await.unwrap_or_default();
         }
+        let mut emitted_text = !self.last_draft.trim().is_empty();
         for ev in events.iter().skip(self.start_total) {
             if event_place(ev) != self.place || event_kind(ev) == "percept" {
                 continue;
@@ -567,12 +570,80 @@ impl ChatStream {
             if text.trim().is_empty() || text == self.last_draft {
                 continue;
             }
+            emitted_text = true;
             self.pending
                 .push_back(sse_event("delta", &json!({ "text": text })));
         }
+        let mut had_error = false;
+        if !emitted_text {
+            had_error = true;
+            let err_msg = extract_turn_error(&events[self.start_total..], &self.place)
+                .unwrap_or_else(|| {
+                    "The assistant could not generate a response. Check Settings → AI Providers or System & Status for details."
+                        .to_owned()
+                });
+            self.pending
+                .push_back(sse_event("error", &json!({ "message": err_msg })));
+        }
         self.pending
-            .push_back(sse_event("done", &json!({ "ok": true })));
+            .push_back(sse_event("done", &json!({ "ok": !had_error })));
     }
+}
+
+fn extract_turn_error(events: &[Value], place: &str) -> Option<String> {
+    for ev in events.iter().rev() {
+        let ev_place = event_place(ev);
+        if !ev_place.is_empty() && ev_place != place {
+            continue;
+        }
+        let kind = event_kind(ev).to_ascii_lowercase();
+        if kind == "failure" {
+            if let Some(detail) = ev
+                .get("detail")
+                .and_then(|d| {
+                    d.get("detail")
+                        .or_else(|| d.get("Failure").and_then(|f| f.get("detail")))
+                })
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                return Some(detail.to_owned());
+            }
+            let txt = value_text(ev.get("detail").unwrap_or(&Value::Null));
+            if !txt.trim().is_empty() {
+                return Some(txt);
+            }
+        }
+        if (kind == "doorverdict" || kind == "door_verdict")
+            && let Some(verdict) = ev
+                .get("detail")
+                .and_then(|d| {
+                    d.get("verdict")
+                        .or_else(|| d.get("DoorVerdict").and_then(|v| v.get("verdict")))
+                })
+                .and_then(Value::as_str)
+                .filter(|v| v.to_ascii_lowercase().starts_with("refuse"))
+        {
+            return Some(format!("Action blocked by safety policy ({verdict})."));
+        }
+        if kind == "receipt" {
+            let outcome = ev
+                .get("detail")
+                .and_then(|d| {
+                    d.get("outcome")
+                        .or_else(|| d.get("Receipt").and_then(|r| r.get("outcome")))
+                })
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if outcome.eq_ignore_ascii_case("refused") || outcome.eq_ignore_ascii_case("failed") {
+                let txt = value_text(ev.get("detail").unwrap_or(&Value::Null));
+                if !txt.trim().is_empty() {
+                    return Some(txt);
+                }
+            }
+        }
+    }
+    None
 }
 
 async fn next_chat_event(st: &mut ChatStream) -> Option<Event> {
@@ -615,7 +686,9 @@ async fn next_chat_event(st: &mut ChatStream) -> Option<Event> {
                 Ok(_) => st.flush_final().await,
                 Err(msg) => {
                     st.pending
-                        .push_back(sse_event("error", &json!({ "error": msg })));
+                        .push_back(sse_event("error", &json!({ "message": msg })));
+                    st.pending
+                        .push_back(sse_event("done", &json!({ "ok": false })));
                 }
             }
             continue;
@@ -631,6 +704,21 @@ async fn chat_sse_response(
     soul_id: String,
     text: String,
 ) -> Response {
+    if needs_setup(&state.owner) {
+        let mut pending = VecDeque::new();
+        pending.push_back(sse_event(
+            "error",
+            &json!({
+                "code": "no_provider",
+                "message": "No AI provider is configured yet. Open Settings → AI Providers to add an API key."
+            }),
+        ));
+        pending.push_back(sse_event("done", &json!({ "ok": false })));
+        let stream = futures_util::stream::iter(pending.into_iter().map(Ok::<Event, Infallible>));
+        let mut resp = Sse::new(stream.boxed()).into_response();
+        resp.headers_mut().extend(headers_event_stream());
+        return resp;
+    }
     let owner = Arc::clone(&state.owner);
     // Capture the pre-turn event count so the final flush only emits this
     // turn's assistant texts.

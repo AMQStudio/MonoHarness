@@ -198,11 +198,20 @@ export async function readSseStream(
     while ((idx = buf.indexOf("\n\n")) >= 0) {
       const chunk = buf.slice(0, idx).trim();
       buf = buf.slice(idx + 2);
+      let eventType = "";
       for (const line of chunk.split("\n")) {
+        if (line.startsWith("event:")) {
+          eventType = line.slice(6).trim();
+          continue;
+        }
         if (!line.startsWith("data:")) continue;
         const payload = line.slice(5).trim();
         if (!payload || payload === "[DONE]") continue;
-        try { onEvent(JSON.parse(payload) as Raw); } catch { /* skip partial */ }
+        try {
+          const parsed = JSON.parse(payload) as Raw;
+          if (eventType && !parsed.type) parsed.type = eventType;
+          onEvent(parsed);
+        } catch { /* skip partial */ }
       }
     }
   }

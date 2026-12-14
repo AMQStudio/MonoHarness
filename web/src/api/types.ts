@@ -80,6 +80,7 @@ export interface UiMessage {
   duration_ms?: number;
   created_at?: string;
   pending?: boolean;
+  error?: string;
 }
 
 /** One row of `GET /api/config/schema` (mirrors gateway SettingDescriptor). */

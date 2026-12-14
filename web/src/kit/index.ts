@@ -29,6 +29,7 @@ export { ResetModal } from "./settings/ResetModal";
 export { Toasts } from "./Toasts";
 export { Modal } from "./Modal";
 export { BrandLockup, BrandSymbol, BrandSymbolForTheme, useIsDark } from "./Brand";
+export { ProviderLogo, ProviderSelect, ModelSelect, formatProviderName, formatModelName, inferBrandKey } from "./ProviderBrand";
 
 export { Button, buttonVariants, type ButtonProps } from "./ui/button";
 export { Input } from "./ui/input";

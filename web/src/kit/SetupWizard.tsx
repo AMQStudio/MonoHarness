@@ -6,6 +6,7 @@ import { useStore } from "../store";
 import type { LocaleSetting, ThemeSetting } from "../api/types";
 import { BrandSymbol } from "./Brand";
 import { useMonoApi } from "./MonoClientProvider";
+import { ProviderSelect } from "./ProviderBrand";
 import { springSnappy } from "./motion";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -675,19 +676,16 @@ export function SetupWizard({ onComplete, onClose }: { onComplete?: () => void; 
 
             {step === 2 ? (
               <div className="space-y-4">
-                <label className="block space-y-1.5">
-                  <span className="text-sm font-medium text-fg">{t.setupSelectProvider}</span>
-                  <select
+                <div className="space-y-1.5">
+                  <span className="block text-sm font-medium text-fg">{t.setupSelectProvider}</span>
+                  <ProviderSelect
+                    providers={providers}
                     value={providerId}
-                    onChange={(e) => { setProviderId(e.target.value); setTestState("idle"); }}
-                    aria-label={t.setupSelectProvider}
-                    className="h-9 w-full rounded-lg border border-border bg-surface px-2 text-sm text-fg outline-none focus-visible:border-ring"
-                  >
-                    {providers.map((p) => (
-                      <option key={p.id} value={p.id}>{p.name}</option>
-                    ))}
-                  </select>
-                </label>
+                    onChange={(v) => { setProviderId(v); setTestState("idle"); }}
+                    ariaLabel={t.setupSelectProvider}
+                    configuredLabel={t.configured}
+                  />
+                </div>
                 <label className="block space-y-1.5">
                   <span className="text-sm font-medium text-fg">{t.setupApiKey}</span>
                   <Input

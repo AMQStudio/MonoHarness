@@ -985,3 +985,92 @@ async fn operator_endpoints_and_bot_profile() {
     assert_eq!(v["mode"], json!("hard"));
     drop(env.rt);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn chat_without_provider_emits_explicit_sse_error_event() {
+    let dir = tempfile::Builder::new()
+        .prefix("web-noprovider-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .expect("tempdir under target");
+    let text = "version = 1\n[model]\nprovider = \"openai\"\nmodel = \"gpt-4o\"\n";
+    let config_path = dir.path().join("monoharness.toml");
+    std::fs::write(&config_path, text).unwrap();
+    let cfg: GatewayConfig = parse_config_str(text, Path::new("monoharness.toml"), Path::new("."))
+        .expect("parse config");
+    let secrets = ProviderSecrets::default();
+    let rt = GatewayRuntime::start(
+        cfg.clone(),
+        &secrets,
+        || Ok(MemStore::new()),
+        CoreConfig::default(),
+        NoopDoors,
+        GatewayOptions {
+            clock: Arc::new(SystemClock::new()),
+            provider: Some(Arc::new(monoharness_reason::ScriptedModelProvider::new())),
+            diagnostics: DiagnosticSink::new(&secrets),
+            cues: CueRecorder::new(),
+            seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
+        },
+    )
+    .await
+    .expect("start gateway");
+    let handle = rt.handle();
+    let log = RunLog::new(
+        Arc::clone(handle.clock()),
+        handle.diagnostics().clone(),
+        None,
+    );
+    let sup = PluginSupervisor::new(
+        handle.clone(),
+        PluginEnvContext {
+            config_dir: None,
+            data_dir: Some(dir.path().to_path_buf()),
+            rbac_enabled: false,
+            plugin_env: Default::default(),
+        },
+        Arc::new(SystemClock::new()),
+        log.clone(),
+        RestartPolicy::default(),
+        vec![],
+    );
+    let owner = Arc::new(GatewayOwner::new(OwnerParams {
+        handle,
+        supervisor: sup,
+        runlog: log,
+        mode: OwnerMode::Serve,
+        config: cfg,
+        config_path,
+        secrets_path: dir.path().join("secrets.toml"),
+        data_dir: dir.path().to_path_buf(),
+        owner_actor: ActorId::new("per_owner"),
+    }));
+    let auth = Arc::new(AuthState::generate(4173));
+    let csrf = auth.csrf_token().to_owned();
+    let state = AppState::new(owner, auth, dir.path().to_path_buf(), None);
+    let app = build_app(state.clone());
+    let env = Env {
+        rt,
+        state: state.clone(),
+        app,
+        dir,
+        cookie: format!("mono_session={}", state.auth.session_id()),
+        csrf,
+    };
+
+    let r = json_req(
+        "POST",
+        "/api/sessions/cli:terminal/chat",
+        &json!({ "text": "hello" }),
+        &env,
+        true,
+    );
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("event: error"), "{body}");
+    assert!(body.contains("\"type\":\"error\""), "{body}");
+    assert!(body.contains("No AI provider is configured yet"), "{body}");
+    assert!(body.contains("event: done"), "{body}");
+    drop(env.rt);
+}

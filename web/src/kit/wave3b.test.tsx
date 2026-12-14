@@ -2,12 +2,16 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { MotionConfig } from "motion/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthGate } from "./AuthGate";
+import { ArtifactSplitPane } from "./ArtifactSplitPane";
+import { Chat } from "./ChatCanvas";
 import { Modal } from "./Modal";
 import { MonoClientProvider } from "./MonoClientProvider";
 import { NewBotModal } from "./MultiBotSidebar";
 import { PluginWebviewHost } from "./PluginWebviewHost";
+import { formatModelName, formatProviderName } from "./ProviderBrand";
 import { QuickSearch } from "./QuickSearch";
 import { ScopedSettings } from "./ScopedSettings";
+import { defaultApiClient } from "./client";
 import { RuntimeHub } from "./settings/RuntimeHub";
 import { RbacMatrix } from "./settings/RbacMatrix";
 import { SchemaForm } from "./settings/SchemaForm";
@@ -220,6 +224,71 @@ describe("settings parity pieces", () => {
     expect(displaySessionTitle({ place: "tui:main", title: "tui:main" }, "New chat")).toBe("New chat");
     expect(displaySessionTitle({ place: "web:soul", title: "" }, "New chat")).toBe("New chat");
     expect(displaySessionTitle({ place: "web:soul", title: "Project planning" }, "New chat")).toBe("Project planning");
+  });
+
+  it("ArtifactSplitPane opens empty state with + New scratch artifact when selectedArtifact is null", async () => {
+    const spy = vi.spyOn(defaultApiClient, "listArtifacts").mockResolvedValueOnce([]);
+    try {
+      useStore.setState({ selectedArtifact: null, artifacts: [], artifactOpen: true });
+      wrap(<ArtifactSplitPane />);
+      const btn = await screen.findByRole("button", { name: /New scratch artifact/i });
+      expect(btn).toBeInTheDocument();
+      fireEvent.click(btn);
+      await waitFor(() => {
+        expect(useStore.getState().selectedArtifact).not.toBeNull();
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("ProviderBrand formats provider and model names cleanly", () => {
+    expect(formatProviderName("openai")).toBe("OpenAI");
+    expect(formatProviderName("xai")).toBe("xAI");
+    expect(formatProviderName("huggingface")).toBe("Hugging Face");
+    expect(formatProviderName("nvidia")).toBe("NVIDIA NIM");
+    expect(formatProviderName("deepseek")).toBe("DeepSeek");
+    expect(formatModelName("openai/gpt-4o")).toBe("GPT-4o");
+  });
+
+  it("PluginsTab shows Start & Pair when WhatsApp is stopped and visual settings toggles", async () => {
+    const pluginList = [
+      { id: "whatsapp", name: "whatsapp", status: "stopped" as const, enabled: false, config_toml: "auto_reply = true\nmax_len = 500" },
+    ];
+    const spy = vi.spyOn(defaultApiClient, "listPlugins").mockResolvedValueOnce(pluginList);
+    try {
+      useStore.setState({
+        plugins: pluginList,
+        settingsOpen: true,
+        settingsScope: "global",
+        settingsTab: "plugins",
+      });
+      wrap(<ScopedSettings />);
+      expect(await screen.findByText("WhatsApp")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: /Pair WhatsApp/i }));
+      expect(await screen.findByText(/Plugin is stopped/i)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Start & Pair/i })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: /Visual settings/i }));
+      expect(await screen.findByRole("switch", { name: "auto_reply" })).toHaveAttribute("aria-checked", "true");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("ChatCanvas renders inline error card with Retry and Open AI Providers on assistant error", async () => {
+    useStore.setState({
+      messages: [
+        { id: "u1", role: "user", text: "Hello" },
+        { id: "a1", role: "assistant", text: "", error: "No AI provider is configured yet." },
+      ],
+    });
+    wrap(<Chat />);
+    const alert = await screen.findByTestId("chat-inline-error");
+    expect(alert).toHaveTextContent(/No AI provider is configured yet/i);
+    expect(screen.getByRole("button", { name: /Retry/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Open AI Providers/i }));
+    expect(useStore.getState().settingsOpen).toBe(true);
+    expect(useStore.getState().settingsTab).toBe("providers");
   });
 });
 

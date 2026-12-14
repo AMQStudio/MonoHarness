@@ -1,5 +1,6 @@
 import { AnimatePresence, motion } from "motion/react";
-import { CheckCircle2, XCircle } from "lucide-react";
+import { Check, CheckCircle2, Copy, Loader2, Plus, Trash2, XCircle } from "lucide-react";
+import QRCode from "qrcode";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { DICTS } from "../i18n";
 import { BOT_SETTINGS_TABS, GLOBAL_SETTINGS_TABS, useStore, type SettingsTab } from "../store";
@@ -9,10 +10,10 @@ import { RbacMatrix } from "./settings/RbacMatrix";
 import { RuntimeHub } from "./settings/RuntimeHub";
 import { ResetModal } from "./settings/ResetModal";
 import { PluginWebviewHost } from "./PluginWebviewHost";
+import { ModelSelect, ProviderLogo, ProviderSelect, formatProviderName } from "./ProviderBrand";
 import type { LocaleSetting, ThemeSetting } from "../api/types";
 import { Modal } from "./Modal";
 import { useMonoApi } from "./MonoClientProvider";
-import { springSnappy } from "./motion";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Separator } from "./ui/separator";
@@ -113,10 +114,10 @@ export function ScopedSettings({
               role="tab"
               aria-selected={tab === x.id}
               onClick={() => setSettings(true, scope, x.id)}
-              className={cn("relative shrink-0 px-2.5 py-2 text-[13px] font-medium", tab === x.id ? "text-fg" : "text-mutedfg hover:text-fg")}
+              className={cn("relative shrink-0 px-2.5 py-2 text-[13px] font-medium transition-colors", tab === x.id ? "text-fg" : "text-mutedfg hover:text-fg")}
             >
               {tab === x.id ? (
-                <motion.span layoutId="settings-tab-indicator" className="absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-accent" transition={springSnappy} />
+                <span className="absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-accent" aria-hidden="true" />
               ) : null}
               {t[x.labelKey]}
             </button>
@@ -176,11 +177,10 @@ function ScopePill({ active, label, onClick }: { active: boolean; label: string;
       aria-selected={active}
       onClick={onClick}
       className={cn(
-        "relative rounded-full px-3 py-1 text-[13px] font-medium",
-        active ? "text-accentfg" : "text-fg2 hover:text-fg",
+        "relative rounded-full px-3 py-1 text-[13px] font-medium transition-colors",
+        active ? "bg-accent text-accentfg shadow-2xs" : "text-fg2 hover:text-fg",
       )}
     >
-      {active ? <motion.span layoutId="settings-scope-pill" className="absolute inset-0 rounded-full bg-accent" transition={springSnappy} /> : null}
       <span className="relative">{label}</span>
     </button>
   );
@@ -369,18 +369,27 @@ function ModelTab({ soulId }: { soulId?: string }) {
   return (
     <div className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label={t.provider}>
-          <select value={providerId} onChange={(e) => setProviderId(e.target.value)} className={selectCls} aria-label={t.provider}>
-            {providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select>
-        </Field>
-        <Field label={t.model}>
-          <select value={model} onChange={(e) => setModel(e.target.value)} className={selectCls} aria-label={t.model}>
-            <option value="">{t.model}</option>
-            {models.map((m) => <option key={m.id} value={m.id}>{m.name ?? m.id}</option>)}
-            {model && !models.some((m) => m.id === model) ? <option value={model}>{model}</option> : null}
-          </select>
-        </Field>
+        <div className="space-y-1.5">
+          <span className="block text-sm font-medium text-fg">{t.provider}</span>
+          <ProviderSelect
+            providers={providers}
+            value={providerId}
+            onChange={setProviderId}
+            ariaLabel={t.provider}
+            configuredLabel={t.configured}
+          />
+        </div>
+        <div className="space-y-1.5">
+          <span className="block text-sm font-medium text-fg">{t.model}</span>
+          <ModelSelect
+            models={models}
+            value={model}
+            onChange={setModel}
+            ariaLabel={t.model}
+            emptyLabel={t.model}
+            providerId={providerId}
+          />
+        </div>
         <Field label={t.effort}>
           <select value={effort} onChange={(e) => setEffort(e.target.value)} className={selectCls} aria-label={t.effort}>
             <option value="low">{t.effortLow}</option>
@@ -668,10 +677,13 @@ function ProvidersTab() {
         </div>
         <Button size="sm" className="mt-2" disabled={!customName.trim()} onClick={() => void addCustom()}>{t.addCustomProvider}</Button>
       </div>
-      {providers.map((p) => (
+      {providers.map((p) => {
+        const displayName = formatProviderName(p.id, p.name);
+        return (
         <div key={p.id} className="rounded-xl border border-border p-3">
           <div className="mb-2 flex flex-wrap items-center gap-2">
-            <span className="text-sm font-semibold text-fg">{p.name}</span>
+            <ProviderLogo id={p.id} name={displayName} size={18} />
+            <span className="text-sm font-semibold text-fg">{displayName}</span>
             <span className={cn("rounded-full border px-2 py-0.5 text-[11px]", p.configured ? "border-ok/40 bg-ok/10 text-ok" : "border-border bg-surface2 text-mutedfg")}>
               {p.configured ? t.configured : t.notConfigured}
             </span>
@@ -686,7 +698,7 @@ function ProvidersTab() {
               value={keys[p.id] ?? ""}
               onChange={(e) => setKeys((prev) => ({ ...prev, [p.id]: e.target.value }))}
               placeholder={p.configured ? t.updateKey : t.enterApiKey}
-              aria-label={`${t.enterApiKey} — ${p.name}`}
+              aria-label={`${t.enterApiKey} — ${displayName}`}
               className="flex-1"
             />
             <Button
@@ -717,9 +729,119 @@ function ProvidersTab() {
             ))}
           </div>
         </div>
-      ))}
+        );
+      })}
     </div>
   );
+}
+
+const PLUGIN_DISPLAY_NAMES: Record<string, string> = {
+  whatsapp: "WhatsApp",
+  "plugin-whatsapp": "WhatsApp",
+  workspace: "Workspace",
+  "plugin-workspace": "Workspace",
+  "web-search": "Web Search",
+  web_search: "Web Search",
+  "plugin-web-search": "Web Search",
+  "mcp-bridge": "MCP Bridge",
+  "home-guard-prototype": "Home Guard Prototype",
+};
+
+function formatPluginName(id: string, name?: string): string {
+  const k = id.trim().toLowerCase();
+  if (k in PLUGIN_DISPLAY_NAMES) return PLUGIN_DISPLAY_NAMES[k];
+  const n = name?.trim();
+  if (n && n.toLowerCase() !== k && n.toLowerCase() !== k.replace(/^plugin-/, "")) {
+    return n;
+  }
+  return k
+    .replace(/^plugin-/, "")
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(" ");
+}
+
+type TomlEntryType = "boolean" | "number" | "string";
+interface TomlEntry {
+  key: string;
+  type: TomlEntryType;
+  value: string;
+}
+
+function parseSimpleToml(raw: string): TomlEntry[] {
+  const out: TomlEntry[] = [];
+  let section = "";
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const sec = trimmed.match(/^\[([A-Za-z0-9_.-]+)\]$/);
+    if (sec) { section = sec[1]; continue; }
+    const kv = trimmed.match(/^([A-Za-z0-9_.-]+)\s*=\s*(.+)$/);
+    if (!kv) continue;
+    const key = section ? `${section}.${kv[1]}` : kv[1];
+    const valRaw = kv[2].replace(/\s+#.*$/, "").trim();
+    if (valRaw === "true" || valRaw === "false") {
+      out.push({ key, type: "boolean", value: valRaw });
+    } else if (/^-?\d+(\.\d+)?$/.test(valRaw)) {
+      out.push({ key, type: "number", value: valRaw });
+    } else {
+      out.push({ key, type: "string", value: valRaw.replace(/^["']|["']$/g, "") });
+    }
+  }
+  return out;
+}
+
+function serializeSimpleToml(entries: TomlEntry[]): string {
+  return entries
+    .filter((e) => e.key.trim().length > 0)
+    .map((e) => {
+      const k = e.key.trim();
+      if (e.type === "boolean") return `${k} = ${e.value === "true" ? "true" : "false"}`;
+      if (e.type === "number") return `${k} = ${Number.isFinite(Number(e.value)) ? Number(e.value) : 0}`;
+      return `${k} = ${JSON.stringify(e.value)}`;
+    })
+    .join("\n");
+}
+
+function QrSvg({ value }: { value: string }) {
+  const qr = useMemo(() => {
+    try {
+      return QRCode.create(value, { errorCorrectionLevel: "M" });
+    } catch {
+      return null;
+    }
+  }, [value]);
+  if (!qr) return null;
+  const size = qr.modules.size;
+  const paths: string[] = [];
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c < size; c++) {
+      if (qr.modules.get(r, c)) paths.push(`M${c},${r}h1v1h-1z`);
+    }
+  }
+  return (
+    <div className="inline-block rounded-xl border border-borderstrong bg-paper p-3 shadow-xs">
+      <svg
+        viewBox={`-1 -1 ${size + 2} ${size + 2}`}
+        width={168}
+        height={168}
+        className="block"
+        role="img"
+        aria-label="WhatsApp QR Code"
+        data-testid="whatsapp-qr-svg"
+      >
+        <path d={paths.join("")} fill="#111111" />
+      </svg>
+    </div>
+  );
+}
+
+interface PairingUiState {
+  status: "idle" | "stopped" | "waiting" | "qr" | "code" | "paired" | "error";
+  qr?: string;
+  code?: string;
+  message?: string;
 }
 
 function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: string) => void }) {
@@ -733,11 +855,16 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
   const { save } = useConfig(undefined);
   const [repo, setRepo] = useState("");
   const [tomls, setTomls] = useState<Record<string, string>>({});
-  const [tomlOpen, setTomlOpen] = useState<Record<string, boolean>>({});
+  const [entriesByPlugin, setEntriesByPlugin] = useState<Record<string, TomlEntry[]>>({});
+  const [configOpen, setConfigOpen] = useState<Record<string, boolean>>({});
+  const [rawTomlMode, setRawTomlMode] = useState<Record<string, boolean>>({});
+  const [newKey, setNewKey] = useState<Record<string, string>>({});
+  const [newType, setNewType] = useState<Record<string, TomlEntryType>>({});
+  const [newVal, setNewVal] = useState<Record<string, string>>({});
   const [pairFor, setPairFor] = useState<string | null>(null);
-  const [pairText, setPairText] = useState("");
-  const [paired, setPaired] = useState(false);
+  const [pairState, setPairState] = useState<PairingUiState>({ status: "idle" });
   const [pairing, setPairing] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
 
   useEffect(() => { void loadPlugins(); }, [loadPlugins]);
 
@@ -751,20 +878,67 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
     catch (e) { onError(e instanceof Error ? e.message : t.errorGeneric); }
   }
 
-  async function pair(id: string) {
-    setPairFor(id); setPairText(""); setPaired(false); setPairing(true);
+  async function runPairStream(id: string) {
+    setPairState({ status: "waiting" });
+    setPairing(true);
     try {
       for await (const ev of api.streamPairing(id)) {
-        if (ev.type === "paired") setPaired(true);
-        else if (typeof ev.message === "string") setPairText(ev.message);
-        else if (typeof ev.qr === "string") setPairText(String(ev.qr));
-        else setPairText(JSON.stringify(ev));
+        const stateStr = typeof ev.state === "string" ? ev.state.toLowerCase() : "";
+        if (ev.type === "paired" || stateStr === "paired") {
+          setPairState({ status: "paired" });
+          break;
+        } else if (typeof ev.qr === "string" && ev.qr.trim()) {
+          setPairState({ status: "qr", qr: ev.qr.trim(), message: typeof ev.message === "string" ? ev.message : undefined });
+        } else if (typeof ev.code === "string" || typeof ev.pairing_code === "string") {
+          setPairState({ status: "code", code: String(ev.code ?? ev.pairing_code), message: typeof ev.message === "string" ? ev.message : undefined });
+        } else if (stateStr === "stopped") {
+          setPairState({ status: "stopped" });
+          break;
+        } else if (typeof ev.error === "string" && ev.error.trim()) {
+          setPairState({ status: "error", message: ev.error === "pairing_timed_out" ? t.errorGeneric : ev.error });
+          break;
+        } else if (typeof ev.message === "string" && ev.message.trim()) {
+          setPairState({ status: "waiting", message: ev.message });
+        }
       }
     } catch (e) {
-      setPairText(e instanceof Error ? e.message : t.errorGeneric);
+      setPairState({ status: "error", message: e instanceof Error ? e.message : t.errorGeneric });
     } finally {
       setPairing(false);
     }
+  }
+
+  async function pair(id: string) {
+    setPairFor(id);
+    const current = plugins.find((x) => x.id === id);
+    if (current && current.status !== "running") {
+      setPairState({ status: "stopped" });
+      return;
+    }
+    await runPairStream(id);
+  }
+
+  async function startAndPair(id: string) {
+    setPairing(true);
+    setPairState({ status: "waiting" });
+    try {
+      await api.pluginAction(id, "start");
+      await loadPlugins();
+      await runPairStream(id);
+    } catch (e) {
+      setPairState({ status: "error", message: e instanceof Error ? e.message : t.errorGeneric });
+      setPairing(false);
+    }
+  }
+
+  function getPluginEntries(id: string, rawToml?: string): TomlEntry[] {
+    if (id in entriesByPlugin) return entriesByPlugin[id];
+    return parseSimpleToml(id in tomls ? tomls[id] : (rawToml ?? ""));
+  }
+
+  function updateEntries(id: string, next: TomlEntry[]) {
+    setEntriesByPlugin((prev) => ({ ...prev, [id]: next }));
+    setTomls((prev) => ({ ...prev, [id]: serializeSimpleToml(next) }));
   }
 
   return (
@@ -772,83 +946,245 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
       <section>
         <h3 className="mb-2 text-sm font-semibold text-fg">{t.installedPlugins}</h3>
         <div className="space-y-2">
-          {plugins.map((p) => (
-            <div key={p.id} className="rounded-xl border border-border p-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className={cn("size-2 rounded-full", p.status === "running" ? "bg-ok" : p.status === "error" ? "bg-err" : "bg-silver")} aria-hidden="true" />
-                <span className="text-sm font-semibold text-fg">{p.name}</span>
-                <span className="font-mono text-[11px] text-mutedfg">{p.id}{p.version ? ` · v${p.version}` : ""}</span>
-                <span className="text-xs text-mutedfg">{p.status === "running" ? t.running : t.stopped}</span>
-                <span className="ml-auto flex flex-wrap gap-1">
-                  {p.status === "running" ? (
-                    <Button size="xs" variant="outline" onClick={() => void act(p.id, "stop")}>{t.stopPlugin}</Button>
-                  ) : (
-                    <Button size="xs" variant="outline" onClick={() => void act(p.id, "start")}>{t.start}</Button>
-                  )}
-                  <Button size="xs" variant="outline" onClick={() => void act(p.id, "restart")}>{t.restart}</Button>
-                  <Button size="xs" variant="outline" onClick={() => void act(p.id, p.enabled ? "disable" : "enable")}>
-                    {p.enabled ? t.disable : t.enable}
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="destructive"
-                    onClick={async () => {
-                      try { await api.removePlugin(p.id); await loadPlugins(); onSaved(); }
-                      catch (e) { onError(e instanceof Error ? e.message : t.errorGeneric); }
-                    }}
-                  >
-                    {t.removePlugin}
-                  </Button>
-                  {p.id.includes("whatsapp") ? (
-                    <Button size="xs" onClick={() => void pair(p.id)}>{t.pairWhatsApp}</Button>
+          {plugins.map((p) => {
+            const displayName = formatPluginName(p.id, p.name);
+            const normalizedId = p.id.toLowerCase().replace(/^plugin-/, "");
+            const showIdSub = normalizedId !== displayName.toLowerCase().replace(/\s+/g, "-") && normalizedId !== displayName.toLowerCase();
+            const entries = getPluginEntries(p.id, p.config_toml);
+            const isRaw = !!rawTomlMode[p.id];
+            return (
+              <div key={p.id} className="rounded-xl border border-border p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={cn("size-2 rounded-full", p.status === "running" ? "bg-ok" : p.status === "error" ? "bg-err" : "bg-silver")} aria-hidden="true" />
+                  <span className="text-sm font-semibold text-fg">{displayName}</span>
+                  {showIdSub || p.version ? (
+                    <span className="font-mono text-[11px] text-mutedfg">
+                      {showIdSub ? p.id : ""}
+                      {showIdSub && p.version ? " · " : ""}
+                      {p.version ? `v${p.version}` : ""}
+                    </span>
                   ) : null}
-                </span>
-              </div>
-              <div className="mt-2.5 space-y-1.5">
-                <button type="button" aria-expanded={!!tomlOpen[p.id]} onClick={() => setTomlOpen((prev) => ({ ...prev, [p.id]: !prev[p.id] }))} className="text-xs font-medium text-fg2 hover:text-fg">{t.configToml} {tomlOpen[p.id] ? "▾" : "▸"}</button>
-                {tomlOpen[p.id] ? (<>
-                <Textarea
-                  id={`toml-${p.id}`}
-                  rows={3}
-                  className="font-mono text-xs"
-                  defaultValue={p.config_toml ?? ""}
-                  onChange={(e) => setTomls((prev) => ({ ...prev, [p.id]: e.target.value }))}
-                />
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={!(p.id in tomls)}
-                  onClick={async () => { await save({ [`plugin_config_${p.id}`]: tomls[p.id] }); onSaved(); }}
-                >
-                  {t.save}
-                </Button>
-                </>) : null}
-              </div>
-              {(contributions?.settings_sections ?? []).filter((c) => c.plugin_id === p.id).map((c) => (
-                <div key={c.id} className="mt-2.5">
-                  <p className="mb-1.5 text-xs font-semibold text-fg2">{c.title}</p>
-                  <PluginWebviewHost contribution={c} embedded />
+                  <span className="text-xs text-mutedfg">{p.status === "running" ? t.running : t.stopped}</span>
+                  <span className="ml-auto flex flex-wrap gap-1">
+                    {p.status === "running" ? (
+                      <Button size="xs" variant="outline" onClick={() => void act(p.id, "stop")}>{t.stopPlugin}</Button>
+                    ) : (
+                      <Button size="xs" variant="outline" onClick={() => void act(p.id, "start")}>{t.start}</Button>
+                    )}
+                    <Button size="xs" variant="outline" onClick={() => void act(p.id, "restart")}>{t.restart}</Button>
+                    <Button size="xs" variant="outline" onClick={() => void act(p.id, p.enabled ? "disable" : "enable")}>
+                      {p.enabled ? t.disable : t.enable}
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="destructive"
+                      onClick={async () => {
+                        try { await api.removePlugin(p.id); await loadPlugins(); onSaved(); }
+                        catch (e) { onError(e instanceof Error ? e.message : t.errorGeneric); }
+                      }}
+                    >
+                      {t.removePlugin}
+                    </Button>
+                    {p.id.includes("whatsapp") ? (
+                      <Button size="xs" onClick={() => void pair(p.id)}>{t.pairWhatsApp}</Button>
+                    ) : null}
+                  </span>
                 </div>
-              ))}
-            </div>
-          ))}
+
+                <div className="mt-2.5 space-y-2">
+                  <button
+                    type="button"
+                    aria-expanded={!!configOpen[p.id]}
+                    onClick={() => setConfigOpen((prev) => ({ ...prev, [p.id]: !prev[p.id] }))}
+                    className="text-xs font-medium text-fg2 hover:text-fg"
+                  >
+                    {t.visualSettings} {configOpen[p.id] ? "▾" : "▸"}
+                  </button>
+                  {configOpen[p.id] ? (
+                    <div className="space-y-2.5 rounded-lg border border-border bg-surface2/40 p-3">
+                      {!isRaw ? (
+                        <div className="space-y-2">
+                          {entries.map((entry, idx) => (
+                            <div key={`${entry.key}-${idx}`} className="flex flex-wrap items-center gap-2">
+                              <span className="min-w-28 flex-1 truncate font-mono text-xs text-fg">{entry.key}</span>
+                              {entry.type === "boolean" ? (
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={entry.value === "true"}
+                                  aria-label={entry.key}
+                                  onClick={() => {
+                                    const next = entries.map((item, i) => (i === idx ? { ...item, value: item.value === "true" ? "false" : "true" } : item));
+                                    updateEntries(p.id, next);
+                                  }}
+                                  className={cn(
+                                    "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors",
+                                    entry.value === "true" ? "border-accent bg-accent" : "border-borderstrong bg-surface",
+                                  )}
+                                >
+                                  <span
+                                    className={cn(
+                                      "block size-3.5 rounded-full transition-transform",
+                                      entry.value === "true" ? "translate-x-4 bg-accentfg" : "translate-x-0.5 bg-graphite",
+                                    )}
+                                  />
+                                </button>
+                              ) : (
+                                <Input
+                                  type={entry.type === "number" ? "number" : "text"}
+                                  value={entry.value}
+                                  aria-label={entry.key}
+                                  onChange={(e) => {
+                                    const next = entries.map((item, i) => (i === idx ? { ...item, value: e.target.value } : item));
+                                    updateEntries(p.id, next);
+                                  }}
+                                  className="h-7 w-40 text-xs"
+                                />
+                              )}
+                              <Button
+                                type="button"
+                                size="icon-sm"
+                                variant="ghost"
+                                aria-label={`${t.delete}: ${entry.key}`}
+                                onClick={() => updateEntries(p.id, entries.filter((_, i) => i !== idx))}
+                              >
+                                <Trash2 className="size-3.5 text-mutedfg" />
+                              </Button>
+                            </div>
+                          ))}
+                          <div className="flex flex-wrap items-center gap-1.5 border-t border-border pt-2">
+                            <Input
+                              value={newKey[p.id] ?? ""}
+                              onChange={(e) => setNewKey((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                              placeholder={t.settingKeyPlaceholder}
+                              aria-label={t.addSetting}
+                              className="h-7 min-w-28 flex-1 font-mono text-xs"
+                            />
+                            <select
+                              value={newType[p.id] ?? "string"}
+                              onChange={(e) => setNewType((prev) => ({ ...prev, [p.id]: e.target.value as TomlEntryType }))}
+                              aria-label={t.settingTypeText}
+                              className="h-7 rounded-md border border-border bg-surface px-1.5 text-xs text-fg"
+                            >
+                              <option value="string">{t.settingTypeText}</option>
+                              <option value="boolean">{t.settingTypeBoolean}</option>
+                              <option value="number">{t.settingTypeNumber}</option>
+                            </select>
+                            <Input
+                              value={newVal[p.id] ?? ""}
+                              onChange={(e) => setNewVal((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                              placeholder={(newType[p.id] ?? "string") === "boolean" ? "true" : t.settingValuePlaceholder}
+                              className="h-7 w-24 text-xs"
+                            />
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              disabled={!(newKey[p.id] ?? "").trim()}
+                              onClick={() => {
+                                const k = (newKey[p.id] ?? "").trim();
+                                if (!k) return;
+                                const typ = newType[p.id] ?? "string";
+                                const val = typ === "boolean" ? ((newVal[p.id] ?? "true").toLowerCase() === "false" ? "false" : "true") : (newVal[p.id] ?? "");
+                                updateEntries(p.id, [...entries, { key: k, type: typ, value: val }]);
+                                setNewKey((prev) => ({ ...prev, [p.id]: "" }));
+                                setNewVal((prev) => ({ ...prev, [p.id]: "" }));
+                              }}
+                            >
+                              <Plus className="size-3" aria-hidden="true" /> {t.addSetting}
+                            </Button>
+                          </div>
+                        </div>
+                      ) : (
+                        <Textarea
+                          id={`toml-${p.id}`}
+                          rows={4}
+                          className="font-mono text-xs"
+                          value={idOrTomlValue(p.id, tomls, p.config_toml)}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setTomls((prev) => ({ ...prev, [p.id]: val }));
+                            setEntriesByPlugin((prev) => ({ ...prev, [p.id]: parseSimpleToml(val) }));
+                          }}
+                        />
+                      )}
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={!(p.id in tomls)}
+                          onClick={async () => { await save({ [`plugin_config_${p.id}`]: tomls[p.id] }); onSaved(); }}
+                        >
+                          {t.save}
+                        </Button>
+                        <button
+                          type="button"
+                          onClick={() => setRawTomlMode((prev) => ({ ...prev, [p.id]: !prev[p.id] }))}
+                          className="text-[11px] text-mutedfg underline-offset-2 hover:text-fg hover:underline"
+                        >
+                          {isRaw ? t.visualSettings : t.advancedRawConfig}
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+
+                {(contributions?.settings_sections ?? []).filter((c) => c.plugin_id === p.id).map((c) => (
+                  <div key={c.id} className="mt-2.5">
+                    <p className="mb-1.5 text-xs font-semibold text-fg2">{c.title}</p>
+                    <PluginWebviewHost contribution={c} embedded />
+                  </div>
+                ))}
+              </div>
+            );
+          })}
           {plugins.length === 0 ? <p className="text-sm text-mutedfg">{t.noResults}</p> : null}
         </div>
         {pairFor ? (
           <div className="mt-3 rounded-xl border border-border bg-surface2/60 p-4" role="dialog" aria-label={t.pairWhatsApp}>
             <p className="mb-2 text-sm font-semibold text-fg">{t.pairWhatsApp}</p>
-            {paired ? (
+            {pairState.status === "paired" ? (
               <p className="flex items-center gap-1.5 text-sm text-ok"><CheckCircle2 className="size-4" /> {t.paired}</p>
-            ) : (
-              <>
-                <p className="mb-2 text-sm text-fg2">{pairText || t.pairingWaiting}</p>
-                <div className="grid w-40 grid-cols-5 gap-1 rounded-lg border border-border bg-surface p-3" aria-hidden="true">
-                  {Array.from({ length: 25 }).map((_, i) => (
-                    <span key={i} className={cn("aspect-square rounded-[2px]", (i * 7 + pairText.length) % 3 === 0 ? "bg-carbon" : "bg-ivory")} />
-                  ))}
+            ) : pairState.status === "stopped" ? (
+              <div className="space-y-2.5">
+                <p className="text-sm text-fg2">{t.pairingPluginStopped}</p>
+                <Button size="sm" onClick={() => void startAndPair(pairFor)}>
+                  {t.startAndPair}
+                </Button>
+              </div>
+            ) : pairState.status === "qr" && pairState.qr ? (
+              <div className="space-y-2">
+                <QrSvg value={pairState.qr} />
+                <p className="text-xs text-mutedfg">{pairState.message ?? t.scanQr}</p>
+              </div>
+            ) : pairState.status === "code" && pairState.code ? (
+              <div className="space-y-2">
+                <p className="text-xs text-mutedfg">{t.pairingCode}</p>
+                <div className="flex items-center gap-2">
+                  <code className="rounded-lg border border-border bg-surface px-3 py-1.5 font-mono text-base font-semibold tracking-widest text-fg">
+                    {pairState.code}
+                  </code>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(pairState.code ?? "");
+                      setCopiedCode(true);
+                      setTimeout(() => setCopiedCode(false), 1500);
+                    }}
+                  >
+                    {copiedCode ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+                    {copiedCode ? t.copied : t.copy}
+                  </Button>
                 </div>
-                <p className="mt-2 text-xs text-mutedfg">{pairing ? t.pairingWaiting : t.scanQr}</p>
-              </>
+              </div>
+            ) : pairState.status === "error" ? (
+              <p className="text-sm text-err">{pairState.message ?? t.errorGeneric}</p>
+            ) : (
+              <div className="flex items-center gap-2 text-sm text-fg2">
+                <Loader2 className={cn("size-4 text-mutedfg", pairing && "animate-spin")} aria-hidden="true" />
+                <span>{pairState.message ?? t.pairingWaiting}</span>
+              </div>
             )}
             <Button size="xs" variant="outline" className="mt-3" onClick={() => setPairFor(null)}>{t.close}</Button>
           </div>
@@ -863,7 +1199,7 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
           {marketplace.map((m) => (
             <div key={m.id} className="flex items-center gap-2 rounded-xl border border-border p-3">
               <div className="min-w-0 flex-1">
-                <p className="text-sm font-medium text-fg">{m.name}</p>
+                <p className="text-sm font-medium text-fg">{formatPluginName(m.id, m.name)}</p>
                 {m.description ? <p className="truncate text-xs text-mutedfg">{m.description}</p> : null}
                 {m.repo ? <p className="font-mono text-[11px] text-mutedfg">{m.repo}</p> : null}
               </div>
@@ -882,4 +1218,8 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
       </section>
     </div>
   );
+}
+
+function idOrTomlValue(id: string, tomls: Record<string, string>, fallback?: string): string {
+  return id in tomls ? tomls[id] : (fallback ?? "");
 }

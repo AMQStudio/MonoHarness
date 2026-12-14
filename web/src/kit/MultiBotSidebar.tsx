@@ -1,4 +1,3 @@
-import { motion } from "motion/react";
 import {
   Camera, Check, ChevronDown, FolderOpen, History, LogOut, Moon, MoreHorizontal,
   Plus, Puzzle, Search, Settings as SettingsIcon, ShieldAlert, Sparkles, Sun, X,
@@ -318,11 +317,10 @@ export function Sidebar({
       {mobileOpen ? (
         <button type="button" aria-label={t.close} onClick={() => setMobileOpen(false)} className="fixed inset-0 z-30 bg-carbon/40 sm:hidden" />
       ) : null}
-    <motion.aside
+    <aside
       data-testid="sidebar"
-      animate={{ width: collapsed ? 64 : GOLDEN.sidebarWidthPx }}
-      transition={{ type: "spring", stiffness: 320, damping: 34 }}
-      className={cn("fixed inset-y-0 left-0 z-40 flex h-full shrink-0 flex-col overflow-hidden border-r border-border bg-sidebar text-fg transition-transform duration-300 sm:relative sm:z-20 sm:translate-x-0", !mobileOpen && "-translate-x-full sm:translate-x-0")}
+      style={{ width: collapsed ? 64 : GOLDEN.sidebarWidthPx }}
+      className={cn("fixed inset-y-0 left-0 z-40 flex h-full shrink-0 flex-col overflow-hidden border-r border-border bg-sidebar text-fg transition-[width,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:relative sm:z-20 sm:translate-x-0", !mobileOpen && "-translate-x-full sm:translate-x-0")}
     >
       <div className={cn("flex items-center gap-2 px-[13px] pt-[21px] pb-[13px]", collapsed && "flex-col px-2")}>
         {collapsed ? (
@@ -365,12 +363,12 @@ export function Sidebar({
               <History className="size-4" />
             </FooterButton>
           </div>
-          {orderedSouls.map((soul, soulIndex) => {
+          {orderedSouls.map((soul) => {
             const sessions = sessionsBySoul[soul.id] ?? [];
             const open = isExpanded(soul.id);
             const active = activeSoulId === soul.id;
             return (
-              <motion.div key={soul.id} className="mb-[13px]" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: soulIndex * 0.06, duration: 0.25 }}>
+              <div key={soul.id} className="mb-[13px]">
                 <div
                   className={cn(
                     "group/bot flex items-center gap-1 rounded-lg px-2 py-1.5 hover:bg-surface2",
@@ -451,7 +449,7 @@ export function Sidebar({
                               );
                             }
                             return (
-                              <motion.div key={session.place} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.2 }} className={cn("group/session flex items-center gap-0.5 rounded-md hover:bg-surface2", isActive && "bg-surface shadow-sm dark:bg-surface2")}>
+                              <div key={session.place} className={cn("group/session flex items-center gap-0.5 rounded-md hover:bg-surface2", isActive && "bg-surface shadow-sm dark:bg-surface2")}>
                                 <button
                                   type="button"
                                   onClick={() => { void selectSession(session.place, soul.id); setMobileOpen(false); }}
@@ -489,7 +487,7 @@ export function Sidebar({
                                     </div>
                                   ) : null}
                                 </div>
-                              </motion.div>
+                              </div>
                             );
                           })
                         )}
@@ -498,7 +496,7 @@ export function Sidebar({
                         </button>
                       </div>
                 </SoulSessionList>
-              </motion.div>
+              </div>
             );
           })}
 
@@ -651,7 +649,7 @@ export function Sidebar({
       </div>
 
       <NewBotModal open={newBotOpen} editing={editingSoul} onClose={() => { setNewBotOpen(false); setEditingSoul(null); }} />
-    </motion.aside>
+    </aside>
     </>
   );
 }
