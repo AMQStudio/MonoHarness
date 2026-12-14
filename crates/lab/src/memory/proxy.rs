@@ -912,6 +912,10 @@ async fn forward_chat_completion(
             return write_http_response(stream, 400, body.as_bytes()).await;
         }
     };
+    let client_wants_stream = payload
+        .get("stream")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
     if let Some(obj) = payload.as_object_mut() {
         obj.insert(
             "model".to_owned(),
@@ -1097,7 +1101,106 @@ async fn forward_chat_completion(
         },
     };
     write_ledger(shared, &entry);
+    if client_wants_stream
+        && (200..300).contains(&status)
+        && let Some(ref body_json) = parsed
+    {
+        let sse = synthesize_openai_sse(body_json);
+        return write_sse_response(stream, status, sse.as_bytes()).await;
+    }
     write_http_response(stream, status, &raw_body).await
+}
+
+fn synthesize_openai_sse(resp: &serde_json::Value) -> String {
+    let id = resp
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("chatcmpl-proxy");
+    let created = resp
+        .get("created")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let model = resp
+        .get("model")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("unknown");
+    let choice = resp
+        .get("choices")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|c| c.first());
+    let msg = choice.and_then(|c| c.get("message"));
+    let finish_reason = choice
+        .and_then(|c| c.get("finish_reason"))
+        .cloned()
+        .unwrap_or(serde_json::Value::String("stop".to_owned()));
+
+    let mut delta = serde_json::Map::new();
+    delta.insert(
+        "role".to_owned(),
+        serde_json::Value::String("assistant".to_owned()),
+    );
+    if let Some(content) = msg.and_then(|m| m.get("content")).filter(|v| !v.is_null()) {
+        delta.insert("content".to_owned(), content.clone());
+    }
+    if let Some(tcs) = msg
+        .and_then(|m| m.get("tool_calls"))
+        .and_then(serde_json::Value::as_array)
+    {
+        let indexed: Vec<serde_json::Value> = tcs
+            .iter()
+            .enumerate()
+            .map(|(idx, tc)| {
+                let mut obj = tc.as_object().cloned().unwrap_or_default();
+                obj.entry("index".to_owned())
+                    .or_insert_with(|| serde_json::json!(idx));
+                serde_json::Value::Object(obj)
+            })
+            .collect();
+        delta.insert("tool_calls".to_owned(), serde_json::Value::Array(indexed));
+    }
+
+    let chunk1 = serde_json::json!({
+        "id": id,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model,
+        "choices": [{
+            "index": 0,
+            "delta": serde_json::Value::Object(delta),
+            "finish_reason": serde_json::Value::Null
+        }]
+    });
+    let mut chunk2 = serde_json::json!({
+        "id": id,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model,
+        "choices": [{
+            "index": 0,
+            "delta": {},
+            "finish_reason": finish_reason
+        }]
+    });
+    if let Some(usage) = resp.get("usage")
+        && let Some(obj) = chunk2.as_object_mut()
+    {
+        obj.insert("usage".to_owned(), usage.clone());
+    }
+    format!("data: {chunk1}\n\ndata: {chunk2}\n\ndata: [DONE]\n\n")
+}
+
+async fn write_sse_response(
+    stream: &mut TcpStream,
+    status: u16,
+    body: &[u8],
+) -> std::io::Result<()> {
+    let header = format!(
+        "HTTP/1.1 {status} OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(header.as_bytes()).await?;
+    stream.write_all(body).await?;
+    stream.flush().await
 }
 
 fn truncate_error(body: &[u8]) -> String {
