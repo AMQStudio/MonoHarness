@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "motion/react";
-import { Check, Copy, Download, X } from "lucide-react";
+import { Check, Copy, Download, FileText, FolderOpen, Plus, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -32,14 +32,20 @@ function isHtmlKind(kind: string, content: string): boolean {
 /**
  * Claude-style artifact split pane. Live HTML/SVG preview is sandboxed
  * (opaque origin: allow-scripts only, no-referrer) so artifact code can
- * never reach the parent session/cookies.
+ * never reach the parent session/cookies. Always opens when `artifactOpen`
+ * is true — showing the saved artifacts library or a friendly empty state
+ * with "+ New scratch artifact" when none is selected.
  */
 export function ArtifactSplitPane() {
   const t = useT();
   const api = useMonoApi();
   const artifact = useStore((s) => s.selectedArtifact);
+  const artifacts = useStore((s) => s.artifacts);
   const open = useStore((s) => s.artifactOpen);
   const setOpen = useStore((s) => s.setArtifactOpen);
+  const openArtifact = useStore((s) => s.openArtifact);
+  const loadArtifacts = useStore((s) => s.loadArtifacts);
+  const createArtifactFromCode = useStore((s) => s.createArtifactFromCode);
   const toast = useStore((s) => s.toast);
   const { isCopied, copyToClipboard } = useCopyToClipboard();
 
@@ -48,6 +54,12 @@ export function ArtifactSplitPane() {
   const [width, setWidth] = useState(475);
   const [reviseText, setReviseText] = useState("");
   const dragRef = useRef<{ startX: number; startW: number } | null>(null);
+
+  useEffect(() => {
+    if (open && !artifact) {
+      void loadArtifacts();
+    }
+  }, [open, artifact, loadArtifacts]);
 
   const versions = useMemo(
     () => artifact?.versions?.length ? artifact.versions : artifact ? [{ version: artifact.current_version, content: artifact.content }] : [],
@@ -65,7 +77,7 @@ export function ArtifactSplitPane() {
       setTab(isHtmlKind(artifact.kind, artifact.content) || artifact.kind === "markdown" || artifact.kind === "doc" ? "preview" : "code");
       setReviseText("");
     }
-  }, [artifact?.id, artifact?.current_version]);
+  }, [artifact]);
 
   function download() {
     if (!artifact) return;
@@ -108,8 +120,8 @@ export function ArtifactSplitPane() {
   }
 
   return (
-    <AnimatePresence>
-      {open && artifact ? (
+    <AnimatePresence initial={false}>
+      {open ? (
         <motion.section
           aria-label={t.artifactTitle}
           initial={{ x: 48, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 48, opacity: 0 }}
@@ -126,89 +138,159 @@ export function ArtifactSplitPane() {
             onPointerUp={onDragEnd}
             className="absolute inset-y-0 -left-1 z-10 hidden w-2 cursor-col-resize touch-none sm:block hover:bg-silver/40"
           />
-          <div className="flex items-center gap-2 border-b border-border px-3 py-2">
-            <span className="min-w-0 flex-1 truncate text-sm font-semibold text-fg" title={artifact.title}>{artifact.title}</span>
-            <select
-              aria-label={t.version}
-              value={activeVersion}
-              onChange={(e) => setViewingVersion(Number(e.target.value))}
-              className="h-7 rounded-md border border-border bg-surface px-1.5 text-xs text-fg outline-none"
-            >
-              {versions.map((v) => (
-                <option key={v.version} value={v.version}>v{v.version}</option>
-              ))}
-            </select>
-          </div>
 
-          <div className="flex items-center gap-1.5 border-b border-border px-3 py-2">
-            <div className="flex rounded-lg border border-border bg-surface2 p-0.5" role="tablist" aria-label={t.preview}>
-              {(["preview", "code"] as const).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === mode}
-                  onClick={() => setTab(mode)}
-                  className={cn(
-                    "relative rounded-md px-2.5 py-1 text-xs font-medium",
-                    tab === mode ? "text-fg" : "text-mutedfg hover:text-fg",
-                  )}
-                >
-                  {tab === mode ? (
-                    <motion.span layoutId="artifact-tab-indicator" className="absolute inset-0 rounded-md bg-surface shadow-sm" transition={{ type: "spring", stiffness: 420, damping: 32 }} />
+          {!artifact ? (
+            <>
+              <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
+                <span className="flex items-center gap-2 text-sm font-semibold text-fg">
+                  <FolderOpen className="size-4 text-fg2" aria-hidden="true" />
+                  {t.savedArtifacts}
+                </span>
+                <div className="flex items-center gap-1">
+                  {artifacts.length > 0 ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => void createArtifactFromCode(t.scratchArtifactContent, "markdown", t.scratchArtifactTitle)}
+                    >
+                      <Plus className="size-3" aria-hidden="true" />
+                      {t.newScratchArtifact.replace(/^\+\s*/, "")}
+                    </Button>
                   ) : null}
-                  <span className="relative">{mode === "preview" ? t.preview : t.code}</span>
-                </button>
-              ))}
-            </div>
-            <div className="ml-auto flex items-center gap-1">
-              <Button variant="ghost" size="sm" onClick={() => copyToClipboard(content)} aria-label={t.copy}>
-                {isCopied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-                <span className="hidden sm:inline">{isCopied ? t.copied : t.copy}</span>
-              </Button>
-              <Button variant="ghost" size="sm" onClick={download} aria-label={t.download}>
-                <Download className="size-3.5" />
-                <span className="hidden sm:inline">{t.download}</span>
-              </Button>
-              <Button variant="ghost" size="icon-sm" onClick={() => setOpen(false)} aria-label={t.close}>
-                <X className="size-4" />
-              </Button>
-            </div>
-          </div>
-
-          <div className="thin-scroll min-h-0 flex-1 overflow-y-auto">
-            {tab === "code" ? (
-              <pre className="p-4 font-mono text-[13px] leading-relaxed text-fg whitespace-pre-wrap break-words">{content}</pre>
-            ) : html ? (
-              <iframe
-                title={artifact.title}
-                sandbox="allow-scripts"
-                referrerPolicy="no-referrer"
-                srcDoc={content}
-                className="h-full min-h-[50vh] w-full bg-white"
-              />
-            ) : isMarkdown ? (
-              <div className="md px-5 py-4">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
+                  <Button variant="ghost" size="icon-sm" onClick={() => setOpen(false)} aria-label={t.close}>
+                    <X className="size-4" />
+                  </Button>
+                </div>
               </div>
-            ) : (
-              <pre className="p-4 font-mono text-[13px] leading-relaxed text-fg whitespace-pre-wrap break-words">{content}</pre>
-            )}
-          </div>
+              <div className="thin-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
+                {artifacts.length > 0 ? (
+                  <ul className="space-y-2">
+                    {artifacts.map((a) => (
+                      <li key={a.id}>
+                        <button
+                          type="button"
+                          onClick={() => openArtifact(a)}
+                          className="flex w-full items-center gap-2.5 rounded-xl border border-border bg-surface2/50 px-3 py-2.5 text-left transition-colors hover:border-borderstrong hover:bg-surface2"
+                        >
+                          <FileText className="size-4 shrink-0 text-fg2" aria-hidden="true" />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-medium text-fg">{a.title}</span>
+                            <span className="block text-[11px] text-mutedfg">{a.kind} · v{a.current_version}</span>
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-borderstrong bg-surface2/40 p-6 text-center">
+                    <FolderOpen className="size-7 text-mutedfg" aria-hidden="true" />
+                    <p className="mt-3 max-w-xs text-sm leading-relaxed text-fg2">{t.artifactEmpty}</p>
+                    <Button
+                      size="sm"
+                      className="mt-4"
+                      onClick={() => void createArtifactFromCode(t.scratchArtifactContent, "markdown", t.scratchArtifactTitle)}
+                    >
+                      <Plus className="size-3.5" aria-hidden="true" />
+                      {t.newScratchArtifact.replace(/^\+\s*/, "")}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="flex items-center gap-2 border-b border-border px-3 py-2">
+                {artifacts.length > 1 ? (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => useStore.setState({ selectedArtifact: null })}
+                    aria-label={t.savedArtifacts}
+                  >
+                    ←
+                  </Button>
+                ) : null}
+                <span className="min-w-0 flex-1 truncate text-sm font-semibold text-fg" title={artifact.title}>{artifact.title}</span>
+                <select
+                  aria-label={t.version}
+                  value={activeVersion}
+                  onChange={(e) => setViewingVersion(Number(e.target.value))}
+                  className="h-7 rounded-md border border-border bg-surface px-1.5 text-xs text-fg outline-none"
+                >
+                  {versions.map((v) => (
+                    <option key={v.version} value={v.version}>v{v.version}</option>
+                  ))}
+                </select>
+              </div>
 
-          <div className="border-t border-border p-3">
-            <Textarea
-              value={reviseText}
-              onChange={(e) => setReviseText(e.target.value)}
-              rows={2}
-              placeholder={t.revise}
-              aria-label={t.revise}
-              className="mb-2 min-h-0"
-            />
-            <div className="flex justify-end">
-              <Button size="sm" disabled={!reviseText.trim()} onClick={() => void saveRevision()}>{t.revise}</Button>
-            </div>
-          </div>
+              <div className="flex items-center gap-1.5 border-b border-border px-3 py-2">
+                <div className="flex rounded-lg border border-border bg-surface2 p-0.5" role="tablist" aria-label={t.preview}>
+                  {(["preview", "code"] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      role="tab"
+                      aria-selected={tab === mode}
+                      onClick={() => setTab(mode)}
+                      className={cn(
+                        "rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                        tab === mode ? "bg-surface text-fg shadow-sm" : "text-mutedfg hover:text-fg",
+                      )}
+                    >
+                      {mode === "preview" ? t.preview : t.code}
+                    </button>
+                  ))}
+                </div>
+                <div className="ml-auto flex items-center gap-1">
+                  <Button variant="ghost" size="sm" onClick={() => copyToClipboard(content)} aria-label={t.copy}>
+                    {isCopied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+                    <span className="hidden sm:inline">{isCopied ? t.copied : t.copy}</span>
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={download} aria-label={t.download}>
+                    <Download className="size-3.5" />
+                    <span className="hidden sm:inline">{t.download}</span>
+                  </Button>
+                  <Button variant="ghost" size="icon-sm" onClick={() => setOpen(false)} aria-label={t.close}>
+                    <X className="size-4" />
+                  </Button>
+                </div>
+              </div>
+
+              <div className="thin-scroll min-h-0 flex-1 overflow-y-auto">
+                {tab === "code" ? (
+                  <pre className="p-4 font-mono text-[13px] leading-relaxed text-fg whitespace-pre-wrap break-words">{content}</pre>
+                ) : html ? (
+                  <iframe
+                    title={artifact.title}
+                    sandbox="allow-scripts"
+                    referrerPolicy="no-referrer"
+                    srcDoc={content}
+                    className="h-full min-h-[50vh] w-full bg-white"
+                  />
+                ) : isMarkdown ? (
+                  <div className="md px-5 py-4">
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
+                  </div>
+                ) : (
+                  <pre className="p-4 font-mono text-[13px] leading-relaxed text-fg whitespace-pre-wrap break-words">{content}</pre>
+                )}
+              </div>
+
+              <div className="border-t border-border p-3">
+                <Textarea
+                  value={reviseText}
+                  onChange={(e) => setReviseText(e.target.value)}
+                  rows={2}
+                  placeholder={t.revise}
+                  aria-label={t.revise}
+                  className="mb-2 min-h-0"
+                />
+                <div className="flex justify-end">
+                  <Button size="sm" disabled={!reviseText.trim()} onClick={() => void saveRevision()}>{t.revise}</Button>
+                </div>
+              </div>
+            </>
+          )}
         </motion.section>
       ) : null}
     </AnimatePresence>

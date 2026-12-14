@@ -134,11 +134,10 @@ export const ThinkingTimeline = memo(function ThinkingTimeline({
       <AnimatePresence initial={false}>
         {open && hasContent ? (
           <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: "auto", opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ type: "spring", stiffness: 360, damping: 34 }}
-            className="overflow-hidden"
+            initial={{ opacity: 0, y: -4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
           >
             <div className="mt-1 space-y-2 rounded-xl border border-border bg-surface2/60 px-3 py-2.5 text-[13px] leading-relaxed text-fg2">
               {message.reasoning ? <p className="whitespace-pre-wrap">{message.reasoning}</p> : null}

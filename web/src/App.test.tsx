@@ -218,9 +218,11 @@ describe("setup wizard", () => {
     expect(screen.getByText(/Language & theme/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
     fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
-    expect(await screen.findByLabelText(/Choose AI provider/i)).toBeInTheDocument();
+    const providerBtn = await screen.findByRole("button", { name: /Choose AI provider/i });
+    expect(providerBtn).toBeInTheDocument();
+    fireEvent.click(providerBtn);
     await waitFor(() => {
-      expect(screen.getByRole("option", { name: "OpenRouter" })).toBeInTheDocument();
+      expect(screen.getByRole("option", { name: /OpenRouter/i })).toBeInTheDocument();
     });
     const key = screen.getByPlaceholderText("sk-…");
     expect(key).toHaveAttribute("type", "password");

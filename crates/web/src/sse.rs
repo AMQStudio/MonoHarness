@@ -4,9 +4,17 @@
 use axum::response::sse::Event;
 use serde_json::{Value, json};
 
-/// Builds one `data: <json>` SSE event with the named event type.
+/// Builds one `data: <json>` SSE event with the named event type, ensuring `"type"` is present in JSON objects.
 pub fn sse_event(kind: &str, data: &Value) -> Event {
-    Event::default().event(kind).data(data.to_string())
+    let payload = match data {
+        Value::Object(map) if !map.contains_key("type") => {
+            let mut m = map.clone();
+            m.insert("type".to_owned(), Value::String(kind.to_owned()));
+            Value::Object(m)
+        }
+        _ => data.clone(),
+    };
+    Event::default().event(kind).data(payload.to_string())
 }
 
 /// Extracts readable text from a JSON payload value of unknown exact shape:

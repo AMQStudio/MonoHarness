@@ -27,7 +27,7 @@ function Drawer({
   }, [open, onClose]);
 
   return (
-    <AnimatePresence>
+    <AnimatePresence initial={false}>
       {open ? (
         <div className="fixed inset-0 z-50">
           <motion.button

@@ -126,6 +126,71 @@ interface State {
 }
 
 let abortController: AbortController | null = null;
+
+async function streamAssistantTurn(
+  place: string,
+  assistantId: string,
+  body: { text: string; attachments?: string[]; model?: string; effort?: string },
+  set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void,
+  get: () => State,
+) {
+  abortController = new AbortController();
+  const patchAssistant = (patch: Partial<UiMessage> | ((m: UiMessage) => Partial<UiMessage>)) =>
+    set((s) => ({
+      messages: s.messages.map((m) => (m.id === assistantId ? { ...m, ...(typeof patch === "function" ? patch(m) : patch) } : m)),
+    }));
+  const startedMs = Date.now();
+  let receivedError: string | null = null;
+  try {
+    for await (const ev of api.streamChat(place, body, abortController.signal)) {
+      if (ev.type === "delta") patchAssistant((m) => ({ text: m.text + ev.text }));
+      else if (ev.type === "reasoning") patchAssistant((m) => ({ reasoning: (m.reasoning ?? "") + ev.text }));
+      else if (ev.type === "tool_call") patchAssistant((m) => ({ tool_calls: [...(m.tool_calls ?? []), ev.tool_call] }));
+      else if (ev.type === "tool_result") patchAssistant((m) => ({
+        tool_calls: (m.tool_calls ?? []).some((t) => t.id === ev.tool_call.id)
+          ? (m.tool_calls ?? []).map((t) => (t.id === ev.tool_call.id ? { ...t, ...ev.tool_call } : t))
+          : [...(m.tool_calls ?? []), ev.tool_call],
+      }));
+      else if (ev.type === "artifact") {
+        set((s) => ({
+          artifacts: [ev.artifact, ...s.artifacts.filter((a) => a.id !== ev.artifact.id)],
+          selectedArtifact: ev.artifact,
+          artifactOpen: true,
+        }));
+      } else if (ev.type === "error") {
+        const msg = ev.message || "Chat request failed";
+        receivedError = msg;
+        patchAssistant({ error: msg });
+        get().toast("err", msg);
+      } else if (ev.type === "done") {
+        break;
+      }
+    }
+  } catch (e) {
+    if (!abortController.signal.aborted) {
+      const msg = e instanceof Error ? e.message : "Stream failed";
+      receivedError = msg;
+      patchAssistant({ error: msg });
+      get().toast("err", msg);
+    }
+  } finally {
+    const aborted = abortController?.signal.aborted ?? false;
+    const msg = get().messages.find((m) => m.id === assistantId);
+    if (!aborted && !receivedError && msg && !msg.text.trim() && !(msg.tool_calls?.length) && !msg.error) {
+      const fallback = "No response was received. Check Settings → AI Providers.";
+      patchAssistant({ error: fallback });
+      get().toast("err", fallback);
+    }
+    const finished = new Date();
+    patchAssistant({
+      pending: false,
+      finished_at: finished.toISOString(),
+      duration_ms: Math.max(0, finished.getTime() - startedMs),
+    });
+    set({ isStreaming: false });
+    abortController = null;
+  }
+}
 let toastCounter = 0;
 
 function storedTheme(): ThemeSetting {
@@ -458,48 +523,12 @@ export const useStore = create<State>((set, get) => ({
     const assistantMsg: UiMessage = { id: assistantId, role: "assistant", text: "", reasoning: "", tool_calls: [], pending: true, started_at: new Date().toISOString() };
     set((s) => ({ messages: [...s.messages, userMsg, assistantMsg], isStreaming: true, error: null }));
 
-    abortController = new AbortController();
-    const patchAssistant = (patch: Partial<UiMessage> | ((m: UiMessage) => Partial<UiMessage>)) =>
-      set((s) => ({ messages: s.messages.map((m) => (m.id === assistantId ? { ...m, ...(typeof patch === "function" ? patch(m) : patch) } : m)) }));
-
-    try {
-      for await (const ev of api.streamChat(place, {
-        text: trimmed,
-        attachments: uploaded.map((a) => a.handle),
-        model: get().composerModel || undefined,
-        effort: get().composerEffort || undefined,
-      }, abortController.signal)) {
-        if (ev.type === "delta") patchAssistant((m) => ({ text: m.text + ev.text }));
-        else if (ev.type === "reasoning") patchAssistant((m) => ({ reasoning: (m.reasoning ?? "") + ev.text }));
-        else if (ev.type === "tool_call") patchAssistant((m) => ({ tool_calls: [...(m.tool_calls ?? []), ev.tool_call] }));
-        else if (ev.type === "tool_result") patchAssistant((m) => ({
-          tool_calls: (m.tool_calls ?? []).some((t) => t.id === ev.tool_call.id)
-            ? (m.tool_calls ?? []).map((t) => (t.id === ev.tool_call.id ? { ...t, ...ev.tool_call } : t))
-            : [...(m.tool_calls ?? []), ev.tool_call],
-        }));
-        else if (ev.type === "artifact") {
-          set((s) => ({ artifacts: [ev.artifact, ...s.artifacts.filter((a) => a.id !== ev.artifact.id)], selectedArtifact: ev.artifact, artifactOpen: true }));
-        } else if (ev.type === "error") {
-          patchAssistant({ text: `⚠️ ${ev.message}` });
-        } else if (ev.type === "done") {
-          break;
-        }
-      }
-    } catch (e) {
-      if (!abortController.signal.aborted) {
-        patchAssistant((m) => ({ text: m.text || (e instanceof Error ? e.message : "Stream failed") }));
-      }
-    } finally {
-      const startedMs = Date.parse(assistantMsg.started_at ?? "");
-      const finished = new Date();
-      patchAssistant({
-        pending: false,
-        finished_at: finished.toISOString(),
-        duration_ms: Number.isFinite(startedMs) ? Math.max(0, finished.getTime() - startedMs) : undefined,
-      });
-      set({ isStreaming: false });
-      abortController = null;
-    }
+    await streamAssistantTurn(place, assistantId, {
+      text: trimmed,
+      attachments: uploaded.map((a) => a.handle),
+      model: get().composerModel || undefined,
+      effort: get().composerEffort || undefined,
+    }, set, get);
   },
 
   cancelStream: async () => {
@@ -521,24 +550,18 @@ export const useStore = create<State>((set, get) => ({
       return { messages: s.messages.filter((_, i) => i !== pos) };
     });
     const place = get().activePlace;
-    if (place) void api.regenerate(place).catch(() => undefined);
-    // Stream a fresh answer for the last user prompt via the chat endpoint.
+    if (!place) return;
     const assistantId = `assistant-${Date.now()}`;
-    set((s) => ({ messages: [...s.messages, { id: assistantId, role: "assistant", text: "", reasoning: "", tool_calls: [], pending: true }], isStreaming: true }));
-    abortController = new AbortController();
-    const patch = (p: Partial<UiMessage> | ((m: UiMessage) => Partial<UiMessage>)) =>
-      set((s) => ({ messages: s.messages.map((m) => (m.id === assistantId ? { ...m, ...(typeof p === "function" ? p(m) : p) } : m)) }));
-    try {
-      if (!place) return;
-      for await (const ev of api.streamChat(place, { text: lastUser.text }, abortController.signal)) {
-        if (ev.type === "delta") patch((m) => ({ text: m.text + ev.text }));
-        else if (ev.type === "reasoning") patch((m) => ({ reasoning: (m.reasoning ?? "") + ev.text }));
-        else if (ev.type === "tool_call") patch((m) => ({ tool_calls: [...(m.tool_calls ?? []), ev.tool_call] }));
-        else if (ev.type === "tool_result") patch((m) => ({ tool_calls: [...(m.tool_calls ?? []), ev.tool_call] }));
-        else if (ev.type === "done") break;
-      }
-    } catch { /* keep partial */ }
-    finally { patch({ pending: false }); set({ isStreaming: false }); abortController = null; }
+    set((s) => ({
+      messages: [...s.messages, { id: assistantId, role: "assistant", text: "", reasoning: "", tool_calls: [], pending: true, started_at: new Date().toISOString() }],
+      isStreaming: true,
+      error: null,
+    }));
+    await streamAssistantTurn(place, assistantId, {
+      text: lastUser.text,
+      model: get().composerModel || undefined,
+      effort: get().composerEffort || undefined,
+    }, set, get);
   },
 
   loadApprovals: async () => {
