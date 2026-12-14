@@ -1,0 +1,513 @@
+import { create } from "zustand";
+import { getMonoApiClient, type MonoApiClient } from "./kit/client";
+
+/**
+ * Kit boundary: the store talks to the backend only through the injected
+ * MonoApiClient (see kit/MonoClientProvider). This proxy resolves the
+ * active client per call, defaulting to the real same-origin client.
+ */
+const api: MonoApiClient = new Proxy({} as MonoApiClient, {
+  get: (_target, prop) => Reflect.get(getMonoApiClient(), prop),
+});
+import type {
+  Approval, Artifact, AttachmentInfo, Delegation, LocaleSetting, MarketplaceEntry,
+  PluginInfo, ProviderInfo, Session, Soul, StatusResponse, ThemeSetting, UiMessage,
+} from "./api/types";
+import { detectLocale } from "./i18n";
+
+export type SettingsTab =
+  | "appearance" | "soul" | "model" | "valve" | "rbac" | "providers" | "plugins";
+export type DrawerKind = "approvals" | "delegations" | null;
+
+export interface PendingAttachment {
+  file: File;
+  previewUrl?: string;
+  handle?: string;
+  uploading?: boolean;
+  error?: string;
+}
+
+export interface Toast {
+  id: string;
+  kind: "ok" | "err" | "info";
+  text: string;
+}
+
+interface State {
+  theme: ThemeSetting;
+  localeSetting: LocaleSetting;
+  resolvedLocale: "en" | "id";
+  sidebarCollapsed: boolean;
+  mobileSidebarOpen: boolean;
+  status: StatusResponse | null;
+  needsSetup: boolean | null;
+  souls: Soul[];
+  sessionsBySoul: Record<string, Session[]>;
+  activeSoulId: string | null;
+  activePlace: string | null;
+  messages: UiMessage[];
+  isStreaming: boolean;
+  approvals: Approval[];
+  delegations: Delegation[];
+  providers: ProviderInfo[];
+  plugins: PluginInfo[];
+  marketplace: MarketplaceEntry[];
+  artifacts: Artifact[];
+  selectedArtifact: Artifact | null;
+  artifactOpen: boolean;
+  settingsOpen: boolean;
+  settingsScope: string; // "global" | soul id
+  settingsTab: SettingsTab;
+  drawer: DrawerKind;
+  quickSearchOpen: boolean;
+  newBotOpen: boolean;
+  pendingAttachments: PendingAttachment[];
+  composerModel: string;
+  composerEffort: string;
+  toasts: Toast[];
+  error: string | null;
+
+  init: () => Promise<void>;
+  setTheme: (t: ThemeSetting) => void;
+  setLocale: (l: LocaleSetting) => void;
+  toggleSidebar: () => void;
+  setMobileSidebarOpen: (open: boolean) => void;
+  loadSoulsAndSessions: () => Promise<void>;
+  selectSoul: (soulId: string) => Promise<void>;
+  selectSession: (place: string, soulId?: string) => Promise<void>;
+  createSoul: (body: { name: string; instructions?: string; model?: string; effort?: string }) => Promise<Soul | null>;
+  updateSoul: (id: string, body: Partial<Soul>) => Promise<void>;
+  deleteSoul: (id: string) => Promise<void>;
+  createSession: (soulId?: string) => Promise<Session | null>;
+  renameSession: (place: string, title: string) => Promise<void>;
+  deleteSession: (place: string, soulId: string) => Promise<void>;
+  sendMessage: (text: string) => Promise<void>;
+  cancelStream: () => Promise<void>;
+  regenerate: () => Promise<void>;
+  addPendingFiles: (files: File[]) => void;
+  removePending: (index: number) => void;
+  loadApprovals: () => Promise<void>;
+  resolveApproval: (id: string, decision: "approved" | "denied") => Promise<void>;
+  loadDelegations: () => Promise<void>;
+  loadProviders: () => Promise<void>;
+  loadPlugins: () => Promise<void>;
+  loadArtifacts: () => Promise<void>;
+  openArtifact: (artifact: Artifact) => void;
+  openArtifactById: (id: string) => Promise<void>;
+  createArtifactFromCode: (content: string, kind: string, title: string) => Promise<Artifact | null>;
+  setArtifactOpen: (open: boolean) => void;
+  setSettings: (open: boolean, scope?: string, tab?: SettingsTab) => void;
+  setDrawer: (d: DrawerKind) => void;
+  setQuickSearchOpen: (open: boolean) => void;
+  setNewBotOpen: (open: boolean) => void;
+  setComposerModel: (m: string) => void;
+  setComposerEffort: (e: string) => void;
+  toast: (kind: Toast["kind"], text: string) => void;
+  dismissToast: (id: string) => void;
+  setNeedsSetup: (v: boolean) => void;
+}
+
+let abortController: AbortController | null = null;
+let toastCounter = 0;
+
+function storedTheme(): ThemeSetting {
+  try {
+    const v = localStorage.getItem("mono_theme");
+    if (v === "light" || v === "dark" || v === "system") return v;
+  } catch { /* noop */ }
+  return "system";
+}
+function storedLocale(): LocaleSetting {
+  try {
+    const v = localStorage.getItem("mono_locale");
+    if (v === "auto" || v === "en" || v === "id") return v;
+  } catch { /* noop */ }
+  return "auto";
+}
+
+export function applyTheme(theme: ThemeSetting): void {
+  if (typeof document === "undefined") return;
+  const prefersDark =
+    typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches;
+  const dark = theme === "dark" || (theme === "system" && prefersDark);
+  document.documentElement.classList.toggle("dark", dark);
+}
+
+export const useStore = create<State>((set, get) => ({
+  theme: storedTheme(),
+  localeSetting: storedLocale(),
+  resolvedLocale: detectLocale(storedLocale()),
+  sidebarCollapsed: false,
+  mobileSidebarOpen: false,
+  status: null,
+  needsSetup: null,
+  souls: [],
+  sessionsBySoul: {},
+  activeSoulId: null,
+  activePlace: null,
+  messages: [],
+  isStreaming: false,
+  approvals: [],
+  delegations: [],
+  providers: [],
+  plugins: [],
+  marketplace: [],
+  artifacts: [],
+  selectedArtifact: null,
+  artifactOpen: false,
+  settingsOpen: false,
+  settingsScope: "global",
+  settingsTab: "appearance",
+  drawer: null,
+  quickSearchOpen: false,
+  newBotOpen: false,
+  pendingAttachments: [],
+  composerModel: "",
+  composerEffort: "medium",
+  toasts: [],
+  error: null,
+
+  toast: (kind, text) => {
+    const id = `toast-${++toastCounter}-${Date.now()}`;
+    set((s) => ({ toasts: [...s.toasts, { id, kind, text }] }));
+    setTimeout(() => get().dismissToast(id), 4000);
+  },
+  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+
+  setTheme: (theme) => {
+    try { localStorage.setItem("mono_theme", theme); } catch { /* noop */ }
+    applyTheme(theme);
+    set({ theme });
+  },
+  setLocale: (localeSetting) => {
+    try { localStorage.setItem("mono_locale", localeSetting); } catch { /* noop */ }
+    set({ localeSetting, resolvedLocale: detectLocale(localeSetting) });
+  },
+  toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
+  setMobileSidebarOpen: (open) => set({ mobileSidebarOpen: open }),
+  setNeedsSetup: (v) => set({ needsSetup: v }),
+
+  init: async () => {
+    applyTheme(get().theme);
+    set({ resolvedLocale: detectLocale(get().localeSetting) });
+    try {
+      const status = await api.getStatus();
+      set({ status, needsSetup: status.needs_setup, error: null });
+      if (status.needs_setup) return;
+    } catch {
+      // Backend offline: keep UI usable; user can enable VITE_MOCK_API=1 for preview.
+      set({ status: null, needsSetup: false });
+    }
+    await get().loadSoulsAndSessions();
+    await Promise.allSettled([
+      get().loadApprovals(),
+      get().loadDelegations(),
+      get().loadProviders(),
+      get().loadPlugins(),
+      get().loadArtifacts(),
+    ]);
+    const unsubscribe = api.subscribeEvents((ev) => {
+      if (typeof ev.type === "string" && (ev.type.includes("approval") || ev.type.includes("status"))) {
+        void get().loadApprovals();
+        void api.getStatus().then((s) => set({ status: s })).catch(() => undefined);
+      }
+    });
+    // Keep subscription alive for app lifetime; intentionally not unsubscribed.
+    void unsubscribe;
+  },
+
+  loadSoulsAndSessions: async () => {
+    try {
+      const souls = await api.listSouls();
+      const sessionsBySoul: Record<string, Session[]> = {};
+      await Promise.all(
+        souls.map(async (soul) => {
+          try { sessionsBySoul[soul.id] = await api.listSessions(soul.id); }
+          catch { sessionsBySoul[soul.id] = []; }
+        }),
+      );
+      const activeSoulId =
+        get().activeSoulId && souls.some((s) => s.id === get().activeSoulId)
+          ? get().activeSoulId
+          : (souls.find((s) => s.is_default)?.id ?? souls[0]?.id ?? null);
+      set({ souls, sessionsBySoul, activeSoulId, error: null });
+      const first = activeSoulId ? sessionsBySoul[activeSoulId]?.[0] : undefined;
+      if (first && !get().activePlace) {
+        await get().selectSession(first.place, activeSoulId ?? undefined);
+      } else if (activeSoulId) {
+        set({ activeSoulId });
+      }
+    } catch (e) {
+      set({ error: e instanceof Error ? e.message : "Failed to load souls" });
+    }
+  },
+
+  selectSoul: async (soulId) => {
+    set({ activeSoulId: soulId });
+    const sessions = get().sessionsBySoul[soulId] ?? [];
+    const first = sessions[0];
+    if (first) await get().selectSession(first.place, soulId);
+    else set({ activePlace: null, messages: [] });
+  },
+
+  selectSession: async (place, soulId) => {
+    set({ activePlace: place, activeSoulId: soulId ?? get().activeSoulId, messages: [], error: null });
+    try {
+      const messages = await api.listMessages(place);
+      if (get().activePlace === place) set({ messages });
+    } catch (e) {
+      set({ error: e instanceof Error ? e.message : "Failed to load messages" });
+    }
+  },
+
+  createSoul: async (body) => {
+    try {
+      const soul = await api.createSoul(body);
+      set((s) => ({ souls: [...s.souls, soul], sessionsBySoul: { ...s.sessionsBySoul, [soul.id]: [] } }));
+      return soul;
+    } catch (e) {
+      get().toast("err", e instanceof Error ? e.message : "Create failed");
+      return null;
+    }
+  },
+
+  updateSoul: async (id, body) => {
+    try {
+      const updated = await api.updateSoul(id, body);
+      set((s) => ({ souls: s.souls.map((x) => (x.id === id ? { ...x, ...updated } : x)) }));
+    } catch (e) {
+      get().toast("err", e instanceof Error ? e.message : "Update failed");
+    }
+  },
+
+  deleteSoul: async (id) => {
+    const soul = get().souls.find((s) => s.id === id);
+    if (!soul || soul.is_default) return; // default soul is undeletable
+    try {
+      await api.deleteSoul(id);
+      set((s) => {
+        const sessionsBySoul = { ...s.sessionsBySoul };
+        delete sessionsBySoul[id];
+        const souls = s.souls.filter((x) => x.id !== id);
+        const activeSoulId = s.activeSoulId === id ? (souls.find((x) => x.is_default)?.id ?? souls[0]?.id ?? null) : s.activeSoulId;
+        return { souls, sessionsBySoul, activeSoulId, activePlace: s.activeSoulId === id ? null : s.activePlace, messages: s.activeSoulId === id ? [] : s.messages };
+      });
+    } catch (e) {
+      get().toast("err", e instanceof Error ? e.message : "Delete failed");
+    }
+  },
+
+  createSession: async (soulId) => {
+    const target = soulId ?? get().activeSoulId;
+    if (!target) return null;
+    try {
+      const session = await api.createSession(target);
+      set((s) => ({
+        sessionsBySoul: { ...s.sessionsBySoul, [target]: [session, ...(s.sessionsBySoul[target] ?? [])] },
+        activeSoulId: target,
+        activePlace: session.place,
+        messages: [],
+      }));
+      return session;
+    } catch (e) {
+      get().toast("err", e instanceof Error ? e.message : "Create chat failed");
+      return null;
+    }
+  },
+
+  renameSession: async (place, title) => {
+    try {
+      await api.renameSession(place, title);
+      set((s) => {
+        const sessionsBySoul = { ...s.sessionsBySoul };
+        for (const k of Object.keys(sessionsBySoul)) {
+          sessionsBySoul[k] = sessionsBySoul[k].map((x) => (x.place === place ? { ...x, title } : x));
+        }
+        return { sessionsBySoul };
+      });
+    } catch { /* toast below */ get().toast("err", "Rename failed"); }
+  },
+
+  deleteSession: async (place, soulId) => {
+    try {
+      await api.deleteSession(place);
+      set((s) => ({
+        sessionsBySoul: { ...s.sessionsBySoul, [soulId]: (s.sessionsBySoul[soulId] ?? []).filter((x) => x.place !== place) },
+        activePlace: s.activePlace === place ? null : s.activePlace,
+        messages: s.activePlace === place ? [] : s.messages,
+      }));
+    } catch { get().toast("err", "Delete chat failed"); }
+  },
+
+  addPendingFiles: (files) => {
+    const items: PendingAttachment[] = files.map((file) => ({
+      file,
+      previewUrl: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
+    }));
+    set((s) => ({ pendingAttachments: [...s.pendingAttachments, ...items] }));
+  },
+  removePending: (index) =>
+    set((s) => {
+      const removed = s.pendingAttachments[index];
+      if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+      return { pendingAttachments: s.pendingAttachments.filter((_, i) => i !== index) };
+    }),
+
+  sendMessage: async (text) => {
+    const trimmed = text.trim();
+    if (!trimmed || get().isStreaming) return;
+    let place = get().activePlace;
+    if (!place) {
+      const session = await get().createSession(get().activeSoulId ?? undefined);
+      if (!session) return;
+      place = session.place;
+    }
+    // Upload pending attachments first.
+    const pending = get().pendingAttachments;
+    const uploaded: AttachmentInfo[] = [];
+    for (const p of pending) {
+      try { uploaded.push(await api.uploadAttachment(p.file)); }
+      catch { /* keep local chip info */ uploaded.push({ handle: p.file.name, filename: p.file.name, mime_type: p.file.type, size_bytes: p.file.size, kind: p.file.type.startsWith("image/") ? "image" : "file" }); }
+    }
+    set({ pendingAttachments: [] });
+    const userId = `user-${Date.now()}`;
+    const assistantId = `assistant-${Date.now()}`;
+    const userMsg: UiMessage = { id: userId, role: "user", text: trimmed, attachments: uploaded.length ? uploaded : undefined };
+    const assistantMsg: UiMessage = { id: assistantId, role: "assistant", text: "", reasoning: "", tool_calls: [], pending: true };
+    set((s) => ({ messages: [...s.messages, userMsg, assistantMsg], isStreaming: true, error: null }));
+
+    abortController = new AbortController();
+    const patchAssistant = (patch: Partial<UiMessage> | ((m: UiMessage) => Partial<UiMessage>)) =>
+      set((s) => ({ messages: s.messages.map((m) => (m.id === assistantId ? { ...m, ...(typeof patch === "function" ? patch(m) : patch) } : m)) }));
+
+    try {
+      for await (const ev of api.streamChat(place, {
+        text: trimmed,
+        attachments: uploaded.map((a) => a.handle),
+        model: get().composerModel || undefined,
+        effort: get().composerEffort || undefined,
+      }, abortController.signal)) {
+        if (ev.type === "delta") patchAssistant((m) => ({ text: m.text + ev.text }));
+        else if (ev.type === "reasoning") patchAssistant((m) => ({ reasoning: (m.reasoning ?? "") + ev.text }));
+        else if (ev.type === "tool_call") patchAssistant((m) => ({ tool_calls: [...(m.tool_calls ?? []), ev.tool_call] }));
+        else if (ev.type === "tool_result") patchAssistant((m) => ({
+          tool_calls: (m.tool_calls ?? []).some((t) => t.id === ev.tool_call.id)
+            ? (m.tool_calls ?? []).map((t) => (t.id === ev.tool_call.id ? { ...t, ...ev.tool_call } : t))
+            : [...(m.tool_calls ?? []), ev.tool_call],
+        }));
+        else if (ev.type === "artifact") {
+          set((s) => ({ artifacts: [ev.artifact, ...s.artifacts.filter((a) => a.id !== ev.artifact.id)], selectedArtifact: ev.artifact, artifactOpen: true }));
+        } else if (ev.type === "error") {
+          patchAssistant({ text: `⚠️ ${ev.message}` });
+        } else if (ev.type === "done") {
+          break;
+        }
+      }
+    } catch (e) {
+      if (!abortController.signal.aborted) {
+        patchAssistant((m) => ({ text: m.text || (e instanceof Error ? e.message : "Stream failed") }));
+      }
+    } finally {
+      patchAssistant({ pending: false });
+      set({ isStreaming: false });
+      abortController = null;
+    }
+  },
+
+  cancelStream: async () => {
+    abortController?.abort();
+    const place = get().activePlace;
+    if (place) await api.cancelChat(place);
+    set({ isStreaming: false });
+  },
+
+  regenerate: async () => {
+    if (get().isStreaming) return;
+    const msgs = get().messages;
+    const lastUser = [...msgs].reverse().find((m) => m.role === "user");
+    if (!lastUser) return;
+    set((s) => {
+      const idx = [...s.messages].reverse().findIndex((m) => m.role === "assistant");
+      if (idx < 0) return {};
+      const pos = s.messages.length - 1 - idx;
+      return { messages: s.messages.filter((_, i) => i !== pos) };
+    });
+    const place = get().activePlace;
+    if (place) void api.regenerate(place).catch(() => undefined);
+    // Stream a fresh answer for the last user prompt via the chat endpoint.
+    const assistantId = `assistant-${Date.now()}`;
+    set((s) => ({ messages: [...s.messages, { id: assistantId, role: "assistant", text: "", reasoning: "", tool_calls: [], pending: true }], isStreaming: true }));
+    abortController = new AbortController();
+    const patch = (p: Partial<UiMessage> | ((m: UiMessage) => Partial<UiMessage>)) =>
+      set((s) => ({ messages: s.messages.map((m) => (m.id === assistantId ? { ...m, ...(typeof p === "function" ? p(m) : p) } : m)) }));
+    try {
+      if (!place) return;
+      for await (const ev of api.streamChat(place, { text: lastUser.text }, abortController.signal)) {
+        if (ev.type === "delta") patch((m) => ({ text: m.text + ev.text }));
+        else if (ev.type === "reasoning") patch((m) => ({ reasoning: (m.reasoning ?? "") + ev.text }));
+        else if (ev.type === "tool_call") patch((m) => ({ tool_calls: [...(m.tool_calls ?? []), ev.tool_call] }));
+        else if (ev.type === "tool_result") patch((m) => ({ tool_calls: [...(m.tool_calls ?? []), ev.tool_call] }));
+        else if (ev.type === "done") break;
+      }
+    } catch { /* keep partial */ }
+    finally { patch({ pending: false }); set({ isStreaming: false }); abortController = null; }
+  },
+
+  loadApprovals: async () => {
+    try { const approvals = await api.listApprovals(); set({ approvals }); } catch { /* noop */ }
+  },
+  resolveApproval: async (id, decision) => {
+    try {
+      await api.resolveApproval(id, decision);
+      set((s) => ({ approvals: s.approvals.map((a) => (a.id === id ? { ...a, status: decision } : a)) }));
+    } catch (e) { get().toast("err", e instanceof Error ? e.message : "Resolve failed"); }
+  },
+  loadDelegations: async () => {
+    try { const delegations = await api.listDelegations(); set({ delegations }); } catch { /* noop */ }
+  },
+  loadProviders: async () => {
+    try {
+      const providers = await api.listProviders();
+      set((s) => ({
+        providers,
+        composerModel: s.composerModel || providers[0]?.models?.[0]?.id || "",
+      }));
+    } catch { /* noop */ }
+  },
+  loadPlugins: async () => {
+    try {
+      const [plugins, marketplace] = await Promise.all([api.listPlugins(), api.listMarketplace()]);
+      set({ plugins, marketplace });
+    } catch { /* noop */ }
+  },
+  loadArtifacts: async () => {
+    try { const artifacts = await api.listArtifacts(); set({ artifacts }); } catch { /* noop */ }
+  },
+  openArtifact: (artifact) => set({ selectedArtifact: artifact, artifactOpen: true }),
+  openArtifactById: async (id) => {
+    try { const artifact = await api.getArtifact(id); get().openArtifact(artifact); }
+    catch (e) { get().toast("err", e instanceof Error ? e.message : "Artifact failed"); }
+  },
+  createArtifactFromCode: async (content, kind, title) => {
+    try {
+      const artifact = await api.createArtifact({ title, kind, content, session_place: get().activePlace ?? undefined });
+      set((s) => ({ artifacts: [artifact, ...s.artifacts], selectedArtifact: artifact, artifactOpen: true }));
+      return artifact;
+    } catch (e) {
+      get().toast("err", e instanceof Error ? e.message : "Artifact failed");
+      return null;
+    }
+  },
+  setArtifactOpen: (open) => set({ artifactOpen: open }),
+  setSettings: (open, scope, tab) =>
+    set((s) => ({
+      settingsOpen: open,
+      settingsScope: scope ?? s.settingsScope,
+      settingsTab: tab ?? s.settingsTab,
+    })),
+  setDrawer: (drawer) => set({ drawer }),
+  setQuickSearchOpen: (quickSearchOpen) => set({ quickSearchOpen }),
+  setNewBotOpen: (newBotOpen) => set({ newBotOpen }),
+  setComposerModel: (composerModel) => set({ composerModel }),
+  setComposerEffort: (composerEffort) => set({ composerEffort }),
+}));
