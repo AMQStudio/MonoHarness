@@ -39,7 +39,7 @@ fn spawn_tui(home: &Path, cfg: &Path, rows: u16, cols: u16) -> PtySession {
     let h = home.to_str().expect("utf8");
     PtySession::spawn(
         bin(),
-        &["--config", cfg.to_str().expect("utf8")],
+        &["--config", cfg.to_str().expect("utf8"), "tui"],
         &[("HOME", h), ("XDG_CONFIG_HOME", h)],
         rows,
         cols,

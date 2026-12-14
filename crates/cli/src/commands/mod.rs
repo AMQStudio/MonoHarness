@@ -8,3 +8,4 @@ pub mod serve;
 pub mod service;
 pub mod souls;
 pub mod update;
+pub mod web;
