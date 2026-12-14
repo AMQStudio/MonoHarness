@@ -14,7 +14,46 @@ import type {
   PluginContributions, PluginContribution, PluginInfo, ProviderInfo, Session, Soul,
   StatusResponse, ThemeSetting, UiMessage,
 } from "./api/types";
+import { contributionVisibilityKey, type ContributionSurface } from "./api/types";
 import { detectLocale } from "./i18n";
+
+/** All contribution surfaces (hide/show toggler + client-side filter). */
+export const CONTRIBUTION_SURFACES: ContributionSurface[] = [
+  "sidebar_views", "right_panels", "status_bar", "settings_sections", "commands",
+];
+
+/**
+ * Whether the artifacts surface is being provided by the workspace plugin
+ * (enabled workspace plugin, or a workspace right-panel contribution).
+ * Artifacts are a workspace capability under ALL-IS-PLUGIN: entry points
+ * show gracefully only when the plugin provides them.
+ */
+export function workspaceSurfaceAvailable(
+  plugins: PluginInfo[],
+  contributions: PluginContributions | null,
+): boolean {
+  return (
+    plugins.some((p) => p.enabled && p.id.toLowerCase().includes("workspace")) ||
+    (contributions?.right_panels ?? []).some((c) => c.plugin_id.toLowerCase().includes("workspace"))
+  );
+}
+
+/** Client-side mirror of the server visibility filter (instant feedback;
+ * the server remains authoritative at the contributions choke point). */
+export function filterHiddenContributions(
+  contributions: PluginContributions,
+  hidden: string[],
+): PluginContributions {
+  if (hidden.length === 0) return contributions;
+  const hiddenSet = new Set(hidden);
+  const out: PluginContributions = { sidebar_views: [], right_panels: [], status_bar: [], settings_sections: [], commands: [] };
+  for (const surface of CONTRIBUTION_SURFACES) {
+    out[surface] = contributions[surface].filter(
+      (c) => !hiddenSet.has(contributionVisibilityKey(c.plugin_id, surface, c.id)),
+    );
+  }
+  return out;
+}
 
 export type SettingsTab =
   | "appearance" | "soul" | "model" | "valve" | "rbac" | "providers" | "plugins" | "runtime";
@@ -50,6 +89,10 @@ interface State {
   auth: AuthState | null;
   setupWizardOpen: boolean;
   contributions: PluginContributions | null;
+  /** All declared contributions incl. hidden ones (for the toggler UI). */
+  allContributions: PluginContributions | null;
+  /** Hidden plugin-UI contribution keys (`"<plugin>:<surface>:<id>"`). */
+  hiddenPluginUi: string[];
   activePluginPanel: PluginContribution | null;
   settingsQuery: string;
   souls: Soul[];
@@ -92,6 +135,9 @@ interface State {
   logout: () => Promise<void>;
   setSetupWizardOpen: (open: boolean) => void;
   loadContributions: () => Promise<void>;
+  loadAllContributions: () => Promise<void>;
+  setPluginUiVisibility: (hidden: string[]) => Promise<void>;
+  togglePluginUiVisibility: (key: string) => Promise<void>;
   setActivePluginPanel: (c: PluginContribution | null) => void;
   setSettingsQuery: (q: string) => void;
   updateSoul: (id: string, body: Partial<Soul>) => Promise<void>;
@@ -242,6 +288,8 @@ export const useStore = create<State>((set, get) => ({
   auth: null,
   setupWizardOpen: false,
   contributions: null,
+  allContributions: null,
+  hiddenPluginUi: [],
   activePluginPanel: null,
   settingsQuery: "",
   souls: [],
@@ -294,7 +342,51 @@ export const useStore = create<State>((set, get) => ({
   setSettingsQuery: (settingsQuery) => set({ settingsQuery }),
   setActivePluginPanel: (activePluginPanel) => set({ activePluginPanel }),
   loadContributions: async () => {
-    try { const contributions = await api.listPluginContributions(); set({ contributions }); } catch { /* noop */ }
+    try {
+      const [raw, hidden] = await Promise.all([
+        api.listPluginContributions(true),
+        api.getPluginUiVisibility().catch(() => get().hiddenPluginUi),
+      ]);
+      set({
+        allContributions: raw,
+        hiddenPluginUi: hidden,
+        contributions: filterHiddenContributions(raw, hidden),
+      });
+    } catch { /* noop */ }
+  },
+  loadAllContributions: async () => {
+    try {
+      const [raw, hidden] = await Promise.all([
+        api.listPluginContributions(true),
+        api.getPluginUiVisibility().catch(() => get().hiddenPluginUi),
+      ]);
+      set({
+        allContributions: raw,
+        hiddenPluginUi: hidden,
+        contributions: filterHiddenContributions(raw, hidden),
+      });
+    } catch { /* noop */ }
+  },
+  setPluginUiVisibility: async (hidden) => {
+    // Optimistic: reflect instantly, persist after.
+    set((s) => ({
+      hiddenPluginUi: hidden,
+      contributions: s.allContributions ? filterHiddenContributions(s.allContributions, hidden) : s.contributions,
+    }));
+    try {
+      const saved = await api.setPluginUiVisibility(hidden);
+      set((s) => ({
+        hiddenPluginUi: saved,
+        contributions: s.allContributions ? filterHiddenContributions(s.allContributions, saved) : s.contributions,
+      }));
+    } catch (e) {
+      get().toast("err", e instanceof Error ? e.message : "Visibility save failed");
+    }
+  },
+  togglePluginUiVisibility: async (key) => {
+    const current = get().hiddenPluginUi;
+    const next = current.includes(key) ? current.filter((k) => k !== key) : [...current, key];
+    await get().setPluginUiVisibility(next);
   },
   login: async (username, password) => {
     try {

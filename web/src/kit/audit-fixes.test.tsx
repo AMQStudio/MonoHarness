@@ -240,7 +240,7 @@ describe("modal focus (audit #9)", () => {
 describe("plugins tab (audit #15)", () => {
   it("disables Restart for stopped plugins and pairs inline inside the card", async () => {
     const pluginList = [
-      { id: "plugin-whatsapp", name: "WhatsApp", status: "stopped" as const, enabled: true },
+      { id: "plugin-whatsapp", name: "WhatsApp", status: "stopped" as const, enabled: true, needs: ["pairing"], needs_pairing: true },
     ];
     const spy = vi.spyOn(defaultApiClient, "listPlugins").mockResolvedValue(pluginList);
     try {
@@ -248,7 +248,9 @@ describe("plugins tab (audit #15)", () => {
       wrap(<ScopedSettings />);
       const nameEl = await screen.findByText("WhatsApp");
       expect(screen.getByRole("button", { name: /^Restart$/i })).toBeDisabled();
-      fireEvent.click(screen.getByRole("button", { name: /Pair WhatsApp/i }));
+      // Generic pairing gate: shown because the plugin declares a pairing
+      // need, with a product-neutral label (no hardcoded brand).
+      fireEvent.click(screen.getByRole("button", { name: /Pair plugin/i }));
       const card = nameEl.closest("div[class*=\"rounded-xl\"]") as HTMLElement;
       expect(card).not.toBeNull();
       expect(within(card).getByText(/Plugin is stopped/i)).toBeInTheDocument();

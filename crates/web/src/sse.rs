@@ -248,18 +248,40 @@ fn push_unique(texts: &mut Vec<String>, text: String) {
     }
 }
 
-/// Assistant reply texts of one turn at `place` from its event window.
-///
-/// Dispatched `chat.speak` actions win: an action counts when recorded at
-/// `place` or when its `caused_by` chain leads to a percept/thought at
-/// `place` (models often address the prompt-example `cli:terminal` even
-/// for `web:*` turns; the action record's place is that wrong address, so
-/// exact-place matching alone would swallow the reply). Falls back to
-/// speak acts inside thought records at `place`. Failure/receipt/withheld
+/// Whether `ev`'s `caused_by` ancestor chain (resolved against `by_id`,
+/// which may span the full log) reaches any id in `targets`.
+fn ancestors_reach(ev: &Value, by_id: &HashMap<u64, &Value>, targets: &HashSet<u64>) -> bool {
+    let mut visited: HashSet<u64> = HashSet::new();
+    let mut queue: Vec<u64> = event_caused_by(ev);
+    while let Some(id) = queue.pop() {
+        if targets.contains(&id) {
+            return true;
+        }
+        if !visited.insert(id) {
+            continue;
+        }
+        if let Some(source) = by_id.get(&id) {
+            queue.extend(event_caused_by(source));
+        }
+    }
+    false
+}
+
+/// Assistant reply texts belonging to one turn at `place`: only events at
+/// index `>= start` in `all` (the turn's window) may contribute, and a
+/// dispatched `chat.speak` action counts only when its `caused_by` chain
+/// reaches a percept/thought trigger recorded inside that same window at
+/// `place` — so a late reply to an earlier turn that lands in this window
+/// (its chain leads to a pre-window percept) can never be misattributed
+/// to this turn. Actions with no `caused_by` at all still count when
+/// recorded at `place` inside the window. Falls back to speak acts inside
+/// thought records at `place` within the window. Failure/receipt/withheld
 /// records are never speech.
 #[must_use]
-pub fn turn_reply_texts(events: &[Value], place: &str) -> Vec<String> {
-    let triggers: HashSet<u64> = events
+pub fn turn_reply_texts_in_window(all: &[Value], start: usize, place: &str) -> Vec<String> {
+    let start = start.min(all.len());
+    let window = &all[start..];
+    let triggers: HashSet<u64> = window
         .iter()
         .filter(|ev| {
             event_place(ev) == place && matches!(event_kind(ev).as_str(), "percept" | "thought")
@@ -267,31 +289,22 @@ pub fn turn_reply_texts(events: &[Value], place: &str) -> Vec<String> {
         .map(event_id_value)
         .filter(|id| *id != 0)
         .collect();
-    // Trigger place per event id, for resolving a speak action recorded
-    // at the model's addressed place back to its originating conversation.
-    let by_id: HashMap<u64, &Value> = events.iter().map(|e| (event_id_value(e), e)).collect();
-    let trigger_place_of = |ev: &Value| -> Option<String> {
-        event_caused_by(ev).iter().find_map(|cid| {
-            let source = by_id.get(cid)?;
-            matches!(event_kind(source).as_str(), "percept" | "thought")
-                .then(|| event_place(source))
-        })
-    };
+    // Full-log index so ancestor chains crossing the window boundary
+    // resolve (and are then judged against the window-local triggers).
+    let by_id: HashMap<u64, &Value> = all.iter().map(|e| (event_id_value(e), e)).collect();
     let mut texts = Vec::new();
-    for ev in events {
+    for ev in window {
         if !is_speak_action(ev) {
             continue;
         }
-        let belongs = match trigger_place_of(ev) {
-            Some(trigger_place) => trigger_place == place,
-            None => event_place(ev) == place || triggers.contains(&event_id_value(ev)),
-        };
+        let belongs = ancestors_reach(ev, &by_id, &triggers)
+            || (event_caused_by(ev).is_empty() && event_place(ev) == place);
         if belongs {
             push_unique(&mut texts, action_text(ev));
         }
     }
     if texts.is_empty() {
-        for ev in events {
+        for ev in window {
             if event_kind(ev) == "thought"
                 && event_place(ev) == place
                 && let Some(payload) = ev.get("payload")
@@ -303,6 +316,14 @@ pub fn turn_reply_texts(events: &[Value], place: &str) -> Vec<String> {
         }
     }
     texts
+}
+
+/// Assistant reply texts of one turn at `place` from its event window,
+/// where the whole slice is the window (history resolution). See
+/// [`turn_reply_texts_in_window`] for the strict turn correlation rule.
+#[must_use]
+pub fn turn_reply_texts(events: &[Value], place: &str) -> Vec<String> {
+    turn_reply_texts_in_window(events, 0, place)
 }
 
 /// Maps filtered event entries to the UI message list (`UiMessage` shape).
@@ -412,6 +433,30 @@ mod tests {
         assert_eq!(assistant.len(), 1);
         assert_eq!(assistant[0]["text"], "hello web");
         assert!(messages_from_events(&events, "cli:terminal", "per_owner").is_empty());
+    }
+
+    #[test]
+    fn late_previous_turn_reply_never_leaks_into_next_turn_window() {
+        // Turn 1's percept/thought sit before the window; its speak action
+        // lands inside turn 2's window (recorded at the same place) but its
+        // caused_by chain leads to the pre-window turn-1 trigger only.
+        let t1_percept =
+            json!({"id": 1, "place": "web:soul", "kind": "percept", "payload": "ask one"});
+        let t1_thought = json!({"id": 2, "place": "web:soul", "kind": "thought", "caused_by": [1]});
+        let late = json!({"id": 3, "place": "web:soul", "kind": "action", "caused_by": [2, 1], "detail": {"detail_kind": "action", "capability_id": "chat.speak"}, "payload": "answer one"});
+        let t2_percept =
+            json!({"id": 4, "place": "web:soul", "kind": "percept", "payload": "ask two"});
+        let t2_thought = json!({"id": 5, "place": "web:soul", "kind": "thought", "caused_by": [4]});
+        let own = json!({"id": 6, "place": "cli:terminal", "kind": "action", "caused_by": [5], "detail": {"detail_kind": "action", "capability_id": "chat.speak"}, "payload": "answer two"});
+        let all = vec![t1_percept, t1_thought, late, t2_percept, t2_thought, own];
+        // Window starts at turn 2's percept (index 3): only answer two counts,
+        // even though answer one's action is inside the window at web:soul.
+        assert_eq!(
+            turn_reply_texts_in_window(&all, 3, "web:soul"),
+            vec!["answer two".to_owned()]
+        );
+        // Before turn 2's own reply lands, the window yields nothing.
+        assert!(turn_reply_texts_in_window(&all[..5], 3, "web:soul").is_empty());
     }
 
     #[test]

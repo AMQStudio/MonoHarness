@@ -36,6 +36,10 @@ pub struct AppState {
     pub dev_proxy: Option<String>,
     pub artifacts: Arc<Mutex<artifacts::ArtifactStore>>,
     pub sessions: Arc<Mutex<artifacts::SessionsMeta>>,
+    /// Hidden plugin UI contribution keys (`"<plugin>:<surface>:<id>"`)
+    /// persisted to `web_plugin_ui.json`; applied at the contributions
+    /// handler choke point so hidden menus never reach any surface.
+    pub plugin_ui_hidden: Arc<Mutex<Vec<String>>>,
     /// Scope-keyed attachment custody store (scope `web`).
     pub attachments: Arc<Mutex<AttachmentStore>>,
     /// handle -> {filename, mime_type, size_bytes, kind} for web uploads.
@@ -72,6 +76,7 @@ impl AppState {
             dev_proxy,
             artifacts: Arc::new(Mutex::new(artifacts::ArtifactStore::open(&data_dir))),
             sessions: Arc::new(Mutex::new(artifacts::SessionsMeta::open(&data_dir))),
+            plugin_ui_hidden: Arc::new(Mutex::new(plugin_ui::load_hidden_keys(&data_dir))),
             attachments: Arc::new(Mutex::new(store)),
             attachment_meta: Arc::new(Mutex::new(BTreeMap::new())),
         }

@@ -213,6 +213,49 @@ async fn call(app: &Router, r: axum::http::Request<Body>) -> (StatusCode, String
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// Provider wrapper that sleeps before delegating, modelling real LLM
+/// latency (3–10s). Regression guard for the live-SSE flush window: the
+/// old hardcoded 2s window dropped/cross-attributed every such reply.
+struct DelayedProvider {
+    inner: Arc<ScriptedModelProvider>,
+    delay: std::time::Duration,
+}
+
+impl monoharness_reason::ModelProvider for DelayedProvider {
+    fn provider_name(&self) -> &str {
+        self.inner.provider_name()
+    }
+
+    fn invoke(
+        &self,
+        request: &monoharness_reason::ModelRequest,
+    ) -> Result<monoharness_reason::ModelCallSuccess, monoharness_reason::ModelCallFailure> {
+        std::thread::sleep(self.delay);
+        self.inner.invoke(request)
+    }
+
+    fn invoke_streaming(
+        &self,
+        request: &monoharness_reason::ModelRequest,
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<monoharness_reason::ModelCallSuccess, monoharness_reason::ModelCallFailure> {
+        std::thread::sleep(self.delay);
+        self.inner.invoke_streaming(request, on_text)
+    }
+}
+
+async fn boot_delayed(provider: Arc<DelayedProvider>) -> Env {
+    let text = ollama_config("http://127.0.0.1:9");
+    let dir = tempfile::Builder::new()
+        .prefix("web-audit-delayed-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .expect("tempdir under target");
+    std::fs::write(dir.path().join("monoharness.toml"), &text).unwrap();
+    let cfg: GatewayConfig = parse_config_str(&text, Path::new("monoharness.toml"), Path::new("."))
+        .expect("parse config");
+    finish_boot(cfg, dir, Some(provider)).await
+}
+
 fn speak_reply(place: &str, text: &str) -> ScriptedReply {
     ScriptedReply::text(
         json!({
@@ -468,5 +511,250 @@ async fn web_chat_failure_emits_structured_error_and_runlog() {
     let v: Value = serde_json::from_str(&body).expect("json");
     assert!(v["activity"].is_array(), "{body}");
     assert!(v["items"].is_array(), "{body}");
+    drop(env.rt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn web_chat_slow_model_reply_streams_on_same_turn_without_leak() {
+    // >2.5s model latency: the pre-fix 2s flush window emitted
+    // `empty_reply` here and the real reply leaked into the NEXT turn.
+    let scripted = Arc::new(ScriptedModelProvider::new());
+    scripted.push(speak_reply("web:soul", "slow answer one"));
+    scripted.push(speak_reply("web:soul", "slow answer two"));
+    let provider = Arc::new(DelayedProvider {
+        inner: scripted,
+        delay: std::time::Duration::from_millis(2600),
+    });
+    let env = boot_delayed(provider).await;
+
+    let started = std::time::Instant::now();
+    let r = json_req(
+        "POST",
+        "/api/sessions/web:soul/chat",
+        &json!({ "text": "slow question one" }),
+        &env,
+        true,
+    );
+    let (status, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        started.elapsed() >= std::time::Duration::from_millis(2500),
+        "turn returned before the delayed model answered: {:?}",
+        started.elapsed()
+    );
+    assert!(body.contains("slow answer one"), "{body}");
+    assert!(!body.contains("slow answer two"), "{body}");
+    assert!(!body.contains("event: error"), "{body}");
+    assert!(body.contains("event: done"), "{body}");
+
+    // Second turn gets its own reply only — no cross-turn misattribution.
+    let r = json_req(
+        "POST",
+        "/api/sessions/web:soul/chat",
+        &json!({ "text": "slow question two" }),
+        &env,
+        true,
+    );
+    let (status, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("slow answer two"), "{body}");
+    assert!(!body.contains("event: error"), "{body}");
+    assert!(body.contains("event: done"), "{body}");
+    drop(env.rt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn soul_create_persists_name_and_instructions_and_patch_needs_no_epoch() {
+    let env = boot().await;
+
+    // Create with the WebUI's flat profile shape: name must not be dropped,
+    // instructions must persist into the soul config section.
+    let r = json_req(
+        "POST",
+        "/api/souls",
+        &json!({ "name": "E2E Soul", "instructions": "Be terse.", "timezone": "Asia/Jakarta" }),
+        &env,
+        true,
+    );
+    let (status, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let created: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(created["display_name"], json!("E2E Soul"), "{body}");
+    assert_eq!(
+        created["config"]["soul"]["instructions"],
+        json!("Be terse."),
+        "{body}"
+    );
+    let soul_id = created["soul_id"].as_str().expect("soul_id").to_owned();
+
+    // Edit without expected_epoch: the handler injects the current epoch.
+    let r = json_req(
+        "PATCH",
+        &format!("/api/souls/{soul_id}"),
+        &json!({ "name": "Renamed Soul", "instructions": "Be kind." }),
+        &env,
+        true,
+    );
+    let (status, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let updated: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(updated["display_name"], json!("Renamed Soul"), "{body}");
+    assert_eq!(
+        updated["config"]["soul"]["instructions"],
+        json!("Be kind."),
+        "{body}"
+    );
+
+    // A stale client epoch is refreshed and retried once, not a raw 400/500.
+    let r = json_req(
+        "PATCH",
+        &format!("/api/souls/{soul_id}"),
+        &json!({ "display_name": "Again Soul", "expected_epoch": 999 }),
+        &env,
+        true,
+    );
+    let (status, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let updated: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(updated["display_name"], json!("Again Soul"), "{body}");
+    drop(env.rt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn approval_presets_nested_valve_patches_all_ok_and_reflect() {
+    let env = boot().await;
+
+    // Create a soul to patch in soul scope.
+    let r = json_req(
+        "POST",
+        "/api/souls",
+        &json!({ "name": "Preset Soul" }),
+        &env,
+        true,
+    );
+    let (status, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let soul_id = serde_json::from_str::<Value>(&body).expect("json")["soul_id"]
+        .as_str()
+        .expect("soul_id")
+        .to_owned();
+
+    // The four WebUI presets, as nested `valve.*` patches (the shape the
+    // server allowlist accepts). None may 400.
+    let presets: [(&str, &str, bool, bool); 4] = [
+        ("yolo", "off", false, false),
+        ("auto", "partial", false, false),
+        ("request", "enforcing", true, false),
+        ("strict", "enforcing", true, true),
+    ];
+    for (name, mode, pending, chain_brake) in presets {
+        let patch = json!({ "valve": {
+            "mode": mode,
+            "pending_approval": pending,
+            "chain_brake": chain_brake,
+        }});
+        let r = json_req(
+            "PATCH",
+            &format!("/api/config?soul_id={soul_id}"),
+            &patch,
+            &env,
+            true,
+        );
+        let (status, body) = call(&env.app, r).await;
+        assert_eq!(status, StatusCode::OK, "preset {name}: {body}");
+
+        let r = json_req(
+            "GET",
+            &format!("/api/config?soul_id={soul_id}"),
+            &json!({}),
+            &env,
+            false,
+        );
+        let (status, body) = call(&env.app, r).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let cfg: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(cfg["valve"]["mode"], json!(mode), "preset {name}: {body}");
+        assert_eq!(
+            cfg["valve"]["pending_approval"],
+            json!(pending),
+            "preset {name}: {body}"
+        );
+        assert_eq!(
+            cfg["valve"]["chain_brake"],
+            json!(chain_brake),
+            "preset {name}: {body}"
+        );
+    }
+
+    // Global scope accepts the same nested shape.
+    let r = json_req(
+        "PATCH",
+        "/api/config",
+        &json!({ "valve": { "mode": "partial", "pending_approval": false } }),
+        &env,
+        true,
+    );
+    let (status, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "global valve patch: {body}");
+    drop(env.rt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn promises_and_jobs_endpoints_return_arrays() {
+    let env = boot().await;
+    for uri in ["/api/promises", "/api/promises?soul_id=soul", "/api/jobs"] {
+        let r = json_req("GET", uri, &json!({}), &env, false);
+        let (status, body) = call(&env.app, r).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        let v: Value = serde_json::from_str(&body).expect("json");
+        let key = if uri.contains("jobs") {
+            "jobs"
+        } else {
+            "promises"
+        };
+        assert!(v[key].is_array(), "{uri}: {body}");
+    }
+    drop(env.rt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn plugin_ui_visibility_roundtrip_and_validation() {
+    let env = boot().await;
+    let r = json_req("GET", "/api/plugins/ui-visibility", &json!({}), &env, false);
+    let (status, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(v["hidden"], json!([]), "{body}");
+
+    let key = "plugin-workspace:sidebar_views:ws-explorer";
+    let r = json_req(
+        "PUT",
+        "/api/plugins/ui-visibility",
+        &json!({ "hidden": [key] }),
+        &env,
+        true,
+    );
+    let (status, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let r = json_req("GET", "/api/plugins/ui-visibility", &json!({}), &env, false);
+    let (status, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(v["hidden"], json!([key]), "{body}");
+
+    // Unknown surface / malformed keys are rejected, not persisted.
+    let r = json_req(
+        "PUT",
+        "/api/plugins/ui-visibility",
+        &json!({ "hidden": ["no-colon-shape"] }),
+        &env,
+        true,
+    );
+    let (status, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // Persisted file exists under the data dir.
+    assert!(env.state.data_dir.join("web_plugin_ui.json").exists());
     drop(env.rt);
 }

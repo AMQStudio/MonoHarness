@@ -240,15 +240,18 @@ describe("settings parity pieces", () => {
     const strictCard = screen.getByTestId("approval-mode-strict");
     fireEvent.click(strictCard);
     await waitFor(() => expect(strictCard).toHaveAttribute("aria-checked", "true"));
-    expect(mockConfig.approval_mode).toBe("strict");
-    expect(mockConfig.hitl_r0).toBe("ask");
-    expect(mockConfig.hitl_r3).toBe("ask");
+    // Presets compile to real nested valve.* keys — no flat fiction keys.
+    expect(mockConfig.valve).toMatchObject({ mode: "enforcing", pending_approval: true, chain_brake: true });
+    expect(mockConfig).not.toHaveProperty("approval_mode");
+    expect(mockConfig).not.toHaveProperty("hitl_r0");
     const yoloCard = screen.getByTestId("approval-mode-yolo");
     fireEvent.click(yoloCard);
     await waitFor(() => expect(yoloCard).toHaveAttribute("aria-checked", "true"));
-    expect(mockConfig.approval_mode).toBe("yolo");
-    expect(mockConfig.hitl_r0).toBe("allow");
-    expect(mockConfig.hitl_r3).toBe("allow");
+    expect(mockConfig.valve).toMatchObject({ mode: "off", pending_approval: false, chain_brake: false });
+    const requestCard = screen.getByTestId("approval-mode-request");
+    fireEvent.click(requestCard);
+    await waitFor(() => expect(requestCard).toHaveAttribute("aria-checked", "true"));
+    expect(mockConfig.valve).toMatchObject({ mode: "enforcing", pending_approval: true, chain_brake: false });
   });
 
   it("displaySessionTitle hides raw internal place IDs like web:soul and cli:terminal", () => {
@@ -324,9 +327,9 @@ describe("settings parity pieces", () => {
     expect(botMenu).toHaveTextContent(/Delete assistant/i);
   });
 
-  it("PluginsTab shows Start & Pair when WhatsApp is stopped and visual settings toggles", async () => {
+  it("PluginsTab shows Start & Pair when a plugin needing pairing is stopped and visual settings toggles", async () => {
     const pluginList = [
-      { id: "whatsapp", name: "whatsapp", status: "stopped" as const, enabled: false, config_toml: "auto_reply = true\nmax_len = 500" },
+      { id: "whatsapp", name: "whatsapp", status: "stopped" as const, enabled: false, needs: ["pairing"], needs_pairing: true, config_toml: "auto_reply = true\nmax_len = 500" },
     ];
     const spy = vi.spyOn(defaultApiClient, "listPlugins").mockResolvedValueOnce(pluginList);
     try {
@@ -337,8 +340,10 @@ describe("settings parity pieces", () => {
         settingsTab: "plugins",
       });
       wrap(<ScopedSettings />);
-      expect(await screen.findByText("WhatsApp")).toBeInTheDocument();
-      fireEvent.click(screen.getByRole("button", { name: /Pair WhatsApp/i }));
+      // Slug humanizes generically ("Whatsapp"); brand spellings come from
+      // server/manifest display names, not a client brand map.
+      expect(await screen.findByText("Whatsapp")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: /Pair plugin/i }));
       expect(await screen.findByText(/Plugin is stopped/i)).toBeInTheDocument();
       expect(screen.getByRole("button", { name: /Start & Pair/i })).toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: /Visual settings/i }));
@@ -346,6 +351,28 @@ describe("settings parity pieces", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it("PluginsTab menu toggler hides and re-shows a plugin contribution (persisted preference)", async () => {
+    useStore.setState({
+      plugins: [{ id: "plugin-workspace", name: "Workspace", status: "running", enabled: true }],
+      settingsOpen: true, settingsScope: "global", settingsTab: "plugins",
+      hiddenPluginUi: [], allContributions: null, contributions: null,
+    });
+    wrap(<ScopedSettings />);
+    const toggle = await screen.findByTestId("menu-toggle-plugin-workspace:sidebar_views:ws-explorer");
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(useStore.getState().hiddenPluginUi).toContain("plugin-workspace:sidebar_views:ws-explorer");
+    });
+    expect(useStore.getState().contributions?.sidebar_views).toEqual([]);
+    // Toggle back on: contribution returns, preference cleared.
+    fireEvent.click(screen.getByTestId("menu-toggle-plugin-workspace:sidebar_views:ws-explorer"));
+    await waitFor(() => {
+      expect(useStore.getState().hiddenPluginUi).not.toContain("plugin-workspace:sidebar_views:ws-explorer");
+    });
+    expect(useStore.getState().contributions?.sidebar_views.map((c) => c.id)).toEqual(["ws-explorer"]);
   });
 
   it("ChatCanvas renders inline error card with Retry and Open AI Providers on assistant error", async () => {

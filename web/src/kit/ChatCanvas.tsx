@@ -15,7 +15,7 @@ import {
 import { DICTS } from "../i18n";
 import { bucketForHour, greetingForDate } from "../lib/greetings";
 import { cn, displaySessionTitle, formatBytes } from "../lib/utils";
-import { useStore } from "../store";
+import { useStore, workspaceSurfaceAvailable } from "../store";
 import type { AttachmentInfo, UiMessage } from "../api/types";
 import { MarkdownText } from "./assistant-ui/markdown-text";
 import { BrandSymbol } from "./Brand";
@@ -62,6 +62,8 @@ const MessageItem: FC = memo(function MessageItem() {
   const t = useT();
   const message = useAuiState((s) => s.message);
   const actions = useContext(ActionsCtx);
+  // Code→artifact is a workspace-plugin capability, not a chat primitive.
+  const workspaceAvailable = useStore((s) => workspaceSurfaceAvailable(s.plugins, s.contributions));
   const isUser = message.role === "user";
   const text = getText(message);
   const atts = actions.attachmentsByMessage[String(message.id)] ?? [];
@@ -157,7 +159,7 @@ const MessageItem: FC = memo(function MessageItem() {
         </div>
       ) : null}
       {raw ? <SourcePills message={raw} /> : null}
-      {blocks.length > 0 ? (
+      {workspaceAvailable && blocks.length > 0 ? (
         <div className="mt-1 flex flex-wrap items-center gap-1.5">
           {blocks.map((b, i) => (
             <Button
@@ -662,6 +664,7 @@ export function Chat() {
   const createSession = useStore((s) => s.createSession);
   const deleteSession = useStore((s) => s.deleteSession);
   const [titleMenuOpen, setTitleMenuOpen] = useState(false);
+  const [panelMenuOpen, setPanelMenuOpen] = useState(false);
   const [confirmDeleteChat, setConfirmDeleteChat] = useState(false);
   const [openPopover, setOpenPopover] = useState<null | "add" | "model">(null);
   const composerRootRef = useRef<HTMLDivElement | null>(null);
@@ -852,21 +855,66 @@ export function Chat() {
               <span className={cn("size-1.5 rounded-full", gatewayOnline ? "bg-ok" : "bg-silver")} />
               <span className="hidden sm:inline">{gatewayOnline ? t.gatewayOnline : t.gatewayOffline}</span>
             </span>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="btn-press shrink-0"
-              aria-label={t.togglePanel}
-              title={t.togglePanel}
-              aria-pressed={artifactOpen}
-              onClick={() => {
-                const panel = contributions?.right_panels?.[0];
-                if (panel) setActivePluginPanel(panel);
-                else setArtifactOpen(!artifactOpen);
-              }}
-            >
-              <PanelRight className="size-4" />
-            </Button>
+            <div className="relative shrink-0">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="btn-press shrink-0"
+                aria-label={t.togglePanel}
+                title={t.togglePanel}
+                aria-haspopup="menu"
+                aria-expanded={panelMenuOpen}
+                aria-pressed={artifactOpen}
+                data-testid="panel-picker-button"
+                onClick={() => setPanelMenuOpen((open) => !open)}
+              >
+                <PanelRight className="size-4" />
+              </Button>
+              {panelMenuOpen ? (
+                <div
+                  role="menu"
+                  aria-label={t.rightPanels}
+                  data-testid="panel-picker-menu"
+                  className="absolute right-0 top-full z-30 mt-1.5 min-w-52 rounded-xl border border-border bg-surface p-1.5 shadow-lg"
+                >
+                  <p className="px-2 py-1 text-[11px] font-medium text-mutedfg">{t.rightPanels}</p>
+                  {(contributions?.right_panels ?? []).map((panel) => (
+                    <button
+                      key={`${panel.plugin_id}:${panel.id}`}
+                      type="button"
+                      role="menuitem"
+                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm text-fg hover:bg-surface2"
+                      onClick={() => {
+                        setActivePluginPanel(panel);
+                        setPanelMenuOpen(false);
+                      }}
+                    >
+                      <PanelRight className="size-4 shrink-0" aria-hidden="true" />
+                      <span className="min-w-0 flex-1 truncate">{panel.title}</span>
+                      {panel.plugin_name ? <span className="shrink-0 text-[10px] text-mutedfg">{panel.plugin_name}</span> : null}
+                    </button>
+                  ))}
+                  {workspaceSurfaceAvailable(plugins, contributions) ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm text-fg hover:bg-surface2"
+                      onClick={() => {
+                        setArtifactOpen(!artifactOpen);
+                        setPanelMenuOpen(false);
+                      }}
+                    >
+                      <PanelRight className="size-4 shrink-0" aria-hidden="true" />
+                      <span className="min-w-0 flex-1 truncate">{t.workspaceArtifacts}</span>
+                      <span className="shrink-0 text-[10px] text-mutedfg">Workspace</span>
+                    </button>
+                  ) : null}
+                  {(contributions?.right_panels ?? []).length === 0 && !workspaceSurfaceAvailable(plugins, contributions) ? (
+                    <p className="px-2 py-1.5 text-xs text-mutedfg">{t.noResults}</p>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
           </div>
           {error ? (
             <div role="alert" className="shrink-0 border-b border-err/30 bg-err/10 px-4 py-2 text-sm text-err">
