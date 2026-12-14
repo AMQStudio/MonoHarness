@@ -17,7 +17,9 @@ Usage (from repo root):
 
 import argparse
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 CATALOG_VERSION = "1.1.0"
@@ -30,9 +32,21 @@ def fail(message):
     sys.exit(1)
 
 
-def load_manifest(path, expected_id):
+def _validate_safe_path(raw: str, allowed_roots: list[Path], label: str) -> Path:
+    if not isinstance(raw, str) or not raw.strip() or chr(0) in raw:
+        fail(f"{label}: invalid path")
+    resolved = Path(os.path.realpath(raw))
+    for root in allowed_roots:
+        root_resolved = Path(os.path.realpath(str(root)))
+        if resolved == root_resolved or resolved.is_relative_to(root_resolved):
+            return resolved
+    fail(f"{label}: path outside allowed roots")
+
+
+def load_manifest(raw_path, expected_id, allowed_roots):
+    path = _validate_safe_path(raw_path, allowed_roots, "manifest")
     try:
-        manifest = json.loads(Path(path).read_text(encoding="utf-8"))
+        manifest = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         fail(f"cannot read manifest {path}: {exc}")
     if manifest.get("schema") != 1:
@@ -95,11 +109,16 @@ def main():
     )
     args = parser.parse_args()
 
+    manifest_roots = [repo_root, repo_root.parent, Path.cwd(), Path(tempfile.gettempdir())]
     manifests = {
-        "telegram": load_manifest(args.telegram, "telegram"),
-        "whatsapp": load_manifest(args.whatsapp, "whatsapp"),
+        "telegram": load_manifest(args.telegram, "telegram", manifest_roots),
+        "whatsapp": load_manifest(args.whatsapp, "whatsapp", manifest_roots),
     }
-    catalog_path = Path(args.catalog)
+    catalog_path = _validate_safe_path(
+        args.catalog,
+        [repo_root, Path.cwd(), Path(tempfile.gettempdir())],
+        "--catalog",
+    )
     try:
         base = json.loads(catalog_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -138,7 +157,7 @@ def main():
     }
     text = json.dumps(catalog, indent=2, ensure_ascii=False) + "\n"
     catalog_path.write_text(text, encoding="utf-8")
-    print(f"wrote {args.catalog} ({len(entries)} entries, catalog_version {CATALOG_VERSION})")
+    print(f"wrote {catalog_path} ({len(entries)} entries, catalog_version {CATALOG_VERSION})")
 
 
 if __name__ == "__main__":
