@@ -502,6 +502,19 @@ export function SetupWizard({ onComplete, onClose }: { onComplete?: () => void; 
   const [testState, setTestState] = useState<"idle" | "testing" | "ok" | "fail">("idle");
   const [busy, setBusy] = useState(false);
   const [paused, setPaused] = useState(false);
+  const cardRef = { current: null as HTMLElement | null };
+
+  useEffect(() => {
+    if (!onClose) return;
+    const prev = document.activeElement as HTMLElement | null;
+    const timer = window.setTimeout(() => {
+      const card = cardRef.current;
+      if (!card) return;
+      const first = card.querySelector("button, input, select, textarea, [tabindex]:not([tabindex='-1'])") as HTMLElement | null;
+      (first ?? card).focus();
+    }, 0);
+    return () => { window.clearTimeout(timer); if (prev && document.contains(prev)) prev.focus(); };
+  }, [onClose]);
 
   const slides: { kind: SlideKind; title: string; body: string }[] = [
     { kind: "continuum", title: t.tourContinuumTitle, body: t.tourContinuumBody },
@@ -512,7 +525,7 @@ export function SetupWizard({ onComplete, onClose }: { onComplete?: () => void; 
 
   useEffect(() => { void loadProviders(); }, [loadProviders]);
   useEffect(() => {
-    if (!providerId && providers[0]) setProviderId(providers[0].id);
+    if (!providerId) { const preferred = providers.find((p) => p.current) ?? providers.find((p) => p.configured) ?? providers[0]; if (preferred) setProviderId(preferred.id); }
   }, [providers, providerId]);
 
   // Gentle auto-advance; pauses on hover/focus/reduced motion and resets cleanly on every slide change.
@@ -569,6 +582,9 @@ export function SetupWizard({ onComplete, onClose }: { onComplete?: () => void; 
 
   return (
     <div
+      role={onClose ? "dialog" : undefined}
+      aria-modal={onClose ? "true" : undefined}
+      aria-label={onClose ? t.gettingStartedTitle : undefined}
       className={cn("flex items-center justify-center bg-canvas p-4", onClose ? "fixed inset-0 z-50 overflow-y-auto" : "min-h-full")}
       data-testid="setup-wizard"
       onMouseEnter={() => setPaused(true)}
@@ -579,9 +595,11 @@ export function SetupWizard({ onComplete, onClose }: { onComplete?: () => void; 
       }}
     >
       <motion.div
+        ref={(el) => { cardRef.current = el; }}
+        tabIndex={onClose ? -1 : undefined}
         initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }}
         transition={{ type: "spring", stiffness: 260, damping: 28 }}
-        className="relative w-full max-w-md rounded-2xl border border-border bg-surface p-6 shadow-xl"
+        className="relative w-full max-w-md rounded-2xl border border-border bg-surface p-6 shadow-xl outline-none"
       >
         {onClose ? (
           <Button type="button" variant="ghost" size="icon-sm" className="absolute right-3 top-3" aria-label={t.close} onClick={onClose}>

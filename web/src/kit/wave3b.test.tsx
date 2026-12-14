@@ -536,6 +536,6 @@ describe("PluginIcon, humanization, and SetupWizard carousel", () => {
     expect(await screen.findByText(/Multiple assistants, one workspace/i)).toBeInTheDocument();
     fireEvent.click(tabs[3]);
     expect(tabs[3]).toHaveAttribute("aria-selected", "true");
-    expect(await screen.findByText(/Plugins & live previews/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Plugins & artifacts/i)).toBeInTheDocument();
   });
 });

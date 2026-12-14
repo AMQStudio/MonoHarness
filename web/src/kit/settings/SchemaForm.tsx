@@ -94,6 +94,7 @@ export function SchemaForm({
   const query = useStore((s) => s.settingsQuery);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [schema, setSchema] = useState<SettingDescriptor[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
 
@@ -101,7 +102,8 @@ export function SchemaForm({
     let alive = true;
     void api.getConfigSchema()
       .then((s) => { if (alive) setSchema(s.settings); })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => { if (alive) setLoaded(true); });
     return () => { alive = false; };
   }, [api]);
 
@@ -125,6 +127,11 @@ export function SchemaForm({
       .sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
     return scored.map((x) => x.d);
   }, [schema, sections, excluded, revealed, query]);
+
+  const totalRows = useMemo(
+    () => schema.filter((d) => sections.includes(d.section) && !excluded.has(d.key)).length,
+    [schema, sections, excluded],
+  );
 
   const dirtyKeys = Object.keys(drafts).filter((k) => {
     const d = schema.find((x) => x.key === k);
@@ -151,6 +158,8 @@ export function SchemaForm({
       setBusy(false);
     }
   }
+
+  if (loaded && totalRows === 0 && !searching) return null;
 
   return (
     <div className="space-y-3 border-t border-border pt-4" data-testid="schema-form">

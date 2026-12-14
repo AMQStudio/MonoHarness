@@ -1,4 +1,4 @@
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, useIsPresent } from "motion/react";
 import { ArrowRight, Check, X } from "lucide-react";
 import { useEffect, type ReactNode } from "react";
 import type { Approval } from "../api/types";
@@ -9,6 +9,54 @@ import { cn } from "@/lib/utils";
 
 function useT() {
   return DICTS[useStore((s) => s.resolvedLocale)];
+}
+
+function DrawerCard({
+  onClose, title, children,
+}: {
+  onClose: () => void;
+  title: string;
+  children: ReactNode;
+}) {
+  const t = useT();
+  const isPresent = useIsPresent();
+  const panelRef = { current: null as HTMLElement | null };
+  useEffect(() => {
+    const prev = document.activeElement as HTMLElement | null;
+    const timer = window.setTimeout(() => {
+      const panel = panelRef.current;
+      if (!panel) return;
+      const first = panel.querySelector("button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])") as HTMLElement | null;
+      (first ?? panel).focus();
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      if (prev && document.contains(prev)) prev.focus();
+    };
+  }, []);
+
+  return (
+    <div className="fixed inset-0 z-50" style={{ pointerEvents: isPresent ? undefined : "none" }}>
+      <motion.button
+        type="button" aria-label={t.close} className="absolute inset-0 bg-carbon/40"
+        initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+        onClick={onClose}
+      />
+      <motion.aside
+        ref={(el) => { panelRef.current = el; }}
+        role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}
+        initial={{ opacity: 0, x: 320 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 320 }}
+        transition={{ type: "spring", stiffness: 380, damping: 32 }}
+        className="absolute inset-y-0 right-0 flex w-full max-w-sm flex-col border-l border-border bg-surface shadow-2xl outline-none"
+      >
+        <div className="flex items-center justify-between border-b border-border px-4 py-3">
+          <h2 className="text-[15px] font-semibold text-fg">{title}</h2>
+          <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label={t.close}><X className="size-4" /></Button>
+        </div>
+        <div className="thin-scroll min-h-0 flex-1 overflow-y-auto p-4">{children}</div>
+      </motion.aside>
+    </div>
+  );
 }
 
 function Drawer({
@@ -29,25 +77,9 @@ function Drawer({
   return (
     <AnimatePresence initial={false}>
       {open ? (
-        <div className="fixed inset-0 z-50">
-          <motion.button
-            type="button" aria-label="Close" className="absolute inset-0 bg-carbon/40"
-            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-            onClick={onClose}
-          />
-          <motion.aside
-            role="dialog" aria-modal="true" aria-label={title}
-            initial={{ opacity: 0, x: 320 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 320 }}
-            transition={{ type: "spring", stiffness: 380, damping: 32 }}
-            className="absolute inset-y-0 right-0 flex w-full max-w-sm flex-col border-l border-border bg-surface shadow-2xl"
-          >
-            <div className="flex items-center justify-between border-b border-border px-4 py-3">
-              <h2 className="text-[15px] font-semibold text-fg">{title}</h2>
-              <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close"><X className="size-4" /></Button>
-            </div>
-            <div className="thin-scroll min-h-0 flex-1 overflow-y-auto p-4">{children}</div>
-          </motion.aside>
-        </div>
+        <DrawerCard onClose={onClose} title={title}>
+          {children}
+        </DrawerCard>
       ) : null}
     </AnimatePresence>
   );
