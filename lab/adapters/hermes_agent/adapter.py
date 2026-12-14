@@ -39,7 +39,17 @@ PINNED_VERSION = "1.0.3"
 PROVIDER_CUSTOM = "custom"
 ENV_HERMES_BIN = "HERMES_BIN"
 ENV_PROXY_KEY = "LAB_PROXY_API_KEY"
-TRANSIENT_STDERR_MARKERS = ("429", "rate limit", "rate_limit", "overloaded", "502", "503", "504")
+TRANSIENT_STDERR_MARKERS = (
+    "429",
+    "rate limit",
+    "rate_limit",
+    "overloaded",
+    "temporarily unavailable",
+    "empty stream",
+    "502",
+    "503",
+    "504",
+)
 
 
 def resolve_binary() -> Optional[str]:
@@ -147,7 +157,13 @@ class HermesAgentAdapter:
             self._home_ready = True
         return home
 
-    def _run_chat(self, prompt: str, conversation_id: Optional[str] = None) -> str:
+    def _run_chat(
+        self,
+        prompt: str,
+        conversation_id: Optional[str] = None,
+        *,
+        allow_empty_on_sid: bool = False,
+    ) -> str:
         binary = resolve_binary()
         if binary is None:
             raise RuntimeError("hermes binary unavailable")
@@ -186,24 +202,43 @@ class HermesAgentAdapter:
                 )
             except subprocess.TimeoutExpired as exc:
                 raise TransientUpstreamError(f"hermes chat timed out: {exc}") from exc
-            if proc.returncode != 0:
-                detail = (proc.stderr or proc.stdout or "").strip()[-500:]
-                lowered = detail.lower()
-                if any(marker in lowered for marker in TRANSIENT_STDERR_MARKERS):
-                    raise TransientUpstreamError(f"hermes transient failure: {detail}")
-                raise RuntimeError(f"hermes chat failed (exit {proc.returncode}): {detail}")
-            raw_lines = (proc.stdout or "").splitlines()
+            raw_combined = "\n".join(
+                part for part in (proc.stdout or "", proc.stderr or "") if part
+            )
+            captured_sid: Optional[str] = None
             answer_lines = []
-            for line in raw_lines:
+            for line in (proc.stdout or "").splitlines():
                 stripped = line.strip()
                 if stripped.startswith("session_id:"):
                     sid = stripped.split(":", 1)[1].strip()
-                    if sid and conversation_id:
-                        self._session_ids[conversation_id] = sid
+                    if sid:
+                        captured_sid = sid
                     continue
                 answer_lines.append(line)
+            if captured_sid is None:
+                for line in (proc.stderr or "").splitlines():
+                    stripped = line.strip()
+                    if stripped.startswith("session_id:"):
+                        sid = stripped.split(":", 1)[1].strip()
+                        if sid:
+                            captured_sid = sid
+                            break
+            if captured_sid and conversation_id:
+                self._session_ids[conversation_id] = captured_sid
+            if proc.returncode != 0:
+                detail = raw_combined.strip()[-500:]
+                lowered = detail.lower()
+                if any(marker in lowered for marker in TRANSIENT_STDERR_MARKERS):
+                    raise TransientUpstreamError(f"hermes transient failure: {detail}")
+                # Hermes CLI -Q exits 1 when the turn ends on tool calls with empty stdout
+                # even though the session was persisted (session_id printed, no error text).
+                if allow_empty_on_sid and captured_sid and "error:" not in lowered and "traceback" not in lowered:
+                    return "OK"
+                raise RuntimeError(f"hermes chat failed (exit {proc.returncode}): {detail}")
             answer = "\n".join(answer_lines).strip()
             if not answer:
+                if allow_empty_on_sid and captured_sid:
+                    return "OK"
                 raise RuntimeError("hermes chat returned empty output")
             return answer
 
@@ -282,13 +317,21 @@ class HermesAgentAdapter:
                 conv_id = str(req.get("conversation_id", "default"))
                 self._session_ids.pop(conv_id, None)
                 turns = req.get("turns") or []
-                transcript = "\n".join(format_turn_line(t) for t in turns)
-                prompt = (
-                    "Remember this conversation (including all dates/timestamps) in your session "
-                    "for later questions. Reply with OK right away without extra tool loops:\n\n"
-                    f"{transcript}"
-                )
-                self._run_chat(prompt, conversation_id=conv_id)
+                chunk_size = int(os.environ.get("LAB_HERMES_INGEST_CHUNK", "40"))
+                chunk_size = max(1, chunk_size)
+                for start in range(0, len(turns), chunk_size):
+                    chunk = turns[start : start + chunk_size]
+                    transcript = "\n".join(format_turn_line(t) for t in chunk)
+                    prompt = (
+                        "Remember this conversation segment (including all dates/timestamps) "
+                        "in your session for later questions. Reply briefly with OK:\n\n"
+                        f"{transcript}"
+                    )
+                    self._run_chat(
+                        prompt,
+                        conversation_id=conv_id,
+                        allow_empty_on_sid=True,
+                    )
                 return {"ok": True, "ingested": len(turns)}
             if op == "answer":
                 conv_id = str(req.get("conversation_id", "default"))
