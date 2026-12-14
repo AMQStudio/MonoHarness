@@ -11,6 +11,7 @@ members = [
     "crates/conformance",
     "crates/tui",
     "crates/cli",
+    "crates/web",
 ]
 exclude = ["fuzz", "examples/cleanroom-body"]
 
@@ -43,6 +44,7 @@ monoharness-store = { path = "crates/store" }
 monoharness-reason = { path = "crates/reason" }
 monoharness-gateway = { path = "crates/gateway" }
 monoharness-tui = { path = "crates/tui" }
+monoharness-web = { path = "crates/web" }
 
 # Keep debug artifacts small on the 14 GiB / btrfs laptop: our own crates carry
 # line tables only, dependencies carry none. `profile.test` inherits `dev`.

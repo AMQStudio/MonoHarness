@@ -34,8 +34,10 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Launch the interactive terminal chat TUI (also the default when running `mono` in a TTY).
+    /// Launch the interactive terminal chat TUI (explicit fallback; bare `monoharness` in a TTY launches the WebUI).
     Tui(TuiArgs),
+    /// Serve the localhost WebUI (also the default when running bare `monoharness` in a TTY).
+    Web(WebArgs),
     /// Run a long-lived Gateway daemon connected to configured plugins (`[plugins.<id>]` / `[[bodies]]`).
     Serve(ServeArgs),
     /// Query event logs or explain a single gate decision (`--explain <id>`).
@@ -146,6 +148,25 @@ pub struct ServeArgs {
     /// Optional bounded runtime duration in milliseconds before graceful shutdown.
     #[arg(long)]
     pub exit_after_ms: Option<u64>,
+}
+
+#[derive(Debug, Default, Args)]
+pub struct WebArgs {
+    /// Loopback port to bind (default 0 = OS-chosen ephemeral port; busy ports fall back to ephemeral).
+    #[arg(long, default_value_t = 0)]
+    pub port: u16,
+    /// Do not open the default browser (also skipped under SSH).
+    #[arg(long)]
+    pub no_open: bool,
+    /// Optional data/store directory override for this session.
+    #[arg(long)]
+    pub data_dir: Option<PathBuf>,
+    /// Auto-start configured enabled plugins on launch.
+    #[arg(long)]
+    pub with_plugins: bool,
+    /// Frontend dev-server base URL for asset proxying (e.g. http://127.0.0.1:5173).
+    #[arg(long)]
+    pub dev_proxy: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -641,9 +662,20 @@ pub struct CliOutcome {
     pub exit_code: u8,
 }
 
-/// Returns `true` when `cli` invokes the interactive TUI (bare `monoharness` or `monoharness tui`).
+/// Returns `true` only for the explicit `monoharness tui` invocation
+/// (bare `monoharness` in a TTY launches the WebUI instead).
 pub fn is_tui_invocation(cli: &Cli) -> bool {
-    cli.command.is_none() || matches!(cli.command, Some(Commands::Tui(_)))
+    matches!(cli.command, Some(Commands::Tui(_)))
+}
+
+/// Returns `true` when `cli` launches the WebUI: explicit `monoharness web`,
+/// or bare `monoharness` in an interactive TTY without `--json`.
+pub fn is_web_invocation(cli: &Cli) -> bool {
+    matches!(cli.command, Some(Commands::Web(_)))
+        || (cli.command.is_none()
+            && !cli.json
+            && std::io::stdin().is_terminal()
+            && std::io::stdout().is_terminal())
 }
 
 /// Runs the parsed [`Cli`] command, writing stdout to `out` and errors/cues to `err`.
@@ -654,14 +686,9 @@ pub fn execute_cli(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> CliOut
     let res = match cli.command {
         None => {
             if json_mode || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
-                Err("interactive TUI requires a TTY (without --json); pass a subcommand such as 'monoharness serve', or 'monoharness --help'".to_owned())
+                Err("interactive WebUI requires a TTY (without --json); pass a subcommand such as 'monoharness serve', 'monoharness web', or 'monoharness tui', or 'monoharness --help'".to_owned())
             } else {
-                monoharness_tui::run_tui(monoharness_tui::TuiLaunchOptions {
-                    config_path: config_opt.map(Path::to_path_buf),
-                    data_dir: None,
-                    start_in_lab: false,
-                    with_plugins: false,
-                })
+                commands::web::cmd_web(config_opt, WebArgs::default(), out, err)
             }
         }
         Some(Commands::Tui(args)) => {
@@ -674,6 +701,13 @@ pub fn execute_cli(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> CliOut
                     start_in_lab: args.lab,
                     with_plugins: args.with_plugins,
                 })
+            }
+        }
+        Some(Commands::Web(args)) => {
+            if json_mode {
+                Err("--json is not supported with interactive WebUI".to_owned())
+            } else {
+                commands::web::cmd_web(config_opt, args, out, err)
             }
         }
         Some(Commands::Serve(args)) => {

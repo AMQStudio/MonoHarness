@@ -101,6 +101,21 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+
+      - name: Install Node 22
+        if: hashFiles('web/package.json') != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build web SPA before cargo build
+        if: hashFiles('web/package.json') != ''
+        shell: bash
+        run: |
+          cd web
+          npm ci
+          npm run build
+
       - name: Build monoharness-cli (release)
         run: cargo build --release --target ${{ matrix.target }} -p monoharness-cli
 
