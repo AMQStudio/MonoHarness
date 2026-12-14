@@ -6,7 +6,7 @@ import { fuzzyScore } from "./settings/SchemaForm";
 import { Modal } from "./Modal";
 import { useMonoApi } from "./MonoClientProvider";
 import { Input } from "./ui/input";
-import { cn } from "@/lib/utils";
+import { cn, displaySessionTitle } from "@/lib/utils";
 
 interface PaletteEntry {
   section: "chats" | "settings" | "commands" | "plugins";
@@ -79,7 +79,7 @@ export function QuickSearch() {
     for (const soul of souls) {
       push({ section: "chats", label: soul.name, sub: t.botName, run: () => { void selectSoul(soul.id); close(); } });
       for (const s of sessionsBySoul[soul.id] ?? []) {
-        push({ section: "chats", label: s.title, sub: soul.name, run: () => { void selectSession(s.place, soul.id); close(); } });
+        push({ section: "chats", label: displaySessionTitle(s, t.newChat), sub: soul.name, run: () => { void selectSession(s.place, soul.id); close(); } });
       }
     }
 

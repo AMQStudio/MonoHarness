@@ -7,11 +7,14 @@ import { MonoClientProvider } from "./MonoClientProvider";
 import { NewBotModal } from "./MultiBotSidebar";
 import { PluginWebviewHost } from "./PluginWebviewHost";
 import { QuickSearch } from "./QuickSearch";
+import { ScopedSettings } from "./ScopedSettings";
 import { RuntimeHub } from "./settings/RuntimeHub";
 import { RbacMatrix } from "./settings/RbacMatrix";
 import { SchemaForm } from "./settings/SchemaForm";
 import { SourcePills, ThinkingTimeline, sourceDomains } from "./ThinkingTimeline";
+import { displaySessionTitle } from "../lib/utils";
 import type { UiMessage } from "../api/types";
+import { mockConfig } from "../api/mock";
 import { useStore } from "../store";
 
 function wrap(ui: React.ReactNode) {
@@ -154,7 +157,7 @@ describe("portal Modal + EditBot avatar", () => {
         <NewBotModal open editing={{ id: "sushi", name: "Sushi", instructions: "food", is_default: false }} onClose={() => undefined} />
       </aside>,
     );
-    const dialog = await screen.findByRole("dialog", { name: /Edit bot/i });
+    const dialog = await screen.findByRole("dialog", { name: /Edit assistant/i });
     expect(dialog.closest("aside")).toBeNull();
     const input = container.querySelector<HTMLInputElement>('[data-testid="bot-avatar-input"]')
       ?? document.querySelector<HTMLInputElement>('[data-testid="bot-avatar-input"]');
@@ -188,8 +191,35 @@ describe("settings parity pieces", () => {
     expect(await screen.findByText(/^healthy$/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: /Usage & cost/i }));
     expect((await screen.findAllByText(/128400/)).length).toBeGreaterThan(0);
-    fireEvent.click(screen.getByRole("tab", { name: /Cedar policy/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /Safety rules/i }));
     expect(await screen.findByText(/pol-owner/)).toBeInTheDocument();
+  });
+
+  it("Safety & Permissions Approval mode selector switches between YOLO, Auto, Request, and Strict", async () => {
+    useStore.setState({ settingsOpen: true, settingsScope: "soul", settingsTab: "valve" });
+    wrap(<ScopedSettings />);
+    const autoCard = await screen.findByTestId("approval-mode-auto");
+    expect(autoCard).toHaveAttribute("aria-checked", "true");
+    const strictCard = screen.getByTestId("approval-mode-strict");
+    fireEvent.click(strictCard);
+    await waitFor(() => expect(strictCard).toHaveAttribute("aria-checked", "true"));
+    expect(mockConfig.approval_mode).toBe("strict");
+    expect(mockConfig.hitl_r0).toBe("ask");
+    expect(mockConfig.hitl_r3).toBe("ask");
+    const yoloCard = screen.getByTestId("approval-mode-yolo");
+    fireEvent.click(yoloCard);
+    await waitFor(() => expect(yoloCard).toHaveAttribute("aria-checked", "true"));
+    expect(mockConfig.approval_mode).toBe("yolo");
+    expect(mockConfig.hitl_r0).toBe("allow");
+    expect(mockConfig.hitl_r3).toBe("allow");
+  });
+
+  it("displaySessionTitle hides raw internal place IDs like web:soul and cli:terminal", () => {
+    expect(displaySessionTitle({ place: "web:soul", title: "web:soul" }, "New chat")).toBe("New chat");
+    expect(displaySessionTitle({ place: "cli:terminal", title: "cli:terminal" }, "New chat")).toBe("New chat");
+    expect(displaySessionTitle({ place: "tui:main", title: "tui:main" }, "New chat")).toBe("New chat");
+    expect(displaySessionTitle({ place: "web:soul", title: "" }, "New chat")).toBe("New chat");
+    expect(displaySessionTitle({ place: "web:soul", title: "Project planning" }, "New chat")).toBe("Project planning");
   });
 });
 

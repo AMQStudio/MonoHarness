@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { DICTS } from "../i18n";
 import { useStore } from "../store";
 import type { Soul } from "../api/types";
-import { cn } from "@/lib/utils";
+import { cn, displaySessionTitle } from "@/lib/utils";
 import { BrandLockup, BrandSymbol } from "./Brand";
 import { BotAvatar, resizeAvatar } from "./BotAvatar";
 import { useMonoApi } from "./MonoClientProvider";
@@ -344,7 +344,7 @@ export function Sidebar({
             <FooterButton label={t.newChat} onClick={() => void createSession(activeSoulId ?? undefined)}>
               <Plus className="size-4" />
             </FooterButton>
-            <FooterButton label={`${t.search} (Ctrl+K)`} hint="Ctrl+K" onClick={() => setQuickSearchOpen(true)}>
+            <FooterButton label={t.searchShort} hint="Ctrl+K" onClick={() => setQuickSearchOpen(true)}>
               <Search className="size-4" />
             </FooterButton>
             <FooterButton label={t.artifacts} onClick={() => setArtifactOpen(true)}>
@@ -436,6 +436,7 @@ export function Sidebar({
                         ) : (
                           sessions.map((session) => {
                             const isActive = activePlace === session.place;
+                            const sessionTitle = displaySessionTitle(session, t.newChat);
                             if (renamingPlace === session.place) {
                               return (
                                 <form
@@ -457,7 +458,7 @@ export function Sidebar({
                                   aria-current={isActive ? "true" : undefined}
                                   className="min-w-0 flex-1 truncate px-2 py-2.5 text-left text-sm text-fg2 hover:text-fg"
                                 >
-                                  {session.title}
+                                  {sessionTitle}
                                 </button>
                                 <div className="relative shrink-0">
                                   <Button
@@ -466,22 +467,22 @@ export function Sidebar({
                                     className="size-6 opacity-0 transition-opacity group-hover/session:opacity-100 group-focus-within/session:opacity-100"
                                     aria-haspopup="menu"
                                     aria-expanded={openMenu === `session:${session.place}`}
-                                    aria-label={`${t.moreActions}: ${session.title}`}
+                                    aria-label={`${t.moreActions}: ${sessionTitle}`}
                                     onClick={() => setOpenMenu((m) => (m === `session:${session.place}` ? null : `session:${session.place}`))}
                                   >
                                     <MoreHorizontal className="size-3.5" />
                                   </Button>
                                   {openMenu === `session:${session.place}` ? (
                                     <div role="menu" className="absolute right-0 top-full z-30 mt-1 w-44 rounded-xl border border-border bg-surface p-1 shadow-xl">
-                                      <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg" aria-label={`${t.renameSession}: ${session.title}`} onClick={() => { setOpenMenu(null); setRenamingPlace(session.place); setRenameDraft(session.title); }}>
+                                      <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg" aria-label={`${t.renameSession}: ${sessionTitle}`} onClick={() => { setOpenMenu(null); setRenamingPlace(session.place); setRenameDraft(sessionTitle); }}>
                                         {t.renameSession}
                                       </button>
                                       {confirmDeletePlace === session.place ? (
-                                        <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg bg-err/10 px-2.5 py-2 text-left text-sm font-medium text-err" aria-label={`${t.deleteSession}: ${session.title}`} onClick={() => { setOpenMenu(null); void deleteSession(session.place, soul.id); setConfirmDeletePlace(null); }}>
+                                        <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg bg-err/10 px-2.5 py-2 text-left text-sm font-medium text-err" aria-label={`${t.deleteSession}: ${sessionTitle}`} onClick={() => { setOpenMenu(null); void deleteSession(session.place, soul.id); setConfirmDeletePlace(null); }}>
                                           <Check className="size-3.5" aria-hidden="true" /> {t.deleteConfirm}
                                         </button>
                                       ) : (
-                                        <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-err hover:bg-err/10" aria-label={`${t.deleteSession}: ${session.title}`} onClick={() => setConfirmDeletePlace(session.place)}>
+                                        <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-err hover:bg-err/10" aria-label={`${t.deleteSession}: ${sessionTitle}`} onClick={() => setConfirmDeletePlace(session.place)}>
                                           {t.deleteSession}
                                         </button>
                                       )}

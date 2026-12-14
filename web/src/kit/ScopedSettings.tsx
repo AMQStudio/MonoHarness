@@ -422,40 +422,133 @@ function ModelTab({ soulId }: { soulId?: string }) {
   );
 }
 
+type ApprovalPreset = "yolo" | "auto" | "request" | "strict";
+type TierMap = { R0: string; R1: string; R2: string; R3: string };
+
+const APPROVAL_PRESETS: Record<ApprovalPreset, TierMap> = {
+  yolo: { R0: "allow", R1: "allow", R2: "allow", R3: "allow" },
+  auto: { R0: "allow", R1: "allow", R2: "ask", R3: "ask" },
+  request: { R0: "allow", R1: "ask", R2: "ask", R3: "ask" },
+  strict: { R0: "ask", R1: "ask", R2: "ask", R3: "ask" },
+};
+
+function detectPreset(tiers: TierMap): ApprovalPreset | null {
+  for (const id of ["yolo", "auto", "request", "strict"] as const) {
+    const p = APPROVAL_PRESETS[id];
+    if (tiers.R0 === p.R0 && tiers.R1 === p.R1 && tiers.R2 === p.R2 && tiers.R3 === p.R3) return id;
+  }
+  return null;
+}
+
 function ValveTab({ soulId }: { soulId?: string }) {
   const t = useT();
   const toast = useStore((s) => s.toast);
   const { config, save } = useConfig(soulId);
-  const [tiers, setTiers] = useState<Record<string, string>>({ R0: "allow", R1: "allow", R2: "ask", R3: "ask" });
+  const [tiers, setTiers] = useState<TierMap>(APPROVAL_PRESETS.auto);
   const [quiet, setQuiet] = useState("");
   const [qStart, setQStart] = useState("22:00");
   const [qEnd, setQEnd] = useState("07:00");
   const [chain, setChain] = useState("3");
 
   useEffect(() => {
+    const presetMode = typeof config.approval_mode === "string" && config.approval_mode in APPROVAL_PRESETS
+      ? APPROVAL_PRESETS[config.approval_mode as ApprovalPreset]
+      : APPROVAL_PRESETS.auto;
     setTiers({
-      R0: String(config.hitl_r0 ?? "allow"), R1: String(config.hitl_r1 ?? "allow"),
-      R2: String(config.hitl_r2 ?? "ask"), R3: String(config.hitl_r3 ?? "ask"),
+      R0: String(config.hitl_r0 ?? presetMode.R0),
+      R1: String(config.hitl_r1 ?? presetMode.R1),
+      R2: String(config.hitl_r2 ?? presetMode.R2),
+      R3: String(config.hitl_r3 ?? presetMode.R3),
     });
     setQuiet(typeof config.quiet_hours === "string" ? config.quiet_hours : "");
-    const qm = typeof config.quiet_hours === "string" ? config.quiet_hours.match(/^(d{2}:d{2})-(d{2}:d{2})$/) : null;
+    const qm = typeof config.quiet_hours === "string" ? config.quiet_hours.match(/^(\d{2}:\d{2})-(\d{2}:\d{2})$/) : null;
     if (qm) { setQStart(qm[1]); setQEnd(qm[2]); }
     setChain(String(config.chain_brake_max_depth ?? "3"));
   }, [config]);
 
+  const activePreset = detectPreset(tiers);
+
+  async function selectPreset(preset: ApprovalPreset) {
+    const next = APPROVAL_PRESETS[preset];
+    setTiers(next);
+    await save({
+      approval_mode: preset,
+      hitl_r0: next.R0,
+      hitl_r1: next.R1,
+      hitl_r2: next.R2,
+      hitl_r3: next.R3,
+    });
+    toast("ok", t.saved);
+  }
+
   async function onSave() {
     await save({
+      approval_mode: activePreset ?? "custom",
       hitl_r0: tiers.R0, hitl_r1: tiers.R1, hitl_r2: tiers.R2, hitl_r3: tiers.R3,
       quiet_hours: quiet, chain_brake_max_depth: Number(chain) || 3,
     });
     toast("ok", t.saved);
   }
 
+  const presetCards: {
+    id: ApprovalPreset;
+    label: string;
+    desc: string;
+    badge?: string;
+    caution?: string;
+  }[] = [
+    { id: "yolo", label: t.approvalYoloLabel, desc: t.approvalYoloDesc, caution: t.approvalYoloCaution },
+    { id: "auto", label: t.approvalAutoLabel, desc: t.approvalAutoDesc, badge: t.approvalRecommended },
+    { id: "request", label: t.approvalRequestLabel, desc: t.approvalRequestDesc },
+    { id: "strict", label: t.approvalStrictLabel, desc: t.approvalStrictDesc },
+  ];
+
   return (
     <div className="space-y-4">
+      <div className="space-y-2">
+        <div>
+          <h3 className="text-sm font-medium text-fg">{t.approvalModeTitle}</h3>
+          <p className="text-xs text-mutedfg">{t.approvalModeHint}</p>
+        </div>
+        <div className="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label={t.approvalModeTitle}>
+          {presetCards.map((p) => {
+            const selected = activePreset === p.id;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                data-testid={`approval-mode-${p.id}`}
+                onClick={() => void selectPreset(p.id)}
+                className={cn(
+                  "btn-press flex flex-col items-start gap-1 rounded-xl border p-3 text-left transition-colors",
+                  selected
+                    ? "border-accent bg-sidebar/80 ring-1 ring-accent"
+                    : "border-border bg-surface hover:border-borderstrong hover:bg-surface2/60",
+                )}
+              >
+                <div className="flex w-full items-center justify-between gap-2">
+                  <span className="text-sm font-semibold text-fg">{p.label}</span>
+                  {p.badge ? (
+                    <span className="rounded-full border border-border bg-surface2 px-2 py-0.5 text-[10px] font-medium text-fg2">
+                      {p.badge}
+                    </span>
+                  ) : null}
+                </div>
+                <p className="text-xs leading-relaxed text-fg2">{p.desc}</p>
+                {p.caution ? (
+                  <p className="text-[11px] leading-snug text-warn">{p.caution}</p>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {(["R0", "R1", "R2", "R3"] as const).map((tier) => (
         <div key={tier} className="flex items-center gap-3">
-          <span className="w-24 text-sm font-medium text-fg">{t.riskTier} {tier}</span>
+          <span className="w-28 text-sm font-medium text-fg">{t.riskTier} {tier}</span>
           <div className="flex gap-1.5" role="radiogroup" aria-label={`${t.riskTier} ${tier}`}>
             {(["allow", "ask", "deny"] as const).map((v) => (
               <Button
