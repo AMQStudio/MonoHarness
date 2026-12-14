@@ -1,3 +1,4 @@
+import { humanizePluginName } from "../kit/PluginIcon";
 import {
   mockActivity, mockApprovals, mockArtifacts, mockAuthState, mockConfig, mockConfigSchema,
   mockContributions, mockDelegations, mockDoctor, mockLogin, mockLogout, mockMarketplace,
@@ -120,12 +121,18 @@ function normProvider(r: Raw): ProviderInfo {
   };
 }
 function normPlugin(r: Raw): PluginInfo {
+  const id = str(r.id);
+  const rawDisplay = r.display_name ? str(r.display_name).trim() : "";
+  const rawName = r.name ? str(r.name).trim() : "";
+  const displayName = humanizePluginName(rawDisplay || rawName || id) || id;
   return {
-    id: str(r.id),
-    name: str(r.name ?? r.id),
+    id,
+    name: displayName,
+    display_name: rawDisplay ? humanizePluginName(rawDisplay) : displayName,
+    icon_url: r.icon_url ? str(r.icon_url) : undefined,
     version: r.version ? str(r.version) : undefined,
     description: r.description ? str(r.description) : undefined,
-    status: str(r.status ?? "stopped"),
+    status: str(r.status ?? r.state ?? "stopped"),
     enabled: r.enabled == null ? true : Boolean(r.enabled),
     config_toml: r.config_toml ? str(r.config_toml) : undefined,
   };
@@ -616,10 +623,22 @@ export const api = {
   async listMarketplace(): Promise<MarketplaceEntry[]> {
     if (isMockApi()) return [...mockMarketplace];
     const r = await request<Raw | Raw[]>("/api/marketplace");
-    return arr<Raw>(Array.isArray(r) ? r : r.entries ?? r.marketplace).map((e) => ({
-      id: str(e.id), name: str(e.name ?? e.id), description: e.description ? str(e.description) : undefined,
-      repo: e.repo ? str(e.repo) : undefined, installed: Boolean(e.installed), version: e.version ? str(e.version) : undefined,
-    }));
+    return arr<Raw>(Array.isArray(r) ? r : r.entries ?? r.marketplace).map((e) => {
+      const id = str(e.id);
+      const rawDisplay = e.display_name ? str(e.display_name).trim() : "";
+      const rawName = e.name ? str(e.name).trim() : "";
+      const displayName = humanizePluginName(rawDisplay || rawName || id) || id;
+      return {
+        id,
+        name: displayName,
+        display_name: rawDisplay ? humanizePluginName(rawDisplay) : displayName,
+        icon_url: e.icon_url ? str(e.icon_url) : undefined,
+        description: e.description ? str(e.description) : undefined,
+        repo: e.repo ? str(e.repo) : e.release_repo ? str(e.release_repo) : undefined,
+        installed: Boolean(e.installed),
+        version: e.version ? str(e.version) : undefined,
+      };
+    });
   },
   async installPlugin(body: { id?: string; repo?: string }): Promise<void> {
     if (isMockApi()) {

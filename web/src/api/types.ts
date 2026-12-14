@@ -179,6 +179,8 @@ export interface ProviderModel {
 export interface PluginInfo {
   id: string;
   name: string;
+  display_name?: string;
+  icon_url?: string;
   version?: string;
   description?: string;
   status: string; // running | stopped | error | ...
@@ -189,6 +191,8 @@ export interface PluginInfo {
 export interface MarketplaceEntry {
   id: string;
   name: string;
+  display_name?: string;
+  icon_url?: string;
   description?: string;
   repo?: string;
   installed?: boolean;

@@ -37,7 +37,8 @@ pub fn friendly_capability_label(id: &str) -> String {
 
 /// Returns a human-friendly display label for a plugin, preferring plugin-declared
 /// `display_name` metadata and falling back to generic `humanize_words(id)`.
-pub(crate) fn friendly_plugin_label(id: &str, declared_display_name: Option<&str>) -> String {
+#[must_use]
+pub fn friendly_plugin_label(id: &str, declared_display_name: Option<&str>) -> String {
     if let Some(name) = declared_display_name
         .map(str::trim)
         .filter(|s| !s.is_empty())

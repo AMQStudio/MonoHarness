@@ -20,6 +20,7 @@ export { QuickSearch } from "./QuickSearch";
 export { AuthGate } from "./AuthGate";
 export { ThinkingTimeline, MessageToolbar, SourcePills, ContinuumLoader, sourceDomains, relativeTimeLabel } from "./ThinkingTimeline";
 export { PluginWebviewHost } from "./PluginWebviewHost";
+export { PluginIcon, humanizePluginName, getPluginDisplayName, type PluginIconProps } from "./PluginIcon";
 export { BotAvatar, resizeAvatar } from "./BotAvatar";
 export { LightbulbGuide } from "./settings/Lightbulb";
 export { SchemaForm, fuzzyScore } from "./settings/SchemaForm";

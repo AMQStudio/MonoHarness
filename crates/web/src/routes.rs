@@ -1090,13 +1090,100 @@ pub async fn provider_models_handler(
 
 // ---------------------------------------------------------------- plugins / marketplace
 
+fn enrich_web_plugin_entry(s: &AppState, obj: &mut serde_json::Map<String, Value>) {
+    let Some(id) = obj.get("id").and_then(Value::as_str).map(ToOwned::to_owned) else {
+        return;
+    };
+    let manifest = crate::plugin_ui::resolve_plugin_manifest_in_state(s, &id);
+    let existing_display = obj
+        .get("display_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned);
+    let fallback_humanized = monoharness_gateway::friendly_plugin_label(&id, None);
+    let resolved_display = match (
+        existing_display,
+        manifest.as_ref().and_then(|m| m.display_name.as_ref()),
+    ) {
+        (Some(existing), Some(m_name)) if existing == fallback_humanized => m_name.clone(),
+        (Some(existing), _) => existing,
+        (None, Some(m_name)) => m_name.clone(),
+        (None, None) => fallback_humanized,
+    };
+    obj.insert("display_name".to_owned(), Value::String(resolved_display));
+
+    let has_icon = matches!(
+        crate::plugin_ui::resolve_plugin_icon_in_state(s, &id),
+        monoharness_gateway::PluginIconResolution::Valid(_)
+    );
+    obj.insert("has_icon".to_owned(), Value::Bool(has_icon));
+    obj.insert(
+        "icon_url".to_owned(),
+        if has_icon {
+            Value::String(format!("/api/plugins/{id}/icon"))
+        } else {
+            Value::Null
+        },
+    );
+}
+
+fn enrich_web_marketplace_entry(s: &AppState, obj: &mut serde_json::Map<String, Value>) {
+    let Some(id) = obj.get("id").and_then(Value::as_str).map(ToOwned::to_owned) else {
+        return;
+    };
+    let manifest = crate::plugin_ui::resolve_plugin_manifest_in_state(s, &id);
+    let existing_display = obj
+        .get("display_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned);
+    let resolved_display = existing_display
+        .or_else(|| manifest.and_then(|m| m.display_name))
+        .unwrap_or_else(|| monoharness_gateway::friendly_plugin_label(&id, None));
+    obj.insert("display_name".to_owned(), Value::String(resolved_display));
+
+    let has_icon = matches!(
+        crate::plugin_ui::resolve_plugin_icon_in_state(s, &id),
+        monoharness_gateway::PluginIconResolution::Valid(_)
+    );
+    obj.insert(
+        "icon_url".to_owned(),
+        if has_icon {
+            Value::String(format!("/api/plugins/{id}/icon"))
+        } else {
+            Value::Null
+        },
+    );
+}
+
 pub async fn plugins_list_handler(State(s): State<AppState>) -> Response {
-    ok_json(s.owner.plugins_list())
+    let mut v = s.owner.plugins_list();
+    if let Some(arr) = v.get_mut("plugins").and_then(Value::as_array_mut) {
+        for item in arr {
+            if let Some(obj) = item.as_object_mut() {
+                enrich_web_plugin_entry(&s, obj);
+            }
+        }
+    }
+    ok_json(v)
 }
 
 pub async fn marketplace_handler(State(s): State<AppState>) -> Response {
     match s.owner.marketplace_catalog() {
-        Ok(v) => ok_json(v),
+        Ok(mut v) => {
+            for key in ["entries", "online_plugins"] {
+                if let Some(arr) = v.get_mut(key).and_then(Value::as_array_mut) {
+                    for item in arr {
+                        if let Some(obj) = item.as_object_mut() {
+                            enrich_web_marketplace_entry(&s, obj);
+                        }
+                    }
+                }
+            }
+            ok_json(v)
+        }
         Err(e) => admin_err(&e),
     }
 }
@@ -2001,6 +2088,10 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route(
             "/plugins/contributions",
             get(crate::plugin_ui::contributions_handler),
+        )
+        .route(
+            "/plugins/{id}/icon",
+            get(crate::plugin_ui::plugin_icon_handler),
         )
         .route(
             "/plugins/{id}/ui/{*path}",

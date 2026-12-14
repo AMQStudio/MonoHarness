@@ -17,8 +17,14 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
-use monoharness_gateway::marketplace::{plugin_install_root, plugin_source_root};
-use monoharness_gateway::plugins::{PluginUiContributions, load_plugin_ui_contributions};
+use monoharness_gateway::marketplace::{
+    official_catalog, official_release_repo, parse_github_repo_spec, plugin_install_root,
+    plugin_source_root,
+};
+use monoharness_gateway::plugins::{
+    PluginIconResolution, PluginManifest, PluginUiContributions, load_plugin_manifest,
+    load_plugin_ui_contributions, resolve_plugin_icon_in_dir, resolve_plugin_icon_path,
+};
 use monoharness_protocol::PlaceId;
 use serde_json::{Value, json};
 
@@ -52,13 +58,68 @@ pub fn plugin_candidate_dirs(state: &AppState, plugin_id: &str) -> Vec<PathBuf> 
     if !valid_plugin_id(plugin_id) {
         return Vec::new();
     }
-    state
+    let roots = state
         .plugin_roots
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .map(|root| root.join(plugin_id))
-        .collect()
+        .clone();
+    let mut dirs: Vec<PathBuf> = roots.iter().map(|root| root.join(plugin_id)).collect();
+    if let Some(repo_slug) = official_release_repo(plugin_id)
+        && let Ok(spec) = parse_github_repo_spec(repo_slug)
+    {
+        let repo_dir = format!("{}__{}", spec.owner, spec.repo);
+        for root in roots {
+            dirs.push(root.join(&repo_dir));
+        }
+    }
+    dirs
+}
+
+/// Resolves declared manifest metadata (`display_name`, `icon`) for `plugin_id`
+/// across the state's configured plugin roots.
+#[must_use]
+pub fn resolve_plugin_manifest_in_state(
+    state: &AppState,
+    plugin_id: &str,
+) -> Option<PluginManifest> {
+    plugin_candidate_dirs(state, plugin_id)
+        .into_iter()
+        .find_map(|dir| load_plugin_manifest(&dir))
+}
+
+/// Resolves the validated canonical icon file for `plugin_id` across the
+/// state's configured plugin roots, rejecting any path traversal or symlink escape.
+#[must_use]
+pub fn resolve_plugin_icon_in_state(state: &AppState, plugin_id: &str) -> PluginIconResolution {
+    let dirs = plugin_candidate_dirs(state, plugin_id);
+    for dir in &dirs {
+        match resolve_plugin_icon_in_dir(dir) {
+            PluginIconResolution::Valid(p) => return PluginIconResolution::Valid(p),
+            PluginIconResolution::TraversalRejected => {
+                return PluginIconResolution::TraversalRejected;
+            }
+            PluginIconResolution::NotFound => {}
+        }
+    }
+    // Fall back to optional catalog `icon` field when a plugin directory exists
+    // without a local manifest file.
+    if let Ok(catalog) = official_catalog()
+        && let Some(entry) = catalog.find_entry(plugin_id)
+        && let Some(icon_rel) = entry.icon.as_deref()
+    {
+        for dir in &dirs {
+            if dir.is_dir() {
+                match resolve_plugin_icon_path(dir, icon_rel) {
+                    PluginIconResolution::Valid(p) => return PluginIconResolution::Valid(p),
+                    PluginIconResolution::TraversalRejected => {
+                        return PluginIconResolution::TraversalRejected;
+                    }
+                    PluginIconResolution::NotFound => {}
+                }
+            }
+        }
+    }
+    PluginIconResolution::NotFound
 }
 
 /// First candidate dir that either declares `[ui]` contributions or ships a
@@ -76,16 +137,22 @@ fn enabled_plugins(state: &AppState) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for plugin in state.owner.config_snapshot().effective_plugins() {
         if plugin.enabled {
-            let name = plugin
-                .display_name
-                .clone()
-                .unwrap_or_else(|| plugin.id.clone());
+            let dirs = plugin_candidate_dirs(state, &plugin.id);
+            let name = monoharness_gateway::resolve_plugin_display_name(
+                &plugin.id,
+                None,
+                plugin.display_name.as_deref(),
+                &dirs,
+            );
             out.push((plugin.id, name));
         }
     }
     for info in state.owner.supervisor().list() {
         if info.enabled && !out.iter().any(|(id, _)| id == &info.id) {
-            out.push((info.id.clone(), info.id));
+            let dirs = plugin_candidate_dirs(state, &info.id);
+            let name =
+                monoharness_gateway::resolve_plugin_display_name(&info.id, None, None, &dirs);
+            out.push((info.id.clone(), name));
         }
     }
     out
@@ -171,6 +238,54 @@ pub async fn ui_asset_handler(
         .header("x-content-type-options", "nosniff")
         .header(header::CONTENT_SECURITY_POLICY, PLUGIN_UI_CSP)
         .header(header::CONTENT_LENGTH, bytes.len().to_string())
+        .body(axum::body::Body::from(Bytes::from(bytes)))
+        .unwrap_or_else(|_| err_json(StatusCode::INTERNAL_SERVER_ERROR, "internal"))
+}
+
+/// `GET /api/plugins/{id}/icon`: serves a plugin's validated logo (`.svg`/`.png`/`.webp`)
+/// strictly confined to the plugin directory.
+pub async fn plugin_icon_handler(
+    State(state): State<AppState>,
+    AxumPath(plugin_id): AxumPath<String>,
+) -> Response {
+    if !valid_plugin_id(&plugin_id) {
+        if plugin_id.contains("..") || plugin_id.contains('/') || plugin_id.contains('\\') {
+            return err_json(StatusCode::FORBIDDEN, "plugin_icon_traversal_rejected");
+        }
+        return err_json(StatusCode::BAD_REQUEST, "invalid_plugin_id");
+    }
+    let canonical = match resolve_plugin_icon_in_state(&state, &plugin_id) {
+        PluginIconResolution::Valid(p) => p,
+        PluginIconResolution::TraversalRejected => {
+            return err_json(StatusCode::FORBIDDEN, "plugin_icon_traversal_rejected");
+        }
+        PluginIconResolution::NotFound => {
+            return err_json(StatusCode::NOT_FOUND, "plugin_icon_not_found");
+        }
+    };
+    let bytes = match std::fs::read(&canonical) {
+        Ok(b) => b,
+        Err(_) => return err_json(StatusCode::NOT_FOUND, "plugin_icon_not_found"),
+    };
+    let mime = mime_guess::from_path(&canonical)
+        .first_or_octet_stream()
+        .to_string();
+    let is_svg = canonical
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+        || mime.starts_with("image/svg");
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header("x-content-type-options", "nosniff")
+        .header(header::CONTENT_LENGTH, bytes.len().to_string());
+    if is_svg {
+        builder = builder.header(
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; sandbox",
+        );
+    }
+    builder
         .body(axum::body::Body::from(Bytes::from(bytes)))
         .unwrap_or_else(|_| err_json(StatusCode::INTERNAL_SERVER_ERROR, "internal"))
 }

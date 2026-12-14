@@ -2386,10 +2386,60 @@ impl GatewayOwner {
         Ok(report)
     }
 
+    fn enrich_plugin_list(&self, plugins: Vec<PluginInfo>) -> Vec<Value> {
+        let body_display_names = self.handle.router().body_display_names();
+        let cfg_plugins = self
+            .config
+            .lock_unpoisoned("owner config lock")
+            .effective_plugins();
+        let mut out = Vec::with_capacity(plugins.len());
+        for info in plugins {
+            let declared_body_name = info
+                .body_id
+                .as_deref()
+                .and_then(|bid| body_display_names.get(&BodyId::new(bid)))
+                .or_else(|| body_display_names.get(&BodyId::new(&info.id)))
+                .map(String::as_str);
+            let configured_name = cfg_plugins
+                .iter()
+                .find(|p| p.id == info.id)
+                .and_then(|p| p.display_name.as_deref());
+            let candidate_dirs = crate::plugins::default_plugin_candidate_dirs(&info.id);
+            let display_name = crate::plugins::resolve_plugin_display_name(
+                &info.id,
+                declared_body_name,
+                configured_name,
+                &candidate_dirs,
+            );
+            let icon_path = match crate::plugins::resolve_plugin_icon_from_dirs(&candidate_dirs) {
+                crate::plugins::PluginIconResolution::Valid(p) => Some(p),
+                _ => None,
+            };
+            let has_icon = icon_path.is_some();
+            let mut val = serde_json::to_value(&info).unwrap_or(Value::Null);
+            if let Value::Object(ref mut map) = val {
+                map.insert("display_name".to_owned(), Value::String(display_name));
+                map.insert("has_icon".to_owned(), Value::Bool(has_icon));
+            }
+            out.push(val);
+        }
+        out
+    }
+
+    /// Resolves the internal canonical icon file path for a plugin (never serialized directly).
+    #[must_use]
+    pub fn plugin_icon_path(&self, plugin_id: &str) -> Option<PathBuf> {
+        let dirs = crate::plugins::default_plugin_candidate_dirs(plugin_id);
+        match crate::plugins::resolve_plugin_icon_from_dirs(&dirs) {
+            crate::plugins::PluginIconResolution::Valid(p) => Some(p),
+            _ => None,
+        }
+    }
+
     /// `plugins.list`.
     #[must_use]
     pub fn plugins_list(&self) -> Value {
-        json!({ "plugins": self.supervisor.list() })
+        json!({ "plugins": self.enrich_plugin_list(self.supervisor.list()) })
     }
 
     /// Resolves the supervisor serving `soul_id`: the gateway supervisor for the default soul,
@@ -2416,7 +2466,7 @@ impl GatewayOwner {
             return Ok(self.plugins_list());
         }
         let plugins = sup.map(|s| s.list()).unwrap_or_default();
-        Ok(json!({ "plugins": plugins, "soul_id": soul_id }))
+        Ok(json!({ "plugins": self.enrich_plugin_list(plugins), "soul_id": soul_id }))
     }
 
     /// `plugins.start|stop|restart` with additive `soul_id`.

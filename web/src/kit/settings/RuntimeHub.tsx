@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { CheckCircle2, Loader2, RefreshCw, TriangleAlert, XCircle } from "lucide-react";
+import {
+  Activity, AlertTriangle, CheckCircle2, ExternalLink, Loader2, RefreshCw, ShieldCheck,
+  Sparkles, Users, XCircle,
+} from "lucide-react";
 import { DICTS } from "../../i18n";
 import { useStore } from "../../store";
 import { useMonoApi } from "../MonoClientProvider";
@@ -12,55 +15,71 @@ function useT() {
 
 type HubTab = "doctor" | "usage" | "people" | "promises" | "activity" | "policy" | "updates";
 
-function str(v: unknown, fallback = "—"): string {
+function str(v: unknown, fallback = ""): string {
   if (v == null || v === "") return fallback;
   return typeof v === "string" ? v : String(v);
 }
 
-function KvList({ data }: { data: Record<string, unknown> }) {
-  const entries = Object.entries(data).filter(([, v]) => v == null || typeof v !== "object");
-  return (
-    <dl className="space-y-1.5">
-      {entries.map(([k, v]) => (
-        <div key={k} className="flex items-baseline gap-2 text-sm">
-          <dt className="w-44 shrink-0 truncate font-mono text-xs text-mutedfg">{k}</dt>
-          <dd className="min-w-0 flex-1 text-fg2">{str(v)}</dd>
-        </div>
-      ))}
-    </dl>
-  );
+function num(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v) ? v : 0;
 }
 
-function RowList({ rows, primaryKey, secondaryKey }: { rows: Record<string, unknown>[]; primaryKey: string; secondaryKey?: string }) {
-  if (rows.length === 0) return null;
+function normalizeCheckStatus(raw: unknown): "pass" | "warn" | "fail" {
+  const s = str(raw).toLowerCase();
+  if (s === "pass" || s === "ok" || s === "healthy") return "pass";
+  if (s === "warn" || s === "warning") return "warn";
+  return "fail";
+}
+
+function friendlyCheckTitle(name: string, t: ReturnType<typeof useT>): string {
+  switch (name.trim().toLowerCase()) {
+    case "gateway": return t.checkGatewayTitle;
+    case "providers": return t.checkProvidersTitle;
+    case "plugins": return t.checkPluginsTitle;
+    case "data_dir": return t.checkDataDirTitle;
+    case "souls": return t.checkSoulsTitle;
+    case "store": return t.checkStoreTitle;
+    default:
+      return name
+        .split(/[-_\s]+/)
+        .filter(Boolean)
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+        .join(" ") || name;
+  }
+}
+
+function formatCostUsd(cost: unknown): string {
+  if (typeof cost !== "number" || !Number.isFinite(cost)) return "$0.00";
+  if (cost === 0) return "$0.00";
+  if (cost < 0.01) return `$${cost.toFixed(4)}`;
+  return `$${cost.toFixed(2)}`;
+}
+
+function formatTime(iso: unknown): string | null {
+  const raw = str(iso);
+  if (!raw) return null;
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw;
+  return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+function EmptyState({ message }: { message: string }) {
   return (
-    <ul className="space-y-1.5">
-      {rows.map((r, i) => (
-        <li key={i} className="rounded-lg border border-border bg-surface px-3 py-2 text-sm">
-          <span className="font-medium text-fg">{str(r[primaryKey])}</span>
-          {secondaryKey && r[secondaryKey] != null ? <span className="ml-2 text-fg2">{str(r[secondaryKey])}</span> : null}
-          <span className="mt-0.5 block">
-            {Object.entries(r)
-              .filter(([k]) => k !== primaryKey && k !== secondaryKey && r[k] != null && typeof r[k] !== "object")
-              .map(([k, v]) => (
-                <span key={k} className="mr-2 font-mono text-[11px] text-mutedfg">{k}: {str(v)}</span>
-              ))}
-          </span>
-        </li>
-      ))}
-    </ul>
+    <div className="rounded-xl border border-dashed border-border bg-surface2/30 px-4 py-6 text-center text-sm text-mutedfg">
+      {message}
+    </div>
   );
 }
 
 /**
- * Runtime hub (TUI parity with crates/tui/src/views/*): Doctor, Usage &
- * Cost, People & Identity Links, Promises, Activity & Event/Trace
- * Inspector, Cedar Policy Viewer, and Update Checker.
+ * Runtime hub: Doctor, Usage & Cost, People & Identity Links, Promises,
+ * Activity & Event/Trace Inspector, Cedar Policy Viewer, and Update Checker.
  */
 export function RuntimeHub() {
   const t = useT();
   const api = useMonoApi();
   const toast = useStore((s) => s.toast);
+  const setSettings = useStore((s) => s.setSettings);
   const [tab, setTab] = useState<HubTab>("doctor");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -91,7 +110,7 @@ export function RuntimeHub() {
     } finally {
       setLoading(false);
     }
-  }, [api, nonce]);
+  }, [api, nonce, t.errorGeneric]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -123,8 +142,25 @@ export function RuntimeHub() {
   ];
 
   const checks = (Array.isArray(doctor.checks) ? doctor.checks : []) as Record<string, unknown>[];
+  const issueCount = checks.filter((c) => normalizeCheckStatus(c.status) !== "pass").length;
+
+  const purposes = (Array.isArray(usage.purposes) ? usage.purposes : []) as Record<string, unknown>[];
   const byModel = (Array.isArray(usage.by_model) ? usage.by_model : []) as Record<string, unknown>[];
+  const usageRows = byModel.length > 0 ? byModel : purposes;
+
+  const budget = (usage.budget && typeof usage.budget === "object" ? usage.budget : null) as Record<string, unknown> | null;
+  const totalTokens = typeof usage.total_tokens === "number"
+    ? usage.total_tokens
+    : purposes.reduce((acc, row) => acc + num(row.input_tokens) + num(row.output_tokens), 0);
+  const totalCost = usage.total_cost_usd ?? usage.cost_usd ?? 0;
+  const totalRequests = typeof usage.requests === "number"
+    ? usage.requests
+    : budget && typeof budget.used === "number"
+      ? budget.used
+      : purposes.reduce((acc, row) => acc + num(row.calls), 0);
+
   const policies = (Array.isArray(policy.policies) ? policy.policies : []) as Record<string, unknown>[];
+  const currentVersion = str(updates.current_version, "0.1.0");
 
   return (
     <div className="space-y-3" data-testid="runtime-hub">
@@ -137,7 +173,7 @@ export function RuntimeHub() {
             aria-selected={tab === x.id}
             onClick={() => setTab(x.id)}
             className={cn(
-              "rounded-full border px-2.5 py-1 text-[13px] font-medium",
+              "rounded-full border px-2.5 py-1 text-[13px] font-medium transition-colors",
               tab === x.id ? "border-accent bg-accent text-accentfg" : "border-border bg-surface2 text-fg2 hover:text-fg",
             )}
           >
@@ -159,51 +195,360 @@ export function RuntimeHub() {
       {!loading ? (
         <div role="tabpanel">
           {tab === "doctor" ? (
-            <div className="space-y-3">
-              <KvList data={doctor} />
-              <RowList rows={checks} primaryKey="name" secondaryKey="status" />
-              {checks.map((c, i) => (
-                <span key={i} className={cn("mr-2 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px]", c.status === "ok" ? "border-ok/40 bg-ok/10 text-ok" : c.status === "warn" ? "border-warn/40 bg-warn/10 text-warn" : "border-err/40 bg-err/10 text-err")}>
-                  {c.status === "ok" ? <CheckCircle2 className="size-3" aria-hidden="true" /> : c.status === "warn" ? <TriangleAlert className="size-3" aria-hidden="true" /> : <XCircle className="size-3" aria-hidden="true" />}
-                  {str(c.name)}: {str(c.detail, str(c.status))}
-                </span>
-              ))}
+            <div className="space-y-3" data-testid="doctor-panel">
+              {checks.length > 0 ? (
+                <div
+                  data-testid="doctor-summary-banner"
+                  className={cn(
+                    "flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm font-medium",
+                    issueCount === 0
+                      ? "border-ok/30 bg-ok/10 text-ok"
+                      : "border-warn/40 bg-warn/10 text-warn",
+                  )}
+                >
+                  {issueCount === 0 ? (
+                    <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>
+                    {issueCount === 0
+                      ? t.allSystemsHealthy
+                      : (issueCount === 1 ? t.attentionNeededCount : t.attentionNeededPlural).replace("{n}", String(issueCount))}
+                  </span>
+                </div>
+              ) : null}
+
+              <ul className="space-y-2">
+                {checks.map((c, i) => {
+                  const rawName = str(c.name, `check-${i}`);
+                  const status = normalizeCheckStatus(c.status);
+                  const detail = str(c.detail);
+                  const hint = typeof c.hint === "string" ? c.hint.trim() : "";
+                  const isProvidersFailure = rawName.trim().toLowerCase() === "providers" && status !== "pass";
+
+                  return (
+                    <li
+                      key={`${rawName}-${i}`}
+                      className="rounded-xl border border-border bg-surface p-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-sm font-semibold text-fg">
+                          {friendlyCheckTitle(rawName, t)}
+                        </span>
+                        <span
+                          className={cn(
+                            "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium",
+                            status === "pass"
+                              ? "border-ok/35 bg-ok/10 text-ok"
+                              : status === "warn"
+                                ? "border-warn/40 bg-warn/10 text-warn"
+                                : "border-err/40 bg-err/10 text-err",
+                          )}
+                        >
+                          {status === "pass" ? (
+                            <CheckCircle2 className="size-3" aria-hidden="true" />
+                          ) : status === "warn" ? (
+                            <AlertTriangle className="size-3" aria-hidden="true" />
+                          ) : (
+                            <XCircle className="size-3" aria-hidden="true" />
+                          )}
+                          {status === "pass" ? t.statusHealthy : status === "warn" ? t.statusWarning : t.statusActionNeeded}
+                        </span>
+                      </div>
+                      {detail ? <p className="mt-1 text-xs leading-relaxed text-fg2">{detail}</p> : null}
+                      {hint ? <p className="mt-1 text-xs text-mutedfg">{hint}</p> : null}
+                      {isProvidersFailure ? (
+                        <div className="mt-2">
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            onClick={() => setSettings(true, "global", "providers")}
+                          >
+                            {t.openAiProvidersArrow}
+                          </Button>
+                        </div>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+              {checks.length === 0 ? <EmptyState message={t.noResults} /> : null}
             </div>
           ) : null}
+
           {tab === "usage" ? (
-            <div className="space-y-3">
-              <KvList data={usage} />
-              <RowList rows={byModel} primaryKey="model" />
+            <div className="space-y-3" data-testid="usage-panel">
+              <div className="grid gap-2.5 sm:grid-cols-3">
+                <div className="rounded-xl border border-border bg-surface p-3">
+                  <p className="text-xs text-mutedfg">{t.totalTokens}</p>
+                  <p className="mt-1 text-lg font-semibold tabular-nums text-fg">
+                    {totalTokens.toLocaleString()}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-border bg-surface p-3">
+                  <p className="text-xs text-mutedfg">{t.estimatedCost}</p>
+                  <p className="mt-1 text-lg font-semibold tabular-nums text-fg">
+                    {formatCostUsd(totalCost)}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-border bg-surface p-3">
+                  <p className="text-xs text-mutedfg">{t.totalRequests}</p>
+                  <p className="mt-1 text-lg font-semibold tabular-nums text-fg">
+                    {totalRequests.toLocaleString()}
+                  </p>
+                </div>
+              </div>
+
+              {usageRows.length > 0 ? (
+                <div className="space-y-1.5">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-mutedfg">
+                    {t.modelBreakdown}
+                  </p>
+                  <ul className="space-y-1.5">
+                    {usageRows.map((row, i) => {
+                      const modelName = str(row.model, str(row.purpose, `Model ${i + 1}`));
+                      const provider = str(row.provider);
+                      const tokens = typeof row.tokens === "number"
+                        ? row.tokens
+                        : num(row.input_tokens) + num(row.output_tokens);
+                      return (
+                        <li
+                          key={`${modelName}-${i}`}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface px-3 py-2.5 text-sm"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-medium text-fg">{modelName}</p>
+                            {provider ? <p className="text-xs text-mutedfg">{provider}</p> : null}
+                          </div>
+                          <div className="flex items-center gap-3 text-xs tabular-nums text-fg2">
+                            <span>{tokens.toLocaleString()} tok</span>
+                            <span className="font-medium text-fg">{formatCostUsd(row.cost_usd)}</span>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ) : (
+                <EmptyState message={t.noUsageYet} />
+              )}
             </div>
           ) : null}
-          {tab === "people" ? <RowList rows={people} primaryKey="name" secondaryKey="id" /> : null}
-          {tab === "promises" ? <RowList rows={promises} primaryKey="text" secondaryKey="status" /> : null}
+
+          {tab === "people" ? (
+            people.length > 0 ? (
+              <ul className="space-y-2">
+                {people.map((person, i) => {
+                  const name = str(person.name, str(person.id, `Contact ${i + 1}`));
+                  const places = Array.isArray(person.places)
+                    ? person.places.map((p) => str(p)).filter(Boolean)
+                    : Array.isArray(person.accounts)
+                      ? person.accounts.map((a) => (typeof a === "object" && a ? str((a as Record<string, unknown>).body_id) : str(a))).filter(Boolean)
+                      : [];
+                  const linked = Boolean(person.linked);
+                  return (
+                    <li key={`${name}-${i}`} className="rounded-xl border border-border bg-surface p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-2 text-sm font-medium text-fg">
+                          <Users className="size-3.5 text-mutedfg" aria-hidden="true" />
+                          {name}
+                        </span>
+                        <span
+                          className={cn(
+                            "rounded-full border px-2 py-0.5 text-[11px] font-medium",
+                            linked ? "border-ok/35 bg-ok/10 text-ok" : "border-border bg-surface2 text-mutedfg",
+                          )}
+                        >
+                          {linked ? t.linkedBadge : t.unlinkedBadge}
+                        </span>
+                      </div>
+                      {places.length > 0 ? (
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          {places.map((pl) => (
+                            <span key={pl} className="rounded-md border border-border bg-surface2 px-1.5 py-0.5 font-mono text-[11px] text-fg2">
+                              {pl}
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <EmptyState message={t.noPeopleYet} />
+            )
+          ) : null}
+
+          {tab === "promises" ? (
+            promises.length > 0 ? (
+              <ul className="space-y-2">
+                {promises.map((pr, i) => {
+                  const text = str(pr.text, str(pr.summary, str(pr.id)));
+                  const status = str(pr.status, "open");
+                  const due = formatTime(pr.due_at ?? pr.due_ms);
+                  return (
+                    <li key={`${text}-${i}`} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface p-3">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium text-fg">{text}</p>
+                        {due ? <p className="mt-0.5 text-xs text-mutedfg">{due}</p> : null}
+                      </div>
+                      <span className="rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] font-medium text-fg2">
+                        {status}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <EmptyState message={t.noPromisesYet} />
+            )
+          ) : null}
+
           {tab === "activity" ? (
-            <div className="space-y-2">
-              <RowList rows={activity} primaryKey="summary" secondaryKey="type" />
-              <div className="flex flex-wrap gap-1.5">
-                {activity.map((a, i) => (
-                  <Button key={i} size="xs" variant="outline" onClick={() => void explainEvent(str(a.id, ""))}>
-                    {str(a.id, `event-${i}`)} · explain
-                  </Button>
-                ))}
-              </div>
+            <div className="space-y-2.5">
+              {activity.length > 0 ? (
+                <ul className="space-y-2">
+                  {activity.map((ev, i) => {
+                    const id = str(ev.id);
+                    const summary = str(ev.summary, str(ev.type, `Event ${i + 1}`));
+                    const kind = str(ev.type ?? ev.kind);
+                    const when = formatTime(ev.created_at ?? ev.timestamp);
+                    return (
+                      <li key={`${id || i}`} className="rounded-xl border border-border bg-surface p-3">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <p className="flex items-center gap-1.5 text-sm font-medium text-fg">
+                              <Activity className="size-3.5 shrink-0 text-mutedfg" aria-hidden="true" />
+                              <span className="truncate">{summary}</span>
+                            </p>
+                            <p className="mt-0.5 text-xs text-mutedfg">
+                              {kind ? <span>{kind}</span> : null}
+                              {kind && when ? " · " : null}
+                              {when ? <span>{when}</span> : null}
+                            </p>
+                          </div>
+                          {id ? (
+                            <Button size="xs" variant="outline" onClick={() => void explainEvent(id)}>
+                              {t.inspectTrace}
+                            </Button>
+                          ) : null}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <EmptyState message={t.noActivityYet} />
+              )}
+
               {explain ? (
                 <div className="rounded-xl border border-border bg-surface2/60 p-3" data-testid="event-explain">
-                  <KvList data={explain} />
-                  <RowList rows={(Array.isArray(explain.events) ? explain.events : []) as Record<string, unknown>[]} primaryKey="summary" secondaryKey="type" />
+                  <p className="text-xs font-semibold text-fg">{str(explain.summary, str(explain.id))}</p>
+                  {Array.isArray(explain.events) && explain.events.length > 0 ? (
+                    <ul className="mt-2 space-y-1">
+                      {(explain.events as Record<string, unknown>[]).map((sub, i) => (
+                        <li key={i} className="text-xs text-fg2">
+                          • {str(sub.summary, str(sub.type))}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
                 </div>
               ) : null}
             </div>
           ) : null}
+
           {tab === "policy" ? (
             <div className="space-y-3">
-              <KvList data={policy} />
-              <RowList rows={policies} primaryKey="id" secondaryKey="description" />
+              {policy.engine ? (
+                <div className="flex items-center justify-between rounded-xl border border-border bg-surface2/50 px-3 py-2 text-xs">
+                  <span className="flex items-center gap-1.5 font-medium text-fg">
+                    <ShieldCheck className="size-3.5 text-accent" aria-hidden="true" />
+                    {t.policyEngine}
+                  </span>
+                  <span className="font-medium uppercase tracking-wide text-fg2">{str(policy.engine)}</span>
+                </div>
+              ) : null}
+              {policies.length > 0 ? (
+                <ul className="space-y-2">
+                  {policies.map((pol, i) => {
+                    const id = str(pol.id, `policy-${i + 1}`);
+                    const effect = str(pol.effect).toLowerCase();
+                    const desc = str(pol.description);
+                    return (
+                      <li key={`${id}-${i}`} className="rounded-xl border border-border bg-surface p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-xs font-semibold text-fg">{id}</span>
+                          {effect ? (
+                            <span
+                              className={cn(
+                                "rounded-full border px-2 py-0.5 text-[11px] font-medium",
+                                effect === "permit" || effect === "allow"
+                                  ? "border-ok/35 bg-ok/10 text-ok"
+                                  : "border-err/40 bg-err/10 text-err",
+                              )}
+                            >
+                              {effect}
+                            </span>
+                          ) : null}
+                        </div>
+                        {desc ? <p className="mt-1 text-xs text-fg2">{desc}</p> : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <EmptyState message={t.noPoliciesYet} />
+              )}
             </div>
           ) : null}
+
           {tab === "updates" ? (
-            Object.keys(updates).length ? <KvList data={updates} /> : <p className="text-sm text-mutedfg">{t.updatesOk}</p>
+            <div className="space-y-3 rounded-xl border border-border bg-surface p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs text-mutedfg">{t.currentVersion}</p>
+                  <p className="mt-0.5 flex items-center gap-1.5 text-base font-semibold text-fg">
+                    <Sparkles className="size-4 text-accent" aria-hidden="true" />
+                    v{currentVersion}
+                  </p>
+                </div>
+                <span
+                  className={cn(
+                    "rounded-full border px-2.5 py-0.5 text-xs font-medium",
+                    updates.update_available
+                      ? "border-warn/40 bg-warn/10 text-warn"
+                      : "border-ok/35 bg-ok/10 text-ok",
+                  )}
+                >
+                  {updates.update_available
+                    ? t.updateAvailable
+                    : updates.checked
+                      ? t.upToDate
+                      : t.updatesOk}
+                </span>
+              </div>
+              {Object.keys(updates).length === 0 ? (
+                <p className="text-xs text-mutedfg">{t.notCheckedYet}</p>
+              ) : null}
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="outline" disabled={loading} onClick={() => void checkUpdates()}>
+                  {t.checkUpdates}
+                </Button>
+                {typeof updates.releases_url === "string" && updates.releases_url ? (
+                  <a
+                    href={updates.releases_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-fg2 underline-offset-2 hover:text-fg hover:underline"
+                  >
+                    Releases <ExternalLink className="size-3" aria-hidden="true" />
+                  </a>
+                ) : null}
+              </div>
+            </div>
           ) : null}
         </div>
       ) : null}
