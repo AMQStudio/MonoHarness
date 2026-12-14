@@ -9,14 +9,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use monoharness_core::{ContextPlan, Input, ModelPurpose, Store};
-use monoharness_protocol::{ActorId, BodyId, EventId, PlaceId, Time};
+use monoharness_protocol::{ActorId, AttachmentHandle, BodyId, EventId, PlaceId, Time};
 use monoharness_reason::model::catalog::{self, Dialect};
+use monoharness_reason::model::{MessagePart, MessageRole};
 use monoharness_reason::{
-    ActorRenderMeta, CallOutcome, GenerateContentModelConfig, GenerateContentModelProvider,
-    MessagesModelConfig, MessagesModelProvider, ModelCallFailure, ModelCallRecord,
-    ModelCallSuccess, ModelOutput, ModelProvider, OpenAiModelConfig, OpenAiModelProvider,
-    ProviderFailureClass, ProviderSecrets, RenderExtras, RuntimePluginStatus,
-    RuntimeRenderSnapshot, ScriptedModelProvider, build_model_request_from_plan,
+    ActorRenderMeta, AttachmentAccessContext, AttachmentBlobStore, CallOutcome,
+    GenerateContentModelConfig, GenerateContentModelProvider, MessagesModelConfig,
+    MessagesModelProvider, ModelCallFailure, ModelCallRecord, ModelCallSuccess, ModelOutput,
+    ModelProvider, OpenAiModelConfig, OpenAiModelProvider, ProviderFailureClass, ProviderSecrets,
+    RenderExtras, RuntimePluginStatus, RuntimeRenderSnapshot, ScriptedModelProvider,
+    build_model_request_from_plan,
 };
 
 use tokio::sync::mpsc;
@@ -1067,6 +1069,24 @@ impl TurnRegistry {
         self.calls.lock_unpoisoned("turn registry lock").len()
     }
 
+    /// Number of in-flight calls for one soul (`None`/default matches calls
+    /// registered without a soul tag or for the default soul).
+    #[must_use]
+    pub fn in_flight_for_soul(&self, soul_id: Option<&str>) -> usize {
+        let matches = |stored: &Option<String>| match soul_id {
+            None => stored.is_none() || stored.as_deref() == Some(crate::souls::DEFAULT_SOUL_ID),
+            Some(sid) if sid == crate::souls::DEFAULT_SOUL_ID => {
+                stored.is_none() || stored.as_deref() == Some(sid)
+            }
+            Some(sid) => stored.as_deref() == Some(sid),
+        };
+        self.calls
+            .lock_unpoisoned("turn registry lock")
+            .values()
+            .filter(|c| matches(&c.soul_id))
+            .count()
+    }
+
     /// Cancels every in-flight `Reason` model call (optionally filtered to `soul_id`) that has
     /// not been settled yet: each one wins its claim, gets
     /// `Input::ModelFailure { reason: "cancelled_by_owner" }` submitted into `ingress`, and
@@ -1188,6 +1208,10 @@ pub(crate) struct RenderRuntimeConfig {
     pub temperature: Option<f32>,
     pub max_output_tokens: Option<u32>,
     pub output_limits: monoharness_reason::OutputLimitProfile,
+    /// Test-seam override: free-text soul instructions injected on Reason wakes.
+    pub soul_instructions: Option<String>,
+    /// Test-seam override: per-soul concurrent reasoning cap.
+    pub soul_max_concurrent_turns: Option<u32>,
 }
 
 impl RenderRuntimeConfig {
@@ -1234,6 +1258,8 @@ impl RenderRuntimeConfig {
             temperature: config.model.temperature,
             max_output_tokens: config.model.max_output_tokens,
             output_limits: config.model.output_limits.clone(),
+            soul_instructions: None,
+            soul_max_concurrent_turns: None,
         }
     }
 
@@ -1244,6 +1270,13 @@ impl RenderRuntimeConfig {
             .map_or_else(|| ActorId::new("per_owner"), |p| p.actor_id.clone())
     }
 }
+
+/// Per-blob cap for multimodal provider pass-through.
+const MAX_PASSTHROUGH_ATTACHMENT_BYTES: u64 = 5 * 1024 * 1024;
+/// Per-request attachment count cap for multimodal pass-through.
+const MAX_PASSTHROUGH_ATTACHMENTS: usize = 8;
+/// Per-request total attachment byte cap for multimodal pass-through.
+const MAX_PASSTHROUGH_TOTAL_BYTES: u64 = 20 * 1024 * 1024;
 
 /// Resolves a data-driven display label for `body_id` strictly from plugin-declared
 /// `_meta.display_name`, `[plugins.<id>].display_name`, or generic `friendly_plugin_label`
@@ -1328,6 +1361,7 @@ pub struct GatewayModelExecutor {
     plugin_supervisor: Arc<RwLock<Option<crate::supervisor::PluginSupervisor>>>,
     last_wake_stats: Arc<Mutex<Option<LastWakeContextStats>>>,
     circuit_breakers: CircuitBreakerRegistry,
+    attachment_store: Arc<RwLock<Option<Arc<Mutex<crate::attachments::AttachmentStore>>>>>,
 }
 
 impl GatewayModelExecutor {
@@ -1385,6 +1419,7 @@ impl GatewayModelExecutor {
             plugin_supervisor: Arc::new(RwLock::new(None)),
             last_wake_stats: Arc::new(Mutex::new(None)),
             circuit_breakers: CircuitBreakerRegistry::new(),
+            attachment_store: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -1430,6 +1465,94 @@ impl GatewayModelExecutor {
         self.soul_render_cfgs
             .write_unpoisoned("soul render cfg lock")
             .remove(soul_id);
+    }
+
+    /// Attaches the custody store used for multimodal attachment pass-through.
+    pub(crate) fn attach_attachment_store(
+        &self,
+        store: Arc<Mutex<crate::attachments::AttachmentStore>>,
+    ) {
+        *self
+            .attachment_store
+            .write_unpoisoned("attachment store lock") = Some(store);
+    }
+
+    /// Test-seam override for a soul's free-text instructions (production reads the registry).
+    #[allow(dead_code)] // test seam; production resolves from the registry
+    pub(crate) fn set_soul_instructions(&self, soul_id: &str, instructions: Option<String>) {
+        if soul_id == crate::souls::DEFAULT_SOUL_ID {
+            self.render_cfg
+                .write_unpoisoned("render cfg lock")
+                .soul_instructions = instructions;
+        } else {
+            let mut map = self
+                .soul_render_cfgs
+                .write_unpoisoned("soul render cfg lock");
+            map.entry(soul_id.to_owned())
+                .or_insert_with(|| RenderRuntimeConfig::from_config(&GatewayConfig::default()))
+                .soul_instructions = instructions;
+        }
+    }
+
+    /// Test-seam override for a soul's concurrent-turn cap (production reads the registry).
+    #[allow(dead_code)] // test seam; production resolves from the registry
+    pub(crate) fn set_soul_max_concurrent_turns(&self, soul_id: &str, limit: Option<u32>) {
+        if soul_id == crate::souls::DEFAULT_SOUL_ID {
+            self.render_cfg
+                .write_unpoisoned("render cfg lock")
+                .soul_max_concurrent_turns = limit;
+        } else {
+            let mut map = self
+                .soul_render_cfgs
+                .write_unpoisoned("soul render cfg lock");
+            map.entry(soul_id.to_owned())
+                .or_insert_with(|| RenderRuntimeConfig::from_config(&GatewayConfig::default()))
+                .soul_max_concurrent_turns = limit;
+        }
+    }
+
+    /// Effective soul instructions: explicit override first, then the souls registry
+    /// (loaded read-only from the attached data root, mirroring user-memory injection).
+    fn soul_instructions_for(&self, soul_id: &str) -> Option<String> {
+        let overridden = if soul_id == crate::souls::DEFAULT_SOUL_ID {
+            self.render_cfg
+                .read_unpoisoned("render cfg lock")
+                .soul_instructions
+                .clone()
+        } else {
+            self.soul_render_cfgs
+                .read_unpoisoned("soul render cfg lock")
+                .get(soul_id)
+                .and_then(|c| c.soul_instructions.clone())
+        };
+        if overridden.is_some() {
+            return overridden;
+        }
+        let root = self.user_memory_root.as_ref()?;
+        let reg = crate::souls::SoulRegistry::load_readonly(root);
+        reg.soul_record(soul_id)?
+            .instructions()
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Effective per-soul concurrent-turn cap: override first, then registry `limits`.
+    fn soul_max_concurrent_turns_for(&self, soul_id: &str) -> Option<u32> {
+        let overridden = if soul_id == crate::souls::DEFAULT_SOUL_ID {
+            self.render_cfg
+                .read_unpoisoned("render cfg lock")
+                .soul_max_concurrent_turns
+        } else {
+            self.soul_render_cfgs
+                .read_unpoisoned("soul render cfg lock")
+                .get(soul_id)
+                .and_then(|c| c.soul_max_concurrent_turns)
+        };
+        if overridden.is_some() {
+            return overridden;
+        }
+        let root = self.user_memory_root.as_ref()?;
+        let reg = crate::souls::SoulRegistry::load_readonly(root);
+        reg.soul_record(soul_id)?.soul_limits().max_concurrent_turns
     }
 
     /// Shared handle to live render config (also consumed by `/status`).
@@ -1503,7 +1626,14 @@ impl GatewayModelExecutor {
             .live
             .route_for_soul(crate::souls::DEFAULT_SOUL_ID, purpose)
             .expect("default soul route always resolves");
-        self.prepare_request_with_route(purpose, plan, store, &route, None)
+        self.prepare_request_with_route(
+            purpose,
+            plan,
+            store,
+            &route,
+            None,
+            crate::souls::DEFAULT_SOUL_ID,
+        )
     }
 
     pub(crate) fn prepare_request_for_soul(
@@ -1522,8 +1652,14 @@ impl GatewayModelExecutor {
                 .get(soul_id)
                 .cloned()
         };
-        let mut req =
-            self.prepare_request_with_route(purpose, plan, store, &route, soul_rcfg.as_ref());
+        let mut req = self.prepare_request_with_route(
+            purpose,
+            plan,
+            store,
+            &route,
+            soul_rcfg.as_ref(),
+            soul_id,
+        );
         // Shared user memory injection (Reason wakes only): facts for the
         // persons visible in this plan, filtered by the soul's registry
         // read categories. Private soul memory is never injected here.
@@ -1562,6 +1698,161 @@ impl GatewayModelExecutor {
         Some(req)
     }
 
+    /// Resolves plan-visible attachment handles into provider parts (Reason wakes only).
+    /// Runs after the context door gated the plan in the owner task, so the door
+    /// decision on surviving segments is Allow; expiry and VisibleScope are still
+    /// re-verified by `resolve_authorized_attachment` before any part is attached.
+    /// Every failure degrades to a text metadata part; the turn never fails here.
+    fn attach_resolved_attachments(
+        &self,
+        req: &mut monoharness_reason::ModelRequest,
+        plan: &ContextPlan,
+        store: &dyn Store,
+        soul_id: &str,
+    ) {
+        let Some(custody) = self
+            .attachment_store
+            .read_unpoisoned("attachment store lock")
+            .clone()
+        else {
+            return;
+        };
+        let Some(scope) = plan.visible_scope.as_ref() else {
+            return;
+        };
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut pending: Vec<(AttachmentHandle, String, Option<EventId>)> = Vec::new();
+        for seg in plan
+            .sections
+            .working_set
+            .iter()
+            .chain(plan.sections.recalled.iter())
+            .chain(plan.sections.place_tail.iter())
+            .chain(plan.sections.coalesced_triggers.iter())
+            .chain(plan.sections.trigger.iter())
+            .chain(
+                plan.sections
+                    .task
+                    .iter()
+                    .flat_map(monoharness_core::ModelTask::segments),
+            )
+        {
+            for handle in &seg.attachments {
+                if seen.insert(handle.handle_id.clone()) {
+                    pending.push((
+                        handle.clone(),
+                        seg.origin_actor.actor_id().as_str().to_owned(),
+                        seg.event_id,
+                    ));
+                }
+            }
+        }
+        if pending.is_empty() {
+            return;
+        }
+        let Some(user_idx) = req
+            .messages
+            .iter()
+            .rposition(|m| m.role == MessageRole::User)
+        else {
+            return;
+        };
+        let now = self.clock.now();
+        let door = monoharness_core::DoorDecision::Allow;
+        let mut attached = 0usize;
+        let mut total: u64 = 0;
+        for (handle, origin_actor, event_id) in pending {
+            let mut reason: Option<&'static str> = None;
+            let mut part: Option<monoharness_reason::ResolvedAttachment> = None;
+            let audience = event_id
+                .and_then(|eid| store.get(eid).ok().flatten())
+                .map(|rec| rec.audience);
+            if attached >= MAX_PASSTHROUGH_ATTACHMENTS
+                || total >= MAX_PASSTHROUGH_TOTAL_BYTES
+                || handle.byte_len > MAX_PASSTHROUGH_ATTACHMENT_BYTES
+            {
+                reason = Some("size limit");
+            } else if now > handle.expires_at_ms {
+                reason = Some("expired");
+            } else {
+                match audience.as_ref() {
+                    None => reason = Some("unknown audience"),
+                    Some(aud) if !scope.allows(aud, event_id, now) => {
+                        reason = Some("scope denied");
+                    }
+                    Some(_) => {}
+                }
+            }
+            if reason.is_none()
+                && let Some(audience) = audience.as_ref()
+            {
+                let mut scopes = vec![soul_id.to_owned()];
+                if origin_actor != soul_id {
+                    scopes.push(origin_actor);
+                }
+                for sc in &scopes {
+                    let reader = crate::attachments::ScopedAttachmentBlobReader::new(
+                        Arc::clone(&custody),
+                        sc.clone(),
+                        now,
+                    );
+                    let Ok(bytes) = reader.fetch_bytes(&handle) else {
+                        continue;
+                    };
+                    if bytes.len() as u64 > MAX_PASSTHROUGH_ATTACHMENT_BYTES {
+                        reason = Some("size limit");
+                        break;
+                    }
+                    let Some(mime) = crate::attachments::sniff_attachment_mime(&bytes) else {
+                        reason = Some("unsupported type");
+                        break;
+                    };
+                    let Some(slot) = crate::attachments::modality_slot_for_mime(mime) else {
+                        reason = Some("unsupported type");
+                        break;
+                    };
+                    let mut normalized = handle.clone();
+                    normalized.modality_slot = slot;
+                    let access = AttachmentAccessContext {
+                        visible_scope: scope,
+                        door_decision: &door,
+                        item_audience: audience,
+                        item_event_id: event_id,
+                        now,
+                    };
+                    if let Ok(resolved) = monoharness_reason::resolve_authorized_attachment(
+                        &normalized,
+                        access,
+                        &reader,
+                        Some(mime),
+                    ) {
+                        total = total.saturating_add(bytes.len() as u64);
+                        part = Some(resolved);
+                        break;
+                    }
+                }
+                if part.is_none() && reason.is_none() {
+                    reason = Some("not in custody for this scope");
+                }
+            }
+            match part {
+                Some(resolved) => {
+                    req.messages[user_idx]
+                        .parts
+                        .push(MessagePart::Attachment(resolved));
+                    attached += 1;
+                }
+                None => {
+                    let why = reason.unwrap_or("unavailable");
+                    req.messages[user_idx].parts.push(MessagePart::Text(format!(
+                        "[attachment:{} unavailable: {}]",
+                        handle.handle_id, why
+                    )));
+                }
+            }
+        }
+    }
+
     fn prepare_request_with_route(
         &self,
         purpose: ModelPurpose,
@@ -1569,6 +1860,7 @@ impl GatewayModelExecutor {
         store: &dyn Store,
         route: &Route,
         rcfg_override: Option<&RenderRuntimeConfig>,
+        soul_id: &str,
     ) -> monoharness_reason::ModelRequest {
         let request_id = plan.trigger_event_id.unwrap_or(EventId::new(0));
         let mut extras = RenderExtras::default();
@@ -1851,6 +2143,23 @@ impl GatewayModelExecutor {
 
         let mut req =
             build_model_request_from_plan(plan, &extras, request_id, purpose, &model_name);
+        if purpose == ModelPurpose::Reason
+            && let Some(instructions) = self.soul_instructions_for(soul_id)
+            && !instructions.trim().is_empty()
+        {
+            let at = if req.messages.len() > 1 {
+                1
+            } else {
+                req.messages.len()
+            };
+            req.messages.insert(
+                at,
+                monoharness_reason::ModelMessage::text(MessageRole::System, instructions),
+            );
+        }
+        if purpose == ModelPurpose::Reason {
+            self.attach_resolved_attachments(&mut req, plan, store, soul_id);
+        }
         req.timeout_ms = self.timeout_ms;
         req.max_output_tokens = Some(
             rcfg.max_output_tokens
@@ -1942,6 +2251,17 @@ impl GatewayModelExecutor {
         let request_id = req.request_id;
         let purpose = req.purpose;
         let model = req.model.clone();
+        if purpose == ModelPurpose::Reason {
+            let sid = soul_id.as_deref().unwrap_or(crate::souls::DEFAULT_SOUL_ID);
+            if let Some(limit) = self.soul_max_concurrent_turns_for(sid)
+                && self.turns.in_flight_for_soul(soul_id.as_deref()) >= limit as usize
+            {
+                return Some(Input::ModelFailure {
+                    request_id,
+                    reason: "soul concurrency limit reached".to_owned(),
+                });
+            }
+        }
         let timeout_ms = req.timeout_ms.max(1);
         let routes = self.live.snapshot();
         let (route, fallback_targets, fallback_policy) = match soul_id.as_deref() {
@@ -3161,5 +3481,78 @@ max_retries = 3
             Path::new("secrets.toml"),
         );
         assert!(bad_threshold.is_err());
+    }
+
+    #[tokio::test]
+    async fn concurrency_limit_fails_closed_without_provider_invocation() {
+        let clock = Arc::new(crate::clock::VirtualClock::new(Time::from_millis(10_000)));
+        let diagnostics = DiagnosticSink::new(&ProviderSecrets::default());
+        let budget = DailyBudgetTracker::new(clock.now(), 100_000);
+        let provider = Arc::new(CountingTestProvider::new(
+            "mock-provider",
+            [ok_outcome("mock-provider", "mock-model", 10)],
+        ));
+        let mut cfg = GatewayConfig::default();
+        cfg.model.model = "mock-model".to_owned();
+        let exec = GatewayModelExecutor::with_provider(
+            Arc::clone(&provider) as Arc<dyn ModelProvider>,
+            &cfg,
+            budget,
+            diagnostics,
+            CueRecorder::new(),
+            Arc::clone(&clock) as Arc<dyn Clock>,
+        );
+        exec.set_soul_max_concurrent_turns(crate::souls::DEFAULT_SOUL_ID, Some(0));
+        let out = exec
+            .execute_prepared_cancellable(sample_request(1, "mock-model"))
+            .await
+            .expect("gate returns a failure input");
+        match out {
+            Input::ModelFailure { reason, .. } => {
+                assert!(reason.contains("concurrency"), "reason: {reason}");
+            }
+            other => panic!("expected ModelFailure, got {other:?}"),
+        }
+        assert!(
+            provider.call_models().is_empty(),
+            "provider must not be invoked past the concurrency cap"
+        );
+
+        // With headroom the same call reaches the provider exactly once.
+        exec.set_soul_max_concurrent_turns(crate::souls::DEFAULT_SOUL_ID, Some(2));
+        let out2 = exec
+            .execute_prepared_cancellable(sample_request(2, "mock-model"))
+            .await
+            .expect("call within limit resolves");
+        assert!(matches!(out2, Input::ModelResult { .. }), "{out2:?}");
+        assert_eq!(provider.call_models().len(), 1);
+    }
+
+    #[test]
+    fn turn_registry_counts_in_flight_per_soul() {
+        let reg = TurnRegistry::default();
+        let (_c1, g1) = reg.register(
+            EventId::new(1),
+            ModelPurpose::Reason,
+            Some("bot-a".to_owned()),
+        );
+        let (_c2, g2) = reg.register(EventId::new(2), ModelPurpose::Reason, None);
+        let (_c3, g3) = reg.register(
+            EventId::new(3),
+            ModelPurpose::Classify,
+            Some("bot-a".to_owned()),
+        );
+        assert_eq!(reg.in_flight(), 3);
+        assert_eq!(reg.in_flight_for_soul(Some("bot-a")), 2);
+        assert_eq!(
+            reg.in_flight_for_soul(Some(crate::souls::DEFAULT_SOUL_ID)),
+            1
+        );
+        assert_eq!(reg.in_flight_for_soul(None), 1);
+        assert_eq!(reg.in_flight_for_soul(Some("ghost")), 0);
+        drop(g1);
+        drop(g2);
+        drop(g3);
+        assert_eq!(reg.in_flight(), 0);
     }
 }

@@ -1186,6 +1186,11 @@ impl GatewayRuntime {
             config.runtime.progress_note_ms,
         );
         model_exec.attach_router(router.clone());
+        if let Some(dir) = config.data_dir.as_ref()
+            && let Some(store) = crate::attachments::attachment_store_for_root(dir)
+        {
+            model_exec.attach_attachment_store(store);
+        }
         let user_memory: Option<Arc<crate::user_memory::UserMemoryStore>> = match &config.data_dir {
             Some(dir) => match crate::user_memory::UserMemoryStore::open(dir) {
                 Ok(s) => Some(Arc::new(s)),
@@ -2343,14 +2348,67 @@ fn apply_provider_to_model(
     Err(format!("unknown provider '{p}' for soul '{soul_id}'"))
 }
 
+/// True when every capability matched by `entry` is also matched by `cover`.
+/// Pattern forms: `*` (all), `pre*` (prefix), exact id. Fail-closed on mixed forms.
+fn capability_pattern_covers(cover: &str, entry: &str) -> bool {
+    if cover == "*" {
+        return true;
+    }
+    match (cover.strip_suffix('*'), entry.strip_suffix('*')) {
+        (Some(cp), Some(ep)) => ep.starts_with(cp),
+        (Some(cp), None) => entry.starts_with(cp),
+        (None, Some(_)) => false,
+        (None, None) => cover == entry,
+    }
+}
+
+/// Applies per-soul `rbac.allow`/`rbac.deny` as a strictly narrowing layer:
+/// role allows survive only when covered by a soul allow pattern; soul deny
+/// patterns are unioned (deny is evaluated before allow/tier grants in Valve).
+fn apply_rbac_narrowing(cfg: &mut GatewayConfig, allow: Option<&[String]>, deny: &[String]) {
+    if allow.is_none() && deny.is_empty() {
+        return;
+    }
+    let rbac = cfg.rbac.get_or_insert_with(Default::default);
+    if let Some(allow) = allow {
+        for role in rbac.roles.values_mut() {
+            role.allow
+                .retain(|e| allow.iter().any(|p| capability_pattern_covers(p, e)));
+        }
+    }
+    if !deny.is_empty() {
+        for role in rbac.roles.values_mut() {
+            for d in deny {
+                if !role.deny.iter().any(|x| x == d) {
+                    role.deny.push(d.clone());
+                }
+            }
+        }
+    }
+}
+
 fn apply_rbac_override(cfg: &mut GatewayConfig, rbac_val: &serde_json::Value) {
-    if let Ok(full) = serde_json::from_value::<monoharness_valve::RbacConfig>(rbac_val.clone()) {
+    let path_list = |map: &serde_json::Map<String, serde_json::Value>, key: &str| {
+        map.get(key).and_then(|v| v.as_array()).map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                .collect::<Vec<String>>()
+        })
+    };
+    let has_narrowing = rbac_val
+        .as_object()
+        .is_some_and(|m| m.contains_key("allow") || m.contains_key("deny"));
+    if !has_narrowing
+        && let Ok(full) = serde_json::from_value::<monoharness_valve::RbacConfig>(rbac_val.clone())
+    {
         cfg.rbac = Some(full);
         return;
     }
     let Some(map) = rbac_val.as_object() else {
         return;
     };
+    let allow = path_list(map, "allow");
+    let deny = path_list(map, "deny").unwrap_or_default();
     let rbac = cfg.rbac.get_or_insert_with(Default::default);
     if let Some(fb) = map.get("fallback_role") {
         rbac.fallback_role = fb.as_str().map(ToOwned::to_owned);
@@ -2383,6 +2441,7 @@ fn apply_rbac_override(cfg: &mut GatewayConfig, rbac_val: &serde_json::Value) {
     {
         rbac.permission_bases = pb;
     }
+    apply_rbac_narrowing(cfg, allow.as_deref(), &deny);
 }
 
 pub(crate) fn soul_effective_gateway_config(
@@ -2530,6 +2589,20 @@ pub fn apply_soul_config_overlay(
                     );
                 }
             }
+        }
+    }
+
+    if let Some(limits) = c.get("limits").and_then(|v| v.as_object()) {
+        if let Some(b) = limits.get("daily_token_budget").and_then(|v| v.as_u64()) {
+            cfg.model.daily_token_budget = cfg.model.daily_token_budget.min(b);
+        }
+        if let Some(m) = limits.get("max_output_tokens").and_then(|v| v.as_u64()) {
+            let capped = u32::try_from(m).unwrap_or(u32::MAX);
+            cfg.model.max_output_tokens = Some(
+                cfg.model
+                    .max_output_tokens
+                    .map_or(capped, |cur| cur.min(capped)),
+            );
         }
     }
 
@@ -4850,5 +4923,83 @@ mod tests {
         assert_eq!(items[0].places, vec!["room-1".to_owned()]);
         assert_eq!(items[0].people, vec!["owner".to_owned()]);
         assert_eq!(items[0].condition, "kirim laporan");
+    }
+
+    #[test]
+    fn soul_limits_overlay_only_narrows() {
+        let mut base = crate::config::GatewayConfig::default();
+        base.model.daily_token_budget = 1000;
+        base.model.max_output_tokens = Some(100);
+        let (raised, _) = apply_soul_config_overlay(
+            &base,
+            "bot-a",
+            "Bot A",
+            &serde_json::json!({"limits": {"daily_token_budget": 5000, "max_output_tokens": 900}}),
+        )
+        .expect("overlay");
+        assert_eq!(
+            raised.model.daily_token_budget, 1000,
+            "soul limit must not raise budget"
+        );
+        assert_eq!(
+            raised.model.max_output_tokens,
+            Some(100),
+            "soul limit must not raise output cap"
+        );
+        let (lowered, _) = apply_soul_config_overlay(
+            &base,
+            "bot-a",
+            "Bot A",
+            &serde_json::json!({"limits": {"daily_token_budget": 10, "max_output_tokens": 5}}),
+        )
+        .expect("overlay");
+        assert_eq!(lowered.model.daily_token_budget, 10);
+        assert_eq!(lowered.model.max_output_tokens, Some(5));
+    }
+
+    #[test]
+    fn soul_rbac_narrowing_intersects_and_never_widens() {
+        let mut base = crate::config::GatewayConfig::default();
+        let mut rbac = monoharness_valve::RbacConfig::default();
+        rbac.roles.insert(
+            "member".to_owned(),
+            monoharness_valve::RoleDefinition {
+                name: "member".to_owned(),
+                base: monoharness_valve::RoleTier::Member,
+                allow: vec!["chat.speak".to_owned(), "tool.shell".to_owned()],
+                deny: Vec::new(),
+                approval: None,
+                label: None,
+                context: None,
+                settings: std::collections::BTreeMap::new(),
+            },
+        );
+        base.rbac = Some(rbac);
+        let (eff, _) = apply_soul_config_overlay(
+            &base,
+            "bot-a",
+            "Bot A",
+            &serde_json::json!({"rbac": {"allow": ["chat.*"], "deny": ["tool.shell"]}}),
+        )
+        .expect("overlay");
+        let role = &eff.rbac.expect("rbac present").roles["member"];
+        assert_eq!(role.allow, vec!["chat.speak".to_owned()]);
+        assert_eq!(role.deny, vec!["tool.shell".to_owned()]);
+
+        // Wildcard soul allow retains global allows but grants nothing new.
+        let (eff2, _) = apply_soul_config_overlay(
+            &base,
+            "bot-a",
+            "Bot A",
+            &serde_json::json!({"rbac": {"allow": ["*"]}}),
+        )
+        .expect("overlay");
+        let role2 = &eff2.rbac.expect("rbac present").roles["member"];
+        assert_eq!(role2.allow.len(), 2);
+        assert!(role2.deny.is_empty());
+        assert!(capability_pattern_covers("chat.*", "chat.speak"));
+        assert!(capability_pattern_covers("chat.*", "chat.*"));
+        assert!(!capability_pattern_covers("chat.speak", "chat.*"));
+        assert!(!capability_pattern_covers("chat.*", "tool.shell"));
     }
 }

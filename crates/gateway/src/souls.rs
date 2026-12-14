@@ -32,6 +32,60 @@ pub const MAX_DELEGATION_DEPTH: u64 = 3;
 pub const DEFAULT_SOUL_ID: &str = "soul";
 const MAX_MESSAGE_BYTES: usize = 1_000_000;
 
+/// Maximum byte length of a soul's free-text `soul.instructions`.
+pub const MAX_INSTRUCTIONS_BYTES: usize = 16_384;
+/// Maximum byte length of a persisted delegation `result_summary`.
+pub const MAX_RESULT_SUMMARY_BYTES: usize = 8_192;
+
+/// Free-text instructions are bounded UTF-8: newlines and tabs are allowed,
+/// NUL and every other control character are rejected.
+fn valid_instructions(s: &str) -> bool {
+    if s.len() > MAX_INSTRUCTIONS_BYTES {
+        return false;
+    }
+    s.chars().all(|c| c == '\n' || c == '\t' || !c.is_control())
+}
+
+/// Recursively rejects secret-like keys inside a plugin `config` object,
+/// bounded in depth and node count so journaled configs stay small.
+fn plugin_config_ok(v: &Value) -> bool {
+    fn walk(v: &Value, depth: usize, nodes: &mut usize) -> bool {
+        *nodes += 1;
+        if depth > 8 || *nodes > 256 {
+            return false;
+        }
+        match v {
+            Value::Object(map) => map
+                .iter()
+                .all(|(k, val)| !is_secret_key(k) && walk(val, depth + 1, nodes)),
+            Value::Array(items) => items.iter().all(|i| walk(i, depth + 1, nodes)),
+            _ => true,
+        }
+    }
+    walk(v, 0, &mut 0)
+}
+
+/// Bounds a delegation result summary to MAX_RESULT_SUMMARY_BYTES on a char boundary.
+pub fn bounded_result_summary(text: &str) -> String {
+    if text.len() <= MAX_RESULT_SUMMARY_BYTES {
+        return text.to_owned();
+    }
+    let mut end = MAX_RESULT_SUMMARY_BYTES;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
+/// Capability pattern for per-soul RBAC narrowing lists (`*`, prefixes, exact ids).
+fn valid_capability_pattern(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && !s.contains("..")
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._/-:*".contains(c))
+}
+
 fn err(code: i32, msg: String) -> AdminError {
     AdminError::new(code, msg)
 }
@@ -155,6 +209,8 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
             ("timezone", Value::String(s)) => tz_ok(s),
             ("seed", Value::Null) => true,
             ("seed", Value::Number(n)) => n.as_u64().is_some(),
+            ("instructions", Value::Null) => true,
+            ("instructions", Value::String(s)) => valid_instructions(s),
             _ => false,
         })
     };
@@ -297,6 +353,26 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
             ("fallback_role", Value::String(s)) => wellformed(s, 64, "_-"),
             ("roles" | "actor_roles" | "places" | "permission_bases", Value::Null) => true,
             ("roles" | "actor_roles" | "places" | "permission_bases", Value::Object(_)) => true,
+            ("allow" | "deny", Value::Null) => true,
+            ("allow" | "deny", Value::Array(items)) => {
+                items.len() <= 64
+                    && items
+                        .iter()
+                        .all(|v| v.as_str().is_some_and(valid_capability_pattern))
+            }
+            _ => false,
+        })
+    };
+    let limits_section_ok = |map: &serde_json::Map<String, Value>| {
+        map.iter().all(|(k, val)| match (k.as_str(), val) {
+            ("daily_token_budget", Value::Null) => true,
+            ("daily_token_budget", Value::Number(n)) => n.as_u64().is_some_and(|v| v > 0),
+            ("max_output_tokens", Value::Null) => true,
+            ("max_output_tokens", Value::Number(n)) => n.as_u64().is_some_and(|v| v > 0),
+            ("max_concurrent_turns", Value::Null) => true,
+            ("max_concurrent_turns", Value::Number(n)) => {
+                n.as_u64().is_some_and(|v| (1..=1024).contains(&v))
+            }
             _ => false,
         })
     };
@@ -333,6 +409,8 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
                                                 .is_some_and(|s| !s.chars().any(char::is_control))
                                         })
                                 }
+                                ("config", Value::Null) => true,
+                                ("config", Value::Object(_)) => plugin_config_ok(pval),
                                 ("permissions" | "settings", Value::Null | Value::Object(_)) => {
                                     true
                                 }
@@ -354,6 +432,10 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
                     ("provider", Value::String(s)) => wellformed(s, 64, "._/-"),
                     ("seed", Value::Number(n)) => n.as_u64().is_some(),
                     ("soul", Value::Object(m)) => soul_section_ok(m),
+                    ("instructions", Value::Null) => true,
+                    ("instructions", Value::String(s)) => valid_instructions(s),
+                    ("limits", Value::Null) => true,
+                    ("limits", Value::Object(m)) => limits_section_ok(m),
                     ("providers", Value::Object(m)) => providers_section_ok(m),
                     ("valve", Value::Object(m)) => valve_section_ok(m),
                     ("rbac", Value::Object(m)) => rbac_section_ok(m),
@@ -463,6 +545,14 @@ pub struct SoulRecord {
     pub create_request_hash: Option<String>,
 }
 
+/// Per-soul execution limits (`limits` config section); `None` inherits global config.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SoulLimits {
+    pub daily_token_budget: Option<u64>,
+    pub max_output_tokens: Option<u64>,
+    pub max_concurrent_turns: Option<u32>,
+}
+
 impl SoulRecord {
     pub fn summary(&self) -> Value {
         json!({
@@ -473,7 +563,58 @@ impl SoulRecord {
             "routable": self.state == "active",
             "epoch": self.epoch,
             "created_by": self.created_by,
+            "has_instructions": self.instructions().is_some_and(|s| !s.is_empty()),
         })
+    }
+    /// Free-text `soul.instructions` (nested wins over top-level alias); `None` when unset.
+    #[must_use]
+    pub fn instructions(&self) -> Option<String> {
+        self.config_redacted
+            .pointer("/soul/instructions")
+            .or_else(|| self.config_redacted.get("instructions"))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+    }
+    /// Per-soul `limits` caps parsed from config; absent fields inherit global config.
+    #[must_use]
+    pub fn soul_limits(&self) -> SoulLimits {
+        let get = |k: &str| {
+            self.config_redacted
+                .pointer("/limits")
+                .and_then(|l| l.get(k))
+                .and_then(Value::as_u64)
+        };
+        SoulLimits {
+            daily_token_budget: get("daily_token_budget"),
+            max_output_tokens: get("max_output_tokens"),
+            max_concurrent_turns: get("max_concurrent_turns").and_then(|v| u32::try_from(v).ok()),
+        }
+    }
+    /// Per-soul RBAC narrowing patterns `(allow, deny)`; allow `None` means no allow narrowing.
+    #[must_use]
+    pub fn rbac_narrowing(&self) -> (Option<Vec<String>>, Vec<String>) {
+        let list = |k: &str| {
+            self.config_redacted
+                .pointer("/rbac")
+                .and_then(|r| r.get(k))
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToOwned::to_owned)
+                        .collect()
+                })
+        };
+        (list("allow"), list("deny").unwrap_or_default())
+    }
+    /// Operator-authored `plugins.<id>.config` object (secret-like keys rejected at patch time).
+    #[must_use]
+    pub fn plugin_config(&self, plugin_id: &str) -> Option<Value> {
+        self.config_redacted
+            .pointer("/plugins")
+            .and_then(|pl| pl.get(plugin_id))
+            .and_then(|e| e.get("config"))
+            .cloned()
     }
     pub fn view(&self) -> Value {
         json!({
@@ -555,6 +696,16 @@ impl DelegationTask {
             "created_at_ms": self.created_at_ms,
             "updated_at_ms": self.updated_at_ms,
         })
+    }
+    /// List projection: includes `result` (deterministic completion) but omits message text.
+    pub fn view_list(&self) -> Value {
+        let mut v = self.view(false);
+        if let Some(summary) = &self.result_summary
+            && let Some(obj) = v.as_object_mut()
+        {
+            obj.insert("result".to_owned(), json!({ "summary": summary }));
+        }
+        v
     }
     fn visible_to(&self, principal: &str) -> bool {
         principal == "owner"
@@ -2031,7 +2182,7 @@ impl SoulRegistry {
             {
                 continue;
             }
-            out.push(t.view(false));
+            out.push(t.view_list());
             if out.len() >= limit {
                 break;
             }
@@ -2491,5 +2642,115 @@ mod tests {
             .expect_err("invalid timezone must reject");
         assert_eq!(bad_tz.code, -32602);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn webui_first_config_fields_validate_persist_and_clear() {
+        let (mut reg, dir) = temp_registry("webui-cfg");
+        let created = reg
+            .create_soul(
+                &json!({
+                    "soul_id": "bot-ui",
+                    "idempotency_key": "w1",
+                    "config_patch": {
+                        "soul": { "instructions": "Be concise.\nPrefer short answers." },
+                        "limits": { "daily_token_budget": 5000, "max_output_tokens": 800, "max_concurrent_turns": 2 },
+                        "rbac": { "allow": ["chat.*"], "deny": ["tool.shell"] },
+                        "plugins": { "docs": { "enabled": true, "config": { "locale": "en", "depth": 2 } } }
+                    }
+                }),
+                "owner",
+                true,
+                2000,
+            )
+            .expect("full webui-first config accepted");
+        assert_eq!(
+            created["config"]["soul"]["instructions"],
+            "Be concise.\nPrefer short answers."
+        );
+        let rec = reg.soul_record("bot-ui").expect("record");
+        assert_eq!(
+            rec.instructions().as_deref(),
+            Some("Be concise.\nPrefer short answers.")
+        );
+        let limits = rec.soul_limits();
+        assert_eq!(limits.daily_token_budget, Some(5000));
+        assert_eq!(limits.max_output_tokens, Some(800));
+        assert_eq!(limits.max_concurrent_turns, Some(2));
+        let (allow, deny) = rec.rbac_narrowing();
+        assert_eq!(allow, Some(vec!["chat.*".to_owned()]));
+        assert_eq!(deny, vec!["tool.shell".to_owned()]);
+        assert_eq!(
+            rec.plugin_config("docs"),
+            Some(json!({"locale": "en", "depth": 2}))
+        );
+
+        // Oversize/control-char instructions and secret-bearing plugin config reject.
+        let epoch = created["epoch"].as_u64().expect("epoch");
+        let bad_nul = reg
+            .update_soul(
+                &json!({"soul_id": "bot-ui", "expected_epoch": epoch, "config_patch": {"soul": {"instructions": "bad\u{0}nul"}}}),
+                "owner",
+                true,
+                3000,
+            )
+            .expect_err("NUL in instructions must reject");
+        assert_eq!(bad_nul.code, -32602);
+        let bad_secret = reg
+            .update_soul(
+                &json!({"soul_id": "bot-ui", "expected_epoch": epoch, "config_patch": {"plugins": {"docs": {"config": {"nested": {"api_key": "x"}}}}}}),
+                "owner",
+                true,
+                3001,
+            )
+            .expect_err("secret-like plugin config key must reject");
+        assert_eq!(bad_secret.code, -32602);
+        let bad_limit = reg
+            .update_soul(
+                &json!({"soul_id": "bot-ui", "expected_epoch": epoch, "config_patch": {"limits": {"max_concurrent_turns": 0}}}),
+                "owner",
+                true,
+                3002,
+            )
+            .expect_err("zero concurrency limit must reject");
+        assert_eq!(bad_limit.code, -32602);
+
+        // Clearing instructions via null merge-patch; other fields preserved.
+        let cleared = reg
+            .update_soul(
+                &json!({"soul_id": "bot-ui", "expected_epoch": epoch, "config_patch": {"soul": {"instructions": null}}}),
+                "owner",
+                true,
+                3003,
+            )
+            .expect("clear instructions");
+        assert_eq!(
+            reg.soul_record("bot-ui").expect("record").instructions(),
+            None,
+        );
+        assert_eq!(cleared["config"]["limits"]["daily_token_budget"], 5000);
+
+        // Restart: fields survive journal replay.
+        drop(reg);
+        let reg2 = SoulRegistry::load(&dir, "Mono", "owner:alice", 4000);
+        let reloaded = reg2.soul_record("bot-ui").expect("reloaded");
+        assert_eq!(reloaded.soul_limits().max_concurrent_turns, Some(2));
+        assert_eq!(
+            reloaded.plugin_config("docs"),
+            Some(json!({"locale": "en", "depth": 2}))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bounded_result_summary_truncates_on_char_boundary() {
+        let big = "a".repeat(9000);
+        let bounded = bounded_result_summary(&big);
+        assert_eq!(bounded.len(), MAX_RESULT_SUMMARY_BYTES);
+        assert_eq!(bounded_result_summary("short"), "short");
+        let emoji_tail = format!("{}tail", "b".repeat(MAX_RESULT_SUMMARY_BYTES - 2));
+        let bounded2 = bounded_result_summary(&emoji_tail);
+        assert!(bounded2.is_char_boundary(bounded2.len()));
+        assert!(bounded2.len() <= MAX_RESULT_SUMMARY_BYTES);
     }
 }

@@ -31,6 +31,15 @@ pub const STAGING_TTL_MS: u64 = 60_000;
 /// Default persisted attachment handle expiry (`365` days if not specified).
 pub const DEFAULT_CUSTODY_TTL_MS: u64 = 365 * 24 * 3600 * 1_000;
 
+/// Maximum accepted owner-staged upload size (WebUI-first chat attachments).
+pub const MAX_UPLOAD_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
+
+/// MIME types eligible for multimodal provider pass-through.
+pub const PASSTHROUGH_IMAGE_MIME_TYPES: [&str; 4] =
+    ["image/png", "image/jpeg", "image/webp", "image/gif"];
+/// PDF MIME type eligible for document pass-through.
+pub const PASSTHROUGH_PDF_MIME_TYPE: &str = "application/pdf";
+
 const ATTACHMENTS_DIR_NAME: &str = "attachments";
 const STAGING_DIR_NAME: &str = "_staging";
 const ATTACHMENTS_DB_FILENAME: &str = "attachments.db";
@@ -300,6 +309,12 @@ impl AttachmentStore {
             next_staging_seq: 1,
             default_embed_model_ver: EMBEDDING_GEMMA_2_VER.to_owned(),
         })
+    }
+
+    /// Returns the data root this store was opened on.
+    #[must_use]
+    pub fn root_dir(&self) -> &Path {
+        &self.root_dir
     }
 
     /// Returns the attachments directory `<root_dir>/attachments`.
@@ -875,6 +890,54 @@ impl AttachmentStore {
         Ok(plaintext)
     }
 
+    /// Looks up custody handle metadata for `(scope_id, handle_id)` without fetching bytes.
+    pub fn handle_for_scope_id(
+        &self,
+        scope_id: &str,
+        handle_id: &str,
+    ) -> Result<AttachmentHandle, AttachmentCustodyError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT modality_slot, byte_len, expires_at_ms FROM attachment_blobs WHERE scope_id = ?1 AND handle_id = ?2",
+            )
+            .map_err(|e| AttachmentCustodyError::Sqlite(e.to_string()))?;
+        let mut rows = stmt
+            .query(params![scope_id, handle_id])
+            .map_err(|e| AttachmentCustodyError::Sqlite(e.to_string()))?;
+        let Some(row) = rows
+            .next()
+            .map_err(|e| AttachmentCustodyError::Sqlite(e.to_string()))?
+        else {
+            return Err(AttachmentCustodyError::NotFound {
+                scope_id: scope_id.to_owned(),
+                handle_id: handle_id.to_owned(),
+            });
+        };
+        let slot_name: String = row
+            .get(0)
+            .map_err(|e| AttachmentCustodyError::Sqlite(e.to_string()))?;
+        let byte_len: i64 = row
+            .get(1)
+            .map_err(|e| AttachmentCustodyError::Sqlite(e.to_string()))?;
+        let expires_ms: i64 = row
+            .get(2)
+            .map_err(|e| AttachmentCustodyError::Sqlite(e.to_string()))?;
+        let modality_slot = match slot_name.as_str() {
+            "image" => ModalitySlot::Image,
+            "audio_voice" => ModalitySlot::AudioVoice,
+            "video" => ModalitySlot::Video,
+            _ => ModalitySlot::SensorBlob,
+        };
+        Ok(AttachmentHandle {
+            handle_id: handle_id.to_owned(),
+            modality_slot,
+            byte_len: u64::try_from(byte_len).unwrap_or(0),
+            expires_at_ms: Time::from_millis(u64::try_from(expires_ms).unwrap_or(0)),
+            embed_model_ver: self.default_embed_model_ver.clone(),
+        })
+    }
+
     /// Reads and decrypts a custody file without modifying `decoded_cache`.
     pub fn fetch_scoped_bytes_uncached(
         &self,
@@ -1276,6 +1339,81 @@ impl GatewayAttachmentBridge {
     }
 }
 
+/// Sniffs a supported multimodal MIME type from blob magic bytes (PNG/JPEG/WebP/GIF/PDF).
+#[must_use]
+pub fn sniff_attachment_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.starts_with(b"%PDF-") {
+        return Some(PASSTHROUGH_PDF_MIME_TYPE);
+    }
+    None
+}
+
+/// Modality slot for a pass-through MIME type (`Image` for images, `SensorBlob` for PDF).
+#[must_use]
+pub fn modality_slot_for_mime(mime: &str) -> Option<ModalitySlot> {
+    if PASSTHROUGH_IMAGE_MIME_TYPES.contains(&mime) {
+        Some(ModalitySlot::Image)
+    } else if mime == PASSTHROUGH_PDF_MIME_TYPE {
+        Some(ModalitySlot::SensorBlob)
+    } else {
+        None
+    }
+}
+
+static REGISTERED_ATTACHMENT_STORES: std::sync::OnceLock<Mutex<Vec<Arc<Mutex<AttachmentStore>>>>> =
+    std::sync::OnceLock::new();
+
+fn registered_stores() -> &'static Mutex<Vec<Arc<Mutex<AttachmentStore>>>> {
+    REGISTERED_ATTACHMENT_STORES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Registers the process-wide custody store opened via [`open_attachment_seam`].
+/// The gateway is a single-lock-holder process; consumers select their store
+/// by `data_dir` root via [`attachment_store_for_root`] so parallel test
+/// gateways never cross-attach a foreign store.
+pub fn register_attachment_store(store: Arc<Mutex<AttachmentStore>>) {
+    let root = store
+        .lock_unpoisoned("attachment store lock")
+        .root_dir()
+        .to_path_buf();
+    let mut stores = registered_stores().lock_unpoisoned("attachment store registry lock");
+    stores.retain(|existing| {
+        existing.lock_unpoisoned("attachment store lock").root_dir() != root.as_path()
+    });
+    stores.push(store);
+}
+
+/// Returns the most recently registered custody store, if any.
+#[must_use]
+pub fn registered_attachment_store() -> Option<Arc<Mutex<AttachmentStore>>> {
+    registered_stores()
+        .lock_unpoisoned("attachment store registry lock")
+        .last()
+        .cloned()
+}
+
+/// Returns the registered custody store rooted at `data_dir`, if any.
+#[must_use]
+pub fn attachment_store_for_root(data_dir: &Path) -> Option<Arc<Mutex<AttachmentStore>>> {
+    let stores = registered_stores().lock_unpoisoned("attachment store registry lock");
+    stores
+        .iter()
+        .find(|store| store.lock_unpoisoned("attachment store lock").root_dir() == data_dir)
+        .cloned()
+}
+
 /// Opens a persistent [`AttachmentStore`] under `data_dir` and wraps it in a
 /// [`GatewayAttachmentBridge`] ready for [`crate::seams::GatewaySeams::attachments`].
 ///
@@ -1300,6 +1438,7 @@ pub fn open_attachment_seam(
 
     let store = AttachmentStore::open(data_dir, master_key)?;
     let bridge = GatewayAttachmentBridge::new(Arc::new(Mutex::new(store)), clock);
+    register_attachment_store(Arc::clone(bridge.store()));
     Ok(Arc::new(Mutex::new(bridge)))
 }
 
@@ -1720,5 +1859,64 @@ const fn from_hex_nibble(b: u8) -> Option<u8> {
         b'a'..=b'f' => Some(b - b'a' + 10),
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sniff_supported_magic_bytes() {
+        assert_eq!(
+            sniff_attachment_mime(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1]),
+            Some("image/png")
+        );
+        assert_eq!(
+            sniff_attachment_mime(&[0xff, 0xd8, 0xff, 0x00]),
+            Some("image/jpeg")
+        );
+        assert_eq!(sniff_attachment_mime(b"GIF89a...."), Some("image/gif"));
+        let mut webp = b"RIFF".to_vec();
+        webp.extend_from_slice(&[0u8; 4]);
+        webp.extend_from_slice(b"WEBP");
+        assert_eq!(sniff_attachment_mime(&webp), Some("image/webp"));
+        assert_eq!(sniff_attachment_mime(b"%PDF-1.7"), Some("application/pdf"));
+        assert_eq!(sniff_attachment_mime(b"plain text"), None);
+        assert_eq!(sniff_attachment_mime(&[]), None);
+    }
+
+    #[test]
+    fn custody_roundtrip_handle_lookup_and_scope_isolation() {
+        let dir = std::env::temp_dir().join(format!("att-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut store = AttachmentStore::open(
+            &dir,
+            AttachmentMasterKey::from_secret_str("test-master-key-material-0123"),
+        )
+        .expect("open store");
+        let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 9, 9];
+        let handle = store
+            .ingest_inline_bytes(
+                "soul-a",
+                &ActorId::new("per_owner"),
+                None,
+                ModalitySlot::Image,
+                &png,
+                Time::from_millis(1000),
+            )
+            .expect("ingest");
+        assert_eq!(
+            store
+                .handle_for_scope_id("soul-a", &handle.handle_id)
+                .expect("lookup"),
+            handle
+        );
+        assert!(
+            store
+                .handle_for_scope_id("soul-b", &handle.handle_id)
+                .is_err()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
