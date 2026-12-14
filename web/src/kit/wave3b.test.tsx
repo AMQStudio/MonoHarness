@@ -1,0 +1,241 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MotionConfig } from "motion/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AuthGate } from "./AuthGate";
+import { Modal } from "./Modal";
+import { MonoClientProvider } from "./MonoClientProvider";
+import { NewBotModal } from "./MultiBotSidebar";
+import { PluginWebviewHost } from "./PluginWebviewHost";
+import { QuickSearch } from "./QuickSearch";
+import { RuntimeHub } from "./settings/RuntimeHub";
+import { RbacMatrix } from "./settings/RbacMatrix";
+import { SchemaForm } from "./settings/SchemaForm";
+import { SourcePills, ThinkingTimeline, sourceDomains } from "./ThinkingTimeline";
+import type { UiMessage } from "../api/types";
+import { useStore } from "../store";
+
+function wrap(ui: React.ReactNode) {
+  return render(
+    <MotionConfig reducedMotion="user">
+      <MonoClientProvider>{ui}</MonoClientProvider>
+    </MotionConfig>,
+  );
+}
+
+const baseMsg: UiMessage = {
+  id: "m-test",
+  role: "assistant",
+  text: "Answer.",
+  reasoning: "deep thought trace",
+  tool_calls: [],
+  duration_ms: 7000,
+  created_at: new Date().toISOString(),
+};
+
+beforeEach(() => {
+  localStorage.clear();
+  localStorage.setItem("mono_mock_api", "1");
+  useStore.setState({
+    souls: [
+      { id: "soul", name: "Mono", instructions: "", is_default: true },
+      { id: "sushi", name: "Sushi", instructions: "", is_default: false },
+    ],
+    sessionsBySoul: { soul: [{ place: "cli:terminal", soul_id: "soul", title: "Welcome" }] },
+    activeSoulId: "soul",
+    activePlace: "cli:terminal",
+    messages: [],
+    providers: [],
+    plugins: [
+      { id: "plugin-workspace", name: "Workspace", status: "running", enabled: true },
+    ],
+    contributions: null,
+    auth: { registered: true, authenticated: true, username: "owner" },
+    settingsOpen: false,
+    settingsScope: "global",
+    settingsTab: "appearance",
+    settingsQuery: "",
+    quickSearchOpen: false,
+    drawer: null,
+    resolvedLocale: "en",
+    localeSetting: "auto",
+  });
+  document.documentElement.classList.remove("dark");
+});
+
+describe("AuthGate register → login flow", () => {
+  it("first visit: creates the owner account (password >= 8 + confirm), then lands authenticated", async () => {
+    localStorage.setItem("mono_mock_auth", JSON.stringify({ registered: false, authenticated: false }));
+    useStore.setState({ auth: { registered: false, authenticated: false } });
+    const onAuthenticated = vi.fn();
+    wrap(<AuthGate onAuthenticated={onAuthenticated} />);
+    expect(screen.getByTestId("auth-gate")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /Create owner account/i })).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId("auth-username"), { target: { value: "muqsith" } });
+    fireEvent.change(screen.getByTestId("auth-password"), { target: { value: "short" } });
+    fireEvent.change(screen.getByTestId("auth-confirm"), { target: { value: "short" } });
+    fireEvent.click(screen.getByTestId("auth-submit"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/at least 8/i);
+    fireEvent.change(screen.getByTestId("auth-password"), { target: { value: "correct horse battery" } });
+    fireEvent.change(screen.getByTestId("auth-confirm"), { target: { value: "correct horse battery" } });
+    fireEvent.click(screen.getByTestId("auth-submit"));
+    await waitFor(() => expect(onAuthenticated).toHaveBeenCalled());
+    expect(useStore.getState().auth?.registered).toBe(true);
+    expect(useStore.getState().auth?.authenticated).toBe(true);
+    expect(useStore.getState().auth?.username).toBe("muqsith");
+  });
+
+  it("returning visit: rejects a wrong password, then signs in", async () => {
+    localStorage.setItem("mono_mock_auth", JSON.stringify({ registered: true, username: "owner", password: "password123", authenticated: false }));
+    useStore.setState({ auth: { registered: true, authenticated: false, username: "owner" } });
+    wrap(<AuthGate />);
+    expect(screen.getByRole("heading", { name: /^Sign in$/i })).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId("auth-username"), { target: { value: "owner" } });
+    fireEvent.change(screen.getByTestId("auth-password"), { target: { value: "wrong-password" } });
+    fireEvent.click(screen.getByTestId("auth-submit"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Invalid/i);
+    fireEvent.change(screen.getByTestId("auth-password"), { target: { value: "password123" } });
+    fireEvent.click(screen.getByTestId("auth-submit"));
+    await waitFor(() => expect(useStore.getState().auth?.authenticated).toBe(true));
+  });
+});
+
+describe("ThinkingTimeline", () => {
+  it("live: ticking elapsed + Continuum loader while running", () => {
+    const started = new Date(Date.now() - 10_000).toISOString();
+    wrap(<ThinkingTimeline message={{ ...baseMsg, pending: true, started_at: started, duration_ms: undefined }} running />);
+    expect(screen.getByTestId("continuum-loader")).toBeInTheDocument();
+    expect(screen.getByText(/Thinking 1\d?s/)).toBeInTheDocument();
+  });
+
+  it("completed: collapses to Thought for 7s, expands to the reasoning stream", async () => {
+    wrap(<ThinkingTimeline message={baseMsg} running={false} />);
+    const block = screen.getByTestId("reasoning-block");
+    expect(block).toHaveTextContent(/Thought for 7s/);
+    expect(screen.queryByText(/deep thought trace/)).not.toBeInTheDocument();
+    fireEvent.click(block.querySelector("button") as HTMLElement);
+    expect(await screen.findByText(/deep thought trace/)).toBeInTheDocument();
+  });
+
+  it("search tools collapse to Searched the web and surface source domain pills", () => {
+    const msg: UiMessage = {
+      ...baseMsg,
+      reasoning: undefined,
+      tool_calls: [{ id: "tc1", name: "web.search", result: { urls: ["https://docs.amqs.net/guide", "https://example.com/x"] } }],
+    };
+    expect(sourceDomains(msg)).toEqual(["docs.amqs.net", "example.com"]);
+    wrap(
+      <>
+        <ThinkingTimeline message={msg} running={false} />
+        <SourcePills message={msg} />
+      </>,
+    );
+    expect(screen.getByText(/Searched the web/)).toBeInTheDocument();
+    expect(screen.getByText("docs.amqs.net")).toBeInTheDocument();
+  });
+});
+
+describe("portal Modal + EditBot avatar", () => {
+  it("renders the dialog outside any <aside> (portal to body)", async () => {
+    render(
+      <MotionConfig reducedMotion="user">
+        <aside data-testid="sidebar-shell">
+          <Modal open title="Settings" onClose={() => undefined}>Body</Modal>
+        </aside>
+      </MotionConfig>,
+    );
+    const dialog = await screen.findByRole("dialog", { name: /Settings/i });
+    expect(dialog.closest("aside")).toBeNull();
+    expect(document.body.contains(dialog)).toBe(true);
+  });
+
+  it("EditBotModal: photo upload shows Remove photo and the new avatar preview", async () => {
+    const { container } = wrap(
+      <aside>
+        <NewBotModal open editing={{ id: "sushi", name: "Sushi", instructions: "food", is_default: false }} onClose={() => undefined} />
+      </aside>,
+    );
+    const dialog = await screen.findByRole("dialog", { name: /Edit bot/i });
+    expect(dialog.closest("aside")).toBeNull();
+    const input = container.querySelector<HTMLInputElement>('[data-testid="bot-avatar-input"]')
+      ?? document.querySelector<HTMLInputElement>('[data-testid="bot-avatar-input"]');
+    expect(input).not.toBeNull();
+    const file = new File(["fake-png-bytes"], "avatar.png", { type: "image/png" });
+    fireEvent.change(input as HTMLInputElement, { target: { files: [file] } });
+    expect(await screen.findByRole("button", { name: /Remove photo/i })).toBeInTheDocument();
+  });
+});
+
+describe("settings parity pieces", () => {
+  it("SchemaForm renders schema rows with badges and gates advanced rows", async () => {
+    wrap(<SchemaForm sections={["model"]} config={{}} />);
+    expect(await screen.findByLabelText(/Reasoning effort/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Live/i).length).toBeGreaterThan(0);
+    expect(screen.queryByLabelText(/Max output tokens/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: /Show advanced/i }));
+    expect(await screen.findByLabelText(/Max output tokens/i)).toBeInTheDocument();
+  });
+
+  it("RbacMatrix lists core domains and persists Allow/Deny/Fallback per role", async () => {
+    wrap(<RbacMatrix />);
+    expect(await screen.findByText(/chat.converse/)).toBeInTheDocument();
+    const deny = (await screen.findAllByRole("button", { name: /^Deny$/i }))[0] as HTMLElement;
+    fireEvent.click(deny);
+    await waitFor(() => expect(deny).toHaveAttribute("aria-pressed", "true"));
+  });
+
+  it("RuntimeHub shows Doctor checks and switches to Usage & cost", async () => {
+    wrap(<RuntimeHub />);
+    expect(await screen.findByText(/^healthy$/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: /Usage & cost/i }));
+    expect((await screen.findAllByText(/128400/)).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("tab", { name: /Cedar policy/i }));
+    expect(await screen.findByText(/pol-owner/)).toBeInTheDocument();
+  });
+});
+
+describe("PluginWebviewHost", () => {
+  it("sandboxed iframe + mono:invoke bridge replies mono:invoke_result", async () => {
+    wrap(
+      <PluginWebviewHost
+        embedded
+        contribution={{ id: "ws-explorer", plugin_id: "plugin-workspace", title: "Workspace Explorer", entry: "explorer.html" }}
+      />,
+    );
+    const frame = await screen.findByTestId("plugin-webview-frame");
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(frame.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(frame.getAttribute("src")).toBe("/api/plugins/plugin-workspace/ui/explorer.html");
+
+    const win = (frame as HTMLIFrameElement).contentWindow;
+    expect(win).not.toBeNull();
+    const postSpy = vi.spyOn(win as Window, "postMessage");
+    const ev = new MessageEvent("message", {
+      data: { type: "mono:invoke", reqId: "r1", capability: "workspace.search", payload: { q: "notes" } },
+    });
+    Object.defineProperty(ev, "source", { value: win });
+    act(() => { window.dispatchEvent(ev); });
+    await waitFor(() => {
+      const call = postSpy.mock.calls.find((c) => JSON.stringify(c[0]).includes("mono:invoke_result"));
+      expect(call).toBeTruthy();
+      const payload: unknown = call?.[0];
+      expect(payload).toMatchObject({ type: "mono:invoke_result", reqId: "r1", ok: true });
+    });
+  });
+});
+
+describe("Ctrl+K palette", () => {
+  it("fuzzy-searches settings rows and jumps to that tab", async () => {
+    useStore.setState({ quickSearchOpen: true });
+    wrap(<QuickSearch />);
+    const input = await screen.findByPlaceholderText(/Search chats, settings/i);
+    fireEvent.change(input, { target: { value: "quiet" } });
+    const row = await screen.findByText(/Quiet hours/i);
+    fireEvent.click(row.closest("button") as HTMLElement);
+    await waitFor(() => {
+      const s = useStore.getState();
+      expect(s.settingsOpen).toBe(true);
+      expect(s.settingsTab).toBe("valve");
+      expect(s.settingsQuery).toBe("Quiet hours");
+    });
+  });
+});

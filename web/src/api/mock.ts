@@ -1,0 +1,263 @@
+import type {
+  Approval, Artifact, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema,
+  Delegation, MarketplaceEntry, PluginContribution, PluginContributions, PluginInfo,
+  ProviderInfo, RbacState, Session, Soul, StatusResponse, UiMessage,
+} from "./types";
+
+/* -- local owner auth (mock) -------------------------------------------
+ * Stored under `mono_mock_auth` as JSON {registered, username, password,
+ * authenticated}. Absent => preview convenience default: a registered,
+ * authenticated "owner" (so standalone preview opens straight into the
+ * app). Seed `{"registered":false,...}` to exercise the AuthGate. */
+interface MockAuthRecord { registered: boolean; username?: string; password?: string; authenticated: boolean }
+
+function readMockAuth(): MockAuthRecord {
+  try {
+    const raw = localStorage.getItem("mono_mock_auth");
+    if (raw) return JSON.parse(raw) as MockAuthRecord;
+  } catch { /* noop */ }
+  return { registered: true, username: "owner", authenticated: true };
+}
+function writeMockAuth(a: MockAuthRecord): void {
+  try { localStorage.setItem("mono_mock_auth", JSON.stringify(a)); } catch { /* noop */ }
+}
+
+export function mockAuthState(): AuthState {
+  const a = readMockAuth();
+  return {
+    registered: a.registered,
+    authenticated: a.registered ? a.authenticated : false,
+    username: a.username,
+    needs_setup: mockStatus().needs_setup,
+  };
+}
+export function mockRegister(username: string, password: string): AuthResult {
+  if (password.length < 8) return { ok: false, message: "Password must be at least 8 characters" };
+  writeMockAuth({ registered: true, username, password, authenticated: true });
+  try { localStorage.setItem("mono_mock_needs_setup", "1"); } catch { /* noop */ }
+  return { ok: true, username, needs_setup: true };
+}
+export function mockLogin(username: string, password: string): AuthResult {
+  const a = readMockAuth();
+  if (!a.registered) return { ok: false, message: "No owner account yet" };
+  if (a.password && a.password !== password) return { ok: false, message: "Invalid username or password" };
+  if (a.username && username && a.username !== username) return { ok: false, message: "Invalid username or password" };
+  writeMockAuth({ ...a, authenticated: true });
+  return { ok: true, username: a.username ?? username };
+}
+export function mockLogout(): void {
+  const a = readMockAuth();
+  writeMockAuth({ ...a, authenticated: false });
+}
+
+/* -- config schema / rbac / runtime / contributions (mock) ------------ */
+
+export const mockConfigSchema: ConfigSchema = {
+  version: 1,
+  sections: [
+    { id: "appearance", label: "Appearance" },
+    { id: "soul", label: "Soul & Brain" },
+    { id: "embeddings", label: "Embeddings" },
+    { id: "model", label: "Model" },
+    { id: "valve", label: "Valve" },
+    { id: "rbac", label: "RBAC" },
+    { id: "providers", label: "Providers" },
+    { id: "plugins", label: "Plugins" },
+    { id: "runtime", label: "Runtime" },
+    { id: "identity", label: "Identity" },
+  ],
+  settings: [
+    { key: "appearance.theme", label: "Theme", description: "Light, dark, or follow the system.", section: "appearance", subsection: "Theme & Layout", kind: { type: "enum", options: [{ value: "light", label: "Light" }, { value: "dark", label: "Dark" }, { value: "system", label: "System" }] }, tier: "primary", apply_mode: "live" },
+    { key: "appearance.reduce_motion", label: "Reduce motion", description: "Calm down animations and shimmer.", section: "appearance", subsection: "Motion & Shimmer", kind: { type: "bool" }, tier: "primary", apply_mode: "live", default_value: false },
+    { key: "soul.name", label: "Soul name", description: "Display name for this bot.", section: "soul", subsection: "Soul Identity", kind: { type: "text" }, tier: "primary", apply_mode: "live" },
+    { key: "soul.timezone", label: "Timezone", description: "IANA timezone, e.g. Asia/Jakarta.", section: "soul", subsection: "Soul Identity", kind: { type: "text" }, tier: "primary", apply_mode: "live", default_value: "Asia/Jakarta" },
+    { key: "embeddings.model", label: "Embedding model", description: "Multilingual embedding model for recall.", section: "embeddings", subsection: "Embeddings", kind: { type: "text" }, tier: "advanced", apply_mode: "restart_required" },
+    { key: "model.provider", label: "Provider", description: "Default model provider.", section: "model", subsection: "Provider & Model", kind: { type: "text" }, tier: "primary", apply_mode: "live" },
+    { key: "model.reasoning_effort", label: "Reasoning effort", description: "How hard the model thinks per reply.", section: "model", subsection: "Provider & Model", kind: { type: "enum", options: [{ value: "auto", label: "Auto" }, { value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" }, { value: "max", label: "Max" }] }, tier: "primary", apply_mode: "live", default_value: "medium" },
+    { key: "model.max_output_tokens", label: "Max output tokens", description: "Upper bound for one reply.", section: "model", subsection: "Output Limits", kind: { type: "number", min: 256, max: 128000, is_float: false }, tier: "advanced", apply_mode: "live", default_value: 8192 },
+    { key: "model.fallback_targets", label: "Fallback targets", description: "provider/model list tried when the primary fails.", section: "model", subsection: "Budget & Headers", kind: { type: "list" }, tier: "advanced", apply_mode: "live" },
+    { key: "valve.mode", label: "Enforcement mode", description: "How the Valve gates risky actions.", section: "valve", subsection: "Enforcement", kind: { type: "enum", options: [{ value: "human_first", label: "Human-first" }, { value: "auto", label: "Automatic" }] }, tier: "primary", apply_mode: "live", default_value: "human_first" },
+    { key: "valve.quiet_hours", label: "Quiet hours", description: "Window where approvals wait silently.", section: "valve", subsection: "Enforcement", kind: { type: "text" }, tier: "primary", apply_mode: "live", default_value: "" },
+    { key: "valve.chain_brake_max_depth", label: "Chain brake depth", description: "Maximum delegation depth before the brake.", section: "valve", subsection: "Rule Toggles", kind: { type: "number", min: 0, max: 10, is_float: false }, tier: "advanced", apply_mode: "live", default_value: 3 },
+    { key: "runtime.request_timeout_s", label: "Request timeout (s)", description: "How long a model request may take.", section: "runtime", subsection: "Timeouts & Cues", kind: { type: "number", min: 5, max: 600, is_float: false }, tier: "primary", apply_mode: "restart_required", default_value: 120 },
+    { key: "runtime.data_dir", label: "Data directory", description: "Where souls, memory, and artifacts live.", section: "runtime", subsection: "Storage", kind: { type: "path" }, tier: "advanced", apply_mode: "restart_required" },
+    { key: "identity.linking_enabled", label: "Identity linking", description: "Link the same person across places.", section: "identity", subsection: "Identity Linking", kind: { type: "bool" }, tier: "primary", apply_mode: "live", default_value: true },
+  ],
+  exclusions: [{ key: "gateway.bind", reason: "Managed by the gateway service, not user settings." }],
+};
+
+export const mockRbac: RbacState = {
+  roles: ["owner", "member", "guest"],
+  domains: ["chat.converse", "memory.read", "memory.write", "workspace.read", "workspace.write", "plugin-workspace", "plugin-whatsapp"],
+  custom_patterns: ["notes.*"],
+  matrix: {
+    "chat.converse": { owner: "allow", member: "allow", guest: "fallback" },
+    "memory.write": { owner: "allow", member: "deny", guest: "deny" },
+    "workspace.write": { owner: "allow", member: "fallback", guest: "deny" },
+  },
+  actors: [
+    { id: "owner", kind: "user", roles: ["owner"] },
+    { id: "family", kind: "group", roles: ["member"] },
+  ],
+  places: [
+    { id: "web:home", roles: ["owner"] },
+    { id: "telegram:family", roles: ["member"] },
+  ],
+};
+
+const contrib = (id: string, plugin_id: string, title: string, entry?: string): PluginContribution =>
+  ({ id, plugin_id, title, entry });
+
+export const mockContributions: PluginContributions = {
+  sidebar_views: [contrib("ws-explorer", "plugin-workspace", "Workspace Explorer", "explorer.html")],
+  right_panels: [contrib("ws-preview", "plugin-workspace", "Workspace Preview", "preview.html")],
+  status_bar: [contrib("ws-status", "plugin-workspace", "Workspace · 3 files")],
+  settings_sections: [contrib("ws-settings", "plugin-workspace", "Workspace storage", "settings.html")],
+  commands: [contrib("ws-search", "plugin-workspace", "Workspace: Search files", "search-files")],
+};
+
+export const mockDoctor: Record<string, unknown> = {
+  overall: "healthy",
+  checks: [
+    { name: "Gateway", status: "ok", detail: "localhost socket reachable" },
+    { name: "Store", status: "ok", detail: "SQLite WAL, 128 events" },
+    { name: "Providers", status: "warn", detail: "1 of 26 providers configured" },
+  ],
+};
+
+export const mockUsage: Record<string, unknown> = {
+  window: "30d",
+  total_tokens: 128400,
+  total_cost_usd: 1.284,
+  by_model: [{ model: "meta/muse-ember-1.1:free", tokens: 128400, cost_usd: 0 }],
+};
+
+export const mockPeople: Record<string, unknown>[] = [
+  { id: "person-owner", name: "Owner", places: ["web:home", "telegram:dm"], linked: true },
+  { id: "person-family", name: "Family (Telegram)", places: ["telegram:family"], linked: false },
+];
+
+export const mockPromises: Record<string, unknown>[] = [
+  { id: "pr-1", text: "Send the project summary by Friday", status: "open", soul_id: "soul" },
+];
+
+export const mockActivity: Record<string, unknown>[] = [
+  { id: "ev-1", type: "chat.completed", summary: "Mono answered in Welcome", created_at: "2026-12-14T09:05:00Z" },
+  { id: "ev-2", type: "approval.decided", summary: "workspace.write approved (R2)", created_at: "2026-12-14T09:06:00Z" },
+];
+
+export const mockPolicy: Record<string, unknown> = {
+  engine: "cedar",
+  policy_count: 3,
+  policies: [
+    { id: "pol-owner", description: "Owner may run any capability.", effect: "permit" },
+    { id: "pol-guest", description: "Guests are read-only by default.", effect: "forbid" },
+  ],
+};
+
+/** In-memory mock backend for VITE_MOCK_API=1 standalone preview/tests. */
+let counter = 100;
+const nextId = (p: string) => `${p}-${++counter}`;
+
+export const mockSouls: Soul[] = [
+  { id: "soul", name: "Mono", instructions: "You are Mono, the default soul.", is_default: true, model: "meta/muse-ember-1.1:free", effort: "medium" },
+  { id: "sushi", name: "Sushi", instructions: "Thoughtful food companion.", is_default: false },
+];
+
+export const mockSessions: Session[] = [
+  { place: "cli:terminal", soul_id: "soul", title: "Welcome" },
+  { place: "web:sushi-1", soul_id: "sushi", title: "Dinner ideas" },
+];
+
+export const mockMessages: Record<string, UiMessage[]> = {
+  "cli:terminal": [
+    { id: "m1", role: "user", text: "Hello Mono" },
+    { id: "m2", role: "assistant", text: "Hello. How can I help today?", reasoning: "Greet the operator warmly." },
+  ],
+  "web:sushi-1": [{ id: "m3", role: "assistant", text: "Shall we plan dinner?" }],
+};
+
+export const mockProviders: ProviderInfo[] = [
+  "OpenRouter", "OpenAI", "Anthropic", "Google Gemini", "Groq", "Mistral", "Cohere",
+  "Together AI", "Fireworks AI", "DeepSeek", "xAI", "Perplexity", "Azure OpenAI",
+  "AWS Bedrock", "Vertex AI", "Ollama", "LM Studio", "Hugging Face", "Replicate",
+  "SiliconFlow", "Novita AI", "Cloudflare Workers AI", "GitHub Models", "NVIDIA NIM",
+  "Voyage AI", "Modal",
+].map((name, i) => ({
+  id: name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+  name,
+  configured: i === 0,
+  models: [{ id: "meta/muse-ember-1.1:free", name: "Muse Ember 1.1 (free)" }, { id: "default", name: "Default" }],
+}));
+
+export const mockPlugins: PluginInfo[] = [
+  { id: "plugin-workspace", name: "Workspace", status: "running", enabled: true, version: "0.1.0", config_toml: "# workspace\ndefault_quota_bytes = 524288000\n" },
+  { id: "plugin-whatsapp", name: "WhatsApp", status: "stopped", enabled: true, version: "0.1.0", config_toml: "# whatsapp\n" },
+];
+
+export const mockMarketplace: MarketplaceEntry[] = [
+  { id: "mono-telegram", name: "Telegram", description: "Telegram bridge", repo: "AMQStudio/mono-telegram" },
+  { id: "mono-web-search", name: "Web Search", description: "Search capability", repo: "AMQStudio/mono-web-search" },
+  { id: "mono-mcp-bridge", name: "MCP Bridge", description: "MCP client bridge", repo: "AMQStudio/mono-mcp-bridge" },
+];
+
+export const mockApprovals: Approval[] = [
+  {
+    id: "ap-1",
+    soul_id: "soul",
+    soul_name: "Mono",
+    action: "workspace.write",
+    summary: "Write notes.md",
+    human_prompt: "May I write the project summary to notes.md?",
+    risk_tier: "R2",
+    h_act: "H_act:workspace.write:notes.md",
+    payload: { path: "notes.md", content: "# Project summary\n\nMonoHarness approvals are now human-first." },
+    status: "pending",
+    created_at: "2026-12-14T09:00:00Z",
+  },
+];
+
+export const mockDelegations: Delegation[] = [
+  { id: "d1", from_soul: "Mono", to_soul: "Sushi", status: "completed", result_summary: "Suggested three dinner ideas.", created_at: "2026-12-14T09:00:00Z" },
+];
+
+export const mockArtifacts: Artifact[] = [
+  { id: "art-1", title: "Welcome page", kind: "html", content: "<!doctype html><html><body style=\"font-family:sans-serif;padding:24px\"><h1>Hello</h1><p>Artifact preview</p></body></html>", current_version: 1, versions: [{ version: 1, content: "<!doctype html><html><body><h1>v1</h1></body></html>" }, { version: 2, content: "<!doctype html><html><body style=\"font-family:sans-serif;padding:24px\"><h1>Hello</h1><p>Artifact preview</p></body></html>" }] },
+];
+
+export const mockConfig: Record<string, unknown> = {
+  theme: "system", locale: "auto", model: "meta/muse-ember-1.1:free", effort: "medium",
+  timezone: "Asia/Jakarta", hitl_r0: "allow", hitl_r1: "allow", hitl_r2: "ask", hitl_r3: "ask",
+  quiet_hours: "", chain_brake_max_depth: 3, memory_events: 128, memory_facts: 42,
+};
+
+export function mockStatus(): StatusResponse {
+  const needs = typeof localStorage !== "undefined" && localStorage.getItem("mono_mock_needs_setup") === "1";
+  return { version: "0.1.0", csrf_token: "mock-csrf", default_soul_id: "soul", needs_setup: needs, gateway_online: true, pending_approvals: mockApprovals.filter((a) => a.status === "pending").length };
+}
+
+export function mockUpload(file: File): AttachmentInfo {
+  return { handle: nextId("att"), filename: file.name, mime_type: file.type || "application/octet-stream", size_bytes: file.size, kind: file.type.startsWith("image/") ? "image" : "file" };
+}
+
+export async function* mockStreamChat(text: string, signal?: AbortSignal): AsyncGenerator<ChatEvent> {
+  const tick = () => new Promise<void>((r) => setTimeout(r, 5));
+  const wantsHtml = /html|artifact|page/i.test(text);
+  const wantsTool = /tool|receipt|run/i.test(text);
+  yield { type: "reasoning", text: "Thinking through the request step by step." };
+  await tick(); if (signal?.aborted) return;
+  if (wantsTool) {
+    yield { type: "tool_call", tool_call: { id: nextId("tc"), name: "workspace.read", args: { path: "notes.md" } } };
+    await tick(); if (signal?.aborted) return;
+    yield { type: "tool_result", tool_call: { id: "tc-last", name: "workspace.read", args: { path: "notes.md" }, result: "Read 3 lines from notes.md", status: "ok" } };
+  }
+  const body = wantsHtml
+    ? "Here is a small page you can open as an artifact:\n\n```html\n<!doctype html>\n<html><body style=\"font-family:sans-serif;padding:24px\"><h1>Hello from Mono</h1><p>Rendered safely in a sandbox.</p></body></html>\n```\n"
+    : `You said: ${text}\n\nThis is a **mock** streaming reply from the standalone frontend preview.`;
+  for (const chunk of body.match(/[\s\S]{1,24}/g) ?? []) {
+    yield { type: "delta", text: chunk };
+    await tick();
+    if (signal?.aborted) return;
+  }
+  yield { type: "done" };
+}

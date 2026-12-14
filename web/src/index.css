@@ -1,0 +1,155 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@font-face {
+  font-family: "Figtree";
+  src: url("/fonts/Figtree-Variable.ttf") format("truetype-variations");
+  font-weight: 300 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Figtree";
+  src: url("/fonts/Figtree-Italic-Variable.ttf") format("truetype-variations");
+  font-weight: 300 900;
+  font-style: italic;
+  font-display: swap;
+}
+
+:root {
+  --paper: #faf9f6;
+  --ivory: #e7e5dd;
+  --silver: #bbb8b0;
+  --graphite: #41413e;
+  --carbon: #111111;
+  --canvas: #faf9f6;
+  --surface: #ffffff;
+  --surface-2: #f1efe8;
+  --sidebar: #e7e5dd;
+  --fg: #111111;
+  --fg-2: #41413e;
+  --muted-fg: #6f6d66;
+  --border: #d8d5cc;
+  --border-strong: #bbb8b0;
+  --ring: #41413e;
+  --accent: #111111;
+  --accent-fg: #faf9f6;
+  --ok: #2f6b4f;
+  --warn: #8a6d1d;
+  --err: #9b3a32;
+  /* Warm terracotta accent (Continuum loader dot only; see DESIGN.md). */
+  --terra: #b06a4a;
+  color-scheme: light;
+}
+.dark {
+  --canvas: #111111;
+  --surface: #1a1a19;
+  --surface-2: #222220;
+  --sidebar: #1a1a19;
+  --fg: #faf9f6;
+  --fg-2: #d8d5cc;
+  --muted-fg: #a8a59c;
+  --border: #2e2e2b;
+  --border-strong: #41413e;
+  --ring: #e7e5dd;
+  --accent: #faf9f6;
+  --accent-fg: #111111;
+  --ok: #7fb99b;
+  --warn: #d9b45b;
+  --err: #e08a80;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-paper: var(--paper);
+  --color-ivory: var(--ivory);
+  --color-silver: var(--silver);
+  --color-graphite: var(--graphite);
+  --color-carbon: var(--carbon);
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-surface2: var(--surface-2);
+  --color-sidebar: var(--sidebar);
+  --color-fg: var(--fg);
+  --color-fg2: var(--fg-2);
+  --color-mutedfg: var(--muted-fg);
+  --color-border: var(--border);
+  --color-borderstrong: var(--border-strong);
+  --color-ring: var(--ring);
+  --color-accent: var(--accent);
+  --color-accentfg: var(--accent-fg);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-err: var(--err);
+  --color-terra: var(--terra);
+  --font-sans: "Figtree", ui-sans-system, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  /* Type scale (Claude.ai density): xs 13 / sm 14 / base 15 / lg 16 / xl 20 */
+  --text-xs: 0.8125rem;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.4286; /* 20px at 14px */
+  --text-base: 0.9375rem;
+  --text-base--line-height: 1.4667; /* 22px at 15px */
+  --text-lg: 1rem;
+  --text-xl: 1.25rem;
+  /* Crisp radii: controls 6-8px, cards 12px, sheets 16px+ */
+  --radius-sm: 6px;
+  --radius-md: 7px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  /* 60ms press feedback (transform/opacity only, GPU-composited) */
+  --duration-press: 60ms;
+}
+
+@layer base {
+  * { @apply border-border; }
+  html, body, #root { height: 100%; }
+  body { @apply bg-canvas text-fg font-sans text-sm antialiased; line-height: 20px; font-optical-sizing: auto; }
+  /* WCAG 2.2 AA focus visibility: every keyboard-focusable control gets a
+     clear 2px ring offset (components may add richer rings on top). */
+  :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 2px; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+  }
+  ::selection { background: var(--ivory); }
+  .dark ::selection { background: var(--graphite); }
+}
+
+/* Markdown prose (no typography plugin; brand-matched, readable column) */
+.md { @apply text-[15px] leading-[1.618] break-words; }
+.md p { @apply my-[13px] first:mt-0 last:mb-0; }
+.md ul { @apply my-3 list-disc pl-6 space-y-1; }
+.md ol { @apply my-3 list-decimal pl-6 space-y-1; }
+.md h1 { @apply text-xl font-semibold mt-5 mb-2; }
+.md h2 { @apply text-lg font-semibold mt-[21px] mb-2; }
+.md h3 { @apply text-base font-semibold mt-4 mb-1.5; }
+.md a { @apply underline underline-offset-2 decoration-silver; }
+.md blockquote { @apply border-l-2 border-silver pl-4 my-3 text-fg2 italic; }
+.md table { @apply my-3 w-full border-collapse text-sm; }
+.md th, .md td { @apply border border-border px-2.5 py-1.5 text-left; }
+.md th { @apply bg-surface2 font-medium; }
+.md code { @apply font-mono text-[0.85em] bg-surface2 border border-border rounded px-1 py-0.5; }
+.md pre { @apply font-mono text-[13px] leading-relaxed bg-carbon text-paper dark:bg-carbon border border-border rounded-xl p-4 overflow-x-auto my-3; }
+.md pre code { @apply bg-transparent border-0 p-0 text-inherit; }
+.md hr { @apply my-4 border-border; }
+.md img { @apply rounded-lg max-w-full; }
+
+.thin-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
+.thin-scroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
+.thin-scroll::-webkit-scrollbar-track { background: transparent; }
+.thin-scroll { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+
+/* 60ms press feedback for icon buttons & pills (see DESIGN.md). */
+.btn-press { transition: transform var(--duration-press) ease-out, background-color 120ms ease, color 120ms ease; }
+.btn-press:active { transform: scale(0.96); }
+@media (prefers-reduced-motion: reduce) { .btn-press:active { transform: none; } }
+
+/* Smooth theme switching (light <-> dark) without jank; motion transforms unaffected. */
+@media (prefers-reduced-motion: no-preference) {
+  body, aside, main, section, header, footer, [data-slot] {
+    transition-property: background-color, border-color, color, fill, stroke;
+    transition-duration: 0.25s;
+    transition-timing-function: ease;
+  }
+}

@@ -1,0 +1,236 @@
+export interface StatusResponse {
+  version: string;
+  csrf_token: string;
+  default_soul_id: string;
+  needs_setup: boolean;
+  gateway_online: boolean;
+  pending_approvals: number;
+}
+
+export interface SetupStatus {
+  needs_setup: boolean;
+}
+
+export interface Soul {
+  id: string;
+  name: string;
+  instructions: string;
+  bio?: string;
+  avatar_url?: string;
+  is_default: boolean;
+  model?: string;
+  effort?: string;
+  timezone?: string;
+  created_at?: string;
+}
+
+/** Built-in local owner auth (`GET /api/auth/state`). */
+export interface AuthState {
+  registered: boolean;
+  authenticated: boolean;
+  username?: string;
+  needs_setup?: boolean;
+}
+
+export interface AuthResult {
+  ok: boolean;
+  username?: string;
+  needs_setup?: boolean;
+  message?: string;
+}
+
+export interface Session {
+  place: string;
+  soul_id: string;
+  title: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ToolCallInfo {
+  id: string;
+  name: string;
+  args?: unknown;
+  result?: unknown;
+  is_error?: boolean;
+  status?: string;
+}
+
+export interface AttachmentInfo {
+  handle: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  kind: "image" | "file";
+  url?: string;
+}
+
+export interface UiMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  reasoning?: string;
+  tool_calls?: ToolCallInfo[];
+  attachments?: AttachmentInfo[];
+  artifact_ids?: string[];
+  /** Source domains backing this answer (grounding pills), when known. */
+  sources?: string[];
+  started_at?: string;
+  finished_at?: string;
+  duration_ms?: number;
+  created_at?: string;
+  pending?: boolean;
+}
+
+/** One row of `GET /api/config/schema` (mirrors gateway SettingDescriptor). */
+export interface SettingDescriptor {
+  key: string;
+  label: string;
+  description: string;
+  section: string;
+  subsection: string;
+  kind:
+    | { type: "bool" }
+    | { type: "enum"; options: { value: string; label: string; description?: string }[] }
+    | { type: "number"; min: number; max: number; is_float: boolean }
+    | { type: "text" }
+    | { type: "path"; must_exist?: boolean }
+    | { type: "list" }
+    | { type: "map" }
+    | { type: "secret"; env_hint?: string }
+    | string;
+  tier: "primary" | "advanced" | string;
+  apply_mode: "live" | "restart_required" | string;
+  default_value?: unknown;
+  optional?: boolean;
+  managed_by_view?: string;
+  security_sensitive?: boolean;
+}
+
+export interface ConfigSchema {
+  version?: number;
+  sections: { id: string; label: string; description?: string }[];
+  settings: SettingDescriptor[];
+  exclusions?: { key: string; reason: string }[];
+}
+
+/** RBAC matrix (`GET/PATCH /api/rbac`). Values: "allow" | "deny" | "fallback". */
+export interface RbacState {
+  roles: string[];
+  domains: string[];
+  custom_patterns: string[];
+  /** capability -> role -> decision */
+  matrix: Record<string, Record<string, string>>;
+  actors: { id: string; kind?: string; roles?: string[] }[];
+  places: { id: string; roles?: string[] }[];
+}
+
+/** VS Code-style plugin UI contributions (`GET /api/plugins/contributions`). */
+export interface PluginContribution {
+  id: string;
+  plugin_id: string;
+  plugin_name?: string;
+  title: string;
+  entry?: string;
+  icon?: string;
+}
+
+export interface PluginContributions {
+  sidebar_views: PluginContribution[];
+  right_panels: PluginContribution[];
+  status_bar: PluginContribution[];
+  settings_sections: PluginContribution[];
+  commands: PluginContribution[];
+}
+
+export type ResetMode = "soft" | "hard";
+
+export interface ArtifactVersion {
+  version: number;
+  content: string;
+  created_at?: string;
+}
+
+export interface Artifact {
+  id: string;
+  title: string;
+  kind: string; // html | markdown | code | svg | doc
+  content: string;
+  current_version: number;
+  versions?: ArtifactVersion[];
+  session_place?: string;
+  created_at?: string;
+}
+
+export interface ProviderInfo {
+  id: string;
+  name: string;
+  configured: boolean;
+  models?: ProviderModel[];
+  docs_url?: string;
+}
+
+export interface ProviderModel {
+  id: string;
+  name?: string;
+}
+
+export interface PluginInfo {
+  id: string;
+  name: string;
+  version?: string;
+  description?: string;
+  status: string; // running | stopped | error | ...
+  enabled: boolean;
+  config_toml?: string;
+}
+
+export interface MarketplaceEntry {
+  id: string;
+  name: string;
+  description?: string;
+  repo?: string;
+  installed?: boolean;
+  version?: string;
+}
+
+export interface Approval {
+  id: string;
+  soul_id?: string;
+  soul_name?: string;
+  action?: string;
+  summary?: string;
+  human_prompt?: string;
+  risk_tier?: string; // R0..R3
+  h_act?: string;
+  payload?: unknown;
+  status: string; // pending | approved | denied
+  created_at?: string;
+}
+
+export interface Delegation {
+  id: string;
+  from_soul: string;
+  to_soul: string;
+  status: string;
+  result_summary?: string;
+  created_at?: string;
+}
+
+export type ChatEvent =
+  | { type: "delta"; text: string }
+  | { type: "reasoning"; text: string }
+  | { type: "tool_call"; tool_call: ToolCallInfo }
+  | { type: "tool_result"; tool_call: ToolCallInfo }
+  | { type: "artifact"; artifact: Artifact }
+  | { type: "done" }
+  | { type: "error"; message: string };
+
+export interface GlobalEvent {
+  type: string;
+  [key: string]: unknown;
+}
+
+export type ThemeSetting = "light" | "dark" | "system";
+export type LocaleSetting = "auto" | "en" | "id";
+export type ResolvedLocale = "en" | "id";
