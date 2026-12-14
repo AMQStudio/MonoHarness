@@ -955,9 +955,6 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
         if pilot_items.is_none() {
             pilot_items = Some(2);
         }
-        if max_cost_usd.is_none() {
-            max_cost_usd = Some(0.25);
-        }
         if out_dir.is_none() {
             out_dir = Some(PathBuf::from(datasets::DEFAULT_RUNS_ROOT).join("smoke"));
         }
