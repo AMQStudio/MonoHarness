@@ -140,15 +140,21 @@ export function SetupWizard({ onComplete, onClose }: { onComplete?: () => void; 
   async function finish(skip = false) {
     setBusy(true);
     try {
-      await api.completeSetup({
-        locale: localeSetting,
-        theme,
-        provider_id: skip ? undefined : providerId || undefined,
-        api_key: skip ? undefined : apiKey.trim() || undefined,
-      });
+      if (skip) {
+        try { localStorage.setItem("mono_setup_skipped", "1"); } catch { /* noop */ }
+        await api.completeSetup({ locale: localeSetting, theme }).catch(() => undefined);
+      } else {
+        try { localStorage.removeItem("mono_setup_skipped"); } catch { /* noop */ }
+        await api.completeSetup({
+          locale: localeSetting,
+          theme,
+          provider_id: providerId || undefined,
+          api_key: apiKey.trim() || undefined,
+        });
+        toast("ok", t.saved);
+      }
       setNeedsSetup(false);
       setSetupWizardOpen(false);
-      toast("ok", t.saved);
       onClose?.();
       onComplete?.();
     } catch (e) {

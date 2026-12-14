@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect } from "react";
 import {
-  AuthGate, Chat, MonoClientProvider, Sidebar, Toasts,
+  AuthGate, BrandSymbol, Chat, MonoClientProvider, Sidebar, Toasts,
   type MonoKitComposition,
 } from "./kit";
 import { applyTheme, useStore } from "./store";
@@ -28,6 +28,7 @@ export default function App({
   settingsHeaderSlot,
 }: MonoKitComposition = {}) {
   const needsSetup = useStore((s) => s.needsSetup);
+  const bootReady = useStore((s) => s.bootReady);
   const setupWizardOpen = useStore((s) => s.setupWizardOpen);
   const setSetupWizardOpen = useStore((s) => s.setSetupWizardOpen);
   const theme = useStore((s) => s.theme);
@@ -63,6 +64,14 @@ export default function App({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [setQuickSearchOpen]);
+
+  if (!bootReady) {
+    return (
+      <div className="flex h-dvh w-full items-center justify-center bg-canvas text-fg" data-testid="boot-splash">
+        <BrandSymbol size={36} className="opacity-50 animate-pulse" />
+      </div>
+    );
+  }
 
   if (!hideAuthGate && auth && (!auth.registered || !auth.authenticated)) {
     return (
