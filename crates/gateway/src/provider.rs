@@ -365,12 +365,15 @@ pub async fn build_provider_from_config_async(
         })?
 }
 
-/// Provider and model name for the main `[model]` pair and for each `[model.purposes.*]`
-/// override. Built from config, swapped live into a [`LiveModel`] by `config.apply`.
+/// Provider and model name for the main `[model]` pair, each `[model.purposes.*]`
+/// override, and optional `[model.fallback]` targets. Built from config, swapped live into
+/// a [`LiveModel`] by `config.apply`.
 #[derive(Clone)]
 pub struct ModelRoutes {
     main: RouteSpec,
     purposes: HashMap<ModelPurpose, RouteSpec>,
+    fallback_targets: Vec<RouteSpec>,
+    fallback_policy: crate::config::ModelFallbackConfig,
 }
 
 /// Provider, model name and provider label (catalog id) of one route.
@@ -417,7 +420,28 @@ impl ModelRoutes {
                 label: main_label(config),
             },
             purposes,
+            fallback_targets: Vec::new(),
+            fallback_policy: config.model.fallback.clone(),
         }
+    }
+
+    /// Attaches ordered fallback `(provider_label, model, provider)` routes and policy.
+    #[must_use]
+    pub fn with_fallback(
+        mut self,
+        targets: Vec<(String, String, Arc<dyn ModelProvider>)>,
+        policy: crate::config::ModelFallbackConfig,
+    ) -> Self {
+        self.fallback_targets = targets
+            .into_iter()
+            .map(|(label, model, provider)| RouteSpec {
+                provider,
+                model,
+                label,
+            })
+            .collect();
+        self.fallback_policy = policy;
+        self
     }
 }
 
@@ -462,6 +486,29 @@ pub fn build_model_routes(
             },
         );
     }
+    for target in &config.model.fallback.targets {
+        let Some((prov_raw, model_raw)) = target.split_once(':') else {
+            continue;
+        };
+        let prov = prov_raw.trim();
+        let model = model_raw.trim();
+        if prov.is_empty() || model.is_empty() {
+            continue;
+        }
+        let provider = if prov == "scripted" {
+            Arc::new(ScriptedModelProvider::new()) as Arc<dyn ModelProvider>
+        } else {
+            let mut sub = config.clone();
+            sub.model.model = model.to_owned();
+            sub.model.provider_base_url = None;
+            build_catalog_provider(&sub, secrets, prov)?
+        };
+        routes.fallback_targets.push(RouteSpec {
+            provider,
+            model: model.to_owned(),
+            label: prov.to_owned(),
+        });
+    }
     Ok(routes)
 }
 
@@ -492,6 +539,8 @@ struct LiveRoutes {
     main: Route,
     soul_routes: std::collections::BTreeMap<String, LiveRoutes>,
     purposes: HashMap<ModelPurpose, Route>,
+    fallback_targets: Vec<Route>,
+    fallback_policy: crate::config::ModelFallbackConfig,
 }
 
 impl LiveRoutes {
@@ -505,11 +554,182 @@ impl LiveRoutes {
             main: wrap(r.main),
             purposes: r.purposes.into_iter().map(|(k, v)| (k, wrap(v))).collect(),
             soul_routes: std::collections::BTreeMap::new(),
+            fallback_targets: r.fallback_targets.into_iter().map(wrap).collect(),
+            fallback_policy: r.fallback_policy,
         }
     }
 
     fn route(&self, purpose: ModelPurpose) -> &Route {
         self.purposes.get(&purpose).unwrap_or(&self.main)
+    }
+}
+
+/// Circuit-breaker state for one `(provider_id, model_id)` endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CircuitState {
+    Closed,
+    Open { opened_at: Time },
+    HalfOpen,
+}
+
+/// Pre-call evaluation result from [`CircuitBreakerRegistry::before_call`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CircuitCheck {
+    Allowed,
+    HalfOpenProbe { transitioned: bool },
+    OpenBlocked,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CircuitEntry {
+    state: CircuitState,
+    consecutive_failures: u32,
+}
+
+/// Thread-safe circuit-breaker registry keyed by `(provider_id, model_id)`.
+#[derive(Debug, Clone, Default)]
+pub struct CircuitBreakerRegistry {
+    entries: Arc<Mutex<BTreeMap<(String, String), CircuitEntry>>>,
+}
+
+impl CircuitBreakerRegistry {
+    /// Creates an empty [`CircuitBreakerRegistry`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns `true` when `class` is a transient provider/transport failure eligible for
+    /// backoff retry, circuit breaking, and fallback (`RateLimit`, `Timeout`, `Server`).
+    /// Non-transient errors (`Authentication`, `InvalidOutput`) fail closed.
+    #[must_use]
+    pub const fn is_transient_failure(class: ProviderFailureClass) -> bool {
+        matches!(
+            class,
+            ProviderFailureClass::RateLimit
+                | ProviderFailureClass::Timeout
+                | ProviderFailureClass::Server
+        )
+    }
+
+    /// Computes bounded exponential backoff with deterministic `blake3` jitter.
+    #[must_use]
+    pub fn deterministic_backoff_ms(
+        backoff_base_ms: u64,
+        attempt: u32,
+        request_id: EventId,
+        target_index: usize,
+    ) -> u64 {
+        if backoff_base_ms == 0 {
+            return 0;
+        }
+        let mult = 1_u64.checked_shl(attempt.min(10)).unwrap_or(1024);
+        let exp = backoff_base_ms.saturating_mul(mult).min(30_000);
+        let jitter_bound = (backoff_base_ms / 4).max(1);
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&request_id.as_u64().to_le_bytes());
+        hasher.update(&attempt.to_le_bytes());
+        hasher.update(&(target_index as u64).to_le_bytes());
+        let hash = hasher.finalize();
+        let raw_jitter = u64::from_le_bytes(hash.as_bytes()[..8].try_into().expect("8 bytes"));
+        let jitter = raw_jitter % jitter_bound;
+        exp.saturating_add(jitter).min(30_000)
+    }
+
+    /// Current [`CircuitState`] for `(provider_id, model_id)` (`Closed` when unseen).
+    #[must_use]
+    pub fn state(&self, provider_id: &str, model_id: &str) -> CircuitState {
+        let guard = self.entries.lock_unpoisoned("circuit breaker lock");
+        guard
+            .get(&(provider_id.to_owned(), model_id.to_owned()))
+            .map_or(CircuitState::Closed, |e| e.state)
+    }
+
+    /// Snapshot of all tracked circuits keyed by `(provider_id, model_id)`.
+    #[must_use]
+    pub fn snapshot(&self) -> BTreeMap<(String, String), CircuitState> {
+        let guard = self.entries.lock_unpoisoned("circuit breaker lock");
+        guard.iter().map(|(k, v)| (k.clone(), v.state)).collect()
+    }
+
+    /// Resets a circuit back to `Closed` with zero failures.
+    pub fn reset(&self, provider_id: &str, model_id: &str) {
+        let mut guard = self.entries.lock_unpoisoned("circuit breaker lock");
+        guard.remove(&(provider_id.to_owned(), model_id.to_owned()));
+    }
+
+    /// Evaluates whether `(provider_id, model_id)` may be called at `now`, transitioning
+    /// `Open -> HalfOpen` once `cooldown_secs` has elapsed.
+    pub fn before_call(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        now: Time,
+        cooldown_secs: u64,
+    ) -> CircuitCheck {
+        let mut guard = self.entries.lock_unpoisoned("circuit breaker lock");
+        let key = (provider_id.to_owned(), model_id.to_owned());
+        let Some(entry) = guard.get_mut(&key) else {
+            return CircuitCheck::Allowed;
+        };
+        match entry.state {
+            CircuitState::Closed => CircuitCheck::Allowed,
+            CircuitState::HalfOpen => CircuitCheck::HalfOpenProbe {
+                transitioned: false,
+            },
+            CircuitState::Open { opened_at } => {
+                let cooldown_ms = cooldown_secs.saturating_mul(1_000);
+                if now.saturating_sub_ms(opened_at) >= cooldown_ms {
+                    entry.state = CircuitState::HalfOpen;
+                    CircuitCheck::HalfOpenProbe { transitioned: true }
+                } else {
+                    CircuitCheck::OpenBlocked
+                }
+            }
+        }
+    }
+
+    /// Records a successful call, closing the circuit and resetting `consecutive_failures`.
+    /// Returns `true` if the circuit recovered from `Open` or `HalfOpen` back to `Closed`.
+    pub fn record_success(&self, provider_id: &str, model_id: &str) -> bool {
+        let mut guard = self.entries.lock_unpoisoned("circuit breaker lock");
+        let key = (provider_id.to_owned(), model_id.to_owned());
+        let Some(entry) = guard.get_mut(&key) else {
+            return false;
+        };
+        let was_degraded = !matches!(entry.state, CircuitState::Closed);
+        entry.state = CircuitState::Closed;
+        entry.consecutive_failures = 0;
+        was_degraded
+    }
+
+    /// Records a transient failure (`RateLimit`, `Timeout`, `Server`), opening the circuit
+    /// when `HalfOpen` or when `consecutive_failures >= failure_threshold`.
+    /// Returns `true` when the call transitioned the circuit into `Open`.
+    pub fn record_transient_failure(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        now: Time,
+        failure_threshold: u32,
+    ) -> bool {
+        let mut guard = self.entries.lock_unpoisoned("circuit breaker lock");
+        let key = (provider_id.to_owned(), model_id.to_owned());
+        let entry = guard.entry(key).or_insert(CircuitEntry {
+            state: CircuitState::Closed,
+            consecutive_failures: 0,
+        });
+        entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+        let threshold = failure_threshold.max(1);
+        let should_open = matches!(entry.state, CircuitState::HalfOpen)
+            || entry.consecutive_failures >= threshold;
+        if should_open {
+            let newly_opened = !matches!(entry.state, CircuitState::Open { .. });
+            entry.state = CircuitState::Open { opened_at: now };
+            newly_opened
+        } else {
+            false
+        }
     }
 }
 
@@ -1107,6 +1327,7 @@ pub struct GatewayModelExecutor {
     user_memory_root: Option<std::path::PathBuf>,
     plugin_supervisor: Arc<RwLock<Option<crate::supervisor::PluginSupervisor>>>,
     last_wake_stats: Arc<Mutex<Option<LastWakeContextStats>>>,
+    circuit_breakers: CircuitBreakerRegistry,
 }
 
 impl GatewayModelExecutor {
@@ -1163,6 +1384,7 @@ impl GatewayModelExecutor {
             user_memory_root: None,
             plugin_supervisor: Arc::new(RwLock::new(None)),
             last_wake_stats: Arc::new(Mutex::new(None)),
+            circuit_breakers: CircuitBreakerRegistry::new(),
         }
     }
 
@@ -1245,6 +1467,12 @@ impl GatewayModelExecutor {
     #[must_use]
     pub fn live_model(&self) -> &LiveModel {
         &self.live
+    }
+
+    /// Returns the shared [`CircuitBreakerRegistry`] tracking per-`(provider, model)` circuits.
+    #[must_use]
+    pub fn circuit_breakers(&self) -> &CircuitBreakerRegistry {
+        &self.circuit_breakers
     }
 
     /// Returns the registry of in-flight model calls (used by `turn.cancel`).
@@ -1716,9 +1944,13 @@ impl GatewayModelExecutor {
         let model = req.model.clone();
         let timeout_ms = req.timeout_ms.max(1);
         let routes = self.live.snapshot();
-        let route = match soul_id.as_deref() {
+        let (route, fallback_targets, fallback_policy) = match soul_id.as_deref() {
             Some(s) if s != crate::souls::DEFAULT_SOUL_ID => match routes.soul_routes.get(s) {
-                Some(lr) => lr.route(purpose),
+                Some(lr) => (
+                    lr.route(purpose).clone(),
+                    lr.fallback_targets.clone(),
+                    lr.fallback_policy.clone(),
+                ),
                 None => {
                     self.diagnostics.log(
                         self.clock.now(),
@@ -1734,7 +1966,11 @@ impl GatewayModelExecutor {
                     });
                 }
             },
-            _ => routes.route(purpose),
+            _ => (
+                routes.route(purpose).clone(),
+                routes.fallback_targets.clone(),
+                routes.fallback_policy.clone(),
+            ),
         };
         let provider_ref = route
             .provider
@@ -1743,7 +1979,6 @@ impl GatewayModelExecutor {
             .as_ref()
             .expect("provider present before drop");
         let provider_name = provider_ref.provider_name().to_owned();
-        let route_label = route.label.clone();
         let started_at = self.clock.now();
 
         let wait_place = self
@@ -1761,18 +1996,13 @@ impl GatewayModelExecutor {
         );
 
         let (call, _in_flight_guard) = self.turns.register(request_id, purpose, soul_id.clone());
-        let (res_tx, mut res_rx) = tokio::sync::oneshot::channel::<(
-            Option<String>,
-            Result<ModelCallSuccess, ModelCallFailure>,
-        )>();
-        let provider = Arc::clone(provider_ref);
+        let (res_tx, mut res_rx) = tokio::sync::oneshot::channel::<WorkerOutcome>();
         let call_for_worker = Arc::clone(&call);
         let diagnostics = self.diagnostics.clone();
         let clock = Arc::clone(&self.clock);
         let budget_for_worker = self.budget.clone();
         let usage_tx_for_worker = self.usage_tx.clone();
-        let route_label_for_worker = route_label.clone();
-        let model_for_worker = model.clone();
+        let circuit_breakers = self.circuit_breakers.clone();
         // The blocking HTTP call cannot be interrupted; on cancel/timeout it is abandoned and
         // finishes on its own thread, where losing the claim means its result is dropped.
         let preview = (purpose == ModelPurpose::Reason
@@ -1780,119 +2010,66 @@ impl GatewayModelExecutor {
             && self.preview.is_active())
         .then(|| self.preview.clone());
         let soul_id_for_worker = soul_id.clone();
+        let model_for_worker = model.clone();
         let _detached = tokio::task::spawn_blocking(move || {
             let wall_start = std::time::Instant::now();
-            let attempt1 = match &preview {
-                Some(hub) => {
-                    let id = call_for_worker.request_id.as_u64();
-                    let mut extractor = crate::preview::DraftExtractor::new(hub.place());
-                    let call = Arc::clone(&call_for_worker);
-                    let mut sink = |delta: &str| {
-                        // A call the owner already cancelled (or that timed out) shows nothing more.
-                        if call.is_claimed() {
-                            return;
-                        }
-                        if let Some(text) = extractor.push(delta) {
-                            hub.publish(&crate::preview::PreviewEvent::Draft {
-                                request_id: id,
-                                text,
-                            });
-                        }
-                    };
-                    provider.invoke_streaming(&req, &mut sink)
-                }
-                None => provider.invoke(&req),
+            let meter = AttemptMeterCtx {
+                purpose,
+                clock: &clock,
+                budget: &budget_for_worker,
+                usage_tx: usage_tx_for_worker.as_ref(),
+                soul_id: soul_id_for_worker.as_deref(),
+                diagnostics: &diagnostics,
             };
-            let (first_failure_reason, outcome) = match attempt1 {
-                Err(first_err)
-                    if matches!(purpose, ModelPurpose::Reason | ModelPurpose::Consolidate)
-                        && first_err.class == ProviderFailureClass::InvalidOutput
-                        && first_err.failed_wake.is_some()
-                        && !call_for_worker.is_claimed() =>
-                {
-                    let elapsed_ms = wall_start.elapsed().as_millis() as u64;
-                    let remaining_ms = timeout_ms.saturating_sub(elapsed_ms);
-                    if remaining_ms > 500
-                        && let Some(fw) = first_err.failed_wake.as_deref()
-                    {
-                        // Meter attempt #1 immediately so spent tokens are preserved even if
-                        // repair attempt #2 later times out or is cancelled.
-                        let attempt1_now = clock.now();
-                        let _ = budget_for_worker.record_call(
-                            attempt1_now,
-                            purpose,
-                            &route_label_for_worker,
-                            &model_for_worker,
-                            first_err.record.usage,
-                        );
-                        emit_persisted_usage(
-                            usage_tx_for_worker.as_ref(),
-                            soul_id_for_worker.as_deref(),
-                            attempt1_now,
-                            purpose,
-                            &route_label_for_worker,
-                            &model_for_worker,
-                            first_err.record.usage,
-                        );
-                        let mut record = *first_err.record.clone();
-                        record.model = diagnostics.redact(&record.model);
-                        diagnostics.record_model_call(record);
-                        let redacted_reason = diagnostics.redact(&first_err.to_string());
 
-                        let repair_req = build_repair_request(&req, &first_err, fw, remaining_ms);
-                        let attempt2 =
-                            reject_plain_text_fallback(provider.invoke(&repair_req), purpose);
-                        (Some(redacted_reason), attempt2)
-                    } else {
-                        (None, Err(first_err))
-                    }
+            let worker_outcome = if fallback_targets.is_empty() {
+                let provider = Arc::clone(
+                    route
+                        .provider
+                        .0
+                        .0
+                        .as_ref()
+                        .expect("provider present before drop"),
+                );
+                let (repair_reason, outcome) = invoke_target_with_repair(
+                    &provider,
+                    &req,
+                    preview.as_ref(),
+                    &call_for_worker,
+                    wall_start,
+                    timeout_ms,
+                    &meter,
+                    &route.label,
+                    &model_for_worker,
+                );
+                WorkerOutcome {
+                    used_provider_label: route.label,
+                    used_model: model_for_worker,
+                    first_failure_reason: repair_reason,
+                    result: outcome,
                 }
-                Ok(first_ok)
-                    if matches!(purpose, ModelPurpose::Reason | ModelPurpose::Consolidate)
-                        && matches!(&first_ok.output, ModelOutput::ThoughtActs(p) if p.fallback_plain_text)
-                        && !call_for_worker.is_claimed() =>
-                {
-                    let first_err = plain_text_fallback_failure(first_ok);
-                    let elapsed_ms = wall_start.elapsed().as_millis() as u64;
-                    let remaining_ms = timeout_ms.saturating_sub(elapsed_ms);
-                    if remaining_ms > 500
-                        && let Some(fw) = first_err.failed_wake.as_deref()
-                    {
-                        let attempt1_now = clock.now();
-                        let _ = budget_for_worker.record_call(
-                            attempt1_now,
-                            purpose,
-                            &route_label_for_worker,
-                            &model_for_worker,
-                            first_err.record.usage,
-                        );
-                        emit_persisted_usage(
-                            usage_tx_for_worker.as_ref(),
-                            soul_id_for_worker.as_deref(),
-                            attempt1_now,
-                            purpose,
-                            &route_label_for_worker,
-                            &model_for_worker,
-                            first_err.record.usage,
-                        );
-                        let mut record = *first_err.record.clone();
-                        record.model = diagnostics.redact(&record.model);
-                        diagnostics.record_model_call(record);
-                        let redacted_reason = diagnostics.redact(&first_err.to_string());
-
-                        let repair_req = build_repair_request(&req, &first_err, fw, remaining_ms);
-                        let attempt2 =
-                            reject_plain_text_fallback(provider.invoke(&repair_req), purpose);
-                        (Some(redacted_reason), attempt2)
-                    } else {
-                        (None, Err(first_err))
-                    }
+            } else {
+                let mut candidates = Vec::with_capacity(1 + fallback_targets.len());
+                candidates.push((route.clone(), true));
+                for fb in fallback_targets {
+                    candidates.push((fb, false));
                 }
-                other => (None, other),
+                execute_with_failover(
+                    &candidates,
+                    &fallback_policy,
+                    &circuit_breakers,
+                    &req,
+                    preview.as_ref(),
+                    &call_for_worker,
+                    wall_start,
+                    timeout_ms,
+                    &meter,
+                )
             };
+
             let won = call_for_worker.try_claim();
             if let Some(hub) = &preview {
-                let end = match (&outcome, won) {
+                let end = match (&worker_outcome.result, won) {
                     (_, false) => crate::preview::PreviewEnd::Cancelled,
                     (Ok(_), true) => crate::preview::PreviewEnd::Completed,
                     (Err(_), true) => crate::preview::PreviewEnd::Failed,
@@ -1903,17 +2080,17 @@ impl GatewayModelExecutor {
                 });
             }
             if won {
-                let _ = res_tx.send((first_failure_reason, outcome));
+                let _ = res_tx.send(worker_outcome);
             } else {
                 // Account for any upstream tokens already spent before timeout/cancel.
                 let late_now = clock.now();
-                match &outcome {
+                match &worker_outcome.result {
                     Ok(success) => {
                         let _ = budget_for_worker.record_call(
                             late_now,
                             purpose,
-                            &route_label_for_worker,
-                            &model_for_worker,
+                            &worker_outcome.used_provider_label,
+                            &worker_outcome.used_model,
                             success.record.usage,
                         );
                         emit_persisted_usage(
@@ -1921,8 +2098,8 @@ impl GatewayModelExecutor {
                             soul_id_for_worker.as_deref(),
                             late_now,
                             purpose,
-                            &route_label_for_worker,
-                            &model_for_worker,
+                            &worker_outcome.used_provider_label,
+                            &worker_outcome.used_model,
                             success.record.usage,
                         );
                     }
@@ -1930,8 +2107,8 @@ impl GatewayModelExecutor {
                         let _ = budget_for_worker.record_call(
                             late_now,
                             purpose,
-                            &route_label_for_worker,
-                            &model_for_worker,
+                            &worker_outcome.used_provider_label,
+                            &worker_outcome.used_model,
                             failure.record.usage,
                         );
                         emit_persisted_usage(
@@ -1939,8 +2116,8 @@ impl GatewayModelExecutor {
                             soul_id_for_worker.as_deref(),
                             late_now,
                             purpose,
-                            &route_label_for_worker,
-                            &model_for_worker,
+                            &worker_outcome.used_provider_label,
+                            &worker_outcome.used_model,
                             failure.record.usage,
                         );
                     }
@@ -2011,8 +2188,10 @@ impl GatewayModelExecutor {
                     reason: self.diagnostics.redact(&msg),
                 })
             }
-            Ok((first_failure_reason, final_outcome)) => {
-                if let Some(redacted_reason) = first_failure_reason {
+            Ok(worker_outcome) => {
+                let used_label = worker_outcome.used_provider_label;
+                let used_model = worker_outcome.used_model;
+                if let Some(redacted_reason) = worker_outcome.first_failure_reason {
                     self.diagnostics.log(
                         self.clock.now(),
                         LogLevel::Warn,
@@ -2020,15 +2199,15 @@ impl GatewayModelExecutor {
                         &format!("schema repair retry after invalid output: {redacted_reason}"),
                     );
                 }
-                match final_outcome {
+                match worker_outcome.result {
                     Ok(success) => {
                         let now = self.clock.now();
                         let tokens = success.record.usage.map_or(0, |u| u.total_tokens);
                         let (_used, _limit) = self.budget.record_call(
                             now,
                             purpose,
-                            &route_label,
-                            &model,
+                            &used_label,
+                            &used_model,
                             success.record.usage,
                         );
                         emit_persisted_usage(
@@ -2036,8 +2215,8 @@ impl GatewayModelExecutor {
                             soul_id.as_deref(),
                             now,
                             purpose,
-                            &route_label,
-                            &model,
+                            &used_label,
+                            &used_model,
                             success.record.usage,
                         );
                         self.diagnostics.record_model_call(success.record.clone());
@@ -2047,8 +2226,8 @@ impl GatewayModelExecutor {
                             "gateway.model",
                             &format!(
                                 "model call ok provider={} model={} purpose={:?} tokens={} cached={:?} latency_ms={}",
-                                success.record.provider,
-                                success.record.model,
+                                used_label,
+                                used_model,
                                 success.record.purpose,
                                 tokens,
                                 success.record.usage.and_then(|u| u.cached_tokens),
@@ -2072,8 +2251,8 @@ impl GatewayModelExecutor {
                             let _ = self.budget.record_call(
                                 now,
                                 purpose,
-                                &route_label,
-                                &model,
+                                &used_label,
+                                &used_model,
                                 failure.record.usage,
                             );
                             emit_persisted_usage(
@@ -2081,8 +2260,8 @@ impl GatewayModelExecutor {
                                 soul_id.as_deref(),
                                 now,
                                 purpose,
-                                &route_label,
-                                &model,
+                                &used_label,
+                                &used_model,
                                 failure.record.usage,
                             );
                         }
@@ -2143,6 +2322,337 @@ impl GatewayModelExecutor {
     pub fn budget(&self) -> &DailyBudgetTracker {
         &self.budget
     }
+}
+
+struct WorkerOutcome {
+    used_provider_label: String,
+    used_model: String,
+    first_failure_reason: Option<String>,
+    result: Result<ModelCallSuccess, ModelCallFailure>,
+}
+
+struct AttemptMeterCtx<'a> {
+    purpose: ModelPurpose,
+    clock: &'a Arc<dyn Clock>,
+    budget: &'a DailyBudgetTracker,
+    usage_tx: Option<&'a UsageSink>,
+    soul_id: Option<&'a str>,
+    diagnostics: &'a DiagnosticSink,
+}
+
+fn meter_failed_repair_attempt(
+    meter: &AttemptMeterCtx<'_>,
+    route_label: &str,
+    model: &str,
+    first_err: &ModelCallFailure,
+) -> String {
+    let attempt1_now = meter.clock.now();
+    let _ = meter.budget.record_call(
+        attempt1_now,
+        meter.purpose,
+        route_label,
+        model,
+        first_err.record.usage,
+    );
+    emit_persisted_usage(
+        meter.usage_tx,
+        meter.soul_id,
+        attempt1_now,
+        meter.purpose,
+        route_label,
+        model,
+        first_err.record.usage,
+    );
+    let mut record = *first_err.record.clone();
+    record.model = meter.diagnostics.redact(&record.model);
+    meter.diagnostics.record_model_call(record);
+    meter.diagnostics.redact(&first_err.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn invoke_target_with_repair(
+    provider: &Arc<dyn ModelProvider>,
+    req: &monoharness_reason::ModelRequest,
+    preview: Option<&crate::preview::PreviewHub>,
+    call_for_worker: &Arc<InFlightCall>,
+    wall_start: std::time::Instant,
+    timeout_ms: u64,
+    meter: &AttemptMeterCtx<'_>,
+    route_label: &str,
+    model: &str,
+) -> (Option<String>, Result<ModelCallSuccess, ModelCallFailure>) {
+    let attempt1 = match preview {
+        Some(hub) => {
+            let id = call_for_worker.request_id.as_u64();
+            let mut extractor = crate::preview::DraftExtractor::new(hub.place());
+            let call = Arc::clone(call_for_worker);
+            let mut sink = |delta: &str| {
+                // A call the owner already cancelled (or that timed out) shows nothing more.
+                if call.is_claimed() {
+                    return;
+                }
+                if let Some(text) = extractor.push(delta) {
+                    hub.publish(&crate::preview::PreviewEvent::Draft {
+                        request_id: id,
+                        text,
+                    });
+                }
+            };
+            provider.invoke_streaming(req, &mut sink)
+        }
+        None => provider.invoke(req),
+    };
+
+    let purpose = meter.purpose;
+    match attempt1 {
+        Err(first_err)
+            if matches!(purpose, ModelPurpose::Reason | ModelPurpose::Consolidate)
+                && first_err.class == ProviderFailureClass::InvalidOutput
+                && first_err.failed_wake.is_some()
+                && !call_for_worker.is_claimed() =>
+        {
+            let elapsed_ms = wall_start.elapsed().as_millis() as u64;
+            let remaining_ms = timeout_ms.saturating_sub(elapsed_ms);
+            if remaining_ms > 500
+                && let Some(fw) = first_err.failed_wake.as_deref()
+            {
+                let redacted_reason =
+                    meter_failed_repair_attempt(meter, route_label, model, &first_err);
+                let repair_req = build_repair_request(req, &first_err, fw, remaining_ms);
+                let attempt2 = reject_plain_text_fallback(provider.invoke(&repair_req), purpose);
+                (Some(redacted_reason), attempt2)
+            } else {
+                (None, Err(first_err))
+            }
+        }
+        Ok(first_ok)
+            if matches!(purpose, ModelPurpose::Reason | ModelPurpose::Consolidate)
+                && matches!(&first_ok.output, ModelOutput::ThoughtActs(p) if p.fallback_plain_text)
+                && !call_for_worker.is_claimed() =>
+        {
+            let first_err = plain_text_fallback_failure(first_ok);
+            let elapsed_ms = wall_start.elapsed().as_millis() as u64;
+            let remaining_ms = timeout_ms.saturating_sub(elapsed_ms);
+            if remaining_ms > 500
+                && let Some(fw) = first_err.failed_wake.as_deref()
+            {
+                let redacted_reason =
+                    meter_failed_repair_attempt(meter, route_label, model, &first_err);
+                let repair_req = build_repair_request(req, &first_err, fw, remaining_ms);
+                let attempt2 = reject_plain_text_fallback(provider.invoke(&repair_req), purpose);
+                (Some(redacted_reason), attempt2)
+            } else {
+                (None, Err(first_err))
+            }
+        }
+        other => (None, other),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_with_failover(
+    candidates: &[(Route, bool)],
+    policy: &crate::config::ModelFallbackConfig,
+    circuit_breakers: &CircuitBreakerRegistry,
+    req: &monoharness_reason::ModelRequest,
+    preview: Option<&crate::preview::PreviewHub>,
+    call_for_worker: &Arc<InFlightCall>,
+    wall_start: std::time::Instant,
+    timeout_ms: u64,
+    meter: &AttemptMeterCtx<'_>,
+) -> WorkerOutcome {
+    let mut last_failure: Option<WorkerOutcome> = None;
+
+    for (target_idx, (cand_route, is_primary)) in candidates.iter().enumerate() {
+        if call_for_worker.is_claimed() {
+            break;
+        }
+        match circuit_breakers.before_call(
+            &cand_route.label,
+            &cand_route.model,
+            meter.clock.now(),
+            policy.cooldown_secs,
+        ) {
+            CircuitCheck::OpenBlocked => {
+                meter.diagnostics.log(
+                    meter.clock.now(),
+                    LogLevel::Warn,
+                    "gateway.circuit_breaker",
+                    &format!(
+                        "skipping open circuit provider={} model={} request={}",
+                        cand_route.label, cand_route.model, req.request_id
+                    ),
+                );
+                continue;
+            }
+            CircuitCheck::HalfOpenProbe { transitioned } => {
+                if transitioned {
+                    meter.diagnostics.log(
+                        meter.clock.now(),
+                        LogLevel::Info,
+                        "gateway.circuit_breaker",
+                        &format!(
+                            "probing half-open circuit provider={} model={} request={}",
+                            cand_route.label, cand_route.model, req.request_id
+                        ),
+                    );
+                }
+            }
+            CircuitCheck::Allowed => {}
+        }
+
+        if !is_primary {
+            meter.diagnostics.log(
+                meter.clock.now(),
+                LogLevel::Warn,
+                "gateway.circuit_breaker",
+                &format!(
+                    "failing over request {} to fallback provider={} model={}",
+                    req.request_id, cand_route.label, cand_route.model
+                ),
+            );
+        }
+
+        let provider = Arc::clone(
+            cand_route
+                .provider
+                .0
+                .0
+                .as_ref()
+                .expect("provider present before drop"),
+        );
+
+        for attempt in 0..=policy.max_retries {
+            if call_for_worker.is_claimed() {
+                break;
+            }
+            let elapsed_ms = wall_start.elapsed().as_millis() as u64;
+            let remaining_ms = timeout_ms.saturating_sub(elapsed_ms).max(1);
+            let mut cand_req = req.clone();
+            cand_req.model = cand_route.model.clone();
+            cand_req.timeout_ms = remaining_ms;
+            let use_preview = if *is_primary && attempt == 0 {
+                preview
+            } else {
+                None
+            };
+
+            let (repair_reason, outcome) = invoke_target_with_repair(
+                &provider,
+                &cand_req,
+                use_preview,
+                call_for_worker,
+                wall_start,
+                timeout_ms,
+                meter,
+                &cand_route.label,
+                &cand_route.model,
+            );
+
+            match outcome {
+                Ok(success) => {
+                    if circuit_breakers.record_success(&cand_route.label, &cand_route.model) {
+                        meter.diagnostics.log(
+                            meter.clock.now(),
+                            LogLevel::Info,
+                            "gateway.circuit_breaker",
+                            &format!(
+                                "circuit closed after probe success provider={} model={}",
+                                cand_route.label, cand_route.model
+                            ),
+                        );
+                    }
+                    return WorkerOutcome {
+                        used_provider_label: cand_route.label.clone(),
+                        used_model: cand_route.model.clone(),
+                        first_failure_reason: repair_reason,
+                        result: Ok(success),
+                    };
+                }
+                Err(failure) => {
+                    if !CircuitBreakerRegistry::is_transient_failure(failure.class) {
+                        return WorkerOutcome {
+                            used_provider_label: cand_route.label.clone(),
+                            used_model: cand_route.model.clone(),
+                            first_failure_reason: repair_reason,
+                            result: Err(failure),
+                        };
+                    }
+                    let opened = circuit_breakers.record_transient_failure(
+                        &cand_route.label,
+                        &cand_route.model,
+                        meter.clock.now(),
+                        policy.failure_threshold,
+                    );
+                    if opened {
+                        meter.diagnostics.log(
+                            meter.clock.now(),
+                            LogLevel::Warn,
+                            "gateway.circuit_breaker",
+                            &format!(
+                                "circuit opened provider={} model={} class={} threshold={}",
+                                cand_route.label,
+                                cand_route.model,
+                                failure.class,
+                                policy.failure_threshold
+                            ),
+                        );
+                    }
+                    last_failure = Some(WorkerOutcome {
+                        used_provider_label: cand_route.label.clone(),
+                        used_model: cand_route.model.clone(),
+                        first_failure_reason: repair_reason,
+                        result: Err(failure),
+                    });
+                    if opened {
+                        break;
+                    }
+                    if attempt < policy.max_retries && !call_for_worker.is_claimed() {
+                        let elapsed_after = wall_start.elapsed().as_millis() as u64;
+                        let rem = timeout_ms.saturating_sub(elapsed_after);
+                        let delay_ms = CircuitBreakerRegistry::deterministic_backoff_ms(
+                            policy.backoff_base_ms,
+                            attempt,
+                            req.request_id,
+                            target_idx,
+                        )
+                        .min(rem.saturating_sub(25));
+                        if delay_ms > 0 {
+                            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    last_failure.unwrap_or_else(|| {
+        let (primary_route, _) = &candidates[0];
+        let msg = "all configured model provider circuits are open".to_owned();
+        let record = ModelCallRecord {
+            request_id: req.request_id,
+            purpose: meter.purpose,
+            provider: primary_route.label.clone(),
+            model: primary_route.model.clone(),
+            usage: None,
+            latency_ms: wall_start.elapsed().as_millis() as u64,
+            outcome: CallOutcome::Failed(ProviderFailureClass::Server),
+            strict_schema: true,
+        };
+        WorkerOutcome {
+            used_provider_label: primary_route.label.clone(),
+            used_model: primary_route.model.clone(),
+            first_failure_reason: None,
+            result: Err(ModelCallFailure {
+                class: ProviderFailureClass::Server,
+                status_code: None,
+                detail: msg,
+                failed_wake: None,
+                record: Box::new(record),
+                raw_text: None,
+            }),
+        }
+    })
 }
 
 fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
@@ -2288,5 +2798,371 @@ mod tests {
                 .model,
             "vendor-a/model-gamma"
         );
+    }
+
+    struct CountingTestProvider {
+        name: String,
+        calls: Arc<Mutex<Vec<String>>>,
+        outcomes: Mutex<std::collections::VecDeque<Result<ModelCallSuccess, ModelCallFailure>>>,
+    }
+
+    impl CountingTestProvider {
+        fn new(
+            name: &str,
+            outcomes: impl IntoIterator<Item = Result<ModelCallSuccess, ModelCallFailure>>,
+        ) -> Self {
+            Self {
+                name: name.to_owned(),
+                calls: Arc::new(Mutex::new(Vec::new())),
+                outcomes: Mutex::new(outcomes.into_iter().collect()),
+            }
+        }
+
+        fn call_models(&self) -> Vec<String> {
+            self.calls.lock_unpoisoned("test provider calls").clone()
+        }
+    }
+
+    impl ModelProvider for CountingTestProvider {
+        fn provider_name(&self) -> &str {
+            &self.name
+        }
+
+        fn invoke(
+            &self,
+            request: &monoharness_reason::ModelRequest,
+        ) -> Result<ModelCallSuccess, ModelCallFailure> {
+            self.calls
+                .lock_unpoisoned("test provider calls")
+                .push(request.model.clone());
+            self.outcomes
+                .lock_unpoisoned("test provider outcomes")
+                .pop_front()
+                .expect("scripted outcome available")
+        }
+    }
+
+    fn ok_outcome(
+        provider: &str,
+        model: &str,
+        total_tokens: u64,
+    ) -> Result<ModelCallSuccess, ModelCallFailure> {
+        let usage = monoharness_reason::TokenUsage {
+            input_tokens: total_tokens / 2,
+            output_tokens: total_tokens - total_tokens / 2,
+            cached_tokens: None,
+            reasoning_tokens: None,
+            total_tokens,
+        };
+        Ok(ModelCallSuccess {
+            output: ModelOutput::ThoughtActs(monoharness_reason::ParsedModelActs {
+                protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
+                acts: Vec::new(),
+                rubrics: Vec::new(),
+                fallback_plain_text: false,
+            }),
+            record: ModelCallRecord {
+                request_id: EventId::new(1),
+                purpose: ModelPurpose::Reason,
+                provider: provider.to_owned(),
+                model: model.to_owned(),
+                usage: Some(usage),
+                latency_ms: 5,
+                outcome: CallOutcome::Success,
+                strict_schema: true,
+            },
+            raw_text: "{\"acts\":[]}".to_owned(),
+        })
+    }
+
+    fn err_outcome(
+        provider: &str,
+        model: &str,
+        class: ProviderFailureClass,
+        detail: &str,
+    ) -> Result<ModelCallSuccess, ModelCallFailure> {
+        Err(ModelCallFailure {
+            class,
+            status_code: match class {
+                ProviderFailureClass::Authentication => Some(401),
+                ProviderFailureClass::RateLimit => Some(429),
+                ProviderFailureClass::Timeout => Some(504),
+                ProviderFailureClass::Server => Some(503),
+                ProviderFailureClass::InvalidOutput => Some(400),
+            },
+            detail: detail.to_owned(),
+            failed_wake: None,
+            record: Box::new(ModelCallRecord {
+                request_id: EventId::new(1),
+                purpose: ModelPurpose::Reason,
+                provider: provider.to_owned(),
+                model: model.to_owned(),
+                usage: None,
+                latency_ms: 5,
+                outcome: CallOutcome::Failed(class),
+                strict_schema: true,
+            }),
+            raw_text: None,
+        })
+    }
+
+    fn sample_request(id: u64, model: &str) -> monoharness_reason::ModelRequest {
+        monoharness_reason::ModelRequest::text(
+            EventId::new(id),
+            ModelPurpose::Reason,
+            model,
+            "system prompt",
+            "user prompt",
+        )
+    }
+
+    #[tokio::test]
+    async fn circuit_breaker_opens_on_transient_failures_fails_over_and_recovers_via_half_open() {
+        let clock = Arc::new(crate::clock::VirtualClock::new(Time::from_millis(10_000)));
+        let diagnostics = DiagnosticSink::new(&ProviderSecrets::default());
+        let budget = DailyBudgetTracker::new(clock.now(), 100_000);
+        let (usage_tx, mut usage_rx) = mpsc::channel(16);
+
+        let primary = Arc::new(CountingTestProvider::new(
+            "openai",
+            [
+                err_outcome("openai", "gpt-4o", ProviderFailureClass::RateLimit, "429"),
+                err_outcome("openai", "gpt-4o", ProviderFailureClass::Server, "503"),
+                ok_outcome("openai", "gpt-4o", 40),
+            ],
+        ));
+        let fallback = Arc::new(CountingTestProvider::new(
+            "anthropic",
+            [
+                ok_outcome("anthropic", "claude-sonnet-4-6", 80),
+                ok_outcome("anthropic", "claude-sonnet-4-6", 60),
+            ],
+        ));
+
+        let mut cfg = GatewayConfig::default();
+        cfg.model.catalog_provider = Some("openai".to_owned());
+        cfg.model.model = "gpt-4o".to_owned();
+        cfg.model.fallback = crate::config::ModelFallbackConfig {
+            targets: vec!["anthropic:claude-sonnet-4-6".to_owned()],
+            failure_threshold: 2,
+            cooldown_secs: 60,
+            backoff_base_ms: 0,
+            max_retries: 2,
+        };
+        let routes = ModelRoutes::single(Arc::clone(&primary) as Arc<dyn ModelProvider>, &cfg)
+            .with_fallback(
+                vec![(
+                    "anthropic".to_owned(),
+                    "claude-sonnet-4-6".to_owned(),
+                    Arc::clone(&fallback) as Arc<dyn ModelProvider>,
+                )],
+                cfg.model.fallback.clone(),
+            );
+        let exec = GatewayModelExecutor::with_routes(
+            routes,
+            &cfg,
+            budget,
+            diagnostics.clone(),
+            CueRecorder::new(),
+            Arc::clone(&clock) as Arc<dyn Clock>,
+        )
+        .with_usage_sink(usage_tx);
+
+        // Call 1: primary fails twice (RateLimit + Server) reaching threshold=2 -> circuit opens
+        // and fails over to anthropic:claude-sonnet-4-6.
+        let out1 = exec
+            .execute_prepared_cancellable(sample_request(1, "gpt-4o"))
+            .await
+            .expect("call 1 result");
+        assert!(matches!(out1, Input::ModelResult { .. }), "{out1:?}");
+        assert_eq!(
+            exec.circuit_breakers().state("openai", "gpt-4o"),
+            CircuitState::Open {
+                opened_at: Time::from_millis(10_000)
+            }
+        );
+        let u1 = usage_rx.recv().await.expect("usage 1");
+        assert_eq!(u1.provider, "anthropic");
+        assert_eq!(u1.model, "claude-sonnet-4-6");
+        assert_eq!(u1.total_tokens, 80);
+
+        // Call 2 (within 60s cooldown): primary circuit is Open -> skipped immediately,
+        // fallback serves without touching primary again.
+        clock.advance_by(10_000);
+        let out2 = exec
+            .execute_prepared_cancellable(sample_request(2, "gpt-4o"))
+            .await
+            .expect("call 2 result");
+        assert!(matches!(out2, Input::ModelResult { .. }), "{out2:?}");
+        assert_eq!(primary.call_models().len(), 2);
+        assert_eq!(fallback.call_models().len(), 2);
+        let u2 = usage_rx.recv().await.expect("usage 2");
+        assert_eq!(u2.provider, "anthropic");
+        assert_eq!(u2.model, "claude-sonnet-4-6");
+
+        // Call 3 (after >= 60s cooldown): primary transitions Open -> HalfOpen, probes and
+        // succeeds, closing the circuit back to Closed.
+        clock.advance_by(55_000);
+        let out3 = exec
+            .execute_prepared_cancellable(sample_request(3, "gpt-4o"))
+            .await
+            .expect("call 3 result");
+        assert!(matches!(out3, Input::ModelResult { .. }), "{out3:?}");
+        assert_eq!(
+            exec.circuit_breakers().state("openai", "gpt-4o"),
+            CircuitState::Closed
+        );
+        assert_eq!(primary.call_models().len(), 3);
+        let u3 = usage_rx.recv().await.expect("usage 3");
+        assert_eq!(u3.provider, "openai");
+        assert_eq!(u3.model, "gpt-4o");
+
+        let msgs: Vec<String> = diagnostics
+            .records()
+            .into_iter()
+            .map(|r| r.message)
+            .collect();
+        assert!(msgs.iter().any(|m| m.contains("circuit opened")));
+        assert!(msgs.iter().any(|m| m.contains("failing over")));
+        assert!(msgs.iter().any(|m| m.contains("probing half-open circuit")));
+        assert!(
+            msgs.iter()
+                .any(|m| m.contains("circuit closed after probe success"))
+        );
+    }
+
+    #[tokio::test]
+    async fn fallback_does_not_trip_on_non_transient_auth_errors() {
+        let clock = Arc::new(crate::clock::VirtualClock::new(Time::from_millis(5_000)));
+        let diagnostics = DiagnosticSink::new(&ProviderSecrets::default());
+        let budget = DailyBudgetTracker::new(clock.now(), 100_000);
+
+        let primary = Arc::new(CountingTestProvider::new(
+            "openai",
+            [err_outcome(
+                "openai",
+                "gpt-4o",
+                ProviderFailureClass::Authentication,
+                "401 invalid api key",
+            )],
+        ));
+        let fallback = Arc::new(CountingTestProvider::new(
+            "anthropic",
+            [ok_outcome("anthropic", "claude-sonnet-4-6", 50)],
+        ));
+
+        let mut cfg = GatewayConfig::default();
+        cfg.model.catalog_provider = Some("openai".to_owned());
+        cfg.model.model = "gpt-4o".to_owned();
+        cfg.model.fallback = crate::config::ModelFallbackConfig {
+            targets: vec!["anthropic:claude-sonnet-4-6".to_owned()],
+            failure_threshold: 1,
+            cooldown_secs: 60,
+            backoff_base_ms: 0,
+            max_retries: 2,
+        };
+        let routes = ModelRoutes::single(Arc::clone(&primary) as Arc<dyn ModelProvider>, &cfg)
+            .with_fallback(
+                vec![(
+                    "anthropic".to_owned(),
+                    "claude-sonnet-4-6".to_owned(),
+                    Arc::clone(&fallback) as Arc<dyn ModelProvider>,
+                )],
+                cfg.model.fallback.clone(),
+            );
+        let exec = GatewayModelExecutor::with_routes(
+            routes,
+            &cfg,
+            budget,
+            diagnostics,
+            CueRecorder::new(),
+            Arc::clone(&clock) as Arc<dyn Clock>,
+        );
+
+        let out = exec
+            .execute_prepared_cancellable(sample_request(10, "gpt-4o"))
+            .await
+            .expect("auth failure outcome");
+        assert!(
+            matches!(out, Input::ModelFailure { ref reason, .. } if reason.contains("authentication")),
+            "expected fail-closed ModelFailure, got {out:?}"
+        );
+        assert_eq!(primary.call_models().len(), 1);
+        assert_eq!(
+            fallback.call_models().len(),
+            0,
+            "fallback must NOT be invoked on non-transient Authentication errors"
+        );
+        assert_eq!(
+            exec.circuit_breakers().state("openai", "gpt-4o"),
+            CircuitState::Closed
+        );
+    }
+
+    #[test]
+    fn model_fallback_toml_parses_and_exposes_config_schema() {
+        let toml = r#"
+version = 1
+
+[model]
+provider = "openai"
+model = "gpt-5.2"
+
+[model.fallback]
+targets = ["anthropic:claude-sonnet-4-6", "groq:llama-3.3-70b-versatile"]
+failure_threshold = 4
+cooldown_secs = 45
+backoff_base_ms = 250
+max_retries = 3
+"#;
+        let cfg = crate::config::parse_config_str(
+            toml,
+            Path::new("monoharness.toml"),
+            Path::new("secrets.toml"),
+        )
+        .expect("valid fallback config parses");
+        assert_eq!(
+            cfg.model.fallback.targets,
+            vec![
+                "anthropic:claude-sonnet-4-6".to_owned(),
+                "groq:llama-3.3-70b-versatile".to_owned(),
+            ]
+        );
+        assert_eq!(cfg.model.fallback.failure_threshold, 4);
+        assert_eq!(cfg.model.fallback.cooldown_secs, 45);
+        assert_eq!(cfg.model.fallback.backoff_base_ms, 250);
+        assert_eq!(cfg.model.fallback.max_retries, 3);
+
+        let tree = cfg.to_json_tree();
+        assert_eq!(
+            crate::config_schema::json_value_at_key(&tree, "model.fallback.failure_threshold"),
+            Some(&serde_json::json!(4))
+        );
+        for key in [
+            "model.fallback.targets",
+            "model.fallback.failure_threshold",
+            "model.fallback.cooldown_secs",
+            "model.fallback.backoff_base_ms",
+            "model.fallback.max_retries",
+        ] {
+            let desc = crate::config_schema::find_setting(key)
+                .unwrap_or_else(|| panic!("missing ConfigSchema descriptor for {key}"));
+            assert_eq!(desc.section, "model");
+        }
+
+        // Invalid target format and out-of-range thresholds are rejected cleanly.
+        let bad_target = crate::config::parse_config_str(
+            "version = 1\n[model.fallback]\ntargets = [\"missing-colon\"]\n",
+            Path::new("monoharness.toml"),
+            Path::new("secrets.toml"),
+        );
+        assert!(bad_target.is_err());
+
+        let bad_threshold = crate::config::parse_config_str(
+            "version = 1\n[model.fallback]\nfailure_threshold = 0\n",
+            Path::new("monoharness.toml"),
+            Path::new("secrets.toml"),
+        );
+        assert!(bad_threshold.is_err());
     }
 }

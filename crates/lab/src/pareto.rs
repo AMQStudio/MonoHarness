@@ -550,3 +550,150 @@ fn compute_2d_hypervolume(frontier: &[SystemConfigScore], all: &[SystemConfigSco
     }
     hv
 }
+
+/// Per-run efficiency and latency telemetry for Pareto candidate evaluation (`R-39`, SIM).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+pub struct ParetoEfficiencyMetrics {
+    pub success_per_1k_tokens: f64,
+    pub success_per_usd: f64,
+    pub p50_latency_ms: f64,
+    pub p95_latency_ms: f64,
+    pub tool_calls_per_task: f64,
+    pub tool_retry_rate: f64,
+}
+
+/// Aggregated run counters used to compute [`ParetoEfficiencyMetrics`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ParetoEfficiencyInput {
+    pub passed_tasks: u64,
+    pub total_tasks: u64,
+    pub total_tokens: u64,
+    pub total_cost_usd: f64,
+    pub latencies_ms: Vec<f64>,
+    pub total_tool_calls: u64,
+    pub tool_retries: u64,
+}
+
+fn nearest_rank_percentile(sorted: &[f64], quantile: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let idx = ((sorted.len() as f64) * quantile).ceil() as usize;
+    let clamped = idx.saturating_sub(1).min(sorted.len() - 1);
+    sorted[clamped]
+}
+
+/// Computes efficiency ratios (`success_per_1k_tokens`, `success_per_usd`, `tool_calls_per_task`,
+/// `tool_retry_rate`) and `p50`/`p95` latency percentiles with zero-safe division.
+#[must_use]
+pub fn compute_pareto_efficiency(input: &ParetoEfficiencyInput) -> ParetoEfficiencyMetrics {
+    let success_per_1k_tokens = if input.total_tokens > 0 {
+        (input.passed_tasks as f64) * 1_000.0 / (input.total_tokens as f64)
+    } else {
+        0.0
+    };
+    let success_per_usd = if input.total_cost_usd.is_finite() && input.total_cost_usd > 0.0 {
+        (input.passed_tasks as f64) / input.total_cost_usd
+    } else {
+        0.0
+    };
+    let mut sorted_latencies: Vec<f64> = input
+        .latencies_ms
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .collect();
+    sorted_latencies.sort_by(f64::total_cmp);
+    let p50_latency_ms = nearest_rank_percentile(&sorted_latencies, 0.50);
+    let p95_latency_ms = nearest_rank_percentile(&sorted_latencies, 0.95);
+    let tool_calls_per_task = if input.total_tasks > 0 {
+        (input.total_tool_calls as f64) / (input.total_tasks as f64)
+    } else {
+        0.0
+    };
+    let tool_retry_rate = if input.total_tool_calls > 0 {
+        (input.tool_retries as f64) / (input.total_tool_calls as f64)
+    } else {
+        0.0
+    };
+    ParetoEfficiencyMetrics {
+        success_per_1k_tokens,
+        success_per_usd,
+        p50_latency_ms,
+        p95_latency_ms,
+        tool_calls_per_task,
+        tool_retry_rate,
+    }
+}
+
+/// Candidate evaluation point used for SIM Pareto dominance gating across
+/// `(pass_rate ↑, e_tok ↓, cost_usd ↓, p95_latency_ms ↓)`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParetoCandidate {
+    pub id: String,
+    pub passed: u64,
+    pub total: u64,
+    pub e_tok: f64,
+    pub cost_usd: f64,
+    pub p95_latency_ms: f64,
+}
+
+impl ParetoCandidate {
+    /// Pass rate in `[0.0, 1.0]` (`0.0` when `total == 0`).
+    #[must_use]
+    pub fn pass_rate(&self) -> f64 {
+        if self.total == 0 {
+            0.0
+        } else {
+            (self.passed as f64) / (self.total as f64)
+        }
+    }
+}
+
+/// Returns `true` when `a` dominates `b` (`pass_rate >=`, `e_tok <=`, `cost_usd <=`,
+/// `p95_latency_ms <=`, with at least one strict improvement).
+#[must_use]
+pub fn candidate_dominates(a: &ParetoCandidate, b: &ParetoCandidate) -> bool {
+    let ar = a.pass_rate();
+    let br = b.pass_rate();
+    let all_not_worse = ar >= br - 1e-12
+        && a.e_tok <= b.e_tok + 1e-12
+        && a.cost_usd <= b.cost_usd + 1e-12
+        && a.p95_latency_ms <= b.p95_latency_ms + 1e-12;
+    let one_strict = ar > br + 1e-12
+        || a.e_tok < b.e_tok - 1e-12
+        || a.cost_usd < b.cost_usd - 1e-12
+        || a.p95_latency_ms < b.p95_latency_ms - 1e-12;
+    all_not_worse && one_strict
+}
+
+/// Returns `true` when `candidate` is strictly dominated by at least one point in `reference`.
+#[must_use]
+pub fn is_candidate_pareto_dominated(
+    candidate: &ParetoCandidate,
+    reference: &[ParetoCandidate],
+) -> bool {
+    reference
+        .iter()
+        .any(|other| candidate_dominates(other, candidate))
+}
+
+/// Filters `candidates` down to the undominated Pareto frontier, ordered by descending
+/// `pass_rate` then ascending `e_tok`, `cost_usd`, `p95_latency_ms`, and `id`.
+#[must_use]
+pub fn filter_undominated_candidates(candidates: &[ParetoCandidate]) -> Vec<ParetoCandidate> {
+    let mut frontier: Vec<ParetoCandidate> = candidates
+        .iter()
+        .filter(|cand| !is_candidate_pareto_dominated(cand, candidates))
+        .cloned()
+        .collect();
+    frontier.sort_by(|a, b| {
+        b.pass_rate()
+            .total_cmp(&a.pass_rate())
+            .then_with(|| a.e_tok.total_cmp(&b.e_tok))
+            .then_with(|| a.cost_usd.total_cmp(&b.cost_usd))
+            .then_with(|| a.p95_latency_ms.total_cmp(&b.p95_latency_ms))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    frontier
+}

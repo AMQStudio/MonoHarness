@@ -18,11 +18,11 @@ use monoharness_lab::reason_seam::model::{
 };
 use monoharness_lab::reason_seam::secrets::SecretString;
 use monoharness_lab::{
-    BaselineKind, ParetoScorecardInput, Scenario, ScenarioSet, ScriptedActionRule, TestBody,
-    TestBodySpec, aggregate_metrics_across_seeds, compute_convex_pareto, datasets,
-    ensure_not_sealed_path, format_metrics_table, load_scenarios_from_set, replay_events_offline,
-    run_baseline_adapter, run_benchmark_suite_with_options, run_scenario,
-    standard_benchmark_registry,
+    BaselineKind, ParetoScorecardInput, Scenario, ScenarioSet, ScriptedActionRule,
+    SimAttemptRecord, SimLedger, SimModelCondition, TestBody, TestBodySpec,
+    aggregate_metrics_across_seeds, compute_convex_pareto, datasets, ensure_not_sealed_path,
+    format_metrics_table, load_scenarios_from_set, replay_events_offline, run_baseline_adapter,
+    run_benchmark_suite_with_options, run_scenario, standard_benchmark_registry,
 };
 use monoharness_protocol::{
     BodyId, CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash, PlaceId,
@@ -85,6 +85,7 @@ fn run_cli(args: Vec<String>) -> Result<ExitCode, String> {
         "smoke-id" => run_smoke_id_cmd(&args[1..]),
         "datasets" => run_datasets_cmd(&args[1..]),
         "pareto" => run_pareto_cmd(&args[1..]),
+        "sim" => run_sim_cmd(&args[1..]),
         "test-body" => run_test_body_stdio(&args[1..]),
         other => Err(format!("unknown subcommand '{other}'\n\n{}", usage())),
     }
@@ -1745,6 +1746,397 @@ fn run_pareto_cmd(args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn run_sim_cmd(args: &[String]) -> Result<ExitCode, String> {
+    let Some(sub) = args.first().map(String::as_str) else {
+        return Err(
+            "sim requires subcommand: init | record | status | select-pareto | export".to_owned(),
+        );
+    };
+    let rest = &args[1..];
+    match sub {
+        "init" => run_sim_init_cmd(rest),
+        "record" => run_sim_record_cmd(rest),
+        "status" => run_sim_status_cmd(rest),
+        "select-pareto" => run_sim_select_pareto_cmd(rest),
+        "export" => run_sim_export_cmd(rest),
+        other => Err(format!(
+            "unknown sim subcommand '{other}'; expected init, record, status, select-pareto, or export"
+        )),
+    }
+}
+
+fn parse_csv_list(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+fn run_sim_init_cmd(args: &[String]) -> Result<ExitCode, String> {
+    let mut ledger_path: Option<PathBuf> = None;
+    let mut json = false;
+    let mut force = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--ledger" => {
+                i += 1;
+                ledger_path = Some(PathBuf::from(
+                    args.get(i).ok_or("--ledger requires a path")?,
+                ));
+            }
+            "--force" => force = true,
+            "--json" => json = true,
+            other => return Err(format!("unknown argument '{other}' for sim init")),
+        }
+        i += 1;
+    }
+    let path = ledger_path.ok_or("sim init requires --ledger <SIM.json>")?;
+    ensure_not_sealed_path(&path).map_err(|e| e.to_string())?;
+    if path.exists() && !force {
+        return Err(format!(
+            "SIM ledger already exists at '{}' (pass --force to overwrite)",
+            path.display()
+        ));
+    }
+    let ledger = SimLedger::new();
+    ledger.save(&path).map_err(|e| e.to_string())?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "ledger": path.display().to_string(),
+                "schema_version": ledger.schema_version,
+                "problems": 0,
+            }))
+            .map_err(|e| e.to_string())?
+        );
+    } else {
+        println!("initialized SIM ledger at {}", path.display());
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_sim_record_cmd(args: &[String]) -> Result<ExitCode, String> {
+    let mut ledger_path: Option<PathBuf> = None;
+    let mut problem_id: Option<String> = None;
+    let mut root_cause: Option<String> = None;
+    let mut taxonomy = "general".to_owned();
+    let mut round: u32 = 1;
+    let mut what: Option<String> = None;
+    let mut files: Vec<String> = Vec::new();
+    let mut predicted = String::new();
+    let mut fixed: Vec<String> = Vec::new();
+    let mut missed: Vec<String> = Vec::new();
+    let mut passed: u64 = 0;
+    let mut total: u64 = 0;
+    let mut e_tok: f64 = 0.0;
+    let mut cost_usd: f64 = 0.0;
+    let mut p95_latency_ms: f64 = 0.0;
+    let mut accepted = false;
+    let mut reason = String::new();
+    let mut model_specific: Option<String> = None;
+    let mut json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--ledger" => {
+                i += 1;
+                ledger_path = Some(PathBuf::from(
+                    args.get(i).ok_or("--ledger requires a path")?,
+                ));
+            }
+            "--problem-id" => {
+                i += 1;
+                problem_id = Some(args.get(i).ok_or("--problem-id requires a value")?.clone());
+            }
+            "--root-cause" => {
+                i += 1;
+                root_cause = Some(args.get(i).ok_or("--root-cause requires a value")?.clone());
+            }
+            "--taxonomy" => {
+                i += 1;
+                taxonomy = args.get(i).ok_or("--taxonomy requires a value")?.clone();
+            }
+            "--round" => {
+                i += 1;
+                let v = args.get(i).ok_or("--round requires an integer")?;
+                round = v
+                    .parse::<u32>()
+                    .map_err(|e| format!("invalid --round '{v}': {e}"))?;
+            }
+            "--what" => {
+                i += 1;
+                what = Some(args.get(i).ok_or("--what requires a value")?.clone());
+            }
+            "--files" => {
+                i += 1;
+                files = parse_csv_list(args.get(i).ok_or("--files requires a list")?);
+            }
+            "--predicted" => {
+                i += 1;
+                predicted = args.get(i).ok_or("--predicted requires a value")?.clone();
+            }
+            "--fixed" => {
+                i += 1;
+                fixed = parse_csv_list(args.get(i).ok_or("--fixed requires a list")?);
+            }
+            "--missed" => {
+                i += 1;
+                missed = parse_csv_list(args.get(i).ok_or("--missed requires a list")?);
+            }
+            "--passed" => {
+                i += 1;
+                let v = args.get(i).ok_or("--passed requires an integer")?;
+                passed = v
+                    .parse::<u64>()
+                    .map_err(|e| format!("invalid --passed '{v}': {e}"))?;
+            }
+            "--total" => {
+                i += 1;
+                let v = args.get(i).ok_or("--total requires an integer")?;
+                total = v
+                    .parse::<u64>()
+                    .map_err(|e| format!("invalid --total '{v}': {e}"))?;
+            }
+            "--e-tok" => {
+                i += 1;
+                let v = args.get(i).ok_or("--e-tok requires a number")?;
+                e_tok = v
+                    .parse::<f64>()
+                    .map_err(|e| format!("invalid --e-tok '{v}': {e}"))?;
+            }
+            "--cost-usd" => {
+                i += 1;
+                let v = args.get(i).ok_or("--cost-usd requires a number")?;
+                cost_usd = v
+                    .parse::<f64>()
+                    .map_err(|e| format!("invalid --cost-usd '{v}': {e}"))?;
+            }
+            "--p95-ms" => {
+                i += 1;
+                let v = args.get(i).ok_or("--p95-ms requires a number")?;
+                p95_latency_ms = v
+                    .parse::<f64>()
+                    .map_err(|e| format!("invalid --p95-ms '{v}': {e}"))?;
+            }
+            "--accepted" => {
+                i += 1;
+                let v = args.get(i).ok_or("--accepted requires true|false")?;
+                accepted = v
+                    .parse::<bool>()
+                    .map_err(|e| format!("invalid --accepted '{v}': {e}"))?;
+            }
+            "--reason" => {
+                i += 1;
+                reason = args.get(i).ok_or("--reason requires a value")?.clone();
+            }
+            "--model" => {
+                i += 1;
+                model_specific = Some(args.get(i).ok_or("--model requires a value")?.clone());
+            }
+            "--json" => json = true,
+            other => return Err(format!("unknown argument '{other}' for sim record")),
+        }
+        i += 1;
+    }
+
+    let path = ledger_path.ok_or("sim record requires --ledger <SIM.json>")?;
+    let pid = problem_id.ok_or("sim record requires --problem-id <id>")?;
+    let root = root_cause.ok_or("sim record requires --root-cause <text>")?;
+    let what_desc = what.ok_or("sim record requires --what <text>")?;
+    ensure_not_sealed_path(&path).map_err(|e| e.to_string())?;
+
+    let mut ledger = if path.exists() {
+        SimLedger::load(&path).map_err(|e| e.to_string())?
+    } else {
+        SimLedger::new()
+    };
+    let cond = match model_specific {
+        Some(m) => SimModelCondition::ModelSpecific(m),
+        None => SimModelCondition::Universal,
+    };
+    let entry = ledger
+        .record_attempt(
+            &pid,
+            &root,
+            &taxonomy,
+            cond,
+            SimAttemptRecord {
+                round,
+                what: what_desc,
+                files,
+                predicted,
+                fixed,
+                missed,
+                passed,
+                total,
+                e_tok,
+                cost_usd,
+                p95_latency_ms,
+                pareto_dominated: false,
+                accepted,
+                reason,
+            },
+        )
+        .clone();
+    ledger.save(&path).map_err(|e| e.to_string())?;
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&entry).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "recorded problem={} attempts={} ledger={}",
+            entry.id,
+            entry.attempts.len(),
+            path.display()
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_sim_status_cmd(args: &[String]) -> Result<ExitCode, String> {
+    let mut ledger_path: Option<PathBuf> = None;
+    let mut json = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--ledger" => {
+                i += 1;
+                ledger_path = Some(PathBuf::from(
+                    args.get(i).ok_or("--ledger requires a path")?,
+                ));
+            }
+            "--json" => json = true,
+            other => return Err(format!("unknown argument '{other}' for sim status")),
+        }
+        i += 1;
+    }
+    let path = ledger_path.ok_or("sim status requires --ledger <SIM.json>")?;
+    let ledger = SimLedger::load(&path).map_err(|e| e.to_string())?;
+    let status = ledger.status();
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&status).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "sim problems={} attempts={} accepted={} rejected={} dominated={}",
+            status.problem_count,
+            status.attempt_count,
+            status.accepted_attempts,
+            status.rejected_attempts,
+            status.pareto_dominated_attempts
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_sim_select_pareto_cmd(args: &[String]) -> Result<ExitCode, String> {
+    let mut ledger_path: Option<PathBuf> = None;
+    let mut problem_id: Option<String> = None;
+    let mut json = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--ledger" => {
+                i += 1;
+                ledger_path = Some(PathBuf::from(
+                    args.get(i).ok_or("--ledger requires a path")?,
+                ));
+            }
+            "--problem-id" => {
+                i += 1;
+                problem_id = Some(args.get(i).ok_or("--problem-id requires a value")?.clone());
+            }
+            "--json" => json = true,
+            other => return Err(format!("unknown argument '{other}' for sim select-pareto")),
+        }
+        i += 1;
+    }
+    let path = ledger_path.ok_or("sim select-pareto requires --ledger <SIM.json>")?;
+    let ledger = SimLedger::load(&path).map_err(|e| e.to_string())?;
+    let selected = ledger.select_pareto_candidates(problem_id.as_deref());
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&selected).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!("selected={} undominated candidates", selected.len());
+        for cand in &selected {
+            println!(
+                "  problem={} round={} passed={}/{} e_tok={:.1} cost_usd={:.4} p95_ms={:.1}",
+                cand.problem_id,
+                cand.round,
+                cand.passed,
+                cand.total,
+                cand.e_tok,
+                cand.cost_usd,
+                cand.p95_latency_ms
+            );
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_sim_export_cmd(args: &[String]) -> Result<ExitCode, String> {
+    let mut ledger_path: Option<PathBuf> = None;
+    let mut out_path: Option<PathBuf> = None;
+    let mut json = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--ledger" => {
+                i += 1;
+                ledger_path = Some(PathBuf::from(
+                    args.get(i).ok_or("--ledger requires a path")?,
+                ));
+            }
+            "--out" => {
+                i += 1;
+                out_path = Some(PathBuf::from(args.get(i).ok_or("--out requires a path")?));
+            }
+            "--json" => json = true,
+            other => return Err(format!("unknown argument '{other}' for sim export")),
+        }
+        i += 1;
+    }
+    let path = ledger_path.ok_or("sim export requires --ledger <SIM.json>")?;
+    let ledger = SimLedger::load(&path).map_err(|e| e.to_string())?;
+    let payload = serde_json::to_string_pretty(&ledger).map_err(|e| e.to_string())?;
+    if let Some(dest) = out_path {
+        ensure_not_sealed_path(&dest).map_err(|e| e.to_string())?;
+        if let Some(parent) = dest.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        fs::write(&dest, format!("{payload}\n")).map_err(|e| e.to_string())?;
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "exported": dest.display().to_string(),
+                    "problems": ledger.problems.len(),
+                }))
+                .map_err(|e| e.to_string())?
+            );
+        } else {
+            println!("exported SIM ledger to {}", dest.display());
+        }
+    } else {
+        println!("{payload}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run_report_cmd(args: &[String]) -> Result<ExitCode, String> {
     let mut run_dir: Option<PathBuf> = None;
     let mut out_dir: Option<PathBuf> = None;
@@ -2102,7 +2494,7 @@ fn should_enable_semantic_embedder(
 }
 
 fn usage() -> String {
-    "Usage:\n  monoharness-lab run --scenario <path> [--config <path>] [--seed <u64>] [--json] [--record-out <path>]\n  monoharness-lab suite [--root <dir>] [--set development|validation] [--config <path>] [--seeds 1,2] [--json]\n    monoharness-lab replay --scenario <path> [--config <path>] [--seed <u64>] [--json]\n  monoharness-lab baseline --adapter <slug> --scenario <path> [--config <path>] [--seed <u64>] [--sealed] [--timeout-s <u64>] [--json]\n  monoharness-lab benchmark --suite <standard|in_tree_only|smoke|smoke-e2e|memory|prospective|timing|group|tom|indonesian|security> [--datasets-dir <path>] [--config <path>] [--pareto] [--pareto-input <path>] [--report] [--json]\n  monoharness-lab report --run <dir> [--out <dir>] [--manifest <path>] [--samples-per-dataset <N>] [--samples-only] [--note <text>] [--json]\n  monoharness-lab smoke-id [--out-dir <dir>] [--offline-hash] [--live --profile <path>] [--json]\n  monoharness-lab datasets <init|list|pin|fetch|verify> [ids...] [--manifest <path>] [--datasets-dir <path>] [--record-checksums] [--json]\n  monoharness-lab pareto --input <scorecard.json> [--json]\n  monoharness-lab controller [--json]\n  monoharness-lab test-body [--state-dir <path>]".to_owned()
+    "Usage:\n  monoharness-lab run --scenario <path> [--config <path>] [--seed <u64>] [--json] [--record-out <path>]\n  monoharness-lab suite [--root <dir>] [--set development|validation] [--config <path>] [--seeds 1,2] [--json]\n    monoharness-lab replay --scenario <path> [--config <path>] [--seed <u64>] [--json]\n  monoharness-lab baseline --adapter <slug> --scenario <path> [--config <path>] [--seed <u64>] [--sealed] [--timeout-s <u64>] [--json]\n  monoharness-lab benchmark --suite <standard|in_tree_only|smoke|smoke-e2e|memory|prospective|timing|group|tom|indonesian|security> [--datasets-dir <path>] [--config <path>] [--pareto] [--pareto-input <path>] [--report] [--json]\n  monoharness-lab report --run <dir> [--out <dir>] [--manifest <path>] [--samples-per-dataset <N>] [--samples-only] [--note <text>] [--json]\n  monoharness-lab smoke-id [--out-dir <dir>] [--offline-hash] [--live --profile <path>] [--json]\n  monoharness-lab datasets <init|list|pin|fetch|verify> [ids...] [--manifest <path>] [--datasets-dir <path>] [--record-checksums] [--json]\n  monoharness-lab pareto --input <scorecard.json> [--json]\n  monoharness-lab sim <init|record|status|select-pareto|export> --ledger <SIM.json> [--json]\n  monoharness-lab controller [--json]\n  monoharness-lab test-body [--state-dir <path>]".to_owned()
 }
 
 #[cfg(test)]

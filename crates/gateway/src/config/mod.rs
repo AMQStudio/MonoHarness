@@ -242,6 +242,35 @@ pub struct ModelConfig {
     pub purposes: BTreeMap<String, PurposeModelConfig>,
     /// User-entered `[model.prices."<provider>/<model>"]`, keyed `"<provider>/<model>"`.
     pub prices: BTreeMap<String, ModelPrice>,
+    /// Optional `[model.fallback]` multi-provider failover and circuit-breaker settings.
+    pub fallback: ModelFallbackConfig,
+}
+
+/// Multi-provider fallback and circuit-breaker configuration (`[model.fallback]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelFallbackConfig {
+    /// Ordered `"provider:model"` fallback targets tried after primary transient failures.
+    pub targets: Vec<String>,
+    /// Consecutive transient failures required to open a provider circuit (default `3`).
+    pub failure_threshold: u32,
+    /// Cooldown in seconds before an open circuit allows a `HalfOpen` probe (default `60`).
+    pub cooldown_secs: u64,
+    /// Base delay in milliseconds for exponential backoff on transient retries (default `500`).
+    pub backoff_base_ms: u64,
+    /// Per-target transient retry count before failing over (default `2`).
+    pub max_retries: u32,
+}
+
+impl Default for ModelFallbackConfig {
+    fn default() -> Self {
+        Self {
+            targets: Vec::new(),
+            failure_threshold: 3,
+            cooldown_secs: 60,
+            backoff_base_ms: 500,
+            max_retries: 2,
+        }
+    }
 }
 
 /// `[model.purposes.<purpose>]`: provider (catalog id, default: the main provider) and model.
@@ -283,6 +312,7 @@ impl Default for ModelConfig {
             provider_base_url: None,
             purposes: BTreeMap::new(),
             prices: BTreeMap::new(),
+            fallback: ModelFallbackConfig::default(),
         }
     }
 }
@@ -749,6 +779,13 @@ impl GatewayConfig {
                 },
                 "prices": prices,
                 "purposes": purposes,
+                "fallback": {
+                    "targets": self.model.fallback.targets,
+                    "failure_threshold": self.model.fallback.failure_threshold,
+                    "cooldown_secs": self.model.fallback.cooldown_secs,
+                    "backoff_base_ms": self.model.fallback.backoff_base_ms,
+                    "max_retries": self.model.fallback.max_retries,
+                },
             }
         })
     }
