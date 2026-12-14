@@ -322,7 +322,10 @@ pub async fn setup_complete_handler(
     State(s): State<AppState>,
     Json(body): Json<Value>,
 ) -> Response {
-    let provider = body.get("provider").and_then(Value::as_str);
+    let provider = body
+        .get("provider_id")
+        .or_else(|| body.get("provider"))
+        .and_then(Value::as_str);
     let api_key = body
         .get("api_key")
         .or_else(|| body.get("key"))
@@ -334,19 +337,19 @@ pub async fn setup_complete_handler(
         return admin_err(&e);
     }
     let mut patch = serde_json::Map::new();
-    if let Some(locale) = body.get("locale").and_then(Value::as_str) {
-        patch.insert("soul".to_owned(), json!({ "language": locale }));
-    }
-    let mut soul_patch = patch
-        .get("soul")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    if let Some(theme) = body.get("theme").and_then(Value::as_str) {
-        patch.insert("ui".to_owned(), json!({ "theme": theme }));
+    let mut soul_patch = serde_json::Map::new();
+    if let Some(locale) = body.get("locale").and_then(Value::as_str)
+        && matches!(locale, "en" | "id")
+    {
+        soul_patch.insert("language".to_owned(), json!(locale));
     }
     if let Some(name) = body.get("display_name").and_then(Value::as_str) {
         soul_patch.insert("name".to_owned(), json!(name));
+    }
+    if let Some(p) = provider
+        && !p.trim().is_empty()
+    {
+        patch.insert("model".to_owned(), json!({ "provider": p.trim() }));
     }
     if !soul_patch.is_empty() {
         patch.insert("soul".to_owned(), Value::Object(soul_patch));
