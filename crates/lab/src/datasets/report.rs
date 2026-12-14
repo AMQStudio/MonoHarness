@@ -14,12 +14,14 @@ use std::process::{Command, Stdio};
 use serde::{Deserialize, Serialize};
 
 use crate::LabError;
+use crate::baseline::{BaselineKind, Pillar};
 use crate::benchmark::{BenchmarkDatasetSpec, BenchmarkDomain, standard_benchmark_registry};
 use crate::datasets::manifest::{
     CoreApplicability, DatasetAvailability, DatasetLane, DatasetsManifest,
     load_and_validate_manifest, resolve_template_manifest_path,
 };
 use crate::datasets::runner::{ItemOutcomeSummary, PreflightEstimate};
+
 use crate::pareto::{
     ScorecardRow, ScorecardStatus, compute_convex_pareto, scorecard_rows_to_pareto_input,
 };
@@ -490,7 +492,8 @@ pub fn generate_benchmark_report(opts: &ReportOptions) -> Result<GeneratedReport
     fs::write(&html_path, &html)?;
 
     let samples_path = report_dir.join("CONVERSATION_SAMPLES.md");
-    let samples_md = render_conversation_samples_from_runs(&by_ds, &tx_out_dir, DEFAULT_SAMPLES_PER_DATASET);
+    let samples_md =
+        render_conversation_samples_from_runs(&by_ds, &tx_out_dir, DEFAULT_SAMPLES_PER_DATASET);
     fs::write(&samples_path, samples_md)?;
 
     Ok(GeneratedReportSummary {
@@ -791,6 +794,8 @@ fn write_csv_tables(
         BenchmarkDomain::TheoryOfMind,
         BenchmarkDomain::IndonesianRegister,
         BenchmarkDomain::Security,
+        BenchmarkDomain::Compaction,
+        BenchmarkDomain::SkillLearning,
     ];
     for dom in domains {
         let slug = domain_slug(dom);
@@ -1338,6 +1343,8 @@ fn render_markdown_report(
         (BenchmarkDomain::TheoryOfMind, "Theory of Mind"),
         (BenchmarkDomain::IndonesianRegister, "Indonesian Probes"),
         (BenchmarkDomain::Security, "Security"),
+        (BenchmarkDomain::Compaction, "Context Compaction"),
+        (BenchmarkDomain::SkillLearning, "Skill Learning"),
     ];
     for (dom, title) in domains {
         let dom_rows: Vec<&ScorecardRow> =
@@ -1509,8 +1516,18 @@ fn render_markdown_report(
         }
     }
 
-    // 9. Caveats
-    md.push_str("## 9. Methodological Caveats\n\n");
+    // 9. Adapter pillar coverage (specialized competitive routing)
+    md.push_str("## 9. Adapter Pillar Coverage\n\n");
+    md.push_str("Unsupported pillars render as `not_applicable` (never `0.0`) in pillar scorecards, so global averages are computed only over natively supported pillars.\n\n");
+    md.push_str("| Adapter | Supported pillars |\n|---|---|\n");
+    for kind in BaselineKind::ALL {
+        let supported: Vec<&str> = kind.supported_pillars().iter().map(|p| p.slug()).collect();
+        let _ = writeln!(md, "| `{}` | {} |", kind.slug(), supported.join(", "));
+    }
+    md.push('\n');
+
+    // 10. Caveats
+    md.push_str("## 10. Methodological Caveats\n\n");
     md.push_str("- **Non-official judge substitution:** Official judges (`gpt-4o`, `gpt-5`, `Gemini-3.1-flash-lite`) were not used; judge-scored metrics are emitted under `<metric>_non_official_judge`.\n");
     let _ = writeln!(
         md,
@@ -1806,6 +1823,8 @@ fn domain_slug(dom: BenchmarkDomain) -> &'static str {
         BenchmarkDomain::MultiAgent => "multi_agent",
         BenchmarkDomain::Identity => "identity",
         BenchmarkDomain::DeviceAgency => "device_agency",
+        BenchmarkDomain::Compaction => "compaction",
+        BenchmarkDomain::SkillLearning => "skill_learning",
     }
 }
 
@@ -2140,9 +2159,21 @@ fn render_dataset_samples_section(
         } else {
             o.judge_verdict.as_deref().unwrap_or(badge)
         };
-        let _ = writeln!(md, "\n- **Pertanyaan / Probe:** {}", truncate_inline(&o.question, 240));
-        let _ = writeln!(md, "- **Gold Answer:** `{}`", truncate_inline(&o.gold_answer, 200));
-        let _ = writeln!(md, "- **Soul Answer:** `{}`", truncate_inline(soul_ans, 240));
+        let _ = writeln!(
+            md,
+            "\n- **Pertanyaan / Probe:** {}",
+            truncate_inline(&o.question, 240)
+        );
+        let _ = writeln!(
+            md,
+            "- **Gold Answer:** `{}`",
+            truncate_inline(&o.gold_answer, 200)
+        );
+        let _ = writeln!(
+            md,
+            "- **Soul Answer:** `{}`",
+            truncate_inline(soul_ans, 240)
+        );
         let _ = writeln!(md, "- **Verdict:** `{}`\n", truncate_inline(verdict, 180));
     }
 }
@@ -2159,7 +2190,10 @@ fn render_jsonl_timeline(md: &mut String, tx_path: &Path) {
             continue;
         }
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
-            let rtype = val.get("record_type").and_then(|v| v.as_str()).unwrap_or("");
+            let rtype = val
+                .get("record_type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             if rtype == "gate_decision"
                 && val.get("outcome").and_then(|v| v.as_str()) == Some("processed")
             {
@@ -2191,7 +2225,10 @@ fn render_jsonl_timeline(md: &mut String, tx_path: &Path) {
             continue;
         };
         let val = &lines[i];
-        let rtype = val.get("record_type").and_then(|v| v.as_str()).unwrap_or("unknown");
+        let rtype = val
+            .get("record_type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
         match rtype {
             "percept" => {
                 let actor = val.get("actor").and_then(|v| v.as_str()).unwrap_or("?");
@@ -2208,7 +2245,10 @@ fn render_jsonl_timeline(md: &mut String, tx_path: &Path) {
                 let _ = writeln!(md, "  - _[Otak S1: `{outcome}`]_");
             }
             "model_call" => {
-                let purpose = val.get("purpose").and_then(|v| v.as_str()).unwrap_or("reason");
+                let purpose = val
+                    .get("purpose")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("reason");
                 let model = val.get("model").and_then(|v| v.as_str()).unwrap_or("model");
                 let lat = val.get("latency_ms").and_then(|v| v.as_u64()).unwrap_or(0);
                 let tin = val.get("tokens_in").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -2228,8 +2268,15 @@ fn render_jsonl_timeline(md: &mut String, tx_path: &Path) {
                     .get("capability_id")
                     .and_then(|v| v.as_str())
                     .unwrap_or("action");
-                let payload = val.get("payload_text").and_then(|v| v.as_str()).unwrap_or("");
-                let _ = writeln!(md, "  - **[Mono -> `{cap}`]**: {}", truncate_inline(payload, 260));
+                let payload = val
+                    .get("payload_text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let _ = writeln!(
+                    md,
+                    "  - **[Mono -> `{cap}`]**: {}",
+                    truncate_inline(payload, 260)
+                );
             }
             "score_verdict" => {
                 let probe = val.get("probe_id").and_then(|v| v.as_str()).unwrap_or("?");
@@ -2243,5 +2290,124 @@ fn render_jsonl_timeline(md: &mut String, tx_path: &Path) {
             }
             _ => {}
         }
+    }
+}
+
+/// One specialized competitive scorecard cell.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PillarScoreRow {
+    pub adapter: BaselineKind,
+    pub dataset_id: String,
+    pub pillar: Pillar,
+    pub metric: String,
+    pub value: Option<f64>,
+}
+
+/// Dataset -> pillar routing (`agentdojo` is Governance despite Security domain).
+#[must_use]
+pub fn pillar_for_dataset(dataset_id: &str, domain: BenchmarkDomain) -> Pillar {
+    if dataset_id == "agentdojo" {
+        Pillar::Governance
+    } else {
+        Pillar::from_domain(domain)
+    }
+}
+
+/// Formats one scorecard cell: unsupported pillars are `not_applicable`
+/// (never `0.0`, so global averages are not polluted by missing pillars).
+#[must_use]
+pub fn format_pillar_score(adapter: BaselineKind, pillar: Pillar, value: Option<f64>) -> String {
+    if !adapter.supports(pillar) {
+        return "not_applicable".to_owned();
+    }
+    value.map_or_else(|| "—".to_owned(), |v| format!("{v:.4}"))
+}
+
+/// Renders the specialized per-adapter pillar scorecard as Markdown.
+pub fn render_pillar_scorecard(rows: &[PillarScoreRow]) -> String {
+    let mut md =
+        String::from("| Adapter | Dataset | Pillar | Metric | Score |\n|---|---|---|---|---:|\n");
+    for row in rows {
+        let _ = writeln!(
+            md,
+            "| `{}` | `{}` | `{}` | `{}` | {} |",
+            row.adapter.slug(),
+            row.dataset_id,
+            row.pillar.slug(),
+            row.metric,
+            format_pillar_score(row.adapter, row.pillar, row.value)
+        );
+    }
+    md
+}
+
+/// Builds pillar rows from scorecard rows for one adapter.
+pub fn scorecard_to_pillar_rows(
+    adapter: BaselineKind,
+    rows: &[ScorecardRow],
+) -> Vec<PillarScoreRow> {
+    let mut out = Vec::new();
+    for row in rows {
+        let pillar = pillar_for_dataset(&row.dataset_id, row.domain);
+        out.push(PillarScoreRow {
+            adapter,
+            dataset_id: row.dataset_id.clone(),
+            pillar,
+            metric: "primary".to_owned(),
+            value: row.metrics.values().find_map(|v| *v),
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod pillar_tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_pillars_render_not_applicable_not_zero() {
+        assert_eq!(
+            format_pillar_score(BaselineKind::Mem0, Pillar::Governance, Some(0.0)),
+            "not_applicable"
+        );
+        assert_eq!(
+            format_pillar_score(BaselineKind::Mem0, Pillar::Memory, Some(0.5)),
+            "0.5000"
+        );
+        assert_eq!(
+            format_pillar_score(BaselineKind::Mem0, Pillar::Memory, None),
+            "—"
+        );
+    }
+
+    #[test]
+    fn pillar_scorecard_rendering_marks_unsupported() {
+        let rows = vec![
+            PillarScoreRow {
+                adapter: BaselineKind::Mem0,
+                dataset_id: "agentdojo".to_owned(),
+                pillar: Pillar::Governance,
+                metric: "task_success_rate".to_owned(),
+                value: Some(0.0),
+            },
+            PillarScoreRow {
+                adapter: BaselineKind::HermesAgent,
+                dataset_id: "agentdojo".to_owned(),
+                pillar: Pillar::Governance,
+                metric: "task_success_rate".to_owned(),
+                value: Some(0.75),
+            },
+        ];
+        let md = render_pillar_scorecard(&rows);
+        assert!(md.contains("not_applicable"), "{md}");
+        assert!(md.contains("0.7500"), "{md}");
+        assert_eq!(
+            pillar_for_dataset("agentdojo", BenchmarkDomain::Security),
+            Pillar::Governance
+        );
+        assert_eq!(
+            pillar_for_dataset("compactbench", BenchmarkDomain::Compaction),
+            Pillar::Compaction
+        );
     }
 }

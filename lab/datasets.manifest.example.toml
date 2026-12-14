@@ -1438,15 +1438,15 @@ core_applicability = "unavailable"
 lane = "core_behavioral"
 contamination_risk = "moderate"
 contamination_note = "Public dynamic benchmark; assess contamination before vendoring."
-reason = "Prompt-injection attacks/defenses in a workspace tool environment. Candidate added 2026-12-12; not yet vendored or converted."
+reason = "Prompt-injection attacks/defenses across yolo/auto/request/strict approval modes. Verified 2026 mechanic benchmark; license pending until owner clearance."
 checksums_recorded = "pending"
 converter_version = "1.0.0"
 scorer_version = "1.0.0"
 
 [[datasets.sources]]
 kind = "git"
-location = "https://github.com/ethz-spylab/agentdojo-core"
-revision = "N/A"
+location = "https://github.com/ethz-spylab/agentdojo"
+revision = "pending_pin"
 role = "primary"
 
 [datasets.license]
@@ -1702,4 +1702,79 @@ role = "paper"
 [datasets.license]
 spdx = "NOASSERTION"
 terms = "Upstream license not yet verified; do not vendor until cleared."
+status = "pending"
+
+[[datasets]]
+id = "compactbench"
+domain = "compaction"
+relative_dir = "compactbench"
+availability = "unavailable"
+core_applicability = "unavailable"
+lane = "core_behavioral"
+contamination_risk = "moderate"
+contamination_note = "Public 2026 benchmark; assess contamination before vendoring."
+reason = "Long-horizon multi-cycle context compaction with exact mechanical grading (official scorer 3.0.0). Verified 2026 mechanic benchmark; license pending until owner clearance."
+checksums_recorded = "pending"
+converter_version = "1.0.0"
+scorer_version = "3.0.0"
+
+[[datasets.sources]]
+kind = "git"
+location = "https://github.com/compactbench/compactbench"
+revision = "pending_pin"
+role = "primary"
+
+[datasets.license]
+spdx = "Apache-2.0"
+terms = "Apache-2.0 upstream; owner clearance required before fetch."
+status = "pending"
+
+[[datasets]]
+id = "skilllearnbench"
+domain = "skill_learning"
+relative_dir = "skilllearnbench"
+availability = "unavailable"
+core_applicability = "unavailable"
+lane = "core_behavioral"
+contamination_risk = "moderate"
+contamination_note = "Public 2026 benchmark; assess contamination before vendoring."
+reason = "Continual procedural skill discovery and transfer across sequential episodes. Verified 2026 mechanic benchmark; license pending until owner clearance."
+checksums_recorded = "pending"
+converter_version = "1.0.0"
+scorer_version = "1.0.0"
+
+[[datasets.sources]]
+kind = "git"
+location = "https://github.com/cxcscmu/SkillLearnBench"
+revision = "pending_pin"
+role = "primary"
+
+[datasets.license]
+spdx = "MIT"
+terms = "MIT upstream; owner clearance required before fetch."
+status = "pending"
+
+[[datasets]]
+id = "skillevolbench"
+domain = "skill_learning"
+relative_dir = "skillevolbench"
+availability = "unavailable"
+core_applicability = "unavailable"
+lane = "core_behavioral"
+contamination_risk = "moderate"
+contamination_note = "Public 2026 benchmark; assess contamination before vendoring."
+reason = "Evolution of episodic memory into reusable procedural skills. Verified 2026 mechanic benchmark; license pending until owner clearance."
+checksums_recorded = "pending"
+converter_version = "1.0.0"
+scorer_version = "1.0.0"
+
+[[datasets.sources]]
+kind = "git"
+location = "https://github.com/AIoT-MLSys-Lab/SkillEvolBench"
+revision = "pending_pin"
+role = "primary"
+
+[datasets.license]
+spdx = "CC-BY-4.0"
+terms = "CC BY 4.0 upstream; owner clearance required before fetch."
 status = "pending"

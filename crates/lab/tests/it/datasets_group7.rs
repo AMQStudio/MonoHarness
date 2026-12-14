@@ -1045,7 +1045,7 @@ fn sampling_defaults_and_cluster_bootstrap_across_benchmarks() {
     )
     .expect("standard index over all category runs succeeds");
 
-    assert_eq!(report.scorecard.len(), 34);
+    assert_eq!(report.scorecard.len(), 37);
     // Spot-check lanes and offline statuses:
     let find_row = |id: &str| {
         report

@@ -29,7 +29,7 @@ pub mod soul_dir;
 pub mod test_body;
 
 pub use baseline::{
-    AdapterAction, AdapterStepRecord, BaselineKind, BaselineRunReport, PerceptView,
+    AdapterAction, AdapterStepRecord, BaselineKind, BaselineRunReport, PerceptView, Pillar,
     TokenUsage5Tuple, format_sim_time_rfc3339, run_baseline_adapter,
 };
 pub use benchmark::{

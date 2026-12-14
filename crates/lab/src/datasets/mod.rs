@@ -12,7 +12,9 @@ pub mod runner;
 pub mod scoring_utils;
 
 // Behavioral datasets (Tasks 7.1–7.4)
+pub mod agentdojo;
 pub mod capa;
+pub mod compactbench;
 pub mod dyntom;
 pub mod exploretom;
 pub mod fantom;
@@ -26,6 +28,8 @@ pub mod opentom;
 pub mod pitch;
 pub mod pm_bench;
 pub mod proactive_bench;
+pub mod skillevolbench;
+pub mod skilllearnbench;
 pub mod stale;
 pub mod tomi;
 pub mod ubuntu_irc;
@@ -35,7 +39,9 @@ pub mod when2speak;
 pub mod indocollex;
 pub mod multilexnorm;
 
+pub use agentdojo::{AgentDojoConverter, AgentDojoScorer, ApprovalMode};
 pub use capa::{CapaConverter, CapaScorer};
+pub use compactbench::{CompactBenchConverter, CompactBenchScorer};
 pub use dyntom::{DynTomConverter, DynTomScorer};
 pub use exploretom::{ExploreTomConverter, ExploreTomScorer};
 pub use fantom::{FantomConverter, FantomScorer};
@@ -46,9 +52,8 @@ pub use framework::{
     JudgeExecutionConfig, SILENT_THINK_JSON, SamplingResult, SamplingRule, Scorer,
     ScorerDetailRecorder, ScorerItemOutcome, ScorerMetric, ScorerReport, SplitMix64,
     TranscriptRecord, assert_visiblescope_gold_evidence, cluster_bootstrap_ci, conversation_id_for,
-    execute_external_item, execute_external_item_with_embedder,
-    execute_external_item_and_state, load_or_convert_cached, make_text_percept,
-    sample_items_stratified, validate_semantic_embedder,
+    execute_external_item, execute_external_item_and_state, execute_external_item_with_embedder,
+    load_or_convert_cached, make_text_percept, sample_items_stratified, validate_semantic_embedder,
 };
 pub use group_mem_bench::{GroupMemBenchConverter, GroupMemBenchScorer};
 pub use hi_tom::{HiTomConverter, HiTomScorer};
@@ -78,18 +83,23 @@ pub use pitch::{PitchConverter, PitchScorer};
 pub use pm_bench::{PmBenchConverter, PmBenchScorer};
 pub use proactive_bench::{ProactiveBenchConverter, ProactiveBenchScorer};
 pub use report::{
-    DEFAULT_SAMPLES_PER_DATASET, GeneratedReportSummary, ReportOptions,
-    generate_benchmark_report, generate_conversation_samples,
+    DEFAULT_SAMPLES_PER_DATASET, GeneratedReportSummary, PillarScoreRow, ReportOptions,
+    format_pillar_score, generate_benchmark_report, generate_conversation_samples,
+    pillar_for_dataset, render_pillar_scorecard, scorecard_to_pillar_rows,
 };
 pub use runner::{
-    BenchmarkExecutionOptions, CATEGORY_SUITES, DEFAULT_RUNS_ROOT, DatasetHandlerRegistry,
-    ItemOutcomeSummary, JudgeConfig, JudgeSubstitutionPolicy, PreflightDatasetEstimate,
-    PreflightEstimate, build_standard_index, derive_monoharness_mode, estimate_live_preflight,
-    execute_external_datasets, load_lab_provider_secrets, official_judge_model,
-    resolve_judge_metric_name, resolve_manifest_path, suite_domain,
-    verify_required_datasets_with_manifest,
+    BenchmarkExecutionOptions, BenchmarkStage, CATEGORY_SUITES, DEFAULT_RUNS_ROOT,
+    DatasetHandlerRegistry, ItemCheckpoint, ItemOutcomeSummary, JudgeConfig,
+    JudgeSubstitutionPolicy, PreflightDatasetEstimate, PreflightEstimate, RetryPolicy,
+    budget_halted, build_standard_index, derive_monoharness_mode, estimate_live_preflight,
+    execute_external_datasets, is_transient_reason, load_item_checkpoint,
+    load_lab_provider_secrets, official_judge_model, parse_retry_after_ms,
+    resolve_judge_metric_name, resolve_manifest_path, retry_with_policy, save_item_checkpoint,
+    suite_domain, verify_required_datasets_with_manifest,
 };
 pub use scoring_utils::{default_sampling_rule, run_optional_python_helper};
+pub use skillevolbench::{SkillEvolBenchConverter, SkillEvolBenchScorer};
+pub use skilllearnbench::{SkillLearnBenchConverter, SkillLearnBenchScorer};
 pub use stale::{StaleConverter, StaleScorer};
 pub use tomi::{TomiConverter, TomiScorer};
 pub use ubuntu_irc::{UbuntuIrcConverter, UbuntuIrcScorer};

@@ -379,7 +379,12 @@ fn completed_items_dir(run_dir: &Path, dataset: &str) -> PathBuf {
 fn load_completed(dataset: &str, run_dir: &Path, item_id: &str) -> Option<CompletedItem> {
     let path = completed_items_dir(run_dir, dataset).join(format!("{item_id}.json"));
     let raw = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&raw).ok()
+    let item: CompletedItem = serde_json::from_str(&raw).ok()?;
+    if item.failed_items.is_empty() {
+        Some(item)
+    } else {
+        None
+    }
 }
 
 fn save_completed(dataset: &str, run_dir: &Path, item: &CompletedItem) -> Result<(), LabError> {
