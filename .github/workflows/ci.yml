@@ -70,6 +70,27 @@ jobs:
             --level should
           ./target/debug/monoharness-conformance body --target ./target/debug/cleanroom-body --level should
 
+  web-spa:
+    name: Web SPA (typecheck, lint, test & build)
+    runs-on: ubuntu-latest
+    if: hashFiles('web/package.json') != ''
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install, verify & build web SPA
+        run: |
+          cd web
+          npm ci
+          npm run typecheck
+          npm run lint
+          npm run test
+          npm run build
+
   security:
     name: Security (cargo-deny, cargo-audit, gitleaks & zizmor)
     runs-on: ubuntu-latest

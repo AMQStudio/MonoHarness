@@ -4,7 +4,8 @@ use std::process::Command;
 
 use clap::Parser;
 use monoharness_cli::{
-    Cli, Commands, TuiArgs, canonical_h_act_details, execute_cli, is_tui_invocation,
+    Cli, Commands, TuiArgs, WebArgs, canonical_h_act_details, execute_cli, is_tui_invocation,
+    is_web_invocation,
 };
 use monoharness_core::{
     Core, CoreConfig, EventDetail, EventKind, EventRecord, Input, NoopDoors, NumericFeatures, Store,
@@ -214,13 +215,19 @@ fn cli_serve_first_run_unconfigured_bootstraps_without_secrets_and_exits_nonzero
         "first-run unconfigured serve must exit non-zero"
     );
     let cfg_path = home.join("monoharness.toml");
-    assert!(cfg_path.exists(), "default monoharness.toml must be written");
+    assert!(
+        cfg_path.exists(),
+        "default monoharness.toml must be written"
+    );
     let cfg_text = fs::read_to_string(&cfg_path).expect("read config");
     assert!(!cfg_text.contains("api_key"));
     assert!(!cfg_text.contains("sk-"));
 
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("[providers.<id>] api_key"), "stderr={stderr}");
+    assert!(
+        stderr.contains("[providers.<id>] api_key"),
+        "stderr={stderr}"
+    );
     assert!(stderr.contains("/provider"), "stderr={stderr}");
     assert!(stderr.contains("monoharness.toml"), "stderr={stderr}");
 }
@@ -374,8 +381,16 @@ fn cli_approvals_renders_3line_impact_card_real_epoch_and_wires_grant_and_deny()
     assert!(human_out.status.success());
     let human_stdout = String::from_utf8_lossy(&human_out.stdout);
     let lines: Vec<&str> = human_stdout.lines().collect();
-    assert_eq!(lines.len(), 3, "expected 3-line impact card, got:\n{human_stdout}");
-    assert!(lines[0].contains("capability=tool.write") && lines[0].contains("action=act-cli-held-1") && lines[0].contains("expires_at_ms="));
+    assert_eq!(
+        lines.len(),
+        3,
+        "expected 3-line impact card, got:\n{human_stdout}"
+    );
+    assert!(
+        lines[0].contains("capability=tool.write")
+            && lines[0].contains("action=act-cli-held-1")
+            && lines[0].contains("expires_at_ms=")
+    );
     assert!(lines[1].contains("places=[cli:terminal]") && lines[1].contains("taint=trusted"));
     assert!(lines[2].contains("h_act=blake3:") && lines[2].contains("state_epoch=0"));
 
@@ -498,7 +513,10 @@ fn cli_approvals_renders_3line_impact_card_real_epoch_and_wires_grant_and_deny()
     drop(store);
 
     let grant_out = Command::new(monoharness_bin())
-        .env("MONOHARNESS_APPROVAL_ATTESTATION_KEY", "cli-test-secret-key")
+        .env(
+            "MONOHARNESS_APPROVAL_ATTESTATION_KEY",
+            "cli-test-secret-key",
+        )
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -521,7 +539,10 @@ fn cli_approvals_renders_3line_impact_card_real_epoch_and_wires_grant_and_deny()
 
     // Re-running grant on already-resolved action fails closed
     let second_grant = Command::new(monoharness_bin())
-        .env("MONOHARNESS_APPROVAL_ATTESTATION_KEY", "cli-test-secret-key")
+        .env(
+            "MONOHARNESS_APPROVAL_ATTESTATION_KEY",
+            "cli-test-secret-key",
+        )
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -534,7 +555,8 @@ fn cli_approvals_renders_3line_impact_card_real_epoch_and_wires_grant_and_deny()
     assert!(!second_grant.status.success());
 
     // 5. Seed a post-HardForget held action with non-zero state_epoch=2 and test `approvals deny`
-    let mut store = SegmentedStore::open(StoreConfig::new(tmp.path().join("data"))).expect("reopen store");
+    let mut store =
+        SegmentedStore::open(StoreConfig::new(tmp.path().join("data"))).expect("reopen store");
     store
         .append(EventRecord::new_root(
             EventKind::HardForget,
@@ -637,7 +659,10 @@ fn cli_approvals_renders_3line_impact_card_real_epoch_and_wires_grant_and_deny()
     assert_eq!(epoch2_item["h_act"], h_act2.as_str());
 
     let deny_out = Command::new(monoharness_bin())
-        .env("MONOHARNESS_APPROVAL_ATTESTATION_KEY", "cli-test-secret-key")
+        .env(
+            "MONOHARNESS_APPROVAL_ATTESTATION_KEY",
+            "cli-test-secret-key",
+        )
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
@@ -1093,7 +1118,11 @@ fn cli_export_learning_is_bit_identical_and_respects_privacy_and_hard_forget() {
 
     let events = build_export_learning_fixture_log(false);
     let log_json_path = tmp.path().join("log.json");
-    fs::write(&log_json_path, serde_json::to_string_pretty(&events).unwrap()).unwrap();
+    fs::write(
+        &log_json_path,
+        serde_json::to_string_pretty(&events).unwrap(),
+    )
+    .unwrap();
 
     // 1. Repeatability: two runs produce byte-identical Markdown and identical export_blake3.
     let out_a = tmp.path().join("export_a.md");
@@ -1111,7 +1140,11 @@ fn cli_export_learning_is_bit_identical_and_respects_privacy_and_hard_forget() {
         ])
         .output()
         .expect("run export-learning A");
-    assert!(run_a.status.success(), "{}", String::from_utf8_lossy(&run_a.stderr));
+    assert!(
+        run_a.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run_a.stderr)
+    );
     let run_b = Command::new(monoharness_bin())
         .args([
             "--config",
@@ -1125,7 +1158,11 @@ fn cli_export_learning_is_bit_identical_and_respects_privacy_and_hard_forget() {
         ])
         .output()
         .expect("run export-learning B");
-    assert!(run_b.status.success(), "{}", String::from_utf8_lossy(&run_b.stderr));
+    assert!(
+        run_b.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run_b.stderr)
+    );
 
     let bytes_a = fs::read(&out_a).unwrap();
     let bytes_b = fs::read(&out_b).unwrap();
@@ -1194,10 +1231,45 @@ fn cli_export_learning_is_bit_identical_and_respects_privacy_and_hard_forget() {
 }
 
 #[test]
-fn bare_cli_invocation_parses_as_none_and_is_tui_invocation() {
+fn bare_cli_invocation_parses_as_none_and_is_web_first() {
     let cli = Cli::try_parse_from(["monoharness"]).expect("bare monoharness must parse");
     assert!(cli.command.is_none());
-    assert!(is_tui_invocation(&cli));
+    // WebUI-first: bare TTY launches Web; explicit `tui` stays the fallback.
+    assert!(!is_tui_invocation(&cli));
+}
+
+#[test]
+fn web_subcommand_parses_flags_accurately() {
+    let cli = Cli::try_parse_from([
+        "monoharness",
+        "web",
+        "--port",
+        "4199",
+        "--no-open",
+        "--with-plugins",
+        "--data-dir",
+        "/tmp/wd",
+        "--dev-proxy",
+        "http://127.0.0.1:5173",
+    ])
+    .expect("monoharness web flags must parse");
+    assert!(is_web_invocation(&cli));
+    match cli.command {
+        Some(Commands::Web(WebArgs {
+            port,
+            no_open,
+            data_dir,
+            with_plugins,
+            dev_proxy,
+        })) => {
+            assert_eq!(port, 4199);
+            assert!(no_open);
+            assert_eq!(data_dir, Some(PathBuf::from("/tmp/wd")));
+            assert!(with_plugins);
+            assert_eq!(dev_proxy.as_deref(), Some("http://127.0.0.1:5173"));
+        }
+        other => panic!("expected Commands::Web, got {other:?}"),
+    }
 }
 
 #[test]
@@ -1236,7 +1308,7 @@ fn bare_cli_with_json_fails_cleanly_with_helpful_error() {
     assert!(out.is_empty());
     let stderr = String::from_utf8(err).expect("utf8 stderr");
     assert!(
-        stderr.contains("interactive TUI requires a TTY (without --json)"),
+        stderr.contains("interactive WebUI requires a TTY (without --json)"),
         "unexpected stderr: {stderr}"
     );
 }
@@ -1265,7 +1337,7 @@ fn bare_binary_non_tty_fails_cleanly_without_hanging() {
     assert!(out.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("interactive TUI requires a TTY (without --json)"),
+        stderr.contains("interactive WebUI requires a TTY (without --json)"),
         "unexpected stderr: {stderr}"
     );
 }

@@ -39,7 +39,7 @@ fn tui_boots_with_scripted_provider_and_shows_composer() {
     let home_s = home.path().to_str().expect("utf8");
     let mut s = PtySession::spawn(
         env!("CARGO_BIN_EXE_monoharness"),
-        &["--config", cfg.to_str().expect("utf8")],
+        &["--config", cfg.to_str().expect("utf8"), "tui"],
         &[("HOME", home_s), ("XDG_CONFIG_HOME", home_s)],
         24,
         100,
@@ -49,7 +49,12 @@ fn tui_boots_with_scripted_provider_and_shows_composer() {
     let screen = s.screen_text();
     assert!(screen.contains("scripted-test"), "status bar:\n{screen}");
     s.send_keys("/quit\r");
-    assert_eq!(s.wait_exit(Duration::from_secs(10)), Some(0), "{}", s.screen_text());
+    assert_eq!(
+        s.wait_exit(Duration::from_secs(10)),
+        Some(0),
+        "{}",
+        s.screen_text()
+    );
 }
 
 fn spawn_tui(home: &tempfile::TempDir, rows: u16, cols: u16) -> PtySession {
@@ -57,7 +62,7 @@ fn spawn_tui(home: &tempfile::TempDir, rows: u16, cols: u16) -> PtySession {
     let home_s = home.path().to_str().expect("utf8").to_owned();
     PtySession::spawn(
         env!("CARGO_BIN_EXE_monoharness"),
-        &["--config", cfg.to_str().expect("utf8")],
+        &["--config", cfg.to_str().expect("utf8"), "tui"],
         &[("HOME", &home_s), ("XDG_CONFIG_HOME", &home_s)],
         rows,
         cols,
@@ -84,7 +89,12 @@ fn tui_redraws_after_resize_and_alt_l_and_collapses_small_layouts() {
     s.send_keys("\x1bl"); // Alt+L
     s.wait_for_text("enter send", Duration::from_secs(5));
     s.send_keys("/quit\r");
-    assert_eq!(s.wait_exit(Duration::from_secs(10)), Some(0), "{}", s.screen_text());
+    assert_eq!(
+        s.wait_exit(Duration::from_secs(10)),
+        Some(0),
+        "{}",
+        s.screen_text()
+    );
 }
 
 #[test]
