@@ -3,7 +3,7 @@ import { Check, CheckCircle2, ChevronDown, ChevronRight, Copy, Loader2, Plus, Tr
 import QRCode from "qrcode";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DICTS } from "../i18n";
-import { BOT_SETTINGS_TABS, GLOBAL_SETTINGS_TABS, useStore, type SettingsTab } from "../store";
+import { BOT_SETTINGS_TABS, CONTRIBUTION_SURFACES, GLOBAL_SETTINGS_TABS, useStore, type SettingsTab } from "../store";
 import { LightbulbGuide } from "./settings/Lightbulb";
 import { SchemaForm, fuzzyScore } from "./settings/SchemaForm";
 import { RbacMatrix } from "./settings/RbacMatrix";
@@ -13,6 +13,7 @@ import { PluginWebviewHost } from "./PluginWebviewHost";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { ModelSelect, ProviderLogo, ProviderSelect, formatProviderName } from "./ProviderBrand";
 import type { LocaleSetting, MarketplaceEntry, SettingDescriptor, ThemeSetting } from "../api/types";
+import { contributionVisibilityKey } from "../api/types";
 import { Modal } from "./Modal";
 import { useMonoApi } from "./MonoClientProvider";
 import { Button } from "./ui/button";
@@ -269,7 +270,7 @@ function ValveSchemaExtra({ soulId }: { soulId?: string }) {
   const { config } = useConfig(soulId);
   return (
     <div className="mt-5">
-      <SchemaForm sections={["valve"]} soulId={soulId} config={config} excludeKeys={["valve.quiet_hours", "valve.chain_brake_max_depth"]} />
+      <SchemaForm sections={["valve"]} soulId={soulId} config={config} excludeKeys={["valve.mode", "valve.pending_approval", "valve.chain_brake", "valve.quiet_hours", "valve.quiet_hours_start", "valve.quiet_hours_end", "valve.max_chain_wakes"]} />
     </div>
   );
 }
@@ -522,19 +523,40 @@ function ModelTab({ soulId }: { soulId?: string }) {
 }
 
 type ApprovalPreset = "yolo" | "auto" | "request" | "strict";
-type TierMap = { R0: string; R1: string; R2: string; R3: string };
+type ValvePresetPatch = { mode: string; pending_approval: boolean; chain_brake: boolean };
 
-const APPROVAL_PRESETS: Record<ApprovalPreset, TierMap> = {
-  yolo: { R0: "allow", R1: "allow", R2: "allow", R3: "allow" },
-  auto: { R0: "allow", R1: "allow", R2: "ask", R3: "ask" },
-  request: { R0: "allow", R1: "ask", R2: "ask", R3: "ask" },
-  strict: { R0: "ask", R1: "ask", R2: "ask", R3: "ask" },
+/**
+ * The four UI presets compiled to the server's real `[valve]` section
+ * keys (`valve.mode` ∈ enforcing|partial|off, `valve.pending_approval`,
+ * `valve.chain_brake`). The previous flat `approval_mode`/`hitl_r*` keys
+ * do not exist server-side and every save 400'd. Sent nested via
+ * `patchConfig` (dotted keys expand the same way for schema saves).
+ */
+const APPROVAL_PRESETS: Record<ApprovalPreset, ValvePresetPatch> = {
+  yolo: { mode: "off", pending_approval: false, chain_brake: false },
+  auto: { mode: "partial", pending_approval: false, chain_brake: false },
+  request: { mode: "enforcing", pending_approval: true, chain_brake: false },
+  strict: { mode: "enforcing", pending_approval: true, chain_brake: true },
 };
 
-function detectPreset(tiers: TierMap): ApprovalPreset | null {
+/** Reads one valve value from live config (nested `valve{}` or flat dotted). */
+function valveValue(config: Record<string, unknown>, key: string): unknown {
+  const nested = config.valve;
+  if (nested && typeof nested === "object") {
+    const v = (nested as Record<string, unknown>)[key];
+    if (v !== undefined) return v;
+  }
+  return config[`valve.${key}`];
+}
+
+function detectPreset(config: Record<string, unknown>): ApprovalPreset | null {
+  const mode = valveValue(config, "mode");
+  const pending = valveValue(config, "pending_approval");
+  const chain = valveValue(config, "chain_brake");
+  if (typeof mode !== "string") return null;
   for (const id of ["yolo", "auto", "request", "strict"] as const) {
     const p = APPROVAL_PRESETS[id];
-    if (tiers.R0 === p.R0 && tiers.R1 === p.R1 && tiers.R2 === p.R2 && tiers.R3 === p.R3) return id;
+    if (mode === p.mode && pending === p.pending_approval && chain === p.chain_brake) return id;
   }
   return null;
 }
@@ -542,56 +564,50 @@ function detectPreset(tiers: TierMap): ApprovalPreset | null {
 function ValveTab({ soulId }: { soulId?: string }) {
   const t = useT();
   const toast = useStore((s) => s.toast);
-  const { config, save } = useConfig(soulId);
-  const [tiers, setTiers] = useState<TierMap>(APPROVAL_PRESETS.auto);
-  const [quiet, setQuiet] = useState("");
+  const { config, save, setConfig } = useConfig(soulId);
+  const [quietOn, setQuietOn] = useState(false);
   const [qStart, setQStart] = useState("22:00");
   const [qEnd, setQEnd] = useState("07:00");
-  const [chain, setChain] = useState("3");
-  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [chain, setChain] = useState("8");
 
   useEffect(() => {
-    const presetMode = typeof config.approval_mode === "string" && config.approval_mode in APPROVAL_PRESETS
-      ? APPROVAL_PRESETS[config.approval_mode as ApprovalPreset]
-      : APPROVAL_PRESETS.auto;
-    setTiers({
-      R0: String(config.hitl_r0 ?? presetMode.R0),
-      R1: String(config.hitl_r1 ?? presetMode.R1),
-      R2: String(config.hitl_r2 ?? presetMode.R2),
-      R3: String(config.hitl_r3 ?? presetMode.R3),
-    });
-    setQuiet(typeof config.quiet_hours === "string" ? config.quiet_hours : "");
-    const qm = typeof config.quiet_hours === "string" ? config.quiet_hours.match(/^(\d{2}:\d{2})-(\d{2}:\d{2})$/) : null;
-    if (qm) { setQStart(qm[1]); setQEnd(qm[2]); }
-    setChain(String(config.chain_brake_max_depth ?? "3"));
+    setQuietOn(valveValue(config, "quiet_hours") === true);
+    const start = valveValue(config, "quiet_hours_start");
+    const end = valveValue(config, "quiet_hours_end");
+    if (typeof start === "string" && start) setQStart(start);
+    if (typeof end === "string" && end) setQEnd(end);
+    const mcw = valveValue(config, "max_chain_wakes");
+    if (typeof mcw === "number") setChain(String(mcw));
   }, [config]);
 
-  const activePreset = detectPreset(tiers);
-  const quietOn = quiet.trim().length > 0;
-  function toggleQuiet() {
-    setQuiet((prev) => (prev.trim() ? "" : `${qStart}-${qEnd}`));
-  }
+  const activePreset = detectPreset(config);
 
   async function selectPreset(preset: ApprovalPreset) {
     const next = APPROVAL_PRESETS[preset];
-    setTiers(next);
-    await save({
-      approval_mode: preset,
-      hitl_r0: next.R0,
-      hitl_r1: next.R1,
-      hitl_r2: next.R2,
-      hitl_r3: next.R3,
-    });
-    toast("ok", t.saved);
+    // Reflect instantly; the server projection on next load confirms it.
+    setConfig((c) => ({ ...c, valve: { ...(typeof c.valve === "object" && c.valve ? (c.valve as Record<string, unknown>) : {}), ...next } }));
+    try {
+      await save({ valve: { ...next } });
+      toast("ok", t.saved);
+    } catch (e) {
+      toast("err", e instanceof Error ? e.message : t.errorGeneric);
+    }
   }
 
   async function onSave() {
-    await save({
-      approval_mode: activePreset ?? "custom",
-      hitl_r0: tiers.R0, hitl_r1: tiers.R1, hitl_r2: tiers.R2, hitl_r3: tiers.R3,
-      quiet_hours: quiet, chain_brake_max_depth: Number(chain) || 3,
-    });
-    toast("ok", t.saved);
+    try {
+      await save({
+        valve: {
+          quiet_hours: quietOn,
+          quiet_hours_start: qStart,
+          quiet_hours_end: qEnd,
+          max_chain_wakes: Math.min(1000, Math.max(1, Number(chain) || 8)),
+        },
+      });
+      toast("ok", t.saved);
+    } catch (e) {
+      toast("err", e instanceof Error ? e.message : t.errorGeneric);
+    }
   }
 
   const presetCards: {
@@ -650,32 +666,6 @@ function ValveTab({ soulId }: { soulId?: string }) {
         </div>
       </div>
 
-      <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] font-medium text-fg2 hover:text-fg">
-        <input type="checkbox" checked={showAdvanced} onChange={(e) => setShowAdvanced(e.target.checked)} className="size-4 accent-carbon" aria-label={t.showAdvanced} />
-        {t.showAdvanced}
-      </label>
-      {showAdvanced ? (
-        <>
-      {(["R0", "R1", "R2", "R3"] as const).map((tier) => (
-        <div key={tier} className="flex items-center gap-3">
-          <span className="w-28 text-sm font-medium text-fg">{t.riskTier} {tier}</span>
-          <div className="flex gap-1.5" role="radiogroup" aria-label={`${t.riskTier} ${tier}`}>
-            {(["allow", "ask", "deny"] as const).map((v) => (
-              <Button
-                key={v}
-                size="xs"
-                variant={tiers[tier] === v ? "default" : "outline"}
-                aria-pressed={tiers[tier] === v}
-                onClick={() => setTiers((prev) => ({ ...prev, [tier]: v }))}
-              >
-                {v === "allow" ? t.allow : v === "ask" ? t.ask : t.deny}
-              </Button>
-            ))}
-          </div>
-        </div>
-      ))}
-        </>
-      ) : null}
       <Field label={t.quietHours} hint={t.quietHoursHint}>
         <div className="flex flex-wrap items-center gap-3">
           <button
@@ -683,7 +673,7 @@ function ValveTab({ soulId }: { soulId?: string }) {
             role="switch"
             aria-checked={quietOn}
             aria-label={t.quietHours}
-            onClick={() => toggleQuiet()}
+            onClick={() => setQuietOn((prev) => !prev)}
             className={cn(
               "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-200",
               quietOn ? "border-fg bg-fg" : "border-borderstrong bg-surface2",
@@ -699,16 +689,16 @@ function ValveTab({ soulId }: { soulId?: string }) {
           <span className="text-xs font-medium text-fg2">{quietOn ? t.on : t.off}</span>
           <label className="flex items-center gap-1.5 text-xs text-mutedfg">
             {t.fromTime}
-            <Input type="time" value={qStart} disabled={!quietOn} aria-label={t.fromTime} onChange={(e) => { setQStart(e.target.value); setQuiet(e.target.value ? `${e.target.value}-${qEnd}` : ""); }} className="w-32 font-mono text-xs" />
+            <Input type="time" value={qStart} disabled={!quietOn} aria-label={t.fromTime} onChange={(e) => setQStart(e.target.value)} className="w-32 font-mono text-xs" />
           </label>
           <label className="flex items-center gap-1.5 text-xs text-mutedfg">
             {t.toTime}
-            <Input type="time" value={qEnd} disabled={!quietOn} aria-label={t.toTime} onChange={(e) => { setQEnd(e.target.value); setQuiet(e.target.value ? `${qStart}-${e.target.value}` : ""); }} className="w-32 font-mono text-xs" />
+            <Input type="time" value={qEnd} disabled={!quietOn} aria-label={t.toTime} onChange={(e) => setQEnd(e.target.value)} className="w-32 font-mono text-xs" />
           </label>
         </div>
       </Field>
       <Field label={t.chainBrakes}>
-        <Input type="number" min={0} max={10} value={chain} onChange={(e) => setChain(e.target.value)} />
+        <Input type="number" min={1} max={1000} value={chain} onChange={(e) => setChain(e.target.value)} />
       </Field>
       <Button size="sm" onClick={() => void onSave()}>{t.save}</Button>
     </div>
@@ -954,11 +944,71 @@ function QrSvg({ value }: { value: string }) {
         height={168}
         className="block"
         role="img"
-        aria-label="WhatsApp QR Code"
-        data-testid="whatsapp-qr-svg"
+        aria-label="Pairing QR Code"
+        data-testid="pairing-qr-svg"
       >
         <path d={paths.join("")} fill="#111111" />
       </svg>
+    </div>
+  );
+}
+
+/** Per-plugin menu hide/show toggler: one switch per declared contribution
+ * across all five surfaces. Hide ≠ disable — tools keep running, menus
+ * disappear (persisted via the visibility endpoint, filtered server-side). */
+function PluginMenusSection({ pluginId }: { pluginId: string }) {
+  const t = useT();
+  const allContributions = useStore((s) => s.allContributions);
+  const hiddenPluginUi = useStore((s) => s.hiddenPluginUi);
+  const togglePluginUiVisibility = useStore((s) => s.togglePluginUiVisibility);
+  const surfaceLabels: Record<string, string> = {
+    sidebar_views: t.surfaceSidebarViews,
+    right_panels: t.surfaceRightPanels,
+    status_bar: t.surfaceStatusBar,
+    settings_sections: t.surfaceSettingsSections,
+    commands: t.surfaceCommands,
+  };
+  const declared = CONTRIBUTION_SURFACES.flatMap((surface) =>
+    (allContributions?.[surface] ?? [])
+      .filter((c) => c.plugin_id === pluginId)
+      .map((c) => ({ surface, contribution: c })),
+  );
+  if (declared.length === 0) return null;
+  return (
+    <div className="mt-2.5 rounded-lg border border-border bg-surface2/40 p-3">
+      <p className="mb-1.5 text-xs font-semibold text-fg2">{t.pluginMenus}</p>
+      <div className="space-y-1.5">
+        {declared.map(({ surface, contribution: c }) => {
+          const key = contributionVisibilityKey(c.plugin_id, surface, c.id);
+          const visible = !hiddenPluginUi.includes(key);
+          return (
+            <div key={key} className="flex items-center gap-2">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={visible}
+                aria-label={`${surfaceLabels[surface]}: ${c.title}`}
+                data-testid={`menu-toggle-${key}`}
+                onClick={() => void togglePluginUiVisibility(key)}
+                className={cn(
+                  "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-200",
+                  visible ? "border-fg bg-fg" : "border-borderstrong bg-surface2",
+                )}
+              >
+                <span
+                  className={cn(
+                    "block size-3.5 rounded-full shadow-xs transition-transform duration-200 ease-out",
+                    visible ? "translate-x-[18px] bg-canvas" : "translate-x-[2px] bg-fg/70",
+                  )}
+                />
+              </button>
+              <span className="min-w-0 flex-1 truncate text-xs text-fg">{c.title}</span>
+              <span className="shrink-0 text-[10px] text-mutedfg">{surfaceLabels[surface]}</span>
+              <span className="shrink-0 text-[10px] text-mutedfg">{visible ? t.menuShown : t.menuHidden}</span>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -976,6 +1026,7 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
   const toast = useStore((s) => s.toast);
   const plugins = useStore((s) => s.plugins);
   const contributions = useStore((s) => s.contributions);
+  const loadAllContributions = useStore((s) => s.loadAllContributions);
   const marketplace = useStore((s) => s.marketplace);
   const loadPlugins = useStore((s) => s.loadPlugins);
   const { save } = useConfig(undefined);
@@ -992,7 +1043,7 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
   const [pairing, setPairing] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
 
-  useEffect(() => { void loadPlugins(); }, [loadPlugins]);
+  useEffect(() => { void loadPlugins(); void loadAllContributions(); }, [loadPlugins, loadAllContributions]);
 
   async function act(id: string, action: "start" | "stop" | "restart" | "enable" | "disable") {
     try { await api.pluginAction(id, action); await loadPlugins(); }
@@ -1118,8 +1169,8 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
                     >
                       {t.removePlugin}
                     </Button>
-                    {p.id.includes("whatsapp") ? (
-                      <Button size="xs" onClick={() => void pair(p.id)}>{t.pairWhatsApp}</Button>
+                    {p.needs_pairing || p.needs?.includes("pairing") ? (
+                      <Button size="xs" onClick={() => void pair(p.id)}>{t.pairPlugin}</Button>
                     ) : null}
                   </span>
                 </div>
@@ -1262,6 +1313,8 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
                   ) : null}
                 </div>
 
+                <PluginMenusSection pluginId={p.id} />
+
                 {(contributions?.settings_sections ?? []).filter((c) => c.plugin_id === p.id).map((c) => (
                   <div key={c.id} className="mt-2.5">
                     <p className="mb-1.5 text-xs font-semibold text-fg2">{c.title}</p>
@@ -1270,8 +1323,8 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
                 ))}
 
                 {pairFor === p.id ? (
-                  <div className="mt-3 rounded-xl border border-border bg-surface2/60 p-4" role="dialog" aria-label={t.pairWhatsApp}>
-                    <p className="mb-2 text-sm font-semibold text-fg">{t.pairWhatsApp}</p>
+                  <div className="mt-3 rounded-xl border border-border bg-surface2/60 p-4" role="dialog" aria-label={t.pairPlugin}>
+                    <p className="mb-2 text-sm font-semibold text-fg">{t.pairPlugin}</p>
                     {pairState.status === "paired" ? (
                       <p className="flex items-center gap-1.5 text-sm text-ok"><CheckCircle2 className="size-4" /> {t.paired}</p>
                     ) : pairState.status === "stopped" ? (

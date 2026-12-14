@@ -27,10 +27,26 @@ use crate::auth::{
 };
 use crate::sse::{
     detail_field, event_audience, event_caused_by, event_id_value, event_kind, event_place,
-    messages_from_events, sse_event, turn_reply_texts, value_text,
+    messages_from_events, sse_event, turn_reply_texts_in_window, value_text,
 };
 
 const DEFAULT_SOUL_ID: &str = "soul";
+
+/// Gateway concierge place (`builtin-concierge` owns `system:gateway`): the
+/// soul-less system assistant users configure MonoHarness through by chat.
+pub(crate) const CONCIERGE_PLACE: &str = "system:gateway";
+
+/// How long the chat SSE stream waits for this turn's recorded reply after
+/// admission. Real provider calls routinely take 3–10s+ (plus embeddings,
+/// tools, and approvals), so the previous 2s window (20×100ms) dropped most
+/// live replies and leaked them into the next turn. 120s matches the
+/// gateway's default model timeout; the axum keep-alive comment stream
+/// (15s) holds the connection open meanwhile.
+const CHAT_FLUSH_TIMEOUT: Duration = Duration::from_secs(120);
+/// Poll cadence while waiting for the turn's reply to be recorded.
+const CHAT_FLUSH_POLL: Duration = Duration::from_millis(100);
+/// Watchdog for a turn submission that never returns an admission result.
+const CHAT_TURN_WATCHDOG: Duration = Duration::from_secs(180);
 
 // ---------------------------------------------------------------- helpers
 
@@ -384,8 +400,87 @@ fn with_idempotency(mut params: Value) -> Value {
     params
 }
 
+/// Lifts the WebUI's flat soul profile fields onto the gateway's canonical
+/// soul params: `name` → `display_name`, and `instructions`/`timezone`/
+/// `model`/`effort` into the allowlisted `config_patch` sections. Without
+/// this the gateway silently dropped `name` and `instructions` on create
+/// (new souls appeared as `bot-N`) and rejected edits. `bio`/`avatar_url`
+/// stay top-level — the gateway's `with_profile_patch` lifts those itself.
+fn normalize_soul_params(params: &mut serde_json::Map<String, Value>) {
+    if !params.contains_key("display_name")
+        && let Some(name) = params.get("name").and_then(Value::as_str)
+        && !name.trim().is_empty()
+    {
+        params.insert("display_name".to_owned(), json!(name));
+    }
+    let take_str = |params: &mut serde_json::Map<String, Value>, key: &str| {
+        params
+            .get(key)
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+    };
+    let instructions = take_str(params, "instructions");
+    let timezone = take_str(params, "timezone").filter(|v| !v.trim().is_empty());
+    let model = take_str(params, "model").filter(|v| !v.trim().is_empty());
+    let effort = take_str(params, "effort").filter(|v| !v.trim().is_empty());
+    if instructions.is_none() && timezone.is_none() && model.is_none() && effort.is_none() {
+        return;
+    }
+    let mut patch = match params.get("config_patch") {
+        Some(Value::Object(m)) => m.clone(),
+        _ => serde_json::Map::new(),
+    };
+    if instructions.is_some() || timezone.is_some() {
+        let mut soul = match patch.get("soul") {
+            Some(Value::Object(m)) => m.clone(),
+            _ => serde_json::Map::new(),
+        };
+        if let Some(v) = instructions {
+            soul.insert("instructions".to_owned(), json!(v));
+        }
+        if let Some(v) = timezone {
+            soul.insert("timezone".to_owned(), json!(v));
+        }
+        patch.insert("soul".to_owned(), Value::Object(soul));
+    }
+    if model.is_some() || effort.is_some() {
+        let mut model_section = match patch.get("model") {
+            Some(Value::Object(m)) => m.clone(),
+            _ => serde_json::Map::new(),
+        };
+        if let Some(v) = model {
+            model_section.insert("model".to_owned(), json!(v));
+        }
+        // Only reasoning-effort values the soul allowlist accepts.
+        if let Some(v) = effort
+            && matches!(
+                v.as_str(),
+                "auto" | "none" | "minimal" | "low" | "medium" | "high" | "max" | "xhigh"
+            )
+        {
+            model_section.insert("reasoning_effort".to_owned(), json!(v));
+        }
+        patch.insert("model".to_owned(), Value::Object(model_section));
+    }
+    params.insert("config_patch".to_owned(), Value::Object(patch));
+}
+
+/// Current registry epoch for `id` (optimistic-concurrency token for
+/// `souls.update`), when the soul is known.
+fn soul_epoch(owner: &GatewayOwner, id: &str) -> Option<u64> {
+    owner
+        .souls_get(&json!({ "soul_id": id }))
+        .ok()
+        .and_then(|v| v.get("epoch").and_then(Value::as_u64))
+}
+
 pub async fn souls_create_handler(State(s): State<AppState>, Json(body): Json<Value>) -> Response {
-    match s.owner.souls_create(&with_idempotency(body)) {
+    let mut params = body.as_object().cloned().unwrap_or_default();
+    normalize_soul_params(&mut params);
+    match s
+        .owner
+        .souls_create(&with_idempotency(Value::Object(params)))
+    {
         Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
         Err(e) => admin_err(&e),
     }
@@ -397,14 +492,34 @@ pub async fn souls_update_handler(
     Json(body): Json<Value>,
 ) -> Response {
     let mut params = body.as_object().cloned().unwrap_or_default();
-    params.insert("soul_id".to_owned(), json!(id));
-    match s
-        .owner
-        .souls_update(&with_idempotency(Value::Object(params)))
-    {
-        Ok(v) => ok_json(v),
-        Err(e) => admin_err(&e),
+    params.insert("soul_id".to_owned(), json!(id.clone()));
+    normalize_soul_params(&mut params);
+    // The gateway requires `expected_epoch`; mirror the soul-config path and
+    // inject the current epoch when the client did not send one. On an epoch
+    // mismatch (stale client state) refresh the epoch and retry exactly once
+    // so a normal edit succeeds instead of surfacing a raw conflict error.
+    for attempt in 0..2 {
+        if params
+            .get("expected_epoch")
+            .and_then(Value::as_u64)
+            .is_none()
+            && let Some(epoch) = soul_epoch(&s.owner, &id)
+        {
+            params.insert("expected_epoch".to_owned(), json!(epoch));
+        }
+        let candidate = with_idempotency(Value::Object(params.clone()));
+        match s.owner.souls_update(&candidate) {
+            Ok(v) => return ok_json(v),
+            Err(e) => {
+                let stale = e.message.contains("epoch mismatch");
+                if !(attempt == 0 && stale) {
+                    return admin_err(&e);
+                }
+                params.remove("expected_epoch");
+            }
+        }
     }
+    err_json(StatusCode::INTERNAL_SERVER_ERROR, "soul_update_failed")
 }
 
 pub async fn souls_delete_handler(State(s): State<AppState>, Path(id): Path<String>) -> Response {
@@ -423,10 +538,15 @@ pub async fn souls_delete_handler(State(s): State<AppState>, Path(id): Path<Stri
 // ---------------------------------------------------------------- sessions / messages
 
 fn session_obj(meta: &crate::artifacts::SessionsMeta, place: &str, soul_id: &str) -> Value {
+    let title = if place == CONCIERGE_PLACE {
+        meta.title_for(place).unwrap_or("Concierge")
+    } else {
+        meta.title_for(place).unwrap_or(place)
+    };
     json!({
         "place": place,
         "soul_id": soul_id,
-        "title": meta.title_for(place).unwrap_or(place),
+        "title": title,
     })
 }
 
@@ -459,6 +579,13 @@ pub async fn sessions_list_handler(
         }
     }
     push(&mut places, &format!("web:{soul_id}"));
+    // The gateway concierge (`system:gateway`) is a soul-less system place;
+    // list it under the default soul (after the default chat place so it
+    // never hijacks first-selection) so the WebUI can offer it as the
+    // "configure MonoHarness by chat" assistant entry point.
+    if soul_id == DEFAULT_SOUL_ID && !meta.is_hidden(CONCIERGE_PLACE) {
+        push(&mut places, CONCIERGE_PLACE);
+    }
     let sessions: Vec<Value> = places
         .iter()
         .map(|p| session_obj(&meta, p, &soul_id))
@@ -541,6 +668,7 @@ struct ChatStream {
     result_rx: Option<tokio::sync::oneshot::Receiver<Result<Value, TurnError>>>,
     last_draft: String,
     start_total: usize,
+    started_at: std::time::Instant,
     finished: bool,
     pending: VecDeque<Event>,
 }
@@ -548,42 +676,63 @@ struct ChatStream {
 impl ChatStream {
     /// Queues final assistant texts from the event log (post-turn), or a
     /// structured `error` event when no assistant output was produced,
-    /// followed by `done`. Speech is resolved by `turn_reply_texts`
-    /// (dispatched speak actions for this turn, including mis-addressed
-    /// ones), never by raw payload text of failure/receipt records.
+    /// followed by `done`. Speech is resolved strictly for this turn's
+    /// window (`turn_reply_texts_in_window`: the speak action's
+    /// `caused_by` chain must reach a percept/thought recorded inside the
+    /// window at this place), so a previous turn's late reply can never be
+    /// misattributed to this one. Failure/receipt/withheld records are
+    /// never speech.
     async fn flush_final(&mut self) {
-        // The receipt/assistant event can land just after turn submission
-        // returns; poll briefly so the final delta is not lost to a race,
-        // but stop early once a terminal failure/refusal is recorded.
+        // Admission returns as soon as the turn is submitted; the model
+        // call itself runs asynchronously for seconds (3–10s+ on real
+        // providers). Poll the event log until this turn's reply or a
+        // terminal failure is recorded, up to CHAT_FLUSH_TIMEOUT — the
+        // SSE keep-alive comments hold the connection meanwhile. The old
+        // fixed 2s window gave up long before real replies landed.
+        let flush_started_at = std::time::Instant::now();
         let mut events = all_events(&self.owner).await.unwrap_or_default();
-        for _ in 0..20 {
+        loop {
+            let texts = turn_reply_texts_in_window(&events, self.start_total, &self.place);
             let window = &events[self.start_total.min(events.len())..];
-            if !turn_reply_texts(window, &self.place).is_empty()
-                || extract_turn_error(window, &self.place).is_some()
-            {
-                break;
+            if !texts.is_empty() || extract_turn_error(window, &self.place).is_some() {
+                let had_error = texts.is_empty();
+                for text in &texts {
+                    if *text == self.last_draft {
+                        continue;
+                    }
+                    self.pending
+                        .push_back(sse_event("delta", &json!({ "text": text })));
+                }
+                if had_error {
+                    let err = extract_turn_error(window, &self.place)
+                        .unwrap_or_else(|| TurnError::empty_reply(self.place.clone()));
+                    err.record(&self.owner, &self.place);
+                    self.pending.push_back(sse_event("error", &err.payload()));
+                }
+                self.pending
+                    .push_back(sse_event("done", &json!({ "ok": !had_error })));
+                return;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            if flush_started_at.elapsed() >= CHAT_FLUSH_TIMEOUT {
+                let err = TurnError::new(
+                    "provider_timeout",
+                    "The assistant timed out before answering. Try again.",
+                    format!(
+                        "no reply recorded within {}s for this turn at {}",
+                        CHAT_FLUSH_TIMEOUT.as_secs(),
+                        self.place
+                    ),
+                    None,
+                );
+                err.record(&self.owner, &self.place);
+                self.pending.push_back(sse_event("error", &err.payload()));
+                self.pending
+                    .push_back(sse_event("done", &json!({ "ok": false })));
+                return;
+            }
+            tokio::time::sleep(CHAT_FLUSH_POLL).await;
             events = all_events(&self.owner).await.unwrap_or_default();
         }
-        let window: Vec<Value> = events.into_iter().skip(self.start_total).collect();
-        let texts = turn_reply_texts(&window, &self.place);
-        let had_error = texts.is_empty();
-        for text in &texts {
-            if *text == self.last_draft {
-                continue;
-            }
-            self.pending
-                .push_back(sse_event("delta", &json!({ "text": text })));
-        }
-        if had_error {
-            let err = extract_turn_error(&window, &self.place)
-                .unwrap_or_else(|| TurnError::empty_reply(self.place.clone()));
-            err.record(&self.owner, &self.place);
-            self.pending.push_back(sse_event("error", &err.payload()));
-        }
-        self.pending
-            .push_back(sse_event("done", &json!({ "ok": !had_error })));
     }
 }
 
@@ -989,6 +1138,27 @@ async fn next_chat_event(st: &mut ChatStream) -> Option<Event> {
             }
             continue;
         }
+        // Watchdog: a submission that never returns admission must not hold
+        // the SSE stream open forever (keep-alive comments flow meanwhile).
+        if st.result_rx.is_some() && st.started_at.elapsed() >= CHAT_TURN_WATCHDOG {
+            st.result_rx = None;
+            st.finished = true;
+            let err = TurnError::new(
+                "provider_timeout",
+                "The assistant timed out before answering. Try again.",
+                format!(
+                    "turn submission did not complete within {}s at {}",
+                    CHAT_TURN_WATCHDOG.as_secs(),
+                    st.place
+                ),
+                None,
+            );
+            err.record(&st.owner, &st.place.clone());
+            st.pending.push_back(sse_event("error", &err.payload()));
+            st.pending
+                .push_back(sse_event("done", &json!({ "ok": false })));
+            continue;
+        }
         st.result_rx.as_ref()?;
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -1044,6 +1214,7 @@ async fn chat_sse_response(
             result_rx: Some(rx),
             last_draft: String::new(),
             start_total,
+            started_at: std::time::Instant::now(),
             finished: false,
             pending: VecDeque::new(),
         },
@@ -1083,11 +1254,19 @@ pub async fn chat_handler(
     let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
         return err_json(StatusCode::BAD_REQUEST, "missing_text");
     };
-    let soul_id = body
-        .get("soul_id")
-        .and_then(Value::as_str)
-        .map_or_else(|| soul_from_place(&place), ToOwned::to_owned);
-    if !s.owner.soul_routable_known(&soul_id) {
+    // The concierge place is soul-less (owned by `builtin-concierge`), so it
+    // is exempt from the routable-soul guard and always turns as the
+    // default soul's owner turn at `system:gateway`. Mutating concierge
+    // capabilities still pass the Valve door and surface as approvals.
+    let is_concierge = place == CONCIERGE_PLACE;
+    let soul_id = if is_concierge {
+        DEFAULT_SOUL_ID.to_owned()
+    } else {
+        body.get("soul_id")
+            .and_then(Value::as_str)
+            .map_or_else(|| soul_from_place(&place), ToOwned::to_owned)
+    };
+    if !is_concierge && !s.owner.soul_routable_known(&soul_id) {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     }
     // Reference attachment handles in the turn text so custody handles travel
@@ -1254,10 +1433,32 @@ pub async fn attachment_get_handler(
 
 // ---------------------------------------------------------------- artifacts
 
+/// Whether a workspace plugin (the ALL-IS-PLUGIN owner of the artifacts
+/// surface) is currently enabled. Artifacts are a workspace capability,
+/// not a core chat primitive: the HTTP seam stays for the plugin host and
+/// legacy content, but responses are tagged with the hosting surface and
+/// whether the workspace plugin is providing it.
+fn workspace_plugin_enabled(s: &AppState) -> bool {
+    s.owner
+        .config_snapshot()
+        .effective_plugins()
+        .iter()
+        .any(|p| p.enabled && p.id.to_ascii_lowercase().contains("workspace"))
+        || s.owner
+            .supervisor()
+            .list()
+            .iter()
+            .any(|i| i.enabled && i.id.to_ascii_lowercase().contains("workspace"))
+}
+
 pub async fn artifacts_list_handler(State(s): State<AppState>, Query(q): Query<Value>) -> Response {
     let soul = q.get("soul_id").and_then(Value::as_str);
     let store = s.artifacts.lock().unwrap_or_else(|e| e.into_inner());
-    ok_json(json!({ "artifacts": store.list(soul) }))
+    ok_json(json!({
+        "artifacts": store.list(soul),
+        "surface": "workspace",
+        "workspace_plugin_enabled": workspace_plugin_enabled(&s),
+    }))
 }
 
 pub async fn artifacts_create_handler(
@@ -1265,7 +1466,10 @@ pub async fn artifacts_create_handler(
     Json(body): Json<Value>,
 ) -> Response {
     let mut store = s.artifacts.lock().unwrap_or_else(|e| e.into_inner());
-    let created = store.create(&body);
+    let mut created = store.create(&body);
+    if let Some(obj) = created.as_object_mut() {
+        obj.insert("surface".to_owned(), json!("workspace"));
+    }
     (StatusCode::CREATED, Json(created)).into_response()
 }
 
@@ -1295,13 +1499,51 @@ pub async fn config_schema_handler(State(s): State<AppState>) -> Response {
     ok_json(s.owner.config_schema())
 }
 
+/// Effective `[valve]` state for the WebUI approval-preset selector: the
+/// live gateway snapshot overlaid with the soul's own valve patch (soul
+/// scope), so the UI can reflect the active preset truthfully instead of
+/// guessing from the raw TOML text `config.get` returns.
+fn valve_projection(owner: &GatewayOwner, soul_config: Option<&Value>) -> Value {
+    let cfg = owner.config_snapshot();
+    let mut valve = json!({
+        "mode": cfg.valve.mode,
+        "max_chain_wakes": cfg.valve.max_chain_wakes,
+        "guest_access": cfg.valve.guest_access,
+        "cedar_abac": cfg.valve.cedar_abac,
+        "line2_scope": cfg.valve.line2_scope,
+        "taint_blocking": cfg.valve.taint_blocking,
+        "pending_approval": cfg.valve.pending_approval,
+        "budget_guard": cfg.valve.budget_guard,
+        "chain_brake": cfg.valve.chain_brake,
+        "quiet_hours": cfg.valve.quiet_hours,
+        "proactive_cap": cfg.valve.proactive_cap,
+    });
+    if let Some(patch) = soul_config
+        .and_then(|c| c.get("valve"))
+        .and_then(Value::as_object)
+        && let Some(obj) = valve.as_object_mut()
+    {
+        for (key, value) in patch {
+            obj.insert(key.clone(), value.clone());
+        }
+    }
+    valve
+}
+
 pub async fn config_get_handler(State(s): State<AppState>, Query(q): Query<Value>) -> Response {
     let mut params = serde_json::Map::new();
     if let Some(sid) = q.get("soul_id").and_then(Value::as_str) {
         params.insert("soul_id".to_owned(), json!(sid));
     }
     match s.owner.config_get_soul(&Value::Object(params)) {
-        Ok(v) => ok_json(v),
+        Ok(mut v) => {
+            let soul_config = v.get("soul_config").cloned();
+            let valve = valve_projection(&s.owner, soul_config.as_ref());
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("valve".to_owned(), valve);
+            }
+            ok_json(v)
+        }
         Err(e) => admin_err(&e),
     }
 }
@@ -1535,6 +1777,14 @@ fn enrich_web_plugin_entry(s: &AppState, obj: &mut serde_json::Map<String, Value
         "status".to_owned(),
         Value::String(plugin_status(&state, pid, body_connected).to_owned()),
     );
+    // Generic pairing capability signal (no product hardcoding): any plugin
+    // whose supervisor `needs` includes `pairing` gets the pairing UI.
+    let needs: Vec<String> = info.as_ref().map_or_else(Vec::new, |i| i.needs.clone());
+    obj.insert("needs".to_owned(), json!(needs));
+    obj.insert(
+        "needs_pairing".to_owned(),
+        Value::Bool(needs.iter().any(|n| n == "pairing")),
+    );
 }
 
 fn enrich_web_marketplace_entry(s: &AppState, obj: &mut serde_json::Map<String, Value>) {
@@ -1713,10 +1963,20 @@ pub async fn plugin_pair_handler(State(s): State<AppState>, Path(id): Path<Strin
                         .unwrap_or_else(|| format!("{:?}", i.state))
                 })
                 .unwrap_or_else(|| "unknown".to_owned());
+            // Generic pairing surface for ANY plugin that declares a pairing
+            // need (supervisor `needs` carries `pairing`): the stream emits
+            // readiness state only; a plugin that wants an interactive
+            // QR/code exchange renders it in its own UI section fed by
+            // `system.interaction_request`. No product name appears here.
+            let needs: Vec<String> = info.as_ref().map(|i| i.needs.clone()).unwrap_or_default();
+            let needs_pairing = needs.iter().any(|n| n == "pairing");
             if state == "running" {
                 let ev = sse_event(
                     "done",
-                    &json!({ "ok": true, "plugin_id": st.plugin_id, "state": state }),
+                    &json!({
+                        "ok": true, "plugin_id": st.plugin_id, "state": state,
+                        "phase": "ready", "action": "pair", "needs": needs,
+                    }),
                 );
                 st.last_state = state;
                 return Some((Ok::<Event, Infallible>(ev), st));
@@ -1725,7 +1985,10 @@ pub async fn plugin_pair_handler(State(s): State<AppState>, Path(id): Path<Strin
                 return Some((
                     Ok::<Event, Infallible>(sse_event(
                         "keep-alive",
-                        &json!({ "plugin_id": st.plugin_id, "state": state }),
+                        &json!({
+                            "plugin_id": st.plugin_id, "state": state,
+                            "phase": "pairing", "action": "pair", "needs": needs,
+                        }),
                     )),
                     st,
                 ));
@@ -1734,7 +1997,11 @@ pub async fn plugin_pair_handler(State(s): State<AppState>, Path(id): Path<Strin
             Some((
                 Ok::<Event, Infallible>(sse_event(
                     "pairing",
-                    &json!({ "plugin_id": st.plugin_id, "state": state }),
+                    &json!({
+                        "plugin_id": st.plugin_id, "state": state,
+                        "phase": if needs_pairing { "pairing" } else { "waiting" },
+                        "action": "pair", "needs": needs,
+                    }),
                 )),
                 st,
             ))
@@ -2052,8 +2319,173 @@ pub async fn people_link_delete_handler(
     .await
 }
 
+/// Epoch-ms value of a detail field (`due_ms`): a bare number or a
+/// `{ "ms": n }` time object.
+fn time_field_ms(ev: &Value, key: &str) -> u64 {
+    detail_field(ev, key).map_or(0, |v| {
+        v.as_u64()
+            .or_else(|| v.get("ms").and_then(Value::as_u64))
+            .unwrap_or(0)
+    })
+}
+
+/// Promise/reminder items derived from the event log: `ExpectKind::Promise`
+/// expectation records (`expectation_record_opened`, or legacy
+/// `expectation_opened` carrying `promise_meta`). The governance
+/// `promises.list` projection reads the live expectation book, which
+/// routinely returns `[]` for web-recorded promises whose expectation
+/// events are in the log but not (or no longer) in that book snapshot —
+/// so the WebUI endpoint merges both sources, governance first.
+fn promises_from_events(events: &[Value], soul_id: Option<&str>, now_ms: u64) -> Vec<Value> {
+    let mut items: Vec<Value> = Vec::new();
+    let mut index_by_id: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    for ev in events {
+        let kind = event_kind(ev);
+        if kind != "expectation_record_opened" && kind != "expectation_opened" {
+            continue;
+        }
+        let kind_text = detail_field(ev, "kind").map_or_else(String::new, value_text);
+        if kind_text != "promise" && detail_field(ev, "promise_meta").is_none() {
+            continue;
+        }
+        let id = detail_field(ev, "expectation_id").map_or_else(
+            || event_id_value(ev).to_string(),
+            |v| match v {
+                Value::Number(_) => v.to_string(),
+                _ => value_text(v),
+            },
+        );
+        if id.is_empty() || id == "0" {
+            continue;
+        }
+        let places: Vec<String> = detail_field(ev, "places")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().map(value_text).filter(|p| !p.is_empty()).collect())
+            .unwrap_or_default();
+        if let Some(sid) = soul_id
+            && !places.is_empty()
+            && !places
+                .iter()
+                .any(|p| p == sid || p.starts_with(&format!("web:{sid}")))
+            && !event_audience(ev).iter().any(|a| a == sid)
+        {
+            continue;
+        }
+        let condition = detail_field(ev, "condition").map_or_else(String::new, value_text);
+        let condition = if condition.is_empty() {
+            ev.get("payload").map_or_else(String::new, value_text)
+        } else {
+            condition
+        };
+        let people: Vec<String> = detail_field(ev, "people")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().map(value_text).filter(|p| !p.is_empty()).collect())
+            .unwrap_or_default();
+        let due_ms = time_field_ms(ev, "due_ms");
+        let item = json!({
+            "id": id.clone(),
+            "text": condition,
+            "condition": condition,
+            "status": "open",
+            "due_ms": due_ms,
+            "expiry_ms": time_field_ms(ev, "expiry_ms"),
+            "overdue": due_ms > 0 && now_ms >= due_ms,
+            "due_woken": false,
+            "places": if places.is_empty() {
+                let place = event_place(ev);
+                if place.is_empty() { vec![] } else { vec![place] }
+            } else {
+                places
+            },
+            "people": people,
+            "kind": "promise",
+            "source": "event_log",
+        });
+        // A later revision/re-opening of the same expectation wins.
+        match index_by_id.get(&id) {
+            Some(&idx) => items[idx] = item,
+            None => {
+                index_by_id.insert(id, items.len());
+                items.push(item);
+            }
+        }
+    }
+    items
+}
+
+/// Merged promises response: governance `promises.list` items first, then
+/// event-log-derived promises not already present (deduped by id).
+async fn merged_promises(state: &AppState, soul_id: Option<&str>) -> Vec<Value> {
+    let params = match soul_id {
+        Some(sid) => json!({ "soul_id": sid }),
+        None => json!({}),
+    };
+    let mut merged: Vec<Value> = Vec::new();
+    if let Ok(v) =
+        monoharness_gateway::governance::governance_call(&state.owner, "promises.list", &params)
+            .await
+        && let Some(rows) = v.get("promises").and_then(Value::as_array)
+    {
+        for row in rows {
+            let mut row = row.clone();
+            if let Some(obj) = row.as_object_mut() {
+                if !obj.contains_key("text") {
+                    let condition = obj.get("condition").cloned().unwrap_or(Value::Null);
+                    obj.insert("text".to_owned(), condition);
+                }
+                obj.entry("status".to_owned())
+                    .or_insert_with(|| json!("open"));
+            }
+            merged.push(row);
+        }
+    }
+    let known: std::collections::HashSet<String> = merged
+        .iter()
+        .filter_map(|r| r.get("id").and_then(Value::as_str).map(ToOwned::to_owned))
+        .collect();
+    let events = all_events(&state.owner).await.unwrap_or_default();
+    for item in promises_from_events(&events, soul_id, now_ms(&state.owner)) {
+        let id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        if !known.contains(&id) {
+            merged.push(item);
+        }
+    }
+    merged
+}
+
 pub async fn promises_handler(State(s): State<AppState>, Query(q): Query<Value>) -> Response {
-    gov_call(&s, "promises.list", soul_params(&q)).await
+    let soul_id = q
+        .get("soul_id")
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned);
+    let soul_filter = soul_id.as_deref().filter(|sid| *sid != DEFAULT_SOUL_ID);
+    let promises = merged_promises(&s, soul_filter).await;
+    ok_json(json!({
+        "promises": promises,
+        "expectations": promises,
+        "reminders": promises,
+    }))
+}
+
+/// `GET /api/jobs`: scheduled promise/reminder expectations as jobs. There
+/// is no separate user-job store in the gateway (lab jobs stay on the
+/// admin socket), so jobs are the open promise expectations with due
+/// times projected from the same merged source as `/api/promises`.
+pub async fn jobs_handler(State(s): State<AppState>, Query(q): Query<Value>) -> Response {
+    let soul_id = q
+        .get("soul_id")
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned);
+    let soul_filter = soul_id.as_deref().filter(|sid| *sid != DEFAULT_SOUL_ID);
+    let jobs = merged_promises(&s, soul_filter).await;
+    ok_json(json!({ "jobs": jobs, "reminders": jobs }))
 }
 
 /// Epoch-ms -> ISO-8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`, civil-from-days).
@@ -2588,6 +3020,12 @@ pub fn api_router(state: AppState) -> Router<AppState> {
             axum::routing::delete(people_link_delete_handler),
         )
         .route("/promises", get(promises_handler))
+        .route("/jobs", get(jobs_handler))
+        .route(
+            "/plugins/ui-visibility",
+            get(crate::plugin_ui::ui_visibility_get_handler)
+                .put(crate::plugin_ui::ui_visibility_put_handler),
+        )
         .route("/activity", get(activity_handler))
         .route("/events/query", get(events_query_handler))
         .route("/events/{id}/explain", get(event_explain_handler))
@@ -2659,6 +3097,38 @@ mod tests {
         assert_eq!(iso_from_ms(0), "1970-01-01T00:00:00Z");
         assert_eq!(iso_from_ms(1_700_000_000_000), "2023-11-14T22:13:20Z");
         assert_eq!(iso_from_ms(86_400_000), "1970-01-02T00:00:00Z");
+    }
+
+    #[test]
+    fn promises_from_events_reads_promise_records_and_skips_other_kinds() {
+        let events = vec![
+            json!({"id": 1, "place": "web:soul", "kind": "expectation_record_opened",
+                   "detail": {"detail_kind": "expectation_record_opened",
+                              "expectation_id": 42, "kind": "promise",
+                              "condition": "Send the Q4 report tomorrow",
+                              "due_ms": {"ms": 1_700_000_000_000_i64},
+                              "places": ["web:soul"], "people": ["per_owner"]}}),
+            json!({"id": 2, "place": "web:soul", "kind": "expectation_record_opened",
+                   "detail": {"detail_kind": "expectation_record_opened",
+                              "expectation_id": 43, "kind": "response",
+                              "condition": "Awaiting a reply"}}),
+            // A later revision of expectation 42 wins over the first opening.
+            json!({"id": 3, "place": "web:soul", "kind": "expectation_record_opened",
+                   "detail": {"detail_kind": "expectation_record_opened",
+                              "expectation_id": 42, "kind": "promise",
+                              "condition": "Send the Q4 report Friday",
+                              "due_ms": 1_700_086_400_000_i64,
+                              "places": ["web:soul"]}}),
+        ];
+        let items = promises_from_events(&events, None, 0);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0]["id"], json!("42"));
+        assert_eq!(items[0]["text"], json!("Send the Q4 report Friday"));
+        assert_eq!(items[0]["due_ms"], json!(1_700_086_400_000_i64));
+        assert_eq!(items[0]["places"], json!(["web:soul"]));
+        assert_eq!(items[0]["people"], json!([]));
+        // Soul filtering drops other souls' promises.
+        assert!(promises_from_events(&events, Some("sushi"), 0).is_empty());
     }
 
     #[test]

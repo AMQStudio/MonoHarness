@@ -76,9 +76,11 @@ export const mockConfigSchema: ConfigSchema = {
     { key: "model.reasoning_effort", label: "Reasoning effort", description: "How hard the model thinks per reply.", section: "model", subsection: "Provider & Model", kind: { type: "enum", options: [{ value: "auto", label: "Auto" }, { value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" }, { value: "max", label: "Max" }] }, tier: "primary", apply_mode: "live", default_value: "medium" },
     { key: "model.max_output_tokens", label: "Max output tokens", description: "Upper bound for one reply.", section: "model", subsection: "Output Limits", kind: { type: "number", min: 256, max: 128000, is_float: false }, tier: "advanced", apply_mode: "live", default_value: 8192 },
     { key: "model.fallback_targets", label: "Fallback targets", description: "provider/model list tried when the primary fails.", section: "model", subsection: "Budget & Headers", kind: { type: "list" }, tier: "advanced", apply_mode: "live" },
-    { key: "valve.mode", label: "Enforcement mode", description: "How the Valve gates risky actions.", section: "valve", subsection: "Enforcement", kind: { type: "enum", options: [{ value: "human_first", label: "Human-first" }, { value: "auto", label: "Automatic" }] }, tier: "primary", apply_mode: "live", default_value: "human_first" },
-    { key: "valve.quiet_hours", label: "Quiet hours", description: "Window where approvals wait silently.", section: "valve", subsection: "Enforcement", kind: { type: "text" }, tier: "primary", apply_mode: "live", default_value: "" },
-    { key: "valve.chain_brake_max_depth", label: "Chain brake depth", description: "Maximum delegation depth before the brake.", section: "valve", subsection: "Rule Toggles", kind: { type: "number", min: 0, max: 10, is_float: false }, tier: "advanced", apply_mode: "live", default_value: 3 },
+    { key: "valve.mode", label: "Enforcement mode", description: "How the Valve gates risky actions.", section: "valve", subsection: "Enforcement", kind: { type: "enum", options: [{ value: "enforcing", label: "Enforcing" }, { value: "partial", label: "Partial" }, { value: "off", label: "Off" }] }, tier: "primary", apply_mode: "live", default_value: "enforcing" },
+    { key: "valve.pending_approval", label: "Require approval", description: "Hold risky actions for owner approval.", section: "valve", subsection: "Enforcement", kind: { type: "bool" }, tier: "primary", apply_mode: "live", default_value: true },
+    { key: "valve.chain_brake", label: "Chain brake", description: "Stop chains of self-triggered wakes.", section: "valve", subsection: "Rule Toggles", kind: { type: "bool" }, tier: "primary", apply_mode: "live", default_value: false },
+    { key: "valve.quiet_hours", label: "Quiet hours", description: "Hold non-urgent notifications during quiet hours.", section: "valve", subsection: "Enforcement", kind: { type: "bool" }, tier: "primary", apply_mode: "live", default_value: false },
+    { key: "valve.max_chain_wakes", label: "Max chain wakes", description: "Circuit-breaker limit for consecutive self-triggered wakes.", section: "valve", subsection: "Enforcement", kind: { type: "number", min: 1, max: 1000, is_float: false }, tier: "advanced", apply_mode: "live", default_value: 8 },
     { key: "runtime.request_timeout_s", label: "Request timeout (s)", description: "How long a model request may take.", section: "runtime", subsection: "Timeouts & Cues", kind: { type: "number", min: 5, max: 600, is_float: false }, tier: "primary", apply_mode: "restart_required", default_value: 120 },
     { key: "runtime.data_dir", label: "Data directory", description: "Where souls, memory, and artifacts live.", section: "runtime", subsection: "Storage", kind: { type: "path" }, tier: "advanced", apply_mode: "restart_required" },
     { key: "identity.linking_enabled", label: "Identity linking", description: "Link the same person across places.", section: "identity", subsection: "Identity Linking", kind: { type: "bool" }, tier: "primary", apply_mode: "live", default_value: true },
@@ -108,6 +110,23 @@ export const mockRbac: RbacState = {
 const contrib = (id: string, plugin_id: string, title: string, entry?: string): PluginContribution =>
   ({ id, plugin_id, title, entry });
 
+/** Server-exact grouped shape (`GET /api/plugins/contributions`). The mock
+ * client flattens this through the same `flattenContributions` used live,
+ * so frontend tests exercise the real contract instead of a flat fiction. */
+export const mockContributionsGrouped = {
+  contributions: [
+    {
+      plugin_id: "plugin-workspace",
+      plugin_name: "Workspace",
+      sidebar_views: [{ id: "ws-explorer", title: "Workspace Explorer", entry: "explorer.html" }],
+      right_panels: [{ id: "ws-preview", title: "Workspace Preview", entry: "preview.html" }],
+      status_bar: [{ id: "ws-status", title: "Workspace · 3 files" }],
+      settings_sections: [{ id: "ws-settings", title: "Workspace storage", entry: "settings.html" }],
+      commands: [{ id: "ws-search", title: "Workspace: Search files", entry: "search-files" }],
+    },
+  ],
+};
+
 export const mockContributions: PluginContributions = {
   sidebar_views: [contrib("ws-explorer", "plugin-workspace", "Workspace Explorer", "explorer.html")],
   right_panels: [contrib("ws-preview", "plugin-workspace", "Workspace Preview", "preview.html")],
@@ -115,6 +134,9 @@ export const mockContributions: PluginContributions = {
   settings_sections: [contrib("ws-settings", "plugin-workspace", "Workspace storage", "settings.html")],
   commands: [contrib("ws-search", "plugin-workspace", "Workspace: Search files", "search-files")],
 };
+
+/** Hidden plugin-UI contribution keys (mock of `web_plugin_ui.json`). */
+export const mockHiddenPluginUi: string[] = [];
 
 export const mockDoctor: Record<string, unknown> = {
   overall: "healthy",
@@ -166,6 +188,7 @@ export const mockSouls: Soul[] = [
 
 export const mockSessions: Session[] = [
   { place: "cli:terminal", soul_id: "soul", title: "Welcome" },
+  { place: "system:gateway", soul_id: "soul", title: "Concierge" },
   { place: "web:sushi-1", soul_id: "sushi", title: "Dinner ideas" },
 ];
 
@@ -191,8 +214,8 @@ export const mockProviders: ProviderInfo[] = [
 }));
 
 export const mockPlugins: PluginInfo[] = [
-  { id: "plugin-workspace", name: "Workspace", status: "running", enabled: true, version: "0.1.0", config_toml: "# workspace\ndefault_quota_bytes = 524288000\n" },
-  { id: "plugin-whatsapp", name: "WhatsApp", status: "stopped", enabled: true, version: "0.1.0", config_toml: "# whatsapp\n" },
+  { id: "plugin-workspace", name: "Workspace", status: "running", enabled: true, version: "0.1.0", config_toml: "# workspace\ndefault_quota_bytes = 524288000\n", needs: [], needs_pairing: false },
+  { id: "plugin-whatsapp", name: "WhatsApp", status: "stopped", enabled: true, version: "0.1.0", config_toml: "# whatsapp\n", needs: ["pairing"], needs_pairing: true },
 ];
 
 export const mockMarketplace: MarketplaceEntry[] = [
@@ -227,8 +250,14 @@ export const mockArtifacts: Artifact[] = [
 
 export const mockConfig: Record<string, unknown> = {
   theme: "system", locale: "auto", model: "meta/muse-ember-1.1:free", effort: "medium",
-  timezone: "Asia/Jakarta", hitl_r0: "allow", hitl_r1: "allow", hitl_r2: "ask", hitl_r3: "ask",
-  quiet_hours: "", chain_brake_max_depth: 3, memory_events: 128, memory_facts: 42,
+  timezone: "Asia/Jakarta",
+  valve: {
+    mode: "partial", pending_approval: false, chain_brake: false,
+    quiet_hours: false, quiet_hours_start: "22:00", quiet_hours_end: "07:00",
+    max_chain_wakes: 8, guest_access: true, cedar_abac: true, line2_scope: true,
+    taint_blocking: true, budget_guard: true, proactive_cap: true,
+  },
+  memory_events: 128, memory_facts: 42,
 };
 
 export function mockStatus(): StatusResponse {
