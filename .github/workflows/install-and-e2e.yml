@@ -81,10 +81,10 @@ jobs:
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - name: Install fast linker (mold, clang)
+      - name: Install system dependencies (cvc5, mold, clang)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang mold
+          sudo apt-get install -y --no-install-recommends clang mold cvc5
 
       - name: Configure fast linker (mold)
         run: |

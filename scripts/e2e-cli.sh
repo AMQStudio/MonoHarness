@@ -104,7 +104,7 @@ assert d.get('authenticated') is True, d
 assert d.get('csrf_token'), d
 print(d['csrf_token'])
 ")"
-test -n "$CSRF"
+[[ -n "$CSRF" ]]
 ok "POST /api/auth/register creates owner session + csrf_token"
 
 for endpoint in /api/status /api/souls /api/plugins /api/setup/status; do
