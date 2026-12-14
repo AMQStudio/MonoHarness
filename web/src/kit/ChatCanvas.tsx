@@ -1,12 +1,13 @@
 import {
   AssistantRuntimeProvider, ComposerPrimitive, MessagePrimitive, ThreadPrimitive,
-  fromThreadMessageLike, useAuiState, useExternalStoreRuntime,
+  fromThreadMessageLike, useAui, useAuiState, useExternalStoreRuntime,
   type TextMessagePartProps,
 } from "@assistant-ui/react";
 import { AnimatePresence, motion } from "motion/react";
 import {
-  AlertCircle, ArrowDown, ArrowUp, Check, ClipboardPaste, FileText, MoreHorizontal, PanelRight, Plus,
-  RotateCcw, Settings, Square, Menu, X,
+  AlertCircle, ArrowDown, ArrowUp, Check, ChevronRight, ClipboardPaste, Cpu, FileText, FolderOpen,
+  Gauge, HelpCircle, Menu, MoreHorizontal, PanelRight, Paperclip, Plus, Puzzle, RotateCcw, Settings,
+  ShieldAlert, Square, Terminal, X,
 } from "lucide-react";
 import {
   createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type FC,
@@ -178,6 +179,435 @@ function toThreadParts(m: UiMessage) {
   return [{ type: "text", text: m.text }];
 }
 
+interface AutocompleteTrigger {
+  kind: "slash" | "mention";
+  query: string;
+  start: number;
+  end: number;
+}
+
+function detectComposerTrigger(text: string, caret: number): AutocompleteTrigger | null {
+  const safeCaret = Math.max(0, Math.min(caret, text.length));
+  const before = text.slice(0, safeCaret);
+  const slashMatch = before.match(/(?:^|\s)(\/[^\s]*)$/);
+  if (slashMatch) {
+    const token = slashMatch[1];
+    return {
+      kind: "slash",
+      query: token.slice(1).toLowerCase(),
+      start: safeCaret - token.length,
+      end: safeCaret,
+    };
+  }
+  const mentionMatch = before.match(/(?:^|[\s([])(@[^\s]*)$/);
+  if (mentionMatch) {
+    const token = mentionMatch[1];
+    return {
+      kind: "mention",
+      query: token.slice(1).toLowerCase(),
+      start: safeCaret - token.length,
+      end: safeCaret,
+    };
+  }
+  return null;
+}
+
+interface AutocompleteItem {
+  id: string;
+  label: string;
+  description?: string;
+  shortcut?: string;
+  chevron?: boolean;
+  icon: React.ReactNode;
+  onSelect: (replaceToken: (replacement: string) => void) => void;
+}
+
+function ComposerInputArea({
+  fileInputRef,
+  isStreaming,
+  plusOpen,
+  setPlusOpen,
+  pluginsNeedAttention,
+}: {
+  fileInputRef: React.RefObject<HTMLInputElement | null>;
+  isStreaming: boolean;
+  plusOpen: boolean;
+  setPlusOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  pluginsNeedAttention: boolean;
+}) {
+  const t = useT();
+  const api = useMonoApi();
+  const aui = useAui();
+  const composerText = useAuiState((s) => s.composer.text);
+  const souls = useStore((s) => s.souls);
+  const activeSoulId = useStore((s) => s.activeSoulId);
+  const plugins = useStore((s) => s.plugins);
+  const loadPlugins = useStore((s) => s.loadPlugins);
+  const artifacts = useStore((s) => s.artifacts);
+  const loadArtifacts = useStore((s) => s.loadArtifacts);
+  const contributions = useStore((s) => s.contributions);
+  const composerModel = useStore((s) => s.composerModel);
+  const composerEffort = useStore((s) => s.composerEffort);
+  const setComposerEffort = useStore((s) => s.setComposerEffort);
+  const createSession = useStore((s) => s.createSession);
+  const setSettings = useStore((s) => s.setSettings);
+  const setDrawer = useStore((s) => s.setDrawer);
+  const setArtifactOpen = useStore((s) => s.setArtifactOpen);
+  const setSetupWizardOpen = useStore((s) => s.setSetupWizardOpen);
+  const setActivePluginPanel = useStore((s) => s.setActivePluginPanel);
+  const toast = useStore((s) => s.toast);
+
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const [caret, setCaret] = useState(0);
+  const [activeIdx, setActiveIdx] = useState(0);
+  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+
+  const effectiveCaret = inputRef.current && document.activeElement === inputRef.current
+    ? (inputRef.current.selectionStart ?? composerText.length)
+    : Math.min(caret, composerText.length);
+  const trigger = detectComposerTrigger(composerText, effectiveCaret);
+  const triggerKey = trigger ? `${trigger.kind}:${trigger.start}` : null;
+  const open = trigger !== null && dismissedKey !== triggerKey;
+
+  useEffect(() => {
+    if (dismissedKey && dismissedKey !== triggerKey) setDismissedKey(null);
+  }, [dismissedKey, triggerKey]);
+
+  useEffect(() => {
+    setActiveIdx(0);
+  }, [trigger?.kind, trigger?.query]);
+
+  useEffect(() => {
+    if (open && trigger?.kind === "mention" && artifacts.length === 0) {
+      void loadArtifacts();
+    }
+  }, [open, trigger?.kind, artifacts.length, loadArtifacts]);
+
+  const items = useMemo<AutocompleteItem[]>(() => {
+    if (!open || !trigger) return [];
+    const q = trigger.query;
+    const matches = (label: string, desc?: string) =>
+      !q || label.toLowerCase().includes(q) || (desc?.toLowerCase().includes(q) ?? false);
+
+    if (trigger.kind === "slash") {
+      const builtIn: AutocompleteItem[] = [
+        {
+          id: "cmd-model",
+          label: "/model",
+          description: `${t.model}: ${composerModel || t.auto}`,
+          chevron: true,
+          icon: <Cpu className="size-4" aria-hidden="true" />,
+          onSelect: (replace) => { replace(""); setSettings(true, activeSoulId ?? "global", "model"); },
+        },
+        {
+          id: "cmd-effort",
+          label: "/effort",
+          description: `${t.effort}: ${composerEffort}`,
+          chevron: true,
+          icon: <Gauge className="size-4" aria-hidden="true" />,
+          onSelect: (replace) => {
+            replace("");
+            const order = ["low", "medium", "high"];
+            const next = order[(order.indexOf(composerEffort) + 1) % order.length];
+            setComposerEffort(next);
+            toast("ok", `${t.effort}: ${next}`);
+          },
+        },
+        {
+          id: "cmd-new",
+          label: "/new",
+          description: t.newChat,
+          icon: <Plus className="size-4" aria-hidden="true" />,
+          onSelect: (replace) => { replace(""); void createSession(activeSoulId ?? undefined); },
+        },
+        {
+          id: "cmd-settings",
+          label: "/settings",
+          description: t.settings,
+          shortcut: "Ctrl+Shift+,",
+          icon: <Settings className="size-4" aria-hidden="true" />,
+          onSelect: (replace) => { replace(""); setSettings(true, activeSoulId ?? "global", "appearance"); },
+        },
+        {
+          id: "cmd-plugins",
+          label: "/plugins",
+          description: t.plugins,
+          icon: <Puzzle className="size-4" aria-hidden="true" />,
+          onSelect: (replace) => { replace(""); setSettings(true, "global", "plugins"); },
+        },
+        {
+          id: "cmd-approvals",
+          label: "/approvals",
+          description: t.approvals,
+          icon: <ShieldAlert className="size-4" aria-hidden="true" />,
+          onSelect: (replace) => { replace(""); setDrawer("approvals"); },
+        },
+        {
+          id: "cmd-artifacts",
+          label: "/artifacts",
+          description: t.artifacts,
+          icon: <FolderOpen className="size-4" aria-hidden="true" />,
+          onSelect: (replace) => { replace(""); setArtifactOpen(true); },
+        },
+        {
+          id: "cmd-reset",
+          label: "/reset",
+          description: t.resetSoulButton,
+          icon: <RotateCcw className="size-4" aria-hidden="true" />,
+          onSelect: (replace) => { replace(""); setSettings(true, activeSoulId ?? "global", "soul"); },
+        },
+        {
+          id: "cmd-help",
+          label: "/help",
+          description: t.gettingStarted,
+          icon: <HelpCircle className="size-4" aria-hidden="true" />,
+          onSelect: (replace) => { replace(""); setSetupWizardOpen(true); },
+        },
+      ];
+      const pluginCmds: AutocompleteItem[] = (contributions?.commands ?? []).map((c) => {
+        const slug = (c.entry || c.id).replace(/^\/+/, "");
+        return {
+          id: `cmd-plugin-${c.id}`,
+          label: `/${slug}`,
+          description: c.title,
+          chevron: true,
+          icon: <Terminal className="size-4" aria-hidden="true" />,
+          onSelect: (replace) => {
+            if (c.entry?.endsWith(".html")) {
+              replace("");
+              setActivePluginPanel(c);
+            } else {
+              replace(`/${slug} `);
+            }
+          },
+        };
+      });
+      return [...builtIn, ...pluginCmds].filter((item) => matches(item.label, item.description));
+    }
+
+    const uploadItem: AutocompleteItem = {
+      id: "mention-upload",
+      label: t.upload,
+      description: t.attachNote,
+      shortcut: "Ctrl+U",
+      icon: <Paperclip className="size-4" aria-hidden="true" />,
+      onSelect: (replace) => { replace(""); fileInputRef.current?.click(); },
+    };
+    const botItems: AutocompleteItem[] = souls.map((s) => ({
+      id: `mention-bot-${s.id}`,
+      label: `@${s.name}`,
+      description: s.bio || (s.is_default ? t.soulDefaultBadge : t.tabSoul),
+      icon: <BotAvatar soul={s} size={16} />,
+      onSelect: (replace) => replace(`@${s.name} `),
+    }));
+    const pluginItems: AutocompleteItem[] = plugins.map((p) => ({
+      id: `mention-plugin-${p.id}`,
+      label: p.name,
+      description: p.enabled ? t.running : t.stopped,
+      icon: <Puzzle className="size-4" aria-hidden="true" />,
+      onSelect: (replace) => replace(`@${p.name} `),
+    }));
+    const artifactItems: AutocompleteItem[] = artifacts.map((a) => ({
+      id: `mention-artifact-${a.id}`,
+      label: a.title || a.id,
+      description: `${a.kind} · ${t.artifacts}`,
+      icon: <FileText className="size-4" aria-hidden="true" />,
+      onSelect: (replace) => replace(`@${a.title || a.id} `),
+    }));
+    return [uploadItem, ...botItems, ...pluginItems, ...artifactItems].filter((item) =>
+      matches(item.label, item.description),
+    );
+  }, [
+    open, trigger, t, composerModel, composerEffort, activeSoulId, contributions,
+    souls, plugins, artifacts, fileInputRef, setSettings, setComposerEffort, toast,
+    createSession, setDrawer, setArtifactOpen, setSetupWizardOpen, setActivePluginPanel,
+  ]);
+
+  const safeIdx = items.length > 0 ? Math.min(activeIdx, items.length - 1) : 0;
+
+  function selectItem(item: AutocompleteItem) {
+    if (!trigger) return;
+    const before = composerText.slice(0, trigger.start);
+    const after = composerText.slice(trigger.end);
+    item.onSelect((replacement) => {
+      const cleanedAfter = replacement === "" ? after.replace(/^\s+/, "") : after;
+      const nextText = `${before}${replacement}${cleanedAfter}`;
+      const nextPos = before.length + replacement.length;
+      aui.composer.setText(nextText, { origin: "user" });
+      setCaret(nextPos);
+      requestAnimationFrame(() => {
+        inputRef.current?.focus();
+        inputRef.current?.setSelectionRange(nextPos, nextPos);
+      });
+    });
+    setDismissedKey(null);
+  }
+
+  return (
+    <div
+      className="relative flex items-end gap-1"
+      onKeyDown={(e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "u") {
+          e.preventDefault();
+          fileInputRef.current?.click();
+        }
+      }}
+    >
+      <AnimatePresence initial={false}>
+        {open && items.length > 0 ? (
+          <motion.div
+            key={trigger?.kind}
+            role="listbox"
+            aria-label={trigger?.kind === "slash" ? "Slash commands" : "Mentions"}
+            data-testid={trigger?.kind === "slash" ? "composer-slash-popover" : "composer-mention-popover"}
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 4 }}
+            transition={{ duration: 0.14, ease: "easeOut" }}
+            className="thin-scroll absolute bottom-full left-0 right-0 z-40 mb-2 max-h-72 w-full overflow-y-auto rounded-2xl border border-border bg-surface p-1.5 shadow-xl"
+          >
+            {items.map((item, idx) => {
+              const selected = idx === safeIdx;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onMouseEnter={() => setActiveIdx(idx)}
+                  onClick={() => selectItem(item)}
+                  className={cn(
+                    "flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors",
+                    selected ? "bg-surface2 text-fg" : "text-fg2 hover:bg-surface2/70 hover:text-fg",
+                  )}
+                >
+                  <span className="flex size-4 shrink-0 items-center justify-center text-mutedfg">{item.icon}</span>
+                  <span className="shrink-0 text-[13px] font-medium text-fg">{item.label}</span>
+                  {item.description ? (
+                    <span className="min-w-0 flex-1 truncate text-xs text-mutedfg">{item.description}</span>
+                  ) : (
+                    <span className="flex-1" />
+                  )}
+                  {item.shortcut ? (
+                    <kbd className="shrink-0 rounded border border-border bg-surface2 px-1.5 py-0.5 font-mono text-[10px] text-mutedfg">{item.shortcut}</kbd>
+                  ) : item.chevron ? (
+                    <ChevronRight className="size-3.5 shrink-0 text-mutedfg" aria-hidden="true" />
+                  ) : null}
+                </button>
+              );
+            })}
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
+
+      <div className="relative shrink-0">
+        <Button
+          variant="ghost"
+          size="icon"
+          className="btn-press"
+          aria-label={t.addMenu}
+          title={t.addMenu}
+          aria-haspopup="menu"
+          aria-expanded={plusOpen}
+          onClick={() => setPlusOpen((v) => !v)}
+        >
+          <Plus className={cn("size-4 transition-transform duration-150", plusOpen && "rotate-45")} />
+        </Button>
+        {plusOpen ? (
+          <div role="menu" data-testid="composer-plus-menu" className="absolute bottom-full left-0 z-30 mb-2 w-64 rounded-2xl border border-border bg-surface p-1.5 shadow-2xl">
+            <button
+              type="button"
+              role="menuitem"
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
+              onClick={() => { setPlusOpen(false); fileInputRef.current?.click(); }}
+            >
+              <FileText className="size-4" aria-hidden="true" />
+              <span className="flex-1">{t.upload}</span>
+              <kbd aria-hidden="true" className="rounded border border-border bg-surface2 px-1 font-mono text-[10px] text-mutedfg">Ctrl+U</kbd>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
+              onClick={() => { setPlusOpen(false); setArtifactOpen(true); }}
+            >
+              <PanelRight className="size-4" aria-hidden="true" />
+              <span className="flex-1">{t.yourArtifacts}</span>
+              <kbd aria-hidden="true" className="rounded border border-border bg-surface2 px-1 font-mono text-[10px] text-mutedfg">@</kbd>
+            </button>
+            <div className="mx-2.5 my-1.5 border-t border-border" role="separator" />
+            <p className="flex items-center gap-2 px-2.5 pb-1 pt-1.5 text-xs font-semibold uppercase tracking-wide text-mutedfg">
+              {t.pluginsMenu}
+              {pluginsNeedAttention ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-warn/40 bg-warn/10 px-1.5 py-px text-[10px] font-medium normal-case tracking-normal text-warn" aria-label={t.needsAttention}>
+                  <span className="size-1.5 rounded-full bg-warn" aria-hidden="true" />
+                  {t.needsAttention}
+                </span>
+              ) : null}
+            </p>
+            {plugins.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={p.enabled}
+                aria-label={p.name}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
+                onClick={() => {
+                  void api.pluginAction(p.id, p.enabled ? "disable" : "enable").then(() => loadPlugins()).catch(() => undefined);
+                }}
+              >
+                <span className="flex-1 truncate">{p.name}</span>
+                {p.enabled ? <Check className="size-4 text-ok" aria-hidden="true" /> : null}
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </div>
+      <ComposerPrimitive.Input
+        ref={inputRef}
+        placeholder={t.placeholder}
+        aria-label={t.placeholder}
+        onChange={(e) => setCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
+        onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
+        onKeyDown={(e) => {
+          if (!open || items.length === 0) return;
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            setActiveIdx((i) => (i + 1) % items.length);
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            setActiveIdx((i) => (i - 1 + items.length) % items.length);
+          } else if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+            e.preventDefault();
+            e.stopPropagation();
+            selectItem(items[safeIdx]);
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            setDismissedKey(triggerKey);
+          }
+        }}
+        className="max-h-40 min-w-0 flex-1 resize-none bg-transparent px-1 py-2 text-[15px] text-fg placeholder:text-mutedfg outline-none"
+      />
+      {isStreaming ? (
+        <ComposerPrimitive.Cancel asChild>
+          <Button type="button" variant="secondary" size="icon" aria-label={t.stop} title={t.stop}>
+            <Square className="size-4" />
+          </Button>
+        </ComposerPrimitive.Cancel>
+      ) : (
+        <ComposerPrimitive.Send asChild>
+          <Button type="submit" size="icon" aria-label={t.send} title={t.send} className="rounded-full transition-transform active:scale-90">
+            <ArrowUp className="size-4" />
+          </Button>
+        </ComposerPrimitive.Send>
+      )}
+    </div>
+  );
+}
+
 export function Chat() {
   const t = useT();
   const messages = useStore((s) => s.messages);
@@ -200,9 +630,7 @@ export function Chat() {
   const error = useStore((s) => s.error);
   const setMobileSidebarOpen = useStore((s) => s.setMobileSidebarOpen);
   const gatewayOnline = useStore((s) => s.status?.gateway_online);
-  const api = useMonoApi();
   const plugins = useStore((s) => s.plugins);
-  const loadPlugins = useStore((s) => s.loadPlugins);
   const setArtifactOpen = useStore((s) => s.setArtifactOpen);
   const artifactOpen = useStore((s) => s.artifactOpen);
   const contributions = useStore((s) => s.contributions);
@@ -490,107 +918,22 @@ export function Chat() {
                     </div>
                   ) : null}
 
-                  <ComposerPrimitive.Root className="flex flex-col gap-1 rounded-[28px] border border-border bg-surface p-2 shadow-[0_2px_16px_rgba(17,17,17,0.06)] dark:shadow-none focus-within:border-borderstrong">
-                    <div
-                      className="flex items-end gap-1"
-                      onKeyDown={(e) => {
-                        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "u") {
-                          e.preventDefault();
-                          fileInputRef.current?.click();
-                        }
-                      }}
-                    >
-                      <div className="relative shrink-0">
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="btn-press"
-                          aria-label={t.addMenu}
-                          title={t.addMenu}
-                          aria-haspopup="menu"
-                          aria-expanded={plusOpen}
-                          onClick={() => setPlusOpen((v) => !v)}
-                        >
-                          <Plus className={cn("size-4 transition-transform duration-150", plusOpen && "rotate-45")} />
-                        </Button>
-                        {plusOpen ? (
-                          <div role="menu" data-testid="composer-plus-menu" className="absolute bottom-full left-0 z-30 mb-2 w-64 rounded-2xl border border-border bg-surface p-1.5 shadow-2xl">
-                            <button
-                              type="button"
-                              role="menuitem"
-                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
-                              onClick={() => { setPlusOpen(false); fileInputRef.current?.click(); }}
-                            >
-                              <FileText className="size-4" aria-hidden="true" />
-                              <span className="flex-1">{t.upload}</span>
-                              <kbd aria-hidden="true" className="rounded border border-border bg-surface2 px-1 font-mono text-[10px] text-mutedfg">Ctrl+U</kbd>
-                            </button>
-                            <button
-                              type="button"
-                              role="menuitem"
-                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
-                              onClick={() => { setPlusOpen(false); setArtifactOpen(true); }}
-                            >
-                              <PanelRight className="size-4" aria-hidden="true" />
-                              <span className="flex-1">{t.yourArtifacts}</span>
-                              <kbd aria-hidden="true" className="rounded border border-border bg-surface2 px-1 font-mono text-[10px] text-mutedfg">@</kbd>
-                            </button>
-                            <div className="mx-2.5 my-1.5 border-t border-border" role="separator" />
-                            <p className="flex items-center gap-2 px-2.5 pb-1 pt-1.5 text-xs font-semibold uppercase tracking-wide text-mutedfg">
-                              {t.pluginsMenu}
-                              {pluginsNeedAttention ? (
-                                <span className="inline-flex items-center gap-1 rounded-full border border-warn/40 bg-warn/10 px-1.5 py-px text-[10px] font-medium normal-case tracking-normal text-warn" aria-label={t.needsAttention}>
-                                  <span className="size-1.5 rounded-full bg-warn" aria-hidden="true" />
-                                  {t.needsAttention}
-                                </span>
-                              ) : null}
-                            </p>
-                            {plugins.map((p) => (
-                              <button
-                                key={p.id}
-                                type="button"
-                                role="menuitemcheckbox"
-                                aria-checked={p.enabled}
-                                aria-label={p.name}
-                                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
-                                onClick={() => {
-                                  void api.pluginAction(p.id, p.enabled ? "disable" : "enable").then(() => loadPlugins()).catch(() => undefined);
-                                }}
-                              >
-                                <span className="flex-1 truncate">{p.name}</span>
-                                {p.enabled ? <Check className="size-4 text-ok" aria-hidden="true" /> : null}
-                              </button>
-                            ))}
-                          </div>
-                        ) : null}
-                      </div>
-                      <input
-                        ref={fileInputRef}
-                        type="file"
-                        multiple
-                        className="hidden"
-                        aria-label={t.attach}
-                        onChange={(e) => { handleFiles(e.target.files); e.target.value = ""; }}
-                      />
-                      <ComposerPrimitive.Input
-                        placeholder={t.placeholder}
-                        aria-label={t.placeholder}
-                        className="max-h-40 min-w-0 flex-1 resize-none bg-transparent px-1 py-2 text-[15px] text-fg placeholder:text-mutedfg outline-none"
-                      />
-                      {isStreaming ? (
-                        <ComposerPrimitive.Cancel asChild>
-                          <Button type="button" variant="secondary" size="icon" aria-label={t.stop} title={t.stop}>
-                            <Square className="size-4" />
-                          </Button>
-                        </ComposerPrimitive.Cancel>
-                      ) : (
-                        <ComposerPrimitive.Send asChild>
-                          <Button type="submit" size="icon" aria-label={t.send} title={t.send} className="rounded-full transition-transform active:scale-90">
-                            <ArrowUp className="size-4" />
-                          </Button>
-                        </ComposerPrimitive.Send>
-                      )}
-                    </div>
+                  <ComposerPrimitive.Root className="relative flex flex-col gap-1 rounded-[28px] border border-border bg-surface p-2 shadow-[0_2px_16px_rgba(17,17,17,0.06)] dark:shadow-none focus-within:border-borderstrong">
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      multiple
+                      className="hidden"
+                      aria-label={t.attach}
+                      onChange={(e) => { handleFiles(e.target.files); e.target.value = ""; }}
+                    />
+                    <ComposerInputArea
+                      fileInputRef={fileInputRef}
+                      isStreaming={isStreaming}
+                      plusOpen={plusOpen}
+                      setPlusOpen={setPlusOpen}
+                      pluginsNeedAttention={pluginsNeedAttention}
+                    />
                     <div className="flex flex-wrap items-center gap-2 px-2 pb-0.5">
                       <div className="inline-flex items-center gap-1.5 text-[11px] text-mutedfg">
                         <span>{t.model}</span>
