@@ -22,9 +22,10 @@ pub use fade::{
 };
 pub use skills::{
     DEFAULT_PROC_UCB_C, ExtractProcedureParams, FailureEpisodeRecord, LessonEntry,
-    ProcedureLifecycleState, ProcedureMonitorOutcome, RecordLessonParams, RegisterProcedureParams,
-    SkillBook, SuccessEpisodeRecord, TrackedProcedure, compute_procedure_schema_hash,
-    schema_matches_catalog,
+    MAX_SIM_ATTEMPTS_PER_PROBLEM, MAX_SIM_PROBLEMS, ProcedureLifecycleState,
+    ProcedureMonitorOutcome, RecordLessonParams, RecordSimAttemptParams, RegisterProcedureParams,
+    SimAttemptOutcome, SimAttemptRecord, SimModelCondition, SimProblemEntry, SkillBook,
+    SuccessEpisodeRecord, TrackedProcedure, compute_procedure_schema_hash, schema_matches_catalog,
 };
 
 /// Evaluated sleep trigger decision at time `now_ms`.

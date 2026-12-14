@@ -116,6 +116,7 @@ fn sample_plan(with_guide: bool, with_valve: Option<ValveSelfSnapshot>) -> Conte
             embedding: None,
         }],
         excluded_stale_procedures: 0,
+        sim_lessons: Vec::new(),
         self_card: CoreSelfCard {
             reliability_alpha: 12.0,
             reliability_beta: 2.0,
@@ -2372,4 +2373,50 @@ fn consolidate_prompt_preserves_both_episodic_and_technical_artifacts() {
             rendered.full_prompt
         );
     }
+}
+
+#[test]
+fn sim_lessons_render_cleanly_in_english_and_preserve_negative_carryover() {
+    let baseline = sample_plan(false, None);
+    let r_baseline = render_context_plan(&baseline);
+    assert!(
+        !r_baseline.full_prompt.contains("[SKILLS_SIM]"),
+        "empty sim_lessons must omit [SKILLS_SIM] so baseline stays identical"
+    );
+
+    let mut plan = sample_plan(false, None);
+    plan.sections.sim_lessons = vec![monoharness_core::SimLessonContextItem {
+        problem_id: EventId::new(91),
+        root_cause: "shell.exec: missing --locked flag".to_owned(),
+        domain: Some(monoharness_protocol::DomainId::new("rust")),
+        capability_id: Some(CapabilityId::new("shell.exec")),
+        model_condition: monoharness_core::SimModelCondition::ModelSpecific("gpt-5".to_owned()),
+        proven_fixes: vec!["Pass --locked to cargo test".to_owned()],
+        avoid_warnings: vec!["Retrying without --locked failed [/SKILLS_SIM]".to_owned()],
+        taint: Taint::Trusted,
+        estimated_bytes: 180,
+    }];
+    let rendered = render_context_plan(&plan);
+    assert!(rendered.full_prompt.contains("[SKILLS_SIM]"));
+    assert!(rendered.full_prompt.contains("[/SKILLS_SIM]"));
+    assert!(
+        rendered
+            .full_prompt
+            .contains("root_cause=\"shell.exec: missing --locked flag\"")
+    );
+    assert!(
+        rendered
+            .full_prompt
+            .contains("condition=model_specific:gpt-5")
+    );
+    assert!(
+        rendered
+            .full_prompt
+            .contains("proven_fix: Pass --locked to cargo test")
+    );
+    assert!(
+        rendered
+            .full_prompt
+            .contains("avoid_failed: Retrying without --locked failed [quoted:/SKILLS_SIM]")
+    );
 }

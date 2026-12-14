@@ -23,6 +23,7 @@ impl CoreState {
             self.next_action_seq = self.next_action_seq.saturating_add(1).max(1);
             if capability_id.as_str() != "memory.recall"
                 && capability_id.as_str() != "working_memory.update"
+                && capability_id.as_str() != "artifact.read"
             {
                 let count = self
                     .consecutive_automated_turns_by_place
@@ -62,11 +63,12 @@ impl CoreState {
             action_id,
             capability_id,
             outcome,
+            reason_code,
+            detail,
             termination_reason,
             progress,
             delivered_units,
             h_act,
-            ..
         }) = &record.detail
         {
             // A refusal recorded by the core itself (door or guard) has no `Action`
@@ -84,8 +86,8 @@ impl CoreState {
                 action_id: action_id.clone(),
                 capability_id: capability_id.clone(),
                 outcome: *outcome,
-                reason_code: None,
-                detail: None,
+                reason_code: reason_code.clone(),
+                detail: detail.clone(),
                 termination_reason: *termination_reason,
                 progress: *progress,
                 delivered_units: *delivered_units,
@@ -162,11 +164,64 @@ impl CoreState {
                             }
                         }
                     }
+                } else if *outcome == ReceiptOutcome::Refused
+                    && reason_code.as_deref() == Some("tool_loop_brake")
+                {
+                    let cue = detail
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| {
+                            format!(
+                                "tool_loop_brake:{}:{}",
+                                capability_id.as_str(),
+                                action_id.as_str()
+                            )
+                        });
+                    self.push_receipt_cue(cue);
                 }
                 // Core/Valve guard refusals (actor `core`) never reached a body, so they
                 // say nothing about the capability's health and must not degrade it.
                 let gate_refusal = record.actor.as_str() == "core";
+                let non_fault = matches!(
+                    termination_reason,
+                    Some(TerminationReason::PreemptedExternal | TerminationReason::CanceledByCore)
+                );
                 if !self.terminal_receipts.contains_key(action_id) {
+                    if !gate_refusal
+                        && let Some(full_text) =
+                            format_receipt_text(reason_code.as_deref(), detail.as_deref())
+                        && full_text.len() > RECEIPT_SPILLOVER_THRESHOLD_BYTES
+                    {
+                        let spill = build_receipt_spillover(&full_text);
+                        let mut source_event_ids = Vec::with_capacity(1 + record.caused_by.len());
+                        if record.id.as_u64() != 0 {
+                            source_event_ids.push(record.id);
+                        }
+                        source_event_ids.extend(record.caused_by.iter().copied());
+                        self.store_receipt_artifact(ReceiptArtifact {
+                            hash_hex: spill.hash_hex,
+                            capability_id: capability_id.clone(),
+                            action_id: action_id.clone(),
+                            audience: record.audience.clone(),
+                            taint: record.taint,
+                            total_bytes: spill.total_bytes,
+                            total_lines: spill.total_lines,
+                            content: spill.stored_content,
+                            created_at_ms: record.timestamp_ms,
+                            source_event_ids,
+                        });
+                    }
+                    if !gate_refusal && !non_fault {
+                        self.record_sim_outcome_from_receipt(
+                            record,
+                            capability_id,
+                            *outcome,
+                            reason_code.as_deref(),
+                            detail.as_deref(),
+                        );
+                    }
                     let status_changed = !gate_refusal
                         && self.ledger.record_capability_receipt(
                             capability_id.clone(),
@@ -194,6 +249,104 @@ impl CoreState {
                     self.terminal_receipts.insert(action_id.clone(), receipt);
                 }
             }
+        }
+    }
+
+    fn record_sim_outcome_from_receipt(
+        &mut self,
+        record: &EventRecord,
+        capability_id: &CapabilityId,
+        outcome: ReceiptOutcome,
+        reason_code: Option<&str>,
+        detail: Option<&str>,
+    ) {
+        let source_event_id = (record.id.as_u64() != 0).then_some(record.id);
+        match outcome {
+            ReceiptOutcome::Failed | ReceiptOutcome::Refused => {
+                let rc_suffix = reason_code
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        detail
+                            .and_then(|d| d.lines().find(|l| !l.trim().is_empty()))
+                            .map(str::trim)
+                    })
+                    .unwrap_or(if outcome == ReceiptOutcome::Refused {
+                        "refused"
+                    } else {
+                        "failed"
+                    });
+                let rc_capped: String = rc_suffix.chars().take(96).collect();
+                let root_cause = format!("{}: {rc_capped}", capability_id.as_str());
+                let detail_line = detail
+                    .and_then(|d| d.lines().find(|l| !l.trim().is_empty()))
+                    .map(str::trim)
+                    .unwrap_or("");
+                let what = if detail_line.is_empty() {
+                    format!("{} ({rc_capped})", capability_id.as_str())
+                } else {
+                    let d_cap: String = detail_line.chars().take(160).collect();
+                    format!("{} failed ({rc_capped}): {d_cap}", capability_id.as_str())
+                };
+                self.skill_book.record_sim_attempt(RecordSimAttemptParams {
+                    problem_id: source_event_id,
+                    root_cause,
+                    domain: None,
+                    capability_id: Some(capability_id.clone()),
+                    audience: record.audience.clone(),
+                    taint: record.taint,
+                    what,
+                    predicted: None,
+                    outcome: if outcome == ReceiptOutcome::Refused {
+                        SimAttemptOutcome::Rejected
+                    } else {
+                        SimAttemptOutcome::Failed
+                    },
+                    accepted: false,
+                    model_condition: SimModelCondition::Universal,
+                    embedding: None,
+                    source_event_id,
+                    timestamp_ms: record.timestamp_ms,
+                });
+            }
+            ReceiptOutcome::Done => {
+                let pending_root_cause = self
+                    .skill_book
+                    .sim_problems
+                    .values()
+                    .filter(|e| {
+                        e.capability_id.as_ref() == Some(capability_id)
+                            && e.audience == record.audience
+                            && e.attempts.last().is_some_and(|a| !a.accepted)
+                    })
+                    .max_by_key(|e| (e.updated_at_ms.as_millis(), e.problem_id.as_u64()))
+                    .map(|e| e.root_cause.clone());
+                if let Some(root_cause) = pending_root_cause {
+                    let detail_line = detail
+                        .and_then(|d| d.lines().find(|l| !l.trim().is_empty()))
+                        .map(str::trim)
+                        .unwrap_or("succeeded");
+                    let d_cap: String = detail_line.chars().take(160).collect();
+                    let what = format!("{} recovered: {d_cap}", capability_id.as_str());
+                    self.skill_book.record_sim_attempt(RecordSimAttemptParams {
+                        problem_id: None,
+                        root_cause,
+                        domain: None,
+                        capability_id: Some(capability_id.clone()),
+                        audience: record.audience.clone(),
+                        taint: record.taint,
+                        what,
+                        predicted: None,
+                        outcome: SimAttemptOutcome::Succeeded,
+                        accepted: true,
+                        model_condition: SimModelCondition::Universal,
+                        embedding: None,
+                        source_event_id,
+                        timestamp_ms: record.timestamp_ms,
+                    });
+                }
+            }
+            ReceiptOutcome::Held | ReceiptOutcome::Unknown => {}
         }
     }
 

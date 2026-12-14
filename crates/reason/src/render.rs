@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 use monoharness_core::{
     AutoRecallTriggerState, CommitmentSlotItem, ContextPlan, ContextSections, ContextSegment,
     ContextSlotKind, CoreSelfCard, CoreSelfSnapshot, MemoryBasis, ModelPurpose, PrincipleSeverity,
-    ProcedureEntry, SourceLedgerCard, Store, StoreError, TrustSegmentKind, ValveSelfSnapshot,
-    WorkingMemoryState, is_web_or_mcp_capability, is_workspace_or_shell_capability,
-    self_guide_template_table,
+    ProcedureEntry, SimLessonContextItem, SimModelCondition, SourceLedgerCard, Store, StoreError,
+    TrustSegmentKind, ValveSelfSnapshot, WorkingMemoryState, is_web_or_mcp_capability,
+    is_workspace_or_shell_capability, self_guide_template_table,
 };
 use monoharness_protocol::{
     ActorId, CapabilityDescriptor, CapabilityId, CapabilitySchemaHash, EventId, ExpectKind,
@@ -150,6 +150,7 @@ fn neutralize_control_tags(input: &str) -> String {
         "STATIC_CORE_CAPABILITIES",
         "DYNAMIC_CAPABILITIES",
         "PROCEDURES",
+        "SKILLS_SIM",
         "SELF_CARD",
         "SOURCE_CARDS",
         "COMMITMENTS",
@@ -612,6 +613,12 @@ pub fn render_context_plan_for_purpose(
     dynamic_context.push('\n');
     dynamic_context.push_str(&proc_text);
 
+    // Retrieved SIM skill lessons (proven fixes and negative carry-over warnings)
+    if !sections.sim_lessons.is_empty() {
+        dynamic_context.push('\n');
+        dynamic_context.push_str(&render_sim_lessons(&sections.sim_lessons));
+    }
+
     // 4-pillar self_card
     slots_in_order.push(ContextSlotKind::SelfCard);
     dynamic_context.push('\n');
@@ -915,6 +922,47 @@ fn render_procedures(sections: &ContextSections, extras: &RenderExtras) -> (Stri
     }
     out.push_str("[/PROCEDURES]");
     (out, extra_stale)
+}
+
+fn render_sim_lessons(lessons: &[SimLessonContextItem]) -> String {
+    let mut out = String::new();
+    out.push_str("[SKILLS_SIM]\n");
+    for item in lessons {
+        let cond = match &item.model_condition {
+            SimModelCondition::Universal => "universal".to_owned(),
+            SimModelCondition::ModelSpecific(m) => {
+                format!("model_specific:{}", sanitize_single_line(m))
+            }
+        };
+        let taint = match item.taint {
+            monoharness_protocol::Taint::Trusted => "trusted",
+            monoharness_protocol::Taint::Provisional => "provisional",
+            monoharness_protocol::Taint::Untrusted => "untrusted",
+        };
+        let mut header = format!(
+            "- problem_id={} root_cause=\"{}\" condition={} taint={}",
+            item.problem_id,
+            sanitize_single_line(&item.root_cause),
+            cond,
+            taint
+        );
+        if let Some(cap) = &item.capability_id {
+            let _ = write!(header, " cap={}", sanitize_single_line(cap.as_str()));
+        }
+        if let Some(dom) = &item.domain {
+            let _ = write!(header, " domain={}", sanitize_single_line(dom.as_str()));
+        }
+        out.push_str(&header);
+        out.push('\n');
+        for fix in &item.proven_fixes {
+            let _ = writeln!(out, "  proven_fix: {}", sanitize_single_line(fix));
+        }
+        for warn in &item.avoid_warnings {
+            let _ = writeln!(out, "  avoid_failed: {}", sanitize_single_line(warn));
+        }
+    }
+    out.push_str("[/SKILLS_SIM]");
+    out
 }
 
 fn procedure_schema_valid(

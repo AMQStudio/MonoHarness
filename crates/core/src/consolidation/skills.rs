@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::beliefs::BetaCredence;
 use crate::context::{CapabilityCatalogEntry, ProcedureEntry};
+use crate::expectations::max_matching_cosine;
 
 const LESSON_MIN_EPISODES: usize = 2;
 const LESSON_MAX_CONTRASTS: usize = 3;
@@ -27,8 +28,98 @@ const PROC_TRIAL_THETA_PROMOTE: f64 = 0.65;
 const PROC_STABLE_MIN_TRIALS: u64 = 5;
 const PROC_STABLE_THETA_PROMOTE: f64 = 0.80;
 
+/// Maximum attempts retained per [`SimProblemEntry`] (preserving both positive and negative carry-over).
+pub const MAX_SIM_ATTEMPTS_PER_PROBLEM: usize = 12;
+/// Maximum [`SimProblemEntry`] records retained in [`SkillBook`].
+pub const MAX_SIM_PROBLEMS: usize = 256;
+
 /// Default exploration constant `c` for Bayesian UCB procedure ranking (`SkillForge`).
 pub const DEFAULT_PROC_UCB_C: f64 = 0.5;
+
+/// Applicability scope of a recorded SIM improvement attempt.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "model", rename_all = "snake_case")]
+pub enum SimModelCondition {
+    Universal,
+    ModelSpecific(String),
+}
+
+/// Evaluation outcome of a SIM improvement attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SimAttemptOutcome {
+    Succeeded,
+    Failed,
+    Rejected,
+}
+
+impl SimAttemptOutcome {
+    pub(crate) const fn code(self) -> u8 {
+        match self {
+            Self::Succeeded => 1,
+            Self::Failed => 2,
+            Self::Rejected => 3,
+        }
+    }
+
+    pub(crate) const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            1 => Some(Self::Succeeded),
+            2 => Some(Self::Failed),
+            3 => Some(Self::Rejected),
+            _ => None,
+        }
+    }
+}
+
+/// Individual attempt (proven fix or negative carry-over warning) within a [`SimProblemEntry`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SimAttemptRecord {
+    pub attempt_id: u64,
+    pub what: String,
+    pub predicted: Option<String>,
+    pub outcome: SimAttemptOutcome,
+    pub accepted: bool,
+    pub model_condition: SimModelCondition,
+    pub taint: Taint,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_event_id: Option<EventId>,
+    pub timestamp_ms: Time,
+}
+
+/// Root-cause-grouped SIM skill problem entry preserving both proven fixes and failed attempts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SimProblemEntry {
+    pub problem_id: EventId,
+    pub root_cause: String,
+    pub domain: Option<DomainId>,
+    pub capability_id: Option<CapabilityId>,
+    pub audience: Audience,
+    pub taint: Taint,
+    pub opened_at_ms: Time,
+    pub updated_at_ms: Time,
+    pub attempts: Vec<SimAttemptRecord>,
+    pub embedding: Option<TaggedEmbedding>,
+}
+
+/// Parameters for [`SkillBook::record_sim_attempt`].
+#[derive(Debug, Clone)]
+pub struct RecordSimAttemptParams {
+    pub problem_id: Option<EventId>,
+    pub root_cause: String,
+    pub domain: Option<DomainId>,
+    pub capability_id: Option<CapabilityId>,
+    pub audience: Audience,
+    pub taint: Taint,
+    pub what: String,
+    pub predicted: Option<String>,
+    pub outcome: SimAttemptOutcome,
+    pub accepted: bool,
+    pub model_condition: SimModelCondition,
+    pub embedding: Option<TaggedEmbedding>,
+    pub source_event_id: Option<EventId>,
+    pub timestamp_ms: Time,
+}
 
 /// Lifecycle state of an extracted skill procedure (`R-40`, `SkillForge`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -208,13 +299,15 @@ pub enum ProcedureMonitorOutcome {
     },
 }
 
-/// State book for contrastive lessons and monitored procedures.
+/// State book for contrastive lessons, monitored procedures, and SIM problem entries.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct SkillBook {
     pub failure_episodes: Vec<FailureEpisodeRecord>,
     pub success_episodes: Vec<SuccessEpisodeRecord>,
     pub lessons: BTreeMap<EventId, LessonEntry>,
     pub procedures: BTreeMap<EventId, TrackedProcedure>,
+    #[serde(default)]
+    pub sim_problems: BTreeMap<EventId, SimProblemEntry>,
     pub next_synthetic_id: u64,
 }
 
@@ -813,7 +906,7 @@ impl SkillBook {
             .collect()
     }
 
-    /// Removes erased events and actors from episodes, lessons, and procedures for `hard_forget` (`C-3`).
+    /// Removes erased events and actors from episodes, lessons, procedures, and SIM entries for `hard_forget` (`C-3`).
     pub fn forget(&mut self, erased_events: &[EventId], erased_actors: &[ActorId]) {
         let ev_set: BTreeSet<EventId> = erased_events.iter().copied().collect();
         let actor_set: BTreeSet<ActorId> = erased_actors.iter().cloned().collect();
@@ -841,12 +934,313 @@ impl SkillBook {
                 && !p.actors.iter().any(|a| actor_set.contains(a))
                 && !actor_set.iter().any(|a| p.audience.contains(a))
         });
+        self.sim_problems.retain(|&pid, entry| {
+            if ev_set.contains(&pid) || actor_set.iter().any(|a| entry.audience.contains(a)) {
+                return false;
+            }
+            let before = entry.attempts.len();
+            entry
+                .attempts
+                .retain(|a| a.source_event_id.is_none_or(|sid| !ev_set.contains(&sid)));
+            if entry.attempts.len() != before {
+                if entry.attempts.is_empty() {
+                    return false;
+                }
+                let mut combined_taint = Taint::Trusted;
+                for att in &entry.attempts {
+                    combined_taint = combined_taint.combine(att.taint);
+                }
+                entry.taint = combined_taint;
+            }
+            true
+        });
+    }
+
+    /// Normalizes a SIM `root_cause` key (case-insensitive, collapsed whitespace).
+    #[must_use]
+    pub fn normalize_root_cause(raw: &str) -> String {
+        raw.split_whitespace()
+            .map(str::to_lowercase)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Records a SIM improvement attempt, merging by normalized `root_cause` + `audience`,
+    /// preserving negative carry-over (both failed/rejected and accepted attempts), and
+    /// enforcing bounded caps (`MAX_SIM_ATTEMPTS_PER_PROBLEM = 12`, `MAX_SIM_PROBLEMS = 256`).
+    pub fn record_sim_attempt(
+        &mut self,
+        params: RecordSimAttemptParams,
+    ) -> Option<SimProblemEntry> {
+        let norm_rc = Self::normalize_root_cause(&params.root_cause);
+        let clean_what = params.what.trim();
+        if norm_rc.is_empty() || clean_what.is_empty() {
+            return None;
+        }
+        let clean_predicted = params
+            .predicted
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        let existing_pid = self
+            .sim_problems
+            .iter()
+            .find(|(_, entry)| {
+                entry.audience == params.audience
+                    && Self::normalize_root_cause(&entry.root_cause) == norm_rc
+            })
+            .map(|(&pid, _)| pid);
+
+        if let Some(pid) = existing_pid {
+            let entry = self.sim_problems.get_mut(&pid)?;
+            let next_attempt_id = entry
+                .attempts
+                .iter()
+                .map(|a| a.attempt_id)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1);
+            entry.attempts.push(SimAttemptRecord {
+                attempt_id: next_attempt_id,
+                what: clean_what.to_owned(),
+                predicted: clean_predicted,
+                outcome: params.outcome,
+                accepted: params.accepted,
+                model_condition: params.model_condition,
+                taint: params.taint,
+                source_event_id: params.source_event_id,
+                timestamp_ms: params.timestamp_ms,
+            });
+            entry.taint = entry.taint.combine(params.taint);
+            if params.timestamp_ms > entry.updated_at_ms {
+                entry.updated_at_ms = params.timestamp_ms;
+            }
+            if entry.domain.is_none() {
+                entry.domain = params.domain;
+            }
+            if entry.capability_id.is_none() {
+                entry.capability_id = params.capability_id;
+            }
+            if params.embedding.is_some() {
+                entry.embedding = params.embedding;
+            }
+            while entry.attempts.len() > MAX_SIM_ATTEMPTS_PER_PROBLEM {
+                let accepted_count = entry.attempts.iter().filter(|a| a.accepted).count();
+                let rejected_count = entry.attempts.len().saturating_sub(accepted_count);
+                let evict_idx = entry
+                    .attempts
+                    .iter()
+                    .position(|a| {
+                        (a.accepted && accepted_count > 1) || (!a.accepted && rejected_count > 1)
+                    })
+                    .unwrap_or(0);
+                entry.attempts.remove(evict_idx);
+            }
+            return Some(entry.clone());
+        }
+
+        while self.sim_problems.len() >= MAX_SIM_PROBLEMS {
+            let oldest_pid = self
+                .sim_problems
+                .iter()
+                .min_by_key(|(pid, e)| (e.updated_at_ms.as_millis(), pid.as_u64()))
+                .map(|(&pid, _)| pid);
+            if let Some(opid) = oldest_pid {
+                self.sim_problems.remove(&opid);
+            } else {
+                break;
+            }
+        }
+
+        let pid = self.alloc_id(params.problem_id);
+        let entry = SimProblemEntry {
+            problem_id: pid,
+            root_cause: params.root_cause.trim().to_owned(),
+            domain: params.domain,
+            capability_id: params.capability_id,
+            audience: params.audience,
+            taint: params.taint,
+            opened_at_ms: params.timestamp_ms,
+            updated_at_ms: params.timestamp_ms,
+            attempts: vec![SimAttemptRecord {
+                attempt_id: 1,
+                what: clean_what.to_owned(),
+                predicted: clean_predicted,
+                outcome: params.outcome,
+                accepted: params.accepted,
+                model_condition: params.model_condition,
+                taint: params.taint,
+                source_event_id: params.source_event_id,
+                timestamp_ms: params.timestamp_ms,
+            }],
+            embedding: params.embedding,
+        };
+        self.sim_problems.insert(pid, entry.clone());
+        Some(entry)
+    }
+
+    /// Language-agnostic hybrid BM25 IDF + cosine similarity RRF ranking over
+    /// `VisibleScope`-permitted SIM problem entries (`Δ_NI = 0`).
+    #[must_use]
+    pub fn retrieve_relevant_sim_entries(
+        &self,
+        query_text: &str,
+        query_embeddings: &[TaggedEmbedding],
+        scope: &VisibleScope,
+        now_ms: Time,
+        limit: usize,
+    ) -> Vec<(&SimProblemEntry, f64)> {
+        if limit == 0 || self.sim_problems.is_empty() {
+            return Vec::new();
+        }
+        let visible: Vec<&SimProblemEntry> = self
+            .sim_problems
+            .values()
+            .filter(|entry| scope.allows(&entry.audience, Some(entry.problem_id), now_ms))
+            .collect();
+        if visible.is_empty() {
+            return Vec::new();
+        }
+
+        let query_terms = tokenize_sim_terms(query_text);
+        let mut bm25_hits: Vec<(EventId, f64)> = Vec::new();
+        if !query_terms.is_empty() {
+            let mut docs: Vec<(EventId, BTreeMap<String, usize>, usize)> =
+                Vec::with_capacity(visible.len());
+            let mut total_len = 0_usize;
+            let mut df: BTreeMap<String, usize> = BTreeMap::new();
+
+            for entry in &visible {
+                let mut tf: BTreeMap<String, usize> = BTreeMap::new();
+                let mut doc_len = 0_usize;
+                let mut push_chunk = |chunk: &str| {
+                    for tok in chunk
+                        .split(|c: char| !c.is_alphanumeric())
+                        .filter(|t| !t.is_empty())
+                    {
+                        doc_len += 1;
+                        let lower = tok.to_lowercase();
+                        if query_terms.contains(&lower) {
+                            *tf.entry(lower).or_insert(0) += 1;
+                        }
+                    }
+                };
+                push_chunk(&entry.root_cause);
+                if let Some(cap) = &entry.capability_id {
+                    push_chunk(cap.as_str());
+                }
+                if let Some(dom) = &entry.domain {
+                    push_chunk(dom.as_str());
+                }
+                for att in &entry.attempts {
+                    push_chunk(&att.what);
+                    if let Some(pred) = &att.predicted {
+                        push_chunk(pred);
+                    }
+                }
+                total_len += doc_len;
+                for term in tf.keys() {
+                    *df.entry(term.clone()).or_insert(0) += 1;
+                }
+                docs.push((entry.problem_id, tf, doc_len));
+            }
+
+            let n_docs = visible.len() as f64;
+            let avgdl = (total_len as f64 / n_docs).max(1.0);
+            const K1: f64 = 1.2;
+            const B: f64 = 0.75;
+            for (pid, tf, doc_len) in docs {
+                if tf.is_empty() {
+                    continue;
+                }
+                let mut score = 0.0_f64;
+                for term in &query_terms {
+                    let Some(&f) = tf.get(term) else {
+                        continue;
+                    };
+                    let n_q = df.get(term).copied().unwrap_or(0) as f64;
+                    let idf = ((n_docs - n_q + 0.5) / (n_q + 0.5) + 1.0).ln();
+                    let f_f64 = f as f64;
+                    let denom = f_f64 + K1 * (1.0 - B + B * (doc_len as f64 / avgdl));
+                    score += idf * (f_f64 * (K1 + 1.0)) / denom;
+                }
+                if score > 0.0 && score.is_finite() {
+                    bm25_hits.push((pid, score));
+                }
+            }
+        }
+        bm25_hits.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+        let mut vec_hits: Vec<(EventId, f64)> = Vec::new();
+        if !query_embeddings.is_empty() {
+            for entry in &visible {
+                if let Some(emb) = &entry.embedding
+                    && let Some(cos) =
+                        max_matching_cosine(query_embeddings, core::slice::from_ref(emb))
+                    && cos > 0.0
+                    && cos.is_finite()
+                {
+                    vec_hits.push((entry.problem_id, cos));
+                }
+            }
+            vec_hits.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        }
+
+        let bm25_ranks = sim_competition_ranks(&bm25_hits);
+        let vec_ranks = sim_competition_ranks(&vec_hits);
+        const RRF_K: f64 = 60.0;
+
+        let mut ranked: Vec<(&SimProblemEntry, f64)> = Vec::new();
+        for entry in visible {
+            let r_bm25 = bm25_ranks
+                .get(&entry.problem_id)
+                .map_or(0.0, |&r| 1.0 / (RRF_K + r as f64));
+            let r_vec = vec_ranks
+                .get(&entry.problem_id)
+                .map_or(0.0, |&r| 1.0 / (RRF_K + r as f64));
+            let rrf = r_bm25 + r_vec;
+            if rrf > 0.0 {
+                ranked.push((entry, rrf));
+            }
+        }
+        ranked.sort_by(|a, b| {
+            b.1.total_cmp(&a.1)
+                .then_with(|| b.0.updated_at_ms.cmp(&a.0.updated_at_ms))
+                .then_with(|| a.0.problem_id.cmp(&b.0.problem_id))
+        });
+        ranked.truncate(limit);
+        ranked
     }
 
     /// Removes actor-scoped episodes, lessons, and procedures for `hard_forget`.
     pub fn remove_actor(&mut self, actor: &ActorId) {
         self.forget(&[], std::slice::from_ref(actor));
     }
+}
+
+fn tokenize_sim_terms(text: &str) -> BTreeSet<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|tok| !tok.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+fn sim_competition_ranks(sorted_desc: &[(EventId, f64)]) -> BTreeMap<EventId, usize> {
+    let mut ranks = BTreeMap::new();
+    let mut prev_score: Option<f64> = None;
+    let mut current_rank = 1_usize;
+    for (idx, &(eid, score)) in sorted_desc.iter().enumerate() {
+        if let Some(prev) = prev_score
+            && (prev - score).abs() > 1e-12
+        {
+            current_rank = idx + 1;
+        }
+        ranks.insert(eid, current_rank);
+        prev_score = Some(score);
+    }
+    ranks
 }
 
 /// Checks whether all required capabilities exist in `catalog` (when non-empty) and whether

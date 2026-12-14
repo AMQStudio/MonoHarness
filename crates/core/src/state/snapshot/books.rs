@@ -10,7 +10,8 @@ use monoharness_protocol::{
 use crate::beliefs::{BeliefBook, BeliefLogEntry, BeliefRecord, BetaCredence};
 use crate::consolidation::{
     EpisodeBook, EpisodeRecord, EpisodeState, FailureEpisodeRecord, LessonEntry, PendingSleepRun,
-    ProcedureLifecycleState, SkillBook, SuccessEpisodeRecord, TrackedProcedure,
+    ProcedureLifecycleState, SimAttemptOutcome, SimAttemptRecord, SimModelCondition,
+    SimProblemEntry, SkillBook, SuccessEpisodeRecord, TrackedProcedure,
 };
 use crate::context::{
     AutoRecallTriggerState, CapabilityCatalogEntry, IdentityAnchor, PrincipleDescriptor,
@@ -66,6 +67,14 @@ pub(super) struct ContextAndBooks {
 }
 
 pub(super) fn encode_context_and_books(w: &mut BinWriter, state: &CoreState) {
+    encode_context_and_books_for_version(w, state, super::SNAPSHOT_VERSION);
+}
+
+pub(super) fn encode_context_and_books_for_version(
+    w: &mut BinWriter,
+    state: &CoreState,
+    version: u16,
+) {
     match &state.identity_anchor {
         None => w.u8(0),
         Some(signed) => {
@@ -209,7 +218,7 @@ pub(super) fn encode_context_and_books(w: &mut BinWriter, state: &CoreState) {
         w.str(aid.as_str());
         w.u64(pid.as_u64());
     }
-    encode_skill_book(w, &state.skill_book);
+    encode_skill_book_for_version(w, &state.skill_book, version);
     encode_perception_ledger(w, &state.ledger);
 }
 
@@ -1006,7 +1015,7 @@ fn decode_pending_sleep_run(
     }
 }
 
-fn encode_skill_book(w: &mut BinWriter, book: &SkillBook) {
+fn encode_skill_book_for_version(w: &mut BinWriter, book: &SkillBook, version: u16) {
     w.u64(book.next_synthetic_id);
     w.u32(book.failure_episodes.len() as u32);
     for f in &book.failure_episodes {
@@ -1118,6 +1127,44 @@ fn encode_skill_book(w: &mut BinWriter, book: &SkillBook) {
         }
         w.f64(p.cusum_stat);
         w.u32(p.warn_count);
+    }
+    if version >= 17 {
+        w.u32(book.sim_problems.len() as u32);
+        for (&pid, sp) in &book.sim_problems {
+            w.u64(pid.as_u64());
+            w.str(&sp.root_cause);
+            w.opt_str(sp.domain.as_ref().map(DomainId::as_str));
+            w.opt_str(sp.capability_id.as_ref().map(CapabilityId::as_str));
+            encode_audience(w, &sp.audience);
+            w.u8(encode_taint(sp.taint));
+            w.u64(sp.opened_at_ms.as_millis());
+            w.u64(sp.updated_at_ms.as_millis());
+            match &sp.embedding {
+                Some(emb) => {
+                    w.u8(1);
+                    encode_tagged_embedding(w, emb);
+                }
+                None => w.u8(0),
+            }
+            w.u32(sp.attempts.len() as u32);
+            for att in &sp.attempts {
+                w.u64(att.attempt_id);
+                w.str(&att.what);
+                w.opt_str(att.predicted.as_deref());
+                w.u8(att.outcome.code());
+                w.u8(u8::from(att.accepted));
+                match &att.model_condition {
+                    SimModelCondition::Universal => w.u8(0),
+                    SimModelCondition::ModelSpecific(model) => {
+                        w.u8(1);
+                        w.str(model);
+                    }
+                }
+                w.u8(encode_taint(att.taint));
+                w.opt_u64(att.source_event_id.map(EventId::as_u64));
+                w.u64(att.timestamp_ms.as_millis());
+            }
+        }
     }
 }
 
@@ -1318,6 +1365,77 @@ fn decode_skill_book(r: &mut BinReader<'_>, version: u16) -> Result<SkillBook, E
                 warn_count,
             },
         );
+    }
+    if version >= 17 {
+        let sp_len = r.u32()? as usize;
+        for _ in 0..sp_len {
+            let problem_id = EventId::new(r.u64()?);
+            let root_cause = r.string()?;
+            let domain = r.opt_string()?.map(DomainId::new);
+            let capability_id = r.opt_string()?.map(CapabilityId::new);
+            let audience = decode_audience(r)?;
+            let taint = decode_taint(r.u8()?)?;
+            let opened_at_ms = Time::from_millis(r.u64()?);
+            let updated_at_ms = Time::from_millis(r.u64()?);
+            let embedding = match r.u8()? {
+                0 => None,
+                1 => Some(decode_tagged_embedding(r)?),
+                tag => {
+                    return Err(EventFormatError::MalformedRecord(format!(
+                        "invalid sim emb tag {tag}"
+                    )));
+                }
+            };
+            let att_len = r.u32()? as usize;
+            let mut attempts = Vec::with_capacity(att_len.min(64));
+            for _ in 0..att_len {
+                let attempt_id = r.u64()?;
+                let what = r.string()?;
+                let predicted = r.opt_string()?;
+                let outcome = SimAttemptOutcome::from_code(r.u8()?).ok_or_else(|| {
+                    EventFormatError::MalformedRecord("invalid sim attempt outcome".to_owned())
+                })?;
+                let accepted = r.u8()? != 0;
+                let model_condition = match r.u8()? {
+                    0 => SimModelCondition::Universal,
+                    1 => SimModelCondition::ModelSpecific(r.string()?),
+                    tag => {
+                        return Err(EventFormatError::MalformedRecord(format!(
+                            "invalid sim model_condition tag {tag}"
+                        )));
+                    }
+                };
+                let att_taint = decode_taint(r.u8()?)?;
+                let source_event_id = r.opt_u64()?.map(EventId::new);
+                let timestamp_ms = Time::from_millis(r.u64()?);
+                attempts.push(SimAttemptRecord {
+                    attempt_id,
+                    what,
+                    predicted,
+                    outcome,
+                    accepted,
+                    model_condition,
+                    taint: att_taint,
+                    source_event_id,
+                    timestamp_ms,
+                });
+            }
+            book.sim_problems.insert(
+                problem_id,
+                SimProblemEntry {
+                    problem_id,
+                    root_cause,
+                    domain,
+                    capability_id,
+                    audience,
+                    taint,
+                    opened_at_ms,
+                    updated_at_ms,
+                    attempts,
+                    embedding,
+                },
+            );
+        }
     }
     Ok(book)
 }
