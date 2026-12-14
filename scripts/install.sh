@@ -9,12 +9,14 @@ set -euo pipefail
 #   --version <tag>   Install a specific release tag (e.g. v0.1.0)
 #   --from-source     Build directly from GitHub `main` using Cargo
 #   --dir <path>      Install binary directory (default: ~/.local/bin)
+#   --no-modify-path  Do not append INSTALL_DIR to your shell profile
 
 REPO="${MONO_GITHUB_REPO:-AMQStudio/MonoHarness}"
 INSTALL_DIR="${MONO_INSTALL_DIR:-$HOME/.local/bin}"
 SRC_DIR="${MONO_SRC_DIR:-$HOME/.local/share/monoharness/src}"
 VERSION="${MONO_VERSION:-latest}"
 FROM_SOURCE="${MONO_FROM_SOURCE:-0}"
+NO_MODIFY_PATH="${MONO_NO_MODIFY_PATH:-0}"
 # Prebuilt download dir is cleaned by this single EXIT trap. A RETURN trap
 # cannot safely reference a function-local under `set -u` (locals are
 # restored/unbound before it fires), so the path lives in this global.
@@ -31,12 +33,16 @@ while [[ $# -gt 0 ]]; do
       FROM_SOURCE=1
       shift
       ;;
+    --no-modify-path)
+      NO_MODIFY_PATH=1
+      shift
+      ;;
     --dir)
       INSTALL_DIR="${2:?missing value for --dir}"
       shift 2
       ;;
     -h|--help)
-      sed -n '3,12p' "$0"
+      sed -n '3,13p' "$0"
       exit 0
       ;;
     *)
@@ -70,6 +76,44 @@ detect_target() {
 link_aliases() {
   local bin_dir="$1"
   ln -sf "${bin_dir}/monoharness" "${bin_dir}/mono"
+}
+
+# Appends INSTALL_DIR to the user's shell profile when it is missing from PATH
+# and not already recorded there. Honors --no-modify-path (NO_MODIFY_PATH=1).
+# Idempotent: a profile already mentioning INSTALL_DIR is left untouched.
+ensure_path_on_profile() {
+  if [[ ":${PATH}:" == *":${INSTALL_DIR}:"* ]]; then
+    return 0
+  fi
+  if [[ "${NO_MODIFY_PATH}" == "1" ]]; then
+    warn "${INSTALL_DIR} is not in your PATH (skipped profile update due to --no-modify-path)."
+    echo "Add it to your shell profile:"
+    echo "  export PATH=\"${INSTALL_DIR}:\$PATH\""
+    return 0
+  fi
+  local shell_name profile
+  shell_name="$(basename "${SHELL:-}")"
+  case "${shell_name}" in
+    fish) profile="${HOME}/.config/fish/config.fish" ;;
+    zsh) profile="${HOME}/.zshrc" ;;
+    bash) profile="${HOME}/.bashrc" ;;
+    *) profile="${HOME}/.profile" ;;
+  esac
+  if [[ -f "${profile}" ]] && grep -Fq -- "${INSTALL_DIR}" "${profile}"; then
+    info "${INSTALL_DIR} is already recorded in ${profile}."
+    return 0
+  fi
+  mkdir -p "$(dirname "${profile}")"
+  touch "${profile}"
+  {
+    printf '\n# MonoHarness\n'
+    if [[ "${shell_name}" == "fish" ]]; then
+      printf "fish_add_path '%s'\n" "${INSTALL_DIR}"
+    else
+      printf 'export PATH="%s:$PATH"\n' "${INSTALL_DIR}"
+    fi
+  } >> "${profile}"
+  info "Added ${INSTALL_DIR} to ${profile}. Restart your shell (or run: export PATH=\"${INSTALL_DIR}:\$PATH\") to use it."
 }
 
 # Returns 0 only when SHA256SUMS.txt has a well-formed entry for the asset and
@@ -203,14 +247,10 @@ main() {
     esac
   fi
 
-  if [[ ":${PATH}:" != *":${INSTALL_DIR}:"* ]]; then
-    echo ""
-    warn "${INSTALL_DIR} is not in your PATH."
-    echo "Add it to your shell profile:"
-    echo "  export PATH=\"${INSTALL_DIR}:\$PATH\""
-  fi
   echo ""
-  info "Done! Run 'mono' (or 'monoharness') to launch the TUI, or 'mono update' anytime to upgrade."
+  ensure_path_on_profile
+  echo ""
+  info "Done! Run 'mono' (or 'monoharness') to launch the WebUI, or 'mono update' anytime to upgrade."
 }
 
 main "$@"

@@ -30,7 +30,7 @@ pub use approvals::{
 pub use events::{
     EventFilter, EventRow, ExplainDecision, ReplaySummary, TraceIndex, event_summary,
     explain_decision, filter_events, inspector_trace_events, parse_event_kind, replay_events,
-    trace_events,
+    replay_events_with_seed, trace_events,
 };
 pub use export::{ExportLearning, JobCtl, build_mem_store, export_learning};
 pub use inspector::{CedarRule, PolicyReport, extract_cedar_rule_summaries, policy_report};
@@ -157,35 +157,45 @@ async fn resolve_memory_scope(
         }
         "yours" => {
             let me = owner.owner_actor().clone();
-            let person = cfg
+            // Unconfigured default installs have no [[person]] for the web/CLI
+            // owner (`per_owner`); their own actor id is the ad-hoc scope.
+            let actor = cfg
                 .persons
                 .iter()
                 .find(|p| p.actor_id == me)
-                .ok_or_else(|| {
-                    AdminError::invalid_params("current actor is not a configured person")
-                })?;
+                .map(|p| p.actor_id.clone())
+                .unwrap_or(me);
             Ok((
-                linked_actor_ids(owner, &cfg, &person.actor_id)?,
+                linked_actor_ids(owner, &cfg, &actor)?,
                 "YOUR DATA".to_owned(),
             ))
         }
         "person" => {
             let pid =
                 person_actor_id.ok_or_else(|| AdminError::invalid_params("missing person_id"))?;
-            let person = cfg
-                .persons
-                .iter()
-                .find(|p| p.actor_id.as_str() == pid)
-                .ok_or_else(|| AdminError::invalid_params("unknown person_id"))?;
-            let confirmation = person
-                .name
-                .clone()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| pid.to_owned());
-            Ok((
-                linked_actor_ids(owner, &cfg, &person.actor_id)?,
-                confirmation,
-            ))
+            if pid.trim().is_empty() {
+                return Err(AdminError::invalid_params("missing person_id"));
+            }
+            // Configured persons keep the name confirmation. Unconfigured /
+            // ad-hoc actors (e.g. the synthetic web owner `per_owner`, or a
+            // person_id recorded offline before any [[person]] existed) are
+            // valid forget targets too — the actor id itself is the
+            // confirmation, matching the offline CLI path. Server-side scope
+            // resolution still expands identity links; clients never supply
+            // actor lists.
+            let (actor, confirmation) =
+                match cfg.persons.iter().find(|p| p.actor_id.as_str() == pid) {
+                    Some(person) => {
+                        let confirmation = person
+                            .name
+                            .clone()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| pid.to_owned());
+                        (person.actor_id.clone(), confirmation)
+                    }
+                    None => (monoharness_protocol::ActorId::new(pid), pid.to_owned()),
+                };
+            Ok((linked_actor_ids(owner, &cfg, &actor)?, confirmation))
         }
         other => Err(AdminError::invalid_params(format!(
             "unknown memory scope '{other}'"

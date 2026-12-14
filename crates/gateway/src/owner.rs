@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use monoharness_core::{EventDetail, EventKind, EventRecord, Input, ModelPurpose};
 use monoharness_protocol::{
     ActorId, ApprovalResolveParams, Audience, BodyId, CapabilityDescriptor, CapabilityFlags,
-    ChannelId, OpaquePayload, Percept, PlaceId, Taint,
+    ChannelId, OpaquePayload, OriginActor, Percept, PlaceId, Taint,
 };
 use monoharness_reason::model::catalog::{self, CatalogEntry};
 use monoharness_reason::model::discovery;
@@ -190,6 +190,12 @@ impl GatewayOwner {
         if tokio::runtime::Handle::try_current().is_ok() {
             let concierge_handle = owner.clone_without_guard();
             crate::concierge::spawn_concierge_body(concierge_handle, shutdown_rx, ready_tx);
+            // Drain delegations queued offline (submitted while no gateway was
+            // running) so they execute instead of stranding in `queued` forever.
+            let drain_owner = owner.clone_without_guard();
+            tokio::spawn(async move {
+                drain_owner.drain_queued_delegations().await;
+            });
         }
         owner
     }
@@ -441,59 +447,7 @@ impl GatewayOwner {
             reg.submit_delegation(params, principal, now_ms)?
         };
         if created && task.routable {
-            {
-                let mut reg = self.souls.lock_unpoisoned("souls registry lock");
-                reg.set_task_state(&task.task_id, "dispatched", now_ms, None, None, None)?;
-            }
-            let text = task.message_text.clone().unwrap_or_default();
-            let baseline = if task.receiver_soul_id == crate::souls::DEFAULT_SOUL_ID {
-                self.handle
-                    .read_events()
-                    .await
-                    .map(|events| events.len())
-                    .unwrap_or(0)
-            } else {
-                self.handle
-                    .read_events_for_soul(Some(&task.receiver_soul_id))
-                    .await
-                    .map(|events| events.len())
-                    .unwrap_or(0)
-            };
-            match self
-                .turn_submit_to_soul(
-                    &text,
-                    Some(&task.sender_soul_id),
-                    None,
-                    None,
-                    &task.receiver_soul_id,
-                )
-                .await
-            {
-                Ok(_) => {
-                    let mut reg = self.souls.lock_unpoisoned("souls registry lock");
-                    reg.set_task_state(
-                        &task.task_id,
-                        "running",
-                        self.handle.clock().now().as_millis(),
-                        None,
-                        None,
-                        None,
-                    )?;
-                    drop(reg);
-                    self.spawn_delegation_watcher(&task.task_id, &task.receiver_soul_id, baseline);
-                }
-                Err(e) => {
-                    let mut reg = self.souls.lock_unpoisoned("souls registry lock");
-                    reg.set_task_state(
-                        &task.task_id,
-                        "failed",
-                        self.handle.clock().now().as_millis(),
-                        Some(crate::souls::bounded_result_summary(&e.message)),
-                        Some("delivery_failed".to_owned()),
-                        Some(e.message.clone()),
-                    )?;
-                }
-            }
+            self.dispatch_delegation_task(&task.task_id).await?;
         }
         let reg = self.souls.lock_unpoisoned("souls registry lock");
         Ok(reg
@@ -502,6 +456,81 @@ impl GatewayOwner {
             .unwrap_or_else(|| task.view(true)))
     }
 
+    /// Claims and dispatches one queued delegation task. The claim
+    /// (`queued -> dispatched`) is journaled under the registry lock first,
+    /// so boot-time draining can never double-dispatch a live submission.
+    /// Delivery failures finalize the task as `failed` instead of erroring.
+    async fn dispatch_delegation_task(&self, task_id: &str) -> Result<(), AdminError> {
+        let task = {
+            let mut reg = self.souls.lock_unpoisoned("souls registry lock");
+            reg.claim_queued_task(task_id, self.handle.clock().now().as_millis())?
+        };
+        let Some(task) = task else {
+            return Ok(());
+        };
+        let text = task.message_text.clone().unwrap_or_default();
+        let baseline = if task.receiver_soul_id == crate::souls::DEFAULT_SOUL_ID {
+            self.handle
+                .read_events()
+                .await
+                .map(|events| events.len())
+                .unwrap_or(0)
+        } else {
+            self.handle
+                .read_events_for_soul(Some(&task.receiver_soul_id))
+                .await
+                .map(|events| events.len())
+                .unwrap_or(0)
+        };
+        match self
+            .turn_submit_delegated_to_soul(&text, &task.sender_soul_id, &task.receiver_soul_id)
+            .await
+        {
+            Ok(_) => {
+                let mut reg = self.souls.lock_unpoisoned("souls registry lock");
+                reg.set_task_state(
+                    &task.task_id,
+                    "running",
+                    self.handle.clock().now().as_millis(),
+                    None,
+                    None,
+                    None,
+                )?;
+                drop(reg);
+                self.spawn_delegation_watcher(&task.task_id, &task.receiver_soul_id, baseline);
+            }
+            Err(e) => {
+                let mut reg = self.souls.lock_unpoisoned("souls registry lock");
+                reg.set_task_state(
+                    &task.task_id,
+                    "failed",
+                    self.handle.clock().now().as_millis(),
+                    Some(crate::souls::bounded_result_summary(&e.message)),
+                    Some("delivery_failed".to_owned()),
+                    Some(e.message.clone()),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Drains delegations that were queued offline (no gateway running at
+    /// submit time). Called once at owner boot; returns how many queued tasks
+    /// were claimed for dispatch. Tasks whose receiver is unknown stay queued
+    /// visibly instead of stranding silently.
+    pub async fn drain_queued_delegations(&self) -> usize {
+        let queued = {
+            let reg = self.souls.lock_unpoisoned("souls registry lock");
+            reg.queued_routable_tasks()
+        };
+        let mut drained = 0usize;
+        for task in &queued {
+            if self.dispatch_delegation_task(&task.task_id).await.is_ok() {
+                drained += 1;
+            }
+        }
+        drained
+    }
     pub fn delegations_get(&self, params: &Value) -> Result<Value, AdminError> {
         self.souls
             .lock_unpoisoned("souls registry lock")
@@ -2793,6 +2822,49 @@ impl GatewayOwner {
         self.refuse_if_needs_setup(id, outcome)
     }
 
+    /// Delegation delivery: submits `text` to `receiver_soul_id` on behalf of the
+    /// registry-authenticated `sender_soul_id`.
+    ///
+    /// The percept actor is the gateway owner (the admin-socket principal that
+    /// already authorized the delegation in the soul registry), with the sender
+    /// soul preserved as `origin_actor`. Submitting with the sender soul as the
+    /// percept actor made every live delegation fail the inbound RBAC door
+    /// (`valve.inbound.rbac: agent_not_permitted`): a soul id is not a registered
+    /// person, so Valve refused it like an unregistered guest. Origin-actor
+    /// provenance still lets Valve/Core attribute and narrow the turn by sender
+    /// (identity-changing capabilities stay stripped for non-owner origins), and
+    /// unauthorized senders never reach this path because the registry refuses
+    /// spoofed/cycle/depth-exceeding submissions first.
+    pub async fn turn_submit_delegated_to_soul(
+        &self,
+        text: &str,
+        sender_soul_id: &str,
+        receiver_soul_id: &str,
+    ) -> Result<Value, AdminError> {
+        let actor = self.owner_actor.clone();
+        let target = ActorId::new(receiver_soul_id);
+        let now = self.handle.clock().now();
+        let mut percept = Percept::minimal(
+            actor.clone(),
+            PlaceId::new("cli:terminal"),
+            Audience::new([actor.clone(), target.clone()]),
+            now,
+            OpaquePayload::from_bytes(text.as_bytes()),
+        );
+        percept.origin_actor = Some(OriginActor::new(ActorId::new(sender_soul_id)));
+        percept.taint = Taint::Trusted;
+        percept.addressees = vec![target];
+        percept.length = Some(text.len() as u64);
+        if let Some(pq) = self.handle.pre_queue_service() {
+            let _ = pq.enrich_percept_async(&mut percept).await;
+        }
+        let outcome = self
+            .handle
+            .submit_and_wait_to_soul(receiver_soul_id, Input::Percept(Box::new(percept)))
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))?;
+        Ok(json!({ "ok": true, "effects_spawned": outcome.effects_spawned }))
+    }
     /// `turn.submit`: sends `text` into the inbound door as a trusted percept from the owner
     /// (or `actor`) at `place` (default `cli:terminal`) and waits for the owner step.
     pub async fn turn_submit_to_soul(

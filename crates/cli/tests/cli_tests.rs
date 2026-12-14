@@ -365,6 +365,72 @@ fn cli_replay_offline_succeeds_and_mutated_log_reports_divergence() {
     assert!(stderr.contains("divergence"), "stderr={stderr}");
 }
 
+/// REGRESSION (live E2E F1): `monoharness replay --seed` must affect
+/// verification instead of being silently ignored. A seed that differs from
+/// the log's recorded `ConfigLoaded` seed diverges on field `seed`; the
+/// matching seed and the no-flag (recorded seed) forms pass.
+#[test]
+fn cli_replay_seed_mismatch_diverges_and_matching_seed_passes() {
+    let tmp = TempDir::new().expect("tempdir");
+    let cfg_path = write_scripted_config(tmp.path());
+    let data_dir = tmp.path().join("data");
+    let (_decision_id, _action) = seed_sample_store_with_held_action(&data_dir);
+    // Sample store is seeded with seed = 7 (see seed_sample_store_with_held_action).
+
+    // Wrong seed: must diverge, not silently pass.
+    let wrong = Command::new(monoharness_bin())
+        .args([
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--json",
+            "replay",
+            "--seed",
+            "999",
+        ])
+        .output()
+        .expect("replay wrong seed");
+    assert!(!wrong.status.success(), "wrong seed must exit non-zero");
+    let parsed: Value = serde_json::from_slice(&wrong.stdout).expect("pure JSON stdout");
+    assert_eq!(parsed["status"], "diverged", "stdout={parsed}");
+    assert_eq!(parsed["seed"], 999);
+    assert_eq!(parsed["first_divergence"]["field"], "seed");
+
+    // Matching seed: passes and echoes the effective seed.
+    let matching = Command::new(monoharness_bin())
+        .args([
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--json",
+            "replay",
+            "--seed",
+            "7",
+        ])
+        .output()
+        .expect("replay matching seed");
+    assert!(
+        matching.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&matching.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&matching.stdout).expect("pure JSON stdout");
+    assert_eq!(parsed["status"], "ok");
+    assert_eq!(parsed["seed"], 7);
+
+    // No flag: recorded seed wins.
+    let unflagged = Command::new(monoharness_bin())
+        .args(["--config", cfg_path.to_str().unwrap(), "--json", "replay"])
+        .output()
+        .expect("replay unflagged");
+    assert!(
+        unflagged.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&unflagged.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&unflagged.stdout).expect("pure JSON stdout");
+    assert_eq!(parsed["status"], "ok");
+    assert_eq!(parsed["seed"], 7);
+}
+
 #[test]
 fn cli_approvals_renders_3line_impact_card_real_epoch_and_wires_grant_and_deny() {
     let tmp = TempDir::new().expect("tempdir");

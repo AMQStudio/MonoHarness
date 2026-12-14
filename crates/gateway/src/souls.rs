@@ -1204,6 +1204,12 @@ impl SoulRegistry {
 
     fn append(&self, rec: &JournalRecord) -> Result<(), AdminError> {
         use std::os::unix::fs::OpenOptionsExt;
+        if let Some(parent) = self.journal_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| AdminError::server(format!("soul journal dir create failed: {e}")))?;
+        }
         let line = serde_json::to_string(rec)
             .map_err(|e| AdminError::server(format!("soul journal serialize failed: {e}")))?;
         let mut f = std::fs::OpenOptions::new()
@@ -2332,6 +2338,43 @@ impl SoulRegistry {
         Ok(current.view(false))
     }
 
+    /// Lists routable tasks still in `queued` state (submitted offline while no
+    /// gateway was running), oldest first. Drained on gateway boot.
+    pub fn queued_routable_tasks(&self) -> Vec<DelegationTask> {
+        let mut tasks: Vec<DelegationTask> = self
+            .tasks
+            .values()
+            .filter(|t| t.state == "queued" && t.routable && !t.cancel_requested)
+            .cloned()
+            .collect();
+        tasks.sort_by(|a, b| {
+            a.created_at_ms
+                .cmp(&b.created_at_ms)
+                .then_with(|| a.task_id.cmp(&b.task_id))
+        });
+        tasks
+    }
+
+    /// Atomically claims a queued task for dispatch by journaling the
+    /// `queued -> dispatched` transition. Returns `None` when the task no
+    /// longer exists, is not queued/routable, or was already claimed, so a
+    /// boot-time drain can never double-dispatch a live submission.
+    pub fn claim_queued_task(
+        &mut self,
+        task_id: &str,
+        now_ms: u64,
+    ) -> Result<Option<DelegationTask>, AdminError> {
+        let claimable = self
+            .tasks
+            .get(task_id)
+            .is_some_and(|t| t.state == "queued" && t.routable && !t.cancel_requested);
+        if !claimable {
+            return Ok(None);
+        }
+        self.set_task_state(task_id, "dispatched", now_ms, None, None, None)?;
+        Ok(self.tasks.get(task_id).cloned())
+    }
+
     pub fn task_routable(&self, task_id: &str) -> Option<DelegationTask> {
         self.tasks.get(task_id).cloned()
     }
@@ -2973,5 +3016,33 @@ mod tests {
         assert_eq!(row["avatar_url"], json!("/api/attachments/att-1"));
         assert_eq!(row["bio"], Value::Null);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn registry_load_creates_missing_data_dir_on_fresh_home() {
+        // REGRESSION (live E2E P0-2): on a fresh HOME/data dir the journal
+        // parent does not exist yet; bootstrap must create it instead of
+        // failing with "soul journal open failed: No such file or directory"
+        // and marking the registry corrupt.
+        let base = std::env::temp_dir().join(format!(
+            "souls-fresh-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let data_dir = base.join("nested").join("data");
+        assert!(!data_dir.exists());
+        let reg = SoulRegistry::load(&data_dir, "Mono", "owner", 1000);
+        assert!(
+            !reg.is_corrupt(),
+            "fresh data dir must not mark registry corrupt: {:?}",
+            reg.corrupt
+        );
+        let list = reg.list_value().expect("fresh souls list");
+        assert_eq!(list["default_soul_id"], "soul");
+        assert!(data_dir.join("souls.jsonl").is_file());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

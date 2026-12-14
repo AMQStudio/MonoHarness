@@ -112,7 +112,7 @@ pub(super) fn parse_rbac_sections(
                     ConfigError::InvalidValue {
                         key: format!("{prefix}.approval"),
                         value: raw_app,
-                        expected: "'yolo', 'default', or 'strict'",
+                        expected: "'yolo', 'auto', 'default', 'request', or 'strict'",
                     }
                 })?),
                 None => None,

@@ -2497,7 +2497,7 @@ async fn handle_rbac_manage(
                             json!({
                                 "code": "INVALID_APPROVAL_MODE",
                                 "value": norm,
-                                "allowed": ["yolo", "default", "strict", "inherit"],
+                                "allowed": ["yolo", "auto", "default", "request", "strict", "inherit"],
                                 "message": format!("invalid approval mode '{norm}'"),
                             }),
                         );

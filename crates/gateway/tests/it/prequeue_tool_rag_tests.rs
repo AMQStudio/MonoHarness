@@ -733,3 +733,51 @@ fn embedding_gemma2_http_endpoint_url_initializes_and_embeds_without_model_path(
     server_join.join().expect("mock embed server joins");
     assert_eq!(hits.load(Ordering::SeqCst), 2);
 }
+
+/// REGRESSION (live E2E BUG-1): constructing, calling, and dropping a
+/// `reqwest::blocking`-backed embedder on a Tokio runtime thread must not panic
+/// (`Cannot drop a runtime in a context where blocking is not allowed`).
+/// Embeds go to a closed loopback port, so each call returns `Err` quickly;
+/// the assertion is that the call returns at all instead of panicking/wedging.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_embedder_init_and_embed_inside_tokio_runtime_do_not_panic() {
+    use monoharness_gateway::parse_config_str;
+    use std::path::Path;
+
+    for backend in [
+        "embeddinggemma2_http",
+        "embeddinggemma2_remote",
+        "openai_compatible",
+    ] {
+        let toml_cfg = format!(
+            "version = 1\n[embed]\nbackend = \"{backend}\"\nendpoint_url = \"http://127.0.0.1:9/embed\"\ntimeout_ms = 500\nremote_model = \"test-embed-model\"\n"
+        );
+        let cfg = parse_config_str(
+            &toml_cfg,
+            Path::new("monoharness.toml"),
+            Path::new("secrets.toml"),
+        )
+        .unwrap_or_else(|e| panic!("parse {backend} embed config: {e}"));
+
+        // Sync construction directly on the async test thread.
+        let emb = build_embedder_from_config(&cfg, &ProviderSecrets::default())
+            .unwrap_or_else(|e| panic!("sync-construct {backend} embedder in tokio runtime: {e}"));
+        let result = emb.embed(&EmbedInput::document("hello from tokio runtime"));
+        assert!(
+            result.is_err(),
+            "{backend} embed to closed port must return Err, got {result:?}"
+        );
+        drop(emb);
+
+        // Async construction path (spawn_blocking inside the helper).
+        let emb_async = build_embedder_from_config_async(&cfg, &ProviderSecrets::default())
+            .await
+            .unwrap_or_else(|e| panic!("async-construct {backend} embedder in tokio runtime: {e}"));
+        let result = emb_async.embed(&EmbedInput::document("hello again"));
+        assert!(
+            result.is_err(),
+            "{backend} async-built embed to closed port must return Err, got {result:?}"
+        );
+        drop(emb_async);
+    }
+}

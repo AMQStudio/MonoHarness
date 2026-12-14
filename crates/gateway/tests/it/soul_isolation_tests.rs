@@ -6,12 +6,14 @@
 use std::sync::Arc;
 
 use monoharness_core::{CoreConfig, EventRecord, Input, MemStore, NoopDoors, Store};
-use monoharness_gateway::governance::{build_valve_config, pending_approvals_with_router};
+use monoharness_gateway::governance::{
+    build_valve_config, build_valve_snapshot, pending_approvals_with_router,
+};
 use monoharness_gateway::{
-    BodyTransportConfig, CueRecorder, DiagnosticSink, GatewayConfig, GatewayOptions, GatewayOwner,
-    GatewayRuntime, GatewaySeams, ModelProviderKind, OwnerMode, OwnerParams, PersonMappingConfig,
-    PluginConfig, PluginEnvContext, PluginKind, PluginSupervisor, RestartPolicy, RunLog,
-    SystemClock,
+    BodyTransportConfig, Clock, CueRecorder, DiagnosticSink, GatewayConfig, GatewayOptions,
+    GatewayOwner, GatewayRuntime, GatewaySeams, ModelProviderKind, OwnerMode, OwnerParams,
+    PersonMappingConfig, PluginConfig, PluginEnvContext, PluginKind, PluginSupervisor,
+    RestartPolicy, RunLog, SystemClock,
 };
 use monoharness_protocol::{
     Action, ActionId, ActorId, ApprovalResolveParams, Audience, BodyId, CURRENT_PROTOCOL_VERSION,
@@ -230,6 +232,93 @@ async fn boot_inner_full(
     (rt, owner)
 }
 
+/// Boots with REAL Valve doors (not `NoopDoors`), matching the shipped
+/// `serve`/`web` composition. Regression coverage for live cross-soul
+/// delegations failing `door_blocked` (`agent_not_permitted`) while
+/// `NoopDoors` tests masked the defect.
+async fn boot_live_valve(
+    dir: &std::path::Path,
+    provider: Arc<dyn ModelProvider>,
+) -> (GatewayRuntime, Arc<GatewayOwner>) {
+    let mut cfg = GatewayConfig::default();
+    cfg.model.provider = ModelProviderKind::Scripted;
+    cfg.model.model = "mock".to_owned();
+    cfg.data_dir = Some(dir.to_path_buf());
+    cfg.runtime.burst_debounce_ms = 0;
+    cfg.persons = vec![PersonMappingConfig {
+        actor_id: ActorId::new("per_owner"),
+        name: Some("Owner".to_owned()),
+        is_owner: true,
+        accounts: vec![],
+        roles: vec![],
+    }];
+    let secrets = ProviderSecrets::default();
+    let clock = Arc::new(SystemClock::new());
+    let mut snap = build_valve_snapshot(&cfg, &ActorId::new("per_owner"), clock.now());
+    snap.known_actors.insert(ActorId::new("soul"));
+    let valve_cfg = build_valve_config(&cfg);
+    let valve = tokio::task::spawn_blocking(move || {
+        monoharness_valve::Valve::with_default_policies(valve_cfg, snap)
+    })
+    .await
+    .expect("valve build task")
+    .expect("valve policies build");
+    let core_cfg = CoreConfig {
+        sleep_idle_ms: 10,
+        ..CoreConfig::default()
+    };
+    let rt = GatewayRuntime::start(
+        cfg.clone(),
+        &secrets,
+        || Ok(MemStore::new()),
+        core_cfg,
+        monoharness_gateway::ValveDoorController::new(valve),
+        GatewayOptions {
+            clock,
+            provider: Some(provider),
+            diagnostics: DiagnosticSink::new(&secrets),
+            cues: CueRecorder::new(),
+            seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
+        },
+    )
+    .await
+    .expect("start gateway with live valve doors");
+    let handle = rt.handle();
+    let log = RunLog::new(
+        Arc::clone(handle.clock()),
+        handle.diagnostics().clone(),
+        None,
+    );
+    log.attach_diagnostics(handle.diagnostics());
+    let sup = PluginSupervisor::new(
+        handle.clone(),
+        PluginEnvContext {
+            config_dir: None,
+            data_dir: Some(dir.to_path_buf()),
+            rbac_enabled: false,
+            plugin_env: Default::default(),
+        },
+        Arc::new(SystemClock::new()),
+        log.clone(),
+        RestartPolicy::default(),
+        vec![],
+    );
+    let owner = Arc::new(GatewayOwner::new(OwnerParams {
+        handle,
+        supervisor: sup,
+        runlog: log,
+        mode: OwnerMode::Serve,
+        config: cfg,
+        config_path: dir.join("monoharness.toml"),
+        secrets_path: dir.join("secrets.toml"),
+        data_dir: dir.to_path_buf(),
+        owner_actor: ActorId::new("per_owner"),
+    }));
+    (rt, owner)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn non_default_delegation_delivers_in_own_store_and_default_delivers() {
     let dir = test_dir();
@@ -245,7 +334,10 @@ async fn non_default_delegation_delivers_in_own_store_and_default_delivers() {
         .await
         .expect("submit to bot");
     assert!(
-        matches!(delegated["state"].as_str(), Some("running" | "completed" | "failed")),
+        matches!(
+            delegated["state"].as_str(),
+            Some("running" | "completed" | "failed")
+        ),
         "registered non-default delivery must dispatch: {delegated}"
     );
     // Deterministic completion (webui-first): empty scripted provider fails
@@ -257,7 +349,9 @@ async fn non_default_delegation_delivers_in_own_store_and_default_delivers() {
             .delegations_get(&json!({"task_id": task_id}))
             .expect("delegation get");
         if matches!(settled["state"].as_str(), Some("completed" | "failed"))
-            && settled["result"]["summary"].as_str().is_some_and(|s| !s.is_empty())
+            && settled["result"]["summary"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
         {
             break;
         }
@@ -268,7 +362,9 @@ async fn non_default_delegation_delivers_in_own_store_and_default_delivers() {
         "delegation must settle deterministically: {settled}"
     );
     assert!(
-        settled["result"]["summary"].as_str().is_some_and(|s| !s.is_empty()),
+        settled["result"]["summary"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
         "settled delegation must carry result_summary: {settled}"
     );
     // The delivered percept lands in bot-a's own store, never Mono's.
@@ -296,7 +392,10 @@ async fn non_default_delegation_delivers_in_own_store_and_default_delivers() {
         .await
         .expect("submit to default");
     assert!(
-        matches!(delivered["state"].as_str(), Some("running" | "completed" | "failed")),
+        matches!(
+            delivered["state"].as_str(),
+            Some("running" | "completed" | "failed")
+        ),
         "default-soul delivery must dispatch or settle: {delivered}"
     );
 
@@ -1811,4 +1910,184 @@ async fn soul_matrix_measurement_reduced() {
         );
         rt.shutdown().await;
     }
+}
+
+/// REGRESSION (live E2E P0-1): under the shipped live Valve doors, an
+/// authorized owner-submitted cross-soul delegation must dispatch and reach
+/// the receiver turn (terminal state is model-dependent with the empty
+/// scripted provider, but never `door_blocked`). A bot principal claiming a
+/// different sender soul must still be refused by the registry (spoof), and
+/// unknown receivers must fail closed — isolation is not relaxed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_valve_authorized_delegation_dispatches_and_spoof_is_refused() {
+    let dir = test_dir();
+    let (_rt, owner) = boot_live_valve(dir.path(), Arc::new(ScriptedModelProvider::new())).await;
+    owner
+        .souls_create(&json!({"soul_id": "bot-a", "idempotency_key": "live-1"}))
+        .expect("create bot-a");
+
+    // Unauthorized: a bot principal may only send as itself.
+    let spoof = owner
+        .delegations_submit_as(
+            &json!({"sender_soul_id": "soul", "target_soul_id": "bot-a", "idempotency_key": "live-spoof", "message": {"text": "spoofed"}}),
+            "bot-a",
+        )
+        .await;
+    let spoof_err = spoof.expect_err("spoofed delegation must be refused");
+    assert_eq!(
+        spoof_err.code,
+        monoharness_gateway::souls::ERR_SOUL_FORBIDDEN,
+        "spoof refusal must be ERR_SOUL_FORBIDDEN, got {spoof_err:?}"
+    );
+
+    // Authorized owner delegation soul -> bot-a.
+    let delegated = owner
+        .delegations_submit(
+            &json!({"sender_soul_id": "soul", "target_soul_id": "bot-a", "idempotency_key": "live-d1", "message": {"text": "hello bot"}}),
+        )
+        .await
+        .expect("submit authorized delegation");
+    let task_id = delegated["task_id"].as_str().expect("task id").to_owned();
+    let mut settled = json!(null);
+    for _ in 0..300 {
+        settled = owner
+            .delegations_get(&json!({"task_id": task_id}))
+            .expect("delegation get");
+        if matches!(
+            settled["state"].as_str(),
+            Some("completed" | "failed" | "unknown")
+        ) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_ne!(
+        settled["state"].as_str(),
+        Some("queued"),
+        "live delegation must leave queued state: {settled}"
+    );
+    assert_ne!(
+        settled["error"]["code"].as_str(),
+        Some("door_blocked"),
+        "authorized delegation must not be door_blocked under live Valve: {settled}"
+    );
+    assert!(
+        matches!(
+            settled["state"].as_str(),
+            Some("completed" | "failed" | "running" | "dispatched")
+        ),
+        "authorized delegation must dispatch under live Valve: {settled}"
+    );
+}
+
+/// REGRESSION (live E2E P1-2): a delegation queued offline (registry journal
+/// only, no gateway running) must drain and dispatch on the next gateway
+/// boot instead of stranding in `queued` forever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_offline_delegation_drains_on_boot_with_live_valve() {
+    let dir = test_dir();
+    // Offline phase: journal-only registry, mirroring the CLI offline path.
+    let task_id = {
+        let mut reg =
+            monoharness_gateway::souls::SoulRegistry::load(dir.path(), "Mono", "per_owner", 1000);
+        reg.create_soul(
+            &json!({"soul_id": "bot-q", "idempotency_key": "q-create"}),
+            "owner",
+            true,
+            1000,
+        )
+        .expect("offline create bot-q");
+        let (task, created) = reg
+            .submit_delegation(
+                &json!({"sender_soul_id": "soul", "target_soul_id": "bot-q", "idempotency_key": "q-del-1", "message": {"text": "queued hello"}}),
+                "owner",
+                2000,
+            )
+            .expect("offline queued submit");
+        assert!(created);
+        assert_eq!(task.state, "queued");
+        task.task_id.clone()
+    };
+
+    let (_rt, owner) = boot_live_valve(dir.path(), Arc::new(ScriptedModelProvider::new())).await;
+    let mut settled = json!(null);
+    for _ in 0..300 {
+        settled = owner
+            .delegations_get(&json!({"task_id": task_id}))
+            .expect("delegation get after boot");
+        if matches!(
+            settled["state"].as_str(),
+            Some("completed" | "failed" | "unknown" | "running" | "dispatched")
+                if settled["state"].as_str() != Some("queued")
+        ) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_ne!(
+        settled["state"].as_str(),
+        Some("queued"),
+        "queued delegation must drain on boot: {settled}"
+    );
+    assert_ne!(
+        settled["error"]["code"].as_str(),
+        Some("door_blocked"),
+        "drained delegation must not be door_blocked under live Valve: {settled}"
+    );
+}
+
+/// REGRESSION (live E2E §7): live `memory.forget` for an unconfigured/ad-hoc
+/// person (no `[[person]]` entry — e.g. the synthetic web owner on a default
+/// install) must succeed with actor-id confirmation instead of failing with
+/// "unknown person_id", while a wrong confirmation is still refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_memory_forget_adhoc_unconfigured_person_succeeds() {
+    let dir = test_dir();
+    let (_rt, owner) = boot(dir.path()).await;
+    owner
+        .user_memory_record(&json!({
+            "person_id": "per_ghost",
+            "category": "fact",
+            "text": "ghost remembers this",
+            "origin_soul_id": "soul",
+        }))
+        .expect("record ad-hoc fact");
+
+    let lock = monoharness_gateway::acquire_data_dir_lock(dir.path()).expect("lock");
+    let _server = monoharness_gateway::AdminServer::start(&lock, dir.path(), Arc::clone(&owner))
+        .await
+        .expect("serve");
+    let mut client = monoharness_gateway::AdminClient::connect(dir.path())
+        .await
+        .expect("connect");
+
+    // Wrong confirmation still refused server-side.
+    let wrong = client
+        .call(
+            "memory.forget",
+            json!({"scope": "person", "person_id": "per_ghost", "confirmation": "nope"}),
+        )
+        .await;
+    assert!(
+        wrong.is_err(),
+        "wrong confirmation must be refused: {wrong:?}"
+    );
+
+    let res = client
+        .call(
+            "memory.forget",
+            json!({"scope": "person", "person_id": "per_ghost", "confirmation": "per_ghost"}),
+        )
+        .await
+        .expect("ad-hoc memory.forget must succeed on live gateway");
+    assert_eq!(res["ok"], true);
+
+    let facts = owner
+        .user_memory_list(&json!({"person_id": "per_ghost"}))
+        .expect("list ghost facts after forget");
+    assert_eq!(
+        facts["facts"].as_array().map(Vec::len),
+        Some(0),
+        "ad-hoc facts must be erased: {facts}"
+    );
 }

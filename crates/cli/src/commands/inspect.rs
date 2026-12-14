@@ -6,7 +6,7 @@ use monoharness_conformance::{run_body_conformance, run_core_conformance};
 use monoharness_core::{EventRecord, ReplayMode, Store};
 use monoharness_gateway::governance::{
     EventFilter, JobCtl, explain_decision, filter_events, inspector_trace_events, parse_event_kind,
-    policy_report, replay_events,
+    policy_report, replay_events_with_seed,
 };
 use monoharness_store::{SegmentedStore, StoreConfig};
 use serde_json::json;
@@ -105,11 +105,8 @@ pub(crate) fn cmd_replay(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<u8, String> {
-    let (cfg_opt, paths) = load_paths(config_path)?;
-    let _seed = args
-        .seed
-        .or_else(|| cfg_opt.as_ref().map(|c| c.soul.seed))
-        .unwrap_or(1);
+    let (_cfg_opt, paths) = load_paths(config_path)?;
+    let seed_override = args.seed;
 
     let events: Vec<EventRecord> = if let Some(log_path) = &args.log_json {
         let raw = fs::read_to_string(log_path)
@@ -128,7 +125,7 @@ pub(crate) fn cmd_replay(
         ReplayModeArg::Unpinned => ReplayMode::Unpinned,
     };
 
-    let summary = replay_events(&events, mode, &JobCtl::none())?;
+    let summary = replay_events_with_seed(&events, mode, &JobCtl::none(), seed_override)?;
 
     if let Some(div) = &summary.first_divergence {
         let div_msg = format!(
@@ -140,6 +137,7 @@ pub(crate) fn cmd_replay(
                 "status": "diverged",
                 "replayed_events": summary.replayed_events,
                 "matched_decisions": summary.matched_decisions,
+                "seed": summary.seed,
                 "first_divergence": {
                     "seq": div.seq,
                     "decision_event_id": div.decision_event_id,
@@ -159,6 +157,7 @@ pub(crate) fn cmd_replay(
                 "message": "all decisions reproduced",
                 "replayed_events": summary.replayed_events,
                 "matched_decisions": summary.matched_decisions,
+                "seed": summary.seed,
                 "first_divergence": serde_json::Value::Null,
             });
             write_json_pretty(out, &payload)?;
