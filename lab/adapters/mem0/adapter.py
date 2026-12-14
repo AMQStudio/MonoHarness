@@ -97,9 +97,15 @@ class Mem0Adapter(MemoryProtocol):
             messages.append({"role": role, "content": format_turn_line(turn)})
         if messages:
             # Official Mem0 default is infer=True (LLM fact extraction + vector store).
+            # Ingest in session-sized chunks (default 20 turns) per official Mem0 usage
+            # so extraction JSON never truncates on 400-turn conversations.
             # Set LAB_MEM0_INFER=0 only for explicit raw-store ablation.
             infer = os.environ.get("LAB_MEM0_INFER", "1") != "0"
-            self.client.add(messages, user_id=conversation_id, infer=infer)
+            chunk_size = int(os.environ.get("LAB_MEM0_INGEST_CHUNK", "20"))
+            chunk_size = max(1, chunk_size)
+            for start in range(0, len(messages), chunk_size):
+                chunk = messages[start : start + chunk_size]
+                self.client.add(chunk, user_id=conversation_id, infer=infer)
 
     def answer_question(self, conversation_id: str, question: str):
         result = self.client.search(

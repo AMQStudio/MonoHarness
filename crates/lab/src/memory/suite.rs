@@ -1671,12 +1671,20 @@ fn run_head_to_head(
         {
             continue;
         }
-        if participant == "zep_graphiti" {
-            // Owner decision 2026-12-13: skip Graphiti in this pilot run —
-            // its per-turn extraction ingest over a full LoCoMo conversation
-            // dominates the run budget. Recorded as a gap, never substituted.
+        let explicitly_requested = opts
+            .only_participants
+            .as_ref()
+            .is_some_and(|only| only.iter().any(|p| p == participant));
+        let graphiti_enabled = explicitly_requested
+            || std::env::var("LAB_ENABLE_GRAPHITI")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+        if participant == "zep_graphiti" && !graphiti_enabled {
+            // Graphiti performs per-turn LLM graph extraction (~400+ calls per LoCoMo
+            // conversation); opt-in via `--only-participant zep_graphiti` or
+            // `LAB_ENABLE_GRAPHITI=1` (recommended on VPS).
             gaps.push(
-                "zep_graphiti: skipped by owner decision (per-turn extraction ingest cost); adapter implemented and embedded-FalkorDB verified separately"
+                "zep_graphiti: skipped by default (per-turn extraction ingest cost); pass --only-participant zep_graphiti or LAB_ENABLE_GRAPHITI=1 to run"
                     .to_owned(),
             );
             continue;
