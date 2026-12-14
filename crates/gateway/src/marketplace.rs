@@ -499,7 +499,7 @@ pub fn installed_plugin_binary_path(root: &Path, plugin_id: &str, bin_name: &str
     root.join(plugin_id).join(exe_filename(bin_name))
 }
 
-/// Atomically installs a staged executable into `<dest_root>/<plugin_id>/<bin_name>` (mode `0755` on Unix).
+/// Atomically installs a staged executable into `<dest_root>/<plugin_id>/<bin_name>` (mode `0700` on Unix).
 pub fn install_binary_atomically(
     src_bin: &Path,
     dest_root: &Path,
@@ -526,10 +526,10 @@ pub fn install_binary_atomically(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o755)).map_err(
+        std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o700)).map_err(
             |e| {
                 let _ = std::fs::remove_file(&tmp_path);
-                format!("failed to chmod 0755 '{}': {e}", tmp_path.display())
+                format!("failed to chmod 0700 '{}': {e}", tmp_path.display())
             },
         )?;
     }

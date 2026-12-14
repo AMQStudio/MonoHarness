@@ -884,6 +884,12 @@ fn restrict_plugin_sandbox(write_root: Option<&std::path::Path>) -> std::io::Res
     }
 }
 
+/// Blocking directory creation for the async supervisor loop: always run
+/// via `spawn_blocking` so the executor threads are never stalled on disk I/O.
+fn create_dir_all_blocking(path: &std::path::Path) {
+    let _ = std::fs::create_dir_all(path);
+}
+
 async fn run_once(
     inner: &Arc<SupInner>,
     config: &PluginConfig,
@@ -912,7 +918,8 @@ async fn run_once(
                 .as_ref()
                 .map(|d| d.join("plugins").join(id));
             if let Some(root) = &write_root {
-                let _ = std::fs::create_dir_all(root);
+                let root = root.clone();
+                let _ = tokio::task::spawn_blocking(move || create_dir_all_blocking(&root)).await;
             }
             apply_sandbox_pre_exec(&mut cmd, write_root);
         }

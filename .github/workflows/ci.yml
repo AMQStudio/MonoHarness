@@ -22,10 +22,10 @@ jobs:
     name: Clippy, Tests & Conformance
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy, rustfmt
 
@@ -43,10 +43,10 @@ jobs:
           rustflags = ["-C", "link-arg=-fuse-ld=mold"]
           EOF
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@nextest
+        uses: taiki-e/install-action@6ee898e1c11a020f0f76fd2e5d76568a20635c03 # nextest
 
       - name: Clippy (workspace)
         run: |
@@ -59,11 +59,11 @@ jobs:
 
       - name: Phase-3 Waist-2 Conformance Matrix
         run: |
-          cargo build --bin monoharness-conformance --bin tck-core-harness
+          cargo build --locked --bin monoharness-conformance --bin tck-core-harness
           if [ ! -d ../mono-sdk ]; then
             git clone --depth 1 https://github.com/AMQStudio/mono-sdk.git ../mono-sdk
           fi
-          cargo build --manifest-path examples/cleanroom-body/Cargo.toml --target-dir target
+          cargo build --locked --manifest-path examples/cleanroom-body/Cargo.toml --target-dir target
           ./target/debug/monoharness-conformance core \
             --target ./target/debug/tck-core-harness \
             --target-arg --core-profile --target-arg neutral \
@@ -74,17 +74,17 @@ jobs:
     name: Web SPA (typecheck, lint, test & build)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Node 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 
       - name: Install, verify & build web SPA
         run: |
           cd web
-          npm ci
+          npm ci --ignore-scripts
           npm run typecheck
           npm run lint
           npm run test
@@ -94,15 +94,15 @@ jobs:
     name: Security (cargo-deny, cargo-audit, gitleaks & zizmor)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       - name: Install Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Install cargo-deny, cargo-audit & zizmor
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
           tool: cargo-deny,cargo-audit,zizmor
 
@@ -126,10 +126,10 @@ jobs:
     name: Architecture & Abstraction Guard (DAG, unsafe, orphans & hygiene)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Enforce Hourglass DAG, unsafe_code confinement, orphan modules & docs hygiene
         run: python3 scripts/check-architecture.py
@@ -138,17 +138,17 @@ jobs:
     name: Code Quality (cargo-machete, jscpd & changed-file rustfmt)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 2
 
       - name: Install Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt
 
       - name: Install cargo-machete (unused dependency detector)
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
           tool: cargo-machete
 
@@ -156,13 +156,13 @@ jobs:
         run: cargo machete --with-metadata || true
 
       - name: Code duplication report (jscpd)
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 
       - name: Run jscpd duplication analysis on crates/
         run: |
-          npx --yes jscpd@4 \
+          npx --yes --ignore-scripts jscpd@4 \
             --format rust \
             --min-lines 10 \
             --min-tokens 70 \

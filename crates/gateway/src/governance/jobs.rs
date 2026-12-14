@@ -110,6 +110,22 @@ where
     });
 }
 
+/// Synchronous export write, returning an error message (empty on success).
+/// Only called from the `spawn_job` closure, which runs on a `spawn_blocking`
+/// thread — never on the async executor.
+fn write_export_file(out: &std::path::Path, doc: &str) -> String {
+    if let Some(parent) = out.parent()
+        && !parent.as_os_str().is_empty()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        return format!("failed to create export dir: {e}");
+    }
+    match std::fs::write(out, doc.as_bytes()) {
+        Ok(()) => String::new(),
+        Err(e) => format!("failed to write export '{}': {e}", out.display()),
+    }
+}
+
 pub(crate) async fn lab_call(
     owner: &GatewayOwner,
     method: &str,
@@ -155,14 +171,10 @@ pub(crate) async fn lab_call(
             job.total.store(events.len() as u64, Ordering::Relaxed);
             spawn_job(Arc::clone(&job), events, move |ev, ctl| {
                 let exp = export_learning(ev, include_private, place.as_deref(), ctl)?;
-                if let Some(parent) = out.parent()
-                    && !parent.as_os_str().is_empty()
-                {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| format!("failed to create export dir: {e}"))?;
+                let write_err = write_export_file(&out, &exp.doc);
+                if !write_err.is_empty() {
+                    return Err(write_err);
                 }
-                std::fs::write(&out, exp.doc.as_bytes())
-                    .map_err(|e| format!("failed to write export '{}': {e}", out.display()))?;
                 let mut v = serde_json::to_value(&exp).map_err(|e| e.to_string())?;
                 v["out"] = json!(out.display().to_string());
                 Ok(v)
