@@ -296,9 +296,10 @@ export function Sidebar({
   const setArtifactOpen = useStore((s) => s.setArtifactOpen);
   const contributions = useStore((s) => s.contributions);
   const plugins = useStore((s) => s.plugins);
+  const workspaceArtifactsEnabled = useStore((s) => s.workspaceArtifactsEnabled);
   // Artifacts are a workspace-plugin surface, not core chrome: the entry
   // point shows only when the workspace plugin provides it.
-  const workspaceAvailable = workspaceSurfaceAvailable(plugins, contributions);
+  const workspaceAvailable = workspaceSurfaceAvailable(plugins, contributions, workspaceArtifactsEnabled);
   const defaultSoulId = souls.find((s) => s.is_default)?.id ?? status?.default_soul_id ?? "soul";
   async function openConcierge() {
     await selectSession("system:gateway", defaultSoulId);

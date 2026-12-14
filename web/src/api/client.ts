@@ -477,10 +477,19 @@ export const api = {
     return `/api/attachments/${encodeURIComponent(handle)}`;
   },
 
-  async listArtifacts(): Promise<Artifact[]> {
-    if (isMockApi()) return [...mockArtifacts];
+  async listArtifactsState(): Promise<{ artifacts: Artifact[]; workspacePluginEnabled: boolean }> {
+    if (isMockApi()) return { artifacts: [...mockArtifacts], workspacePluginEnabled: true };
     const r = await request<Raw | Raw[]>("/api/artifacts");
-    return arr<Raw>(Array.isArray(r) ? r : r.artifacts).map(normArtifact);
+    const artifacts = arr<Raw>(Array.isArray(r) ? r : r.artifacts).map(normArtifact);
+    const workspacePluginEnabled = Array.isArray(r)
+      ? true
+      : r.workspace_plugin_enabled === undefined
+        ? true
+        : Boolean(r.workspace_plugin_enabled);
+    return { artifacts, workspacePluginEnabled };
+  },
+  async listArtifacts(): Promise<Artifact[]> {
+    return (await this.listArtifactsState()).artifacts;
   },
   async createArtifact(body: { title: string; kind: string; content: string; session_place?: string }): Promise<Artifact> {
     if (isMockApi()) {

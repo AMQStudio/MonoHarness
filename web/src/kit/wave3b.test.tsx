@@ -263,9 +263,16 @@ describe("settings parity pieces", () => {
   });
 
   it("ArtifactSplitPane opens empty state with + New scratch artifact when selectedArtifact is null", async () => {
-    const spy = vi.spyOn(defaultApiClient, "listArtifacts").mockResolvedValueOnce([]);
+    const spy = vi
+      .spyOn(defaultApiClient, "listArtifactsState")
+      .mockResolvedValueOnce({ artifacts: [], workspacePluginEnabled: true });
     try {
-      useStore.setState({ selectedArtifact: null, artifacts: [], artifactOpen: true });
+      useStore.setState({
+        selectedArtifact: null,
+        artifacts: [],
+        workspaceArtifactsEnabled: true,
+        artifactOpen: true,
+      });
       wrap(<ArtifactSplitPane />);
       const btn = await screen.findByRole("button", { name: /New scratch artifact/i });
       expect(btn).toBeInTheDocument();
@@ -275,6 +282,29 @@ describe("settings parity pieces", () => {
       });
     } finally {
       spy.mockRestore();
+    }
+  });
+
+  it("hides ArtifactSplitPane and workspace artifact menus when workspace_plugin_enabled is false", async () => {
+    const spy = vi
+      .spyOn(defaultApiClient, "listArtifactsState")
+      .mockResolvedValueOnce({ artifacts: [], workspacePluginEnabled: false });
+    try {
+      useStore.setState({
+        plugins: [{ id: "mono-workspace", name: "Workspace", enabled: true, status: "stopped" }],
+        workspaceArtifactsEnabled: null,
+        selectedArtifact: null,
+        artifacts: [],
+        artifactOpen: true,
+      });
+      await useStore.getState().loadArtifacts();
+      expect(useStore.getState().workspaceArtifactsEnabled).toBe(false);
+      expect(useStore.getState().artifactOpen).toBe(false);
+      wrap(<ArtifactSplitPane />);
+      expect(screen.queryByRole("button", { name: /New scratch artifact/i })).toBeNull();
+    } finally {
+      spy.mockRestore();
+      useStore.setState({ workspaceArtifactsEnabled: null, plugins: [] });
     }
   });
 

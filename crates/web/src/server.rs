@@ -51,9 +51,18 @@ pub async fn boot_handler(State(state): State<AppState>, Query(q): Query<BootQue
         .body(axum::body::Body::empty())
         .expect("static redirect headers are valid");
     if state.owner_auth.is_registered() {
+        let auth = Arc::clone(&state.auth);
+        let res = tokio::task::spawn_blocking(move || auth.persist_boot_session())
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|inner| inner.map_err(|e| e.to_string()));
+        let sid = match res {
+            Ok(sid) => sid,
+            Err(msg) => return routes::err_json(StatusCode::INTERNAL_SERVER_ERROR, &msg),
+        };
         resp.headers_mut().insert(
             header::SET_COOKIE,
-            HeaderValue::from_str(&state.auth.session_cookie_value())
+            HeaderValue::from_str(&AuthState::cookie_value_for(&sid))
                 .unwrap_or_else(|_| HeaderValue::from_static("mono_session=; Path=/")),
         );
     }
@@ -66,6 +75,9 @@ async fn assets_fallback(State(state): State<AppState>, req: axum::extract::Requ
 
 /// Builds the full application router for `state`.
 pub fn build_app(state: AppState) -> Router {
+    if let Err(e) = state.auth.bind_data_dir(&state.data_dir) {
+        eprintln!("web auth: failed to bind session store: {e}");
+    }
     let api = routes::api_router(state.clone());
     let public_auth = routes::public_auth_router(state.clone());
     Router::new()
@@ -114,6 +126,12 @@ pub async fn start(state: AppState, config: WebConfig) -> Result<WebServerHandle
     };
     let port = listener.local_addr().map_or(config.port, |a| a.port());
     state.auth.set_port(port);
+    let auth_for_bind = Arc::clone(&state.auth);
+    let data_dir = state.data_dir.clone();
+    tokio::task::spawn_blocking(move || auth_for_bind.bind_data_dir(&data_dir))
+        .await
+        .map_err(|e| format!("failed to bind session store: {e}"))?
+        .map_err(|e| format!("failed to bind session store: {e}"))?;
     let boot_url = format!(
         "http://127.0.0.1:{port}/auth/boot?t={}",
         state.auth.boot_token()

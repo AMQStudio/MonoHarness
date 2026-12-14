@@ -31,7 +31,10 @@ export const CONTRIBUTION_SURFACES: ContributionSurface[] = [
 export function workspaceSurfaceAvailable(
   plugins: PluginInfo[],
   contributions: PluginContributions | null,
+  workspaceArtifactsEnabled?: boolean | null,
 ): boolean {
+  if (workspaceArtifactsEnabled === false) return false;
+  if (workspaceArtifactsEnabled === true) return true;
   return (
     plugins.some((p) => p.enabled && p.id.toLowerCase().includes("workspace")) ||
     (contributions?.right_panels ?? []).some((c) => c.plugin_id.toLowerCase().includes("workspace"))
@@ -107,6 +110,7 @@ interface State {
   plugins: PluginInfo[];
   marketplace: MarketplaceEntry[];
   artifacts: Artifact[];
+  workspaceArtifactsEnabled: boolean | null;
   selectedArtifact: Artifact | null;
   artifactOpen: boolean;
   settingsOpen: boolean;
@@ -304,6 +308,7 @@ export const useStore = create<State>((set, get) => ({
   plugins: [],
   marketplace: [],
   artifacts: [],
+  workspaceArtifactsEnabled: null,
   selectedArtifact: null,
   artifactOpen: false,
   settingsOpen: false,
@@ -692,12 +697,22 @@ export const useStore = create<State>((set, get) => ({
     try {
       const [plugins, marketplace] = await Promise.all([api.listPlugins(), api.listMarketplace()]);
       set({ plugins, marketplace });
+      void get().loadArtifacts();
     } catch { /* noop */ }
   },
   loadArtifacts: async () => {
-    try { const artifacts = await api.listArtifacts(); set({ artifacts }); } catch { /* noop */ }
+    try {
+      const { artifacts, workspacePluginEnabled } = await api.listArtifactsState();
+      set((s) => ({
+        artifacts,
+        workspaceArtifactsEnabled: workspacePluginEnabled,
+        artifactOpen: workspacePluginEnabled ? s.artifactOpen : false,
+        selectedArtifact: workspacePluginEnabled ? s.selectedArtifact : null,
+      }));
+    } catch { /* noop */ }
   },
-  openArtifact: (artifact) => set({ selectedArtifact: artifact, artifactOpen: true }),
+  openArtifact: (artifact) =>
+    set((s) => (s.workspaceArtifactsEnabled === false ? s : { selectedArtifact: artifact, artifactOpen: true })),
   openArtifactById: async (id) => {
     try { const artifact = await api.getArtifact(id); get().openArtifact(artifact); }
     catch (e) { get().toast("err", e instanceof Error ? e.message : "Artifact failed"); }
@@ -712,7 +727,8 @@ export const useStore = create<State>((set, get) => ({
       return null;
     }
   },
-  setArtifactOpen: (open) => set({ artifactOpen: open }),
+  setArtifactOpen: (open) =>
+    set((s) => ({ artifactOpen: open && s.workspaceArtifactsEnabled !== false })),
   setSettings: (open, scope, tab) =>
     set((s) => ({
       settingsOpen: open,

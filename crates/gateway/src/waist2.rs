@@ -68,6 +68,7 @@ enum RpcKey {
 
 type PendingRpcTable = Mutex<HashMap<RpcKey, oneshot::Sender<Result<Value, Waist2Error>>>>;
 type PendingRpcMap = Arc<PendingRpcTable>;
+type DirectCapabilityWaiters = Arc<Mutex<HashMap<ActionId, (BodyId, oneshot::Sender<Receipt>)>>>;
 
 impl From<&RpcId> for RpcKey {
     fn from(id: &RpcId) -> Self {
@@ -410,6 +411,8 @@ pub struct BodyRouter {
     run_nonce: u64,
     next_direct_reply_seq: Arc<AtomicU64>,
     next_typing_cue_seq: Arc<AtomicU64>,
+    next_capability_invoke_seq: Arc<AtomicU64>,
+    direct_waiters: DirectCapabilityWaiters,
     action_timeout_ms: u64,
     hook_timeout_ms: u64,
     working_cue_ms: u64,
@@ -484,6 +487,8 @@ impl BodyRouter {
             run_nonce: generate_run_nonce(),
             next_direct_reply_seq: Arc::new(AtomicU64::new(1)),
             next_typing_cue_seq: Arc::new(AtomicU64::new(1)),
+            next_capability_invoke_seq: Arc::new(AtomicU64::new(1)),
+            direct_waiters: Arc::new(Mutex::new(HashMap::new())),
             action_timeout_ms,
             hook_timeout_ms,
             working_cue_ms,
@@ -1766,6 +1771,20 @@ impl BodyRouter {
             .ok();
         }
 
+        let direct_tx = self
+            .direct_waiters
+            .lock_unpoisoned("direct waiters lock")
+            .remove(&parsed.receipt.action_id)
+            .map(|(_, tx)| tx);
+        if let Some(tx) = direct_tx {
+            let recorded = tx.send(parsed.receipt).is_ok();
+            return serde_json::to_string(&Waist2Response::ok(
+                rpc_id,
+                ActionReceiptResult { recorded },
+            ))
+            .ok();
+        }
+
         let origin_soul = self.settlement.pending_soul(&parsed.receipt.action_id);
         let recorded = match self
             .settlement
@@ -2049,6 +2068,10 @@ impl BodyRouter {
             );
         }
 
+        self.direct_waiters
+            .lock_unpoisoned("direct waiters lock")
+            .retain(|_, (bid, _)| bid != body_id);
+
         let unknown_receipts = self.settlement.settle_crashed_body(body_id, now, reason);
         let stopped = BodyState {
             protocol_version: CURRENT_PROTOCOL_VERSION,
@@ -2079,6 +2102,160 @@ impl BodyRouter {
             .body_soul
             .get(body_id)
             .cloned()
+    }
+
+    fn find_live_capability_body(
+        &self,
+        capability_id: &str,
+        soul_id: Option<&str>,
+    ) -> Option<(BodyConnection, Vec<PlaceId>)> {
+        let st = self.inner.lock_unpoisoned("router lock");
+        let mut bound: Option<(BodyConnection, Vec<PlaceId>)> = None;
+        let mut unbound: Option<(BodyConnection, Vec<PlaceId>)> = None;
+        let mut any_other: Option<(BodyConnection, Vec<PlaceId>)> = None;
+
+        for conn in st.bodies.values() {
+            if !conn.is_alive() {
+                continue;
+            }
+            let Some(cap) = conn
+                .capabilities()
+                .iter()
+                .find(|c| c.id.as_str() == capability_id)
+            else {
+                continue;
+            };
+            let places = if !cap.places.is_empty() {
+                cap.places.clone()
+            } else if let Some(first) = conn.places().first() {
+                vec![first.clone()]
+            } else {
+                vec![PlaceId::new("gateway:capability")]
+            };
+            match (soul_id, st.body_soul.get(&conn.body_id)) {
+                (Some(s), Some(b)) if b.as_str() == s => {
+                    if bound.is_none() {
+                        bound = Some((conn.clone(), places));
+                    }
+                }
+                (Some(_), Some(_)) => {
+                    // Bound to a different soul; do not route across souls.
+                }
+                (_, None) => {
+                    if unbound.is_none() {
+                        unbound = Some((conn.clone(), places));
+                    }
+                }
+                (None, Some(_)) => {
+                    if any_other.is_none() {
+                        any_other = Some((conn.clone(), places));
+                    }
+                }
+            }
+        }
+        bound.or(unbound).or(any_other)
+    }
+
+    /// Returns `true` if any currently connected, alive Waist-2 body advertises `capability_id`
+    /// for `soul_id` (matching a soul-bound body or a gateway-level body).
+    #[must_use]
+    pub fn has_live_capability(&self, capability_id: &str, soul_id: Option<&str>) -> bool {
+        self.find_live_capability_body(capability_id, soul_id)
+            .is_some()
+    }
+
+    /// Directly invokes a capability on a live connected Waist-2 body via `action/execute`
+    /// and awaits its settled [`Receipt`] under `action_timeout_ms`.
+    ///
+    /// Returns `Ok(None)` when no connected body advertises `capability_id` (fail-closed).
+    pub async fn invoke_capability(
+        &self,
+        capability_id: &str,
+        payload: Value,
+        audience: monoharness_protocol::Audience,
+        soul_id: Option<&str>,
+    ) -> Result<Option<Receipt>, BodyRpcError> {
+        let Some((conn, places)) = self.find_live_capability_body(capability_id, soul_id) else {
+            return Ok(None);
+        };
+        let n = self
+            .next_capability_invoke_seq
+            .fetch_add(1, Ordering::SeqCst);
+        let id = format!("gwcap-{:016x}-{n}", self.run_nonce);
+        let action_id = ActionId::new(id.clone());
+        let timeout_ms = self.action_timeout_ms.max(1);
+        let payload_bytes =
+            serde_json::to_vec(&payload).map_err(|e| BodyRpcError::Serialization(e.to_string()))?;
+
+        let (tx, rx) = oneshot::channel();
+        self.direct_waiters
+            .lock_unpoisoned("direct waiters lock")
+            .insert(action_id.clone(), (conn.body_id().clone(), tx));
+
+        let params = ActionExecuteParams {
+            headers: Waist2Headers::new(format!("exec-{id}")),
+            action_id: action_id.clone(),
+            capability_id: CapabilityId::new(capability_id),
+            places,
+            audience,
+            payload: monoharness_protocol::OpaquePayload::from_bytes(payload_bytes),
+            timeout_ms: Some(timeout_ms),
+            h_act: None,
+        };
+
+        let deadline = self.clock.now().saturating_add_ms(timeout_ms);
+        match conn
+            .call::<ActionExecuteParams, ActionExecuteResult>(
+                Waist2Method::ActionExecute,
+                params,
+                timeout_ms,
+                self.clock.as_ref(),
+            )
+            .await
+        {
+            Ok(exec_res) => {
+                if let Some(receipt) = exec_res.receipt {
+                    self.direct_waiters
+                        .lock_unpoisoned("direct waiters lock")
+                        .remove(&action_id);
+                    return Ok(Some(receipt));
+                }
+                if !exec_res.accepted {
+                    self.direct_waiters
+                        .lock_unpoisoned("direct waiters lock")
+                        .remove(&action_id);
+                    return Ok(Some(make_terminal_receipt(
+                        action_id,
+                        CapabilityId::new(capability_id),
+                        None,
+                        ReceiptOutcome::Failed,
+                        Some("action_rejected".to_owned()),
+                        "body returned accepted=false without receipt".to_owned(),
+                        TerminationReason::Normal,
+                        self.clock.now(),
+                    )));
+                }
+                tokio::select! {
+                    biased;
+                    res = rx => match res {
+                        Ok(receipt) => Ok(Some(receipt)),
+                        Err(_) => Err(BodyRpcError::Disconnected),
+                    },
+                    _ = self.clock.sleep_until(deadline) => {
+                        self.direct_waiters
+                            .lock_unpoisoned("direct waiters lock")
+                            .remove(&action_id);
+                        Err(BodyRpcError::Timeout { timeout_ms })
+                    }
+                }
+            }
+            Err(err) => {
+                self.direct_waiters
+                    .lock_unpoisoned("direct waiters lock")
+                    .remove(&action_id);
+                Err(err)
+            }
+        }
     }
 
     /// Dispatches `action` to its target body under `action_timeout_ms` and settles once.

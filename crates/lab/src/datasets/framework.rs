@@ -1566,6 +1566,12 @@ fn drive_model_effects(
                     }
                     let system_prompt = rendered.static_prefix.clone();
                     let prompt = rendered.dynamic_context.clone();
+                    if !ctx.is_silent_history {
+                        eprintln!(
+                            "[lab] state=WAITING_API item={} turn={} purpose={} model={}",
+                            ctx.item_id, ctx.turn_or_probe_id, purpose_lbl, model_name
+                        );
+                    }
                     let mut invoke_res = provider.invoke(&req);
                     if let Err(ref fail) = invoke_res
                         && fail.class == ProviderFailureClass::InvalidOutput
@@ -1575,6 +1581,12 @@ fn drive_model_effects(
                             .max_tokens
                             .is_some_and(|limit| guard.tokens_used >= limit)
                     {
+                        if !ctx.is_silent_history {
+                            eprintln!(
+                                "[lab] state=RETRY item={} turn={} purpose={} reason=eof_parse",
+                                ctx.item_id, ctx.turn_or_probe_id, purpose_lbl
+                            );
+                        }
                         invoke_res = provider.invoke(&req);
                     }
                     let (inp, call_in, call_out, _call_cached, _call_reasoning) = match invoke_res {
@@ -1594,6 +1606,15 @@ fn drive_model_effects(
                             };
                             if !ctx.is_silent_history {
                                 ctx.model_latencies_ms.push(ok.record.latency_ms);
+                                eprintln!(
+                                    "[lab] state=CALL_OK item={} turn={} purpose={} latency_ms={} tok_in={} tok_out={}",
+                                    ctx.item_id,
+                                    ctx.turn_or_probe_id,
+                                    purpose_lbl,
+                                    ok.record.latency_ms,
+                                    tin,
+                                    tout
+                                );
                             }
                             ctx.transcript_events.push(TranscriptRecord::ModelCall {
                                 phase: ctx.phase.to_owned(),
@@ -1630,6 +1651,14 @@ fn drive_model_effects(
                         Err(fail) => {
                             if !ctx.is_silent_history {
                                 ctx.model_latencies_ms.push(fail.record.latency_ms);
+                                eprintln!(
+                                    "[lab] state=CALL_ERR item={} turn={} purpose={} class={:?} detail={}",
+                                    ctx.item_id,
+                                    ctx.turn_or_probe_id,
+                                    purpose_lbl,
+                                    fail.class,
+                                    fail.detail.replace('\n', " ")
+                                );
                                 ctx.failed_items.push(FailedItemRecord {
                                     item_id: ctx.item_id.to_owned(),
                                     probe_id: ctx.probe_id.to_owned(),

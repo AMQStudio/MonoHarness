@@ -112,8 +112,8 @@ pub use notices::{
     render_notice,
 };
 pub use owner::{
-    AdminError, GatewayOwner, OwnerMode, OwnerParams, ReloadReport, apply_config_patch_to_file,
-    write_provider_key,
+    AdminError, ERR_CAPABILITY_UNAVAILABLE, GatewayOwner, OwnerMode, OwnerParams, ReloadReport,
+    apply_config_patch_to_file, write_provider_key,
 };
 pub use plugin_presets::{
     PluginPreset, PluginTier, all_plugin_presets, discover_builtin_binary,

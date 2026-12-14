@@ -5,7 +5,7 @@ set -euo pipefail
 
 REPO_DIR="${REPO_DIR:-$HOME/MonoHarness}"
 REPO_URL="${REPO_URL:-https://github.com/AMQStudio/MonoHarness.git}"
-NODE_VERSION="${NODE_VERSION:-24.13.0}"
+NODE_VERSION="${NODE_VERSION:-24.22.3}"
 OPENCLAW_VERSION="${OPENCLAW_VERSION:-2026.12.11}"
 HERMES_TAG="${HERMES_TAG:-v1.0.3}"
 
@@ -33,7 +33,7 @@ fi
 uv --version
 
 echo "=== [3/6] Install Node 24 + OpenClaw ${OPENCLAW_VERSION} (userspace) ==="
-if [[ ! -x "$HOME/.local/node24/bin/node" ]]; then
+if [[ ! -x "$HOME/.local/node24/bin/node" ]] || [[ "$("$HOME/.local/node24/bin/node" --version)" != "v${NODE_VERSION}" ]]; then
   ARCH="$(uname -m)"
   case "$ARCH" in
     x86_64) NODE_ARCH="x64" ;;

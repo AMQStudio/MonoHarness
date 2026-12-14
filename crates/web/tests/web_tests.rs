@@ -333,6 +333,10 @@ async fn api_requires_session_loopback_host_and_csrf() {
     assert_eq!(v["csrf_token"], json!(env.csrf));
     assert_eq!(v["default_soul_id"], json!("soul"));
     assert_eq!(v["gateway_online"], json!(true));
+    assert_eq!(v["registered"], json!(false));
+    assert_eq!(v["owner_registered"], json!(false));
+    assert_eq!(v["provider_configured"], json!(true));
+    assert_eq!(v["needs_setup"], json!(false));
     drop(env.rt);
 }
 
@@ -479,7 +483,8 @@ async fn attachments_artifacts_providers_and_ops_endpoints() {
         Some("nosniff")
     );
 
-    // Artifacts CRUD + versions.
+    // Artifacts CRUD + versions (requires a connected Waist-2 workspace body).
+    register_fake_workspace_body(Arc::clone(&env.state.owner));
     let r = json_req(
         "POST",
         "/api/artifacts",
@@ -1228,5 +1233,713 @@ async fn chat_without_provider_emits_explicit_sse_error_event() {
     assert!(body.contains("\"type\":\"error\""), "{body}");
     assert!(body.contains("No AI provider is configured yet"), "{body}");
     assert!(body.contains("event: done"), "{body}");
+    drop(env.rt);
+}
+
+async fn boot_app_on_existing_dir(
+    dir: &Path,
+    config_toml: &str,
+    port: u16,
+) -> (GatewayRuntime, AppState, Router) {
+    let config_path = dir.join("monoharness.toml");
+    std::fs::write(&config_path, config_toml).expect("write config");
+    let cfg: GatewayConfig =
+        parse_config_str(config_toml, Path::new("monoharness.toml"), Path::new("."))
+            .expect("parse config");
+    let secrets = ProviderSecrets::default();
+    let rt = GatewayRuntime::start(
+        cfg.clone(),
+        &secrets,
+        || Ok(MemStore::new()),
+        CoreConfig::default(),
+        NoopDoors,
+        GatewayOptions {
+            clock: Arc::new(SystemClock::new()),
+            provider: Some(Arc::new(monoharness_reason::ScriptedModelProvider::new())),
+            diagnostics: DiagnosticSink::new(&secrets),
+            cues: CueRecorder::new(),
+            seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
+        },
+    )
+    .await
+    .expect("start gateway");
+    let handle = rt.handle();
+    let log = RunLog::new(
+        Arc::clone(handle.clock()),
+        handle.diagnostics().clone(),
+        None,
+    );
+    let sup = PluginSupervisor::new(
+        handle.clone(),
+        PluginEnvContext {
+            config_dir: None,
+            data_dir: Some(dir.to_path_buf()),
+            rbac_enabled: false,
+            plugin_env: Default::default(),
+        },
+        Arc::new(SystemClock::new()),
+        log.clone(),
+        RestartPolicy::default(),
+        cfg.effective_plugins(),
+    );
+    let owner = Arc::new(GatewayOwner::new(OwnerParams {
+        handle,
+        supervisor: sup,
+        runlog: log,
+        mode: OwnerMode::Serve,
+        config: cfg,
+        config_path,
+        secrets_path: dir.join("secrets.toml"),
+        data_dir: dir.to_path_buf(),
+        owner_actor: ActorId::new("per_owner"),
+    }));
+    let auth = Arc::new(AuthState::generate(port));
+    let state = AppState::new(owner, auth, dir.to_path_buf(), None);
+    let app = build_app(state.clone());
+    (rt, state, app)
+}
+
+fn cookie_req(
+    method: &str,
+    uri: &str,
+    cookie: &str,
+    csrf: Option<&str>,
+    body: &Value,
+) -> axum::http::Request<Body> {
+    let mut b = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("host", "127.0.0.1:4173")
+        .header("cookie", cookie)
+        .header("content-type", "application/json");
+    if let Some(tok) = csrf {
+        b = b.header("x-mono-csrf", tok);
+    }
+    b.body(Body::from(body.to_string())).expect("request")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn persisted_sessions_survive_restart_and_logout_revokes_permanently() {
+    let dir = tempfile::Builder::new()
+        .prefix("web-persist-session-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .expect("tempdir under target");
+    let base = serve_fake();
+    let cfg_toml = format!(
+        "version = 1\n[model]\nprovider = \"ollama\"\nmodel = \"alpha\"\n[model.provider_options]\nbase_url = \"{base}/v1\"\n[providers]\nenabled = [\"ollama\"]\n"
+    );
+
+    // Boot 1: register owner and obtain session cookie + CSRF token.
+    let (rt1, _state1, app1) = boot_app_on_existing_dir(dir.path(), &cfg_toml, 4173).await;
+    let (status, headers, body) = call(
+        &app1,
+        bare_json_req(
+            "POST",
+            "/api/auth/register",
+            &json!({ "username": "owner", "password": "correct horse battery" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("register json");
+    let csrf = v["csrf_token"].as_str().expect("csrf").to_owned();
+    let set_cookie = session_cookie_value(&headers);
+    let session_id = set_cookie
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .strip_prefix("mono_session=")
+        .expect("session id")
+        .to_owned();
+    let cookie = format!("mono_session={session_id}");
+    drop(app1);
+    drop(rt1);
+
+    // Boot 2: fresh AuthState::generate + AppState + build_app on the same data_dir.
+    let (rt2, _state2, app2) = boot_app_on_existing_dir(dir.path(), &cfg_toml, 4173).await;
+    let mut r = req("GET", "/api/auth/state");
+    r.headers_mut()
+        .insert("cookie", cookie.parse().expect("cookie"));
+    let (status, _, body) = call(&app2, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("auth state");
+    assert_eq!(v["registered"], json!(true));
+    assert_eq!(v["authenticated"], json!(true));
+    assert_eq!(v["csrf_token"], json!(csrf));
+
+    let (status, _, body) = call(
+        &app2,
+        cookie_req("GET", "/api/status", &cookie, None, &json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("status json");
+    assert_eq!(v["csrf_token"], json!(csrf));
+    assert_eq!(v["owner_registered"], json!(true));
+
+    // Mutations using the pre-restart cookie + CSRF succeed after restart.
+    let (status, _, body) = call(
+        &app2,
+        cookie_req(
+            "POST",
+            "/api/souls",
+            &cookie,
+            Some(&csrf),
+            &json!({ "soul_id": "persisted", "display_name": "Persisted" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    // Explicit logout revokes the persisted session cleanly.
+    let (status, headers, body) = call(
+        &app2,
+        cookie_req("POST", "/api/auth/logout", &cookie, None, &json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(session_cookie_value(&headers).contains("Max-Age=0"));
+
+    let (status, _, _) = call(
+        &app2,
+        cookie_req("GET", "/api/status", &cookie, None, &json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    drop(app2);
+    drop(rt2);
+
+    // Boot 3: revoked session remains rejected after another restart; also
+    // verify login + /auth/boot session persistence across restart.
+    let (rt3, state3, app3) = boot_app_on_existing_dir(dir.path(), &cfg_toml, 4173).await;
+    let (status, _, _) = call(
+        &app3,
+        cookie_req("GET", "/api/status", &cookie, None, &json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let boot_url = format!("/auth/boot?t={}", state3.auth.boot_token());
+    let (status, headers, _) = call(&app3, req("GET", &boot_url)).await;
+    assert_eq!(status, StatusCode::FOUND);
+    let boot_sid = session_cookie_value(&headers)
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .strip_prefix("mono_session=")
+        .expect("boot session id")
+        .to_owned();
+    let boot_cookie = format!("mono_session={boot_sid}");
+    drop(app3);
+    drop(rt3);
+
+    // Boot 4: boot-exchanged session cookie remains valid after restart too.
+    let (rt4, _state4, app4) = boot_app_on_existing_dir(dir.path(), &cfg_toml, 4173).await;
+    let (status, _, body) = call(
+        &app4,
+        cookie_req("GET", "/api/status", &boot_cookie, None, &json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    drop(rt4);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn status_and_setup_status_distinguish_owner_registration_and_provider_setup() {
+    let dir = tempfile::Builder::new()
+        .prefix("web-readiness-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .expect("tempdir under target");
+    // Use a keyed catalog provider without a key in secrets.toml.
+    let cfg_toml = "version = 1\n[model]\nprovider = \"cerebras\"\nmodel = \"llama3.1-8b\"\n";
+    let (rt, state, app) = boot_app_on_existing_dir(dir.path(), cfg_toml, 4173).await;
+    let boot_cookie = format!("mono_session={}", state.auth.session_id());
+    let boot_csrf = state.auth.csrf_token().to_owned();
+
+    // Before owner registration and before provider configuration.
+    let (status, _, body) = call(
+        &app,
+        cookie_req("GET", "/api/status", &boot_cookie, None, &json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("status json");
+    assert_eq!(v["registered"], json!(false));
+    assert_eq!(v["owner_registered"], json!(false));
+    assert_eq!(v["provider_configured"], json!(false));
+    assert_eq!(v["needs_setup"], json!(true));
+
+    let (status, _, body) = call(
+        &app,
+        cookie_req("GET", "/api/setup/status", &boot_cookie, None, &json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("setup status json");
+    assert_eq!(v["owner_registered"], json!(false));
+    assert_eq!(v["provider_configured"], json!(false));
+    assert_eq!(v["needs_setup"], json!(true));
+
+    // After owner registration (still missing provider key).
+    let (status, _, body) = call(
+        &app,
+        bare_json_req(
+            "POST",
+            "/api/auth/register",
+            &json!({ "username": "owner", "password": "correct horse battery" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, _, body) = call(
+        &app,
+        cookie_req("GET", "/api/status", &boot_cookie, None, &json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("status json");
+    assert_eq!(v["registered"], json!(true));
+    assert_eq!(v["owner_registered"], json!(true));
+    assert_eq!(v["provider_configured"], json!(false));
+    assert_eq!(v["needs_setup"], json!(true));
+
+    // After provider setup completes with a key.
+    let (status, _, body) = call(
+        &app,
+        cookie_req(
+            "POST",
+            "/api/setup/complete",
+            &boot_cookie,
+            Some(&boot_csrf),
+            &json!({ "provider_id": "cerebras", "api_key": "sk-cerebras-test" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("setup complete json");
+    assert_eq!(v["owner_registered"], json!(true));
+    assert_eq!(v["provider_configured"], json!(true));
+    assert_eq!(v["needs_setup"], json!(false));
+
+    for uri in ["/api/status", "/api/setup/status"] {
+        let (status, _, body) =
+            call(&app, cookie_req("GET", uri, &boot_cookie, None, &json!({}))).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        let v: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(v["owner_registered"], json!(true), "{uri}: {body}");
+        assert_eq!(v["provider_configured"], json!(true), "{uri}: {body}");
+        assert_eq!(v["needs_setup"], json!(false), "{uri}: {body}");
+    }
+    drop(rt);
+}
+
+fn register_fake_workspace_body(owner: Arc<GatewayOwner>) {
+    use monoharness_protocol::{
+        ActionExecuteParams, ActionExecuteResult, BodyDiscoverResult, BodyId,
+        CURRENT_PROTOCOL_VERSION, CapabilityDescriptor, CapabilityFlags, CapabilityId,
+        CapabilitySchemaHash, PlaceId, Receipt, ReceiptOutcome, TerminationReason,
+    };
+    use std::sync::Mutex;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    let place = PlaceId::new("workspace:default");
+    let make_cap = |id: &str| CapabilityDescriptor {
+        id: CapabilityId::new(id),
+        description: format!("Workspace {id}"),
+        places: vec![place.clone()],
+        flags: CapabilityFlags {
+            communicative: false,
+            identity_changing: false,
+            irreversible: false,
+            pin_static_core: false,
+            gateway_internal: false,
+        },
+        typical_latency_ms: 10,
+        capability_schema_hash: CapabilitySchemaHash::new(
+            "0000000000000000000000000000000000000000000000000000000000000001",
+        ),
+        sensed_effect: None,
+    };
+    let discover = BodyDiscoverResult {
+        body_id: BodyId::new("plugin-workspace"),
+        protocol_version: CURRENT_PROTOCOL_VERSION,
+        capabilities: vec![
+            make_cap("artifact.list"),
+            make_cap("artifact.get"),
+            make_cap("artifact.write"),
+            make_cap("artifact.version"),
+        ],
+        places: vec![place],
+    };
+
+    let (gw_stream, body_stream) = tokio::io::duplex(64 * 1024);
+    let (gw_read, gw_write) = tokio::io::split(gw_stream);
+    let (body_read, mut body_write) = tokio::io::split(body_stream);
+    let loop_owner = Arc::clone(&owner);
+    let store: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+
+    tokio::spawn(async move {
+        let mut lines = tokio::io::BufReader::new(body_read).lines();
+        let mut seq = 0u64;
+        while let Ok(Some(line)) = lines.next_line().await {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(req) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            let rpc_id = req.get("id").cloned();
+            let Some(method) = req.get("method").and_then(Value::as_str) else {
+                continue;
+            };
+            let params = req.get("params").cloned().unwrap_or(Value::Null);
+            let frame = if method == "action/execute" {
+                let exec: ActionExecuteParams =
+                    serde_json::from_value(params).expect("ActionExecuteParams");
+                let payload: Value =
+                    serde_json::from_slice(exec.payload.as_bytes()).unwrap_or_else(|_| json!({}));
+                let (outcome, reason_code, detail) = match exec.capability_id.as_str() {
+                    "artifact.list" => {
+                        let soul = payload.get("soul_id").and_then(Value::as_str);
+                        let place = payload.get("place").and_then(Value::as_str);
+                        let items: Vec<Value> = store
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .filter(|a| {
+                                soul.is_none_or(|s| {
+                                    a.get("soul_id").and_then(Value::as_str) == Some(s)
+                                }) && place.is_none_or(|p| {
+                                    a.get("place").and_then(Value::as_str) == Some(p)
+                                })
+                            })
+                            .cloned()
+                            .collect();
+                        let count = items.len();
+                        (
+                            ReceiptOutcome::Done,
+                            None,
+                            json!({ "artifacts": items, "count": count }).to_string(),
+                        )
+                    }
+                    "artifact.write" => {
+                        let content = payload.get("content").and_then(Value::as_str).unwrap_or("");
+                        let title = payload
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Untitled");
+                        if content.contains("__QUOTA__") {
+                            (
+                                ReceiptOutcome::Refused,
+                                Some("ERR_QUOTA_EXCEEDED".to_owned()),
+                                "workspace quota exceeded".to_owned(),
+                            )
+                        } else if content.contains("__TOO_LARGE__") {
+                            (
+                                ReceiptOutcome::Refused,
+                                Some("ERR_FILE_TOO_LARGE".to_owned()),
+                                "file exceeds max size".to_owned(),
+                            )
+                        } else if title.contains("../") {
+                            (
+                                ReceiptOutcome::Refused,
+                                Some("ERR_PATH_OUTSIDE_SANDBOX".to_owned()),
+                                "path outside sandbox".to_owned(),
+                            )
+                        } else {
+                            seq += 1;
+                            let id = payload
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .map(ToOwned::to_owned)
+                                .unwrap_or_else(|| format!("art_{seq}"));
+                            let kind = payload
+                                .get("kind")
+                                .and_then(Value::as_str)
+                                .unwrap_or("markdown");
+                            let mime = payload
+                                .get("mime_type")
+                                .and_then(Value::as_str)
+                                .unwrap_or("text/plain");
+                            let art = json!({
+                                "id": id,
+                                "title": title,
+                                "kind": kind,
+                                "content": content,
+                                "mime_type": mime,
+                                "soul_id": payload.get("soul_id").cloned().unwrap_or(Value::Null),
+                                "place": payload.get("place").cloned().unwrap_or(Value::Null),
+                                "created_at_ms": 1_700_000_000_000u64,
+                                "updated_at_ms": 1_700_000_000_000u64,
+                                "current_version": 1,
+                                "versions": [{
+                                    "version": 1,
+                                    "content": content,
+                                    "mime_type": mime,
+                                    "created_at_ms": 1_700_000_000_000u64
+                                }]
+                            });
+                            store.lock().unwrap().push(art.clone());
+                            (ReceiptOutcome::Done, None, art.to_string())
+                        }
+                    }
+                    "artifact.get" => {
+                        let id = payload.get("id").and_then(Value::as_str).unwrap_or("");
+                        let found = store
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .find(|a| a.get("id").and_then(Value::as_str) == Some(id))
+                            .cloned();
+                        match found {
+                            Some(art) => (ReceiptOutcome::Done, None, art.to_string()),
+                            None => (
+                                ReceiptOutcome::Failed,
+                                Some("ERR_NOT_FOUND".to_owned()),
+                                "not found".to_owned(),
+                            ),
+                        }
+                    }
+                    "artifact.version" => {
+                        let id = payload.get("id").and_then(Value::as_str).unwrap_or("");
+                        let content = payload.get("content").and_then(Value::as_str).unwrap_or("");
+                        let mut guard = store.lock().unwrap();
+                        if let Some(art) = guard
+                            .iter_mut()
+                            .find(|a| a.get("id").and_then(Value::as_str) == Some(id))
+                        {
+                            let next_v = art["current_version"].as_u64().unwrap_or(1) + 1;
+                            art["content"] = json!(content);
+                            art["current_version"] = json!(next_v);
+                            if let Some(arr) = art["versions"].as_array_mut() {
+                                arr.push(json!({
+                                    "version": next_v,
+                                    "content": content,
+                                    "created_at_ms": 1_700_000_000_001u64
+                                }));
+                            }
+                            (ReceiptOutcome::Done, None, art.to_string())
+                        } else {
+                            (
+                                ReceiptOutcome::Failed,
+                                Some("ERR_NOT_FOUND".to_owned()),
+                                "not found".to_owned(),
+                            )
+                        }
+                    }
+                    other => (
+                        ReceiptOutcome::Refused,
+                        Some("ERR_CAPABILITY_NOT_SUPPORTED".to_owned()),
+                        format!("unsupported {other}"),
+                    ),
+                };
+                let receipt = Receipt {
+                    action_id: exec.action_id,
+                    capability_id: exec.capability_id,
+                    outcome,
+                    reason_code,
+                    detail: Some(detail),
+                    termination_reason: Some(TerminationReason::Normal),
+                    progress: None,
+                    delivered_units: None,
+                    h_act: exec.h_act,
+                    timestamp_ms: loop_owner.handle().clock().now(),
+                };
+                let result = ActionExecuteResult {
+                    accepted: true,
+                    receipt: Some(receipt),
+                };
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "result": serde_json::to_value(result).unwrap()
+                })
+            } else if method == "body/shutdown" {
+                let _ = body_write
+                    .write_all(
+                        format!(
+                            "{}\n",
+                            json!({ "jsonrpc": "2.0", "id": rpc_id, "result": { "acknowledged": true } })
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+                break;
+            } else {
+                json!({ "jsonrpc": "2.0", "id": rpc_id, "result": {} })
+            };
+            let mut line_out = serde_json::to_string(&frame).unwrap();
+            line_out.push('\n');
+            if body_write.write_all(line_out.as_bytes()).await.is_err() {
+                break;
+            }
+            let _ = body_write.flush().await;
+        }
+    });
+
+    owner.register_inprocess_ndjson_body(gw_read, gw_write, discover, Some("Workspace".to_owned()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn workspace_artifacts_fail_closed_and_waist2_proxy_roundtrip() {
+    let env = boot().await;
+    let legacy_path = env.dir.path().join("web_artifacts.json");
+
+    // 1. Disconnected (fail-closed): GET returns workspace_plugin_enabled=false & empty list.
+    let r = json_req("GET", "/api/artifacts", &json!({}), &env, false);
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("list json");
+    assert_eq!(v["workspace_plugin_enabled"], json!(false), "{body}");
+    assert_eq!(v["surface"], json!("workspace"), "{body}");
+    assert_eq!(v["artifacts"], json!([]), "{body}");
+
+    // POST / GET /{id} / POST /{id}/versions all fail closed with 503 workspace_plugin_unavailable.
+    let r = json_req(
+        "POST",
+        "/api/artifacts",
+        &json!({ "title": "Fail", "content": "x" }),
+        &env,
+        true,
+    );
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.contains("workspace_plugin_unavailable"), "{body}");
+
+    let r = json_req("GET", "/api/artifacts/art_missing", &json!({}), &env, false);
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.contains("workspace_plugin_unavailable"), "{body}");
+
+    let r = json_req(
+        "POST",
+        "/api/artifacts/art_missing/versions",
+        &json!({ "content": "v2" }),
+        &env,
+        true,
+    );
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.contains("workspace_plugin_unavailable"), "{body}");
+    assert!(
+        !legacy_path.exists(),
+        "fail-closed routes must never create web_artifacts.json"
+    );
+
+    // 2. Connect a real Waist-2 workspace body advertising artifact.* capabilities.
+    register_fake_workspace_body(Arc::clone(&env.state.owner));
+    assert!(env.state.owner.has_live_capability("artifact.list", None));
+
+    // POST -> 201 Created
+    let r = json_req(
+        "POST",
+        "/api/artifacts",
+        &json!({ "title": "Spec", "kind": "markdown", "content": "v1", "mime_type": "text/markdown" }),
+        &env,
+        true,
+    );
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let created: Value = serde_json::from_str(&body).expect("created json");
+    let aid = created["id"].as_str().expect("id").to_owned();
+    assert_eq!(created["current_version"], json!(1), "{body}");
+
+    // GET list -> 200 OK with workspace_plugin_enabled=true and created artifact.
+    let r = json_req("GET", "/api/artifacts", &json!({}), &env, false);
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let list_v: Value = serde_json::from_str(&body).expect("list json");
+    assert_eq!(list_v["workspace_plugin_enabled"], json!(true), "{body}");
+    assert_eq!(list_v["artifacts"].as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(list_v["artifacts"][0]["id"], json!(aid), "{body}");
+
+    // GET /{id} -> 200 OK
+    let r = json_req(
+        "GET",
+        &format!("/api/artifacts/{aid}"),
+        &json!({}),
+        &env,
+        false,
+    );
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let fetched: Value = serde_json::from_str(&body).expect("get json");
+    assert_eq!(fetched["id"], json!(aid), "{body}");
+
+    // POST /{id}/versions -> 200 OK, v2
+    let r = json_req(
+        "POST",
+        &format!("/api/artifacts/{aid}/versions"),
+        &json!({ "content": "v2" }),
+        &env,
+        true,
+    );
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rev: Value = serde_json::from_str(&body).expect("version json");
+    assert_eq!(rev["current_version"], json!(2), "{body}");
+    assert_eq!(rev["content"], json!("v2"), "{body}");
+
+    // Error mappings: ERR_NOT_FOUND -> 404, ERR_QUOTA_EXCEEDED -> 507, ERR_FILE_TOO_LARGE -> 413, ERR_PATH_OUTSIDE_SANDBOX -> 400.
+    let r = json_req("GET", "/api/artifacts/no_such_id", &json!({}), &env, false);
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    let r = json_req(
+        "POST",
+        "/api/artifacts",
+        &json!({ "title": "Quota", "content": "__QUOTA__" }),
+        &env,
+        true,
+    );
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{body}");
+    assert!(body.contains("quota_exceeded"), "{body}");
+
+    let r = json_req(
+        "POST",
+        "/api/artifacts",
+        &json!({ "title": "Huge", "content": "__TOO_LARGE__" }),
+        &env,
+        true,
+    );
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+    assert!(body.contains("file_too_large"), "{body}");
+
+    let r = json_req(
+        "POST",
+        "/api/artifacts",
+        &json!({ "title": "../escape", "content": "bad" }),
+        &env,
+        true,
+    );
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("path_outside_sandbox"), "{body}");
+
+    // Generic plugin UI invoke falls back to live Waist-2 capability invocation
+    // without requiring a slash-command wrapper.
+    let r = json_req(
+        "POST",
+        "/api/plugins/plugin-workspace/ui/invoke",
+        &json!({ "capability": "artifact.list", "payload": {} }),
+        &env,
+        true,
+    );
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let inv: Value = serde_json::from_str(&body).expect("invoke json");
+    assert_eq!(inv["ok"], json!(true), "{body}");
+    assert_eq!(inv["result"]["count"], json!(1), "{body}");
+
+    assert!(
+        !legacy_path.exists(),
+        "workspace proxy must never fall back to web_artifacts.json"
+    );
     drop(env.rt);
 }
