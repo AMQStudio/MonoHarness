@@ -24,6 +24,11 @@ refactors.
 - One test: `cargo test -p monoharness-core <test_name>`
 - Lint: `cargo clippy --workspace -- -D warnings`
 
+## Quality Gates (Mandatory)
+
+- **SonarCloud Pass A / A / A**: Every change pushed to `main` **MUST** pass the SonarCloud Quality Gate with **A** ratings across all three dimensions (**Security = A**, **Reliability = A**, **Maintainability = A**) and zero open security/reliability issues. Verify with `sonar list issues` (or SonarCloud API) and fix root causes rather than suppressing warnings.
+- **GitHub Actions CI 100% Green**: All CI jobs (`Clippy, Tests & Conformance`, `Web SPA`, `Security`, `Architecture & Abstraction Guard`, `Code Quality`, `CodeQL`) must pass before considering work complete.
+
 ## Dependencies & Documentation
 
 - **Mandatory Docs Sync (`docs.amqs.net`)**: Whenever any feature, behavior, CLI/TUI command, config schema, plugin contract, memory pipeline, or architecture changes, you **MUST** update both in-repo documentation (`docs/`, `README.md`, `openspec/specs/`) **and** the official documentation site **`https://docs.amqs.net`** (local repo `../MonoDocs`, keeping bilingual EN/ID pages and AI portal artifacts `/llms.txt`, `/architecture.json`, `/file-map.json` in sync) before considering the change complete.
