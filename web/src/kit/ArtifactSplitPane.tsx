@@ -71,8 +71,10 @@ export function ArtifactSplitPane() {
   const html = artifact ? isHtmlKind(artifact.kind, content) : false;
   const isMarkdown = artifact?.kind === "markdown" || artifact?.kind === "doc";
 
+  const artifactIdRef = useRef<string | null>(null);
   useEffect(() => {
-    if (artifact) {
+    if (artifact && artifactIdRef.current !== artifact.id) {
+      artifactIdRef.current = artifact.id;
       setViewingVersion(artifact.current_version);
       setTab(isHtmlKind(artifact.kind, artifact.content) || artifact.kind === "markdown" || artifact.kind === "doc" ? "preview" : "code");
       setReviseText("");

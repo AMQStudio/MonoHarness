@@ -94,28 +94,42 @@ function normAttachment(r: Raw): AttachmentInfo {
     url: r.url ? str(r.url) : undefined,
   };
 }
-function normArtifact(r: Raw): Artifact {
+function kindFromMime(mime: unknown): string | undefined {
+  const m = typeof mime === "string" ? mime.toLowerCase() : "";
+  if (m.includes("html")) return "html";
+  if (m.includes("svg")) return "svg";
+  if (m.includes("markdown")) return "markdown";
+  if (m.includes("json")) return "json";
+  return m ? "code" : undefined;
+}
+
+export function normArtifact(r: Raw): Artifact {
+  let nextVersion = 0;
   const versions = arr<Raw>(r.versions).map((v) => ({
-    version: Number(v.version ?? 1),
+    version: (nextVersion += 1, Number(v.version ?? nextVersion)),
     content: str(v.content),
-    created_at: v.created_at ? str(v.created_at) : undefined,
+    created_at: v.created_at ? str(v.created_at) : v.created_at_ms != null ? new Date(Number(v.created_at_ms)).toISOString() : undefined,
   }));
   return {
     id: str(r.id),
     title: str(r.title ?? "Artifact"),
-    kind: str(r.kind ?? r.type ?? "markdown"),
+    kind: str(r.kind ?? r.type ?? kindFromMime(r.mime_type) ?? "markdown"),
     content: str(r.content),
-    current_version: Number(r.current_version ?? versions.at(-1)?.version ?? 1),
+    current_version: Number(r.current_version ?? versions.length ?? 1) || 1,
     versions: versions.length ? versions : undefined,
-    session_place: r.session_place ? str(r.session_place) : undefined,
-    created_at: r.created_at ? str(r.created_at) : undefined,
+    session_place: (r.session_place ?? r.place) ? str(r.session_place ?? r.place) : undefined,
+    created_at: r.created_at ? str(r.created_at) : r.created_at_ms != null ? new Date(Number(r.created_at_ms)).toISOString() : undefined,
   };
 }
-function normProvider(r: Raw): ProviderInfo {
+export function normProvider(r: Raw): ProviderInfo {
   return {
     id: str(r.id),
-    name: str(r.name ?? r.id),
-    configured: Boolean(r.configured ?? r.has_secret ?? r.hasSecret),
+    name: str(r.name ?? r.label ?? r.id),
+    configured: Boolean(r.configured ?? r.key_set ?? r.logged_in ?? r.has_secret ?? r.hasSecret),
+    current: Boolean(r.current),
+    model_count: Number(r.model_count ?? (Array.isArray(r.models) ? (r.models as unknown[]).length : 0)),
+    keyless: r.keyless == null ? undefined : Boolean(r.keyless),
+    default_model: r.default_model ? str(r.default_model) : undefined,
     models: arr<Raw>(r.models).map((m) => ({ id: str(m.id), name: m.name ? str(m.name) : undefined })),
     docs_url: r.docs_url ? str(r.docs_url) : undefined,
   };
@@ -224,7 +238,7 @@ export async function readSseStream(
   }
 }
 
-function toChatEvent(r: Raw): ChatEvent | null {
+export function toChatEvent(r: Raw): ChatEvent | null {
   const type = str(r.type);
   if (type === "delta" || type === "draft") return { type: "delta", text: str(r.text ?? r.delta) };
   if (type === "reasoning") return { type: "reasoning", text: str(r.text) };
@@ -237,7 +251,18 @@ function toChatEvent(r: Raw): ChatEvent | null {
     return { type: "tool_result", tool_call: { id: str(t.id ?? "tool"), name: str(t.name ?? t.tool_name ?? "tool"), args: t.args, result: t.result, status: t.status ? str(t.status) : "ok", is_error: Boolean(t.is_error) } };
   }
   if (type === "artifact") return { type: "artifact", artifact: normArtifact(rec(r.artifact ?? r)) };
-  if (type === "error") return { type: "error", message: str(r.message ?? r.error ?? "Stream error") };
+  if (type === "error") {
+    const code = r.code != null && str(r.code) ? str(r.code) : undefined;
+    const upstream = r.upstream_status != null && Number.isFinite(Number(r.upstream_status)) ? Number(r.upstream_status) : undefined;
+    const detail = r.detail != null && str(r.detail) ? str(r.detail) : undefined;
+    return {
+      type: "error",
+      message: str(r.message ?? (typeof r.error === "string" ? r.error : undefined) ?? "Stream error"),
+      ...(code ? { code } : {}),
+      ...(upstream !== undefined ? { upstream_status: upstream } : {}),
+      ...(detail ? { detail } : {}),
+    };
+  }
   if (type === "done") return { type: "done" };
   return null;
 }
@@ -507,7 +532,7 @@ export const api = {
     return normProvider(rec(await request<Raw>("/api/providers/custom", post(body))));
   },
   async discoverProviderModels(id: string): Promise<ProviderModel[]> {
-    return this.listProviderModels(id);
+    return this.listProviderModels(id, true);
   },
   async removePlugin(id: string): Promise<void> {
     if (isMockApi()) {
@@ -604,14 +629,15 @@ export const api = {
     if (isMockApi()) { const p = mockProviders.find((x) => x.id === id); if (p) p.configured = true; return; }
     await request(`/api/providers/${encodeURIComponent(id)}/secret`, post({ api_key: apiKey }));
   },
-  async testProvider(id: string): Promise<{ ok: boolean; message?: string }> {
-    if (isMockApi()) return { ok: true, message: "Connection OK (mock)" };
+  async testProvider(id: string): Promise<{ ok: boolean; message?: string; model_count?: number }> {
+    if (isMockApi()) return { ok: true, message: "Connection OK (mock)", model_count: mockProviders.find((p) => p.id === id)?.models?.length ?? 0 };
     const r = rec(await request<Raw>(`/api/providers/${encodeURIComponent(id)}/test`, post({})));
-    return { ok: Boolean(r.ok ?? r.success ?? true), message: r.message ? str(r.message) : undefined };
+    return { ok: Boolean(r.ok ?? r.success ?? true), message: r.message ? str(r.message) : typeof r.error === "string" ? r.error : undefined, model_count: r.model_count != null ? Number(r.model_count) : undefined };
   },
-  async listProviderModels(id: string): Promise<ProviderModel[]> {
+  async listProviderModels(id: string, refresh = false): Promise<ProviderModel[]> {
     if (isMockApi()) return mockProviders.find((p) => p.id === id)?.models ?? [];
-    const r = await request<Raw | Raw[]>(`/api/providers/${encodeURIComponent(id)}/models`);
+    const path = `/api/providers/${encodeURIComponent(id)}/models`;
+    const r = await request<Raw | Raw[]>(refresh ? `${path}?refresh=1` : path);
     return arr<Raw>(Array.isArray(r) ? r : r.models).map((m) => ({ id: str(m.id), name: m.name ? str(m.name) : undefined }));
   },
 

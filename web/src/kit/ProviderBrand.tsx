@@ -286,6 +286,8 @@ function CustomBrandSelect({
   placeholder,
   compact,
   className,
+  open: controlledOpen,
+  onOpenChange,
 }: {
   value: string;
   options: SelectOption[];
@@ -294,8 +296,12 @@ function CustomBrandSelect({
   placeholder?: string;
   compact?: boolean;
   className?: string;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
+  const setOpen = (next: boolean) => { setInternalOpen(next); onOpenChange?.(next); };
   const rootRef = useRef<HTMLDivElement | null>(null);
   const listboxId = useId();
   const active = options.find((o) => o.value === value);
@@ -325,7 +331,7 @@ function CustomBrandSelect({
         aria-controls={listboxId}
         aria-label={ariaLabel}
         title={active?.sublabel ?? active?.label ?? placeholder}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => setOpen(!open)}
         className={cn(
           "flex w-full items-center gap-2 border border-border bg-surface text-left text-fg outline-none transition-colors hover:border-borderstrong focus-visible:border-ring",
           compact
@@ -427,6 +433,8 @@ export function ModelSelect({
   providerId,
   compact,
   className,
+  open,
+  onOpenChange,
 }: {
   models: { id: string; name?: string }[];
   value: string;
@@ -436,6 +444,8 @@ export function ModelSelect({
   providerId?: string;
   compact?: boolean;
   className?: string;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const list = value && !models.some((m) => m.id === value) ? [{ id: value, name: value }, ...models] : models;
   const options: SelectOption[] = [
@@ -456,6 +466,8 @@ export function ModelSelect({
       placeholder={emptyLabel}
       compact={compact}
       className={className}
+      open={open}
+      onOpenChange={onOpenChange}
     />
   );
 }

@@ -72,6 +72,8 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated?: () => void }) 
           <label className="block space-y-1.5">
             <span className="text-sm font-medium text-fg">{t.username}</span>
             <Input
+              id="auth-username"
+              name="username"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               autoComplete={isRegister ? "username" : "username"}
@@ -83,6 +85,8 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated?: () => void }) 
           <label className="block space-y-1.5">
             <span className="text-sm font-medium text-fg">{t.password}</span>
             <Input
+              id="auth-password"
+              name="password"
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
@@ -100,6 +104,8 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated?: () => void }) 
             <label className="block space-y-1.5">
               <span className="text-sm font-medium text-fg">{t.confirmPassword}</span>
               <Input
+                id="auth-confirm"
+                name="confirm-password"
                 type="password"
                 value={confirm}
                 onChange={(e) => setConfirm(e.target.value)}
