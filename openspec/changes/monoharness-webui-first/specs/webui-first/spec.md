@@ -107,3 +107,43 @@ Plan-visible image/PDF attachments SHALL be resolved from custody after `Visible
 #### Scenario: Upload staging returns handle metadata
 - **WHEN** a PNG blob is staged for a soul
 - **THEN** the result carries the custody handle id and sniffed metadata, and a subsequent chat turn can reference the handle
+
+### Requirement: Local owner registration, login, and logout
+The WebUI SHALL persist one local owner (`web_auth.json`, mode `0600`, atomic write) as a PBKDF2-HMAC-SHA256 hash (16-byte salt, ≥100,000 iterations), verified in constant time; plaintext passwords SHALL never be stored. `register` succeeds only once (409 after); `login` rate-limits failures (429); `logout` revokes the session. Auth endpoints stay loopback-pinned; `auth/state` exposes credentials only when authenticated.
+
+#### Scenario: First visit registers exactly once
+- **WHEN** an unregistered browser registers and any client registers again
+- **THEN** the first succeeds with a session cookie and CSRF token, and the second is refused with 409
+
+#### Scenario: Login, logout, and rate limiting
+- **WHEN** credentials are wrong repeatedly, then correct, then the session logs out
+- **THEN** wrong attempts are 401 until the budget trips 429, a correct login issues a fresh session, and the revoked cookie no longer authenticates
+
+### Requirement: VS Code-style plugin UI contribution points
+Plugins SHALL declare optional UI surface in a manifest `[ui]` table: `sidebar_views`, `right_panels`, `status_bar`, `settings_sections`, `commands` — unique ids, relative non-traversing `entry` paths (validated in `crates/gateway`). Contributions SHALL list across enabled plugins; assets SHALL stay confined to the plugin `ui/` root (`nosniff` + CSP); `invoke` SHALL refuse undeclared capabilities, apply RBAC, and surface pending Valve approvals.
+
+#### Scenario: Contributions listed and assets confined
+- **WHEN** an enabled plugin declares a sidebar view and the UI fetches its entry and a `../` traversal attempt
+- **THEN** the contribution is listed, the entry serves with hardened headers, and traversal is rejected without leaking files outside `ui/`
+
+#### Scenario: Invoke never bypasses the Valve
+- **WHEN** the UI invokes an undeclared capability, and when the capability is already held at the Valve door
+- **THEN** the first is refused as unknown and the second returns `approval_required` with the pending approval id, executing nothing
+
+### Requirement: Bot profile fields
+Souls SHALL support `soul.bio` (≤280 chars, no control chars except `\n`) and `soul.avatar_url` (≤350,000 chars; only `/api/attachments/<handle>` or `data:image/(png|jpeg|webp|gif);base64,…`), settable nested or flat, clearable with `null`, and exposed in `souls.list`/`get`/`create`/`update`.
+
+#### Scenario: Profile round-trips and external avatars refuse
+- **WHEN** a bot is created with a bio and an attachment-handle avatar, then patched with a `javascript:` avatar
+- **THEN** create/update return the stored profile fields and the script-URL patch is refused with `invalid_params`, leaving the stored avatar unchanged
+
+### Requirement: TUI-parity operator endpoints
+The WebUI SHALL expose the TUI operator surface via `GatewayOwner`/`governance_call`: usage, people/links, promises, activity, events query/explain, policy, doctor, RBAC get/patch, update check, and soul reset (`confirm:true`; `soft`=owner-linked actors, `hard`=all actors, via `memory.forget`). `GET /api/approvals` SHALL pass through `human_prompt`, `soul_name`, and derived `soul_id` per pending approval.
+
+#### Scenario: Operator reads and guarded reset
+- **WHEN** the UI reads usage/people/promises/activity/events/policy/doctor without a model call, patches RBAC, and resets a soul without confirmation
+- **THEN** reads return the governance projections, the RBAC patch reads back enabled, and the unconfirmed reset is refused while a confirmed hard reset succeeds
+
+#### Scenario: Approval carries its human question
+- **WHEN** an approval is pending whose payload carries a `human_prompt`
+- **THEN** `GET /api/approvals` returns that prompt with the owning soul's display name so the panel can ask in natural language

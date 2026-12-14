@@ -22,7 +22,9 @@ use monoharness_protocol::ModalitySlot;
 use serde_json::{Value, json};
 
 use crate::AppState;
-use crate::auth::{CSRF_HEADER, ct_eq, is_allowed_origin, is_loopback_host, session_cookie};
+use crate::auth::{
+    AuthError, CSRF_HEADER, ct_eq, is_allowed_origin, is_loopback_host, session_cookie,
+};
 use crate::sse::{
     event_audience, event_kind, event_place, event_text, messages_from_events, sse_event,
 };
@@ -44,7 +46,7 @@ pub fn admin_err(e: &AdminError) -> Response {
     (status, Json(json!({ "error": e.message, "code": e.code }))).into_response()
 }
 
-fn ok_json(v: Value) -> Response {
+pub fn ok_json(v: Value) -> Response {
     (StatusCode::OK, Json(v)).into_response()
 }
 
@@ -125,10 +127,14 @@ pub async fn require_api_auth(State(state): State<AppState>, req: Request, next:
     let cookie = req
         .headers()
         .get(header::COOKIE)
-        .and_then(|v| session_cookie(v.to_str().ok()));
-    if !cookie.is_some_and(|v| ct_eq(v, state.auth.session_id())) {
+        .and_then(|v| session_cookie(v.to_str().ok()))
+        .map(ToOwned::to_owned);
+    let session_csrf = cookie
+        .as_deref()
+        .and_then(|v| state.auth.csrf_for_session(v));
+    let Some(session_csrf) = session_csrf else {
         return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
-    }
+    };
     let mutating = matches!(
         req.method(),
         &Method::POST | &Method::PATCH | &Method::PUT | &Method::DELETE
@@ -138,7 +144,7 @@ pub async fn require_api_auth(State(state): State<AppState>, req: Request, next:
             .headers()
             .get(CSRF_HEADER)
             .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| ct_eq(v, state.auth.csrf_token()));
+            .is_some_and(|v| ct_eq(v, &session_csrf));
         if !csrf_ok {
             return err_json(StatusCode::FORBIDDEN, "invalid_csrf");
         }
@@ -154,13 +160,152 @@ pub async fn require_api_auth(State(state): State<AppState>, req: Request, next:
     next.run(req).await
 }
 
+// ------------------------------------------------------- local owner auth
+//
+// Public auth endpoints are exempt from the `mono_session` cookie and CSRF
+// requirements (a first visit has neither), but NOT from loopback pinning:
+// `Host` must name loopback and, on POSTs, any `Origin` present must be the
+// bound loopback origin. Browsers always send `Origin` on POST, so this
+// refuses cross-site form posts while keeping non-browser local clients
+// (same trust domain as the boot token) working.
+
+fn caller_session(headers: &HeaderMap, state: &AppState) -> Option<(String, String)> {
+    let id = headers
+        .get(header::COOKIE)
+        .and_then(|v| session_cookie(v.to_str().ok()))?;
+    let csrf = state.auth.csrf_for_session(id)?;
+    Some((id.to_owned(), csrf))
+}
+
+fn issue_auth_response(state: &AppState, username: &str) -> Response {
+    let (session_id, csrf_token) = state.auth.issue_session();
+    let mut resp = ok_json(json!({
+        "authenticated": true,
+        "username": username,
+        "csrf_token": csrf_token,
+    }));
+    if let Ok(v) = HeaderValue::from_str(&crate::auth::AuthState::cookie_value_for(&session_id)) {
+        resp.headers_mut().insert(header::SET_COOKIE, v);
+    }
+    resp
+}
+
+/// `GET /api/auth/state`: registration + authentication probe for the SPA
+/// gate. `csrf_token`/`username` are only present when authenticated.
+pub async fn auth_state_handler(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    let session = caller_session(&headers, &s);
+    let authenticated = session.is_some();
+    ok_json(json!({
+        "registered": s.owner_auth.is_registered(),
+        "authenticated": authenticated,
+        "username": if authenticated { s.owner_auth.username() } else { None },
+        "csrf_token": session.map(|(_, csrf)| csrf),
+    }))
+}
+
+/// `POST /api/auth/register`: first-visit owner registration (409 once taken).
+pub async fn auth_register_handler(State(s): State<AppState>, Json(body): Json<Value>) -> Response {
+    let Some(username) = body.get("username").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_REQUEST, "missing_username");
+    };
+    let Some(password) = body.get("password").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_REQUEST, "missing_password");
+    };
+    match s.owner_auth.register(username, password) {
+        Ok(creds) => issue_auth_response(&s, &creds.username),
+        Err(AuthError::AlreadyRegistered) => err_json(StatusCode::CONFLICT, "already_registered"),
+        Err(AuthError::InvalidUsername) => err_json(StatusCode::BAD_REQUEST, "invalid_username"),
+        Err(AuthError::InvalidPassword) => err_json(StatusCode::BAD_REQUEST, "invalid_password"),
+        Err(AuthError::RateLimited) => err_json(StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+        Err(AuthError::BadCredentials) => err_json(StatusCode::UNAUTHORIZED, "invalid_credentials"),
+        Err(AuthError::Io(e)) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+/// `POST /api/auth/login`: constant-time credential check, rate limited.
+pub async fn auth_login_handler(State(s): State<AppState>, Json(body): Json<Value>) -> Response {
+    let Some(username) = body.get("username").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_REQUEST, "missing_username");
+    };
+    let Some(password) = body.get("password").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_REQUEST, "missing_password");
+    };
+    if s.owner_auth.rate_limited() {
+        return err_json(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
+    match s.owner_auth.verify(username, password) {
+        Ok(()) => issue_auth_response(&s, username.trim()),
+        Err(AuthError::RateLimited) => err_json(StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+        Err(AuthError::BadCredentials) => err_json(StatusCode::UNAUTHORIZED, "invalid_credentials"),
+        Err(AuthError::AlreadyRegistered) => err_json(StatusCode::CONFLICT, "already_registered"),
+        Err(AuthError::InvalidUsername) => err_json(StatusCode::BAD_REQUEST, "invalid_username"),
+        Err(AuthError::InvalidPassword) => err_json(StatusCode::BAD_REQUEST, "invalid_password"),
+        Err(AuthError::Io(e)) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+/// `POST /api/auth/logout`: revokes the caller's session and clears the cookie.
+pub async fn auth_logout_handler(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some((session_id, _)) = caller_session(&headers, &s) {
+        s.auth.revoke_session(&session_id);
+    }
+    let mut resp = ok_json(json!({ "ok": true }));
+    if let Ok(v) = HeaderValue::from_str(&crate::auth::AuthState::clear_cookie_value()) {
+        resp.headers_mut().insert(header::SET_COOKIE, v);
+    }
+    resp
+}
+
+/// Loopback pinning for the public auth surface: loopback `Host` always;
+/// loopback `Origin` when one is present (browsers send it on every POST).
+pub async fn require_loopback_host(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let host_ok = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(is_loopback_host);
+    if !host_ok {
+        return err_json(StatusCode::FORBIDDEN, "bad_host");
+    }
+    if matches!(req.method(), &Method::POST)
+        && let Some(origin) = req
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+        && !is_allowed_origin(origin, state.auth.port())
+    {
+        return err_json(StatusCode::FORBIDDEN, "bad_origin");
+    }
+    next.run(req).await
+}
+
+/// Builds the public `/api/auth/*` router (no session cookie required).
+pub fn public_auth_router(state: AppState) -> Router<AppState> {
+    Router::new()
+        .route("/state", get(auth_state_handler))
+        .route("/register", post(auth_register_handler))
+        .route("/login", post(auth_login_handler))
+        .route("/logout", post(auth_logout_handler))
+        .layer(middleware::from_fn_with_state(state, require_loopback_host))
+}
+
 // ---------------------------------------------------------------- status / setup
 
-pub async fn status_handler(State(s): State<AppState>) -> Response {
+pub async fn status_handler(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let pending = s.owner.approvals_pending().await.map_or(0, |v| v.len());
+    let csrf_token = headers
+        .get(header::COOKIE)
+        .and_then(|v| session_cookie(v.to_str().ok()))
+        .and_then(|id| s.auth.csrf_for_session(id))
+        .unwrap_or_else(|| s.auth.csrf_token().to_owned());
     ok_json(json!({
         "version": env!("CARGO_PKG_VERSION"),
-        "csrf_token": s.auth.csrf_token(),
+        "csrf_token": csrf_token,
+        "registered": s.owner_auth.is_registered(),
         "default_soul_id": default_soul_id(&s.owner),
         "needs_setup": needs_setup(&s.owner),
         "gateway_online": true,
@@ -1024,12 +1169,65 @@ pub async fn plugin_pair_handler(State(s): State<AppState>, Path(id): Path<Strin
 
 // ---------------------------------------------------------------- approvals / delegations
 
+/// Derives `(soul_id, soul_name)` for a pending approval: the soul encoded in
+/// a `web:<soul>:...` place or audience wins, else the default soul. The
+/// display name resolves from the soul registry (`souls.list`).
+fn approval_soul(owner: &GatewayOwner, places: &[String], audience: &[String]) -> (String, String) {
+    let names: std::collections::BTreeMap<String, String> = owner
+        .souls_list()
+        .ok()
+        .and_then(|v| v.get("souls").and_then(Value::as_array).cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|row| {
+            Some((
+                row.get("soul_id")?.as_str()?.to_owned(),
+                row.get("display_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("soul")
+                    .to_owned(),
+            ))
+        })
+        .collect();
+    let mut soul_id: Option<String> = places.iter().find_map(|p| {
+        p.strip_prefix("web:")
+            .map(|rest| rest.split(':').next().unwrap_or(""))
+            .filter(|s| !s.is_empty() && names.contains_key(*s))
+            .map(ToOwned::to_owned)
+    });
+    if soul_id.is_none() {
+        soul_id = audience
+            .iter()
+            .find(|a| names.contains_key(a.as_str()))
+            .cloned();
+    }
+    let soul_id = soul_id.unwrap_or_else(|| default_soul_id(owner));
+    let soul_name = names
+        .get(&soul_id)
+        .cloned()
+        .unwrap_or_else(|| soul_id.clone());
+    (soul_id, soul_name)
+}
+
+/// Extracts the agent-written natural-language permission question
+/// (`human_prompt`) from a JSON-object action payload, when present.
+fn approval_human_prompt(canonical_payload_utf8: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(canonical_payload_utf8).ok()?;
+    value
+        .get("human_prompt")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
 pub async fn approvals_list_handler(State(s): State<AppState>) -> Response {
     match s.owner.approvals_pending().await {
         Ok(entries) => {
             let list: Vec<Value> = entries
                 .iter()
                 .map(|e| {
+                    let (soul_id, soul_name) = approval_soul(&s.owner, &e.places, &e.audience);
                     json!({
                         "id": e.action_id, "action_id": e.action_id,
                         "capability_id": e.capability_id, "places": e.places,
@@ -1038,6 +1236,8 @@ pub async fn approvals_list_handler(State(s): State<AppState>) -> Response {
                         "reason_code": e.reason_code, "requester": e.requester,
                         "origin": e.origin, "timestamp_ms": e.timestamp_ms,
                         "expires_at_ms": e.expires_at_ms,
+                        "soul_id": soul_id, "soul_name": soul_name,
+                        "human_prompt": approval_human_prompt(&e.canonical_payload_utf8),
                     })
                 })
                 .collect();
@@ -1175,6 +1375,486 @@ pub async fn events_stream_handler(State(s): State<AppState>) -> Response {
     resp
 }
 
+// ------------------------------------------------------- operator endpoints
+//
+// TUI-parity operator surface backed by `GatewayOwner` and
+// `monoharness_gateway::governance::governance_call` — the exact dispatch
+// the owner admin socket serves to the TUI/CLI.
+
+async fn gov_call(state: &AppState, method: &str, params: Value) -> Response {
+    match monoharness_gateway::governance::governance_call(&state.owner, method, &params).await {
+        Ok(v) => ok_json(v),
+        Err(e) => admin_err(&e),
+    }
+}
+
+/// `{soul_id}` params object when the query carries a non-empty soul.
+fn soul_params(q: &Value) -> Value {
+    match q
+        .get("soul_id")
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty())
+    {
+        Some(sid) => json!({ "soul_id": sid }),
+        None => json!({}),
+    }
+}
+
+/// Copies typed query params (integers parsed, the rest strings) for governance.
+fn typed_query_params(q: &Value, keys: &[&str]) -> Value {
+    let mut params = serde_json::Map::new();
+    for key in keys {
+        let Some(raw) = q.get(*key).and_then(Value::as_str) else {
+            continue;
+        };
+        if let Ok(n) = raw.parse::<u64>() {
+            params.insert((*key).to_owned(), json!(n));
+        } else {
+            params.insert((*key).to_owned(), json!(raw));
+        }
+    }
+    Value::Object(params)
+}
+
+pub async fn usage_handler(State(s): State<AppState>, Query(q): Query<Value>) -> Response {
+    let soul_id = q
+        .get("soul_id")
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty());
+    match s.owner.usage_get_soul(soul_id) {
+        Ok(v) => ok_json(v),
+        Err(e) => admin_err(&e),
+    }
+}
+
+pub async fn people_handler(State(s): State<AppState>, Query(q): Query<Value>) -> Response {
+    gov_call(&s, "people.list", soul_params(&q)).await
+}
+
+pub async fn people_link_create_handler(
+    State(s): State<AppState>,
+    Json(body): Json<Value>,
+) -> Response {
+    gov_call(&s, "links.initiate", body).await
+}
+
+/// `DELETE /api/people/links/{id}` where `id` is `"<body>:<account>"`, or
+/// `?body=&account=` query params override the split.
+pub async fn people_link_delete_handler(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<Value>,
+) -> Response {
+    let body_q = q
+        .get("body")
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty());
+    let account_q = q
+        .get("account")
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty());
+    let (body, account) = match (body_q, account_q) {
+        (Some(b), Some(a)) => (b.to_owned(), a.to_owned()),
+        _ => match id.split_once(':') {
+            Some((b, a)) if !b.is_empty() && !a.is_empty() => (b.to_owned(), a.to_owned()),
+            _ => return err_json(StatusCode::BAD_REQUEST, "invalid_link_id"),
+        },
+    };
+    gov_call(
+        &s,
+        "links.unlink",
+        json!({ "body": body, "account": account }),
+    )
+    .await
+}
+
+pub async fn promises_handler(State(s): State<AppState>, Query(q): Query<Value>) -> Response {
+    gov_call(&s, "promises.list", soul_params(&q)).await
+}
+
+pub async fn activity_handler(State(s): State<AppState>, Query(q): Query<Value>) -> Response {
+    let mut params = typed_query_params(&q, &["limit", "since", "until"]);
+    if let Some(sid) = q
+        .get("soul_id")
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty())
+    {
+        params
+            .as_object_mut()
+            .expect("params object")
+            .insert("soul_id".to_owned(), json!(sid));
+    }
+    gov_call(&s, "activity.list", params).await
+}
+
+pub async fn events_query_handler(State(s): State<AppState>, Query(q): Query<Value>) -> Response {
+    let mut params = typed_query_params(
+        &q,
+        &[
+            "limit", "cursor", "since", "until", "place", "source", "kind", "trace", "soul_id",
+        ],
+    );
+    // `kind`/`place` etc. stay strings; integer keys were parsed above only
+    // when numeric, which governance accepts for its u64 params.
+    if params.as_object().is_none() {
+        params = json!({});
+    }
+    gov_call(&s, "events.query", params).await
+}
+
+pub async fn event_explain_handler(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    let Ok(id) = id.parse::<u64>() else {
+        return err_json(StatusCode::BAD_REQUEST, "invalid_event_id");
+    };
+    gov_call(&s, "events.explain", json!({ "id": id })).await
+}
+
+pub async fn policy_handler(State(s): State<AppState>, Query(q): Query<Value>) -> Response {
+    gov_call(&s, "policy.get", soul_params(&q)).await
+}
+
+fn doctor_row(name: &str, status: &str, detail: String, hint: &str) -> Value {
+    json!({ "name": name, "status": status, "detail": detail, "hint": hint })
+}
+
+/// `GET /api/doctor`: structured, model-call-free health checks mirroring
+/// the TUI `/doctor` surface (gateway, provider, plugins, data dir, souls).
+pub async fn doctor_handler(State(s): State<AppState>) -> Response {
+    let mut checks = Vec::new();
+    checks.push(doctor_row(
+        "gateway",
+        "pass",
+        format!("gateway online (web {})", env!("CARGO_PKG_VERSION")),
+        "",
+    ));
+    match s.owner.providers_list() {
+        Ok(list) => {
+            let current = list
+                .get("current")
+                .and_then(|c| c.get("provider"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let configured = list
+                .get("providers")
+                .and_then(Value::as_array)
+                .is_some_and(|rows| {
+                    rows.iter().any(|p| {
+                        (current.is_empty() || p.get("id").and_then(Value::as_str) == Some(current))
+                            && (p.get("keyless").and_then(Value::as_bool) == Some(true)
+                                || p.get("key_set").and_then(Value::as_bool) == Some(true)
+                                || p.get("logged_in").and_then(Value::as_bool) == Some(true))
+                    })
+                });
+            if configured {
+                checks.push(doctor_row(
+                    "providers",
+                    "pass",
+                    format!("provider '{current}' configured"),
+                    "",
+                ));
+            } else {
+                checks.push(doctor_row(
+                    "providers",
+                    "fail",
+                    "no provider configured with credentials".to_owned(),
+                    "open Settings · Providers and add a key, or pick a keyless local provider",
+                ));
+            }
+        }
+        Err(e) => checks.push(doctor_row(
+            "providers",
+            "fail",
+            e.message,
+            "check gateway config",
+        )),
+    }
+    let plugins = s.owner.plugins_list();
+    let rows = plugins
+        .get("plugins")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let running = rows
+        .iter()
+        .filter(|p| p.get("state").and_then(Value::as_str) == Some("running"))
+        .count();
+    let degraded = rows
+        .iter()
+        .filter(|p| {
+            matches!(
+                p.get("state").and_then(Value::as_str),
+                Some("failed" | "needs_setup" | "backing_off")
+            )
+        })
+        .count();
+    checks.push(doctor_row(
+        "plugins",
+        if degraded == 0 { "pass" } else { "fail" },
+        format!("{running}/{} plugins running", rows.len()),
+        if degraded == 0 {
+            ""
+        } else {
+            "open Plugins and restart the degraded plugin"
+        },
+    ));
+    let probe = s.data_dir.join(format!(
+        ".doctor-probe-{}",
+        &crate::auth::random_hex_32()[..8]
+    ));
+    let writable = std::fs::write(&probe, b"ok").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    checks.push(if writable {
+        doctor_row(
+            "data_dir",
+            "pass",
+            format!("{} writable", s.data_dir.display()),
+            "",
+        )
+    } else {
+        doctor_row(
+            "data_dir",
+            "fail",
+            format!("{} not writable", s.data_dir.display()),
+            "check the data directory permissions",
+        )
+    });
+    match s.owner.souls_list() {
+        Ok(list) => {
+            let n = list
+                .get("souls")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            checks.push(doctor_row(
+                "souls",
+                "pass",
+                format!("{n} soul(s) registered"),
+                "",
+            ));
+        }
+        Err(e) => checks.push(doctor_row(
+            "souls",
+            "fail",
+            e.message,
+            "check the soul registry",
+        )),
+    }
+    let ok = checks
+        .iter()
+        .all(|c| c.get("status").and_then(Value::as_str) != Some("fail"));
+    ok_json(json!({ "ok": ok, "checks": checks }))
+}
+
+pub async fn rbac_get_handler(State(s): State<AppState>, Query(q): Query<Value>) -> Response {
+    let params = soul_params(&q);
+    match monoharness_gateway::governance::governance_call(&s.owner, "rbac.get", &params).await {
+        Ok(mut v) => {
+            let rbac = v.get("rbac").cloned().unwrap_or(Value::Null);
+            let keys = |key: &str| -> Vec<String> {
+                rbac.get(key)
+                    .and_then(Value::as_object)
+                    .map_or_else(Vec::new, |m| m.keys().cloned().collect())
+            };
+            let plugin_ids: Vec<String> = s
+                .owner
+                .config_snapshot()
+                .effective_plugins()
+                .iter()
+                .filter(|p| p.enabled)
+                .map(|p| p.id.clone())
+                .collect();
+            let permission_bases = keys("permission_bases");
+            v["roles"] = json!(keys("roles"));
+            v["actors"] = json!(keys("actor_roles"));
+            v["places"] = json!(keys("places"));
+            v["permission_bases"] = json!(permission_bases);
+            v["domains"] = json!({
+                "core": permission_bases,
+                "plugins": plugin_ids,
+                "custom": permission_bases,
+            });
+            ok_json(v)
+        }
+        Err(e) => admin_err(&e),
+    }
+}
+
+/// Translates an `RbacConfig`-shaped JSON object (as returned by
+/// `GET /api/rbac`) into the gateway TOML config sections the parser
+/// actually reads: `[roles]` (+`fallback`), `[places]`,
+/// `[permission_bases]`, and `[[persons]]` roles for `actor_roles`.
+/// Returns a `config.apply` patch, or an error message.
+fn rbac_config_patch(state: &AppState, rbac: &Value) -> Result<Value, String> {
+    let mut patch = serde_json::Map::new();
+    let mut roles_tbl = serde_json::Map::new();
+    if let Some(fallback) = rbac.get("fallback_role") {
+        roles_tbl.insert("fallback".to_owned(), fallback.clone());
+    }
+    if let Some(roles) = rbac.get("roles").and_then(Value::as_object) {
+        for (name, def) in roles {
+            if name == "fallback" {
+                roles_tbl
+                    .entry("fallback".to_owned())
+                    .or_insert_with(|| def.clone());
+                continue;
+            }
+            let Some(def) = def.as_object() else {
+                return Err(format!("role '{name}' must be an object"));
+            };
+            let mut out = serde_json::Map::new();
+            for field in [
+                "base", "allow", "deny", "approval", "label", "context", "settings",
+            ] {
+                if let Some(v) = def.get(field) {
+                    out.insert(field.to_owned(), v.clone());
+                }
+            }
+            roles_tbl.insert(name.clone(), Value::Object(out));
+        }
+    }
+    if !roles_tbl.is_empty() {
+        patch.insert("roles".to_owned(), Value::Object(roles_tbl));
+    }
+    for section in ["places", "permission_bases"] {
+        if let Some(v) = rbac.get(section) {
+            if !v.is_object() && !v.is_null() {
+                return Err(format!("rbac.{section} must be an object"));
+            }
+            patch.insert(section.to_owned(), v.clone());
+        }
+    }
+    if let Some(actor_roles) = rbac.get("actor_roles").and_then(Value::as_object) {
+        let cfg = state.owner.config_snapshot();
+        // PersonMappingConfig is Deserialize-only; project the fields the
+        // [[persons]] TOML parser reads.
+        let mut persons: Vec<Value> = cfg
+            .persons
+            .iter()
+            .map(|p| {
+                json!({
+                    "actor_id": p.actor_id.as_str(),
+                    "name": p.name,
+                    "is_owner": p.is_owner,
+                    "accounts": p
+                        .accounts
+                        .iter()
+                        .map(|a| json!({ "body_id": a.body_id.as_str(), "account_id": a.account_id }))
+                        .collect::<Vec<_>>(),
+                    "roles": p.roles,
+                })
+            })
+            .collect();
+        for (actor, roles) in actor_roles {
+            let Some(row) = persons
+                .iter_mut()
+                .find(|p| p.get("actor_id").and_then(Value::as_str) == Some(actor.as_str()))
+            else {
+                return Err(format!("unknown actor '{actor}' in actor_roles"));
+            };
+            row.as_object_mut()
+                .expect("person object")
+                .insert("roles".to_owned(), roles.clone());
+        }
+        patch.insert("persons".to_owned(), Value::Array(persons));
+    }
+    Ok(Value::Object(patch))
+}
+
+/// `PATCH /api/rbac`: body is the RBAC object (or `{rbac: {...}}`). Default
+/// soul applies through the live gateway config sections; other souls
+/// through their registry config patch (epoch-checked in the gateway).
+pub async fn rbac_patch_handler(
+    State(s): State<AppState>,
+    Query(q): Query<Value>,
+    Json(body): Json<Value>,
+) -> Response {
+    let rbac = body.get("rbac").cloned().unwrap_or_else(|| body.clone());
+    if !rbac.is_object() {
+        return err_json(StatusCode::BAD_REQUEST, "rbac_must_be_object");
+    }
+    let soul_id = q
+        .get("soul_id")
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty());
+    match soul_id {
+        None | Some(DEFAULT_SOUL_ID) => match rbac_config_patch(&s, &rbac) {
+            Ok(patch) => match s.owner.config_apply(&patch).await {
+                Ok(report) => ok_json(json!({ "ok": true, "reload": report })),
+                Err(e) => admin_err(&e),
+            },
+            Err(msg) => err_json(StatusCode::BAD_REQUEST, &msg),
+        },
+        Some(sid) => {
+            let current = match s.owner.souls_get(&json!({ "soul_id": sid })) {
+                Ok(v) => v,
+                Err(e) => return admin_err(&e),
+            };
+            let epoch = current.get("epoch").and_then(Value::as_u64).unwrap_or(0);
+            let params = json!({
+                "soul_id": sid,
+                "expected_epoch": epoch,
+                "config_patch": { "rbac": rbac },
+            });
+            match s.owner.souls_update(&params) {
+                Ok(v) => ok_json(json!({ "ok": true, "soul": v })),
+                Err(e) => admin_err(&e),
+            }
+        }
+    }
+}
+
+/// `POST /api/souls/{id}/reset`: typed-confirmation memory reset through the
+/// gateway `memory.forget` primitive (the same erasure the TUI `/reset`
+/// runs): `soft` erases only owner-linked actors (`scope=yours`), `hard`
+/// erases every stored actor (`scope=all`). The soul id scopes/validates
+/// the request; the underlying store scrub is gateway-wide by design.
+pub async fn soul_reset_handler(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    if body.get("confirm").and_then(Value::as_bool) != Some(true) {
+        return err_json(StatusCode::BAD_REQUEST, "confirm_required");
+    }
+    let mode = body.get("mode").and_then(Value::as_str).unwrap_or("");
+    if mode != "soft" && mode != "hard" {
+        return err_json(StatusCode::BAD_REQUEST, "invalid_mode");
+    }
+    if s.owner.souls_get(&json!({ "soul_id": id })).is_err() {
+        return err_json(StatusCode::NOT_FOUND, "soul_not_found");
+    }
+    let (scope, confirmation) = if mode == "hard" {
+        ("all", "RESET")
+    } else {
+        ("yours", "YOUR DATA")
+    };
+    let params = json!({ "scope": scope, "confirmation": confirmation, "soul_id": id });
+    match monoharness_gateway::governance::governance_call(&s.owner, "memory.forget", &params).await
+    {
+        Ok(mut v) => {
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("soul_id".to_owned(), json!(id));
+                obj.insert("mode".to_owned(), json!(mode));
+            }
+            ok_json(v)
+        }
+        Err(e) => admin_err(&e),
+    }
+}
+
+/// `GET /api/update/check`: current version plus update-availability info.
+/// The web layer never fetches the network on a GET; availability reports
+/// `unchecked` honestly until an explicit updater runs.
+pub async fn update_check_handler(State(_s): State<AppState>) -> Response {
+    ok_json(json!({
+        "current_version": env!("CARGO_PKG_VERSION"),
+        "latest_version": Value::Null,
+        "update_available": false,
+        "checked": false,
+        "repository": "AMQStudio/MonoHarness",
+        "releases_url": "https://github.com/AMQStudio/MonoHarness/releases",
+    }))
+}
+
 // ---------------------------------------------------------------- router
 
 /// Builds the authenticated `/api/*` router; `state` seeds the auth layer.
@@ -1230,5 +1910,33 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route("/approvals/{id}/resolve", post(approval_resolve_handler))
         .route("/delegations", get(delegations_handler))
         .route("/events/stream", get(events_stream_handler))
+        .route(
+            "/plugins/contributions",
+            get(crate::plugin_ui::contributions_handler),
+        )
+        .route(
+            "/plugins/{id}/ui/{*path}",
+            get(crate::plugin_ui::ui_asset_handler),
+        )
+        .route(
+            "/plugins/{id}/ui/invoke",
+            post(crate::plugin_ui::ui_invoke_handler),
+        )
+        .route("/usage", get(usage_handler))
+        .route("/people", get(people_handler))
+        .route("/people/links", post(people_link_create_handler))
+        .route(
+            "/people/links/{id}",
+            axum::routing::delete(people_link_delete_handler),
+        )
+        .route("/promises", get(promises_handler))
+        .route("/activity", get(activity_handler))
+        .route("/events/query", get(events_query_handler))
+        .route("/events/{id}/explain", get(event_explain_handler))
+        .route("/policy", get(policy_handler))
+        .route("/doctor", get(doctor_handler))
+        .route("/rbac", get(rbac_get_handler).patch(rbac_patch_handler))
+        .route("/souls/{id}/reset", post(soul_reset_handler))
+        .route("/update/check", get(update_check_handler))
         .layer(middleware::from_fn_with_state(state, require_api_auth))
 }

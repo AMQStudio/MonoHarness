@@ -13,11 +13,12 @@ use serde_json::Value;
 pub mod artifacts;
 pub mod assets;
 pub mod auth;
+pub mod plugin_ui;
 pub mod routes;
 pub mod server;
 pub mod sse;
 
-pub use auth::AuthState;
+pub use auth::{AuthState, OwnerAuth};
 pub use server::{WebConfig, WebServerHandle, build_app, start};
 
 /// Shared application state handed to every handler.
@@ -25,6 +26,11 @@ pub use server::{WebConfig, WebServerHandle, build_app, start};
 pub struct AppState {
     pub owner: Arc<GatewayOwner>,
     pub auth: Arc<AuthState>,
+    /// Local owner credentials (`web_auth.json`) + login rate limiter.
+    pub owner_auth: Arc<OwnerAuth>,
+    /// Plugin install/source roots scanned for `[ui]` contributions and
+    /// assets (env-overridable at construction; interior-mutable for tests).
+    pub plugin_roots: Arc<Mutex<Vec<PathBuf>>>,
     pub data_dir: PathBuf,
     pub dev_proxy: Option<String>,
     pub artifacts: Arc<Mutex<artifacts::ArtifactStore>>,
@@ -55,6 +61,8 @@ impl AppState {
         Self {
             owner,
             auth,
+            owner_auth: Arc::new(OwnerAuth::load(&data_dir)),
+            plugin_roots: Arc::new(Mutex::new(plugin_ui::default_plugin_roots())),
             data_dir: data_dir.clone(),
             dev_proxy,
             artifacts: Arc::new(Mutex::new(artifacts::ArtifactStore::open(&data_dir))),

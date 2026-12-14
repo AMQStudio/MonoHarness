@@ -28,8 +28,12 @@ pub struct BootQuery {
     pub t: Option<String>,
 }
 
-/// `GET /auth/boot?t=<boot_token>`: exchanges the one-time boot token for the
-/// session cookie and redirects to the SPA shell.
+/// `GET /auth/boot?t=<boot_token>`: exchanges the one-time boot token and
+/// redirects to the SPA shell. Before the local owner registers, no session
+/// cookie is issued — the SPA lands on the first-visit Register screen.
+/// Once registered, the boot exchange issues the boot session cookie so the
+/// CLI-opened browser is signed in immediately, while direct visits to `/`
+/// without a cookie see the Login screen (via `GET /api/auth/state`).
 pub async fn boot_handler(State(state): State<AppState>, Query(q): Query<BootQuery>) -> Response {
     let valid =
         q.t.as_deref()
@@ -46,11 +50,13 @@ pub async fn boot_handler(State(state): State<AppState>, Query(q): Query<BootQue
         .header(header::LOCATION, "/")
         .body(axum::body::Body::empty())
         .expect("static redirect headers are valid");
-    resp.headers_mut().insert(
-        header::SET_COOKIE,
-        HeaderValue::from_str(&state.auth.session_cookie_value())
-            .unwrap_or_else(|_| HeaderValue::from_static("mono_session=; Path=/")),
-    );
+    if state.owner_auth.is_registered() {
+        resp.headers_mut().insert(
+            header::SET_COOKIE,
+            HeaderValue::from_str(&state.auth.session_cookie_value())
+                .unwrap_or_else(|_| HeaderValue::from_static("mono_session=; Path=/")),
+        );
+    }
     resp
 }
 
@@ -61,8 +67,10 @@ async fn assets_fallback(State(state): State<AppState>, req: axum::extract::Requ
 /// Builds the full application router for `state`.
 pub fn build_app(state: AppState) -> Router {
     let api = routes::api_router(state.clone());
+    let public_auth = routes::public_auth_router(state.clone());
     Router::new()
         .route("/auth/boot", get(boot_handler))
+        .nest("/api/auth", public_auth)
         .nest("/api", api)
         .fallback(assets_fallback)
         .with_state(state)

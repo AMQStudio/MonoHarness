@@ -288,3 +288,345 @@ pub fn resolve_plugin_boot_order(
 
     PluginBootPlan { ordered, skipped }
 }
+
+// ---------------------------------------------------------------------------
+// VS Code-style plugin UI contribution points (`[ui]` manifest section)
+//
+// A plugin declares web UI surface in its manifest TOML, either a top-level
+// `[ui]` table or `[package.metadata.mono.ui]` in its `Cargo.toml`:
+//
+// ```toml
+// [[ui.sidebar_views]]
+// id = "chat"
+// title = "Chat"
+// entry = "ui/chat.html"
+//
+// [[ui.commands]]
+// id = "workspace.open"
+// title = "Open workspace"
+// ```
+//
+// `entry` paths are relative to the plugin's `ui/` asset root and are
+// validated here so the web layer can confine serving to that root.
+
+/// One declared UI contribution point (a view, panel, status item, settings
+/// section, or command) in a plugin's `[ui]` manifest section.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct PluginUiContribution {
+    /// Stable machine id (e.g. `"chat"`, `"workspace.open"`), unique within its list.
+    pub id: String,
+    /// Human-readable label; filled with `id` when the manifest omits it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    /// Asset path relative to the plugin `ui/` root (required for views,
+    /// panels, and settings sections; optional for status items/commands).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+    /// Optional icon name (`[a-zA-Z0-9._-]` plus `:` for namespaced icons).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+/// All VS Code-style UI contribution points declared by one plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct PluginUiContributions {
+    #[serde(default)]
+    pub sidebar_views: Vec<PluginUiContribution>,
+    #[serde(default)]
+    pub right_panels: Vec<PluginUiContribution>,
+    #[serde(default)]
+    pub status_bar: Vec<PluginUiContribution>,
+    #[serde(default)]
+    pub settings_sections: Vec<PluginUiContribution>,
+    #[serde(default)]
+    pub commands: Vec<PluginUiContribution>,
+}
+
+impl PluginUiContributions {
+    /// True when the plugin declared no UI surface at all.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.sidebar_views.is_empty()
+            && self.right_panels.is_empty()
+            && self.status_bar.is_empty()
+            && self.settings_sections.is_empty()
+            && self.commands.is_empty()
+    }
+
+    /// Declared command ids (the capability surface `ui/invoke` may target).
+    #[must_use]
+    pub fn command_ids(&self) -> Vec<&str> {
+        self.commands.iter().map(|c| c.id.as_str()).collect()
+    }
+
+    /// Validates ids/titles/icons/entries and fills missing titles from ids.
+    ///
+    /// # Errors
+    /// Returns a human-readable reason for the first violated rule.
+    pub fn validate(&mut self) -> Result<(), String> {
+        fn check_list(
+            label: &str,
+            list: &mut [PluginUiContribution],
+            entry_required: bool,
+        ) -> Result<(), String> {
+            let mut seen = BTreeSet::new();
+            for item in list.iter_mut() {
+                let id = item.id.trim();
+                if id.is_empty() || id.len() > 64 {
+                    return Err(format!("{label}: id must be 1..=64 chars"));
+                }
+                if !id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+                {
+                    return Err(format!("{label}: id '{id}' has unsupported characters"));
+                }
+                item.id = id.to_owned();
+                if !seen.insert(item.id.clone()) {
+                    return Err(format!("{label}: duplicate id '{}'", item.id));
+                }
+                if item.title.is_empty() {
+                    item.title = item.id.clone();
+                }
+                if item.title.len() > 128 || item.title.chars().any(char::is_control) {
+                    return Err(format!("{label}: title for '{}' is invalid", item.id));
+                }
+                if let Some(entry) = &item.entry {
+                    validate_ui_entry_path(entry)
+                        .map_err(|e| format!("{label} '{}': {e}", item.id))?;
+                } else if entry_required {
+                    return Err(format!("{label} '{}': entry is required", item.id));
+                }
+                if let Some(icon) = &item.icon
+                    && (icon.is_empty()
+                        || icon.len() > 64
+                        || !icon.chars().all(|c| {
+                            c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':')
+                        }))
+                {
+                    return Err(format!("{label} '{}': invalid icon", item.id));
+                }
+            }
+            Ok(())
+        }
+        check_list("sidebar_views", &mut self.sidebar_views, true)?;
+        check_list("right_panels", &mut self.right_panels, true)?;
+        check_list("status_bar", &mut self.status_bar, false)?;
+        check_list("settings_sections", &mut self.settings_sections, true)?;
+        check_list("commands", &mut self.commands, false)?;
+        Ok(())
+    }
+}
+
+/// Validates one relative UI asset `entry` path: non-empty, no leading `/`,
+/// no backslash, no `..` segment, no control characters, no empty segments.
+pub fn validate_ui_entry_path(entry: &str) -> Result<(), String> {
+    if entry.is_empty() || entry.len() > 512 {
+        return Err("entry must be 1..=512 chars".to_owned());
+    }
+    if entry.starts_with('/') || entry.contains('\\') {
+        return Err("entry must be a relative path without backslashes".to_owned());
+    }
+    if entry.chars().any(char::is_control) {
+        return Err("entry contains control characters".to_owned());
+    }
+    for seg in entry.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err("entry contains an empty, '.', or '..' segment".to_owned());
+        }
+    }
+    Ok(())
+}
+
+fn ui_item_to_json(item: &toml_edit::Item) -> serde_json::Value {
+    match item {
+        toml_edit::Item::Value(v) => ui_toml_value_to_json(v),
+        toml_edit::Item::Table(t) => {
+            let mut map = serde_json::Map::new();
+            for (k, v) in t.iter() {
+                map.insert(k.to_owned(), ui_item_to_json(v));
+            }
+            serde_json::Value::Object(map)
+        }
+        toml_edit::Item::ArrayOfTables(arr) => serde_json::Value::Array(
+            arr.iter()
+                .map(|t| ui_item_to_json(&toml_edit::Item::Table(t.clone())))
+                .collect(),
+        ),
+        toml_edit::Item::None => serde_json::Value::Null,
+    }
+}
+
+fn ui_toml_value_to_json(v: &toml_edit::Value) -> serde_json::Value {
+    use serde_json::json;
+    match v {
+        toml_edit::Value::String(s) => json!(s.value()),
+        toml_edit::Value::Integer(i) => json!(i.value()),
+        toml_edit::Value::Float(f) => json!(f.value()),
+        toml_edit::Value::Boolean(b) => json!(b.value()),
+        toml_edit::Value::Datetime(d) => json!(d.value().to_string()),
+        toml_edit::Value::Array(arr) => {
+            serde_json::Value::Array(arr.iter().map(ui_toml_value_to_json).collect())
+        }
+        toml_edit::Value::InlineTable(t) => {
+            let mut map = serde_json::Map::new();
+            for (k, val) in t.iter() {
+                map.insert(k.to_owned(), ui_toml_value_to_json(val));
+            }
+            serde_json::Value::Object(map)
+        }
+    }
+}
+
+/// Parses and validates the `[ui]` contribution section of a plugin manifest.
+///
+/// Accepts a top-level `[ui]` table or `[package.metadata.mono.ui]`. A
+/// manifest without either yields empty contributions (not an error), so
+/// plugins without UI surface stay valid.
+///
+/// # Errors
+/// Malformed TOML, a non-table `[ui]`, wrong field types, or a validation
+/// rule violation (see [`PluginUiContributions::validate`]).
+pub fn parse_plugin_ui_contributions(manifest_toml: &str) -> Result<PluginUiContributions, String> {
+    let doc: toml_edit::DocumentMut = manifest_toml
+        .parse()
+        .map_err(|e| format!("invalid plugin manifest TOML: {e}"))?;
+    let ui_item = doc
+        .get("ui")
+        .filter(|item| !matches!(item, toml_edit::Item::None))
+        .or_else(|| {
+            doc.get("package")
+                .and_then(|p| p.get("metadata"))
+                .and_then(|m| m.get("mono"))
+                .and_then(|m| m.get("ui"))
+        });
+    let Some(item) = ui_item else {
+        return Ok(PluginUiContributions::default());
+    };
+    let value = ui_item_to_json(item);
+    if !value.is_object() {
+        return Err("plugin manifest [ui] must be a table".to_owned());
+    }
+    let mut contributions: PluginUiContributions = serde_json::from_value(value)
+        .map_err(|e| format!("invalid plugin [ui] contributions: {e}"))?;
+    contributions.validate()?;
+    Ok(contributions)
+}
+
+/// Manifest filenames tried, in order, inside a plugin directory.
+pub const PLUGIN_UI_MANIFEST_FILES: [&str; 4] = [
+    "mono.plugin.toml",
+    "plugin.toml",
+    "manifest.toml",
+    "Cargo.toml",
+];
+
+/// Loads validated `[ui]` contributions from the first manifest file found in
+/// `plugin_dir`. Returns `None` when no manifest exists, none declares `[ui]`,
+/// or the `[ui]` section is invalid (callers surface the plugin as UI-less
+/// rather than failing the whole contributions list).
+#[must_use]
+pub fn load_plugin_ui_contributions(plugin_dir: &std::path::Path) -> Option<PluginUiContributions> {
+    for name in PLUGIN_UI_MANIFEST_FILES {
+        let path = plugin_dir.join(name);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        match parse_plugin_ui_contributions(&text) {
+            Ok(c) if !c.is_empty() => return Some(c),
+            Ok(_) => continue,
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod ui_contribution_tests {
+    use super::*;
+
+    #[test]
+    fn parses_top_level_ui_table() {
+        let manifest = r#"
+[[ui.sidebar_views]]
+id = "chat"
+entry = "ui/chat.html"
+
+[[ui.commands]]
+id = "workspace.open"
+title = "Open workspace"
+"#;
+        let c = parse_plugin_ui_contributions(manifest).expect("parse");
+        assert_eq!(c.sidebar_views.len(), 1);
+        assert_eq!(c.sidebar_views[0].title, "chat");
+        assert_eq!(c.sidebar_views[0].entry.as_deref(), Some("ui/chat.html"));
+        assert_eq!(c.command_ids(), ["workspace.open"]);
+    }
+
+    #[test]
+    fn parses_package_metadata_ui() {
+        let manifest = r#"
+[package]
+name = "demo"
+[package.metadata.mono.ui]
+[[package.metadata.mono.ui.right_panels]]
+id = "inspector"
+entry = "panels/inspector.html"
+icon = "lucide:bot"
+"#;
+        let c = parse_plugin_ui_contributions(manifest).expect("parse");
+        assert_eq!(c.right_panels.len(), 1);
+        assert_eq!(c.right_panels[0].icon.as_deref(), Some("lucide:bot"));
+    }
+
+    #[test]
+    fn missing_ui_section_is_empty_not_error() {
+        let c = parse_plugin_ui_contributions("[package]\nname = \"x\"\n").expect("parse");
+        assert!(c.is_empty());
+    }
+
+    #[test]
+    fn rejects_traversal_and_absolute_entries() {
+        for entry in [
+            "../secret.html",
+            "/etc/passwd",
+            "ui/../../x",
+            "a\\b",
+            "ui//x.html",
+        ] {
+            assert!(
+                validate_ui_entry_path(entry).is_err(),
+                "entry {entry:?} must reject"
+            );
+        }
+        assert!(validate_ui_entry_path("ui/chat.html").is_ok());
+        let bad = "[[ui.sidebar_views]]\nid = \"x\"\nentry = \"../x.html\"\n";
+        assert!(parse_plugin_ui_contributions(bad).is_err());
+    }
+
+    #[test]
+    fn rejects_bad_ids_duplicates_and_missing_required_entry() {
+        let bad_id = "[[ui.commands]]\nid = \"bad id!\"\n";
+        assert!(parse_plugin_ui_contributions(bad_id).is_err());
+        let dup = "[[ui.commands]]\nid = \"a\"\n[[ui.commands]]\nid = \"a\"\n";
+        assert!(parse_plugin_ui_contributions(dup).is_err());
+        let no_entry = "[[ui.sidebar_views]]\nid = \"v\"\n";
+        assert!(parse_plugin_ui_contributions(no_entry).is_err());
+        // Status-bar items and commands may omit `entry`.
+        let ok = "[[ui.status_bar]]\nid = \"s\"\n[[ui.commands]]\nid = \"c\"\n";
+        assert!(parse_plugin_ui_contributions(ok).is_ok());
+    }
+
+    #[test]
+    fn loads_from_plugin_dir_manifest() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("mono.plugin.toml"),
+            "[[ui.commands]]\nid = \"demo.ping\"\n",
+        )
+        .expect("write manifest");
+        let c = load_plugin_ui_contributions(dir.path()).expect("load");
+        assert_eq!(c.command_ids(), ["demo.ping"]);
+        assert!(load_plugin_ui_contributions(&dir.path().join("missing")).is_none());
+    }
+}
