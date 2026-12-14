@@ -598,9 +598,12 @@ pub fn cmd_user_memory(
                             .or_else(|| p.get("actor_id").and_then(Value::as_str))
                     })
                     .map(ToOwned::to_owned);
-                let confirmation = confirmation.ok_or_else(|| {
-                    format!("unknown configured person_id '{person_id}' on live gateway")
-                })?;
+                // Unconfigured/ad-hoc actors (e.g. the synthetic web owner
+                // `per_owner` on a default install with no [[person]]) are
+                // valid live forget targets; the gateway resolves their scope
+                // ad-hoc with the actor id itself as confirmation, matching
+                // the offline path below.
+                let confirmation = confirmation.unwrap_or_else(|| person_id.clone());
                 try_daemon_rpc(
                     &data_dir,
                     "memory.forget",

@@ -432,6 +432,10 @@ pub struct ReplaySummary {
     pub replayed_events: u64,
     pub matched_decisions: u64,
     pub first_divergence: Option<ReplayDivergence>,
+    /// Effective PRNG seed this replay was verified against: the explicit
+    /// `--seed` override when given, else the seed recorded in the log's
+    /// `ConfigLoaded` event, else `None` for legacy logs without one.
+    pub seed: Option<u64>,
 }
 
 /// First mismatch of a diverged replay.
@@ -453,6 +457,50 @@ pub fn replay_events(
     mode: ReplayMode,
     ctl: &JobCtl<'_>,
 ) -> Result<ReplaySummary, String> {
+    replay_events_with_seed(events, mode, ctl, None)
+}
+
+/// Replays `events`, verifying an explicit seed override against the seed
+/// recorded in the log's `ConfigLoaded` event.
+///
+/// Recorded decision draws were produced under the recorded seed, so replaying
+/// with a different `--seed` cannot reproduce them: that is reported as a
+/// `seed` divergence at the `ConfigLoaded` event instead of silently passing
+/// (previously the CLI `--seed` flag was accepted and ignored). Logs without a
+/// recorded seed (legacy) accept any override; the effective seed is echoed
+/// back in [`ReplaySummary::seed`] either way.
+pub fn replay_events_with_seed(
+    events: &[EventRecord],
+    mode: ReplayMode,
+    ctl: &JobCtl<'_>,
+    seed_override: Option<u64>,
+) -> Result<ReplaySummary, String> {
+    let recorded = events.iter().find_map(|ev| match &ev.detail {
+        Some(EventDetail::ConfigLoaded { config, .. }) => {
+            Some((config.seed, ev.seq.as_u64(), ev.id.as_u64()))
+        }
+        _ => None,
+    });
+    let recorded_seed = recorded.map(|(seed, _, _)| seed);
+    if let (Some(want), Some(recorded_seed)) = (seed_override, recorded_seed)
+        && want != recorded_seed
+    {
+        let (_, seq, event_id) = recorded.expect("recorded config present");
+        return Ok(ReplaySummary {
+            status: "diverged".to_owned(),
+            replayed_events: events.len() as u64,
+            matched_decisions: 0,
+            first_divergence: Some(ReplayDivergence {
+                seq,
+                decision_event_id: event_id,
+                target_event_id: event_id,
+                field: "seed".to_owned(),
+                detail: format!("replay seed {want} != recorded config seed {recorded_seed}"),
+            }),
+            seed: Some(want),
+        });
+    }
+    let effective_seed = seed_override.or(recorded_seed);
     let mem = build_mem_store(events, ctl)?;
     if ctl.cancelled() {
         return Err("cancelled".to_owned());
@@ -467,6 +515,7 @@ pub fn replay_events(
             replayed_events,
             matched_decisions,
             first_divergence: None,
+            seed: effective_seed,
         })
     } else {
         let div = report.mismatches.first().expect("mismatch present");
@@ -481,6 +530,7 @@ pub fn replay_events(
                 field: div.field.to_string(),
                 detail: div.detail.to_string(),
             }),
+            seed: effective_seed,
         })
     }
 }

@@ -236,6 +236,28 @@ fn rbac_tier_ordering_parsing_and_patterns() {
     }
     assert_eq!(ApprovalMode::parse_str("bogus"), None);
 
+    // Four user-facing presets: auto == default, request == strict.
+    assert_eq!(ApprovalMode::parse_str("auto"), Some(ApprovalMode::Default));
+    assert_eq!(ApprovalMode::parse_str("AUTO"), Some(ApprovalMode::Default));
+    assert_eq!(
+        ApprovalMode::parse_str("request"),
+        Some(ApprovalMode::Strict)
+    );
+    assert_eq!(
+        ApprovalMode::parse_str("Request"),
+        Some(ApprovalMode::Strict)
+    );
+    // Serde accepts the preset spellings and canonicalizes on output.
+    let auto: ApprovalMode = serde_json::from_str("\"auto\"").expect("serde auto preset");
+    assert_eq!(auto, ApprovalMode::Default);
+    let request: ApprovalMode = serde_json::from_str("\"request\"").expect("serde request preset");
+    assert_eq!(request, ApprovalMode::Strict);
+    assert_eq!(
+        serde_json::to_string(&ApprovalMode::parse_str("auto").expect("auto"))
+            .expect("serialize default mode"),
+        "\"default\""
+    );
+
     assert!(matches_pattern("*", "anything.at.all"));
     assert!(matches_pattern("web-search.*", "web-search.query"));
     assert!(!matches_pattern("web-search.*", "web-search2.query"));
@@ -452,10 +474,9 @@ fn rbac_never_widens_line1_line2_or_taint_quarantine() {
 
     // 2. Absolute Line 2: out-of-scope context item MUST still be stripped!
     let secret_ev = EventId::new(42);
-    valve.snapshot_mut().register_item_audience(
-        secret_ev,
-        Audience::new([ActorId::new("owner:alice")]),
-    );
+    valve
+        .snapshot_mut()
+        .register_item_audience(secret_ev, Audience::new([ActorId::new("owner:alice")]));
     let mut plan = ContextPlan {
         place: Some(PlaceId::new("room:main")),
         items: vec![secret_ev],
@@ -559,7 +580,12 @@ fn non_owner_default_deny_enforces_allow_lists_permission_bases_and_owner_overri
             ),
             (
                 "owner_strict".to_owned(),
-                make_role("owner_strict", RoleTier::Owner, &["*"], Some(ApprovalMode::Strict)),
+                make_role(
+                    "owner_strict",
+                    RoleTier::Owner,
+                    &["*"],
+                    Some(ApprovalMode::Strict),
+                ),
             ),
         ]),
         actor_roles: BTreeMap::from([

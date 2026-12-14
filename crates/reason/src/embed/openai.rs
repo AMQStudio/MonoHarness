@@ -1,16 +1,14 @@
 //! OpenAI-compatible remote `/v1/embeddings` HTTP adapter.
 
 use core::fmt;
-use std::time::Duration;
 
 use monoharness_protocol::{EmbeddingTag, TaggedEmbedding};
-use reqwest::blocking::Client;
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::embed::{
-    EmbedContent, EmbedError, EmbedInput, EmbedModality, Embedder, TaskPrefix, estimate_tokens,
-    l2_normalize,
+    EmbedContent, EmbedError, EmbedInput, EmbedModality, Embedder, GuardedBlockingClient,
+    TaskPrefix, estimate_tokens, l2_normalize, run_on_embed_thread,
 };
 use crate::secrets::{SecretString, redact_secrets};
 
@@ -87,7 +85,7 @@ struct EmbeddingDatum {
 #[derive(Debug)]
 pub struct OpenAiEmbedder {
     config: OpenAiEmbedConfig,
-    client: Client,
+    client: GuardedBlockingClient,
 }
 
 impl OpenAiEmbedder {
@@ -104,20 +102,9 @@ impl OpenAiEmbedder {
                 detail: "embedding timeout_ms must be > 0".to_owned(),
             });
         }
-        let client = Client::builder()
-            .timeout(Duration::from_millis(config.timeout_ms))
-            .build()
-            .map_err(|err| EmbedError::Transport {
-                detail: format!("failed to build HTTP client: {err}"),
-            })?;
+        let client =
+            GuardedBlockingClient::build(config.timeout_ms, "failed to build HTTP client")?;
         Ok(Self { config, client })
-    }
-
-    fn scrub(&self, text: &str) -> String {
-        match &self.config.api_key {
-            Some(key) => redact_secrets(text, &[key]),
-            None => redact_secrets(text, &[]),
-        }
     }
 }
 
@@ -188,90 +175,86 @@ impl Embedder for OpenAiEmbedder {
             obj.insert("dimensions".to_owned(), json!(self.config.dim_d));
         }
 
-        let mut req = self.client.post(&self.config.endpoint_url).json(&body);
-        if let Some(key) = &self.config.api_key {
-            let clean = key.expose().trim();
-            if !clean.is_empty() {
-                req = req.bearer_auth(clean);
-            }
-        }
-
-        let resp = req.send().map_err(|err| {
-            let detail = self.scrub(&err.to_string());
-            if err.is_timeout() {
-                EmbedError::Timeout {
-                    timeout_ms: self.config.timeout_ms,
-                    detail,
+        let client = self.client.raw_clone();
+        let endpoint_url = self.config.endpoint_url.clone();
+        let timeout_ms = self.config.timeout_ms;
+        let dim_d = self.config.dim_d;
+        let normalize = self.config.normalize;
+        let api_key = self.config.api_key.clone();
+        let tag = self.tag_for(input.task).expect("tag present");
+        run_on_embed_thread(move || {
+            let scrub = |text: &str| match &api_key {
+                Some(key) => redact_secrets(text, &[key]),
+                None => redact_secrets(text, &[]),
+            };
+            let mut req = client.post(&endpoint_url).json(&body);
+            if let Some(key) = &api_key {
+                let clean = key.expose().trim();
+                if !clean.is_empty() {
+                    req = req.bearer_auth(clean);
                 }
-            } else {
-                EmbedError::Transport { detail }
             }
-        })?;
-
-        let status = resp.status();
-        let raw_body = resp.text().map_err(|err| {
-            let detail = self.scrub(&err.to_string());
-            if err.is_timeout() {
-                EmbedError::Timeout {
-                    timeout_ms: self.config.timeout_ms,
-                    detail,
+            let resp = req.send().map_err(|err| {
+                let detail = scrub(&err.to_string());
+                if err.is_timeout() {
+                    EmbedError::Timeout { timeout_ms, detail }
+                } else {
+                    EmbedError::Transport { detail }
                 }
-            } else {
-                EmbedError::Transport { detail }
-            }
-        })?;
-
-        if !status.is_success() {
-            let safe_detail = self.scrub(&raw_body);
-            return Err(match status.as_u16() {
-                401 | 403 => EmbedError::Authentication {
-                    detail: safe_detail,
-                },
-                429 => EmbedError::RateLimit {
-                    detail: safe_detail,
-                },
-                408 | 504 => EmbedError::Timeout {
-                    timeout_ms: self.config.timeout_ms,
-                    detail: safe_detail,
-                },
-                code if code >= 500 => EmbedError::Server {
-                    status: Some(code),
-                    detail: safe_detail,
-                },
-                code => EmbedError::InvalidResponse {
-                    detail: format!("HTTP {code}: {safe_detail}"),
-                },
-            });
-        }
-
-        let parsed: EmbeddingsResponse =
-            serde_json::from_str(&raw_body).map_err(|err| EmbedError::InvalidResponse {
-                detail: self.scrub(&format!("malformed embeddings JSON: {err}")),
             })?;
-
-        let mut values = parsed
-            .data
-            .into_iter()
-            .next()
-            .ok_or_else(|| EmbedError::InvalidResponse {
-                detail: "embeddings response missing data[0]".to_owned(),
-            })?
-            .embedding;
-
-        if values.len() != self.config.dim_d as usize {
-            return Err(EmbedError::DimensionMismatch {
-                expected: self.config.dim_d,
-                actual: values.len(),
-            });
-        }
-
-        if self.config.normalize {
-            l2_normalize(&mut values)?;
-        }
-
-        Ok(Some(TaggedEmbedding {
-            tag: self.tag_for(input.task).expect("tag present"),
-            values,
-        }))
+            let status = resp.status();
+            let raw_body = resp.text().map_err(|err| {
+                let detail = scrub(&err.to_string());
+                if err.is_timeout() {
+                    EmbedError::Timeout { timeout_ms, detail }
+                } else {
+                    EmbedError::Transport { detail }
+                }
+            })?;
+            if !status.is_success() {
+                let safe_detail = scrub(&raw_body);
+                return Err(match status.as_u16() {
+                    401 | 403 => EmbedError::Authentication {
+                        detail: safe_detail,
+                    },
+                    429 => EmbedError::RateLimit {
+                        detail: safe_detail,
+                    },
+                    408 | 504 => EmbedError::Timeout {
+                        timeout_ms,
+                        detail: safe_detail,
+                    },
+                    code if code >= 500 => EmbedError::Server {
+                        status: Some(code),
+                        detail: safe_detail,
+                    },
+                    code => EmbedError::InvalidResponse {
+                        detail: format!("HTTP {code}: {safe_detail}"),
+                    },
+                });
+            }
+            let parsed: EmbeddingsResponse =
+                serde_json::from_str(&raw_body).map_err(|err| EmbedError::InvalidResponse {
+                    detail: scrub(&format!("malformed embeddings JSON: {err}")),
+                })?;
+            let mut values = parsed
+                .data
+                .into_iter()
+                .next()
+                .ok_or_else(|| EmbedError::InvalidResponse {
+                    detail: "embeddings response missing data[0]".to_owned(),
+                })?
+                .embedding;
+            if values.len() != dim_d as usize {
+                return Err(EmbedError::DimensionMismatch {
+                    expected: dim_d,
+                    actual: values.len(),
+                });
+            }
+            if normalize {
+                l2_normalize(&mut values)?;
+            }
+            Ok(Some(TaggedEmbedding { tag, values }))
+        })
     }
 }

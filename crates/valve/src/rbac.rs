@@ -73,8 +73,12 @@ impl fmt::Display for RoleTier {
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalMode {
     Yolo,
+    /// `auto` preset: RBAC-allowed actions proceed without a strict hold.
     #[default]
+    #[serde(alias = "auto")]
     Default,
+    /// `request` preset: RBAC-allowed actions hold for explicit approval.
+    #[serde(alias = "request")]
     Strict,
 }
 
@@ -89,15 +93,19 @@ impl ApprovalMode {
         }
     }
 
-    /// Parses an approval mode name case-insensitively (`yolo`, `default`, `strict`).
+    /// Parses an approval mode name case-insensitively. Accepts the four
+    /// user-facing presets (`yolo`, `auto`, `request`, `strict`) plus the
+    /// canonical `default` spelling: `auto` maps to [`Self::Default`] and
+    /// `request` maps to [`Self::Strict`].
     #[must_use]
     pub fn parse_str(s: &str) -> Option<Self> {
         let trimmed = s.trim();
         if trimmed.eq_ignore_ascii_case("yolo") {
             Some(Self::Yolo)
-        } else if trimmed.eq_ignore_ascii_case("default") {
+        } else if trimmed.eq_ignore_ascii_case("default") || trimmed.eq_ignore_ascii_case("auto") {
             Some(Self::Default)
-        } else if trimmed.eq_ignore_ascii_case("strict") {
+        } else if trimmed.eq_ignore_ascii_case("strict") || trimmed.eq_ignore_ascii_case("request")
+        {
             Some(Self::Strict)
         } else {
             None
@@ -264,7 +272,11 @@ impl RbacConfig {
 
         // 1. Owner is above every tier unless explicitly assigned an `ApprovalMode::Strict` role.
         if is_owner {
-            if self.explicit_roles(actor).iter().any(|r| r.approval == Some(ApprovalMode::Strict)) {
+            if self
+                .explicit_roles(actor)
+                .iter()
+                .any(|r| r.approval == Some(ApprovalMode::Strict))
+            {
                 return RbacDecision::Hold {
                     reason: format!(
                         "owner role requires strict approval for '{capability_or_permission}'"
@@ -406,7 +418,11 @@ impl RbacConfig {
             .unwrap_or(RoleTier::Guest)
     }
 
-    fn effective_approval_mode_opt(&self, actor: &ActorId, owner: Option<&ActorId>) -> ApprovalMode {
+    fn effective_approval_mode_opt(
+        &self,
+        actor: &ActorId,
+        owner: Option<&ActorId>,
+    ) -> ApprovalMode {
         let roles = if owner.is_some_and(|o| o == actor) {
             self.explicit_roles(actor)
         } else {

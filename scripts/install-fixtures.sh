@@ -94,10 +94,10 @@ chmod +x "$WORK/stubbin/"*
 run_case() {
   local name="$1" fcase="$2" sums="$3"; shift 3
   local dir="$WORK/cases/$name"
-  mkdir -p "$dir/install" "$dir/src/.git"
+  mkdir -p "$dir/install" "$dir/src/.git" "$dir/home"
   : > "$dir/log"
-  env -u MONO_VERSION -u MONO_FROM_SOURCE \
-    PATH="$WORK/stubbin:$PATH" HOME="$WORK/home" \
+  env -u MONO_VERSION -u MONO_FROM_SOURCE -u MONO_NO_MODIFY_PATH \
+    PATH="$WORK/stubbin:$PATH" HOME="$dir/home" SHELL="${RUN_SHELL:-/bin/bash}" \
     MONO_INSTALL_DIR="$dir/install" MONO_SRC_DIR="$dir/src" \
     FIXTURE_CASE="$fcase" FIXTURE_ASSET="$WORK/fixtures/$ASSET" \
     FIXTURE_SUMS="$sums" FIXTURE_LOG="$dir/log" \
@@ -162,6 +162,48 @@ expect_installed_source "missing prebuilt asset falls back to explicit source pa
 # explicit --from-source bypasses prebuilt entirely
 run_case from-source mismatch "$WORK/fixtures/sums-mismatch" --from-source
 expect_installed_source "--from-source builds from source regardless of fixtures"
+
+expect_path_recorded() {
+  local name="$1" profile="$2"
+  if [[ $RC -eq 0 && -x "$DIR/install/monoharness" && -f "$profile" ]] \
+     && grep -Fq -- "$DIR/install" "$profile" \
+     && grep -q 'launch the WebUI' "$DIR/out" && ! grep -q 'launch the TUI' "$DIR/out"; then
+    ok "$name"
+  else
+    bad "$name (rc=$RC)"; sed 's/^/    /' "$DIR/out"; sed 's/^/    profile: /' "$profile" 2>/dev/null || true
+  fi
+}
+
+expect_path_not_recorded() {
+  local name="$1" profile="$2"
+  if [[ $RC -eq 0 && -x "$DIR/install/monoharness" ]] \
+     && { [[ ! -f "$profile" ]] || ! grep -Fq -- "$DIR/install" "$profile"; }; then
+    ok "$name"
+  else
+    bad "$name (rc=$RC)"; sed 's/^/    /' "$DIR/out"
+  fi
+}
+
+# auto-PATH: bash profile gains INSTALL_DIR, WebUI launch message replaces TUI
+RUN_SHELL=/bin/bash run_case auto-path-bash valid "$WORK/fixtures/sums-valid" --version "$TAG"
+expect_path_recorded "bash auto-PATH appends INSTALL_DIR to .bashrc and announces WebUI" "$DIR/home/.bashrc"
+
+# auto-PATH idempotency: re-running the same case must not duplicate the entry
+RUN_SHELL=/bin/bash run_case auto-path-bash valid "$WORK/fixtures/sums-valid" --version "$TAG"
+path_count="$(grep -Fc -- "$DIR/install" "$DIR/home/.bashrc")"
+if [[ $RC -eq 0 && "$path_count" == "1" ]]; then
+  ok "bash auto-PATH is idempotent on re-run (single entry)"
+else
+  bad "bash auto-PATH idempotency (rc=$RC count=$path_count)"; sed 's/^/    /' "$DIR/home/.bashrc" 2>/dev/null || true
+fi
+
+# auto-PATH: fish config gains fish_add_path entry
+RUN_SHELL=/usr/bin/fish run_case auto-path-fish valid "$WORK/fixtures/sums-valid" --version "$TAG"
+expect_path_recorded "fish auto-PATH appends INSTALL_DIR to config.fish" "$DIR/home/.config/fish/config.fish"
+
+# --no-modify-path: profile left untouched
+RUN_SHELL=/bin/bash run_case no-modify-path valid "$WORK/fixtures/sums-valid" --version "$TAG" --no-modify-path
+expect_path_not_recorded "--no-modify-path leaves bash profile untouched" "$DIR/home/.bashrc"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ $FAIL -eq 0 ]]

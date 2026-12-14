@@ -3419,6 +3419,178 @@ mod tests {
         );
     }
 
+    /// Parameterized circuit-breaker sweep: failure-class classification,
+    /// threshold/cooldown/half-open boundaries, and executor failover per
+    /// class. Transient classes (RateLimit/Timeout/Server) trip + fail over;
+    /// non-transient classes (Authentication/InvalidOutput) fail closed with
+    /// no fallback and no circuit trip.
+    #[test]
+    fn circuit_breaker_classification_and_threshold_cooldown_sweep() {
+        // Classification table.
+        for class in [
+            ProviderFailureClass::RateLimit,
+            ProviderFailureClass::Timeout,
+            ProviderFailureClass::Server,
+        ] {
+            assert!(
+                CircuitBreakerRegistry::is_transient_failure(class),
+                "{class:?} must be transient"
+            );
+        }
+        for class in [
+            ProviderFailureClass::Authentication,
+            ProviderFailureClass::InvalidOutput,
+        ] {
+            assert!(
+                !CircuitBreakerRegistry::is_transient_failure(class),
+                "{class:?} must be non-transient"
+            );
+        }
+
+        // Threshold sweep: below threshold stays Closed, at threshold Opens.
+        for threshold in [1u32, 2, 3, 5] {
+            let reg = CircuitBreakerRegistry::new();
+            let t0 = Time::from_millis(100_000);
+            for i in 1..threshold {
+                assert!(
+                    !reg.record_transient_failure("p", "m", t0, threshold),
+                    "threshold {threshold}: failure {i} must not open yet"
+                );
+                assert_eq!(reg.state("p", "m"), CircuitState::Closed);
+            }
+            assert!(
+                reg.record_transient_failure("p", "m", t0, threshold),
+                "threshold {threshold}: failure at threshold must open"
+            );
+            assert_eq!(reg.state("p", "m"), CircuitState::Open { opened_at: t0 });
+        }
+
+        // Cooldown boundary: 1ms early stays blocked; exactly at cooldown the
+        // circuit transitions to a half-open probe (once), then stays half-open.
+        let reg = CircuitBreakerRegistry::new();
+        let t0 = Time::from_millis(200_000);
+        assert!(reg.record_transient_failure("p", "m", t0, 1));
+        assert_eq!(
+            reg.before_call("p", "m", Time::from_millis(200_000 + 59_999), 60),
+            CircuitCheck::OpenBlocked
+        );
+        assert_eq!(
+            reg.before_call("p", "m", Time::from_millis(200_000 + 60_000), 60),
+            CircuitCheck::HalfOpenProbe { transitioned: true }
+        );
+        assert_eq!(
+            reg.before_call("p", "m", Time::from_millis(200_000 + 60_001), 60),
+            CircuitCheck::HalfOpenProbe {
+                transitioned: false
+            }
+        );
+
+        // Half-open probe failure reopens with a fresh opened_at.
+        let t1 = Time::from_millis(200_000 + 60_001);
+        assert!(reg.record_transient_failure("p", "m", t1, 1));
+        assert_eq!(reg.state("p", "m"), CircuitState::Open { opened_at: t1 });
+
+        // Half-open probe success closes and resets the failure streak: one
+        // later failure (threshold 2) must not reopen.
+        let reg = CircuitBreakerRegistry::new();
+        assert!(!reg.record_transient_failure("p", "m", t0, 2));
+        assert!(reg.record_transient_failure("p", "m", t0, 2));
+        assert_eq!(
+            reg.before_call("p", "m", Time::from_millis(200_000 + 60_000), 60),
+            CircuitCheck::HalfOpenProbe { transitioned: true }
+        );
+        assert!(
+            reg.record_success("p", "m"),
+            "probe success reports recovery"
+        );
+        assert_eq!(reg.state("p", "m"), CircuitState::Closed);
+        assert!(!reg.record_transient_failure("p", "m", t1, 2));
+        assert_eq!(reg.state("p", "m"), CircuitState::Closed);
+    }
+
+    #[tokio::test]
+    async fn fallback_behavior_parameterized_by_failure_class() {
+        for class in [
+            ProviderFailureClass::RateLimit,
+            ProviderFailureClass::Timeout,
+            ProviderFailureClass::Server,
+            ProviderFailureClass::Authentication,
+            ProviderFailureClass::InvalidOutput,
+        ] {
+            let transient = CircuitBreakerRegistry::is_transient_failure(class);
+            let clock = Arc::new(crate::clock::VirtualClock::new(Time::from_millis(7_000)));
+            let diagnostics = DiagnosticSink::new(&ProviderSecrets::default());
+            let budget = DailyBudgetTracker::new(clock.now(), 100_000);
+            let primary = Arc::new(CountingTestProvider::new(
+                "openai",
+                [err_outcome("openai", "gpt-4o", class, "boom")],
+            ));
+            let fallback = Arc::new(CountingTestProvider::new(
+                "backup-provider",
+                [ok_outcome("backup-provider", "model-backup", 50)],
+            ));
+            let mut cfg = GatewayConfig::default();
+            cfg.model.catalog_provider = Some("openai".to_owned());
+            cfg.model.model = "gpt-4o".to_owned();
+            cfg.model.fallback = crate::config::ModelFallbackConfig {
+                targets: vec!["backup-provider:model-backup".to_owned()],
+                failure_threshold: 1,
+                cooldown_secs: 60,
+                backoff_base_ms: 0,
+                max_retries: 2,
+            };
+            let routes = ModelRoutes::single(Arc::clone(&primary) as Arc<dyn ModelProvider>, &cfg)
+                .with_fallback(
+                    vec![(
+                        "backup-provider".to_owned(),
+                        "model-backup".to_owned(),
+                        Arc::clone(&fallback) as Arc<dyn ModelProvider>,
+                    )],
+                    cfg.model.fallback.clone(),
+                );
+            let exec = GatewayModelExecutor::with_routes(
+                routes,
+                &cfg,
+                budget,
+                diagnostics,
+                CueRecorder::new(),
+                Arc::clone(&clock) as Arc<dyn Clock>,
+            );
+            let out = exec
+                .execute_prepared_cancellable(sample_request(42, "gpt-4o"))
+                .await
+                .unwrap_or_else(|| panic!("{class:?} call must produce an outcome"));
+            if transient {
+                assert!(
+                    matches!(out, Input::ModelResult { .. }),
+                    "{class:?} transient failure must fail over, got {out:?}"
+                );
+                assert_eq!(fallback.call_models().len(), 1, "{class:?} fallback calls");
+                assert_eq!(
+                    exec.circuit_breakers().state("openai", "gpt-4o"),
+                    CircuitState::Open {
+                        opened_at: Time::from_millis(7_000)
+                    },
+                    "{class:?} circuit must open at threshold 1"
+                );
+            } else {
+                assert!(
+                    matches!(out, Input::ModelFailure { .. }),
+                    "{class:?} non-transient failure must fail closed, got {out:?}"
+                );
+                assert_eq!(
+                    fallback.call_models().len(),
+                    0,
+                    "{class:?} must not invoke fallback"
+                );
+                assert_eq!(
+                    exec.circuit_breakers().state("openai", "gpt-4o"),
+                    CircuitState::Closed,
+                    "{class:?} must not trip the circuit"
+                );
+            }
+        }
+    }
     #[test]
     fn model_fallback_toml_parses_and_exposes_config_schema() {
         let toml = r#"

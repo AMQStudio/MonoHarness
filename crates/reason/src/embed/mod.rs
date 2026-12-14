@@ -586,3 +586,78 @@ pub(crate) fn estimate_tokens(text: &str) -> usize {
         text.len().div_ceil(4).max(1)
     }
 }
+
+/// Runs `work` on a dedicated OS thread and joins it, mapping a worker panic to
+/// [`EmbedError::Transport`]. Blocking embedder transports (`reqwest::blocking`,
+/// stdio sidecars) must never execute on a Tokio runtime worker thread: doing so
+/// panics when the blocking client's internal runtime is dropped in an async
+/// context (live E2E BUG-1). Always spawning keeps every caller — sync or async —
+/// on the same safe path; embed calls are network/process bound, so thread cost
+/// is negligible relative to the transport.
+pub(crate) fn run_on_embed_thread<T>(
+    work: impl FnOnce() -> Result<T, EmbedError> + Send + 'static,
+) -> Result<T, EmbedError>
+where
+    T: Send + 'static,
+{
+    let handle = std::thread::Builder::new()
+        .name("embedder-blocking".to_owned())
+        .spawn(work)
+        .map_err(|e| EmbedError::Transport {
+            detail: format!("failed to spawn embedder worker thread: {e}"),
+        })?;
+    handle.join().map_err(|_| EmbedError::Transport {
+        detail: "blocking embedder worker thread panicked".to_owned(),
+    })?
+}
+
+/// `reqwest::blocking::Client` wrapper whose construction and destruction run on a
+/// dedicated OS thread. A blocking client created and dropped on a Tokio worker
+/// thread panics (`Cannot drop a runtime in a context where blocking is not
+/// allowed`), so embedders never build or drop one on the caller's thread.
+#[derive(Debug)]
+pub(crate) struct GuardedBlockingClient {
+    inner: Option<reqwest::blocking::Client>,
+}
+
+impl GuardedBlockingClient {
+    pub(crate) fn build(timeout_ms: u64, context: &str) -> Result<Self, EmbedError> {
+        let context = context.to_owned();
+        let client = run_on_embed_thread(move || {
+            reqwest::blocking::Client::builder()
+                .timeout(std::time::Duration::from_millis(timeout_ms))
+                .build()
+                .map_err(|err| EmbedError::Transport {
+                    detail: format!("{context}: {err}"),
+                })
+        })?;
+        Ok(Self {
+            inner: Some(client),
+        })
+    }
+
+    pub(crate) fn raw_clone(&self) -> reqwest::blocking::Client {
+        self.inner
+            .as_ref()
+            .expect("blocking client present")
+            .clone()
+    }
+}
+
+impl std::ops::Deref for GuardedBlockingClient {
+    type Target = reqwest::blocking::Client;
+
+    fn deref(&self) -> &Self::Target {
+        self.inner.as_ref().expect("blocking client present")
+    }
+}
+
+impl Drop for GuardedBlockingClient {
+    fn drop(&mut self) {
+        if let Some(client) = self.inner.take() {
+            let _ = std::thread::Builder::new()
+                .name("embedder-blocking-drop".to_owned())
+                .spawn(move || drop(client));
+        }
+    }
+}

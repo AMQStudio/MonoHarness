@@ -13,18 +13,16 @@ use core::fmt;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use monoharness_protocol::{EmbeddingTag, TaggedEmbedding};
-use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::embed::openai::{OpenAiEmbedConfig, OpenAiEmbedder};
 use crate::embed::{
-    EmbedContent, EmbedError, EmbedInput, EmbedModality, Embedder, TaskPrefix, estimate_tokens,
-    l2_normalize,
+    EmbedContent, EmbedError, EmbedInput, EmbedModality, Embedder, GuardedBlockingClient,
+    TaskPrefix, estimate_tokens, l2_normalize, run_on_embed_thread,
 };
 use crate::secrets::{SecretString, redact_secrets};
 
@@ -298,7 +296,7 @@ enum RuntimeHandle {
         endpoint_url: String,
         model_path: Option<PathBuf>,
         timeout_ms: u64,
-        client: Client,
+        client: GuardedBlockingClient,
     },
     SidecarStdio {
         program: String,
@@ -531,12 +529,8 @@ fn build_runtime(
                     detail: "sidecar timeout_ms must be > 0".to_owned(),
                 });
             }
-            let client = Client::builder()
-                .timeout(Duration::from_millis(timeout_ms))
-                .build()
-                .map_err(|err| EmbedError::Transport {
-                    detail: format!("failed to build sidecar HTTP client: {err}"),
-                })?;
+            let client =
+                GuardedBlockingClient::build(timeout_ms, "failed to build sidecar HTTP client")?;
             Ok(RuntimeHandle::SidecarHttp {
                 endpoint_url,
                 model_path: verified_path,
@@ -673,55 +667,58 @@ fn execute_gemma_embed(
             timeout_ms,
             client,
         } => {
+            let client = client.raw_clone();
+            let endpoint_url = endpoint_url.clone();
+            let timeout_ms = *timeout_ms;
+            let model_ver = embed_model_ver.to_owned();
             let model_path_owned = model_path
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned());
-            let req_body = SidecarEmbedRequest {
-                model_ver: embed_model_ver,
-                model_path: model_path_owned.as_deref(),
-                task_prefix: input.task.regime_id(),
-                instruction_prefix: input.task.instruction_prefix(),
-                modality: modality_str,
-                dimensions: dim_d,
-                normalize: true,
-                text: text_opt,
-                media_base64: media_b64_opt,
-                mime_type: mime_opt,
-            };
-            let resp = client
-                .post(endpoint_url)
-                .json(&req_body)
-                .send()
-                .map_err(|err| {
+            let task_prefix = input.task.regime_id();
+            let instruction_prefix = input.task.instruction_prefix();
+            let mime_owned = mime_opt.map(ToOwned::to_owned);
+            run_on_embed_thread(move || {
+                let req_body = SidecarEmbedRequest {
+                    model_ver: &model_ver,
+                    model_path: model_path_owned.as_deref(),
+                    task_prefix,
+                    instruction_prefix,
+                    modality: modality_str,
+                    dimensions: dim_d,
+                    normalize: true,
+                    text: text_opt,
+                    media_base64: media_b64_opt,
+                    mime_type: mime_owned.as_deref(),
+                };
+                let resp = client
+                    .post(&endpoint_url)
+                    .json(&req_body)
+                    .send()
+                    .map_err(|err| {
+                        let detail = redact_secrets(&err.to_string(), &[]);
+                        if err.is_timeout() {
+                            EmbedError::Timeout { timeout_ms, detail }
+                        } else {
+                            EmbedError::Sidecar { detail }
+                        }
+                    })?;
+                let status = resp.status();
+                let body = resp.text().map_err(|err| {
                     let detail = redact_secrets(&err.to_string(), &[]);
                     if err.is_timeout() {
-                        EmbedError::Timeout {
-                            timeout_ms: *timeout_ms,
-                            detail,
-                        }
+                        EmbedError::Timeout { timeout_ms, detail }
                     } else {
                         EmbedError::Sidecar { detail }
                     }
                 })?;
-            let status = resp.status();
-            let body = resp.text().map_err(|err| {
-                let detail = redact_secrets(&err.to_string(), &[]);
-                if err.is_timeout() {
-                    EmbedError::Timeout {
-                        timeout_ms: *timeout_ms,
-                        detail,
-                    }
-                } else {
-                    EmbedError::Sidecar { detail }
+                if !status.is_success() {
+                    return Err(EmbedError::Server {
+                        status: Some(status.as_u16()),
+                        detail: redact_secrets(&body, &[]),
+                    });
                 }
-            })?;
-            if !status.is_success() {
-                return Err(EmbedError::Server {
-                    status: Some(status.as_u16()),
-                    detail: redact_secrets(&body, &[]),
-                });
-            }
-            decode_sidecar_response(&body)?
+                decode_sidecar_response(&body)
+            })?
         }
         RuntimeHandle::SidecarStdio {
             program,
@@ -729,69 +726,75 @@ fn execute_gemma_embed(
             model_path,
             timeout_ms: _,
         } => {
-            let model_path_str = model_path.to_string_lossy();
-            let req_body = SidecarEmbedRequest {
-                model_ver: embed_model_ver,
-                model_path: Some(&model_path_str),
-                task_prefix: input.task.regime_id(),
-                instruction_prefix: input.task.instruction_prefix(),
-                modality: modality_str,
-                dimensions: dim_d,
-                normalize: true,
-                text: text_opt,
-                media_base64: media_b64_opt,
-                mime_type: mime_opt,
-            };
-            let mut payload =
-                serde_json::to_string(&req_body).map_err(|err| EmbedError::Sidecar {
-                    detail: format!("failed to serialize sidecar request: {err}"),
-                })?;
-            payload.push('\n');
-
-            let mut child = Command::new(program)
-                .args(args)
-                .arg("--model")
-                .arg(model_path)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|err| EmbedError::Sidecar {
-                    detail: format!("failed to spawn stdio sidecar '{program}': {err}"),
-                })?;
-
-            if let Some(mut stdin) = child.stdin.take() {
-                stdin
-                    .write_all(payload.as_bytes())
-                    .map_err(|err| EmbedError::Sidecar {
-                        detail: format!("failed to write to stdio sidecar stdin: {err}"),
+            let program = program.clone();
+            let args = args.clone();
+            let model_path = model_path.clone();
+            let model_ver = embed_model_ver.to_owned();
+            let model_path_str = model_path.to_string_lossy().into_owned();
+            let task_prefix = input.task.regime_id();
+            let instruction_prefix = input.task.instruction_prefix();
+            let mime_owned = mime_opt.map(ToOwned::to_owned);
+            run_on_embed_thread(move || {
+                let req_body = SidecarEmbedRequest {
+                    model_ver: &model_ver,
+                    model_path: Some(&model_path_str),
+                    task_prefix,
+                    instruction_prefix,
+                    modality: modality_str,
+                    dimensions: dim_d,
+                    normalize: true,
+                    text: text_opt,
+                    media_base64: media_b64_opt,
+                    mime_type: mime_owned.as_deref(),
+                };
+                let mut payload =
+                    serde_json::to_string(&req_body).map_err(|err| EmbedError::Sidecar {
+                        detail: format!("failed to serialize sidecar request: {err}"),
                     })?;
-            }
-
-            let mut stdout_buf = String::new();
-            if let Some(mut stdout) = child.stdout.take() {
-                stdout
-                    .read_to_string(&mut stdout_buf)
+                payload.push('\n');
+                let mut child = Command::new(&program)
+                    .args(&args)
+                    .arg("--model")
+                    .arg(&model_path)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
                     .map_err(|err| EmbedError::Sidecar {
-                        detail: format!("failed to read stdio sidecar stdout: {err}"),
+                        detail: format!("failed to spawn stdio sidecar '{program}': {err}"),
                     })?;
-            }
-            let status = child.wait().map_err(|err| EmbedError::Sidecar {
-                detail: format!("failed waiting on stdio sidecar: {err}"),
-            })?;
-            if !status.success() {
-                let mut err_buf = String::new();
-                if let Some(mut stderr) = child.stderr.take() {
-                    let _ = stderr.read_to_string(&mut err_buf);
+                if let Some(mut stdin) = child.stdin.take() {
+                    stdin
+                        .write_all(payload.as_bytes())
+                        .map_err(|err| EmbedError::Sidecar {
+                            detail: format!("failed to write to stdio sidecar stdin: {err}"),
+                        })?;
                 }
-                return Err(EmbedError::Sidecar {
-                    detail: format!(
-                        "stdio sidecar exited with status {status}: {}",
-                        redact_secrets(err_buf.trim(), &[])
-                    ),
-                });
-            }
-            decode_sidecar_response(stdout_buf.trim())?
+                let mut stdout_buf = String::new();
+                if let Some(mut stdout) = child.stdout.take() {
+                    stdout
+                        .read_to_string(&mut stdout_buf)
+                        .map_err(|err| EmbedError::Sidecar {
+                            detail: format!("failed to read stdio sidecar stdout: {err}"),
+                        })?;
+                }
+                let status = child.wait().map_err(|err| EmbedError::Sidecar {
+                    detail: format!("failed waiting on stdio sidecar: {err}"),
+                })?;
+                if !status.success() {
+                    let mut err_buf = String::new();
+                    if let Some(mut stderr) = child.stderr.take() {
+                        let _ = stderr.read_to_string(&mut err_buf);
+                    }
+                    return Err(EmbedError::Sidecar {
+                        detail: format!(
+                            "stdio sidecar exited with status {status}: {}",
+                            redact_secrets(err_buf.trim(), &[])
+                        ),
+                    });
+                }
+                decode_sidecar_response(stdout_buf.trim())
+            })?
         }
         RuntimeHandle::RemoteOpenAi(_) => unreachable!(),
     };

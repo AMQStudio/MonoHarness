@@ -736,12 +736,14 @@ mod projection {
         #[schemars(extend("x-section" = "rbac", "x-subsection" = "Fallback & Roles", "x-tier" = "primary", "x-apply" = "live", "x-default" = [], "x-view" = "rbac"))]
         deny: Vec<String>,
         /// # Role Approval Mode
-        /// Approval policy override for this role (yolo, default, or strict).
+        /// Approval policy override for this role (yolo, auto, default, request, or strict).
         #[schemars(extend(
             "x-section" = "rbac", "x-subsection" = "Fallback & Roles", "x-tier" = "primary", "x-apply" = "live", "x-view" = "rbac",
             "x-enum" = [
                 {"value": "yolo", "label": "Yolo", "description": "Minimize approval prompts for allowed capabilities"},
+                {"value": "auto", "label": "Auto", "description": "Standard Valve approval rules (alias of default)"},
                 {"value": "default", "label": "Default", "description": "Standard Valve approval rules"},
+                {"value": "request", "label": "Request", "description": "Require owner approval for every action (alias of strict)"},
                 {"value": "strict", "label": "Strict", "description": "Require owner approval for every action"}
             ]
         ))]
