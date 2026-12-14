@@ -73,7 +73,6 @@ jobs:
   web-spa:
     name: Web SPA (typecheck, lint, test & build)
     runs-on: ubuntu-latest
-    if: hashFiles('web/package.json') != ''
     steps:
       - uses: actions/checkout@v4
 
