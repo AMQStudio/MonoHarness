@@ -57,6 +57,10 @@ def main() -> None:
     parser.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"])
     parser.add_argument("--multimodal", action="store_true", help="Load vision/audio encoders too")
     args = parser.parse_args()
+    if args.host not in ("127.0.0.1", "localhost", "::1"):
+        raise SystemExit(
+            f"embeddinggemma2 sidecar only permits loopback hosts, got {args.host!r}"
+        )
 
     model_path = _require_local_model_dir(args.model_path)
     device, dtype = _select_device_and_dtype(args.device)
@@ -179,7 +183,7 @@ def main() -> None:
     embed_url = urlunsplit(("http", f"{args.host}:{bound_port}", "/embed", "", ""))
     print(f"READY {embed_url} device={device} dtype={dtype}", flush=True)
     try:
-        server.serve_forever()
+        server.serve_forever()  # NOSONAR: loopback-only local IPC sidecar (validated above)
     except KeyboardInterrupt:
         pass
     finally:

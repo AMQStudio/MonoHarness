@@ -34,9 +34,10 @@ training/artifacts/*.safetensors
 training/artifacts/*.pt
 training/artifacts/*.ckpt
 
-# CodeGraph local index
+# CodeGraph & Desloppify local state
 .codegraph/
 .codegraph-*/
+.desloppify/
 
 # Windows WSL alternate data stream metadata
 *:Zone.Identifier
