@@ -27,7 +27,9 @@ refactors.
 ## Quality Gates (Mandatory)
 
 - **SonarCloud Pass A / A / A**: Every change pushed to `main` **MUST** pass the SonarCloud Quality Gate with **A** ratings across all three dimensions (**Security = A**, **Reliability = A**, **Maintainability = A**) and zero open security/reliability issues. Verify with `sonar list issues` (or SonarCloud API) and fix root causes rather than suppressing warnings.
-- **GitHub Actions CI 100% Green**: All CI jobs (`Clippy, Tests & Conformance`, `Web SPA`, `Security`, `Architecture & Abstraction Guard`, `Code Quality`, `CodeQL`) must pass before considering work complete.
+- **GitHub Actions CI 100% Green**: All CI jobs (`Clippy, Tests & Conformance`, `Web SPA`, `Security`, `Architecture & Abstraction Guard`, `Code Quality`, `CodeQL`, `Install & CLI E2E`) must pass before considering work complete.
+- **Wait for All CI Workflows Before Fixing**: Never patch or push fixes while CI workflows are still running; wait until all active workflows complete so fixing one job does not introduce regressions or churn in another.
+- **Fair & Full Benchmark Adapters (Scientific Integrity — No Cheating / No Assumptions)**: Every competitor and baseline adapter in `lab/adapters/` (`OpenClaw`, `Moltis`, `Hermes Agent`, `Letta`, `Mem0`, `LangGraph/LangMem`, `Zep/Graphiti`, `Stateless ReAct`, etc.) **MUST** be a complete, authentic integration configured strictly per its official documentation (verified via `context7` or official repo docs) — NEVER stub, cripple, misconfigure, or make assumptions about a competitor or about MonoHarness. Use identical model versions, comparable tool surfaces, and fair budgets across all evaluated systems.
 
 ## Dependencies & Documentation
 
