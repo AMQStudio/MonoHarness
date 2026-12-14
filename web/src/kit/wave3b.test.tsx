@@ -421,16 +421,24 @@ describe("PluginWebviewHost", () => {
     const win = (frame as HTMLIFrameElement).contentWindow;
     expect(win).not.toBeNull();
     const postSpy = vi.spyOn(win as Window, "postMessage");
+    const wrongOrigin = new MessageEvent("message", {
+      data: { type: "mono:invoke", reqId: "wrong", capability: "workspace.search", payload: { q: "notes" } },
+      origin: "https://evil.example",
+    });
+    Object.defineProperty(wrongOrigin, "source", { value: win });
+    act(() => { window.dispatchEvent(wrongOrigin); });
     const ev = new MessageEvent("message", {
       data: { type: "mono:invoke", reqId: "r1", capability: "workspace.search", payload: { q: "notes" } },
+      origin: "null",
     });
     Object.defineProperty(ev, "source", { value: win });
     act(() => { window.dispatchEvent(ev); });
     await waitFor(() => {
-      const call = postSpy.mock.calls.find((c) => JSON.stringify(c[0]).includes("mono:invoke_result"));
-      expect(call).toBeTruthy();
-      const payload: unknown = call?.[0];
+      const calls = postSpy.mock.calls.filter((c) => JSON.stringify(c[0]).includes("mono:invoke_result"));
+      expect(calls).toHaveLength(1);
+      const payload: unknown = calls[0]?.[0];
       expect(payload).toMatchObject({ type: "mono:invoke_result", reqId: "r1", ok: true });
+      expect(calls[0]?.[1]).toBe("*");
     });
   });
 });

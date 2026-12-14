@@ -884,6 +884,14 @@ interface TomlEntry {
   value: string;
 }
 
+function stripTomlTrailingComment(value: string): string {
+  const chars = value.split("");
+  for (let i = 1; i !== chars.length; i += 1) {
+    if (chars[i] === "#" && chars[i - 1].trim() === "") return value.slice(0, i);
+  }
+  return value;
+}
+
 function parseSimpleToml(raw: string): TomlEntry[] {
   const out: TomlEntry[] = [];
   let section = "";
@@ -892,10 +900,13 @@ function parseSimpleToml(raw: string): TomlEntry[] {
     if (!trimmed || trimmed.startsWith("#")) continue;
     const sec = trimmed.match(/^\[([A-Za-z0-9_.-]+)\]$/);
     if (sec) { section = sec[1]; continue; }
-    const kv = trimmed.match(/^([A-Za-z0-9_.-]+)\s*=\s*(.+)$/);
-    if (!kv) continue;
-    const key = section ? `${section}.${kv[1]}` : kv[1];
-    const valRaw = kv[2].replace(/\s+#.*$/, "").trim();
+    const eqIdx = trimmed.indexOf("=");
+    if (eqIdx === -1) continue;
+    const tomlKey = trimmed.slice(0, eqIdx).trimEnd();
+    const rawValue = trimmed.slice(eqIdx + 1).trimStart();
+    if (!tomlKey || !rawValue || ![...tomlKey].every((ch) => "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_.-".includes(ch))) continue;
+    const key = section ? `${section}.${tomlKey}` : tomlKey;
+    const valRaw = stripTomlTrailingComment(rawValue).trim();
     if (valRaw === "true" || valRaw === "false") {
       out.push({ key, type: "boolean", value: valRaw });
     } else if (/^-?\d+(\.\d+)?$/.test(valRaw)) {

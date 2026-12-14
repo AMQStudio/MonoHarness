@@ -15,6 +15,19 @@ interface InvokeMessage {
   payload?: unknown;
 }
 
+/**
+ * Posts a message to the opaque-origin plugin frame. Per the WHATWG
+ * HTML Standard, a document sandboxed without `allow-same-origin` has
+ * an opaque origin serialised as "null": browsers reject a "null"
+ * targetOrigin (SyntaxError in Chromium) and silently drop the page
+ * origin, so delivery requires "*". The target is scoped strictly to
+ * this frame's own contentWindow, and incoming messages are pinned by
+ * both event.source and event.origin === "null" in the listener below.
+ */
+function postToOpaqueSandbox(target: Window | null | undefined, message: unknown): void {
+  target?.postMessage(message, "*"); // NOSONAR
+}
+
 function themeTokens(dark: boolean): Record<string, string> {
   return dark
     ? { paper: BRAND.paper, surface: BRAND.darkSurface, surface2: BRAND.darkSurface2, fg: BRAND.paper, border: "#2E2E2B", mutedfg: "#A8A59C" }
@@ -48,33 +61,39 @@ export function PluginWebviewHost({
     (theme === "system" && typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches);
 
   function postTheme() {
-    frameRef.current?.contentWindow?.postMessage(
-      { type: "mono:theme", mode: dark ? "dark" : "light", tokens: themeTokens(dark) },
-      "*",
-    );
+    postToOpaqueSandbox(frameRef.current?.contentWindow, {
+      type: "mono:theme",
+      mode: dark ? "dark" : "light",
+      tokens: themeTokens(dark),
+    });
   }
 
   useEffect(() => { postTheme(); }, [pluginId, entry, dark]);
 
   useEffect(() => {
     const onMessage = (ev: MessageEvent) => {
-      // Opaque-origin sandbox: accept only messages from our own frame.
-      if (ev.source !== frameRef.current?.contentWindow) return;
+      // Opaque-origin sandbox: accept only messages from our own frame,
+      // verified by both source window and serialised origin ("null").
+      if (ev.source !== frameRef.current?.contentWindow || ev.origin !== "null") return;
       const data = ev.data as InvokeMessage | null;
       if (!data || data.type !== "mono:invoke") return;
       const reqId = data.reqId;
       void api.pluginUiInvoke(pluginId, data.capability ?? "", data.payload)
         .then((result) => {
-          frameRef.current?.contentWindow?.postMessage(
-            { type: "mono:invoke_result", reqId, ok: true, result },
-            "*",
-          );
+          postToOpaqueSandbox(frameRef.current?.contentWindow, {
+            type: "mono:invoke_result",
+            reqId,
+            ok: true,
+            result,
+          });
         })
         .catch((e: unknown) => {
-          frameRef.current?.contentWindow?.postMessage(
-            { type: "mono:invoke_result", reqId, ok: false, error: e instanceof Error ? e.message : String(e) },
-            "*",
-          );
+          postToOpaqueSandbox(frameRef.current?.contentWindow, {
+            type: "mono:invoke_result",
+            reqId,
+            ok: false,
+            error: e instanceof Error ? e.message : String(e),
+          });
         });
     };
     window.addEventListener("message", onMessage);
