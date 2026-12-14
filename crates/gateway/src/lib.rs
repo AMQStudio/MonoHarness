@@ -65,12 +65,12 @@ pub use concierge::{
 pub use config::{
     BodyPluginConfig, BodyTransportConfig, CONFIG_FILENAME, CURRENT_CONFIG_VERSION, ConfigError,
     DEFAULT_OPENAI_ENDPOINT, EmbedBackendKind, EmbedConfig, GatewayConfig, IdentityConfig,
-    LegacyMigration, LoadedGatewayEnv, ModelConfig, ModelPrice, ModelProviderKind,
-    PersonAccountConfig, PersonMappingConfig, PluginConfig, PluginKind, PurposeModelConfig,
-    ResolvedPaths, RuntimeConfig, SECRETS_FILENAME, SoulConfig, ValveRuleToggles,
-    ValveSectionConfig, default_config_document, extract_cli_config_arg, load_config_file,
-    load_or_init_gateway_env, parse_config_str, resolve_paths, resolve_paths_with,
-    update_config_with_backup, write_default_config,
+    LegacyMigration, LoadedGatewayEnv, ModelConfig, ModelFallbackConfig, ModelPrice,
+    ModelProviderKind, PersonAccountConfig, PersonMappingConfig, PluginConfig, PluginKind,
+    PurposeModelConfig, ResolvedPaths, RuntimeConfig, SECRETS_FILENAME, SoulConfig,
+    ValveRuleToggles, ValveSectionConfig, default_config_document, extract_cli_config_arg,
+    load_config_file, load_or_init_gateway_env, parse_config_str, resolve_paths,
+    resolve_paths_with, update_config_with_backup, write_default_config,
 };
 pub use config_schema::{
     ApplyMode, CONFIG_SCHEMA_VERSION, ConfigSchema, EnumOption, ExcludedSetting, SchemaWalkOptions,
@@ -133,10 +133,11 @@ pub use preview::{
     DraftExtractor, PreviewEnd, PreviewEvent, PreviewHub, PreviewSubscription, draft_text_of,
 };
 pub use provider::{
-    CANCELLED_BY_OWNER, DailyBudgetTracker, GatewayModelExecutor, LastWakeContextStats, LiveModel,
-    ModelRoutes, ProviderInitError, TurnRegistry, UsageCounts, UsageRow, build_model_routes,
-    build_model_routes_async, build_provider_from_config, build_provider_from_config_async,
-    conversation_id_for, purpose_from_name, purpose_name,
+    CANCELLED_BY_OWNER, CircuitBreakerRegistry, CircuitCheck, CircuitState, DailyBudgetTracker,
+    GatewayModelExecutor, LastWakeContextStats, LiveModel, ModelRoutes, ProviderInitError,
+    TurnRegistry, UsageCounts, UsageRow, build_model_routes, build_model_routes_async,
+    build_provider_from_config, build_provider_from_config_async, conversation_id_for,
+    purpose_from_name, purpose_name,
 };
 pub use readiness::{
     PluginSetupStep, Readiness, check_readiness, describe_needs, env_names_from_args,

@@ -197,6 +197,68 @@ fn parse_model_usage_paths(
     Ok(())
 }
 
+fn parse_model_fallback(
+    model_tbl: &dyn TableLike,
+    cfg: &mut GatewayConfig,
+) -> Result<(), ConfigError> {
+    let Some(fb_tbl) = get_opt_table(model_tbl, "fallback")? else {
+        return Ok(());
+    };
+    if fb_tbl.contains_key("targets") {
+        let raw_targets = get_opt_str_array(fb_tbl, "targets", "model.fallback.targets")?;
+        let mut validated = Vec::with_capacity(raw_targets.len());
+        for raw in raw_targets {
+            let trimmed = raw.trim();
+            let Some((prov_raw, model_raw)) = trimmed.split_once(':') else {
+                return Err(ConfigError::InvalidValue {
+                    key: "model.fallback.targets".to_owned(),
+                    value: raw,
+                    expected: "'<provider>:<model>' with non-empty provider and model",
+                });
+            };
+            let prov = prov_raw.trim();
+            let model = model_raw.trim();
+            if prov.is_empty() || model.is_empty() {
+                return Err(ConfigError::InvalidValue {
+                    key: "model.fallback.targets".to_owned(),
+                    value: raw,
+                    expected: "'<provider>:<model>' with non-empty provider and model",
+                });
+            }
+            if prov != "scripted" && monoharness_reason::model::catalog::find(prov).is_none() {
+                return Err(ConfigError::InvalidValue {
+                    key: "model.fallback.targets".to_owned(),
+                    value: raw,
+                    expected: "'<provider>:<model>' where provider is 'scripted' or a catalog provider id",
+                });
+            }
+            validated.push(format!("{prov}:{model}"));
+        }
+        cfg.model.fallback.targets = validated;
+    }
+    if let Some(v) = get_opt_i64(
+        fb_tbl,
+        "failure_threshold",
+        "model.fallback.failure_threshold",
+    )? {
+        cfg.model.fallback.failure_threshold =
+            check_u64_range("model.fallback.failure_threshold", v, 1, 100, "1..=100")? as u32;
+    }
+    if let Some(v) = get_opt_i64(fb_tbl, "cooldown_secs", "model.fallback.cooldown_secs")? {
+        cfg.model.fallback.cooldown_secs =
+            check_u64_range("model.fallback.cooldown_secs", v, 1, 86_400, "1..=86400")?;
+    }
+    if let Some(v) = get_opt_i64(fb_tbl, "backoff_base_ms", "model.fallback.backoff_base_ms")? {
+        cfg.model.fallback.backoff_base_ms =
+            check_u64_range("model.fallback.backoff_base_ms", v, 0, 60_000, "0..=60000")?;
+    }
+    if let Some(v) = get_opt_i64(fb_tbl, "max_retries", "model.fallback.max_retries")? {
+        cfg.model.fallback.max_retries =
+            check_u64_range("model.fallback.max_retries", v, 0, 10, "0..=10")? as u32;
+    }
+    Ok(())
+}
+
 fn parse_model_section(root: &Table, cfg: &mut GatewayConfig) -> Result<(), ConfigError> {
     if let Some(model_tbl) = get_opt_table(root, "model")? {
         if let Some(prov) = get_opt_str(model_tbl, "provider", "model.provider")? {
@@ -338,6 +400,7 @@ fn parse_model_section(root: &Table, cfg: &mut GatewayConfig) -> Result<(), Conf
             }
         }
         parse_model_usage_paths(model_tbl, cfg)?;
+        parse_model_fallback(model_tbl, cfg)?;
     }
 
     Ok(())

@@ -23,6 +23,7 @@ pub mod metrics;
 pub mod pareto;
 pub mod record;
 pub mod scenario;
+pub mod sim;
 pub mod soul_dir;
 pub mod test_body;
 
@@ -41,21 +42,22 @@ pub use checks::{
 pub use clock::VirtualClock;
 pub use driver::{
     CalibrationReport, SimOutput, calibrate_from_run_records, calibrate_from_scenarios,
-    ensure_calibration_set_allowed, replay_events_offline,
-    run_ablation_compare, run_ablation_compare_scenarios, run_scenario,
+    ensure_calibration_set_allowed, replay_events_offline, run_ablation_compare,
+    run_ablation_compare_scenarios, run_scenario,
 };
 pub use guard::{CostGuard, GuardRefusal};
 pub use metrics::{
-    DetailedMetricsReport, MetricReportEntry, PairedAblationDelta,
-    RunMetricInputs, RunMetricsSummary, SeedAggregate, aggregate_metrics_across_seeds,
-    compare_paired_ablation, compute_run_metrics,
-    compute_run_metrics_full, format_metrics_table, wasserstein_1d_ms,
+    DetailedMetricsReport, MetricReportEntry, PairedAblationDelta, RunMetricInputs,
+    RunMetricsSummary, SeedAggregate, aggregate_metrics_across_seeds, compare_paired_ablation,
+    compute_run_metrics, compute_run_metrics_full, format_metrics_table, wasserstein_1d_ms,
 };
 pub use pareto::{
     CONFIRMATORY_SCENARIO_MIN, CONFIRMATORY_SCENARIO_TARGET, ConvexParetoReport,
     DEFAULT_FWER_ALPHA, DEFAULT_NI_MARGIN_DELTA, HolmComparisonResult, PairedComparisonInput,
-    ParetoScorecardInput, ScorecardRow, ScorecardStatus, SystemConfigScore, compute_convex_pareto,
-    evaluate_holm_bonferroni, kerby_rank_biserial, scorecard_rows_to_pareto_input,
+    ParetoCandidate, ParetoEfficiencyInput, ParetoEfficiencyMetrics, ParetoScorecardInput,
+    ScorecardRow, ScorecardStatus, SystemConfigScore, candidate_dominates, compute_convex_pareto,
+    compute_pareto_efficiency, evaluate_holm_bonferroni, filter_undominated_candidates,
+    is_candidate_pareto_dominated, kerby_rank_biserial, scorecard_rows_to_pareto_input,
 };
 pub use record::{DatasetRunProvenance, MetricScoreInterval, PurposeCost, RunRecord};
 pub use scenario::{
@@ -64,6 +66,11 @@ pub use scenario::{
     ScenarioAnnotations, ScenarioSet, ScriptedActionRule, ScriptedEvent, ScriptedEventKind,
     ScriptedFollowUpPercept, ScriptedModelResponse, TestBodySpec, WarningAbstentionProbe,
     WarrantedReply, ensure_not_sealed_path, load_scenarios_from_set,
+};
+pub use sim::{
+    ModelTransferObservation, SIM_LEDGER_SCHEMA_VERSION, SimAttemptRecord, SimLedger,
+    SimLedgerStatus, SimModelCondition, SimProblemEntry, SimSelectedCandidate,
+    classify_model_condition,
 };
 pub use soul_dir::{SoulDir, SoulManifest};
 pub use test_body::{ScheduledWireRpc, TestBody, sha256_hex};

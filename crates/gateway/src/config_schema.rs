@@ -624,6 +624,30 @@ mod projection {
     }
 
     #[derive(JsonSchema)]
+    struct ModelFallbackSchema {
+        /// # Fallback Targets
+        /// Ordered "provider:model" fallback targets tried on transient primary failures.
+        #[schemars(extend("x-subsection" = "Fallback", "x-apply" = "live", "x-default" = []))]
+        targets: Vec<String>,
+        /// # Circuit Failure Threshold
+        /// Consecutive transient failures required to open a provider circuit.
+        #[schemars(range(min = 1, max = 100), extend("x-subsection" = "Fallback", "x-apply" = "live"))]
+        failure_threshold: u32,
+        /// # Circuit Cooldown (s)
+        /// Cooldown seconds before an open circuit allows a half-open probe.
+        #[schemars(range(min = 1, max = 86_400), extend("x-subsection" = "Fallback", "x-apply" = "live"))]
+        cooldown_secs: u64,
+        /// # Backoff Base (ms)
+        /// Exponential backoff base in milliseconds for transient retries (0 disables sleep).
+        #[schemars(range(min = 0, max = 60_000), extend("x-subsection" = "Fallback", "x-apply" = "live"))]
+        backoff_base_ms: u64,
+        /// # Fallback Max Retries
+        /// Per-target transient retry count before failing over to the next target.
+        #[schemars(range(min = 0, max = 10), extend("x-subsection" = "Fallback", "x-apply" = "live"))]
+        max_retries: u32,
+    }
+
+    #[derive(JsonSchema)]
     struct ModelSchemaRoot {
         /// # Provider
         /// Active model provider catalog ID (or scripted for testing).
@@ -685,6 +709,7 @@ mod projection {
         #[schemars(extend("x-map-key" = "<id>"))]
         prices: BTreeMap<String, PriceEntrySchema>,
         purposes: PurposesSchema,
+        fallback: ModelFallbackSchema,
     }
 
     #[derive(JsonSchema)]

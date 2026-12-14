@@ -8,9 +8,12 @@ use std::time::Duration;
 
 use monoharness_core::CoreConfig;
 use monoharness_lab::{
-    BaselineKind, PairedComparisonInput, ParetoScorecardInput, PerceptView, Scenario, ScenarioSet,
-    ScriptedEvent, ScriptedEventKind, SystemConfigScore, TokenUsage5Tuple, compute_convex_pareto,
-    evaluate_holm_bonferroni, format_sim_time_rfc3339, run_arm_t_restart_parity_check,
+    BaselineKind, ModelTransferObservation, PairedComparisonInput, ParetoCandidate,
+    ParetoEfficiencyInput, ParetoScorecardInput, PerceptView, Scenario, ScenarioSet, ScriptedEvent,
+    ScriptedEventKind, SimAttemptRecord, SimLedger, SimModelCondition, SystemConfigScore,
+    TokenUsage5Tuple, candidate_dominates, classify_model_condition, compute_convex_pareto,
+    compute_pareto_efficiency, evaluate_holm_bonferroni, filter_undominated_candidates,
+    format_sim_time_rfc3339, is_candidate_pareto_dominated, run_arm_t_restart_parity_check,
     run_baseline_adapter, run_benchmark_suite, run_tool_rag_scaling_eval,
 };
 use monoharness_protocol::{ActorId, Audience, OpaquePayload, Percept, PlaceId, Time};
@@ -386,8 +389,8 @@ fn pareto_holm_and_benchmark_suite_semantics() {
         empty_root.path().join("datasets.manifest.toml"),
     )
     .expect("copy template manifest");
-    let in_tree = run_benchmark_suite("in_tree_only", &empty_dir, Some(&input), &cfg)
-        .expect("in_tree suite");
+    let in_tree =
+        run_benchmark_suite("in_tree_only", &empty_dir, Some(&input), &cfg).expect("in_tree suite");
     assert_eq!(in_tree.one_over_n_band_check, (0.5, 2.0));
     assert!(
         in_tree
@@ -435,4 +438,273 @@ fn cli_benchmark_category_exits_nonzero_when_datasets_missing() {
         stderr.contains("missing required benchmark dataset"),
         "expected missing dataset error on stderr, got: {stderr}"
     );
+}
+
+#[test]
+fn pareto_efficiency_metrics_and_dominance_gating() {
+    let eff = compute_pareto_efficiency(&ParetoEfficiencyInput {
+        passed_tasks: 8,
+        total_tasks: 10,
+        total_tokens: 4_000,
+        total_cost_usd: 0.25,
+        latencies_ms: vec![100.0, 200.0, 300.0, 400.0, 500.0, 1_000.0],
+        total_tool_calls: 25,
+        tool_retries: 5,
+    });
+    assert!((eff.success_per_1k_tokens - 2.0).abs() < 1e-9);
+    assert!((eff.success_per_usd - 32.0).abs() < 1e-9);
+    assert!((eff.p50_latency_ms - 300.0).abs() < 1e-9);
+    assert!((eff.p95_latency_ms - 1_000.0).abs() < 1e-9);
+    assert!((eff.tool_calls_per_task - 2.5).abs() < 1e-9);
+    assert!((eff.tool_retry_rate - 0.2).abs() < 1e-9);
+
+    let zero = compute_pareto_efficiency(&ParetoEfficiencyInput::default());
+    assert_eq!(zero.success_per_1k_tokens, 0.0);
+    assert_eq!(zero.success_per_usd, 0.0);
+    assert_eq!(zero.tool_retry_rate, 0.0);
+
+    let frontier_a = ParetoCandidate {
+        id: "cand-a".to_owned(),
+        passed: 9,
+        total: 10,
+        e_tok: 1_200.0,
+        cost_usd: 0.05,
+        p95_latency_ms: 250.0,
+    };
+    let frontier_b = ParetoCandidate {
+        id: "cand-b".to_owned(),
+        passed: 10,
+        total: 10,
+        e_tok: 2_000.0,
+        cost_usd: 0.12,
+        p95_latency_ms: 420.0,
+    };
+    let dominated = ParetoCandidate {
+        id: "cand-dominated".to_owned(),
+        passed: 8,
+        total: 10,
+        e_tok: 1_500.0,
+        cost_usd: 0.08,
+        p95_latency_ms: 300.0,
+    };
+    assert!(candidate_dominates(&frontier_a, &dominated));
+    assert!(!candidate_dominates(&frontier_a, &frontier_b));
+    assert!(is_candidate_pareto_dominated(
+        &dominated,
+        &[frontier_a.clone(), frontier_b.clone()]
+    ));
+    let selected = filter_undominated_candidates(&[frontier_a, frontier_b, dominated]);
+    assert_eq!(selected.len(), 2);
+    assert_eq!(selected[0].id, "cand-b");
+    assert_eq!(selected[1].id, "cand-a");
+}
+
+#[test]
+fn lab_sim_ledger_roundtrip_negative_transfer_classification_and_cli_smoke() {
+    // 1. Cross-model negative-transfer classification.
+    let universal = classify_model_condition(
+        &[
+            ModelTransferObservation {
+                model: "gpt-5.2".to_owned(),
+                baseline_passed: 6,
+                baseline_total: 10,
+                candidate_passed: 8,
+                candidate_total: 10,
+            },
+            ModelTransferObservation {
+                model: "claude-sonnet-4-6".to_owned(),
+                baseline_passed: 7,
+                baseline_total: 10,
+                candidate_passed: 7,
+                candidate_total: 10,
+            },
+        ],
+        0.05,
+    );
+    assert_eq!(universal, SimModelCondition::Universal);
+
+    let quarantined = classify_model_condition(
+        &[
+            ModelTransferObservation {
+                model: "gpt-5.2".to_owned(),
+                baseline_passed: 6,
+                baseline_total: 10,
+                candidate_passed: 9,
+                candidate_total: 10,
+            },
+            ModelTransferObservation {
+                model: "claude-sonnet-4-6".to_owned(),
+                baseline_passed: 8,
+                baseline_total: 10,
+                candidate_passed: 5,
+                candidate_total: 10,
+            },
+        ],
+        0.05,
+    );
+    assert_eq!(
+        quarantined,
+        SimModelCondition::ModelSpecific("gpt-5.2".to_owned())
+    );
+
+    // 2. Ledger round-trip + negative carry-over + Pareto dominance gating.
+    let dir = TempDir::new().expect("temp sim dir");
+    let ledger_path = dir.path().join("SIM.json");
+    let mut ledger = SimLedger::new();
+    ledger.record_attempt(
+        "prob-1",
+        "Tool output truncation drops traceback tail",
+        "truncation",
+        SimModelCondition::Universal,
+        SimAttemptRecord {
+            round: 1,
+            what: "Head+tail spillover pointer".to_owned(),
+            files: vec!["crates/core/src/turn/receipts.rs".to_owned()],
+            predicted: "+2 tasks fixed".to_owned(),
+            fixed: vec!["t1".to_owned(), "t2".to_owned()],
+            missed: Vec::new(),
+            passed: 9,
+            total: 10,
+            e_tok: 1_200.0,
+            cost_usd: 0.04,
+            p95_latency_ms: 180.0,
+            pareto_dominated: false,
+            accepted: true,
+            reason: "undominated improvement".to_owned(),
+        },
+    );
+    ledger.record_attempt(
+        "prob-1",
+        "Tool output truncation drops traceback tail",
+        "truncation",
+        SimModelCondition::Universal,
+        SimAttemptRecord {
+            round: 2,
+            what: "Verbose inline dump".to_owned(),
+            files: vec!["crates/core/src/turn/receipts.rs".to_owned()],
+            predicted: "+1 task".to_owned(),
+            fixed: Vec::new(),
+            missed: vec!["t3".to_owned()],
+            passed: 8,
+            total: 10,
+            e_tok: 2_400.0,
+            cost_usd: 0.09,
+            p95_latency_ms: 350.0,
+            pareto_dominated: false,
+            accepted: true,
+            reason: String::new(),
+        },
+    );
+    ledger.save(&ledger_path).expect("save SIM.json");
+    let reloaded = SimLedger::load(&ledger_path).expect("reload SIM.json");
+    assert_eq!(reloaded.problems.len(), 1);
+    assert_eq!(reloaded.problems[0].attempts.len(), 2);
+    assert!(reloaded.problems[0].attempts[1].pareto_dominated);
+    assert!(!reloaded.problems[0].attempts[1].accepted);
+
+    // 3. Offline CLI smoke (`init`, `record`, `status`, `select-pareto`, `export`) + sealed guard.
+    let cli_ledger = dir.path().join("cli_sim.json");
+    let export_path = dir.path().join("exported.json");
+    let bin = env!("CARGO_BIN_EXE_monoharness-lab");
+
+    let init_out = Command::new(bin)
+        .args([
+            "sim",
+            "init",
+            "--ledger",
+            cli_ledger.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("sim init");
+    assert!(init_out.status.success(), "{init_out:?}");
+
+    let rec_out = Command::new(bin)
+        .args([
+            "sim",
+            "record",
+            "--ledger",
+            cli_ledger.to_str().unwrap(),
+            "--problem-id",
+            "p-cli",
+            "--root-cause",
+            "retry loop on 429",
+            "--taxonomy",
+            "provider_resilience",
+            "--round",
+            "1",
+            "--what",
+            "circuit breaker failover",
+            "--passed",
+            "10",
+            "--total",
+            "10",
+            "--e-tok",
+            "900",
+            "--cost-usd",
+            "0.03",
+            "--p95-ms",
+            "120",
+            "--accepted",
+            "true",
+            "--reason",
+            "passes all",
+            "--json",
+        ])
+        .output()
+        .expect("sim record");
+    assert!(rec_out.status.success(), "{rec_out:?}");
+
+    let status_out = Command::new(bin)
+        .args([
+            "sim",
+            "status",
+            "--ledger",
+            cli_ledger.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("sim status");
+    assert!(status_out.status.success());
+    let status_json: serde_json::Value =
+        serde_json::from_slice(&status_out.stdout).expect("status json");
+    assert_eq!(status_json["problem_count"], 1);
+    assert_eq!(status_json["accepted_attempts"], 1);
+
+    let select_out = Command::new(bin)
+        .args([
+            "sim",
+            "select-pareto",
+            "--ledger",
+            cli_ledger.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("sim select-pareto");
+    assert!(select_out.status.success());
+    let selected: serde_json::Value =
+        serde_json::from_slice(&select_out.stdout).expect("select json");
+    assert_eq!(selected.as_array().expect("array").len(), 1);
+
+    let export_out = Command::new(bin)
+        .args([
+            "sim",
+            "export",
+            "--ledger",
+            cli_ledger.to_str().unwrap(),
+            "--out",
+            export_path.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("sim export");
+    assert!(export_out.status.success());
+    assert!(export_path.exists());
+
+    // Refuses sealed path.
+    let sealed_err = Command::new(bin)
+        .args(["sim", "init", "--ledger", "lab/scenarios/sealed/SIM.json"])
+        .output()
+        .expect("sealed sim init");
+    assert!(!sealed_err.status.success());
 }
