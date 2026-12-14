@@ -21,7 +21,7 @@ from urllib.parse import urlsplit, urlunsplit
 from typing import Dict, List
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from common import MemoryProtocol, run_ndjson_loop
+from common import MemoryProtocol, package_version, run_ndjson_loop
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # The Letta server is a local loopback-only plain-HTTP service (no TLS listener);
@@ -117,6 +117,12 @@ def _stack_up() -> None:
 
 class LettaAdapter(MemoryProtocol):
     name = "letta"
+    supported_pillars = ("memory", "execution")
+    tool_surface = (
+        "letta.agents.create",
+        "letta.agents.messages.create",
+        "letta.agents.delete",
+    )
 
     def __init__(self) -> None:
         super().__init__()
@@ -128,6 +134,15 @@ class LettaAdapter(MemoryProtocol):
         from letta_client import Letta
 
         self.client = Letta(base_url=LETTA_URL)
+        self.upstream_version = package_version("letta-client")
+        self.official_config = {
+            "server": LETTA_URL,
+            "llm_endpoint_type": "openai",
+            "model_endpoint": self._llm_endpoint(),
+            "embedding_model": "embeddinggemma-2",
+            "embedding_endpoint_type": "openai",
+            "embedding_dim": 256,
+        }
 
     def _llm_endpoint(self) -> str:
         url = self.proxy_url

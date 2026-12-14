@@ -18,7 +18,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from common import MemoryProtocol, run_ndjson_loop
+from common import MemoryProtocol, package_version, run_ndjson_loop
 
 try:
     from types import SimpleNamespace
@@ -32,6 +32,7 @@ try:
     GRAPHITI_IMPORT_ERR = None
 except Exception as exc:  # pragma: no cover
     Graphiti = None
+    OpenAIClient = object  # guard: subclass below must stay importable offline
     GRAPHITI_IMPORT_ERR = f"graphiti_core unavailable: {type(exc).__name__}: {exc}"
 
 
@@ -76,6 +77,8 @@ def _parse_time(text: str) -> datetime.datetime:
 class GraphitiAdapter(MemoryProtocol):
     name = "zep_graphiti"
     unavailable_reason = GRAPHITI_IMPORT_ERR
+    supported_pillars = ("memory",)
+    tool_surface = ("graphiti.add_episode", "graphiti.search")
 
     def __init__(self) -> None:
         super().__init__()
@@ -86,6 +89,13 @@ class GraphitiAdapter(MemoryProtocol):
         if Graphiti is None:
             raise RuntimeError(GRAPHITI_IMPORT_ERR or "graphiti unavailable")
         import redislite
+
+        self.upstream_version = package_version("graphiti-core")
+        self.official_config = {
+            "graph_driver": "FalkorDriver (embedded FalkorDB-lite)",
+            "llm": {"provider": "openai-compatible", "model": self.model},
+            "embedder": {"model": "embeddinggemma-2", "embedding_dim": 256},
+        }
 
         if not self.state_dir:
             self.state_dir = tempfile.mkdtemp(prefix="zep-graphiti-")

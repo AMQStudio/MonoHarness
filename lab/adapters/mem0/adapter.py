@@ -16,7 +16,7 @@ import tempfile
 from typing import Any, Dict, List
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from common import MemoryProtocol, run_ndjson_loop
+from common import MemoryProtocol, package_version, run_ndjson_loop
 
 try:
     from mem0 import Memory as Mem0Memory
@@ -30,6 +30,8 @@ except Exception as exc:  # pragma: no cover - verified absent offline
 class Mem0Adapter(MemoryProtocol):
     name = "mem0"
     unavailable_reason = MEM0_IMPORT_ERR
+    supported_pillars = ("memory",)
+    tool_surface = ("mem0.add", "mem0.search", "mem0.delete_all")
 
     def __init__(self) -> None:
         super().__init__()
@@ -38,6 +40,16 @@ class Mem0Adapter(MemoryProtocol):
     def configure(self) -> None:
         if Mem0Memory is None:
             raise RuntimeError(MEM0_IMPORT_ERR or "mem0 unavailable")
+        self.upstream_version = package_version("mem0ai")
+        self.official_config = {
+            "llm": {"provider": "openai", "model": self.model},
+            "embedder": {
+                "provider": "openai",
+                "model": "embeddinggemma-2",
+                "embedding_dims": 256,
+            },
+            "vector_store": {"provider": "faiss", "embedding_model_dims": 256},
+        }
         if not self.state_dir:
             self.state_dir = tempfile.mkdtemp(prefix="mem0-")
         faiss_path = os.path.join(self.state_dir, "mem0-faiss")
