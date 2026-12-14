@@ -17,7 +17,13 @@ import uuid
 from typing import List
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from common import MemoryProtocol, call_with_retry, package_version, run_ndjson_loop
+from common import (
+    MemoryProtocol,
+    call_with_retry,
+    format_turn_line,
+    package_version,
+    run_ndjson_loop,
+)
 
 try:
     from langchain_core.embeddings import Embeddings
@@ -111,12 +117,9 @@ class LangMemAdapter(MemoryProtocol):
         async def _search():
             if self.store.index_config is None:
                 items = await self.store.asearch(ns, limit=50)
-                return [str(i.value.get("text", "")) for i in items]
+                return [format_turn_line(i.value) for i in items]
             items = await self.store.asearch(ns, query=question, limit=10)
-            return [
-                f"{i.value.get('speaker', '')}: {i.value.get('text', '')}"
-                for i in items
-            ]
+            return [format_turn_line(i.value) for i in items]
 
         recalled: List[str] = asyncio.run(_search())
         return self.recalled_answer(recalled, question), recalled

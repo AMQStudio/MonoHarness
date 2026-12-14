@@ -103,13 +103,17 @@ class GraphitiAdapter(MemoryProtocol):
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
         self._db = redislite.AsyncFalkorDB(dbfilename=db_path)
         driver = FalkorDriver(falkor_db=self._db)
-        llm = ChatStructuredOpenAIClient(
-            config=LLMConfig(
-                base_url=self.proxy_url,
-                api_key=self.api_key or "unused",
-                model=self.model,
-            )
+        from graphiti_core.cross_encoder.openai_reranker_client import (
+            OpenAIRerankerClient,
         )
+
+        llm_cfg = LLMConfig(
+            base_url=self.proxy_url,
+            api_key=self.api_key or "unused",
+            model=self.model,
+        )
+        llm = ChatStructuredOpenAIClient(config=llm_cfg)
+        reranker = OpenAIRerankerClient(config=llm_cfg)
         embedder = OpenAIEmbedder(
             config=OpenAIEmbedderConfig(
                 api_key="unused",
@@ -119,7 +123,10 @@ class GraphitiAdapter(MemoryProtocol):
             )
         )
         self.graphiti = Graphiti(
-            graph_driver=driver, llm_client=llm, embedder=embedder
+            graph_driver=driver,
+            llm_client=llm,
+            embedder=embedder,
+            cross_encoder=reranker,
         )
 
         async def _indices():

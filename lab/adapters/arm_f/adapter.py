@@ -19,13 +19,13 @@ from common import (
 )
 
 
-def _metadata() -> Dict[str, Any]:
+def _metadata(model: str = "") -> Dict[str, Any]:
     # Reference control arm: no upstream SDK and no HTTP call paths.
     return build_adapter_metadata(
         adapter="arm_f",
         upstream_version="reference-full-transcript-control",
-        config={"algorithm": "arm_f_full_transcript", "version": 1},
-        model="",
+        config={"algorithm": "arm_f_full_transcript", "version": 1, "model": model},
+        model=model,
         tool_surface=["noop"],
         supported_pillars=["memory", "execution"],
         sdk_verified=True,
@@ -39,6 +39,7 @@ class ArmFFullTranscriptAdapter:
         self.sim_time = ""
         self.restart_epoch = 0
         self.sealed_mode = False
+        self.model = ""
         self.state_dir = ""
         self.ram_transcript: List[Dict[str, Any]] = []
         self.ram_cleared_on_restart = False
@@ -64,8 +65,10 @@ class ArmFFullTranscriptAdapter:
 
     def handle(self, req: Dict[str, Any]) -> Dict[str, Any]:
         op = req["op"]
+        if req.get("model"):
+            self.model = str(req["model"])
         if op in HEALTH_OPS:
-            return {"ok": True, **_metadata()}
+            return {"ok": True, **_metadata(self.model)}
         if op == "init":
             self.scenario_id = req["scenario_id"]
             self.run_seed = int(req["run_seed"])
@@ -78,7 +81,7 @@ class ArmFFullTranscriptAdapter:
                 "ok": True,
                 "adapter": "arm_f",
                 "sdk_verified": True,
-                "adapter_metadata": _metadata(),
+                "adapter_metadata": _metadata(self.model),
             }
 
         if op == "restart_epoch":

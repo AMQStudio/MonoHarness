@@ -32,6 +32,8 @@ from common import (
     MemoryProtocol,
     TransientUpstreamError,
     call_with_retry,
+    format_concise_answer_prompt,
+    format_turn_line,
     run_ndjson_loop,
 )
 
@@ -147,6 +149,104 @@ class MoltisAdapter(MemoryProtocol):
         self.data_dir = ""
         self.port = 0
         self.reset_counts: Dict[str, int] = {}
+        self._acp_proc: Optional[subprocess.Popen[str]] = None
+        self._acp_req_id = 0
+        self._acp_sessions: Dict[str, str] = {}
+
+    def _acp_env(self) -> Dict[str, str]:
+        env = dict(os.environ)
+        env["HOME"] = self.state_dir
+        env["MOLTIS_CONFIG_DIR"] = self.config_dir
+        env["MOLTIS_DATA_DIR"] = self.data_dir
+        # Strip ambient provider keys so Moltis routes strictly via custom-lab proxy.
+        for key in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+            env.pop(key, None)
+        return env
+
+    def _ensure_acp(self) -> subprocess.Popen[str]:
+        if self._acp_proc is not None and self._acp_proc.poll() is None:
+            return self._acp_proc
+        if self.binary is None:
+            raise RuntimeError("moltis adapter is not configured")
+        proc = subprocess.Popen(
+            [
+                self.binary,
+                "acp",
+                "--config-dir",
+                self.config_dir,
+                "--data-dir",
+                self.data_dir,
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            env=self._acp_env(),
+        )
+        self._acp_proc = proc
+        self._acp_sessions.clear()
+        self._acp_rpc(
+            "initialize",
+            {
+                "protocolVersion": 1,
+                "clientCapabilities": {},
+                "clientInfo": {"name": "monoharness-lab", "version": "0.1.0"},
+            },
+        )
+        return proc
+
+    def _acp_rpc(self, method: str, params: Dict[str, Any]) -> tuple[Dict[str, Any], str]:
+        proc = self._acp_proc
+        if proc is None or proc.stdin is None or proc.stdout is None:
+            raise RuntimeError("moltis acp process is not running")
+        self._acp_req_id += 1
+        req_id = self._acp_req_id
+        proc.stdin.write(
+            json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+            + "\n"
+        )
+        proc.stdin.flush()
+        chunks: List[str] = []
+        while True:
+            line = proc.stdout.readline()
+            if not line:
+                raise RuntimeError(
+                    f"moltis acp closed stdout unexpectedly (code={proc.poll()})"
+                )
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if msg.get("id") == req_id:
+                if "error" in msg and msg["error"] is not None:
+                    err_text = json.dumps(msg["error"])
+                    if any(m in err_text.lower() for m in TRANSIENT_MARKERS):
+                        raise TransientUpstreamError(f"moltis acp transient error: {err_text}")
+                    raise RuntimeError(f"moltis acp {method} error: {err_text}")
+                return msg.get("result") or {}, "".join(chunks).strip()
+            if msg.get("method") == "session/update":
+                upd = (msg.get("params") or {}).get("update") or {}
+                if upd.get("sessionUpdate") == "agent_message_chunk":
+                    content = upd.get("content") or {}
+                    if isinstance(content, dict) and isinstance(content.get("text"), str):
+                        chunks.append(content["text"])
+
+    def _get_acp_session(self, conversation_id: str) -> str:
+        key = self._session_id(conversation_id)
+        existing = self._acp_sessions.get(key)
+        if existing:
+            return existing
+        result, _ = self._acp_rpc(
+            "session/new", {"cwd": os.path.abspath(self.state_dir), "mcpServers": []}
+        )
+        sid = str(result.get("sessionId") or "")
+        if not sid:
+            raise RuntimeError(f"moltis acp session/new returned no sessionId: {result}")
+        self._acp_sessions[key] = sid
+        return sid
 
     def configure(self) -> None:
         binary = resolve_binary()
@@ -171,7 +271,7 @@ class MoltisAdapter(MemoryProtocol):
         os.makedirs(self.config_dir, exist_ok=True)
         os.makedirs(self.data_dir, exist_ok=True)
         self.port = free_loopback_port()
-        api_key = self.api_key or os.environ.get(ENV_PROXY_KEY, "")
+        api_key = self.api_key or os.environ.get(ENV_PROXY_KEY, "") or "lab-proxy-token"
         cfg_path = os.path.join(self.config_dir, "moltis.toml")
         with open(cfg_path, "w", encoding="utf-8") as fh:
             fh.write(build_moltis_config(self.model, self.proxy_url, api_key, self.port))
@@ -186,69 +286,38 @@ class MoltisAdapter(MemoryProtocol):
     def _run_agent(self, conversation_id: str, message: str) -> str:
         if self.binary is None:
             raise RuntimeError("moltis adapter is not configured")
-        cmd = [
-            self.binary,
-            "--config-dir",
-            self.config_dir,
-            "--data-dir",
-            self.data_dir,
-            "agent",
-            "--session",
-            self._session_id(conversation_id),
-            message,
-        ]
 
         def _once() -> str:
-            try:
-                proc = subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                    timeout=self.timeout_s,
-                    stdin=subprocess.DEVNULL,
-                    check=False,
-                )
-            except subprocess.TimeoutExpired as exc:
-                raise TransientUpstreamError(f"moltis agent timed out: {exc}") from exc
-            stdout = (proc.stdout or "").strip()
-            if proc.returncode != 0:
-                detail = (proc.stderr or stdout)[-500:]
-                lowered = detail.lower()
-                if any(marker in lowered for marker in TRANSIENT_MARKERS):
-                    raise TransientUpstreamError(f"moltis transient failure: {detail}")
-                raise RuntimeError(f"moltis agent failed (exit {proc.returncode}): {detail}")
-            if not stdout:
-                raise RuntimeError("moltis agent returned empty output")
-            try:
-                parsed = json.loads(stdout)
-            except json.JSONDecodeError:
-                return stdout
-            if isinstance(parsed, dict):
+            self._ensure_acp()
+            sid = self._get_acp_session(conversation_id)
+            result, streamed = self._acp_rpc(
+                "session/prompt",
+                {
+                    "sessionId": sid,
+                    "prompt": [{"type": "text", "text": message}],
+                },
+            )
+            if streamed:
+                return streamed
+            if isinstance(result, dict):
                 for key in ("text", "content", "output", "answer", "message"):
-                    value = parsed.get(key)
+                    value = result.get(key)
                     if isinstance(value, str) and value.strip():
                         return value.strip()
-            return stdout
+            raise RuntimeError(f"moltis acp session/prompt returned empty output: {result}")
 
         return call_with_retry(_once)
 
     def ingest_turns(self, conversation_id: str, turns: list) -> None:
-        transcript = "\n".join(
-            f"{t.get('speaker', 'user')}: {t.get('text', '')}" for t in turns
-        )
+        transcript = "\n".join(format_turn_line(t) for t in turns)
         prompt = (
-            "Remember this conversation in your session memory for later "
-            "questions. Do not answer yet:\n\n" + transcript
+            "Remember this conversation (including all dates/timestamps) in your session memory "
+            "for later questions. Do not answer yet:\n\n" + transcript
         )
         self._run_agent(conversation_id, prompt)
 
     def answer_question(self, conversation_id: str, question: str):
-        prompt = (
-            "Answer the question using only what you remember from this "
-            "conversation session. Be brief and factual. If your memory does "
-            f"not contain the answer, say so.\n\nQuestion: {question}\nAnswer:"
-        )
-        answer = self._run_agent(conversation_id, prompt)
+        answer = self._run_agent(conversation_id, format_concise_answer_prompt(question))
         return answer, []
 
     def reset_conversation(self, conversation_id: str) -> None:

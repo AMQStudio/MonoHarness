@@ -53,6 +53,26 @@ DEFAULT_RETRY_BASE_S = 1.0
 DEFAULT_RETRY_MAX_S = 60.0
 
 
+def format_turn_line(turn: Dict[str, Any]) -> str:
+    """Format a conversation turn preserving its virtual timestamp for temporal parity."""
+    speaker = str(turn.get("speaker", "user"))
+    text = str(turn.get("text", ""))
+    ts = str(turn.get("sim_time_rfc3339", "") or "").strip()
+    if ts:
+        return f"[{ts}] {speaker}: {text}"
+    return f"{speaker}: {text}"
+
+
+def format_concise_answer_prompt(question: str) -> str:
+    """Verbatim LoCoMo/memory concise factual QA instruction matching MonoHarness parity."""
+    return (
+        "Answer briefly, in at most a few words. "
+        "Convert relative time references to specific dates, months or years. "
+        "If the conversation does not contain the answer, reply exactly: No information available.\n\n"
+        f"Question: {question}\nAnswer:"
+    )
+
+
 @dataclass(frozen=True)
 class RetryConfig:
     """Bounded exponential-backoff policy for transient upstream failures."""
