@@ -5,7 +5,7 @@ import {
 import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { DICTS } from "../i18n";
-import { useStore } from "../store";
+import { useStore, workspaceSurfaceAvailable } from "../store";
 import type { Soul } from "../api/types";
 import { cn, displaySessionTitle } from "@/lib/utils";
 import { BrandLockup, BrandSymbol } from "./Brand";
@@ -295,6 +295,15 @@ export function Sidebar({
   const status = useStore((s) => s.status);
   const setArtifactOpen = useStore((s) => s.setArtifactOpen);
   const contributions = useStore((s) => s.contributions);
+  const plugins = useStore((s) => s.plugins);
+  // Artifacts are a workspace-plugin surface, not core chrome: the entry
+  // point shows only when the workspace plugin provides it.
+  const workspaceAvailable = workspaceSurfaceAvailable(plugins, contributions);
+  const defaultSoulId = souls.find((s) => s.is_default)?.id ?? status?.default_soul_id ?? "soul";
+  async function openConcierge() {
+    await selectSession("system:gateway", defaultSoulId);
+    setMobileOpen(false);
+  }
   const setActivePluginPanel = useStore((s) => s.setActivePluginPanel);
   const authUsername = useStore((s) => s.auth?.username);
   const logout = useStore((s) => s.logout);
@@ -425,9 +434,14 @@ export function Sidebar({
             <FooterButton label={t.searchShort} hint="Ctrl+K" onClick={() => setQuickSearchOpen(true)}>
               <Search className="size-4" />
             </FooterButton>
-            <FooterButton label={t.artifacts} onClick={() => setArtifactOpen(true)}>
-              <FolderOpen className="size-4" />
+            <FooterButton label={t.concierge} hint={t.conciergeHint} onClick={() => void openConcierge()}>
+              <Sparkles className="size-4" />
             </FooterButton>
+            {workspaceAvailable ? (
+              <FooterButton label={t.workspaceArtifacts} onClick={() => setArtifactOpen(true)}>
+                <FolderOpen className="size-4" />
+              </FooterButton>
+            ) : null}
             <FooterButton label={t.plugins} onClick={() => setSettings(true, "global", "plugins")}>
               <Puzzle className="size-4" />
             </FooterButton>

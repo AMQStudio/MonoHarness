@@ -1,7 +1,7 @@
 import { humanizePluginName } from "../kit/PluginIcon";
 import {
   mockActivity, mockApprovals, mockArtifacts, mockAuthState, mockConfig, mockConfigSchema,
-  mockContributions, mockDelegations, mockDoctor, mockLogin, mockLogout, mockMarketplace,
+  mockContributionsGrouped, mockDelegations, mockDoctor, mockHiddenPluginUi, mockLogin, mockLogout, mockMarketplace,
   mockMessages, mockPeople, mockPlugins, mockPolicy, mockPromises, mockProviders, mockRbac, mockUsage,
   mockSessions, mockSouls, mockStatus, mockStreamChat, mockUpload,
   mockRegister as mockRegisterAuth,
@@ -12,6 +12,9 @@ import type {
   ProviderInfo, ProviderModel, RbacState, ResetMode, Session, SetupStatus,
   Soul, StatusResponse, UiMessage,
 } from "./types";
+import { expandDottedPatch, flattenContributions } from "./types";
+
+export { expandDottedPatch, flattenContributions };
 
 export function isMockApi(): boolean {
   if (typeof import.meta !== "undefined" && import.meta.env?.VITE_MOCK_API === "1") return true;
@@ -42,17 +45,21 @@ const str = (v: unknown, fallback = ""): string =>
 const arr = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
 
 function normSoul(r: Raw): Soul {
+  const cfg = rec(r.config);
+  const cfgSoul = rec(cfg.soul);
+  const cfgModel = rec(cfg.model);
   return {
     id: str(r.id ?? r.soul_id),
     name: str(r.name ?? r.display_name ?? r.id ?? "Mono"),
-    instructions: str(r.instructions),
+    instructions: str(r.instructions ?? cfgSoul.instructions),
     is_default: Boolean(r.is_default ?? r.isDefault ?? r.default),
-    model: r.model ? str(r.model) : undefined,
-    effort: r.effort ? str(r.effort) : undefined,
-    bio: r.bio ? str(r.bio) : undefined,
-    avatar_url: (r.avatar_url ?? r.avatarUrl) ? str(r.avatar_url ?? r.avatarUrl) : undefined,
-    timezone: r.timezone ? str(r.timezone) : undefined,
+    model: r.model ? str(r.model) : cfgModel.model ? str(cfgModel.model) : undefined,
+    effort: r.effort ? str(r.effort) : cfgModel.reasoning_effort ? str(cfgModel.reasoning_effort) : undefined,
+    bio: r.bio ? str(r.bio) : cfgSoul.bio ? str(cfgSoul.bio) : undefined,
+    avatar_url: (r.avatar_url ?? r.avatarUrl) ? str(r.avatar_url ?? r.avatarUrl) : cfgSoul.avatar_url ? str(cfgSoul.avatar_url) : undefined,
+    timezone: r.timezone ? str(r.timezone) : cfgSoul.timezone ? str(cfgSoul.timezone) : undefined,
     created_at: r.created_at ? str(r.created_at) : undefined,
+    epoch: typeof r.epoch === "number" ? r.epoch : undefined,
   };
 }
 function normSession(r: Raw): Session {
@@ -149,6 +156,8 @@ function normPlugin(r: Raw): PluginInfo {
     status: str(r.status ?? r.state ?? "stopped"),
     enabled: r.enabled == null ? true : Boolean(r.enabled),
     config_toml: r.config_toml ? str(r.config_toml) : undefined,
+    needs: arr<string>(r.needs),
+    needs_pairing: r.needs_pairing == null ? arr<string>(r.needs).includes("pairing") : Boolean(r.needs_pairing),
   };
 }
 function normPayloadText(v: unknown): unknown {
@@ -327,18 +336,46 @@ export const api = {
   },
   async createSoul(body: { name: string; instructions?: string; bio?: string; avatar_url?: string; model?: string; effort?: string; timezone?: string }): Promise<Soul> {
     if (isMockApi()) {
-      const s: Soul = { id: body.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "soul-x", name: body.name, instructions: body.instructions ?? "", bio: body.bio, avatar_url: body.avatar_url, is_default: false, model: body.model, effort: body.effort, timezone: body.timezone };
+      const s: Soul = { id: body.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "soul-x", name: body.name, instructions: body.instructions ?? "", bio: body.bio, avatar_url: body.avatar_url, is_default: false, model: body.model, effort: body.effort, timezone: body.timezone, epoch: 1 };
       mockSouls.push(s); return s;
     }
-    return normSoul(rec(await request("/api/souls", post(body))));
+    // Canonical gateway shape: display_name at top level, profile fields in
+    // the allowlisted config_patch sections (the server also normalizes
+    // flat aliases defensively for other clients).
+    const soulPatch: Record<string, unknown> = {};
+    if (body.instructions != null) soulPatch.instructions = body.instructions;
+    if (body.timezone?.trim()) soulPatch.timezone = body.timezone;
+    const modelPatch: Record<string, unknown> = {};
+    if (body.model?.trim()) modelPatch.model = body.model;
+    if (body.effort?.trim()) modelPatch.reasoning_effort = body.effort;
+    const patchBody: Record<string, unknown> = { name: body.name, display_name: body.name };
+    if (body.bio != null) patchBody.bio = body.bio;
+    if (body.avatar_url != null) patchBody.avatar_url = body.avatar_url;
+    if (Object.keys(soulPatch).length) patchBody.config_patch = { soul: soulPatch };
+    if (Object.keys(modelPatch).length) patchBody.config_patch = { ...(rec(patchBody.config_patch)), model: modelPatch };
+    return normSoul(rec(await request("/api/souls", post(patchBody))));
   },
   async updateSoul(id: string, body: Partial<Soul>): Promise<Soul> {
     if (isMockApi()) {
       const s = mockSouls.find((x) => x.id === id);
-      if (s) Object.assign(s, body);
+      if (s) Object.assign(s, body, { epoch: (s.epoch ?? 1) + 1 });
       return s ?? normSoul({ id, ...body });
     }
-    return normSoul(rec(await request(`/api/souls/${encodeURIComponent(id)}`, { method: "PATCH", ...json(body) })));
+    // Canonical shape + optimistic-concurrency token when known. The server
+    // injects/refreshes the epoch defensively, so a stale or missing token
+    // still edits successfully instead of erroring.
+    const patchBody: Record<string, unknown> = { ...body };
+    if (body.name) patchBody.display_name = body.name;
+    const soulPatch: Record<string, unknown> = {};
+    if (body.instructions != null) soulPatch.instructions = body.instructions;
+    if (body.timezone?.trim()) soulPatch.timezone = body.timezone;
+    const modelPatch: Record<string, unknown> = {};
+    if (body.model?.trim()) modelPatch.model = body.model;
+    if (body.effort?.trim()) modelPatch.reasoning_effort = body.effort;
+    if (Object.keys(soulPatch).length) patchBody.config_patch = { soul: soulPatch };
+    if (Object.keys(modelPatch).length) patchBody.config_patch = { ...(rec(patchBody.config_patch)), model: modelPatch };
+    if (body.epoch != null) patchBody.expected_epoch = body.epoch;
+    return normSoul(rec(await request(`/api/souls/${encodeURIComponent(id)}`, { method: "PATCH", ...json(patchBody) })));
   },
   async deleteSoul(id: string): Promise<void> {
     if (isMockApi()) {
@@ -587,21 +624,26 @@ export const api = {
     return rec(await request<Raw>("/api/update/check"));
   },
 
-  async listPluginContributions(): Promise<PluginContributions> {
-    if (isMockApi()) return mockContributions;
-    const r = rec(await request<Raw>("/api/plugins/contributions"));
-    const list = (v: unknown): PluginContributions["sidebar_views"] =>
-      arr<Raw>(v).map((c) => ({
-        id: str(c.id), plugin_id: str(c.plugin_id ?? c.pluginId),
-        plugin_name: c.plugin_name ? str(c.plugin_name) : undefined,
-        title: str(c.title ?? c.id), entry: c.entry ? str(c.entry) : undefined,
-        icon: c.icon ? str(c.icon) : undefined,
-      }));
-    return {
-      sidebar_views: list(r.sidebar_views), right_panels: list(r.right_panels),
-      status_bar: list(r.status_bar), settings_sections: list(r.settings_sections),
-      commands: list(r.commands),
-    };
+  async listPluginContributions(all = false): Promise<PluginContributions> {
+    if (isMockApi()) return flattenContributions(mockContributionsGrouped as unknown as Raw);
+    // Server returns grouped per-plugin rows; flattenContributions stamps
+    // plugin_id/plugin_name per item (the flat read was the live bug).
+    const path = all ? "/api/plugins/contributions?visibility=all" : "/api/plugins/contributions";
+    return flattenContributions(rec(await request<Raw>(path)));
+  },
+  async getPluginUiVisibility(): Promise<string[]> {
+    if (isMockApi()) return [...mockHiddenPluginUi];
+    const r = rec(await request<Raw>("/api/plugins/ui-visibility"));
+    return arr<string>(r.hidden);
+  },
+  async setPluginUiVisibility(hidden: string[]): Promise<string[]> {
+    if (isMockApi()) {
+      mockHiddenPluginUi.length = 0;
+      mockHiddenPluginUi.push(...hidden);
+      return [...mockHiddenPluginUi];
+    }
+    const r = rec(await request<Raw>("/api/plugins/ui-visibility", { method: "PUT", ...json({ hidden }) }));
+    return arr<string>(r.hidden);
   },
   async pluginUiInvoke(pluginId: string, capability: string, payload: unknown): Promise<unknown> {
     if (isMockApi()) return { ok: true, capability, payload };
@@ -614,9 +656,20 @@ export const api = {
     return (rec(r.config).id ? rec(r.config) : r) as Record<string, unknown>;
   },
   async patchConfig(patch: Record<string, unknown>, soulId?: string): Promise<Record<string, unknown>> {
-    if (isMockApi()) { Object.assign(mockConfig, patch); return { ...mockConfig }; }
+    // Expand flat dotted keys ("valve.mode") to nested sections — the only
+    // shape both the global TOML merge and the soul allowlist accept.
+    const expanded = expandDottedPatch(patch);
+    if (isMockApi()) {
+      for (const [k, v] of Object.entries(expanded)) {
+        const cur = rec(mockConfig[k]);
+        mockConfig[k] = v && typeof v === "object" && !Array.isArray(v) && Object.keys(cur).length > 0
+          ? { ...cur, ...(v as Raw) }
+          : v;
+      }
+      return { ...mockConfig };
+    }
     const q = soulId ? `?soul_id=${encodeURIComponent(soulId)}` : "";
-    const r = rec(await request<Raw>(`/api/config${q}`, { method: "PATCH", ...json(patch) }));
+    const r = rec(await request<Raw>(`/api/config${q}`, { method: "PATCH", ...json(expanded) }));
     return rec(r.config) as Record<string, unknown>;
   },
 

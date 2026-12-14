@@ -2,9 +2,9 @@ import { Puzzle } from "lucide-react";
 import { useState } from "react";
 import { cn } from "@/lib/utils";
 
+// Acronym styling only — brand/product display names come from the plugin
+// manifest/catalog (server-resolved), never a client-side brand map.
 const WORD_OVERRIDES: Record<string, string> = {
-  whatsapp: "WhatsApp",
-  telegram: "Telegram",
   mcp: "MCP",
   ros2: "ROS2",
   a2a: "A2A",
