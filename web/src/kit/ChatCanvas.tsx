@@ -461,13 +461,6 @@ function ComposerInputArea({
   return (
     <div
       className="relative flex items-end gap-1"
-      onKeyDown={(e) => {
-        if (e.key === "Escape") setOpenPopover(null);
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "u") {
-          e.preventDefault();
-          fileInputRef.current?.click();
-        }
-      }}
     >
       <AnimatePresence initial={false}>
         {open && items.length > 0 ? (
@@ -592,6 +585,19 @@ function ComposerInputArea({
         onChange={(e) => setCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
         onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
         onKeyDown={(e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "u") {
+            e.preventDefault();
+            fileInputRef.current?.click();
+            return;
+          }
+          if (e.key === "Escape") {
+            setOpenPopover(null);
+            if (!open || items.length === 0) return;
+            e.preventDefault();
+            e.stopPropagation();
+            setDismissedKey(triggerKey);
+            return;
+          }
           if (!open || items.length === 0) return;
           if (e.key === "ArrowDown") {
             e.preventDefault();
@@ -603,10 +609,6 @@ function ComposerInputArea({
             e.preventDefault();
             e.stopPropagation();
             selectItem(items[safeIdx]);
-          } else if (e.key === "Escape") {
-            e.preventDefault();
-            e.stopPropagation();
-            setDismissedKey(triggerKey);
           }
         }}
         className="max-h-40 min-w-0 flex-1 resize-none bg-transparent px-1 py-2 text-[15px] text-fg placeholder:text-mutedfg outline-none"
