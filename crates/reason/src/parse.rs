@@ -11,8 +11,8 @@ use core::fmt;
 use monoharness_core::Input;
 use monoharness_protocol::schema::generate_json_schema;
 use monoharness_protocol::{
-    CURRENT_PROTOCOL_VERSION, ClassificationVerdict, ConsolidateOutput, EventId, ProtocolVersion,
-    ThoughtAct, ThoughtBatch, check_version,
+    CURRENT_PROTOCOL_VERSION, ClassificationVerdict, ConsolidateOutput, EventId, OpaquePayload,
+    ProtocolVersion, ThoughtAct, ThoughtBatch, check_version,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -144,6 +144,13 @@ impl ParseOptions {
     }
 }
 
+/// Payload key carrying the agent-written natural-language permission question
+/// (`human_prompt`) on JSON-object action payloads. The wire protocol is frozen, so an
+/// `act`'s optional top-level `human_prompt` is folded into its payload under this key at
+/// parse time; Core copies payloads verbatim into held actions and the gateway surface
+/// extracts the prompt for the approvals UI.
+pub const HUMAN_PROMPT_PAYLOAD_KEY: &str = "human_prompt";
+
 /// Decoded output of a reasoning or consolidation model call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ParsedModelActs {
@@ -214,6 +221,7 @@ fn normalize_anyof_schema(val: &mut Value) {
 fn tighten_thought_batch_constraints(val: &mut Value) {
     match val {
         Value::Object(map) => {
+            let mut is_act_variant = false;
             if let Some(Value::Object(props)) = map.get_mut("properties") {
                 if let Some(Value::Object(mot)) = props.get_mut("motivation") {
                     mot.insert("minimum".to_owned(), Value::from(1));
@@ -226,7 +234,7 @@ fn tighten_thought_batch_constraints(val: &mut Value) {
                 if let Some(Value::Object(cap)) = props.get_mut("capability_id") {
                     cap.insert("minLength".to_owned(), Value::from(1));
                 }
-                let is_act_variant = props.get("act").is_some_and(|act_prop| {
+                is_act_variant = props.get("act").is_some_and(|act_prop| {
                     act_prop.get("const").and_then(Value::as_str) == Some("act")
                         || act_prop
                             .get("enum")
@@ -255,7 +263,22 @@ fn tighten_thought_batch_constraints(val: &mut Value) {
                             }),
                         );
                     }
+                    props.insert(
+                        HUMAN_PROMPT_PAYLOAD_KEY.to_owned(),
+                        serde_json::json!({
+                            "anyOf": [{ "type": "string" }, { "type": "null" }]
+                        }),
+                    );
                 }
+            }
+            if is_act_variant
+                && let Some(Value::Array(required)) = map.get_mut("required")
+                && !required
+                    .iter()
+                    .any(|v| v.as_str() == Some(HUMAN_PROMPT_PAYLOAD_KEY))
+            {
+                required.push(Value::String(HUMAN_PROMPT_PAYLOAD_KEY.to_owned()));
+                required.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
             }
             for child in map.values_mut() {
                 tighten_thought_batch_constraints(child);
@@ -473,6 +496,7 @@ fn parse_single_act(
                 "used_ids",
                 "expected",
                 "domain",
+                "human_prompt",
             ],
             &[
                 "act",
@@ -484,7 +508,7 @@ fn parse_single_act(
                 "confidence_0_20",
                 "used_ids",
             ],
-            &["expected", "domain"],
+            &["expected", "domain", "human_prompt"],
         ),
         "expect" => (
             &[
@@ -626,12 +650,31 @@ fn parse_single_act(
                 )?;
             }
             check_opt_string(obj, &prefix, "domain", idx, act_kind)?;
+            check_opt_string(obj, &prefix, "human_prompt", idx, act_kind)?;
+            let human_prompt = obj
+                .get("human_prompt")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|prompt| !prompt.is_empty())
+                .map(ToOwned::to_owned);
+            if let Some(norm_obj) = normalized_val.as_object_mut() {
+                norm_obj.remove(HUMAN_PROMPT_PAYLOAD_KEY);
+            }
             let mut act: ThoughtAct = serde_json::from_value(normalized_val).map_err(|err| {
                 FailedWake::new(&prefix, format!("failed to decode act: {err}"))
                     .with_act(idx, Some(act_kind.to_owned()))
             })?;
-            if let ThoughtAct::Act { places, people, .. } = &mut act {
+            if let ThoughtAct::Act {
+                places,
+                people,
+                payload,
+                ..
+            } = &mut act
+            {
                 people.retain(|person| !places.iter().any(|pl| pl.as_str() == person.as_str()));
+                if let Some(prompt) = &human_prompt {
+                    embed_human_prompt(payload, prompt);
+                }
             }
             act.validate().map_err(|err| {
                 FailedWake::new(format!("{prefix}.act"), err.to_string())
@@ -730,6 +773,30 @@ fn parse_single_act(
             Ok((ThoughtAct::Consolidate { output }, None))
         }
         _ => unreachable!(),
+    }
+}
+
+/// Folds `prompt` into a JSON-object payload under [`HUMAN_PROMPT_PAYLOAD_KEY`] so it
+/// survives Core and Valve untouched until the gateway approvals surface reads it back.
+/// Non-JSON payloads (e.g. plain chat reply text) are left byte-identical: embedding there
+/// would corrupt the user-visible text, and such communicative acts are not approval-gated
+/// tool calls.
+fn embed_human_prompt(payload: &mut OpaquePayload, prompt: &str) {
+    let Ok(text) = std::str::from_utf8(payload.as_bytes()) else {
+        return;
+    };
+    let Ok(mut value) = serde_json::from_str::<Value>(text) else {
+        return;
+    };
+    let Some(obj) = value.as_object_mut() else {
+        return;
+    };
+    obj.insert(
+        HUMAN_PROMPT_PAYLOAD_KEY.to_owned(),
+        Value::String(prompt.to_owned()),
+    );
+    if let Ok(bytes) = serde_json::to_vec(&value) {
+        *payload = OpaquePayload::from_bytes(bytes);
     }
 }
 

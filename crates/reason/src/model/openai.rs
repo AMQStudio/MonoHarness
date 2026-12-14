@@ -1064,7 +1064,8 @@ Do NOT add any other top-level keys (never put \"motivation\", \"thought\", or \
 Every item in \"acts\" must be one of these exact objects with NO extra or unknown keys:\n\
 1) Reply or invoke a capability:\n\
 {\"act\":\"act\",\"capability_id\":\"chat.speak\",\"places\":[\"<trigger_place_id>\"],\"people\":[],\"payload\":\"<reply text>\",\"motivation\":4,\"confidence_0_20\":16,\"used_ids\":[]}\n\
-Allowed keys ONLY for \"act\":\"act\": act, capability_id, places (non-empty string array), people (actor id array, never place ids), payload (string), motivation (int 1..5), confidence_0_20 (int 0..20), used_ids (int array), optional: expected, domain.\n\
+Allowed keys ONLY for \"act\":\"act\": act, capability_id, places (non-empty string array), people (actor id array, never place ids), payload (string), motivation (int 1..5), confidence_0_20 (int 0..20), used_ids (int array), optional: expected, domain, human_prompt (string or null).\n\
+Whenever you emit an \"act\" action, ALWAYS include \"human_prompt\": ONE short, polite permission question written naturally in the same language as the user's conversation (e.g. \"May I save these notes to notes.md?\") describing what you are about to do; never put capability IDs, hashes, or other technical identifiers in it. Set it null only when there is genuinely nothing to ask permission for.\n\
 2) Internal thought / stay silent:\n\
 {\"act\":\"think\",\"thought\":\"<text>\",\"motivation\":2,\"confidence_0_20\":14,\"used_ids\":[]}\n\
 Allowed keys ONLY for \"act\":\"think\": act, thought, motivation (int 1..5), confidence_0_20 (int 0..20), used_ids (int array), optional: importance, basis, value, cost, domain.\n\
