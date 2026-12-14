@@ -1,0 +1,74 @@
+/**
+ * Mono UI kit barrel — reusable boundary for MonoHarness and future
+ * consumers (e.g. MonoSaaS). Kit components talk to the backend only
+ * through the injected MonoApiClient (see MonoClientProvider); the app
+ * shell (src/App.tsx, src/main.tsx) wires the real client + composition.
+ */
+export { MonoClientProvider, useMonoApi } from "./MonoClientProvider";
+export {
+  getMonoApiClient, setMonoApiClient, defaultApiClient,
+  type MonoApiClient,
+} from "./client";
+
+export { Sidebar, NewBotModal, EditBotModal } from "./MultiBotSidebar";
+export { Chat } from "./ChatCanvas";
+export { ArtifactSplitPane } from "./ArtifactSplitPane";
+export { ScopedSettings } from "./ScopedSettings";
+export { ApprovalsDrawer, DelegationsDrawer } from "./Drawers";
+export { SetupWizard } from "./SetupWizard";
+export { QuickSearch } from "./QuickSearch";
+export { AuthGate } from "./AuthGate";
+export { ThinkingTimeline, MessageToolbar, SourcePills, ContinuumLoader, sourceDomains, relativeTimeLabel } from "./ThinkingTimeline";
+export { PluginWebviewHost } from "./PluginWebviewHost";
+export { BotAvatar, resizeAvatar } from "./BotAvatar";
+export { LightbulbGuide } from "./settings/Lightbulb";
+export { SchemaForm, fuzzyScore } from "./settings/SchemaForm";
+export { RbacMatrix } from "./settings/RbacMatrix";
+export { RuntimeHub } from "./settings/RuntimeHub";
+export { ResetModal } from "./settings/ResetModal";
+export { Toasts } from "./Toasts";
+export { Modal } from "./Modal";
+export { BrandLockup, BrandSymbol, BrandSymbolForTheme, useIsDark } from "./Brand";
+
+export { Button, buttonVariants, type ButtonProps } from "./ui/button";
+export { Input } from "./ui/input";
+export { Textarea } from "./ui/textarea";
+export { Separator } from "./ui/separator";
+export { Skeleton } from "./ui/skeleton";
+
+export { MarkdownText } from "./assistant-ui/markdown-text";
+
+export { BRAND, BRAND_ASSETS, BRAND_RULES, GOLDEN } from "./tokens";
+export { MOTION, springSoft, springSnappy, easeCalm } from "./motion";
+
+export { en, id, DICTS, resolveLocaleSetting, detectLocale, type Dictionary } from "../i18n";
+export {
+  GREETINGS, bucketForHour, greetingForDate, resolveLocale,
+  type GreetingBucket, type UiLocaleResolved,
+} from "../lib/greetings";
+
+export type {
+  Approval, Artifact, ArtifactVersion, AttachmentInfo, AuthResult, AuthState, ChatEvent,
+  ConfigSchema, Delegation, GlobalEvent, LocaleSetting, MarketplaceEntry,
+  PluginContribution, PluginContributions, PluginInfo, ProviderInfo, ProviderModel,
+  RbacState, ResetMode, ResolvedLocale, Session, SettingDescriptor, SetupStatus,
+  Soul, StatusResponse, ThemeSetting, ToolCallInfo, UiMessage,
+} from "../api/types";
+export { GLOBAL_SETTINGS_TABS, BOT_SETTINGS_TABS } from "../store";
+
+import type { SettingsTab } from "../store";
+import type { ReactNode } from "react";
+
+/** Lightweight composition surface for consumers rendering a subset. */
+export interface MonoKitComposition {
+  visibleSettingsTabs?: SettingsTab[];
+  sidebarHeaderActionsSlot?: ReactNode;
+  sidebarFooterSlot?: ReactNode;
+  settingsHeaderSlot?: ReactNode;
+  /** Hide the first-run setup wizard (consumer owns onboarding). */
+  hideSetupWizard?: boolean;
+  /** Hide the built-in local owner auth gate (consumer owns auth). */
+  hideAuthGate?: boolean;
+}
+
+export type { SettingsTab };
