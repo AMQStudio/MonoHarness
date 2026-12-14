@@ -36,6 +36,124 @@ use crate::routes::{admin_err, err_json, ok_json};
 const PLUGIN_UI_CSP: &str =
     "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'";
 
+/// Contribution surfaces a user can hide/show independently (hide ≠ disable:
+/// the plugin's tools keep running; only its menus disappear).
+const UI_SURFACES: [&str; 5] = [
+    "sidebar_views",
+    "right_panels",
+    "status_bar",
+    "settings_sections",
+    "commands",
+];
+
+/// Visibility preference key for one contribution.
+fn visibility_key(plugin_id: &str, surface: &str, contribution_id: &str) -> String {
+    format!("{plugin_id}:{surface}:{contribution_id}")
+}
+
+fn hidden_file(data_dir: &std::path::Path) -> PathBuf {
+    data_dir.join("web_plugin_ui.json")
+}
+
+/// Loads persisted hidden contribution keys (empty when absent/corrupt).
+#[must_use]
+pub fn load_hidden_keys(data_dir: &std::path::Path) -> Vec<String> {
+    let Ok(raw) = std::fs::read_to_string(hidden_file(data_dir)) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Value>(&raw)
+        .ok()
+        .and_then(|v| v.get("hidden").and_then(Value::as_array).cloned())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Persists hidden contribution keys atomically (tmp + rename). Blocking
+/// fs — call only from `spawn_blocking` or sync construction paths.
+fn persist_hidden_keys(data_dir: &std::path::Path, hidden: &[String]) -> std::io::Result<()> {
+    let tmp = data_dir.join("web_plugin_ui.json.tmp");
+    std::fs::write(&tmp, json!({ "hidden": hidden }).to_string())?;
+    std::fs::rename(&tmp, hidden_file(data_dir))
+}
+
+fn hidden_set(state: &AppState) -> std::collections::HashSet<String> {
+    state
+        .plugin_ui_hidden
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .cloned()
+        .collect()
+}
+
+/// `GET /api/plugins/ui-visibility`: hidden contribution keys.
+pub async fn ui_visibility_get_handler(State(state): State<AppState>) -> Response {
+    let hidden = state
+        .plugin_ui_hidden
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    ok_json(json!({ "hidden": hidden }))
+}
+
+/// `PUT /api/plugins/ui-visibility` `{hidden: ["<plugin>:<surface>:<id>"]}`:
+/// replaces the hidden set and persists it. Entries are validated to the
+/// `plugin:surface:id` shape with a known surface.
+pub async fn ui_visibility_put_handler(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Response {
+    let Some(items) = body.get("hidden").and_then(Value::as_array) else {
+        return err_json(StatusCode::BAD_REQUEST, "missing_hidden_array");
+    };
+    if items.len() > 512 {
+        return err_json(StatusCode::BAD_REQUEST, "too_many_hidden_entries");
+    }
+    let mut keys: Vec<String> = Vec::new();
+    for item in items {
+        let Some(key) = item.as_str() else {
+            return err_json(StatusCode::BAD_REQUEST, "invalid_hidden_entry");
+        };
+        let valid = key.len() <= 256
+            && UI_SURFACES.iter().any(|surface| {
+                let prefix = format!(":{surface}:");
+                key.contains(&prefix)
+            });
+        if !valid {
+            return err_json(
+                StatusCode::BAD_REQUEST,
+                &format!("invalid_hidden_key:{key}"),
+            );
+        }
+        if !keys.contains(&key.to_owned()) {
+            keys.push(key.to_owned());
+        }
+    }
+    *state
+        .plugin_ui_hidden
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = keys.clone();
+    let data_dir = state.data_dir.clone();
+    let persist_keys = keys.clone();
+    let persisted =
+        tokio::task::spawn_blocking(move || persist_hidden_keys(&data_dir, &persist_keys))
+            .await
+            .is_ok_and(|r| r.is_ok());
+    if !persisted {
+        return err_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "visibility_persist_failed",
+        );
+    }
+    ok_json(json!({ "hidden": keys, "ok": true }))
+}
+
 fn valid_plugin_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
@@ -165,9 +283,37 @@ fn plugin_known(state: &AppState, plugin_id: &str) -> Option<String> {
         .map(|(_, name)| name)
 }
 
+/// Drops hidden contributions (visibility preference) from one plugin's
+/// grouped row — the single server choke point for the hide/show toggler.
+fn filter_hidden(grouped: &mut Value, plugin_id: &str, hidden: &std::collections::HashSet<String>) {
+    if hidden.is_empty() {
+        return;
+    }
+    for surface in UI_SURFACES {
+        if let Some(items) = grouped.get_mut(surface).and_then(Value::as_array_mut) {
+            items.retain(|item| {
+                let id = item.get("id").and_then(Value::as_str).unwrap_or("");
+                !hidden.contains(&visibility_key(plugin_id, surface, id))
+            });
+        }
+    }
+}
+
 /// `GET /api/plugins/contributions`: UI surface declared by every enabled
-/// plugin with a valid `[ui]` manifest section.
-pub async fn contributions_handler(State(state): State<AppState>) -> Response {
+/// plugin with a valid `[ui]` manifest section, minus the contributions
+/// the user hid via the plugin menu toggler. `?visibility=all` returns the
+/// unfiltered declarations (used by the hide/show toggler itself, which
+/// must be able to list — and un-hide — hidden menus).
+pub async fn contributions_handler(
+    State(state): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<Value>,
+) -> Response {
+    let show_all = q.get("visibility").and_then(Value::as_str) == Some("all");
+    let hidden = if show_all {
+        std::collections::HashSet::new()
+    } else {
+        hidden_set(&state)
+    };
     let mut contributions = Vec::new();
     for (plugin_id, plugin_name) in enabled_plugins(&state) {
         let Some(dir) = resolve_plugin_dir(&state, &plugin_id) else {
@@ -176,7 +322,7 @@ pub async fn contributions_handler(State(state): State<AppState>) -> Response {
         let Some(c) = load_plugin_ui_contributions(&dir) else {
             continue;
         };
-        contributions.push(json!({
+        let mut grouped = json!({
             "plugin_id": plugin_id,
             "plugin_name": plugin_name,
             "sidebar_views": c.sidebar_views,
@@ -184,7 +330,9 @@ pub async fn contributions_handler(State(state): State<AppState>) -> Response {
             "status_bar": c.status_bar,
             "settings_sections": c.settings_sections,
             "commands": c.commands,
-        }));
+        });
+        filter_hidden(&mut grouped, &plugin_id, &hidden);
+        contributions.push(grouped);
     }
     ok_json(json!({ "contributions": contributions }))
 }
@@ -490,4 +638,41 @@ pub fn canonical_ui_root(state: &AppState, plugin_id: &str) -> Option<PathBuf> {
         return None;
     }
     resolve_plugin_dir(state, plugin_id).and_then(|dir| dir.join("ui").canonicalize().ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_hidden_drops_only_named_contribution() {
+        let mut grouped = json!({
+            "plugin_id": "plugin-workspace",
+            "sidebar_views": [{"id": "ws-explorer"}, {"id": "ws-other"}],
+            "right_panels": [{"id": "ws-preview"}],
+            "status_bar": [],
+            "settings_sections": [],
+            "commands": [{"id": "ws-search"}],
+        });
+        let hidden: std::collections::HashSet<String> = [
+            visibility_key("plugin-workspace", "sidebar_views", "ws-explorer"),
+            visibility_key("plugin-workspace", "commands", "ws-search"),
+            // A different plugin's key must not affect this plugin's rows.
+            visibility_key("other", "right_panels", "ws-preview"),
+        ]
+        .into_iter()
+        .collect();
+        filter_hidden(&mut grouped, "plugin-workspace", &hidden);
+        assert_eq!(
+            grouped["sidebar_views"],
+            json!([{"id": "ws-other"}]),
+            "{grouped}"
+        );
+        assert_eq!(
+            grouped["right_panels"],
+            json!([{"id": "ws-preview"}]),
+            "{grouped}"
+        );
+        assert_eq!(grouped["commands"], json!([]), "{grouped}");
+    }
 }

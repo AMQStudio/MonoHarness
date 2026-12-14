@@ -22,6 +22,8 @@ export interface Soul {
   effort?: string;
   timezone?: string;
   created_at?: string;
+  /** Registry optimistic-concurrency epoch (`souls.update` token). */
+  epoch?: number;
 }
 
 /** Built-in local owner auth (`GET /api/auth/state`). */
@@ -147,6 +149,86 @@ export interface PluginContributions {
   commands: PluginContribution[];
 }
 
+export type ContributionSurface = keyof PluginContributions;
+
+/** Visibility-preference key for one contribution (hide/show toggler). */
+export function contributionVisibilityKey(pluginId: string, surface: ContributionSurface, contributionId: string): string {
+  return `${pluginId}:${surface}:${contributionId}`;
+}
+
+type RawRecord = Record<string, unknown>;
+const asRec = (v: unknown): RawRecord => (v && typeof v === "object" ? (v as RawRecord) : {});
+const asStr = (v: unknown, fallback = ""): string =>
+  typeof v === "string" ? v : v == null ? fallback : String(v);
+const asArr = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
+
+/**
+ * Flattens the server's grouped plugin-contributions payload
+ * (`{contributions: [{plugin_id, plugin_name, sidebar_views, ...}]}` —
+ * the exact `GET /api/plugins/contributions` shape) into per-surface
+ * lists, stamping `plugin_id`/`plugin_name` onto every item. Also accepts
+ * the legacy flat top-level shape. This is the one place the grouped →
+ * flat contract lives; both the live client and the mock use it.
+ */
+export function flattenContributions(r: RawRecord): PluginContributions {
+  const surfaces: ContributionSurface[] = ["sidebar_views", "right_panels", "status_bar", "settings_sections", "commands"];
+  const out: PluginContributions = { sidebar_views: [], right_panels: [], status_bar: [], settings_sections: [], commands: [] };
+  const stamp = (surface: ContributionSurface, items: unknown, pluginId: string, pluginName?: string) => {
+    for (const c of asArr<RawRecord>(items)) {
+      out[surface].push({
+        id: asStr(c.id),
+        plugin_id: asStr(c.plugin_id ?? c.pluginId ?? pluginId),
+        plugin_name: pluginName ? asStr(pluginName) : c.plugin_name ? asStr(c.plugin_name) : undefined,
+        title: asStr(c.title ?? c.id),
+        entry: c.entry ? asStr(c.entry) : undefined,
+        icon: c.icon ? asStr(c.icon) : undefined,
+      });
+    }
+  };
+  const groups = asArr<RawRecord>(r.contributions);
+  if (groups.length > 0) {
+    for (const g of groups) {
+      const pluginId = asStr(g.plugin_id ?? g.pluginId);
+      const pluginName = g.plugin_name ? asStr(g.plugin_name) : undefined;
+      for (const surface of surfaces) stamp(surface, g[surface], pluginId, pluginName);
+    }
+  } else {
+    for (const surface of surfaces) stamp(surface, r[surface], "");
+  }
+  return out;
+}
+
+/**
+ * Expands flat dotted config keys (`"valve.mode"`) into nested sections
+ * (`{valve: {mode: ...}}`). The gateway merges nested TOML sections and
+ * the soul allowlist only accepts nested shapes; flat dotted keys were
+ * the root cause of the approval-preset HTTP 400s. Non-dotted keys and
+ * already-nested values pass through unchanged.
+ */
+export function expandDottedPatch(patch: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(patch)) {
+    if (!key.includes(".")) {
+      const existing = asRec(out[key]);
+      if (value && typeof value === "object" && !Array.isArray(value) && Object.keys(existing).length > 0) {
+        out[key] = { ...existing, ...(value as RawRecord) };
+      } else if (out[key] === undefined) {
+        out[key] = value;
+      }
+      continue;
+    }
+    const parts = key.split(".");
+    let node: RawRecord = out;
+    for (const part of parts.slice(0, -1)) {
+      const next = asRec(node[part]);
+      node[part] = next;
+      node = next;
+    }
+    node[parts[parts.length - 1]] = value;
+  }
+  return out;
+}
+
 export type ResetMode = "soft" | "hard";
 
 export interface ArtifactVersion {
@@ -193,6 +275,10 @@ export interface PluginInfo {
   status: string; // running | stopped | error | ...
   enabled: boolean;
   config_toml?: string;
+  /** Supervisor readiness needs (e.g. `"pairing"`, `"secret:<NAME>"`). */
+  needs?: string[];
+  /** True when the plugin declares a pairing need — drives the generic pairing UI. */
+  needs_pairing?: boolean;
 }
 
 export interface MarketplaceEntry {
