@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -166,23 +167,45 @@ def _plot_pareto(pareto_points: list[dict[str, Any]], out_dir: str, manifest: di
     _save(fig, out_dir, "pareto_frontier.png", manifest, "pareto_frontier")
 
 
+def _is_private_temp_subdir(resolved: Path, temp_root: Path) -> bool:
+    try:
+        rel = resolved.relative_to(temp_root)
+    except ValueError:
+        return False
+    if not rel.parts:
+        return False
+    getuid = getattr(os, "getuid", None)
+    if getuid is None:
+        return False
+    top = temp_root / rel.parts[0]
+    try:
+        st = top.stat()
+    except OSError:
+        return False
+    return st.st_uid == getuid() and (st.st_mode & 0o077) == 0
+
+
 def _resolve_safe_charts_dir(raw: str) -> str:
-    if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
+    if not isinstance(raw, str) or not raw.strip() or chr(0) in raw:
         raise ValueError("invalid charts_dir")
     p = Path(raw)
     if ".." in p.parts:
-        raise ValueError(f"path traversal not allowed in charts_dir: {raw}")
-    resolved = p.resolve()
-    allowed_roots = (Path.cwd().resolve(), Path("/tmp").resolve())
-    if not any(resolved == r or r in resolved.parents for r in allowed_roots):
-        raise ValueError(f"charts_dir outside allowed roots: {resolved}")
-    return str(resolved)
+        raise ValueError("invalid charts_dir")
+    resolved = Path(os.path.realpath(raw))
+    repo_root = Path(__file__).resolve().parents[3]
+    allowed_roots = (Path.cwd().resolve(), repo_root)
+    if any(resolved == r or resolved.is_relative_to(r) for r in allowed_roots):
+        return str(resolved)
+    temp_root = Path(os.path.realpath(tempfile.gettempdir()))
+    if _is_private_temp_subdir(resolved, temp_root):
+        return str(resolved)
+    raise ValueError("invalid charts_dir")
 
 
 def main() -> None:
     payload = json.load(sys.stdin)
     out_dir = _resolve_safe_charts_dir(payload["charts_dir"])
-    os.makedirs(out_dir, exist_ok=True)
+    os.makedirs(out_dir, mode=0o700, exist_ok=True)
     manifest: dict[str, str] = {}
     _plot_domain_bars(payload.get("domain_rows", []), out_dir, manifest)
     _plot_categories(payload.get("category_rows", []), out_dir, manifest)
