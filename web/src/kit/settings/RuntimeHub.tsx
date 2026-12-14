@@ -49,7 +49,35 @@ function friendlyCheckTitle(name: string, t: ReturnType<typeof useT>): string {
 }
 
 function friendlyDetail(detail: string): string {
-  return detail.replace(/(\d+) soul\(s\) registered/gi, (_m, n: string) => (Number(n) === 1 ? "1 assistant active" : `${n} assistants active`));
+  // Linear scan instead of /(\d+) soul\(s\) registered/gi, whose digit run can
+  // backtrack super-linearly on crafted detail strings (S8786).
+  const needle = " soul(s) registered";
+  const lower = detail.toLowerCase();
+  let result = "";
+  let cursor = 0;
+  let searchFrom = 0;
+  let idx = lower.indexOf(needle, searchFrom);
+  while (idx !== -1) {
+    let digitStart = idx;
+    while (
+      digitStart > cursor &&
+      detail.charCodeAt(digitStart - 1) >= 48 &&
+      detail.charCodeAt(digitStart - 1) <= 57
+    ) {
+      digitStart -= 1;
+    }
+    if (digitStart === idx) {
+      searchFrom = idx + 1;
+    } else {
+      const n = detail.slice(digitStart, idx);
+      result += detail.slice(cursor, digitStart);
+      result += Number(n) === 1 ? "1 assistant active" : `${n} assistants active`;
+      cursor = idx + needle.length;
+      searchFrom = cursor;
+    }
+    idx = lower.indexOf(needle, searchFrom);
+  }
+  return result + detail.slice(cursor);
 }
 
 function formatCostUsd(cost: unknown): string {

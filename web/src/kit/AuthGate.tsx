@@ -76,7 +76,7 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated?: () => void }) 
               name="username"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              autoComplete={isRegister ? "username" : "username"}
+              autoComplete="username"
               autoFocus
               required
               data-testid="auth-username"
