@@ -9,7 +9,7 @@ import { Input } from "./ui/input";
 import { cn, displaySessionTitle } from "@/lib/utils";
 
 interface PaletteEntry {
-  section: "chats" | "settings" | "commands" | "plugins";
+  section: "chats" | "assistants" | "settings" | "commands" | "plugins";
   label: string;
   sub: string;
   run: () => void;
@@ -77,17 +77,23 @@ export function QuickSearch() {
     };
 
     for (const soul of souls) {
-      push({ section: "chats", label: soul.name, sub: t.botName, run: () => { void selectSoul(soul.id); close(); } });
+      push({ section: "assistants", label: soul.name, sub: t.botName, run: () => { void selectSoul(soul.id); close(); } });
       for (const s of sessionsBySoul[soul.id] ?? []) {
         push({ section: "chats", label: displaySessionTitle(s, t.newChat), sub: soul.name, run: () => { void selectSession(s.place, soul.id); close(); } });
       }
     }
 
+    const labelCounts = new Map<string, number>();
+    for (const d of schemaRows) labelCounts.set(d.label, (labelCounts.get(d.label) ?? 0) + 1);
     for (const d of schemaRows) {
+      if (!query.trim()) continue;
       const target = tabForSection(d.section);
+      const purposeMatch = d.key.match(/purposes\.([a-z0-9_-]+)/i);
+      const prefix = purposeMatch ? purposeMatch[1] : (labelCounts.get(d.label) ?? 0) > 1 ? d.subsection : "";
+      const label = prefix ? `${prefix.charAt(0).toUpperCase()}${prefix.slice(1)} · ${d.label}` : d.label;
       push({
         section: "settings",
-        label: d.label,
+        label,
         sub: `${t.settings} · ${d.subsection}`,
         run: () => {
           setSettingsQuery(d.label);
@@ -122,7 +128,7 @@ export function QuickSearch() {
       });
     }
 
-    const order = { chats: 0, settings: 1, commands: 2, plugins: 3 } as const;
+    const order = { commands: 0, assistants: 1, chats: 2, settings: 3, plugins: 4 } as const;
     return out
       .sort((a, b) => order[a.section] - order[b.section] || (((b as PaletteEntry & { score?: number }).score ?? 0) - ((a as PaletteEntry & { score?: number }).score ?? 0)))
       .slice(0, 40);
@@ -131,9 +137,10 @@ export function QuickSearch() {
     setTheme, setSetupWizardOpen, logout, setActivePluginPanel, setOpen, api, toast]);
 
   const sectionLabel: Record<PaletteEntry["section"], string> = {
-    chats: t.paletteChats,
-    settings: t.paletteSettings,
     commands: t.paletteCommands,
+    assistants: t.paletteAssistants,
+    chats: t.paletteRecentChats,
+    settings: t.paletteSettings,
     plugins: t.palettePlugins,
   };
 
@@ -161,7 +168,7 @@ export function QuickSearch() {
           {entries.length === 0 ? (
             <p className="px-2 py-3 text-sm text-mutedfg">{t.noResults}</p>
           ) : (
-            (["chats", "settings", "commands", "plugins"] as const).map((section) => {
+            (["commands", "assistants", "chats", "settings", "plugins"] as const).map((section) => {
               const items = entries.filter((e) => e.section === section);
               if (items.length === 0) return null;
               return (

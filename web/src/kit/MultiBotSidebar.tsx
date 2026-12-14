@@ -109,7 +109,7 @@ export function NewBotModal({
         <div className="flex items-center gap-4">
           <BotAvatar soul={{ name: name || editing?.name || "?", avatar_url: avatarUrl, is_default: editing?.is_default ?? false }} size={64} />
           <div className="space-y-1.5">
-            <p className="text-sm font-medium text-fg">{t.profilePhoto}</p>
+
             <div className="flex gap-2">
               <Button type="button" size="sm" variant="outline" onClick={() => fileRef.current?.click()}>
                 <Camera className="size-3.5" aria-hidden="true" /> {avatarUrl ? t.changePhoto : t.profilePhoto}
@@ -118,7 +118,7 @@ export function NewBotModal({
                 <Button type="button" size="sm" variant="ghost" onClick={() => setAvatarUrl(undefined)}>{t.removePhoto}</Button>
               ) : null}
             </div>
-            <p className="text-xs text-mutedfg">{t.dropPhoto}</p>
+
           </div>
           <input
             ref={fileRef}
@@ -130,20 +130,23 @@ export function NewBotModal({
             onChange={(e) => { void onPhoto(e.target.files?.[0]); e.target.value = ""; }}
           />
         </div>
-        <div
-          className="rounded-xl border border-dashed border-borderstrong px-3 py-2.5 text-center text-[13px] text-mutedfg"
+        <button
+          type="button"
+          aria-label={t.profilePhoto}
+          onClick={() => fileRef.current?.click()}
+          className="w-full rounded-xl border border-dashed border-borderstrong px-3 py-2.5 text-center text-[13px] text-mutedfg transition-colors hover:border-ring hover:text-fg focus-visible:outline-2 focus-visible:outline-ring"
           onDragOver={(e) => e.preventDefault()}
           onDrop={(e) => { e.preventDefault(); void onPhoto(e.dataTransfer.files?.[0]); }}
         >
           {t.dropPhoto}
-        </div>
+        </button>
         <label className="block space-y-1.5">
           <span className="text-sm font-medium">{t.botName}</span>
           <Input value={name} onChange={(e) => setName(e.target.value)} required autoFocus placeholder="Sushi" data-testid="bot-name" />
         </label>
         <label className="block space-y-1.5">
           <span className="text-sm font-medium">{t.bio}</span>
-          <Input value={bio} onChange={(e) => setBio(e.target.value)} placeholder={t.bioHint} data-testid="bot-bio" />
+          <Input value={bio} onChange={(e) => setBio(e.target.value)} placeholder={t.bioPlaceholder} data-testid="bot-bio" />
           <span className="block text-xs text-mutedfg">{t.bioHint}</span>
         </label>
         <label className="block space-y-1.5">

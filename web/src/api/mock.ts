@@ -222,7 +222,7 @@ export const mockDelegations: Delegation[] = [
 ];
 
 export const mockArtifacts: Artifact[] = [
-  { id: "art-1", title: "Welcome page", kind: "html", content: "<!doctype html><html><body style=\"font-family:sans-serif;padding:24px\"><h1>Hello</h1><p>Artifact preview</p></body></html>", current_version: 1, versions: [{ version: 1, content: "<!doctype html><html><body><h1>v1</h1></body></html>" }, { version: 2, content: "<!doctype html><html><body style=\"font-family:sans-serif;padding:24px\"><h1>Hello</h1><p>Artifact preview</p></body></html>" }] },
+  { id: "art-1", title: "Welcome page", kind: "html", content: "<!doctype html><html><body style=\"font-family:sans-serif;padding:24px\"><h1>Hello</h1><p>Artifact preview</p></body></html>", current_version: 1, versions: [{ version: 1, content: "<!doctype html><html><body style=\"font-family:sans-serif;padding:24px\"><h1>Hello</h1><p>Artifact preview</p></body></html>" }] },
 ];
 
 export const mockConfig: Record<string, unknown> = {

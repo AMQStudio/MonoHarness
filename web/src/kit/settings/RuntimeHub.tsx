@@ -48,6 +48,10 @@ function friendlyCheckTitle(name: string, t: ReturnType<typeof useT>): string {
   }
 }
 
+function friendlyDetail(detail: string): string {
+  return detail.replace(/(\d+) soul\(s\) registered/gi, (_m, n: string) => (Number(n) === 1 ? "1 assistant active" : `${n} assistants active`));
+}
+
 function formatCostUsd(cost: unknown): string {
   if (typeof cost !== "number" || !Number.isFinite(cost)) return "$0.00";
   if (cost === 0) return "$0.00";
@@ -223,7 +227,7 @@ export function RuntimeHub() {
                 {checks.map((c, i) => {
                   const rawName = str(c.name, `check-${i}`);
                   const status = normalizeCheckStatus(c.status);
-                  const detail = str(c.detail);
+                  const detail = friendlyDetail(str(c.detail));
                   const hint = typeof c.hint === "string" ? c.hint.trim() : "";
                   const isProvidersFailure = rawName.trim().toLowerCase() === "providers" && status !== "pass";
 

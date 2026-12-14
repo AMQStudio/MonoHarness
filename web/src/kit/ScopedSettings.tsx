@@ -1,18 +1,18 @@
 import { AnimatePresence, LayoutGroup, motion } from "motion/react";
-import { Check, CheckCircle2, Copy, Loader2, Plus, Trash2, XCircle } from "lucide-react";
+import { Check, CheckCircle2, ChevronDown, ChevronRight, Copy, Loader2, Plus, Trash2, XCircle } from "lucide-react";
 import QRCode from "qrcode";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DICTS } from "../i18n";
 import { BOT_SETTINGS_TABS, GLOBAL_SETTINGS_TABS, useStore, type SettingsTab } from "../store";
 import { LightbulbGuide } from "./settings/Lightbulb";
-import { SchemaForm } from "./settings/SchemaForm";
+import { SchemaForm, fuzzyScore } from "./settings/SchemaForm";
 import { RbacMatrix } from "./settings/RbacMatrix";
 import { RuntimeHub } from "./settings/RuntimeHub";
 import { ResetModal } from "./settings/ResetModal";
 import { PluginWebviewHost } from "./PluginWebviewHost";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { ModelSelect, ProviderLogo, ProviderSelect, formatProviderName } from "./ProviderBrand";
-import type { LocaleSetting, ThemeSetting } from "../api/types";
+import type { LocaleSetting, MarketplaceEntry, SettingDescriptor, ThemeSetting } from "../api/types";
 import { Modal } from "./Modal";
 import { useMonoApi } from "./MonoClientProvider";
 import { Button } from "./ui/button";
@@ -83,9 +83,28 @@ export function ScopedSettings({
   const soulId = scope !== "global" ? scope : undefined;
   const scopedSoul = souls.find((s) => s.id === soulId);
   const close = () => setSettings(false);
+  const api = useMonoApi();
+  const [schemaRows, setSchemaRows] = useState<SettingDescriptor[]>([]);
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    void api.getConfigSchema().then((s) => { if (alive) setSchemaRows(s.settings); }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [api, open]);
+  const sectionTabs: Record<string, SettingsTab> = { appearance: "appearance", soul: "soul", embeddings: "soul", model: "model", valve: "valve", rbac: "rbac", providers: "providers", plugins: "plugins", runtime: "runtime", identity: "runtime" };
+  const searchMatches = useMemo(() => {
+    const q = settingsQuery.trim();
+    if (!q) return [];
+    return schemaRows
+      .filter((d) => { const tabId = sectionTabs[d.section]; return tabId ? tabs.some((x) => x.id === tabId) : false; })
+      .map((d) => ({ d, tab: sectionTabs[d.section], score: fuzzyScore(q, `${d.label} ${d.key} ${d.description} ${d.subsection}`) }))
+      .filter((x) => x.score != null)
+      .sort((a, b) => (b.score ?? 0) - (a.score ?? 0))
+      .slice(0, 8);
+  }, [settingsQuery, schemaRows, tabs]);
 
   return (
-    <Modal open={open} onClose={close} title={t.settings} wide>
+    <Modal open={open} onClose={close} title={t.settings} wide className="h-[min(82vh,720px)]">
       <div className="px-[21px] pt-[13px]">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm font-medium text-fg2">{t.scopeLabel}</span>
@@ -108,7 +127,8 @@ export function ScopedSettings({
         </div>
 
         <LayoutGroup id="settings-tabs">
-          <div className="thin-scroll mt-4 flex gap-1 overflow-x-auto border-b border-border" role="tablist" aria-label={t.settings}>
+          <div className="relative mt-4 border-b border-border">
+            <div className="no-scrollbar flex gap-1 overflow-x-auto" role="tablist" aria-label={t.settings}>
             {tabs.map((x) => (
               <button
                 key={x.id}
@@ -129,9 +149,33 @@ export function ScopedSettings({
                 {t[x.labelKey]}
               </button>
             ))}
+            </div>
+            <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-surface to-transparent" />
           </div>
         </LayoutGroup>
       </div>
+
+      {settingsQuery.trim() ? (
+        <div className="px-[21px] pt-3" data-testid="settings-search-results">
+          {searchMatches.length === 0 ? (
+            <p className="text-sm text-mutedfg">{t.noResults}</p>
+          ) : (
+            <div className="space-y-1">
+              {searchMatches.map(({ d, tab }) => (
+                <button
+                  key={d.key}
+                  type="button"
+                  onClick={() => { setSettingsQuery(d.label); setSettings(true, scope, tab); }}
+                  className="flex w-full items-center gap-2 rounded-lg border border-border bg-surface2/40 px-3 py-2 text-left hover:bg-surface2"
+                >
+                  <span className="min-w-0 flex-1 truncate text-sm text-fg">{d.label}</span>
+                  <span className="shrink-0 rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] text-mutedfg">{t[ALL_TABS.find((x) => x.id === tab)?.labelKey ?? "tabAppearance"]}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : null}
 
       <div className="px-[21px] py-[21px]">
         <AnimatePresence mode="wait" initial={false}>
@@ -236,25 +280,29 @@ function AppearanceTab() {
   const setTheme = useStore((s) => s.setTheme);
   const localeSetting = useStore((s) => s.localeSetting);
   const setLocale = useStore((s) => s.setLocale);
+  const pillCls = (active: boolean) => cn(
+    "rounded-full px-3 py-1 text-[13px] font-medium transition-colors",
+    active ? "bg-accent text-accentfg shadow-2xs" : "text-fg2 hover:text-fg",
+  );
   return (
     <div className="space-y-5">
       <fieldset>
         <legend className="mb-2 text-sm font-medium text-fg">{t.theme}</legend>
-        <div className="flex flex-wrap gap-2">
+        <div className="inline-flex flex-wrap gap-1 rounded-full border border-border bg-surface2 p-1" role="radiogroup" aria-label={t.theme}>
           {(["light", "dark", "system"] as ThemeSetting[]).map((v) => (
-            <Button key={v} variant={theme === v ? "default" : "outline"} size="sm" aria-pressed={theme === v} onClick={() => setTheme(v)}>
+            <button key={v} type="button" role="radio" aria-checked={theme === v} className={pillCls(theme === v)} onClick={() => setTheme(v)}>
               {v === "light" ? t.light : v === "dark" ? t.dark : t.system}
-            </Button>
+            </button>
           ))}
         </div>
       </fieldset>
       <fieldset>
         <legend className="mb-2 text-sm font-medium text-fg">{t.language}</legend>
-        <div className="flex flex-wrap gap-2">
+        <div className="inline-flex flex-wrap gap-1 rounded-full border border-border bg-surface2 p-1" role="radiogroup" aria-label={t.language}>
           {(["auto", "en", "id"] as LocaleSetting[]).map((v) => (
-            <Button key={v} variant={localeSetting === v ? "default" : "outline"} size="sm" aria-pressed={localeSetting === v} onClick={() => setLocale(v)}>
+            <button key={v} type="button" role="radio" aria-checked={localeSetting === v} className={pillCls(localeSetting === v)} onClick={() => setLocale(v)}>
               {v === "auto" ? `${t.auto}` : v.toUpperCase()}
-            </Button>
+            </button>
           ))}
         </div>
       </fieldset>
@@ -337,7 +385,8 @@ function ModelTab({ soulId }: { soulId?: string }) {
   const toast = useStore((s) => s.toast);
   const providers = useStore((s) => s.providers);
   const loadProviders = useStore((s) => s.loadProviders);
-  const { config, save } = useConfig(soulId);
+  const setProviderModels = useStore((s) => s.setProviderModels);
+  const { config, save, loaded } = useConfig(soulId);
   const [providerId, setProviderId] = useState("");
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("medium");
@@ -345,18 +394,36 @@ function ModelTab({ soulId }: { soulId?: string }) {
   const [fallbacks, setFallbacks] = useState("");
   const [breaker, setBreaker] = useState("5");
   const [cooldown, setCooldown] = useState("60");
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const hydratedFor = useRef<string | null>(null);
 
   useEffect(() => { void loadProviders(); }, [loadProviders]);
   useEffect(() => {
-    const prov = typeof config.provider === "string" ? config.provider : "";
-    setProviderId(prov || providers[0]?.id || "");
-    setModel(typeof config.model === "string" ? config.model : "");
-    setEffort(typeof config.effort === "string" ? config.effort : "medium");
+    const hydrateKey = soulId ?? "global";
+    if (!loaded || hydratedFor.current === hydrateKey) return;
+    const cfgModel = config.model && typeof config.model === "object" ? (config.model as Record<string, unknown>) : {};
+    const prov = (typeof cfgModel.provider === "string" ? cfgModel.provider : "") || (typeof config.provider === "string" ? config.provider : "") || (typeof config["model.provider"] === "string" ? (config["model.provider"] as string) : "");
+    if (providers.length === 0 && !prov) return;
+    const currentProvider = providers.find((p) => p.current);
+    const resolvedProvider = prov || currentProvider?.id || providers[0]?.id || "";
+    const directModel = (typeof cfgModel.model === "string" ? cfgModel.model : "") || (typeof config.model === "string" ? config.model : "") || (typeof config["model.model"] === "string" ? (config["model.model"] as string) : "");
+    setProviderId(resolvedProvider);
+    setModel(directModel || providers.find((p) => p.id === resolvedProvider)?.default_model || "");
+    setEffort(typeof config.effort === "string" ? config.effort : typeof cfgModel.effort === "string" ? (cfgModel.effort as string) : "medium");
     setRouting((() => { const r = config.purpose_routing; if (r && typeof r === "object") return r as Record<string, string>; if (typeof r === "string" && r) return { chat: r }; return {}; })());
     setFallbacks(Array.isArray(config.fallback_targets) ? (config.fallback_targets as unknown[]).join("\n") : "");
     setBreaker(String(config.circuit_breaker_threshold ?? "5"));
     setCooldown(String(config.circuit_breaker_cooldown_s ?? "60"));
-  }, [providers.length]);
+    hydratedFor.current = hydrateKey;
+  }, [config, providers, loaded, soulId]);
+
+  useEffect(() => {
+    if (!providerId) return;
+    if (useStore.getState().providers.find((p) => p.id === providerId)?.models?.length) return;
+    let alive = true;
+    void api.listProviderModels(providerId).then((ms) => { if (alive && ms.length) setProviderModels(providerId, ms); }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [providerId, api, setProviderModels]);
 
   const provider = providers.find((p) => p.id === providerId);
   const models = provider?.models ?? [];
@@ -405,13 +472,27 @@ function ModelTab({ soulId }: { soulId?: string }) {
             <option value="high">{t.effortHigh}</option>
           </select>
         </Field>
-        <Field label={t.circuitBreaker}>
-          <Input type="number" min={1} value={breaker} onChange={(e) => setBreaker(e.target.value)} />
-        </Field>
-        <Field label={t.circuitBreakerCooldown}>
-          <Input type="number" min={0} value={cooldown} onChange={(e) => setCooldown(e.target.value)} />
-        </Field>
       </div>
+      <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] font-medium text-fg2 hover:text-fg">
+        <input
+          type="checkbox"
+          checked={showAdvanced}
+          onChange={(e) => setShowAdvanced(e.target.checked)}
+          className="size-4 accent-carbon"
+          aria-label={t.showAdvanced}
+        />
+        {t.showAdvanced}
+      </label>
+      {showAdvanced ? (
+        <>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label={t.circuitBreaker}>
+              <Input type="number" min={1} value={breaker} onChange={(e) => setBreaker(e.target.value)} />
+            </Field>
+            <Field label={t.circuitBreakerCooldown}>
+              <Input type="number" min={0} value={cooldown} onChange={(e) => setCooldown(e.target.value)} />
+            </Field>
+          </div>
       <Field label={t.purposeRouting} hint="provider/model">
         <div className="space-y-2">
           {["chat", "reasoning", "vision", "embedding"].map((purpose) => (
@@ -431,9 +512,10 @@ function ModelTab({ soulId }: { soulId?: string }) {
       <Field label={t.fallbackTargets}>
         <Textarea value={fallbacks} onChange={(e) => setFallbacks(e.target.value)} rows={3} className="font-mono text-xs" placeholder={"provider/model\nprovider/model"} />
       </Field>
+        </>
+      ) : null}
       <div className="flex gap-2">
         <Button size="sm" onClick={() => void onSave()}>{t.save}</Button>
-        <Button size="sm" variant="outline" onClick={() => void api.getConfigSchema().then(() => toast("ok", t.saved)).catch(() => undefined)}>{t.models}</Button>
       </div>
     </div>
   );
@@ -466,6 +548,7 @@ function ValveTab({ soulId }: { soulId?: string }) {
   const [qStart, setQStart] = useState("22:00");
   const [qEnd, setQEnd] = useState("07:00");
   const [chain, setChain] = useState("3");
+  const [showAdvanced, setShowAdvanced] = useState(false);
 
   useEffect(() => {
     const presetMode = typeof config.approval_mode === "string" && config.approval_mode in APPROVAL_PRESETS
@@ -484,6 +567,10 @@ function ValveTab({ soulId }: { soulId?: string }) {
   }, [config]);
 
   const activePreset = detectPreset(tiers);
+  const quietOn = quiet.trim().length > 0;
+  function toggleQuiet() {
+    setQuiet((prev) => (prev.trim() ? "" : `${qStart}-${qEnd}`));
+  }
 
   async function selectPreset(preset: ApprovalPreset) {
     const next = APPROVAL_PRESETS[preset];
@@ -555,7 +642,7 @@ function ValveTab({ soulId }: { soulId?: string }) {
                 </div>
                 <p className="text-xs leading-relaxed text-fg2">{p.desc}</p>
                 {p.caution ? (
-                  <p className="text-[11px] leading-snug text-warn">{p.caution}</p>
+                  <p className="text-[11px] leading-snug text-[#9A5B00] dark:text-warn">{p.caution}</p>
                 ) : null}
               </button>
             );
@@ -563,6 +650,12 @@ function ValveTab({ soulId }: { soulId?: string }) {
         </div>
       </div>
 
+      <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] font-medium text-fg2 hover:text-fg">
+        <input type="checkbox" checked={showAdvanced} onChange={(e) => setShowAdvanced(e.target.checked)} className="size-4 accent-carbon" aria-label={t.showAdvanced} />
+        {t.showAdvanced}
+      </label>
+      {showAdvanced ? (
+        <>
       {(["R0", "R1", "R2", "R3"] as const).map((tier) => (
         <div key={tier} className="flex items-center gap-3">
           <span className="w-28 text-sm font-medium text-fg">{t.riskTier} {tier}</span>
@@ -581,15 +674,36 @@ function ValveTab({ soulId }: { soulId?: string }) {
           </div>
         </div>
       ))}
+        </>
+      ) : null}
       <Field label={t.quietHours} hint={t.quietHoursHint}>
         <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={quietOn}
+            aria-label={t.quietHours}
+            onClick={() => toggleQuiet()}
+            className={cn(
+              "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-200",
+              quietOn ? "border-fg bg-fg" : "border-borderstrong bg-surface2",
+            )}
+          >
+            <span
+              className={cn(
+                "block size-3.5 rounded-full shadow-xs transition-transform duration-200 ease-out",
+                quietOn ? "translate-x-[18px] bg-canvas" : "translate-x-[2px] bg-fg/70",
+              )}
+            />
+          </button>
+          <span className="text-xs font-medium text-fg2">{quietOn ? t.on : t.off}</span>
           <label className="flex items-center gap-1.5 text-xs text-mutedfg">
             {t.fromTime}
-            <Input type="time" value={qStart} aria-label={t.fromTime} onChange={(e) => { setQStart(e.target.value); setQuiet(e.target.value ? `${e.target.value}-${qEnd}` : ""); }} className="w-32 font-mono text-xs" />
+            <Input type="time" value={qStart} disabled={!quietOn} aria-label={t.fromTime} onChange={(e) => { setQStart(e.target.value); setQuiet(e.target.value ? `${e.target.value}-${qEnd}` : ""); }} className="w-32 font-mono text-xs" />
           </label>
           <label className="flex items-center gap-1.5 text-xs text-mutedfg">
             {t.toTime}
-            <Input type="time" value={qEnd} aria-label={t.toTime} onChange={(e) => { setQEnd(e.target.value); setQuiet(e.target.value ? `${qStart}-${e.target.value}` : ""); }} className="w-32 font-mono text-xs" />
+            <Input type="time" value={qEnd} disabled={!quietOn} aria-label={t.toTime} onChange={(e) => { setQEnd(e.target.value); setQuiet(e.target.value ? `${qStart}-${e.target.value}` : ""); }} className="w-32 font-mono text-xs" />
           </label>
         </div>
       </Field>
@@ -610,14 +724,19 @@ function ProvidersTab() {
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [results, setResults] = useState<Record<string, "ok" | "fail" | "testing">>({});
   const [fetchedModels, setFetchedModels] = useState<Record<string, string[]>>({});
+  const [modelCounts, setModelCounts] = useState<Record<string, number>>({});
+  const [showCustom, setShowCustom] = useState(false);
   const setComposerModel = useStore((s) => s.setComposerModel);
+  const setProviderModels = useStore((s) => s.setProviderModels);
 
   useEffect(() => { void loadProviders(); }, [loadProviders]);
 
-  async function loadModels(id: string) {
+  async function refreshModels(id: string) {
     try {
-      const models = await api.listProviderModels(id);
+      const models = await api.listProviderModels(id, true);
       setFetchedModels((prev) => ({ ...prev, [id]: models.map((m) => m.id) }));
+      setModelCounts((prev) => ({ ...prev, [id]: models.length }));
+      setProviderModels(id, models);
     } catch (e) { toast("err", e instanceof Error ? e.message : t.errorGeneric); }
   }
 
@@ -628,6 +747,8 @@ function ProvidersTab() {
       if (key) await api.setProviderSecret(id, key);
       const res = await api.testProvider(id);
       setResults((r) => ({ ...r, [id]: res.ok ? "ok" : "fail" }));
+      const count = res.model_count;
+      if (count != null) setModelCounts((prev) => ({ ...prev, [id]: count }));
       if (res.ok) { toast("ok", t.setupTestOk); await loadProviders(); }
     } catch {
       setResults((r) => ({ ...r, [id]: "fail" }));
@@ -654,15 +775,23 @@ function ProvidersTab() {
     } catch (e) { toast("err", e instanceof Error ? e.message : t.errorGeneric); }
   }
 
-  async function discover(id: string) {
-    try {
-      const models = await api.discoverProviderModels(id);
-      setFetchedModels((prev) => ({ ...prev, [id]: models.map((m) => m.id) }));
-    } catch (e) { toast("err", e instanceof Error ? e.message : t.errorGeneric); }
-  }
+
+  const sortedProviders = [...providers].sort((a, b) => {
+    const score = (p: (typeof providers)[number]) => (p.current ? 0 : p.configured ? 1 : p.keyless ? 2 : 3);
+    return score(a) - score(b) || a.name.localeCompare(b.name);
+  });
 
   return (
     <div className="space-y-3">
+      <button
+        type="button"
+        aria-expanded={showCustom}
+        onClick={() => setShowCustom((v) => !v)}
+        className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-[13px] font-medium text-fg transition-colors hover:bg-surface2"
+      >
+        <Plus className="size-3.5" aria-hidden="true" /> {t.addCustomProvider}
+      </button>
+      {showCustom ? (
       <div className="rounded-xl border border-dashed border-borderstrong p-3" data-testid="custom-provider-form">
         <p className="mb-2 text-sm font-semibold text-fg">{t.addCustomProvider}</p>
         <div className="grid gap-2 sm:grid-cols-2">
@@ -685,8 +814,11 @@ function ProvidersTab() {
         </div>
         <Button size="sm" className="mt-2" disabled={!customName.trim()} onClick={() => void addCustom()}>{t.addCustomProvider}</Button>
       </div>
-      {providers.map((p) => {
+      ) : null}
+      {sortedProviders.map((p) => {
         const displayName = formatProviderName(p.id, p.name);
+        const keylessLocal = p.keyless || ["ollama", "vllm", "lm-studio", "lmstudio", "llamacpp", "llama.cpp"].includes(p.id.toLowerCase());
+        const canTest = Boolean(p.configured || keys[p.id]?.trim() || keylessLocal);
         return (
         <div key={p.id} className="rounded-xl border border-border p-3">
           <div className="mb-2 flex flex-wrap items-center gap-2">
@@ -695,7 +827,10 @@ function ProvidersTab() {
             <span className={cn("rounded-full border px-2 py-0.5 text-[11px]", p.configured ? "border-ok/40 bg-ok/10 text-ok" : "border-border bg-surface2 text-mutedfg")}>
               {p.configured ? t.configured : t.notConfigured}
             </span>
-            <span className="text-xs text-mutedfg">{p.models?.length ?? 0} {t.models}</span>
+            {p.current ? (
+              <span className="rounded-full border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent">{t.currentBadge}</span>
+            ) : null}
+            <span className="text-xs text-mutedfg">{fetchedModels[p.id]?.length ?? modelCounts[p.id] ?? p.model_count ?? p.models?.length ?? 0} {t.models}</span>
             {results[p.id] === "ok" ? <CheckCircle2 className="size-4 text-ok" aria-label={t.setupTestOk} /> : null}
             {results[p.id] === "fail" ? <XCircle className="size-4 text-err" aria-label={t.setupTestFail} /> : null}
           </div>
@@ -722,13 +857,12 @@ function ProvidersTab() {
             >
               {t.updateKey}
             </Button>
-            <Button size="sm" disabled={results[p.id] === "testing"} onClick={() => void test(p.id)}>
+            <Button size="sm" variant={canTest ? "default" : "secondary"} disabled={!canTest || results[p.id] === "testing"} onClick={() => void test(p.id)}>
               {results[p.id] === "testing" ? t.setupTesting : t.testConnection}
             </Button>
           </div>
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            <Button size="xs" variant="outline" onClick={() => void loadModels(p.id)}>{t.loadModels}</Button>
-            <Button size="xs" variant="outline" onClick={() => void discover(p.id)}>{t.discoverModels}</Button>
+            <Button size="xs" variant="outline" onClick={() => void refreshModels(p.id)}>{t.refreshModels}</Button>
             {(fetchedModels[p.id] ?? p.models?.map((m) => m.id) ?? []).map((mid) => (
               <span key={mid} className="inline-flex items-center gap-1 rounded-full border border-border bg-surface2 px-2 py-0.5 font-mono text-[11px] text-fg2">
                 {mid}
@@ -912,6 +1046,12 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
     }
   }
 
+  function isInstalledCatalog(m: MarketplaceEntry) {
+    if (m.installed) return true;
+    const norm = (id: string) => id.toLowerCase().replace(/^(plugin|mono)-/, "");
+    return plugins.some((p) => norm(p.id) === norm(m.id));
+  }
+
   function getPluginEntries(id: string, rawToml?: string): TomlEntry[] {
     if (id in entriesByPlugin) return entriesByPlugin[id];
     return parseSimpleToml(id in tomls ? tomls[id] : (rawToml ?? ""));
@@ -953,7 +1093,7 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
                     ) : (
                       <Button size="xs" variant="outline" onClick={() => void act(p.id, "start")}>{t.start}</Button>
                     )}
-                    <Button size="xs" variant="outline" onClick={() => void act(p.id, "restart")}>{t.restart}</Button>
+                    <Button size="xs" variant="outline" disabled={p.status === "stopped"} onClick={() => void act(p.id, "restart")}>{t.restart}</Button>
                     <Button size="xs" variant="outline" onClick={() => void act(p.id, p.enabled ? "disable" : "enable")}>
                       {p.enabled ? t.disable : t.enable}
                     </Button>
@@ -980,7 +1120,7 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
                     onClick={() => setConfigOpen((prev) => ({ ...prev, [p.id]: !prev[p.id] }))}
                     className="text-xs font-medium text-fg2 hover:text-fg"
                   >
-                    {t.visualSettings} {configOpen[p.id] ? "▾" : "▸"}
+                    <span className="inline-flex items-center gap-1">{t.visualSettings} {configOpen[p.id] ? <ChevronDown className="size-3.5" aria-hidden="true" /> : <ChevronRight className="size-3.5" aria-hidden="true" />}</span>
                   </button>
                   {configOpen[p.id] ? (
                     <div className="space-y-2.5 rounded-lg border border-border bg-surface2/40 p-3">
@@ -1117,60 +1257,62 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
                     <PluginWebviewHost contribution={c} embedded />
                   </div>
                 ))}
+
+                {pairFor === p.id ? (
+                  <div className="mt-3 rounded-xl border border-border bg-surface2/60 p-4" role="dialog" aria-label={t.pairWhatsApp}>
+                    <p className="mb-2 text-sm font-semibold text-fg">{t.pairWhatsApp}</p>
+                    {pairState.status === "paired" ? (
+                      <p className="flex items-center gap-1.5 text-sm text-ok"><CheckCircle2 className="size-4" /> {t.paired}</p>
+                    ) : pairState.status === "stopped" ? (
+                      <p className="text-sm text-fg2">{t.pairingPluginStopped}</p>
+                    ) : pairState.status === "qr" && pairState.qr ? (
+                      <div className="space-y-2">
+                        <QrSvg value={pairState.qr} />
+                        <p className="text-xs text-mutedfg">{pairState.message ?? t.scanQr}</p>
+                      </div>
+                    ) : pairState.status === "code" && pairState.code ? (
+                      <div className="space-y-2">
+                        <p className="text-xs text-mutedfg">{t.pairingCode}</p>
+                        <div className="flex items-center gap-2">
+                          <code className="rounded-lg border border-border bg-surface px-3 py-1.5 font-mono text-base font-semibold tracking-widest text-fg">
+                            {pairState.code}
+                          </code>
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(pairState.code ?? "");
+                              setCopiedCode(true);
+                              setTimeout(() => setCopiedCode(false), 1500);
+                            }}
+                          >
+                            {copiedCode ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+                            {copiedCode ? t.copied : t.copy}
+                          </Button>
+                        </div>
+                      </div>
+                    ) : pairState.status === "error" ? (
+                      <p className="text-sm text-err">{pairState.message ?? t.errorGeneric}</p>
+                    ) : (
+                      <div className="flex items-center gap-2 text-sm text-fg2">
+                        <Loader2 className={cn("size-4 text-mutedfg", pairing && "animate-spin")} aria-hidden="true" />
+                        <span>{pairState.message ?? t.pairingWaiting}</span>
+                      </div>
+                    )}
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {pairState.status === "stopped" ? (
+                        <Button size="xs" onClick={() => void startAndPair(p.id)}>{t.startAndPair}</Button>
+                      ) : null}
+                      <Button size="xs" variant="outline" onClick={() => setPairFor(null)}>{t.close}</Button>
+                    </div>
+                  </div>
+                ) : null}
               </div>
             );
           })}
           {plugins.length === 0 ? <p className="text-sm text-mutedfg">{t.noResults}</p> : null}
         </div>
-        {pairFor ? (
-          <div className="mt-3 rounded-xl border border-border bg-surface2/60 p-4" role="dialog" aria-label={t.pairWhatsApp}>
-            <p className="mb-2 text-sm font-semibold text-fg">{t.pairWhatsApp}</p>
-            {pairState.status === "paired" ? (
-              <p className="flex items-center gap-1.5 text-sm text-ok"><CheckCircle2 className="size-4" /> {t.paired}</p>
-            ) : pairState.status === "stopped" ? (
-              <div className="space-y-2.5">
-                <p className="text-sm text-fg2">{t.pairingPluginStopped}</p>
-                <Button size="sm" onClick={() => void startAndPair(pairFor)}>
-                  {t.startAndPair}
-                </Button>
-              </div>
-            ) : pairState.status === "qr" && pairState.qr ? (
-              <div className="space-y-2">
-                <QrSvg value={pairState.qr} />
-                <p className="text-xs text-mutedfg">{pairState.message ?? t.scanQr}</p>
-              </div>
-            ) : pairState.status === "code" && pairState.code ? (
-              <div className="space-y-2">
-                <p className="text-xs text-mutedfg">{t.pairingCode}</p>
-                <div className="flex items-center gap-2">
-                  <code className="rounded-lg border border-border bg-surface px-3 py-1.5 font-mono text-base font-semibold tracking-widest text-fg">
-                    {pairState.code}
-                  </code>
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(pairState.code ?? "");
-                      setCopiedCode(true);
-                      setTimeout(() => setCopiedCode(false), 1500);
-                    }}
-                  >
-                    {copiedCode ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-                    {copiedCode ? t.copied : t.copy}
-                  </Button>
-                </div>
-              </div>
-            ) : pairState.status === "error" ? (
-              <p className="text-sm text-err">{pairState.message ?? t.errorGeneric}</p>
-            ) : (
-              <div className="flex items-center gap-2 text-sm text-fg2">
-                <Loader2 className={cn("size-4 text-mutedfg", pairing && "animate-spin")} aria-hidden="true" />
-                <span>{pairState.message ?? t.pairingWaiting}</span>
-              </div>
-            )}
-            <Button size="xs" variant="outline" className="mt-3" onClick={() => setPairFor(null)}>{t.close}</Button>
-          </div>
-        ) : null}
+
       </section>
 
       <Separator />
@@ -1188,9 +1330,13 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
                   {m.description ? <p className="truncate text-xs text-mutedfg">{m.description}</p> : null}
                   {m.repo ? <p className="font-mono text-[11px] text-mutedfg">{m.repo}</p> : null}
                 </div>
-                <Button size="xs" disabled={m.installed} onClick={() => void install({ id: m.id, repo: m.repo })}>
-                  {m.installed ? t.running : t.install}
-                </Button>
+                {isInstalledCatalog(m) ? (
+                  <span className="shrink-0 rounded-full border border-ok/40 bg-ok/10 px-2 py-0.5 text-[11px] font-medium text-ok">{t.installed}</span>
+                ) : (
+                  <Button size="xs" onClick={() => void install({ id: m.id, repo: m.repo })}>
+                    {t.install}
+                  </Button>
+                )}
               </div>
             );
           })}
