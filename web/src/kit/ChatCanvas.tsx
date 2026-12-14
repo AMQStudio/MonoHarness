@@ -20,6 +20,7 @@ import type { AttachmentInfo, UiMessage } from "../api/types";
 import { MarkdownText } from "./assistant-ui/markdown-text";
 import { BrandSymbol } from "./Brand";
 import { BotAvatar } from "./BotAvatar";
+import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { MessageToolbar, SourcePills, ThinkingTimeline } from "./ThinkingTimeline";
 import { ModelSelect } from "./ProviderBrand";
 import { useMonoApi } from "./MonoClientProvider";
@@ -400,13 +401,16 @@ function ComposerInputArea({
       icon: <BotAvatar soul={s} size={16} />,
       onSelect: (replace) => replace(`@${s.name} `),
     }));
-    const pluginItems: AutocompleteItem[] = plugins.map((p) => ({
-      id: `mention-plugin-${p.id}`,
-      label: p.name,
-      description: p.enabled ? t.running : t.stopped,
-      icon: <Puzzle className="size-4" aria-hidden="true" />,
-      onSelect: (replace) => replace(`@${p.name} `),
-    }));
+    const pluginItems: AutocompleteItem[] = plugins.map((p) => {
+      const displayName = getPluginDisplayName(p);
+      return {
+        id: `mention-plugin-${p.id}`,
+        label: displayName,
+        description: p.enabled ? t.running : t.stopped,
+        icon: <PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} size={16} />,
+        onSelect: (replace) => replace(`@${displayName} `),
+      };
+    });
     const artifactItems: AutocompleteItem[] = artifacts.map((a) => ({
       id: `mention-artifact-${a.id}`,
       label: a.title || a.id,
@@ -546,22 +550,26 @@ function ComposerInputArea({
                 </span>
               ) : null}
             </p>
-            {plugins.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                role="menuitemcheckbox"
-                aria-checked={p.enabled}
-                aria-label={p.name}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
-                onClick={() => {
-                  void api.pluginAction(p.id, p.enabled ? "disable" : "enable").then(() => loadPlugins()).catch(() => undefined);
-                }}
-              >
-                <span className="flex-1 truncate">{p.name}</span>
-                {p.enabled ? <Check className="size-4 text-ok" aria-hidden="true" /> : null}
-              </button>
-            ))}
+            {plugins.map((p) => {
+              const displayName = getPluginDisplayName(p);
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={p.enabled}
+                  aria-label={displayName}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
+                  onClick={() => {
+                    void api.pluginAction(p.id, p.enabled ? "disable" : "enable").then(() => loadPlugins()).catch(() => undefined);
+                  }}
+                >
+                  <PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} size={16} />
+                  <span className="flex-1 truncate">{displayName}</span>
+                  {p.enabled ? <Check className="size-4 text-ok" aria-hidden="true" /> : null}
+                </button>
+              );
+            })}
           </div>
         ) : null}
       </div>

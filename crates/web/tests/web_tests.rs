@@ -137,7 +137,7 @@ async fn boot_with_config(extra_config: &str) -> Env {
         Arc::new(SystemClock::new()),
         log.clone(),
         RestartPolicy::default(),
-        vec![],
+        cfg.effective_plugins(),
     );
     let owner = Arc::new(GatewayOwner::new(OwnerParams {
         handle,
@@ -861,6 +861,162 @@ async fn plugin_ui_contributions_assets_traversal_and_invoke() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn plugins_display_name_icon_url_and_traversal_rejection() {
+    let plugin_root = tempfile::Builder::new()
+        .prefix("web-plugin-icons-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .expect("plugin root tempdir");
+
+    // 1. Plugin with manifest-declared display_name and valid SVG icon.
+    let alpha_dir = plugin_root.path().join("alpha-sensor");
+    std::fs::create_dir_all(alpha_dir.join("assets")).expect("alpha assets");
+    std::fs::write(
+        alpha_dir.join("assets").join("logo.svg"),
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\"><circle cx=\"8\" cy=\"8\" r=\"6\"/></svg>",
+    )
+    .expect("write svg");
+    std::fs::write(
+        alpha_dir.join("mono.plugin.toml"),
+        "display_name = \"Alpha Sensor Pro\"\nicon = \"assets/logo.svg\"\n",
+    )
+    .expect("alpha manifest");
+
+    // 2. Plugin without manifest (falls back to clean Title Case, no icon).
+    let home_dir = plugin_root.path().join("home-guard-prototype");
+    std::fs::create_dir_all(&home_dir).expect("home dir");
+
+    // 3. Plugin attempting path traversal in manifest `icon`.
+    let evil_dir = plugin_root.path().join("evil-plugin");
+    std::fs::create_dir_all(&evil_dir).expect("evil dir");
+    std::fs::write(
+        evil_dir.join("mono.plugin.toml"),
+        "display_name = \"Evil Plugin\"\nicon = \"../alpha-sensor/assets/logo.svg\"\n",
+    )
+    .expect("evil manifest");
+
+    // 4. Marketplace entry with a valid icon inside its plugin dir.
+    let tg_dir = plugin_root.path().join("telegram");
+    std::fs::create_dir_all(tg_dir.join("assets")).expect("tg assets");
+    std::fs::write(tg_dir.join("assets").join("tg.png"), b"\x89PNG\r\n\x1a\n").expect("png");
+    std::fs::write(
+        tg_dir.join("mono.plugin.toml"),
+        "icon = \"assets/tg.png\"\n",
+    )
+    .expect("tg manifest");
+
+    let env = boot_with_config(
+        "[plugins.alpha-sensor]\nenabled = true\nkind = \"capability\"\ncommand = \"monoharness-alpha-nonexistent\"\n\
+         [plugins.home-guard-prototype]\nenabled = true\nkind = \"adapter\"\ncommand = \"monoharness-home-nonexistent\"\n\
+         [plugins.evil-plugin]\nenabled = true\nkind = \"capability\"\ncommand = \"monoharness-evil-nonexistent\"\n",
+    )
+    .await;
+    *env.state.plugin_roots.lock().expect("roots") = vec![plugin_root.path().to_path_buf()];
+
+    // GET /api/plugins returns declared display_name, clean humanized fallback, and icon_url.
+    let r = json_req("GET", "/api/plugins", &json!({}), &env, false);
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("json");
+    let plugins = v["plugins"].as_array().expect("plugins array");
+
+    let alpha = plugins
+        .iter()
+        .find(|p| p["id"] == "alpha-sensor")
+        .expect("alpha-sensor");
+    assert_eq!(alpha["display_name"], json!("Alpha Sensor Pro"));
+    assert_eq!(alpha["icon_url"], json!("/api/plugins/alpha-sensor/icon"));
+
+    let home = plugins
+        .iter()
+        .find(|p| p["id"] == "home-guard-prototype")
+        .expect("home-guard-prototype");
+    assert_eq!(home["display_name"], json!("Home Guard Prototype"));
+    assert_eq!(home["icon_url"], Value::Null);
+
+    let evil = plugins
+        .iter()
+        .find(|p| p["id"] == "evil-plugin")
+        .expect("evil-plugin");
+    assert_eq!(evil["display_name"], json!("Evil Plugin"));
+    assert_eq!(evil["icon_url"], Value::Null);
+
+    // GET /api/marketplace includes display_name and icon_url.
+    let r = json_req("GET", "/api/marketplace", &json!({}), &env, false);
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mkt: Value = serde_json::from_str(&body).expect("marketplace json");
+    let tg = mkt["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .find(|e| e["id"] == "telegram")
+        .expect("telegram entry");
+    assert_eq!(tg["display_name"], json!("Telegram"));
+    assert_eq!(tg["icon_url"], json!("/api/plugins/telegram/icon"));
+
+    // Valid SVG icon served with mime_guess, nosniff, and sandboxed CSP.
+    let r = json_req(
+        "GET",
+        "/api/plugins/alpha-sensor/icon",
+        &json!({}),
+        &env,
+        false,
+    );
+    let (status, headers, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("<svg"), "{body}");
+    let ctype = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    assert!(ctype.contains("image/svg"), "{ctype}");
+    assert_eq!(
+        headers
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        headers
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("default-src 'none'; sandbox")
+    );
+
+    // Path traversal via manifest or route is rejected with 403/404.
+    let r = json_req(
+        "GET",
+        "/api/plugins/evil-plugin/icon",
+        &json!({}),
+        &env,
+        false,
+    );
+    let (status, _, _) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let mut r = req("GET", "/api/plugins/%2e%2e/icon");
+    r.headers_mut()
+        .insert("cookie", env.cookie.parse().expect("cookie"));
+    let (status, _, _) = call(&env.app, r).await;
+    assert!(
+        status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND,
+        "unexpected traversal status {status}"
+    );
+
+    let r = json_req(
+        "GET",
+        "/api/plugins/home-guard-prototype/icon",
+        &json!({}),
+        &env,
+        false,
+    );
+    let (status, _, _) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    drop(env.rt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn operator_endpoints_and_bot_profile() {
     let env = boot().await;
 
@@ -1033,7 +1189,7 @@ async fn chat_without_provider_emits_explicit_sse_error_event() {
         Arc::new(SystemClock::new()),
         log.clone(),
         RestartPolicy::default(),
-        vec![],
+        cfg.effective_plugins(),
     );
     let owner = Arc::new(GatewayOwner::new(OwnerParams {
         handle,

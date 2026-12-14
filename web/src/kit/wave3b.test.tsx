@@ -7,10 +7,12 @@ import { Chat } from "./ChatCanvas";
 import { Modal } from "./Modal";
 import { MonoClientProvider } from "./MonoClientProvider";
 import { NewBotModal, Sidebar } from "./MultiBotSidebar";
+import { PluginIcon, humanizePluginName } from "./PluginIcon";
 import { PluginWebviewHost } from "./PluginWebviewHost";
 import { ProviderLogo, formatModelName, formatProviderName } from "./ProviderBrand";
 import { QuickSearch } from "./QuickSearch";
 import { ScopedSettings } from "./ScopedSettings";
+import { SetupWizard } from "./SetupWizard";
 import { defaultApiClient } from "./client";
 import { RuntimeHub } from "./settings/RuntimeHub";
 import { RbacMatrix } from "./settings/RbacMatrix";
@@ -201,11 +203,33 @@ describe("settings parity pieces", () => {
 
   it("RuntimeHub shows Doctor checks and switches to Usage & cost", async () => {
     wrap(<RuntimeHub />);
-    expect(await screen.findByText(/^healthy$/i)).toBeInTheDocument();
+    expect(await screen.findByTestId("doctor-summary-banner")).toHaveTextContent(/Attention needed/i);
+    expect(screen.getAllByText(/^healthy$/i).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/hint:/i)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: /Usage & cost/i }));
-    expect((await screen.findAllByText(/128400/)).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(/128,?400/)).length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole("tab", { name: /Safety rules/i }));
     expect(await screen.findByText(/pol-owner/)).toBeInTheDocument();
+  });
+
+  it("RuntimeHub Doctor shows Open AI Providers button on provider failure", async () => {
+    const spy = vi.spyOn(defaultApiClient, "getDoctor").mockResolvedValueOnce({
+      ok: false,
+      checks: [
+        { name: "gateway", status: "pass", detail: "gateway online", hint: "" },
+        { name: "providers", status: "fail", detail: "no provider configured", hint: "add an API key" },
+      ],
+    });
+    try {
+      wrap(<RuntimeHub />);
+      expect(await screen.findByTestId("doctor-summary-banner")).toHaveTextContent(/Attention needed \(1 issue\)/i);
+      const btn = screen.getByRole("button", { name: /Open AI Providers/i });
+      fireEvent.click(btn);
+      expect(useStore.getState().settingsOpen).toBe(true);
+      expect(useStore.getState().settingsTab).toBe("providers");
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("Safety & Permissions Approval mode selector switches between YOLO, Auto, Request, and Strict", async () => {
@@ -425,5 +449,93 @@ describe("Ctrl+K palette", () => {
       expect(s.settingsTab).toBe("valve");
       expect(s.settingsQuery).toBe("Quiet hours");
     });
+  });
+});
+
+describe("PluginIcon, humanization, and SetupWizard carousel", () => {
+  it("humanizes kebab-case ids and falls back gracefully on image error", () => {
+    expect(humanizePluginName("home-guard-prototype")).toBe("Home Guard Prototype");
+    expect(humanizePluginName("Alpha Sensor Pro")).toBe("Alpha Sensor Pro");
+
+    render(
+      <PluginIcon
+        id="alpha-sensor"
+        displayName="Alpha Sensor Pro"
+        iconUrl="/api/plugins/alpha-sensor/icon"
+        size={20}
+      />,
+    );
+    const img = screen.getByTestId("plugin-icon-img");
+    expect(img.getAttribute("src")).toBe("/api/plugins/alpha-sensor/icon");
+    fireEvent.error(img);
+    expect(screen.getByTestId("plugin-icon-fallback")).toHaveTextContent("A");
+  });
+
+  it("renders PluginIcon + humanized display_name across Composer +, RbacMatrix, and Marketplace", async () => {
+    const customPlugin = {
+      id: "home-guard-prototype",
+      name: "home-guard-prototype",
+      display_name: "Home Guard Prototype",
+      icon_url: "/api/plugins/home-guard-prototype/icon",
+      status: "running",
+      enabled: true,
+    };
+    const spy = vi.spyOn(defaultApiClient, "listPlugins").mockResolvedValue([customPlugin]);
+    const mktSpy = vi.spyOn(defaultApiClient, "listMarketplace").mockResolvedValue([
+      {
+        id: "alpha-sensor",
+        name: "Alpha Sensor",
+        display_name: "Alpha Sensor",
+        icon_url: "/api/plugins/alpha-sensor/icon",
+      },
+    ]);
+    try {
+      useStore.setState({
+        plugins: [customPlugin],
+        marketplace: [
+          {
+            id: "alpha-sensor",
+            name: "Alpha Sensor",
+            display_name: "Alpha Sensor",
+            icon_url: "/api/plugins/alpha-sensor/icon",
+          },
+        ],
+      });
+
+      const { unmount } = wrap(<Chat />);
+      fireEvent.click(await screen.findByRole("button", { name: /^Add$/i }));
+      const plusMenu = await screen.findByTestId("composer-plus-menu");
+      expect(plusMenu).toHaveTextContent("Home Guard Prototype");
+      expect(plusMenu.querySelector('img[src="/api/plugins/home-guard-prototype/icon"]')).toBeTruthy();
+      unmount();
+
+      const { unmount: unmountRbac } = wrap(<RbacMatrix />);
+      const rbac = await screen.findByTestId("rbac-matrix");
+      expect(rbac).toHaveTextContent("Home Guard Prototype");
+      expect(rbac.querySelector('img[src="/api/plugins/home-guard-prototype/icon"]')).toBeTruthy();
+      unmountRbac();
+
+      useStore.setState({ settingsOpen: true, settingsScope: "global", settingsTab: "plugins" });
+      wrap(<ScopedSettings />);
+      expect(await screen.findByText("Home Guard Prototype")).toBeInTheDocument();
+      expect(await screen.findByText("Alpha Sensor")).toBeInTheDocument();
+      expect(document.querySelector('img[src="/api/plugins/alpha-sensor/icon"]')).toBeTruthy();
+    } finally {
+      spy.mockRestore();
+      mktSpy.mockRestore();
+    }
+  });
+
+  it("SetupWizard carousel updates visible slide and pagination pill dot in sync", async () => {
+    wrap(<SetupWizard />);
+    const tabs = await screen.findAllByRole("tab");
+    expect(tabs).toHaveLength(4);
+    expect(tabs[0]).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(screen.getByRole("button", { name: /Next/i }));
+    expect(tabs[1]).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByText(/Multiple assistants, one workspace/i)).toBeInTheDocument();
+    fireEvent.click(tabs[3]);
+    expect(tabs[3]).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByText(/Plugins & live previews/i)).toBeInTheDocument();
   });
 });

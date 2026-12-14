@@ -3,6 +3,7 @@ import { DICTS } from "../../i18n";
 import { useStore } from "../../store";
 import type { RbacState } from "../../api/types";
 import { useMonoApi } from "../MonoClientProvider";
+import { PluginIcon, getPluginDisplayName } from "../PluginIcon";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { cn } from "@/lib/utils";
@@ -42,8 +43,15 @@ export function RbacMatrix() {
     return () => { alive = false; };
   }, [api]);
 
+  const pluginById = new Map(plugins.map((p) => [p.id, p]));
+  const q = filter.trim().toLowerCase();
   const domains = [...new Set([...CORE_CAPABILITIES, ...plugins.map((p) => p.id), ...state.domains, ...state.custom_patterns])]
-    .filter((d) => d.toLowerCase().includes(filter.trim().toLowerCase()));
+    .filter((d) => {
+      if (!q) return true;
+      if (d.toLowerCase().includes(q)) return true;
+      const p = pluginById.get(d);
+      return p ? getPluginDisplayName(p).toLowerCase().includes(q) : false;
+    });
 
   async function patch(next: Partial<RbacState>, okMsg?: string) {
     setBusy(true);
@@ -112,9 +120,23 @@ export function RbacMatrix() {
           <tbody>
             {domains.map((cap) => {
               const current = ((state.matrix[cap]?.[role] ?? "allow") as Decision);
+              const plugin = pluginById.get(cap);
+              const pluginLabel = plugin ? getPluginDisplayName(plugin) : null;
               return (
                 <tr key={cap} className="border-t border-border">
-                  <td className="px-3 py-2 font-mono text-xs text-fg">{cap}</td>
+                  <td className="px-3 py-2 text-xs text-fg">
+                    {plugin && pluginLabel ? (
+                      <div className="flex items-center gap-2">
+                        <PluginIcon id={plugin.id} name={plugin.name} displayName={plugin.display_name} iconUrl={plugin.icon_url} size={18} />
+                        <span className="font-medium text-fg">{pluginLabel}</span>
+                        {pluginLabel.toLowerCase() !== plugin.id.toLowerCase() ? (
+                          <span className="font-mono text-[11px] text-mutedfg">{plugin.id}</span>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <span className="font-mono">{cap}</span>
+                    )}
+                  </td>
                   <td className="px-3 py-2">
                     <div className="flex justify-end gap-1" role="radiogroup" aria-label={`${cap}: ${role}`}>
                       {DECISIONS.map((d) => (

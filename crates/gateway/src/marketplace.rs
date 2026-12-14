@@ -53,6 +53,9 @@ pub struct OfficialCatalogEntry {
     pub kind: PluginKind,
     pub tier: PluginTier,
     pub binary: String,
+    /// Optional relative icon path (`.svg`/`.png`/`.webp`) inside the plugin directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     /// Canonical public GitHub repository (`owner/repo`) for published releases.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_repo: Option<String>,
@@ -1273,6 +1276,14 @@ impl OfficialCatalog {
                     entry.id
                 )));
             }
+            if let Some(icon) = &entry.icon {
+                crate::plugins::validate_plugin_icon_path(icon).map_err(|detail| {
+                    MarketplaceError::Validation(format!(
+                        "entry '{}' has invalid icon path: {detail}",
+                        entry.id
+                    ))
+                })?;
+            }
             if let Some(repo) = &entry.release_repo {
                 if entry.tier == PluginTier::Experimental {
                     return Err(MarketplaceError::Validation(format!(
@@ -1837,5 +1848,24 @@ mod tests {
             verify_bytes_with_sha256sums(bytes, &format!("not-hex  {asset}\n"), asset).is_err()
         );
         assert!(verify_bytes_with_sha256sums(b"tampered", &sums, asset).is_err());
+    }
+
+    #[test]
+    fn catalog_validates_optional_entry_icon_paths() {
+        let mut catalog = shipped();
+        catalog.entries[0].icon = Some("assets/telegram.svg".to_owned());
+        assert!(catalog.validate().is_ok());
+
+        catalog.entries[0].icon = Some("../escape.svg".to_owned());
+        assert!(matches!(
+            catalog.validate(),
+            Err(MarketplaceError::Validation(_))
+        ));
+
+        catalog.entries[0].icon = Some("/abs/logo.png".to_owned());
+        assert!(matches!(
+            catalog.validate(),
+            Err(MarketplaceError::Validation(_))
+        ));
     }
 }

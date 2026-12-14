@@ -1,6 +1,6 @@
 import { AnimatePresence, motion, useReducedMotion, type Transition } from "motion/react";
 import { Check, CheckCircle2, ChevronLeft, ChevronRight, FileText, Globe, MessageCircle, Plus, ShieldCheck, Sparkles, X, XCircle } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { DICTS, type Dictionary } from "../i18n";
 import { useStore } from "../store";
 import type { LocaleSetting, ThemeSetting } from "../api/types";
@@ -501,7 +501,7 @@ export function SetupWizard({ onComplete, onClose }: { onComplete?: () => void; 
   const [apiKey, setApiKey] = useState("");
   const [testState, setTestState] = useState<"idle" | "testing" | "ok" | "fail">("idle");
   const [busy, setBusy] = useState(false);
-  const pausedRef = useRef(false);
+  const [paused, setPaused] = useState(false);
 
   const slides: { kind: SlideKind; title: string; body: string }[] = [
     { kind: "continuum", title: t.tourContinuumTitle, body: t.tourContinuumBody },
@@ -515,14 +515,14 @@ export function SetupWizard({ onComplete, onClose }: { onComplete?: () => void; 
     if (!providerId && providers[0]) setProviderId(providers[0].id);
   }, [providers, providerId]);
 
-  // Gentle auto-advance; pauses on hover/focus and with reduced motion.
+  // Gentle auto-advance; pauses on hover/focus/reduced motion and resets cleanly on every slide change.
   useEffect(() => {
-    if (step !== 0 || reduce) return;
-    const id = setInterval(() => {
-      if (!pausedRef.current) setSlide((s) => (s + 1) % slides.length);
+    if (step !== 0 || reduce || paused) return;
+    const id = setTimeout(() => {
+      setSlide((s) => (s + 1) % slides.length);
     }, 5200);
-    return () => clearInterval(id);
-  }, [step, reduce, slides.length]);
+    return () => clearTimeout(id);
+  }, [step, slide, reduce, paused, slides.length]);
 
   const stepLabels = [t.setupStepTour, t.setupStepPrefs, t.setupStepProvider];
 
@@ -571,10 +571,12 @@ export function SetupWizard({ onComplete, onClose }: { onComplete?: () => void; 
     <div
       className={cn("flex items-center justify-center bg-canvas p-4", onClose ? "fixed inset-0 z-50 overflow-y-auto" : "min-h-full")}
       data-testid="setup-wizard"
-      onMouseEnter={() => { pausedRef.current = true; }}
-      onMouseLeave={() => { pausedRef.current = false; }}
-      onFocus={() => { pausedRef.current = true; }}
-      onBlur={() => { pausedRef.current = false; }}
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+      onFocus={() => setPaused(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) setPaused(false);
+      }}
     >
       <motion.div
         initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }}
@@ -638,7 +640,7 @@ export function SetupWizard({ onComplete, onClose }: { onComplete?: () => void; 
                         aria-selected={i === slide}
                         aria-label={s.title}
                         onClick={() => setSlide(i)}
-                        className={cn("h-2 rounded-full transition-transform duration-200", i === slide ? "w-6 bg-accent" : "w-2 bg-silver hover:bg-graphite")}
+                        className={cn("h-2 rounded-full transition-[width,opacity] duration-200", i === slide ? "w-6 bg-accent opacity-100" : "w-2 bg-silver opacity-65 hover:bg-graphite hover:opacity-90")}
                       />
                     ))}
                   </div>

@@ -53,7 +53,7 @@ pub use attachments::{
 };
 pub use capabilities::{
     CAPABILITY_CACHE_FILENAME, CapabilityCache, friendly_capability_label,
-    friendly_capability_label_with_declared,
+    friendly_capability_label_with_declared, friendly_plugin_label,
 };
 pub use clock::{Clock, ClockTimeout, SystemClock, VirtualClock, run_with_clock_timeout};
 pub use commands::{CommandOutcome, CommandRegistry, CommandSpec};
@@ -122,8 +122,12 @@ pub use plugin_presets::{
 };
 pub use plugins::{
     ENV_BODY_STATE_DIR, ENV_PLUGIN_CONFIG, ENV_PLUGIN_STATE_DIR, ENV_RBAC_ENABLED, PluginBootPlan,
-    PluginEnvContext, PluginStartupReport, SkippedPlugin, build_plugin_env,
-    resolve_plugin_boot_order,
+    PluginEnvContext, PluginIconResolution, PluginManifest, PluginStartupReport,
+    PluginUiContribution, PluginUiContributions, SkippedPlugin, build_plugin_env,
+    default_plugin_candidate_dirs, load_plugin_manifest, load_plugin_manifest_from_dirs,
+    load_plugin_ui_contributions, parse_plugin_manifest, parse_plugin_ui_contributions,
+    resolve_plugin_boot_order, resolve_plugin_display_name, resolve_plugin_icon_from_dirs,
+    resolve_plugin_icon_in_dir, resolve_plugin_icon_path, validate_plugin_icon_path,
 };
 pub use prequeue::{
     EmbedInitError, PreQueueEnrichReport, PreQueueService, ToolRagHit, ToolRagIndex,

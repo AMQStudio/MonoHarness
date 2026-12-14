@@ -521,6 +521,259 @@ pub const PLUGIN_UI_MANIFEST_FILES: [&str; 4] = [
     "Cargo.toml",
 ];
 
+/// Top-level metadata declared in a plugin manifest (`mono.plugin.toml`,
+/// `plugin.toml`, `manifest.toml`, or `[package.metadata.mono]` in `Cargo.toml`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct PluginManifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+/// Resolution outcome when locating a plugin's declared icon file on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginIconResolution {
+    /// Validated, canonicalized icon file strictly inside the plugin directory.
+    Valid(PathBuf),
+    /// Manifest declared an icon path that violates traversal/format rules or
+    /// escapes the plugin directory via symlink.
+    TraversalRejected,
+    /// No icon declared, or the declared icon file does not exist.
+    NotFound,
+}
+
+/// Validates a plugin-declared relative `icon` path: non-empty, relative,
+/// no leading `/`, no backslash, no `.` or `..` or empty segments, no control
+/// characters, and extension must be `.svg`, `.png`, or `.webp`.
+pub fn validate_plugin_icon_path(icon: &str) -> Result<(), String> {
+    if icon.is_empty() || icon.len() > 512 {
+        return Err("icon must be 1..=512 chars".to_owned());
+    }
+    if icon.starts_with('/') || icon.contains('\\') {
+        return Err("icon must be a relative path without backslashes".to_owned());
+    }
+    if icon.chars().any(char::is_control) {
+        return Err("icon contains control characters".to_owned());
+    }
+    for seg in icon.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err("icon contains an empty, '.', or '..' segment".to_owned());
+        }
+    }
+    let lower = icon.to_ascii_lowercase();
+    if !(lower.ends_with(".svg") || lower.ends_with(".png") || lower.ends_with(".webp")) {
+        return Err("icon must end with .svg, .png, or .webp".to_owned());
+    }
+    Ok(())
+}
+
+fn validate_plugin_display_name(raw: &str) -> Result<Option<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > 128 || trimmed.chars().any(char::is_control) {
+        return Err("display_name must be <= 128 chars without control characters".to_owned());
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+fn manifest_field<'a>(doc: &'a toml_edit::DocumentMut, key: &str) -> Option<&'a toml_edit::Item> {
+    doc.get(key)
+        .filter(|item| !matches!(item, toml_edit::Item::None))
+        .or_else(|| {
+            doc.get("plugin")
+                .and_then(|p| p.get(key))
+                .filter(|item| !matches!(item, toml_edit::Item::None))
+        })
+        .or_else(|| {
+            doc.get("package")
+                .and_then(|p| p.get("metadata"))
+                .and_then(|m| m.get("mono"))
+                .and_then(|m| m.get(key))
+                .filter(|item| !matches!(item, toml_edit::Item::None))
+        })
+}
+
+/// Parses and validates optional `display_name` and `icon` metadata from a
+/// plugin manifest TOML document (`mono.plugin.toml`, `plugin.toml`,
+/// `manifest.toml`, or `[package.metadata.mono]` in `Cargo.toml`).
+///
+/// # Errors
+/// Returns an error on malformed TOML, wrong field types, invalid
+/// `display_name`, or invalid/escaping `icon` paths.
+pub fn parse_plugin_manifest(manifest_toml: &str) -> Result<PluginManifest, String> {
+    let doc: toml_edit::DocumentMut = manifest_toml
+        .parse()
+        .map_err(|e| format!("invalid plugin manifest TOML: {e}"))?;
+
+    let display_name = match manifest_field(&doc, "display_name") {
+        Some(item) => {
+            let s = item
+                .as_str()
+                .ok_or_else(|| "plugin manifest display_name must be a string".to_owned())?;
+            validate_plugin_display_name(s)?
+        }
+        None => None,
+    };
+
+    let icon = match manifest_field(&doc, "icon") {
+        Some(item) => {
+            let s = item
+                .as_str()
+                .ok_or_else(|| "plugin manifest icon must be a string".to_owned())?;
+            validate_plugin_icon_path(s)?;
+            Some(s.to_owned())
+        }
+        None => None,
+    };
+
+    Ok(PluginManifest { display_name, icon })
+}
+
+/// Loads validated [`PluginManifest`] metadata (`display_name`, `icon`) from
+/// the first manifest file found in `plugin_dir`.
+#[must_use]
+pub fn load_plugin_manifest(plugin_dir: &std::path::Path) -> Option<PluginManifest> {
+    for name in PLUGIN_UI_MANIFEST_FILES {
+        let path = plugin_dir.join(name);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        match parse_plugin_manifest(&text) {
+            Ok(m) if m.display_name.is_some() || m.icon.is_some() => return Some(m),
+            Ok(_) => continue,
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// Resolves a relative `icon` path strictly inside `plugin_dir`.
+#[must_use]
+pub fn resolve_plugin_icon_path(
+    plugin_dir: &std::path::Path,
+    icon_rel: &str,
+) -> PluginIconResolution {
+    if validate_plugin_icon_path(icon_rel).is_err() {
+        return PluginIconResolution::TraversalRejected;
+    }
+    let Ok(canonical_root) = plugin_dir.canonicalize() else {
+        return PluginIconResolution::NotFound;
+    };
+    let target = plugin_dir.join(icon_rel);
+    let Ok(canonical) = target.canonicalize() else {
+        return PluginIconResolution::NotFound;
+    };
+    if !canonical.starts_with(&canonical_root) {
+        return PluginIconResolution::TraversalRejected;
+    }
+    if !canonical.is_file() {
+        return PluginIconResolution::NotFound;
+    }
+    PluginIconResolution::Valid(canonical)
+}
+
+/// Loads the first manifest in `plugin_dir` and resolves its declared `icon`
+/// strictly inside `plugin_dir`, flagging traversal attempts.
+#[must_use]
+pub fn resolve_plugin_icon_in_dir(plugin_dir: &std::path::Path) -> PluginIconResolution {
+    for name in PLUGIN_UI_MANIFEST_FILES {
+        let path = plugin_dir.join(name);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+            continue;
+        };
+        let Some(item) = manifest_field(&doc, "icon") else {
+            continue;
+        };
+        let Some(raw_icon) = item.as_str() else {
+            return PluginIconResolution::TraversalRejected;
+        };
+        return resolve_plugin_icon_path(plugin_dir, raw_icon);
+    }
+    PluginIconResolution::NotFound
+}
+
+/// Default candidate directories for `plugin_id` under `plugin_install_root()`
+/// and `plugin_source_root()`.
+#[must_use]
+pub fn default_plugin_candidate_dirs(plugin_id: &str) -> Vec<PathBuf> {
+    if plugin_id.is_empty()
+        || plugin_id == ".."
+        || !plugin_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Vec::new();
+    }
+    let install_root = crate::marketplace::plugin_install_root();
+    let source_root = crate::marketplace::plugin_source_root();
+    let mut dirs = vec![install_root.join(plugin_id), source_root.join(plugin_id)];
+    if let Some(repo_slug) = crate::marketplace::official_release_repo(plugin_id)
+        && let Ok(spec) = crate::marketplace::parse_github_repo_spec(repo_slug)
+    {
+        dirs.push(source_root.join(format!("{}__{}", spec.owner, spec.repo)));
+    }
+    dirs
+}
+
+/// Resolves the first manifest found across `candidate_dirs`.
+#[must_use]
+pub fn load_plugin_manifest_from_dirs(candidate_dirs: &[PathBuf]) -> Option<PluginManifest> {
+    candidate_dirs
+        .iter()
+        .find_map(|dir| load_plugin_manifest(dir))
+}
+
+/// Resolves the icon file across `candidate_dirs`. Any traversal violation
+/// immediately returns [`PluginIconResolution::TraversalRejected`].
+#[must_use]
+pub fn resolve_plugin_icon_from_dirs(candidate_dirs: &[PathBuf]) -> PluginIconResolution {
+    for dir in candidate_dirs {
+        match resolve_plugin_icon_in_dir(dir) {
+            PluginIconResolution::Valid(p) => return PluginIconResolution::Valid(p),
+            PluginIconResolution::TraversalRejected => {
+                return PluginIconResolution::TraversalRejected;
+            }
+            PluginIconResolution::NotFound => {}
+        }
+    }
+    PluginIconResolution::NotFound
+}
+
+/// Resolves a plugin's human-friendly `display_name` with precedence:
+/// live body `_meta.display_name` -> `[plugins.<id>].display_name` ->
+/// manifest `display_name` -> built-in preset `display_name` ->
+/// Title-Case humanized `plugin_id` (e.g. `home-guard-prototype` ->
+/// `Home Guard Prototype`).
+#[must_use]
+pub fn resolve_plugin_display_name(
+    plugin_id: &str,
+    declared_body_name: Option<&str>,
+    configured_name: Option<&str>,
+    candidate_dirs: &[PathBuf],
+) -> String {
+    if let Some(name) = declared_body_name.map(str::trim).filter(|s| !s.is_empty()) {
+        return name.to_owned();
+    }
+    if let Some(name) = configured_name.map(str::trim).filter(|s| !s.is_empty()) {
+        return name.to_owned();
+    }
+    if let Some(manifest) = load_plugin_manifest_from_dirs(candidate_dirs)
+        && let Some(name) = manifest.display_name
+    {
+        return name;
+    }
+    if let Some(preset) = crate::plugin_presets::find_plugin_preset(plugin_id) {
+        return preset.display_name;
+    }
+    crate::capabilities::friendly_plugin_label(plugin_id, None)
+}
+
 /// Loads validated `[ui]` contributions from the first manifest file found in
 /// `plugin_dir`. Returns `None` when no manifest exists, none declares `[ui]`,
 /// or the `[ui]` section is invalid (callers surface the plugin as UI-less
@@ -628,5 +881,64 @@ icon = "lucide:bot"
         let c = load_plugin_ui_contributions(dir.path()).expect("load");
         assert_eq!(c.command_ids(), ["demo.ping"]);
         assert!(load_plugin_ui_contributions(&dir.path().join("missing")).is_none());
+    }
+
+    #[test]
+    fn manifest_display_name_and_icon_validation() {
+        let m = parse_plugin_manifest(
+            "display_name = \"Home Guard Pro\"\nicon = \"assets/logo.svg\"\n",
+        )
+        .expect("parse");
+        assert_eq!(m.display_name.as_deref(), Some("Home Guard Pro"));
+        assert_eq!(m.icon.as_deref(), Some("assets/logo.svg"));
+
+        let cargo_m = parse_plugin_manifest(
+            "[package]\nname = \"x\"\n[package.metadata.mono]\ndisplay_name = \"Sensor Hub\"\nicon = \"logo.png\"\n",
+        )
+        .expect("parse cargo metadata");
+        assert_eq!(cargo_m.display_name.as_deref(), Some("Sensor Hub"));
+        assert_eq!(cargo_m.icon.as_deref(), Some("logo.png"));
+
+        for bad_icon in [
+            "../secret.svg",
+            "/etc/logo.svg",
+            "assets/../../logo.png",
+            "assets\\logo.svg",
+            "assets/logo.exe",
+            "assets/logo\x00.svg",
+            "",
+        ] {
+            assert!(
+                validate_plugin_icon_path(bad_icon).is_err(),
+                "must reject icon {bad_icon:?}"
+            );
+        }
+        assert!(validate_plugin_icon_path("assets/logo.webp").is_ok());
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("assets")).expect("mkdir");
+        std::fs::write(dir.path().join("assets/logo.svg"), "<svg/>").expect("svg");
+        std::fs::write(
+            dir.path().join("mono.plugin.toml"),
+            "display_name = \"My Custom\"\nicon = \"assets/logo.svg\"\n",
+        )
+        .expect("manifest");
+        assert!(matches!(
+            resolve_plugin_icon_in_dir(dir.path()),
+            PluginIconResolution::Valid(_)
+        ));
+        assert_eq!(
+            resolve_plugin_display_name(
+                "home-guard-prototype",
+                None,
+                None,
+                &[dir.path().to_path_buf()]
+            ),
+            "My Custom"
+        );
+        assert_eq!(
+            resolve_plugin_display_name("home-guard-prototype", None, None, &[]),
+            "Home Guard Prototype"
+        );
     }
 }

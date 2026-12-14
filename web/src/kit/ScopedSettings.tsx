@@ -10,6 +10,7 @@ import { RbacMatrix } from "./settings/RbacMatrix";
 import { RuntimeHub } from "./settings/RuntimeHub";
 import { ResetModal } from "./settings/ResetModal";
 import { PluginWebviewHost } from "./PluginWebviewHost";
+import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { ModelSelect, ProviderLogo, ProviderSelect, formatProviderName } from "./ProviderBrand";
 import type { LocaleSetting, ThemeSetting } from "../api/types";
 import { Modal } from "./Modal";
@@ -742,33 +743,6 @@ function ProvidersTab() {
   );
 }
 
-const PLUGIN_DISPLAY_NAMES: Record<string, string> = {
-  whatsapp: "WhatsApp",
-  "plugin-whatsapp": "WhatsApp",
-  workspace: "Workspace",
-  "plugin-workspace": "Workspace",
-  "web-search": "Web Search",
-  web_search: "Web Search",
-  "plugin-web-search": "Web Search",
-  "mcp-bridge": "MCP Bridge",
-  "home-guard-prototype": "Home Guard Prototype",
-};
-
-function formatPluginName(id: string, name?: string): string {
-  const k = id.trim().toLowerCase();
-  if (k in PLUGIN_DISPLAY_NAMES) return PLUGIN_DISPLAY_NAMES[k];
-  const n = name?.trim();
-  if (n && n.toLowerCase() !== k && n.toLowerCase() !== k.replace(/^plugin-/, "")) {
-    return n;
-  }
-  return k
-    .replace(/^plugin-/, "")
-    .split(/[-_]+/)
-    .filter(Boolean)
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-    .join(" ");
-}
-
 type TomlEntryType = "boolean" | "number" | "string";
 interface TomlEntry {
   key: string;
@@ -954,7 +928,7 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
         <h3 className="mb-2 text-sm font-semibold text-fg">{t.installedPlugins}</h3>
         <div className="space-y-2">
           {plugins.map((p) => {
-            const displayName = formatPluginName(p.id, p.name);
+            const displayName = getPluginDisplayName(p);
             const normalizedId = p.id.toLowerCase().replace(/^plugin-/, "");
             const showIdSub = normalizedId !== displayName.toLowerCase().replace(/\s+/g, "-") && normalizedId !== displayName.toLowerCase();
             const entries = getPluginEntries(p.id, p.config_toml);
@@ -962,6 +936,7 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
             return (
               <div key={p.id} className="rounded-xl border border-border p-3">
                 <div className="flex flex-wrap items-center gap-2">
+                  <PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} size={20} />
                   <span className={cn("size-2 rounded-full", p.status === "running" ? "bg-ok" : p.status === "error" ? "bg-err" : "bg-silver")} aria-hidden="true" />
                   <span className="text-sm font-semibold text-fg">{displayName}</span>
                   {showIdSub || p.version ? (
@@ -1203,18 +1178,22 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
       <section>
         <h3 className="mb-2 text-sm font-semibold text-fg">{t.officialCatalog}</h3>
         <div className="space-y-2">
-          {marketplace.map((m) => (
-            <div key={m.id} className="flex items-center gap-2 rounded-xl border border-border p-3">
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-medium text-fg">{formatPluginName(m.id, m.name)}</p>
-                {m.description ? <p className="truncate text-xs text-mutedfg">{m.description}</p> : null}
-                {m.repo ? <p className="font-mono text-[11px] text-mutedfg">{m.repo}</p> : null}
+          {marketplace.map((m) => {
+            const displayName = getPluginDisplayName(m);
+            return (
+              <div key={m.id} className="flex items-center gap-2.5 rounded-xl border border-border p-3">
+                <PluginIcon id={m.id} name={m.name} displayName={m.display_name} iconUrl={m.icon_url} size={24} />
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium text-fg">{displayName}</p>
+                  {m.description ? <p className="truncate text-xs text-mutedfg">{m.description}</p> : null}
+                  {m.repo ? <p className="font-mono text-[11px] text-mutedfg">{m.repo}</p> : null}
+                </div>
+                <Button size="xs" disabled={m.installed} onClick={() => void install({ id: m.id, repo: m.repo })}>
+                  {m.installed ? t.running : t.install}
+                </Button>
               </div>
-              <Button size="xs" disabled={m.installed} onClick={() => void install({ id: m.id, repo: m.repo })}>
-                {m.installed ? t.running : t.install}
-              </Button>
-            </div>
-          ))}
+            );
+          })}
         </div>
         <div className="mt-3 flex gap-2">
           <Input value={repo} onChange={(e) => setRepo(e.target.value)} placeholder={t.repoPlaceholder} aria-label={t.customRepo} className="flex-1 font-mono text-xs" />
