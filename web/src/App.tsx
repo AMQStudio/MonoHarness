@@ -55,7 +55,7 @@ export default function App({
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setQuickSearchOpen(true);
-      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === ",") {
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.code === "Comma" || e.key === "," || e.key === "<")) {
         e.preventDefault();
         const s = useStore.getState();
         s.setSettings(true, s.settingsScope === "global" ? "global" : s.settingsScope, s.settingsTab);
