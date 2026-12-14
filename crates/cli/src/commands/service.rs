@@ -748,7 +748,7 @@ fn write_service_file(spec: &GeneratedService) -> Result<(), String> {
     #[cfg(unix)]
     if spec.executable {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).map_err(|e| {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o750)).map_err(|e| {
             format!(
                 "failed to set executable permissions on '{}': {e}",
                 path.display()
@@ -1560,7 +1560,7 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = fs::metadata(&script_path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o755);
+            assert_eq!(mode, 0o750);
         }
         let calls = runner.calls.borrow();
         assert_eq!(calls[0].program, "rc-update");

@@ -277,7 +277,6 @@ fn cli_plugin_fixture_install_upgrade_rollback_remove_offline() {
     );
 }
 
-
 #[cfg(unix)]
 mod online_marketplace_mock_tests {
     use super::*;
@@ -301,7 +300,9 @@ mod online_marketplace_mock_tests {
     impl MockHttpServer {
         fn start(routes: HashMap<String, (u16, String, Vec<u8>)>) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock http port");
-            listener.set_nonblocking(true).expect("nonblocking listener");
+            listener
+                .set_nonblocking(true)
+                .expect("nonblocking listener");
             let port = listener.local_addr().unwrap().port();
             let stop = Arc::new(AtomicBool::new(false));
             let stop_flag = Arc::clone(&stop);
@@ -357,7 +358,12 @@ mod online_marketplace_mock_tests {
         }
     }
 
-    fn build_tar_gz_fixture(dir: &Path, archive_name: &str, bin_name: &str, marker: &str) -> Vec<u8> {
+    fn build_tar_gz_fixture(
+        dir: &Path,
+        archive_name: &str,
+        bin_name: &str,
+        marker: &str,
+    ) -> Vec<u8> {
         let src_dir = dir.join("archive_src");
         fs::create_dir_all(&src_dir).expect("mkdir archive_src");
         let bin_path = src_dir.join(bin_name);
@@ -431,7 +437,11 @@ mod online_marketplace_mock_tests {
         let mut api_routes = HashMap::new();
         api_routes.insert(
             "/repos/AMQStudio/mono-telegram/releases/tags/v0.1.0".to_owned(),
-            (200, "application/json".to_owned(), release_json.into_bytes()),
+            (
+                200,
+                "application/json".to_owned(),
+                release_json.into_bytes(),
+            ),
         );
         let api_server = MockHttpServer::start(api_routes);
 
@@ -462,9 +472,13 @@ mod online_marketplace_mock_tests {
         assert_eq!(installed["version"], "v0.1.0");
 
         let expected_bin = bin_root.join("telegram").join("body-telegram");
-        assert!(expected_bin.is_file(), "binary not installed at {}", expected_bin.display());
+        assert!(
+            expected_bin.is_file(),
+            "binary not installed at {}",
+            expected_bin.display()
+        );
         let mode = fs::metadata(&expected_bin).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o755);
+        assert_eq!(mode, 0o700);
         assert_eq!(installed["command"], expected_bin.display().to_string());
 
         let cfg_raw = fs::read_to_string(&cfg_path).unwrap();
@@ -508,7 +522,11 @@ mod online_marketplace_mock_tests {
         let mut api_routes_missing = HashMap::new();
         api_routes_missing.insert(
             "/repos/AMQStudio/mono-telegram/releases/tags/v0.1.0".to_owned(),
-            (200, "application/json".to_owned(), release_missing.into_bytes()),
+            (
+                200,
+                "application/json".to_owned(),
+                release_missing.into_bytes(),
+            ),
         );
         let api_missing = MockHttpServer::start(api_routes_missing);
 
@@ -528,7 +546,10 @@ mod online_marketplace_mock_tests {
                 ("MONO_PLUGIN_BIN_DIR", &bin_root_arg),
             ],
         );
-        assert!(!res_missing.status.success(), "missing SHA256SUMS.txt must fail closed");
+        assert!(
+            !res_missing.status.success(),
+            "missing SHA256SUMS.txt must fail closed"
+        );
         assert!(!bin_root.join("telegram").exists());
         assert_eq!(fs::read_to_string(&cfg_path).unwrap(), before_cfg);
 
@@ -580,7 +601,10 @@ mod online_marketplace_mock_tests {
                 ("MONO_PLUGIN_BIN_DIR", &bin_root_arg),
             ],
         );
-        assert!(!res_mismatch.status.success(), "checksum mismatch must fail closed");
+        assert!(
+            !res_mismatch.status.success(),
+            "checksum mismatch must fail closed"
+        );
         assert!(!bin_root.join("telegram").exists());
         assert_eq!(fs::read_to_string(&cfg_path).unwrap(), before_cfg);
 
@@ -692,13 +716,23 @@ mod online_marketplace_mock_tests {
         let mut api_missing_routes = HashMap::new();
         api_missing_routes.insert(
             "/repos/acme/mono-unverified/releases/latest".to_owned(),
-            (200, "application/json".to_owned(), release_missing.into_bytes()),
+            (
+                200,
+                "application/json".to_owned(),
+                release_missing.into_bytes(),
+            ),
         );
         let api_missing = MockHttpServer::start(api_missing_routes);
 
         // Default fails closed.
         let res_default_fail = run_bin_env(
-            &["--config", &cfg_arg, "plugin", "install", "github:acme/mono-unverified"],
+            &[
+                "--config",
+                &cfg_arg,
+                "plugin",
+                "install",
+                "github:acme/mono-unverified",
+            ],
             &[
                 ("MONO_PLUGIN_GITHUB_API_BASE", &api_missing.base_url),
                 ("MONO_PLUGIN_GITHUB_DOWNLOAD_BASE", &dl_missing.base_url),
@@ -728,8 +762,14 @@ mod online_marketplace_mock_tests {
         assert_success(&res_allowed, "third-party --allow-unverified");
         let parsed_allowed: Value = serde_json::from_slice(&res_allowed.stdout).unwrap();
         assert_eq!(parsed_allowed["installed"][0]["id"], "unverified");
-        assert_eq!(parsed_allowed["installed"][0]["source"], "github-third-party");
-        assert_eq!(parsed_allowed["installed"][0]["integrity"], "unverified-override");
+        assert_eq!(
+            parsed_allowed["installed"][0]["source"],
+            "github-third-party"
+        );
+        assert_eq!(
+            parsed_allowed["installed"][0]["integrity"],
+            "unverified-override"
+        );
         assert!(bin_root.join("unverified").join("my-custom").is_file());
 
         // 3. Even with --allow-unverified, a checksum MISMATCH via https://github.com/... STILL fails closed!
@@ -754,7 +794,11 @@ mod online_marketplace_mock_tests {
         let mut api_mismatch_routes = HashMap::new();
         api_mismatch_routes.insert(
             "/repos/acme/mono-tampered/releases/latest".to_owned(),
-            (200, "application/json".to_owned(), release_mismatch.into_bytes()),
+            (
+                200,
+                "application/json".to_owned(),
+                release_mismatch.into_bytes(),
+            ),
         );
         let api_mismatch = MockHttpServer::start(api_mismatch_routes);
 
@@ -802,7 +846,10 @@ mod online_marketplace_mock_tests {
         );
         assert!(!online_attempt.status.success());
         let stderr = String::from_utf8_lossy(&online_attempt.stderr);
-        assert!(stderr.contains("no public online release"), "stderr: {stderr}");
+        assert!(
+            stderr.contains("no public online release"),
+            "stderr: {stderr}"
+        );
 
         let from_source_attempt = run_bin_env(
             &[

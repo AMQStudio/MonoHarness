@@ -2158,6 +2158,14 @@ pub async fn policy_handler(State(s): State<AppState>, Query(q): Query<Value>) -
     gov_call(&s, "policy.get", soul_params(&q)).await
 }
 
+/// Blocking writability probe for the doctor handler: always run via
+/// `spawn_blocking` so the executor threads are never stalled on disk I/O.
+fn probe_data_dir_writable(probe: &std::path::Path) -> bool {
+    let writable = std::fs::write(probe, b"ok").is_ok();
+    let _ = std::fs::remove_file(probe);
+    writable
+}
+
 fn doctor_row(name: &str, status: &str, detail: String, hint: &str) -> Value {
     json!({ "name": name, "status": status, "detail": detail, "hint": hint })
 }
@@ -2246,8 +2254,9 @@ pub async fn doctor_handler(State(s): State<AppState>) -> Response {
         ".doctor-probe-{}",
         &crate::auth::random_hex_32()[..8]
     ));
-    let writable = std::fs::write(&probe, b"ok").is_ok();
-    let _ = std::fs::remove_file(&probe);
+    let writable = tokio::task::spawn_blocking(move || probe_data_dir_writable(&probe))
+        .await
+        .unwrap_or(false);
     checks.push(if writable {
         doctor_row(
             "data_dir",

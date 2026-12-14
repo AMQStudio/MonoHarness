@@ -225,9 +225,10 @@ pub async fn ui_asset_handler(
     if !canonical.is_file() {
         return err_json(StatusCode::NOT_FOUND, "ui_asset_not_found");
     }
-    let bytes = match std::fs::read(&canonical) {
-        Ok(b) => b,
-        Err(_) => return err_json(StatusCode::NOT_FOUND, "ui_asset_not_found"),
+    let read_path = canonical.clone();
+    let bytes = match tokio::task::spawn_blocking(move || std::fs::read(&read_path)).await {
+        Ok(Ok(b)) => b,
+        _ => return err_json(StatusCode::NOT_FOUND, "ui_asset_not_found"),
     };
     let mime = mime_guess::from_path(&canonical)
         .first_or_octet_stream()
@@ -263,9 +264,10 @@ pub async fn plugin_icon_handler(
             return err_json(StatusCode::NOT_FOUND, "plugin_icon_not_found");
         }
     };
-    let bytes = match std::fs::read(&canonical) {
-        Ok(b) => b,
-        Err(_) => return err_json(StatusCode::NOT_FOUND, "plugin_icon_not_found"),
+    let read_path = canonical.clone();
+    let bytes = match tokio::task::spawn_blocking(move || std::fs::read(&read_path)).await {
+        Ok(Ok(b)) => b,
+        _ => return err_json(StatusCode::NOT_FOUND, "plugin_icon_not_found"),
     };
     let mime = mime_guess::from_path(&canonical)
         .first_or_octet_stream()
