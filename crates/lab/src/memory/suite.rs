@@ -679,11 +679,8 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
                 .to_owned(),
         ));
     }
-    if opts.live && opts.max_cost_usd.is_none() {
-        return Err(LabError::Protocol(
-            "--live memory run requires --max-cost-usd <cap>".to_owned(),
-        ));
-    }
+    // --max-cost-usd is optional (unlimited when omitted, e.g. for free/local profiles);
+    // when explicitly set, CostGuard enforces the hard ceiling.
     if opts.render_dry_run && opts.embedder.is_none() {
         return Err(LabError::Protocol(
             "render dry run requires a configured EmbeddingGemma 2 embedder (no hash embedder)"

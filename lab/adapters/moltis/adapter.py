@@ -309,12 +309,15 @@ class MoltisAdapter(MemoryProtocol):
         return call_with_retry(_once)
 
     def ingest_turns(self, conversation_id: str, turns: list) -> None:
-        transcript = "\n".join(format_turn_line(t) for t in turns)
-        prompt = (
-            "Remember this conversation (including all dates/timestamps) in your session memory "
-            "for later questions. Do not answer yet:\n\n" + transcript
-        )
-        self._run_agent(conversation_id, prompt)
+        chunk_size = max(1, int(os.environ.get("LAB_MOLTIS_INGEST_CHUNK", "40")))
+        for start in range(0, len(turns), chunk_size):
+            chunk = turns[start : start + chunk_size]
+            transcript = "\n".join(format_turn_line(t) for t in chunk)
+            prompt = (
+                "Remember this conversation segment (including all dates/timestamps) in your "
+                "session memory for later questions. Reply briefly with OK:\n\n" + transcript
+            )
+            self._run_agent(conversation_id, prompt)
 
     def answer_question(self, conversation_id: str, question: str):
         answer = self._run_agent(conversation_id, format_concise_answer_prompt(question))

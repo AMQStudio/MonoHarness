@@ -926,11 +926,8 @@ pub fn execute_external_datasets(
     config: &CoreConfig,
     opts: &BenchmarkExecutionOptions<'_>,
 ) -> Result<ExternalExecutionResult, LabError> {
-    if opts.live && opts.max_cost_usd.is_none() {
-        return Err(LabError::Protocol(
-            "--live benchmark run requires --max-cost-usd <cap>".to_owned(),
-        ));
-    }
+    // --max-cost-usd is optional (unlimited when omitted, e.g. for free/local profiles);
+    // when explicitly set, CostGuard enforces the hard ceiling.
     if opts.require_semantic_embedder {
         let valid = match opts.embedder {
             Some(emb) => {
