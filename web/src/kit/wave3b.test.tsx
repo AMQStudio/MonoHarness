@@ -6,9 +6,9 @@ import { ArtifactSplitPane } from "./ArtifactSplitPane";
 import { Chat } from "./ChatCanvas";
 import { Modal } from "./Modal";
 import { MonoClientProvider } from "./MonoClientProvider";
-import { NewBotModal } from "./MultiBotSidebar";
+import { NewBotModal, Sidebar } from "./MultiBotSidebar";
 import { PluginWebviewHost } from "./PluginWebviewHost";
-import { formatModelName, formatProviderName } from "./ProviderBrand";
+import { ProviderLogo, formatModelName, formatProviderName } from "./ProviderBrand";
 import { QuickSearch } from "./QuickSearch";
 import { ScopedSettings } from "./ScopedSettings";
 import { defaultApiClient } from "./client";
@@ -173,12 +173,21 @@ describe("portal Modal + EditBot avatar", () => {
 });
 
 describe("settings parity pieces", () => {
-  it("SchemaForm renders schema rows with badges and gates advanced rows", async () => {
+  it("SchemaForm gates all raw schema rows behind Show advanced or search query", async () => {
     wrap(<SchemaForm sections={["model"]} config={{}} />);
+    const checkbox = await screen.findByRole("checkbox", { name: /Show advanced/i });
+    expect(checkbox).not.toBeChecked();
+    expect(screen.queryByLabelText(/Reasoning effort/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Max output tokens/i)).not.toBeInTheDocument();
+    fireEvent.click(checkbox);
     expect(await screen.findByLabelText(/Reasoning effort/i)).toBeInTheDocument();
     expect(screen.getAllByText(/Live/i).length).toBeGreaterThan(0);
-    expect(screen.queryByLabelText(/Max output tokens/i)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("checkbox", { name: /Show advanced/i }));
+    expect(await screen.findByLabelText(/Max output tokens/i)).toBeInTheDocument();
+  });
+
+  it("SchemaForm reveals matching rows when settingsQuery is non-empty", async () => {
+    useStore.setState({ settingsQuery: "tokens" });
+    wrap(<SchemaForm sections={["model"]} config={{}} />);
     expect(await screen.findByLabelText(/Max output tokens/i)).toBeInTheDocument();
   });
 
@@ -242,13 +251,53 @@ describe("settings parity pieces", () => {
     }
   });
 
-  it("ProviderBrand formats provider and model names cleanly", () => {
+  it("ProviderBrand formats provider and model names cleanly and uses official provider SVGs", () => {
     expect(formatProviderName("openai")).toBe("OpenAI");
     expect(formatProviderName("xai")).toBe("xAI");
     expect(formatProviderName("huggingface")).toBe("Hugging Face");
     expect(formatProviderName("nvidia")).toBe("NVIDIA NIM");
     expect(formatProviderName("deepseek")).toBe("DeepSeek");
     expect(formatModelName("openai/gpt-4o")).toBe("GPT-4o");
+
+    const { container } = wrap(
+      <div>
+        <ProviderLogo id="openai" />
+        <ProviderLogo id="gemini" />
+        <ProviderLogo id="bedrock" />
+        <ProviderLogo id="my-custom-provider" name="Custom AI" />
+      </div>,
+    );
+    const imgs = Array.from(container.querySelectorAll("img"));
+    expect(imgs.map((el) => el.getAttribute("src"))).toEqual([
+      "/providers/openai.svg",
+      "/providers/gemini.svg",
+      "/providers/bedrock.svg",
+    ]);
+    expect(imgs[0]?.className).toContain("dark:invert");
+    expect(imgs[1]?.className).not.toContain("dark:invert");
+    expect(imgs[2]?.className).not.toContain("dark:invert");
+    expect(container.textContent).toContain("C");
+  });
+
+  it("Sidebar opens session and bot context menus in a body portal on click and right-click", async () => {
+    wrap(<Sidebar />);
+    const sessionBtn = await screen.findByText("Welcome");
+    const sessionRow = sessionBtn.closest("div") as HTMLElement;
+    fireEvent.contextMenu(sessionRow, { clientX: 120, clientY: 160 });
+    const menu = await screen.findByTestId("sidebar-context-menu");
+    expect(menu.closest("aside")).toBeNull();
+    expect(document.body.contains(menu)).toBe(true);
+    expect(menu).toHaveTextContent(/Rename chat/i);
+    expect(menu).toHaveTextContent(/Delete chat/i);
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("sidebar-context-menu")).not.toBeInTheDocument());
+
+    const moreBot = screen.getByRole("button", { name: /More actions: Sushi/i });
+    fireEvent.click(moreBot);
+    const botMenu = await screen.findByTestId("sidebar-context-menu");
+    expect(botMenu.closest("aside")).toBeNull();
+    expect(botMenu).toHaveTextContent(/Edit assistant/i);
+    expect(botMenu).toHaveTextContent(/Delete assistant/i);
   });
 
   it("PluginsTab shows Start & Pair when WhatsApp is stopped and visual settings toggles", async () => {

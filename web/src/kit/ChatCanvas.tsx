@@ -76,7 +76,12 @@ const MessageItem: FC = memo(function MessageItem() {
 
   if (isUser) {
     return (
-      <div className="flex w-full justify-end px-4 py-2">
+      <motion.div
+        initial={{ opacity: 0, y: 6 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.18, ease: "easeOut" }}
+        className="flex w-full justify-end px-4 py-2"
+      >
         <div className="max-w-[85%] sm:max-w-[75%]">
           <div className="inline-block rounded-3xl border border-border bg-surface2 px-4 py-2.5 text-[15px] leading-relaxed text-fg">
             <MessagePrimitive.Parts components={{ Text: UserText }} />
@@ -92,14 +97,19 @@ const MessageItem: FC = memo(function MessageItem() {
             </div>
           ) : null}
         </div>
-      </div>
+      </motion.div>
     );
   }
 
   const raw = actions.messageById[String(message.id)];
   const isLast = actions.isLastAssistant(String(message.id));
   return (
-    <div className="w-full px-4 py-2">
+    <motion.div
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.18, ease: "easeOut" }}
+      className="w-full px-4 py-2"
+    >
       {raw ? <ThinkingTimeline message={raw} running={raw.pending ?? false} /> : null}
       {text ? (
         <div className="text-[15px] leading-relaxed text-fg">
@@ -158,7 +168,7 @@ const MessageItem: FC = memo(function MessageItem() {
           onRegenerate={isLast ? () => actions.onRegenerate() : undefined}
         />
       ) : null}
-    </div>
+    </motion.div>
   );
 });
 

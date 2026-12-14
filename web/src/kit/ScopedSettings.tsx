@@ -1,4 +1,4 @@
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, LayoutGroup, motion } from "motion/react";
 import { Check, CheckCircle2, Copy, Loader2, Plus, Trash2, XCircle } from "lucide-react";
 import QRCode from "qrcode";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -106,23 +106,30 @@ export function ScopedSettings({
           />
         </div>
 
-        <div className="thin-scroll mt-4 flex gap-1 overflow-x-auto border-b border-border" role="tablist" aria-label={t.settings}>
-          {tabs.map((x) => (
-            <button
-              key={x.id}
-              type="button"
-              role="tab"
-              aria-selected={tab === x.id}
-              onClick={() => setSettings(true, scope, x.id)}
-              className={cn("relative shrink-0 px-2.5 py-2 text-[13px] font-medium transition-colors", tab === x.id ? "text-fg" : "text-mutedfg hover:text-fg")}
-            >
-              {tab === x.id ? (
-                <span className="absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-accent" aria-hidden="true" />
-              ) : null}
-              {t[x.labelKey]}
-            </button>
-          ))}
-        </div>
+        <LayoutGroup id="settings-tabs">
+          <div className="thin-scroll mt-4 flex gap-1 overflow-x-auto border-b border-border" role="tablist" aria-label={t.settings}>
+            {tabs.map((x) => (
+              <button
+                key={x.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === x.id}
+                onClick={() => setSettings(true, scope, x.id)}
+                className={cn("relative shrink-0 px-2.5 py-2 text-[13px] font-medium transition-colors", tab === x.id ? "text-fg" : "text-mutedfg hover:text-fg")}
+              >
+                {tab === x.id ? (
+                  <motion.span
+                    layoutId="settings-tab-indicator"
+                    transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                    className="absolute inset-x-2 bottom-0 h-0.5 rounded-full bg-accent"
+                    aria-hidden="true"
+                  />
+                ) : null}
+                {t[x.labelKey]}
+              </button>
+            ))}
+          </div>
+        </LayoutGroup>
       </div>
 
       <div className="px-[21px] py-[21px]">
@@ -1018,14 +1025,14 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
                                     updateEntries(p.id, next);
                                   }}
                                   className={cn(
-                                    "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors",
-                                    entry.value === "true" ? "border-accent bg-accent" : "border-borderstrong bg-surface",
+                                    "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-200",
+                                    entry.value === "true" ? "border-fg bg-fg" : "border-borderstrong bg-surface2",
                                   )}
                                 >
                                   <span
                                     className={cn(
-                                      "block size-3.5 rounded-full transition-transform",
-                                      entry.value === "true" ? "translate-x-4 bg-accentfg" : "translate-x-0.5 bg-graphite",
+                                      "block size-3.5 rounded-full shadow-xs transition-transform duration-200 ease-out",
+                                      entry.value === "true" ? "translate-x-[18px] bg-canvas" : "translate-x-[2px] bg-fg/70",
                                     )}
                                   />
                                 </button>

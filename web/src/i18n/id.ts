@@ -283,7 +283,7 @@ export const id: Dictionary = {
   providerName: "Nama penyedia",
   baseUrl: "URL dasar (opsional)",
   moreActions: "Tindakan lain",
-  artifacts: "Pratinjau",
+  artifacts: "Artefak",
   plugins: "Plugin",
   tourScene1Prompt: "Ingat saya lebih suka rapat pagi",
   tourScene1Badge: "4 hari kemudian · Diingat",
