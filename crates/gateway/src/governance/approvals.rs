@@ -9,6 +9,7 @@ use monoharness_protocol::{
     Action, ActionCanonicalInput, ActorId, Audience, HAct, OpaquePayload, OriginActor, PlaceId,
     Taint,
 };
+use monoharness_reason::HUMAN_PROMPT_PAYLOAD_KEY;
 use monoharness_valve::{
     ApprovalManager, ValveConfig, ValveMode, canonical_json_bytes, compute_h_act,
 };
@@ -40,6 +41,29 @@ pub struct PendingApprovalEntry {
     /// (additive, panel only).
     #[serde(default)]
     pub origin: String,
+    /// Soul that owns the held action (`soul` for the default soul).
+    #[serde(default)]
+    pub soul_id: String,
+    /// Human display name of that soul (e.g. `Mono`), resolved from the soul registry.
+    #[serde(default)]
+    pub soul_name: String,
+    /// Agent-written natural-language permission question carried in the action payload,
+    /// when the agent supplied one; `None` for payloads without one.
+    #[serde(default)]
+    pub human_prompt: Option<String>,
+}
+
+/// Extracts the agent-written `human_prompt` from a JSON-object action payload, when present
+/// and non-blank. Non-JSON payloads yield `None`.
+#[must_use]
+pub fn extract_human_prompt(payload: &[u8]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(payload).ok()?;
+    let prompt = value.get(HUMAN_PROMPT_PAYLOAD_KEY)?.as_str()?.trim();
+    if prompt.is_empty() {
+        None
+    } else {
+        Some(prompt.to_owned())
+    }
 }
 
 fn to_hex(bytes: &[u8]) -> String {
@@ -221,7 +245,7 @@ pub fn pending_approvals(
 }
 
 /// Replays `events` and lists every pending approval, resolving `origin` via `router` and
-/// `body_to_plugin` when available.
+/// `body_to_plugin` when available. Entries are attributed to the default soul.
 #[must_use]
 pub fn pending_approvals_with_router(
     events: &[EventRecord],
@@ -231,6 +255,39 @@ pub fn pending_approvals_with_router(
     router: Option<&BodyRouter>,
     body_to_plugin: &BTreeMap<String, String>,
 ) -> Vec<PendingApprovalEntry> {
+    pending_approvals_with_router_for_soul(
+        events,
+        owner_actor,
+        valve_cfg,
+        mac_key,
+        router,
+        body_to_plugin,
+        crate::souls::DEFAULT_SOUL_ID,
+        // GatewayConfig's default soul name; owner paths resolve the registry
+        // display name instead, this only serves direct (CLI) callers.
+        "MonoHarness",
+    )
+}
+
+/// Like [`pending_approvals_with_router`], attributing every entry to `soul_id` and resolving
+/// its display name to `soul_name` (falling back to `soul_id` when blank).
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn pending_approvals_with_router_for_soul(
+    events: &[EventRecord],
+    owner_actor: &ActorId,
+    valve_cfg: &ValveConfig,
+    mac_key: [u8; 32],
+    router: Option<&BodyRouter>,
+    body_to_plugin: &BTreeMap<String, String>,
+    soul_id: &str,
+    soul_name: &str,
+) -> Vec<PendingApprovalEntry> {
+    let soul_name = if soul_name.trim().is_empty() {
+        soul_id
+    } else {
+        soul_name
+    };
     let mut manager = ApprovalManager::with_attestation_key(mac_key);
     let replayed_epoch = manager.replay_from_events(events, Some(owner_actor), valve_cfg);
     let event_place_to_body = extract_event_place_owners(events);
@@ -288,6 +345,9 @@ pub fn pending_approvals_with_router(
             expires_at_ms: pending.expires_at_ms.as_millis(),
             requester: action.origin_actor.actor_id().as_str().to_owned(),
             origin,
+            soul_id: soul_id.to_owned(),
+            soul_name: soul_name.to_owned(),
+            human_prompt: extract_human_prompt(action.payload.as_bytes()),
         });
     }
     entries

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MotionConfig } from "motion/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import App from "./App";
@@ -200,5 +200,51 @@ describe("setup wizard", () => {
     });
     const key = screen.getByPlaceholderText("sk-…");
     expect(key).toHaveAttribute("type", "password");
+  });
+});
+
+describe("approvals drawer", () => {
+  it("renders the agent's natural human_prompt and soul_name as the headline, keeping H_act in technical details", async () => {
+    renderApp();
+    fireEvent.click(await screen.findByRole("button", { name: /Approvals/i }));
+    const prompt = "May I write the project summary to notes.md?";
+    const headline = await screen.findByText(prompt);
+    const dialog = screen.getByRole("dialog", { name: /Approvals/i });
+    expect(within(dialog).getByText("Mono")).toBeInTheDocument();
+    expect(within(dialog).getByText("R2")).toBeInTheDocument();
+    expect(headline.closest("details")).toBeNull();
+    expect(within(dialog).getByText("Technical details")).toBeInTheDocument();
+    const details = dialog.querySelector("details");
+    expect(details).not.toBeNull();
+    expect(details?.hasAttribute("open")).toBe(false);
+    expect(details?.textContent).toContain("H_act:workspace.write:notes.md");
+    expect(details?.textContent).toContain("workspace.write");
+    expect(details?.textContent).toContain("notes.md");
+    expect(within(dialog).getByRole("button", { name: /^Approve$/ })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: /^Deny$/ })).toBeInTheDocument();
+  });
+
+  it("falls back to a natural permission question when a legacy approval has no human_prompt", async () => {
+    renderApp();
+    fireEvent.click(await screen.findByRole("button", { name: /Approvals/i }));
+    await screen.findByText("May I write the project summary to notes.md?");
+    act(() => {
+      useStore.setState({
+        approvals: [
+          {
+            id: "ap-legacy",
+            soul_id: "soul",
+            soul_name: "Mono",
+            action: "workspace.write",
+            risk_tier: "R2",
+            h_act: "H_act:workspace.write:notes.md",
+            status: "pending",
+            created_at: "2026-12-14T09:00:00Z",
+          },
+        ],
+      });
+    });
+    const dialog = screen.getByRole("dialog", { name: /Approvals/i });
+    expect(await within(dialog).findByText("May Mono run workspace.write?")).toBeInTheDocument();
   });
 });
