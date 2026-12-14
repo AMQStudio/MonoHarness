@@ -17,6 +17,7 @@ pub mod plugin_ui;
 pub mod routes;
 pub mod server;
 pub mod sse;
+pub mod web_body;
 
 pub use auth::{AuthState, OwnerAuth};
 pub use server::{WebConfig, WebServerHandle, build_app, start};
@@ -54,6 +55,10 @@ impl AppState {
         data_dir: PathBuf,
         dev_proxy: Option<String>,
     ) -> Self {
+        // Virtual in-process body declaring `chat.speak` for `web:*`
+        // places: without it Core refuses every web reply as an
+        // undisclosed capability when no TUI body is connected.
+        web_body::register_web_body(Arc::clone(&owner));
         let master = AttachmentMasterKey::generate_ephemeral()
             .unwrap_or_else(|_| AttachmentMasterKey::from_secret_str("monoharness-web-ephemeral"));
         let store = AttachmentStore::open(&data_dir, master)

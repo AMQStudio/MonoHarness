@@ -26,8 +26,8 @@ use crate::auth::{
     AuthError, CSRF_HEADER, ct_eq, is_allowed_origin, is_loopback_host, session_cookie,
 };
 use crate::sse::{
-    event_audience, event_kind, event_place, event_text, messages_from_events, sse_event,
-    value_text,
+    detail_field, event_audience, event_caused_by, event_id_value, event_kind, event_place,
+    messages_from_events, sse_event, turn_reply_texts, value_text,
 };
 
 const DEFAULT_SOUL_ID: &str = "soul";
@@ -538,7 +538,7 @@ struct ChatStream {
     owner: Arc<GatewayOwner>,
     place: String,
     preview: Option<monoharness_gateway::PreviewSubscription>,
-    result_rx: Option<tokio::sync::oneshot::Receiver<Result<Value, String>>>,
+    result_rx: Option<tokio::sync::oneshot::Receiver<Result<Value, TurnError>>>,
     last_draft: String,
     start_total: usize,
     finished: bool,
@@ -546,104 +546,397 @@ struct ChatStream {
 }
 
 impl ChatStream {
-    /// Queues final assistant texts from the event log (post-turn), or an explicit
-    /// `error` event when no assistant output was produced, followed by `done`.
+    /// Queues final assistant texts from the event log (post-turn), or a
+    /// structured `error` event when no assistant output was produced,
+    /// followed by `done`. Speech is resolved by `turn_reply_texts`
+    /// (dispatched speak actions for this turn, including mis-addressed
+    /// ones), never by raw payload text of failure/receipt records.
     async fn flush_final(&mut self) {
         // The receipt/assistant event can land just after turn submission
-        // returns; poll briefly so the final delta is not lost to a race.
+        // returns; poll briefly so the final delta is not lost to a race,
+        // but stop early once a terminal failure/refusal is recorded.
         let mut events = all_events(&self.owner).await.unwrap_or_default();
         for _ in 0..20 {
-            let has_text = events.iter().skip(self.start_total).any(|ev| {
-                event_place(ev) == self.place
-                    && event_kind(ev) != "percept"
-                    && !event_text(ev, &self.place).trim().is_empty()
-            });
-            if has_text {
+            let window = &events[self.start_total.min(events.len())..];
+            if !turn_reply_texts(window, &self.place).is_empty()
+                || extract_turn_error(window, &self.place).is_some()
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
             events = all_events(&self.owner).await.unwrap_or_default();
         }
-        let mut emitted_text = !self.last_draft.trim().is_empty();
-        for ev in events.iter().skip(self.start_total) {
-            if event_place(ev) != self.place || event_kind(ev) == "percept" {
+        let window: Vec<Value> = events.into_iter().skip(self.start_total).collect();
+        let texts = turn_reply_texts(&window, &self.place);
+        let had_error = texts.is_empty();
+        for text in &texts {
+            if *text == self.last_draft {
                 continue;
             }
-            let text = event_text(ev, &self.place);
-            if text.trim().is_empty() || text == self.last_draft {
-                continue;
-            }
-            emitted_text = true;
             self.pending
                 .push_back(sse_event("delta", &json!({ "text": text })));
         }
-        let mut had_error = false;
-        if !emitted_text {
-            had_error = true;
-            let err_msg = extract_turn_error(&events[self.start_total..], &self.place)
-                .unwrap_or_else(|| {
-                    "The assistant could not generate a response. Check Settings → AI Providers or System & Status for details."
-                        .to_owned()
-                });
-            self.pending
-                .push_back(sse_event("error", &json!({ "message": err_msg })));
+        if had_error {
+            let err = extract_turn_error(&window, &self.place)
+                .unwrap_or_else(|| TurnError::empty_reply(self.place.clone()));
+            err.record(&self.owner, &self.place);
+            self.pending.push_back(sse_event("error", &err.payload()));
         }
         self.pending
             .push_back(sse_event("done", &json!({ "ok": !had_error })));
     }
 }
 
-fn extract_turn_error(events: &[Value], place: &str) -> Option<String> {
+/// Structured turn failure surfaced to the web client (never a bare message).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TurnError {
+    code: String,
+    message: String,
+    detail: String,
+    upstream_status: Option<u16>,
+}
+
+impl TurnError {
+    fn new(
+        code: &str,
+        message: &str,
+        detail: impl Into<String>,
+        upstream_status: Option<u16>,
+    ) -> Self {
+        Self {
+            code: code.to_owned(),
+            message: message.to_owned(),
+            detail: detail.into(),
+            upstream_status,
+        }
+    }
+
+    fn empty_reply(place: String) -> Self {
+        Self::new(
+            "empty_reply",
+            "The assistant did not produce a reply. Check Settings \u{2192} AI Providers or System & Status for details.",
+            format!(
+                "no chat.speak action, failure, refusal, or withheld event was recorded for this turn at {place}"
+            ),
+            None,
+        )
+    }
+
+    fn payload(&self) -> Value {
+        let mut obj = json!({
+            "type": "error",
+            "code": self.code,
+            "message": self.message,
+            "detail": self.detail,
+        });
+        if let Some(status) = self.upstream_status {
+            obj["upstream_status"] = json!(status);
+        }
+        obj
+    }
+
+    /// Records the failure in the runlog so System & Status mirrors it.
+    fn record(&self, owner: &GatewayOwner, place: &str) {
+        owner.runlog().warn(
+            "web.chat",
+            &format!(
+                "chat turn failed at {place} [{}]: {}",
+                self.code, self.detail
+            ),
+        );
+    }
+}
+
+/// First plausible HTTP status mentioned in free error text.
+fn upstream_status_of(text: &str) -> Option<u16> {
+    let mut digits = String::new();
+    for ch in text.chars().chain(std::iter::once(' ')) {
+        if ch.is_ascii_digit() {
+            digits.push(ch);
+        } else {
+            if digits.len() == 3
+                && let Ok(n) = digits.parse::<u16>()
+                && (400..=599).contains(&n)
+            {
+                return Some(n);
+            }
+            digits.clear();
+        }
+    }
+    None
+}
+
+/// Maps a gateway admin error from turn submission into a structured
+/// turn error, preserving the exact underlying message as `detail`.
+fn turn_error_from_admin(e: &AdminError) -> TurnError {
+    let detail = format!("admin error {}: {}", e.code, e.message);
+    match e.code {
+        -32602 => TurnError::new(
+            "invalid_request",
+            "The request was rejected as invalid.",
+            detail,
+            None,
+        ),
+        -32601 => TurnError::new(
+            "not_found",
+            "The requested soul or place was not found.",
+            detail,
+            None,
+        ),
+        _ => classify_turn_error(&detail),
+    }
+}
+
+/// Classifies a free-text failure detail into a structured turn error.
+fn classify_turn_error(detail: &str) -> TurnError {
+    let lower = detail.to_ascii_lowercase();
+    let status = upstream_status_of(detail);
+    let has = |needle: &str| lower.contains(needle);
+    if has("rate_limit") || has("rate limit") || has("429") || has("too many requests") {
+        TurnError::new(
+            "rate_limited",
+            "The AI provider rate-limited the request. Wait a moment and try again.",
+            detail,
+            status.or(Some(429)),
+        )
+    } else if has("authentication")
+        || has("unauthorized")
+        || has("invalid api key")
+        || has("invalid_api_key")
+        || has("401")
+    {
+        TurnError::new(
+            "provider_auth_failed",
+            "The AI provider rejected the configured credentials. Check the API key in Settings \u{2192} AI Providers.",
+            detail,
+            status.or(Some(401)),
+        )
+    } else if has("403") || has("forbidden") || has("permission denied") {
+        TurnError::new(
+            "provider_forbidden",
+            "The AI provider refused access (403). Check the API key and model permissions.",
+            detail,
+            status.or(Some(403)),
+        )
+    } else if has("404")
+        || has("model not found")
+        || (has("model") && has("not found"))
+        || has("unknown model")
+    {
+        TurnError::new(
+            "model_not_found",
+            "The configured model was not found at the provider. Pick another model in Settings \u{2192} AI Providers.",
+            detail,
+            status.or(Some(404)),
+        )
+    } else if has("timeout") || has("timed out") || has("deadline") {
+        TurnError::new(
+            "provider_timeout",
+            "The AI provider timed out before answering. Try again.",
+            detail,
+            status,
+        )
+    } else if has("invalid_output")
+        || has("failed_wake")
+        || has("unreadable")
+        || has("invalid output")
+    {
+        TurnError::new(
+            "invalid_model_output",
+            "The AI provider returned an unreadable response, so nothing could be delivered.",
+            detail,
+            status,
+        )
+    } else if has("budget") {
+        TurnError::new(
+            "budget_exhausted",
+            "The daily model budget is exhausted. Raise it in Settings or wait for the reset.",
+            detail,
+            status,
+        )
+    } else if has("cancelled") || has("canceled") {
+        TurnError::new(
+            "turn_cancelled",
+            "The turn was cancelled before a reply was produced.",
+            detail,
+            status,
+        )
+    } else if has("no connected body") || has("unknown_place") || has("owns target place") {
+        TurnError::new(
+            "place_not_routed",
+            "No body is connected for this conversation place, so the reply could not be delivered.",
+            detail,
+            status,
+        )
+    } else if has("capability_not_supported") || has("does not support") || has("not supported") {
+        TurnError::new(
+            "capability_not_supported",
+            "No connected body supports delivering this reply at this place.",
+            detail,
+            status,
+        )
+    } else if status.is_some_and(|s| s >= 500) || has("upstream") || has("server error") {
+        TurnError::new(
+            "upstream_error",
+            "The AI provider failed with a server error. Try again shortly.",
+            detail,
+            status,
+        )
+    } else {
+        TurnError::new(
+            "turn_failed",
+            "The assistant could not generate a response.",
+            detail,
+            status,
+        )
+    }
+}
+
+/// Extracts the structured cause of a silent turn from its event window:
+/// model failure, refused/failed delivery receipt, door refusal, or a
+/// withheld/silent decision. Place matching follows `caused_by` so
+/// mis-addressed actions still attribute their receipts to this turn.
+fn extract_turn_error(events: &[Value], place: &str) -> Option<TurnError> {
+    let triggers: std::collections::HashSet<u64> = events
+        .iter()
+        .filter(|ev| {
+            event_place(ev) == place && matches!(event_kind(ev).as_str(), "percept" | "thought")
+        })
+        .map(event_id_value)
+        .filter(|id| *id != 0)
+        .collect();
+    let belongs = |ev: &Value| {
+        event_place(ev) == place
+            || event_place(ev).is_empty()
+            || (!triggers.is_empty() && event_caused_by(ev).iter().any(|id| triggers.contains(id)))
+    };
     for ev in events.iter().rev() {
-        let ev_place = event_place(ev);
-        if !ev_place.is_empty() && ev_place != place {
+        if !belongs(ev) {
             continue;
         }
         let kind = event_kind(ev).to_ascii_lowercase();
-        if kind == "failure" {
-            if let Some(detail) = ev
-                .get("detail")
-                .and_then(|d| {
-                    d.get("detail")
-                        .or_else(|| d.get("Failure").and_then(|f| f.get("detail")))
-                })
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-            {
-                return Some(detail.to_owned());
+        match kind.as_str() {
+            "failure" => {
+                let Some(detail) = detail_field(ev, "detail")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .or_else(|| {
+                        ev.get("payload").and_then(|p| {
+                            let text = value_text(p);
+                            (!text.trim().is_empty()).then_some(text)
+                        })
+                    })
+                else {
+                    continue;
+                };
+                let component = detail_field(ev, "component")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let combined = if component.is_empty() {
+                    detail.clone()
+                } else {
+                    format!("{component}: {detail}")
+                };
+                return Some(classify_turn_error(&combined));
             }
-            let txt = value_text(ev.get("detail").unwrap_or(&Value::Null));
-            if !txt.trim().is_empty() {
-                return Some(txt);
+            "receipt" => {
+                let outcome = detail_field(ev, "outcome")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if !outcome.eq_ignore_ascii_case("refused")
+                    && !outcome.eq_ignore_ascii_case("failed")
+                {
+                    continue;
+                }
+                let reason_code = detail_field(ev, "reason_code")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let reason_detail = detail_field(ev, "detail")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let detail = match (reason_code.is_empty(), reason_detail.is_empty()) {
+                    (true, true) => format!("delivery receipt outcome: {outcome}"),
+                    (false, true) => reason_code.to_owned(),
+                    (true, false) => reason_detail.to_owned(),
+                    (false, false) => format!("{reason_code}: {reason_detail}"),
+                };
+                let err = match reason_code {
+                    "ERR_UNKNOWN_PLACE" => TurnError::new(
+                        "place_not_routed",
+                        "No body is connected for this conversation place, so the reply could not be delivered.",
+                        detail,
+                        None,
+                    ),
+                    "ERR_CAPABILITY_NOT_SUPPORTED" => TurnError::new(
+                        "capability_not_supported",
+                        "No connected body supports delivering this reply at this place.",
+                        detail,
+                        None,
+                    ),
+                    _ => TurnError::new(
+                        "delivery_refused",
+                        "The reply was produced but delivery was refused.",
+                        detail,
+                        None,
+                    ),
+                };
+                return Some(err);
             }
-        }
-        if (kind == "doorverdict" || kind == "door_verdict")
-            && let Some(verdict) = ev
-                .get("detail")
-                .and_then(|d| {
-                    d.get("verdict")
-                        .or_else(|| d.get("DoorVerdict").and_then(|v| v.get("verdict")))
-                })
-                .and_then(Value::as_str)
-                .filter(|v| v.to_ascii_lowercase().starts_with("refuse"))
-        {
-            return Some(format!("Action blocked by safety policy ({verdict})."));
-        }
-        if kind == "receipt" {
-            let outcome = ev
-                .get("detail")
-                .and_then(|d| {
-                    d.get("outcome")
-                        .or_else(|| d.get("Receipt").and_then(|r| r.get("outcome")))
-                })
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if outcome.eq_ignore_ascii_case("refused") || outcome.eq_ignore_ascii_case("failed") {
-                let txt = value_text(ev.get("detail").unwrap_or(&Value::Null));
-                if !txt.trim().is_empty() {
-                    return Some(txt);
+            "doorverdict" | "door_verdict" => {
+                let verdict = detail_field(ev, "verdict")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if !verdict.to_ascii_lowercase().starts_with("refuse") {
+                    continue;
+                }
+                let rule = detail_field(ev, "rule")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let detail = if rule.is_empty() {
+                    verdict.to_owned()
+                } else {
+                    format!("{rule}: {verdict}")
+                };
+                return Some(TurnError::new(
+                    "door_refused",
+                    "Action blocked by safety policy.",
+                    detail,
+                    None,
+                ));
+            }
+            "withheld" => {
+                let reason = detail_field(ev, "reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("withheld");
+                return Some(TurnError::new(
+                    "reply_withheld",
+                    "The assistant withheld its reply.",
+                    reason.to_owned(),
+                    None,
+                ));
+            }
+            "decision" => {
+                let outcome = detail_field(ev, "outcome")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if outcome.eq_ignore_ascii_case("silent") {
+                    return Some(TurnError::new(
+                        "empty_reply",
+                        "The assistant chose not to reply to this message.",
+                        "decision outcome: silent",
+                        None,
+                    ));
+                }
+                if outcome.eq_ignore_ascii_case("door_blocked") {
+                    return Some(TurnError::new(
+                        "door_refused",
+                        "Action blocked by safety policy.",
+                        "decision outcome: door_blocked",
+                        None,
+                    ));
                 }
             }
+            _ => {}
         }
     }
     None
@@ -687,9 +980,9 @@ async fn next_chat_event(st: &mut ChatStream) -> Option<Event> {
             st.finished = true;
             match result {
                 Ok(_) => st.flush_final().await,
-                Err(msg) => {
-                    st.pending
-                        .push_back(sse_event("error", &json!({ "message": msg })));
+                Err(err) => {
+                    err.record(&st.owner, &st.place.clone());
+                    st.pending.push_back(sse_event("error", &err.payload()));
                     st.pending
                         .push_back(sse_event("done", &json!({ "ok": false })));
                 }
@@ -708,14 +1001,15 @@ async fn chat_sse_response(
     text: String,
 ) -> Response {
     if needs_setup(&state.owner) {
+        let err = TurnError::new(
+            "no_provider",
+            "No AI provider is configured yet. Open Settings \u{2192} AI Providers to add an API key.",
+            "current provider is not configured (no API key set and not a keyless logged-in provider)",
+            None,
+        );
+        err.record(&state.owner, &place);
         let mut pending = VecDeque::new();
-        pending.push_back(sse_event(
-            "error",
-            &json!({
-                "code": "no_provider",
-                "message": "No AI provider is configured yet. Open Settings → AI Providers to add an API key."
-            }),
-        ));
+        pending.push_back(sse_event("error", &err.payload()));
         pending.push_back(sse_event("done", &json!({ "ok": false })));
         let stream = futures_util::stream::iter(pending.into_iter().map(Ok::<Event, Infallible>));
         let mut resp = Sse::new(stream.boxed()).into_response();
@@ -727,7 +1021,7 @@ async fn chat_sse_response(
     // turn's assistant texts.
     let start_total = all_events(&owner).await.map_or(0, |e| e.len());
     let preview = owner.handle().preview().subscribe();
-    let (tx, rx) = tokio::sync::oneshot::channel::<Result<Value, String>>();
+    let (tx, rx) = tokio::sync::oneshot::channel::<Result<Value, TurnError>>();
     let owner_t = Arc::clone(&owner);
     let place_t = place.clone();
     let soul_t = soul_id.clone();
@@ -740,7 +1034,7 @@ async fn chat_sse_response(
                 .turn_submit_to_soul(&text, None, Some(&place_t), None, &soul_t)
                 .await
         };
-        let _ = tx.send(res.map_err(|e| e.to_string()));
+        let _ = tx.send(res.map_err(|e| turn_error_from_admin(&e)));
     });
     let stream = futures_util::stream::unfold(
         ChatStream {
@@ -1046,7 +1340,44 @@ pub async fn config_patch_handler(
 
 pub async fn providers_list_handler(State(s): State<AppState>) -> Response {
     match s.owner.providers_list() {
-        Ok(v) => ok_json(v),
+        Ok(mut v) => {
+            let current_provider = v
+                .get("current")
+                .and_then(|c| c.get("provider"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            if let Some(rows) = v.get_mut("providers").and_then(Value::as_array_mut) {
+                for row in rows {
+                    let Some(obj) = row.as_object_mut() else {
+                        continue;
+                    };
+                    let key_set = obj.get("key_set").and_then(Value::as_bool).unwrap_or(false);
+                    let logged_in = obj
+                        .get("logged_in")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    obj.insert("key_set".to_owned(), json!(key_set));
+                    obj.insert("logged_in".to_owned(), json!(logged_in));
+                    obj.insert("configured".to_owned(), json!(key_set || logged_in));
+                    if let Some(id) = obj.get("id").and_then(Value::as_str).map(ToOwned::to_owned) {
+                        obj.insert(
+                            "current".to_owned(),
+                            json!(current_provider.as_deref() == Some(id.as_str())),
+                        );
+                        // Cached discovery count only (cache read, no network).
+                        let model_count = match s.owner.models_discover(&id, false).await {
+                            Ok(cached) => cached
+                                .get("models")
+                                .and_then(Value::as_array)
+                                .map_or(0, Vec::len),
+                            Err(_) => 0,
+                        };
+                        obj.insert("model_count".to_owned(), json!(model_count));
+                    }
+                }
+            }
+            ok_json(v)
+        }
         Err(e) => admin_err(&e),
     }
 }
@@ -1075,23 +1406,78 @@ pub async fn provider_test_handler(
     Json(body): Json<Value>,
 ) -> Response {
     let api_key = body.get("api_key").and_then(Value::as_str);
+    let ephemeral_key = api_key.is_some_and(|k| !k.trim().is_empty());
     match s.owner.providers_test(&id, api_key).await {
-        Ok(v) => ok_json(v),
+        Ok(mut v) => {
+            // Warm the discovery cache with the stored credentials so the
+            // next models read is served from cache. A caller-supplied
+            // (unsaved) key must not overwrite cached discovery.
+            let warmed = v.get("ok").and_then(Value::as_bool) == Some(true)
+                && !ephemeral_key
+                && s.owner.models_discover(&id, true).await.is_ok();
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("discovery_warmed".to_owned(), json!(warmed));
+            }
+            ok_json(v)
+        }
         Err(e) => admin_err(&e),
     }
+}
+
+fn refresh_requested(q: &Value) -> bool {
+    let truthy = |v: Option<&Value>| match v {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => {
+            matches!(s.to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+        }
+        _ => false,
+    };
+    truthy(q.get("refresh")) || truthy(q.get("force"))
 }
 
 pub async fn provider_models_handler(
     State(s): State<AppState>,
     Path(id): Path<String>,
+    Query(q): Query<Value>,
 ) -> Response {
-    match s.owner.models_discover(&id, false).await {
+    let cached = match s.owner.models_discover(&id, false).await {
+        Ok(v) => v,
+        Err(e) => return admin_err(&e),
+    };
+    let empty_cache = cached
+        .get("fetched_at_ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        == 0
+        || cached
+            .get("models")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty);
+    if !refresh_requested(&q) && !empty_cache {
+        return ok_json(cached);
+    }
+    // Explicit refresh (`?refresh=1` / `?force=1`) or an empty cache:
+    // discover live so callers never stick on `{"models":[],"fetched_at_ms":0}`.
+    match s.owner.models_discover(&id, true).await {
         Ok(v) => ok_json(v),
-        Err(e) => admin_err(&e),
+        Err(_) => ok_json(cached),
     }
 }
 
 // ---------------------------------------------------------------- plugins / marketplace
+
+/// Honest wire status for a plugin: `"running"` only with evidence (a live
+/// pid or a connected body), `"error"` for failed/needs-setup states and
+/// for a `running` claim without evidence, `"stopped"` otherwise.
+fn plugin_status(state: &str, pid: Option<u32>, body_connected: bool) -> &'static str {
+    match state {
+        "running" if pid.is_some() || body_connected => "running",
+        "running" => "error",
+        "failed" | "needs_setup" => "error",
+        "running_elsewhere" => "running",
+        _ => "stopped",
+    }
+}
 
 fn enrich_web_plugin_entry(s: &AppState, obj: &mut serde_json::Map<String, Value>) {
     let Some(id) = obj.get("id").and_then(Value::as_str).map(ToOwned::to_owned) else {
@@ -1128,6 +1514,26 @@ fn enrich_web_plugin_entry(s: &AppState, obj: &mut serde_json::Map<String, Value
         } else {
             Value::Null
         },
+    );
+    let info = s.owner.supervisor().info(&id);
+    let state = obj
+        .get("state")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
+        .or_else(|| info.as_ref().map(|i| i.state.as_str().to_owned()))
+        .unwrap_or_default();
+    let body_connected = info.as_ref().is_some_and(|i| {
+        i.body_id.as_ref().is_some_and(|bid| {
+            s.owner
+                .handle()
+                .router()
+                .is_body_connected(&monoharness_protocol::BodyId::new(bid))
+        })
+    });
+    let pid = info.as_ref().and_then(|i| i.pid);
+    obj.insert(
+        "status".to_owned(),
+        Value::String(plugin_status(&state, pid, body_connected).to_owned()),
     );
 }
 
@@ -1650,6 +2056,25 @@ pub async fn promises_handler(State(s): State<AppState>, Query(q): Query<Value>)
     gov_call(&s, "promises.list", soul_params(&q)).await
 }
 
+/// Epoch-ms -> ISO-8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`, civil-from-days).
+fn iso_from_ms(ms: u64) -> String {
+    let secs = ms / 1000;
+    let days = i64::try_from(secs / 86_400).unwrap_or(0);
+    let day_secs = secs % 86_400;
+    let (hh, mm, ss) = (day_secs / 3600, (day_secs / 60) % 60, day_secs % 60);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z")
+}
+
 pub async fn activity_handler(State(s): State<AppState>, Query(q): Query<Value>) -> Response {
     let mut params = typed_query_params(&q, &["limit", "since", "until"]);
     if let Some(sid) = q
@@ -1662,7 +2087,49 @@ pub async fn activity_handler(State(s): State<AppState>, Query(q): Query<Value>)
             .expect("params object")
             .insert("soul_id".to_owned(), json!(sid));
     }
-    gov_call(&s, "activity.list", params).await
+    match monoharness_gateway::governance::governance_call(&s.owner, "activity.list", &params).await
+    {
+        Ok(mut v) => {
+            // Governance returns `{rows, total}`; the WebUI reads an
+            // `activity`/`items` array, so alias the rows (otherwise the
+            // Activity log always renders empty) and enrich each row with
+            // the id/type/timestamp fields the UI displays.
+            if let Some(rows) = v.get("rows").and_then(Value::as_array).cloned() {
+                let mut enriched = Vec::with_capacity(rows.len());
+                for row in &rows {
+                    let mut row = row.clone();
+                    if let Some(obj) = row.as_object_mut() {
+                        let outcome = obj
+                            .get("outcome")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        if !obj.contains_key("id")
+                            && let Some(trace) = obj.get("trace").cloned()
+                        {
+                            obj.insert("id".to_owned(), trace);
+                        }
+                        if let Some(ts) = obj.get("timestamp_ms").and_then(Value::as_u64) {
+                            let iso = iso_from_ms(ts);
+                            obj.entry("timestamp".to_owned())
+                                .or_insert_with(|| json!(iso));
+                            obj.entry("created_at".to_owned())
+                                .or_insert_with(|| json!(iso));
+                        }
+                        obj.entry("type".to_owned())
+                            .or_insert_with(|| json!(outcome));
+                        obj.entry("kind".to_owned())
+                            .or_insert_with(|| json!(outcome));
+                    }
+                    enriched.push(row);
+                }
+                v["activity"] = json!(enriched);
+                v["items"] = v["activity"].clone();
+            }
+            ok_json(v)
+        }
+        Err(e) => admin_err(&e),
+    }
 }
 
 pub async fn events_query_handler(State(s): State<AppState>, Query(q): Query<Value>) -> Response {
@@ -2121,4 +2588,81 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route("/souls/{id}/reset", post(soul_reset_handler))
         .route("/update/check", get(update_check_handler))
         .layer(middleware::from_fn_with_state(state, require_api_auth))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_status_requires_evidence_for_running() {
+        assert_eq!(plugin_status("running", Some(42), false), "running");
+        assert_eq!(plugin_status("running", None, true), "running");
+        assert_eq!(plugin_status("running", None, false), "error");
+        assert_eq!(plugin_status("failed", Some(42), true), "error");
+        assert_eq!(plugin_status("needs_setup", None, false), "error");
+        assert_eq!(plugin_status("stopped", None, false), "stopped");
+        assert_eq!(plugin_status("starting", None, false), "stopped");
+        assert_eq!(plugin_status("anything_else", None, false), "stopped");
+    }
+
+    #[test]
+    fn upstream_status_parses_plausible_codes_only() {
+        assert_eq!(upstream_status_of("HTTP 429: quota"), Some(429));
+        assert_eq!(upstream_status_of("status_code=503"), Some(503));
+        assert_eq!(upstream_status_of("model call failed in 123ms"), None);
+        assert_eq!(upstream_status_of("no codes here"), None);
+    }
+
+    #[test]
+    fn classify_maps_known_failure_shapes() {
+        let err = classify_turn_error("model call failed (rate_limit, model 'x'): HTTP 429 quota");
+        assert_eq!(err.code, "rate_limited");
+        assert_eq!(err.upstream_status, Some(429));
+        assert!(err.detail.contains("429"));
+
+        let err = classify_turn_error("authentication failed: invalid api key");
+        assert_eq!(err.code, "provider_auth_failed");
+        assert_eq!(err.upstream_status, Some(401));
+
+        let err = classify_turn_error("model 'gpt-x' not found (404)");
+        assert_eq!(err.code, "model_not_found");
+
+        let err = classify_turn_error("no connected body owns target place");
+        assert_eq!(err.code, "place_not_routed");
+
+        let err = classify_turn_error("something odd happened");
+        assert_eq!(err.code, "turn_failed");
+        assert_eq!(err.detail, "something odd happened");
+    }
+
+    #[test]
+    fn refresh_flag_accepts_truthy_spellings() {
+        assert!(refresh_requested(&json!({"refresh": "1"})));
+        assert!(refresh_requested(&json!({"force": "true"})));
+        assert!(refresh_requested(&json!({"refresh": true})));
+        assert!(!refresh_requested(&json!({"refresh": "0"})));
+        assert!(!refresh_requested(&json!({})));
+    }
+
+    #[test]
+    fn iso_from_ms_known_values() {
+        assert_eq!(iso_from_ms(0), "1970-01-01T00:00:00Z");
+        assert_eq!(iso_from_ms(1_700_000_000_000), "2023-11-14T22:13:20Z");
+        assert_eq!(iso_from_ms(86_400_000), "1970-01-02T00:00:00Z");
+    }
+
+    #[test]
+    fn extract_turn_error_reads_receipt_reason_code() {
+        let events = vec![
+            json!({"id": 1, "place": "web:soul", "kind": "percept"}),
+            json!({"id": 2, "place": "web:soul", "kind": "receipt",
+                   "detail": {"detail_kind": "receipt", "outcome": "refused",
+                              "reason_code": "ERR_UNKNOWN_PLACE",
+                              "detail": "no connected body owns target place"}}),
+        ];
+        let err = extract_turn_error(&events, "web:soul").expect("receipt error");
+        assert_eq!(err.code, "place_not_routed");
+        assert!(err.detail.contains("ERR_UNKNOWN_PLACE"));
+    }
 }
