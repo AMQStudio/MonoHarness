@@ -70,8 +70,8 @@ jobs:
           TARGET_LANG: ${{ matrix.lang }}
           TARGET_PATH: ${{ matrix.path }}
         run: |
-          desloppify --lang "$TARGET_LANG" scan --path "$TARGET_PATH" --profile ci --no-badge
-          desloppify status --json | tee desloppify-status.json
+          python scripts/run-desloppify.py --lang "$TARGET_LANG" scan --path "$TARGET_PATH" --profile ci --no-badge
+          python scripts/run-desloppify.py status --json | tee desloppify-status.json
 
       - name: Publish health summary
         if: always()
