@@ -628,6 +628,11 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
     let mut workers: usize = 1;
     let mut memory_only_participants: Vec<String> = Vec::new();
     let mut render_dry_run = false;
+    let mut stage = datasets::BenchmarkStage::Full;
+    let mut resume = false;
+    let mut max_retries: u32 = 6;
+    let mut retry_base_ms: u64 = 1_000;
+    let mut retry_max_ms: u64 = 60_000;
     let mut max_cost_usd: Option<f64> = None;
     let mut model_endpoint: Option<String> = None;
     let mut model_name = "scripted".to_owned();
@@ -740,6 +745,33 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
                     val.parse::<f64>()
                         .map_err(|e| format!("invalid --max-cost-usd '{val}': {e}"))?,
                 );
+            }
+            "--stage" => {
+                i += 1;
+                let val = args.get(i).ok_or("--stage requires smoke|screening|full")?;
+                stage = datasets::BenchmarkStage::parse(val).map_err(|e| e.to_string())?;
+            }
+            "--resume" => resume = true,
+            "--max-retries" => {
+                i += 1;
+                let val = args.get(i).ok_or("--max-retries requires an integer")?;
+                max_retries = val
+                    .parse::<u32>()
+                    .map_err(|e| format!("invalid --max-retries '{val}': {e}"))?;
+            }
+            "--retry-base-ms" => {
+                i += 1;
+                let val = args.get(i).ok_or("--retry-base-ms requires an integer")?;
+                retry_base_ms = val
+                    .parse::<u64>()
+                    .map_err(|e| format!("invalid --retry-base-ms '{val}': {e}"))?;
+            }
+            "--retry-max-ms" => {
+                i += 1;
+                let val = args.get(i).ok_or("--retry-max-ms requires an integer")?;
+                retry_max_ms = val
+                    .parse::<u64>()
+                    .map_err(|e| format!("invalid --retry-max-ms '{val}': {e}"))?;
             }
             "--model-endpoint" => {
                 i += 1;
@@ -933,6 +965,9 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
         });
     }
 
+    if resume && out_dir.is_none() && !category_suite && !smoke_suite {
+        return Err("--resume requires --out-dir (checkpoint dir)".to_owned());
+    }
     if live && profile_path.is_none() {
         return Err(
             "--live run requires --profile <path> (e.g. --profile lab/profiles/<name>.toml)"
@@ -1360,6 +1395,13 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
         embedder_backend,
         embedder_revision,
         workers,
+        stage,
+        resume,
+        retry_policy: datasets::RetryPolicy {
+            max_retries,
+            base_ms: retry_base_ms,
+            max_ms: retry_max_ms,
+        },
         ..datasets::BenchmarkExecutionOptions::default()
     };
 
@@ -2550,7 +2592,7 @@ fn should_enable_semantic_embedder(
 }
 
 fn usage() -> String {
-    "Usage:\n  monoharness-lab run --scenario <path> [--config <path>] [--seed <u64>] [--json] [--record-out <path>]\n  monoharness-lab suite [--root <dir>] [--set development|validation] [--config <path>] [--seeds 1,2] [--json]\n    monoharness-lab replay --scenario <path> [--config <path>] [--seed <u64>] [--json]\n  monoharness-lab baseline --adapter <slug> --scenario <path> [--config <path>] [--seed <u64>] [--sealed] [--timeout-s <u64>] [--json]\n  monoharness-lab benchmark --suite <standard|in_tree_only|smoke|smoke-e2e|memory|prospective|timing|group|tom|indonesian|security> [--datasets-dir <path>] [--config <path>] [--pareto] [--pareto-input <path>] [--report] [--json]\n  monoharness-lab report --run <dir> [--out <dir>] [--manifest <path>] [--samples-per-dataset <N>] [--samples-only] [--note <text>] [--json]\n  monoharness-lab smoke-id [--out-dir <dir>] [--offline-hash] [--live --profile <path>] [--json]\n  monoharness-lab datasets <init|list|pin|fetch|verify> [ids...] [--manifest <path>] [--datasets-dir <path>] [--record-checksums] [--json]\n  monoharness-lab pareto --input <scorecard.json> [--json]\n  monoharness-lab sim <init|record|status|select-pareto|export> --ledger <SIM.json> [--json]\n  monoharness-lab controller [--json]\n  monoharness-lab engineering-bench [--output <path>] [--seed <u64>] [--json]\n  monoharness-lab test-body [--state-dir <path>]".to_owned()
+    "Usage:\n  monoharness-lab run --scenario <path> [--config <path>] [--seed <u64>] [--json] [--record-out <path>]\n  monoharness-lab suite [--root <dir>] [--set development|validation] [--config <path>] [--seeds 1,2] [--json]\n    monoharness-lab replay --scenario <path> [--config <path>] [--seed <u64>] [--json]\n  monoharness-lab baseline --adapter <slug> --scenario <path> [--config <path>] [--seed <u64>] [--sealed] [--timeout-s <u64>] [--json]\n  monoharness-lab benchmark --suite <standard|in_tree_only|smoke|smoke-e2e|memory|prospective|timing|group|tom|indonesian|security> [--datasets-dir <path>] [--config <path>] [--pareto] [--pareto-input <path>] [--stage smoke|screening|full] [--resume] [--max-cost-usd USD] [--max-retries N] [--report] [--json]\n  monoharness-lab report --run <dir> [--out <dir>] [--manifest <path>] [--samples-per-dataset <N>] [--samples-only] [--note <text>] [--json]\n  monoharness-lab smoke-id [--out-dir <dir>] [--offline-hash] [--live --profile <path>] [--json]\n  monoharness-lab datasets <init|list|pin|fetch|verify> [ids...] [--manifest <path>] [--datasets-dir <path>] [--record-checksums] [--json]\n  monoharness-lab pareto --input <scorecard.json> [--json]\n  monoharness-lab sim <init|record|status|select-pareto|export> --ledger <SIM.json> [--json]\n  monoharness-lab controller [--json]\n  monoharness-lab engineering-bench [--output <path>] [--seed <u64>] [--json]\n  monoharness-lab test-body [--state-dir <path>]".to_owned()
 }
 
 #[cfg(test)]

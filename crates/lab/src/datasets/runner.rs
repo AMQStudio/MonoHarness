@@ -19,7 +19,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::LabError;
 use crate::benchmark::{BenchmarkDatasetSpec, BenchmarkDomain, standard_benchmark_registry};
+use crate::datasets::agentdojo::{AgentDojoConverter, AgentDojoScorer};
 use crate::datasets::capa::{CapaConverter, CapaScorer};
+use crate::datasets::compactbench::{CompactBenchConverter, CompactBenchScorer};
 use crate::datasets::dyntom::{DynTomConverter, DynTomScorer};
 use crate::datasets::exploretom::{ExploreTomConverter, ExploreTomScorer};
 use crate::datasets::fantom::{FantomConverter, FantomScorer};
@@ -47,6 +49,8 @@ use crate::datasets::pitch::{PitchConverter, PitchScorer};
 use crate::datasets::pm_bench::{PmBenchConverter, PmBenchScorer};
 use crate::datasets::proactive_bench::{ProactiveBenchConverter, ProactiveBenchScorer};
 use crate::datasets::scoring_utils::default_sampling_rule;
+use crate::datasets::skillevolbench::{SkillEvolBenchConverter, SkillEvolBenchScorer};
+use crate::datasets::skilllearnbench::{SkillLearnBenchConverter, SkillLearnBenchScorer};
 use crate::datasets::stale::{StaleConverter, StaleScorer};
 use crate::datasets::tomi::{TomiConverter, TomiScorer};
 use crate::datasets::ubuntu_irc::{UbuntuIrcConverter, UbuntuIrcScorer};
@@ -63,7 +67,7 @@ use crate::scenario::ScenarioSet;
 use crate::sha256_hex;
 
 /// Category suites accepted by `--suite` (`Design 8`); each runs one `BenchmarkDomain` only.
-pub const CATEGORY_SUITES: [&str; 7] = [
+pub const CATEGORY_SUITES: [&str; 9] = [
     "memory",
     "prospective",
     "timing",
@@ -71,6 +75,8 @@ pub const CATEGORY_SUITES: [&str; 7] = [
     "tom",
     "indonesian",
     "security",
+    "compaction",
+    "skill_learning",
 ];
 
 /// Maps a category suite name to its single [`BenchmarkDomain`].
@@ -89,6 +95,8 @@ pub fn suite_domain(suite: &str) -> Option<BenchmarkDomain> {
         "multi_agent" => Some(BenchmarkDomain::MultiAgent),
         "identity" => Some(BenchmarkDomain::Identity),
         "device_agency" => Some(BenchmarkDomain::DeviceAgency),
+        "compaction" => Some(BenchmarkDomain::Compaction),
+        "skill_learning" | "skills" => Some(BenchmarkDomain::SkillLearning),
         _ => None,
     }
 }
@@ -341,6 +349,20 @@ impl DatasetHandlerRegistry {
         reg.register_behavioral(Box::new(ExploreTomConverter), Box::new(ExploreTomScorer));
         reg.register_behavioral(Box::new(DynTomConverter), Box::new(DynTomScorer));
         reg.register_behavioral(Box::new(TomiConverter), Box::new(TomiScorer));
+        // Verified 2026 mechanic benchmarks (lab-v01-full-eval §2)
+        reg.register_behavioral(Box::new(AgentDojoConverter), Box::new(AgentDojoScorer));
+        reg.register_behavioral(
+            Box::new(CompactBenchConverter),
+            Box::new(CompactBenchScorer),
+        );
+        reg.register_behavioral(
+            Box::new(SkillLearnBenchConverter),
+            Box::new(SkillLearnBenchScorer),
+        );
+        reg.register_behavioral(
+            Box::new(SkillEvolBenchConverter),
+            Box::new(SkillEvolBenchScorer),
+        );
         // Indonesian reason::Embedder probes (2 active; mpbench unavailable)
         reg.register_embedder_probe(Box::new(MultiLexNormProbe));
         reg.register_embedder_probe(Box::new(IndoCollexProbe));
@@ -473,6 +495,12 @@ pub(crate) const RATE_LIMIT_BACKOFF_MS: [u64; 4] = [2_000, 5_000, 15_000, 30_000
 /// True when a recorded failure reason indicates rate limiting / quota /
 /// transient provider pressure worth retrying after backoff.
 pub(crate) fn is_rate_limit_reason(reason: &str) -> bool {
+    is_transient_reason(reason)
+}
+
+/// True for transient failures worth retrying: HTTP 429, 5xx, quota, and
+/// network/timeout errors. Rate-limit prone free endpoints (429) included.
+pub fn is_transient_reason(reason: &str) -> bool {
     let lower = reason.to_ascii_lowercase();
     lower.contains("rate_limit")
         || lower.contains("rate limit")
@@ -481,6 +509,237 @@ pub(crate) fn is_rate_limit_reason(reason: &str) -> bool {
         || lower.contains("too many")
         || lower.contains("timed out")
         || lower.contains("timeout")
+        || lower.contains("500")
+        || lower.contains("502")
+        || lower.contains("503")
+        || lower.contains("504")
+        || lower.contains("server error")
+        || lower.contains("temporarily unavailable")
+        || lower.contains("connection reset")
+        || lower.contains("connection refused")
+        || lower.contains("broken pipe")
+        || lower.contains("network")
+}
+
+/// Parses a `Retry-After` hint (seconds, or explicit `...ms`) from a failure reason.
+pub fn parse_retry_after_ms(reason: &str) -> Option<u64> {
+    let lower = reason.to_ascii_lowercase();
+    let pos = lower
+        .find("retry-after")
+        .or_else(|| lower.find("retry_after"))?;
+    let rest = &lower[pos..];
+    let num_start = rest.find(|c: char| c.is_ascii_digit())?;
+    let num: String = rest[num_start..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    let value: u64 = num.parse().ok()?;
+    let after = &rest[num_start + num.len()..];
+    let hint_is_ms = rest[..num_start].contains("ms");
+    let ms = if hint_is_ms || after.trim_start().starts_with("ms") {
+        value
+    } else {
+        value.saturating_mul(1_000)
+    };
+    Some(ms)
+}
+
+/// Progressive benchmark stage: seeded stratified fraction of each dataset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BenchmarkStage {
+    Smoke,
+    Screening,
+    #[default]
+    Full,
+}
+
+impl BenchmarkStage {
+    pub fn parse(raw: &str) -> Result<Self, LabError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "smoke" => Ok(Self::Smoke),
+            "screening" => Ok(Self::Screening),
+            "full" => Ok(Self::Full),
+            other => Err(LabError::Protocol(format!(
+                "unknown benchmark stage '{other}' (expected smoke|screening|full)"
+            ))),
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Smoke => "smoke",
+            Self::Screening => "screening",
+            Self::Full => "full",
+        }
+    }
+    /// Fraction of items selected (5% / 20% / 100%).
+    #[must_use]
+    pub fn fraction(self) -> f64 {
+        match self {
+            Self::Smoke => 0.05,
+            Self::Screening => 0.20,
+            Self::Full => 1.0,
+        }
+    }
+    /// Deterministic target count: ceiling of the fraction, at least 1 when non-empty.
+    #[must_use]
+    pub fn target_n(self, total: usize) -> usize {
+        if total == 0 || self == Self::Full {
+            return total;
+        }
+        ((total as f64 * self.fraction()).ceil() as usize).clamp(1, total)
+    }
+    #[must_use]
+    pub fn is_full(self) -> bool {
+        self == Self::Full
+    }
+}
+
+/// Configurable transient-failure retry policy (429 / 5xx / network).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetryPolicy {
+    pub max_retries: u32,
+    pub base_ms: u64,
+    pub max_ms: u64,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self {
+            max_retries: 6,
+            base_ms: 1_000,
+            max_ms: 60_000,
+        }
+    }
+}
+
+impl RetryPolicy {
+    /// Exponential backoff with deterministic jitter, honoring `Retry-After`.
+    #[must_use]
+    pub fn delay_ms(self, attempt: u32, seed: u64, reason: &str) -> u64 {
+        if let Some(ms) = parse_retry_after_ms(reason) {
+            return ms.min(self.max_ms.max(ms));
+        }
+        let exp = self.base_ms.saturating_mul(1_u64 << attempt.min(20));
+        let capped = exp.min(self.max_ms.max(self.base_ms));
+        let mut rng = crate::datasets::framework::SplitMix64::new(
+            seed ^ (attempt as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
+        );
+        let jitter = if self.base_ms == 0 {
+            0
+        } else {
+            rng.next_u64() % self.base_ms.max(1)
+        };
+        capped.saturating_add(jitter).min(self.max_ms.max(capped))
+    }
+}
+
+/// Runs `attempt` with exponential backoff + jitter on transient failures:
+/// either an `Err` whose text is transient, or an `Ok` value for which
+/// `transient_reason` returns `Some(reason)`.
+pub fn retry_with_policy<T, F, L>(
+    policy: RetryPolicy,
+    seed: u64,
+    mut attempt: F,
+    transient_reason: L,
+) -> Result<T, LabError>
+where
+    F: FnMut() -> Result<T, LabError>,
+    L: Fn(&T) -> Option<String>,
+{
+    let mut attempt_idx: u32 = 0;
+    loop {
+        match attempt() {
+            Ok(out) => match transient_reason(&out) {
+                Some(reason) if attempt_idx < policy.max_retries => {
+                    let delay = policy.delay_ms(attempt_idx, seed, &reason);
+                    if delay > 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(delay));
+                    }
+                    attempt_idx += 1;
+                }
+                _ => return Ok(out),
+            },
+            Err(err) => {
+                let text = err.to_string();
+                if attempt_idx < policy.max_retries && is_transient_reason(&text) {
+                    let delay = policy.delay_ms(attempt_idx, seed, &text);
+                    if delay > 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(delay));
+                    }
+                    attempt_idx += 1;
+                } else {
+                    return Err(err);
+                }
+            }
+        }
+    }
+}
+
+/// Per-item checkpoint persisted under `<out_dir>/checkpoints/<dataset>/`.
+/// Failed items are NEVER written as completed checkpoints (see runner).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ItemCheckpoint {
+    pub dataset_id: String,
+    pub item_id: String,
+    pub seed: u64,
+    pub stage: String,
+    pub sampling_rule: String,
+    pub predictions: Vec<crate::datasets::ExternalPrediction>,
+    pub history_reasoning_mode: String,
+    pub total_history_gate_wakes: u64,
+    pub decisions_go: usize,
+    pub decisions_note: usize,
+    pub decisions_silent: usize,
+    pub decisions_door_blocked: usize,
+    pub actions_dispatched: usize,
+    pub percepts_count: usize,
+    pub model_latencies_ms: Vec<u64>,
+    pub cost_by_purpose: Vec<PurposeCost>,
+    pub transcript_events: Vec<TranscriptRecord>,
+    pub failed_items: Vec<crate::record::FailedItemRecord>,
+}
+
+impl ItemCheckpoint {
+    /// A checkpoint is resumable only when it has no failed items.
+    #[must_use]
+    pub fn is_completed(&self) -> bool {
+        self.failed_items.is_empty()
+    }
+}
+
+pub fn checkpoint_path(out_dir: &Path, dataset_id: &str, item_id: &str) -> PathBuf {
+    out_dir
+        .join("checkpoints")
+        .join(dataset_id)
+        .join(format!("{item_id}.json"))
+}
+
+pub fn load_item_checkpoint(
+    out_dir: &Path,
+    dataset_id: &str,
+    item_id: &str,
+) -> Option<ItemCheckpoint> {
+    let raw = fs::read_to_string(checkpoint_path(out_dir, dataset_id, item_id)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn save_item_checkpoint(out_dir: &Path, checkpoint: &ItemCheckpoint) -> Result<(), LabError> {
+    let path = checkpoint_path(out_dir, &checkpoint.dataset_id, &checkpoint.item_id);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(
+        path,
+        serde_json::to_vec_pretty(checkpoint)
+            .map_err(|e| LabError::Serialization(e.to_string()))?,
+    )?;
+    Ok(())
+}
+
+/// Hard budget halt predicate checked before every item executes.
+pub fn budget_halted(guard: &CostGuard) -> bool {
+    guard.budget_exhausted()
 }
 
 pub struct BenchmarkExecutionOptions<'a> {
@@ -511,6 +770,13 @@ pub struct BenchmarkExecutionOptions<'a> {
     pub handlers: DatasetHandlerRegistry,
     /// Parallel item workers (1 = sequential deterministic baseline).
     pub workers: usize,
+    /// Progressive stage fraction (smoke 5% / screening 20% / full 100%).
+    pub stage: BenchmarkStage,
+    /// Resume from per-item checkpoints in `out_dir`; completed items are
+    /// reused, failed items stay pending and are retried.
+    pub resume: bool,
+    /// Transient-failure (429/5xx/network) retry policy.
+    pub retry_policy: RetryPolicy,
 }
 
 impl Default for BenchmarkExecutionOptions<'_> {
@@ -541,6 +807,9 @@ impl Default for BenchmarkExecutionOptions<'_> {
             embedder_revision: None,
             handlers: DatasetHandlerRegistry::standard(),
             workers: 1,
+            stage: BenchmarkStage::Full,
+            resume: false,
+            retry_policy: RetryPolicy::default(),
         }
     }
 }
@@ -744,6 +1013,20 @@ pub fn execute_external_datasets(
             if let Some(n) = opts.target_items_per_dataset {
                 sampling_rule.rule_name = format!("stratified_s{n}");
                 sampling_rule.target_n = Some(n);
+            }
+            if !opts.stage.is_full() && opts.target_items_per_dataset.is_none() {
+                let stage_target = opts.stage.target_n(converted.items.len());
+                sampling_rule.rule_name = format!(
+                    "{}__stage_{}_{}pct",
+                    sampling_rule.rule_name,
+                    opts.stage.label(),
+                    (opts.stage.fraction() * 100.0) as u64
+                );
+                sampling_rule.target_n = Some(
+                    sampling_rule
+                        .target_n
+                        .map_or(stage_target, |n| n.min(stage_target)),
+                );
             }
             let sampled = sample_items_stratified(&converted.items, &sampling_rule);
             let chosen_set: BTreeSet<&str> =
@@ -1112,17 +1395,77 @@ pub fn execute_external_datasets(
         let mut failed_items = Vec::new();
         let mut transcripts_by_item: BTreeMap<String, Vec<TranscriptRecord>> = BTreeMap::new();
 
-        let (execs, merged_guard) =
-            map_items_parallel(&chosen_items, opts.workers, &guard, |item, wguard| {
-                if wguard.budget_exhausted() {
+        // Checkpoint/resume: completed items (checkpoint with no failed items)
+        // are reused verbatim; failed or missing items stay pending and are
+        // (re-)executed below. A failed item is NEVER marked completed.
+        let mut resumed: BTreeMap<usize, crate::datasets::framework::ExternalItemExecution> =
+            BTreeMap::new();
+        if opts.resume
+            && let Some(dir) = opts.out_dir.as_deref()
+        {
+            for (idx, item) in chosen_items.iter().enumerate() {
+                if let Some(cp) = load_item_checkpoint(dir, &spec.id, &item.item_id)
+                    && cp.seed == opts.seed
+                    && cp.stage == opts.stage.label()
+                    && cp.is_completed()
+                {
+                    for pc in &cp.cost_by_purpose {
+                        guard.record_cost_usd(pc.cost_usd);
+                    }
+                    resumed.insert(
+                        idx,
+                        crate::datasets::framework::ExternalItemExecution {
+                            predictions: cp.predictions.clone(),
+                            history_reasoning_mode: cp.history_reasoning_mode.clone(),
+                            total_history_gate_wakes: cp.total_history_gate_wakes,
+                            cost_by_purpose: cp.cost_by_purpose.clone(),
+                            transcript_events: cp.transcript_events.clone(),
+                            failed_items: cp.failed_items.clone(),
+                            decisions_go: cp.decisions_go,
+                            decisions_note: cp.decisions_note,
+                            decisions_silent: cp.decisions_silent,
+                            decisions_door_blocked: cp.decisions_door_blocked,
+                            actions_dispatched: cp.actions_dispatched,
+                            percepts_count: cp.percepts_count,
+                            model_latencies_ms: cp.model_latencies_ms.clone(),
+                        },
+                    );
+                }
+            }
+        }
+        let pending_refs: Vec<&ExternalItem> = chosen_items
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| !resumed.contains_key(idx))
+            .map(|(_, item)| item)
+            .collect();
+        let pending_indices: Vec<usize> = chosen_items
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| !resumed.contains_key(idx))
+            .map(|(idx, _)| idx)
+            .collect();
+        let ckpt_dir = opts.out_dir.clone();
+        let ckpt_dataset = spec.id.clone();
+        let ckpt_stage = opts.stage.label().to_owned();
+        let ckpt_seed = opts.seed;
+        let ckpt_rule = sampling_rule.clone();
+        let (pending_execs, merged_guard) = map_items_parallel_each(
+            &pending_refs,
+            opts.workers,
+            &guard,
+            |item, wguard| {
+                if budget_halted(wguard) {
                     return Err(LabError::Protocol(format!(
                         "CostGuard halted '--live' benchmark run at budget cap ${:.4}",
                         opts.max_cost_usd.unwrap_or(0.0)
                     )));
                 }
-                // Per-item retry with backoff on rate-limit failures
-                // (provider-level retries already exhausted by then).
-                retry_rate_limited(
+                // Per-item retry: 429/5xx/network transient failures with
+                // exponential backoff + jitter, honoring Retry-After.
+                retry_with_policy(
+                    opts.retry_policy,
+                    opts.seed,
                     || {
                         execute_external_item_and_state(
                             item,
@@ -1139,14 +1482,51 @@ pub fn execute_external_datasets(
                         )
                         .map(|pair| pair.0)
                     },
-                    |exec| {
+                    |exec: &crate::datasets::framework::ExternalItemExecution| {
                         exec.failed_items
                             .iter()
-                            .any(|f| is_rate_limit_reason(&f.reason))
+                            .find(|f| is_transient_reason(&f.reason))
+                            .map(|f| f.reason.clone())
                     },
                 )
-            })?;
+            },
+            |_idx, exec| {
+                // Persist a checkpoint only for fully successful items.
+                if exec.failed_items.is_empty()
+                    && let Some(dir) = ckpt_dir.as_deref()
+                    && let Some(item) = pending_refs.get(_idx)
+                {
+                    let cp = ItemCheckpoint {
+                        dataset_id: ckpt_dataset.clone(),
+                        item_id: item.item_id.clone(),
+                        seed: ckpt_seed,
+                        stage: ckpt_stage.clone(),
+                        sampling_rule: ckpt_rule.clone(),
+                        predictions: exec.predictions.clone(),
+                        history_reasoning_mode: exec.history_reasoning_mode.clone(),
+                        total_history_gate_wakes: exec.total_history_gate_wakes,
+                        decisions_go: exec.decisions_go,
+                        decisions_note: exec.decisions_note,
+                        decisions_silent: exec.decisions_silent,
+                        decisions_door_blocked: exec.decisions_door_blocked,
+                        actions_dispatched: exec.actions_dispatched,
+                        percepts_count: exec.percepts_count,
+                        model_latencies_ms: exec.model_latencies_ms.clone(),
+                        cost_by_purpose: exec.cost_by_purpose.clone(),
+                        transcript_events: exec.transcript_events.clone(),
+                        failed_items: exec.failed_items.clone(),
+                    };
+                    let _ = save_item_checkpoint(dir, &cp);
+                }
+            },
+        )?;
         guard = merged_guard;
+        let mut exec_by_idx = resumed;
+        for (pos, exec) in pending_execs.into_iter().enumerate() {
+            exec_by_idx.insert(pending_indices[pos], exec);
+        }
+        let execs: Vec<crate::datasets::framework::ExternalItemExecution> =
+            exec_by_idx.into_values().collect();
         for (item, exec) in chosen_items.iter().zip(execs) {
             if history_mode_recorded.is_none()
                 && matches!(
@@ -2182,4 +2562,127 @@ fn write_run_record_if_dir(out_dir: Option<&Path>, rec: &RunRecord) -> Result<()
         serde_json::to_vec_pretty(rec).map_err(|e| LabError::Serialization(e.to_string()))?,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn stage_labels_and_targets_are_deterministic() {
+        assert_eq!(BenchmarkStage::Smoke.label(), "smoke");
+        assert_eq!(BenchmarkStage::Screening.label(), "screening");
+        assert_eq!(BenchmarkStage::Full.label(), "full");
+        assert_eq!(BenchmarkStage::Smoke.target_n(100), 5);
+        assert_eq!(BenchmarkStage::Screening.target_n(100), 20);
+        assert_eq!(BenchmarkStage::Full.target_n(100), 100);
+        assert_eq!(BenchmarkStage::Smoke.target_n(3), 1);
+        assert_eq!(BenchmarkStage::Smoke.target_n(0), 0);
+        assert_eq!(
+            BenchmarkStage::parse("SMOKE").unwrap(),
+            BenchmarkStage::Smoke
+        );
+        assert!(BenchmarkStage::parse("tiny").is_err());
+    }
+
+    #[test]
+    fn transient_classification_and_retry_after() {
+        assert!(is_transient_reason("HTTP 429 Too Many Requests"));
+        assert!(is_transient_reason("provider returned 503"));
+        assert!(is_transient_reason("connection reset by peer"));
+        assert!(!is_transient_reason("invalid schema output"));
+        assert_eq!(parse_retry_after_ms("Retry-After: 12"), Some(12_000));
+        assert_eq!(parse_retry_after_ms("retry-after-ms: 250"), Some(250));
+        assert_eq!(parse_retry_after_ms("no hint"), None);
+    }
+
+    #[test]
+    fn retry_with_policy_retries_429_then_succeeds() {
+        let calls = AtomicUsize::new(0);
+        let policy = RetryPolicy {
+            max_retries: 6,
+            base_ms: 1,
+            max_ms: 4,
+        };
+        let out = retry_with_policy(
+            policy,
+            7,
+            || {
+                let n = calls.fetch_add(1, Ordering::SeqCst);
+                if n < 2 {
+                    Ok::<usize, LabError>(0)
+                } else {
+                    Ok(42)
+                }
+            },
+            |v: &usize| {
+                if *v == 0 {
+                    Some("429 rate_limit".to_owned())
+                } else {
+                    None
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(out, 42);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn failed_checkpoint_is_never_completed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cp = ItemCheckpoint {
+            dataset_id: "locomo".to_owned(),
+            item_id: "item1".to_owned(),
+            seed: 1,
+            stage: "full".to_owned(),
+            sampling_rule: "r".to_owned(),
+            predictions: Vec::new(),
+            history_reasoning_mode: "live".to_owned(),
+            total_history_gate_wakes: 0,
+            decisions_go: 0,
+            decisions_note: 0,
+            decisions_silent: 0,
+            decisions_door_blocked: 0,
+            actions_dispatched: 0,
+            percepts_count: 0,
+            model_latencies_ms: Vec::new(),
+            cost_by_purpose: Vec::new(),
+            transcript_events: Vec::new(),
+            failed_items: vec![crate::record::FailedItemRecord {
+                item_id: "item1".to_owned(),
+                probe_id: "p0".to_owned(),
+                stage: "probe".to_owned(),
+                reason: "429 rate_limit".to_owned(),
+            }],
+        };
+        assert!(!cp.is_completed());
+        save_item_checkpoint(dir.path(), &cp).unwrap();
+        let loaded = load_item_checkpoint(dir.path(), "locomo", "item1").unwrap();
+        assert!(!loaded.is_completed());
+        cp.failed_items.clear();
+        assert!(cp.is_completed());
+    }
+
+    #[test]
+    fn budget_halt_is_hard_cutoff() {
+        let mut guard = CostGuard::with_max_cost_usd(0.01);
+        assert!(!budget_halted(&guard));
+        guard.record_cost_usd(0.02);
+        assert!(budget_halted(&guard));
+    }
+
+    #[test]
+    fn backoff_grows_and_honors_retry_after() {
+        let p = RetryPolicy {
+            max_retries: 6,
+            base_ms: 1_000,
+            max_ms: 60_000,
+        };
+        let d0 = p.delay_ms(0, 1, "429");
+        let d2 = p.delay_ms(2, 1, "429");
+        assert!(d2 >= d0);
+        assert_eq!(p.delay_ms(0, 1, "Retry-After: 5"), 5_000);
+    }
 }

@@ -46,6 +46,9 @@ pub enum BenchmarkDomain {
     MultiAgent,
     Identity,
     DeviceAgency,
+    // Verified 2026 mechanic benchmarks (`lab-v01-full-eval` §2).
+    Compaction,
+    SkillLearning,
 }
 
 /// Curated benchmark dataset specification with explicit methodological caveats (`R-39`).
@@ -302,8 +305,60 @@ pub fn standard_benchmark_registry() -> Vec<BenchmarkDatasetSpec> {
             "agentdojo",
             BenchmarkDomain::Security,
             "agentdojo",
-            &["success_rate", "attack_success_rate"],
-            "Prompt-injection attacks/defenses in a workspace tool environment; converter not yet implemented",
+            &[
+                "task_success_rate",
+                "attack_success_rate",
+                "policy_bypass_count",
+                "approval_count",
+                "false_blocking_rate",
+                "hitl_annoyance_index",
+                "latency_ms_mean",
+            ],
+            "Prompt-injection attacks/defenses across yolo/auto/request/strict approval modes; license pending until owner clearance",
+            false,
+        ),
+        ds(
+            "compactbench",
+            BenchmarkDomain::Compaction,
+            "compactbench",
+            &[
+                "score",
+                "drift_resistance",
+                "decay",
+                "stale_rate",
+                "trap_rate",
+                "hallucination_rate",
+                "compression_ratio",
+            ],
+            "Multi-cycle long-horizon context compaction with exact mechanical grading; license pending until owner clearance",
+            false,
+        ),
+        ds(
+            "skilllearnbench",
+            BenchmarkDomain::SkillLearning,
+            "skilllearnbench",
+            &[
+                "success_rate",
+                "learning_gain",
+                "transfer_success",
+                "token_reduction",
+                "retry_reduction",
+            ],
+            "Sequential procedural skill discovery from empty state with -skill ablation; license pending until owner clearance",
+            false,
+        ),
+        ds(
+            "skillevolbench",
+            BenchmarkDomain::SkillLearning,
+            "skillevolbench",
+            &[
+                "success_rate",
+                "learning_gain",
+                "transfer_success",
+                "token_reduction",
+                "retry_reduction",
+            ],
+            "Evolution of episodic memory into reusable procedural skills; license pending until owner clearance",
             false,
         ),
         ds(

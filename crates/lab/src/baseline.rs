@@ -83,6 +83,131 @@ impl BaselineKind {
     }
 }
 
+/// Competitive evaluation pillar (specialized routing, `lab-v01-full-eval` §3.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pillar {
+    Memory,
+    Prospective,
+    ProactivityTiming,
+    GroupChat,
+    TheoryOfMind,
+    IndonesianRegister,
+    ToolRag,
+    Security,
+    Governance,
+    Compaction,
+    SkillLearning,
+    Multimodal,
+    MultiAgent,
+    Identity,
+    DeviceAgency,
+}
+
+impl Pillar {
+    pub const ALL: [Self; 15] = [
+        Self::Memory,
+        Self::Prospective,
+        Self::ProactivityTiming,
+        Self::GroupChat,
+        Self::TheoryOfMind,
+        Self::IndonesianRegister,
+        Self::ToolRag,
+        Self::Security,
+        Self::Governance,
+        Self::Compaction,
+        Self::SkillLearning,
+        Self::Multimodal,
+        Self::MultiAgent,
+        Self::Identity,
+        Self::DeviceAgency,
+    ];
+
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Memory => "memory",
+            Self::Prospective => "prospective",
+            Self::ProactivityTiming => "proactivity_timing",
+            Self::GroupChat => "group_chat",
+            Self::TheoryOfMind => "theory_of_mind",
+            Self::IndonesianRegister => "indonesian_register",
+            Self::ToolRag => "tool_rag",
+            Self::Security => "security",
+            Self::Governance => "governance",
+            Self::Compaction => "compaction",
+            Self::SkillLearning => "skill_learning",
+            Self::Multimodal => "multimodal",
+            Self::MultiAgent => "multi_agent",
+            Self::Identity => "identity",
+            Self::DeviceAgency => "device_agency",
+        }
+    }
+
+    /// Maps a benchmark domain to its pillar (`agentdojo` maps under Security
+    /// domain but is reported as Governance by dataset; see report renderer).
+    #[must_use]
+    pub fn from_domain(domain: crate::benchmark::BenchmarkDomain) -> Self {
+        use crate::benchmark::BenchmarkDomain as D;
+        match domain {
+            D::Memory => Self::Memory,
+            D::Prospective => Self::Prospective,
+            D::ProactivityTiming => Self::ProactivityTiming,
+            D::GroupChat => Self::GroupChat,
+            D::TheoryOfMind => Self::TheoryOfMind,
+            D::IndonesianRegister => Self::IndonesianRegister,
+            D::ToolRag => Self::ToolRag,
+            D::Security => Self::Security,
+            D::Multimodal => Self::Multimodal,
+            D::MultiAgent => Self::MultiAgent,
+            D::Identity => Self::Identity,
+            D::DeviceAgency => Self::DeviceAgency,
+            D::Compaction => Self::Compaction,
+            D::SkillLearning => Self::SkillLearning,
+        }
+    }
+}
+
+impl BaselineKind {
+    /// Pillars this adapter natively supports (official upstream surface).
+    /// Unsupported pillars render as `not_applicable`, never `0.0`.
+    #[must_use]
+    pub fn supported_pillars(self) -> &'static [Pillar] {
+        match self {
+            Self::StatelessReact => &[Pillar::TheoryOfMind, Pillar::ToolRag],
+            Self::ArmF => &[
+                Pillar::Memory,
+                Pillar::Prospective,
+                Pillar::ProactivityTiming,
+                Pillar::GroupChat,
+                Pillar::TheoryOfMind,
+            ],
+            Self::Mem0 => &[Pillar::Memory],
+            Self::Letta => &[Pillar::Memory, Pillar::Prospective],
+            Self::LanggraphLangmem => &[Pillar::Memory, Pillar::SkillLearning],
+            Self::ZepGraphiti => &[Pillar::Memory, Pillar::GroupChat],
+            Self::HermesAgent => &[
+                Pillar::Memory,
+                Pillar::Prospective,
+                Pillar::ProactivityTiming,
+                Pillar::GroupChat,
+                Pillar::TheoryOfMind,
+                Pillar::ToolRag,
+                Pillar::Security,
+                Pillar::Governance,
+                Pillar::Compaction,
+                Pillar::SkillLearning,
+                Pillar::MultiAgent,
+            ],
+        }
+    }
+
+    #[must_use]
+    pub fn supports(self, pillar: Pillar) -> bool {
+        self.supported_pillars().contains(&pillar)
+    }
+}
+
 /// Zero-leakage `PerceptView` sent to external baseline adapters.
 ///
 /// Structurally omits all ground-truth Lab labels (`warranted`, `sel_other`, `answered`,
@@ -208,6 +333,8 @@ pub struct BaselineRunReport {
     pub noop_llm_wakes: usize,
     pub monoharness_zero_llm_gate_suppressions: usize,
     pub monoharness_gate_llm_tokens: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supported_pillars: Vec<Pillar>,
 }
 
 /// Formats virtual millisecond timestamp cleanly into RFC-3339 UTC string without host clock access.
@@ -587,6 +714,7 @@ pub fn run_baseline_adapter(
         noop_llm_wakes,
         monoharness_zero_llm_gate_suppressions: mono_gate_suppressions,
         monoharness_gate_llm_tokens: 0,
+        supported_pillars: kind.supported_pillars().to_vec(),
     })
 }
 
@@ -904,5 +1032,23 @@ impl Drop for MemoryAdapterHandle {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn supported_pillars_are_adapter_specific() {
+        assert!(
+            BaselineKind::Mem0
+                .supported_pillars()
+                .contains(&Pillar::Memory)
+        );
+        assert!(!BaselineKind::Mem0.supports(Pillar::Governance));
+        assert!(!BaselineKind::StatelessReact.supports(Pillar::Memory));
+        assert!(BaselineKind::HermesAgent.supports(Pillar::Governance));
+        assert!(BaselineKind::HermesAgent.supports(Pillar::SkillLearning));
     }
 }
