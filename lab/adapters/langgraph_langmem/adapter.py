@@ -17,7 +17,7 @@ import uuid
 from typing import List
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from common import MemoryProtocol, run_ndjson_loop
+from common import MemoryProtocol, call_with_retry, package_version, run_ndjson_loop
 
 try:
     from langchain_core.embeddings import Embeddings
@@ -40,12 +40,17 @@ class ProxyEmbeddings(Embeddings):
     """
 
     def __init__(self, base_url: str) -> None:
-        self._client = OpenAI(base_url=base_url, api_key="unused", timeout=300)
+        self._client = OpenAI(
+            base_url=base_url, api_key="unused", timeout=300, max_retries=0
+        )
 
     def embed_documents(self, texts: list) -> list:
-        resp = self._client.embeddings.create(
-            model="embeddinggemma-2", input=list(texts)
-        )
+        def _create():
+            return self._client.embeddings.create(
+                model="embeddinggemma-2", input=list(texts)
+            )
+
+        resp = call_with_retry(_create)
         return [row.embedding for row in sorted(resp.data, key=lambda r: r.index)]
 
     def embed_query(self, text: str) -> list:
@@ -55,6 +60,8 @@ class ProxyEmbeddings(Embeddings):
 class LangMemAdapter(MemoryProtocol):
     name = "langmem"
     unavailable_reason = LANGMEM_IMPORT_ERR
+    supported_pillars = ("memory",)
+    tool_surface = ("langgraph.store.aput", "langgraph.store.asearch")
 
     def __init__(self) -> None:
         super().__init__()
@@ -63,6 +70,13 @@ class LangMemAdapter(MemoryProtocol):
     def configure(self) -> None:
         if InMemoryStore is None:
             raise RuntimeError(LANGMEM_IMPORT_ERR or "langgraph store unavailable")
+        self.upstream_version = package_version("langgraph")
+        self.official_config = {
+            "store": "langgraph.store.memory.InMemoryStore",
+            "embedding_model": "embeddinggemma-2",
+            "embedding_dims": 256,
+            "indexed": bool(self.embedder_url),
+        }
         if self.embedder_url and OpenAI is not None:
             embedder = ProxyEmbeddings(self.embedder_url)
             self.store = InMemoryStore(

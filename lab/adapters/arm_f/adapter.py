@@ -9,12 +9,27 @@ from typing import Any, Dict, List
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from common import (
+    HEALTH_OPS,
     assert_no_oracle_labels,
+    build_adapter_metadata,
     check_sealed_barrier,
     compute_c_share,
     compute_e_tok,
     run_ndjson_loop,
 )
+
+
+def _metadata() -> Dict[str, Any]:
+    # Reference control arm: no upstream SDK and no HTTP call paths.
+    return build_adapter_metadata(
+        adapter="arm_f",
+        upstream_version="reference-full-transcript-control",
+        config={"algorithm": "arm_f_full_transcript", "version": 1},
+        model="",
+        tool_surface=["noop"],
+        supported_pillars=["memory", "execution"],
+        sdk_verified=True,
+    )
 
 
 class ArmFFullTranscriptAdapter:
@@ -49,6 +64,8 @@ class ArmFFullTranscriptAdapter:
 
     def handle(self, req: Dict[str, Any]) -> Dict[str, Any]:
         op = req["op"]
+        if op in HEALTH_OPS:
+            return {"ok": True, **_metadata()}
         if op == "init":
             self.scenario_id = req["scenario_id"]
             self.run_seed = int(req["run_seed"])
@@ -57,7 +74,12 @@ class ArmFFullTranscriptAdapter:
             self.sealed_mode = bool(req.get("sealed_mode", False)) or os.environ.get("SEALED_MODE") == "1"
             self.state_dir = req.get("state_dir") or ""
             self.ram_transcript = self._load_persisted()
-            return {"ok": True, "adapter": "arm_f", "sdk_verified": True}
+            return {
+                "ok": True,
+                "adapter": "arm_f",
+                "sdk_verified": True,
+                "adapter_metadata": _metadata(),
+            }
 
         if op == "restart_epoch":
             self.restart_epoch = int(req["restart_epoch"])

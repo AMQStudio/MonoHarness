@@ -18,10 +18,10 @@
 
 ## 4. Full, Authentic Competitor Adapters (No Cheating / No Assumptions)
 
-- [ ] 4.1 Implement `monoharness-lab adapter-check --adapter <name>` preflight validator that verifies upstream binary/SDK version, official configuration digest, model/tool parity, and round-trip health (failing closed on stubs or misconfiguration), with unit tests.
-- [ ] 4.2 Audit and refresh `lab/adapters/hermes_agent/` against pinned GitHub release `v1.0.3` and audit existing adapters (`mem0`, `letta`, `langgraph_langmem`, `zep_graphiti`, `stateless_react`) strictly per official docs via Context7; verify `py_compile` and `adapter-check` pass.
-- [ ] 4.3 Implement full authentic `lab/adapters/openclaw/` adapter per official `openclaw/openclaw` documentation (isolated temp home/workspace, identical model/tool config); verify `adapter-check --adapter openclaw` and unit tests pass.
-- [ ] 4.4 Implement full authentic `lab/adapters/moltis/` adapter per official `moltis-org/moltis` documentation (real Rust binary/server in isolated temp data dir, identical provider & MCP tool config); verify `adapter-check --adapter moltis` and unit tests pass.
+- [x] 4.1 Implement `monoharness-lab adapter-check --adapter <name>` preflight validator that verifies upstream binary/SDK version, official configuration digest, model/tool parity, and round-trip health (failing closed on stubs or misconfiguration), with unit tests.
+- [x] 4.2 Audit and refresh `lab/adapters/hermes_agent/` against pinned GitHub release `v1.0.3` and audit existing adapters (`mem0`, `letta`, `langgraph_langmem`, `zep_graphiti`, `stateless_react`) strictly per official docs via Context7; verify `py_compile` and `adapter-check` pass.
+- [x] 4.3 Implement full authentic `lab/adapters/openclaw/` adapter per official `openclaw/openclaw` documentation (isolated temp home/workspace, identical model/tool config); verify `adapter-check --adapter openclaw` and unit tests pass.
+- [x] 4.4 Implement full authentic `lab/adapters/moltis/` adapter per official `moltis-org/moltis` documentation (real Rust binary/server in isolated temp data dir, identical provider & MCP tool config); verify `adapter-check --adapter moltis` and unit tests pass.
 
 ## 5. Verification, Quality Gates & Documentation Sync
 

@@ -10,6 +10,7 @@ use monoharness_core::{CoreError, StoreError};
 pub use monoharness_reason as reason_seam;
 use monoharness_store::ConfigLoadError;
 
+pub mod adapter_check;
 pub mod baseline;
 pub mod benchmark;
 pub mod checks;
@@ -28,6 +29,7 @@ pub mod sim;
 pub mod soul_dir;
 pub mod test_body;
 
+pub use adapter_check::{AdapterCheckReport, check_adapter, validate_adapter_metadata};
 pub use baseline::{
     AdapterAction, AdapterStepRecord, BaselineKind, BaselineRunReport, PerceptView, Pillar,
     TokenUsage5Tuple, format_sim_time_rfc3339, run_baseline_adapter,

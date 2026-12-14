@@ -30,11 +30,13 @@ pub enum BaselineKind {
     LanggraphLangmem,
     ZepGraphiti,
     HermesAgent,
+    OpenClaw,
+    Moltis,
 }
 
 impl BaselineKind {
-    /// All 7 registered baseline adapters.
-    pub const ALL: [Self; 7] = [
+    /// All 9 registered baseline adapters.
+    pub const ALL: [Self; 9] = [
         Self::StatelessReact,
         Self::ArmF,
         Self::Mem0,
@@ -42,6 +44,8 @@ impl BaselineKind {
         Self::LanggraphLangmem,
         Self::ZepGraphiti,
         Self::HermesAgent,
+        Self::OpenClaw,
+        Self::Moltis,
     ];
 
     /// Canonical directory/slug name under `lab/adapters/`.
@@ -55,6 +59,8 @@ impl BaselineKind {
             Self::LanggraphLangmem => "langgraph_langmem",
             Self::ZepGraphiti => "zep_graphiti",
             Self::HermesAgent => "hermes_agent",
+            Self::OpenClaw => "openclaw",
+            Self::Moltis => "moltis",
         }
     }
 
@@ -68,6 +74,8 @@ impl BaselineKind {
             "langgraph_langmem" | "langgraph" => Ok(Self::LanggraphLangmem),
             "zep_graphiti" | "graphiti" | "zep" => Ok(Self::ZepGraphiti),
             "hermes_agent" | "hermes" => Ok(Self::HermesAgent),
+            "openclaw" => Ok(Self::OpenClaw),
+            "moltis" => Ok(Self::Moltis),
             other => Err(format!("unknown baseline adapter '{other}'")),
         }
     }

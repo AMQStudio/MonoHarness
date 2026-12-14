@@ -88,6 +88,7 @@ fn run_cli(args: Vec<String>) -> Result<ExitCode, String> {
         "sim" => run_sim_cmd(&args[1..]),
         "engineering-bench" => run_engineering_bench_cmd(&args[1..]),
         "test-body" => run_test_body_stdio(&args[1..]),
+        "adapter-check" => run_adapter_check_cmd(&args[1..]),
         other => Err(format!("unknown subcommand '{other}'\n\n{}", usage())),
     }
 }
@@ -2591,8 +2592,84 @@ fn should_enable_semantic_embedder(
     (live || suite_requires_embedder) && !allow_test_embedder && !preflight_only
 }
 
+fn run_adapter_check_cmd(args: &[String]) -> Result<ExitCode, String> {
+    let mut adapter = None;
+    let mut root = PathBuf::from(".");
+    let mut model = None;
+    let mut proxy_url = String::new();
+    let mut timeout_s: u64 = 60;
+    let mut json = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--adapter" => {
+                i += 1;
+                adapter = Some(args.get(i).ok_or("--adapter requires a name")?.clone());
+            }
+            "--root" => {
+                i += 1;
+                root = PathBuf::from(args.get(i).ok_or("--root requires a path")?);
+            }
+            "--model" => {
+                i += 1;
+                model = Some(args.get(i).ok_or("--model requires an id")?.clone());
+            }
+            "--proxy-url" => {
+                i += 1;
+                proxy_url = args.get(i).ok_or("--proxy-url requires a URL")?.clone();
+            }
+            "--timeout-s" => {
+                i += 1;
+                let val = args.get(i).ok_or("--timeout-s requires seconds")?;
+                let parsed: u64 = val
+                    .parse()
+                    .map_err(|e| format!("invalid --timeout-s '{val}': {e}"))?;
+                timeout_s = parsed;
+            }
+            "--json" => json = true,
+            other => return Err(format!("unknown argument '{other}'")),
+        }
+        i += 1;
+    }
+    let adapter_name = adapter.ok_or("adapter-check requires --adapter NAME")?;
+    let kind = BaselineKind::parse(&adapter_name)?;
+    let report = monoharness_lab::check_adapter(
+        kind,
+        &root,
+        model.as_deref(),
+        &proxy_url,
+        Duration::from_secs(timeout_s),
+    )
+    .map_err(|e| e.to_string())?;
+    if json {
+        let rendered = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+        println!("{rendered}");
+    } else {
+        let status = if report.ok { "PASS" } else { "FAIL" };
+        println!("adapter={} status={status}", report.adapter);
+        println!(
+            "upstream_version={}",
+            report.upstream_version.as_deref().unwrap_or("")
+        );
+        println!(
+            "config_digest={}",
+            report.config_digest.as_deref().unwrap_or("")
+        );
+        println!("model={}", report.model.as_deref().unwrap_or(""));
+        println!("supported_pillars={}", report.supported_pillars.join(","));
+        for reason in &report.reasons {
+            println!("reason: {reason}");
+        }
+    }
+    if report.ok {
+        Ok(ExitCode::SUCCESS)
+    } else {
+        Ok(ExitCode::from(1))
+    }
+}
+
 fn usage() -> String {
-    "Usage:\n  monoharness-lab run --scenario <path> [--config <path>] [--seed <u64>] [--json] [--record-out <path>]\n  monoharness-lab suite [--root <dir>] [--set development|validation] [--config <path>] [--seeds 1,2] [--json]\n    monoharness-lab replay --scenario <path> [--config <path>] [--seed <u64>] [--json]\n  monoharness-lab baseline --adapter <slug> --scenario <path> [--config <path>] [--seed <u64>] [--sealed] [--timeout-s <u64>] [--json]\n  monoharness-lab benchmark --suite <standard|in_tree_only|smoke|smoke-e2e|memory|prospective|timing|group|tom|indonesian|security> [--datasets-dir <path>] [--config <path>] [--pareto] [--pareto-input <path>] [--stage smoke|screening|full] [--resume] [--max-cost-usd USD] [--max-retries N] [--report] [--json]\n  monoharness-lab report --run <dir> [--out <dir>] [--manifest <path>] [--samples-per-dataset <N>] [--samples-only] [--note <text>] [--json]\n  monoharness-lab smoke-id [--out-dir <dir>] [--offline-hash] [--live --profile <path>] [--json]\n  monoharness-lab datasets <init|list|pin|fetch|verify> [ids...] [--manifest <path>] [--datasets-dir <path>] [--record-checksums] [--json]\n  monoharness-lab pareto --input <scorecard.json> [--json]\n  monoharness-lab sim <init|record|status|select-pareto|export> --ledger <SIM.json> [--json]\n  monoharness-lab controller [--json]\n  monoharness-lab engineering-bench [--output <path>] [--seed <u64>] [--json]\n  monoharness-lab test-body [--state-dir <path>]".to_owned()
+    "Usage:\n  monoharness-lab run --scenario <path> [--config <path>] [--seed <u64>] [--json] [--record-out <path>]\n  monoharness-lab suite [--root <dir>] [--set development|validation] [--config <path>] [--seeds 1,2] [--json]\n    monoharness-lab replay --scenario <path> [--config <path>] [--seed <u64>] [--json]\n  monoharness-lab baseline --adapter <slug> --scenario <path> [--config <path>] [--seed <u64>] [--sealed] [--timeout-s <u64>] [--json]\n  monoharness-lab benchmark --suite <standard|in_tree_only|smoke|smoke-e2e|memory|prospective|timing|group|tom|indonesian|security> [--datasets-dir <path>] [--config <path>] [--pareto] [--pareto-input <path>] [--stage smoke|screening|full] [--resume] [--max-cost-usd USD] [--max-retries N] [--report] [--json]\n  monoharness-lab report --run <dir> [--out <dir>] [--manifest <path>] [--samples-per-dataset <N>] [--samples-only] [--note <text>] [--json]\n  monoharness-lab smoke-id [--out-dir <dir>] [--offline-hash] [--live --profile <path>] [--json]\n  monoharness-lab datasets <init|list|pin|fetch|verify> [ids...] [--manifest <path>] [--datasets-dir <path>] [--record-checksums] [--json]\n  monoharness-lab pareto --input <scorecard.json> [--json]\n  monoharness-lab sim <init|record|status|select-pareto|export> --ledger <SIM.json> [--json]\n  monoharness-lab controller [--json]\n  monoharness-lab engineering-bench [--output <path>] [--seed <u64>] [--json]\n  monoharness-lab adapter-check --adapter ADAPTER [--root DIR] [--model ID] [--proxy-url URL] [--timeout-s U64] [--json]\n  monoharness-lab test-body [--state-dir <path>]".to_owned()
 }
 
 #[cfg(test)]

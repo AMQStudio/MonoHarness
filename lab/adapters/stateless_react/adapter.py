@@ -8,12 +8,28 @@ from typing import Any, Dict, List
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from common import (
+    HEALTH_OPS,
     assert_no_oracle_labels,
+    build_adapter_metadata,
     check_sealed_barrier,
     compute_c_share,
     compute_e_tok,
     run_ndjson_loop,
 )
+
+
+def _metadata() -> Dict[str, Any]:
+    # Reference algorithm (arXiv:2210.03629): no upstream SDK, no HTTP calls,
+    # so the shared retry helper has no call path to wrap in this adapter.
+    return build_adapter_metadata(
+        adapter="stateless_react",
+        upstream_version="reference-arxiv:2210.03629",
+        config={"algorithm": "stateless_react", "version": 1},
+        model="",
+        tool_surface=["noop"],
+        supported_pillars=["execution"],
+        sdk_verified=True,
+    )
 
 
 class StatelessReActAdapter:
@@ -28,6 +44,8 @@ class StatelessReActAdapter:
 
     def handle(self, req: Dict[str, Any]) -> Dict[str, Any]:
         op = req["op"]
+        if op in HEALTH_OPS:
+            return {"ok": True, **_metadata()}
         if op == "init":
             self.scenario_id = req["scenario_id"]
             self.run_seed = int(req["run_seed"])
@@ -35,7 +53,12 @@ class StatelessReActAdapter:
             self.restart_epoch = int(req["restart_epoch"])
             self.sealed_mode = bool(req.get("sealed_mode", False)) or os.environ.get("SEALED_MODE") == "1"
             self.ephemeral_window.clear()
-            return {"ok": True, "adapter": "stateless_react", "sdk_verified": True}
+            return {
+                "ok": True,
+                "adapter": "stateless_react",
+                "sdk_verified": True,
+                "adapter_metadata": _metadata(),
+            }
 
         if op == "restart_epoch":
             self.restart_epoch = int(req["restart_epoch"])
