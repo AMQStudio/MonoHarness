@@ -11,7 +11,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use monoharness_core::{Input, ModelPurpose};
+use monoharness_core::{EventDetail, EventKind, EventRecord, Input, ModelPurpose};
 use monoharness_protocol::{
     ActorId, ApprovalResolveParams, Audience, BodyId, CapabilityDescriptor, CapabilityFlags,
     ChannelId, OpaquePayload, Percept, PlaceId, Taint,
@@ -416,6 +416,19 @@ impl GatewayOwner {
                 reg.set_task_state(&task.task_id, "dispatched", now_ms, None, None, None)?;
             }
             let text = task.message_text.clone().unwrap_or_default();
+            let baseline = if task.receiver_soul_id == crate::souls::DEFAULT_SOUL_ID {
+                self.handle
+                    .read_events()
+                    .await
+                    .map(|events| events.len())
+                    .unwrap_or(0)
+            } else {
+                self.handle
+                    .read_events_for_soul(Some(&task.receiver_soul_id))
+                    .await
+                    .map(|events| events.len())
+                    .unwrap_or(0)
+            };
             match self
                 .turn_submit_to_soul(
                     &text,
@@ -436,6 +449,8 @@ impl GatewayOwner {
                         None,
                         None,
                     )?;
+                    drop(reg);
+                    self.spawn_delegation_watcher(&task.task_id, &task.receiver_soul_id, baseline);
                 }
                 Err(e) => {
                     let mut reg = self.souls.lock_unpoisoned("souls registry lock");
@@ -443,7 +458,7 @@ impl GatewayOwner {
                         &task.task_id,
                         "failed",
                         self.handle.clock().now().as_millis(),
-                        None,
+                        Some(crate::souls::bounded_result_summary(&e.message)),
                         Some("delivery_failed".to_owned()),
                         Some(e.message.clone()),
                     )?;
@@ -549,6 +564,384 @@ impl GatewayOwner {
             });
         let facts = um.all_facts(person_id, categories.as_deref());
         Ok(json!({ "facts": facts }))
+    }
+
+    /// Spawns the bounded completion watcher for a dispatched delegation: it
+    /// scans receiver events past `baseline` and persists the deterministic
+    /// `result_summary` on completion/failure (restart reconciles leftovers
+    /// to `unknown`, as before).
+    fn spawn_delegation_watcher(&self, task_id: &str, receiver: &str, baseline: usize) {
+        let souls = Arc::clone(&self.souls);
+        let handle = self.handle.clone();
+        let clock = Arc::clone(self.handle.clock());
+        let timeout_ms = self
+            .config_snapshot()
+            .runtime
+            .model_timeout_ms
+            .max(15_000)
+            .saturating_mul(2);
+        let task_id = task_id.to_owned();
+        let receiver = receiver.to_owned();
+        tokio::spawn(async move {
+            watch_delegation_completion(
+                souls, handle, clock, task_id, receiver, baseline, timeout_ms,
+            )
+            .await;
+        });
+    }
+
+    fn chat_places_path(&self) -> PathBuf {
+        self.data_dir.join("chat_places.json")
+    }
+
+    fn load_chat_places(&self) -> ChatPlacesFile {
+        match std::fs::read_to_string(self.chat_places_path()) {
+            Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
+            Err(_) => ChatPlacesFile::default(),
+        }
+    }
+
+    fn save_chat_places(&self, file: &ChatPlacesFile) -> Result<(), AdminError> {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let path = self.chat_places_path();
+        let tmp = path.with_extension("json.tmp");
+        let text = serde_json::to_string_pretty(file)
+            .map_err(|e| AdminError::server(format!("chat places serialize failed: {e}")))?;
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)
+                .map_err(|e| AdminError::server(format!("chat places open failed: {e}")))?;
+            writeln!(f, "{text}")
+                .map_err(|e| AdminError::server(format!("chat places write failed: {e}")))?;
+            f.flush()
+                .map_err(|e| AdminError::server(format!("chat places flush failed: {e}")))?;
+        }
+        std::fs::rename(&tmp, &path)
+            .map_err(|e| AdminError::server(format!("chat places rename failed: {e}")))?;
+        Ok(())
+    }
+
+    async fn soul_events(&self, soul_id: &str) -> Result<Vec<EventRecord>, AdminError> {
+        let events = if soul_id == crate::souls::DEFAULT_SOUL_ID {
+            self.handle.read_events().await
+        } else {
+            self.handle.read_events_for_soul(Some(soul_id)).await
+        };
+        events.map_err(|e| AdminError::server(e.to_string()))
+    }
+
+    /// Lists chat places (sessions) for a soul, merging event-derived activity
+    /// with place metadata; tombstoned places are excluded.
+    pub async fn chat_places_list(&self, soul_id: &str) -> Result<Value, AdminError> {
+        self.require_soul_known(Some(soul_id))?;
+        let events = self.soul_events(soul_id).await?;
+        let mut activity: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
+        for ev in &events {
+            let place = ev.place.as_str().to_owned();
+            let entry = activity.entry(place).or_default();
+            if entry.1 == 0 {
+                entry.1 = ev.timestamp_ms.as_millis();
+            }
+            entry.2 = entry.2.max(ev.timestamp_ms.as_millis());
+            let is_message = ev.kind == EventKind::Percept
+                || matches!(&ev.detail, Some(EventDetail::Action { capability_id, .. }) if capability_id.as_str() == "chat.speak");
+            if is_message {
+                entry.0 += 1;
+            }
+        }
+        let file = self.load_chat_places();
+        let mut place_ids: BTreeSet<String> = activity.keys().cloned().collect();
+        for meta in file.places.values() {
+            if meta.soul_id == soul_id && !meta.deleted {
+                place_ids.insert(meta.place_id.clone());
+            }
+        }
+        let mut places: Vec<Value> = Vec::new();
+        for place_id in place_ids {
+            let meta = file.places.get(&chat_place_key(soul_id, &place_id));
+            if meta.is_some_and(|m| m.deleted) {
+                continue;
+            }
+            let (count, first_ms, last_ms) = activity.get(&place_id).copied().unwrap_or_default();
+            places.push(json!({
+                "place_id": place_id,
+                "title": meta.map_or_else(|| place_id.clone(), |m| m.title.clone()),
+                "created_at_ms": meta.map_or(first_ms, |m| m.created_at_ms),
+                "updated_at_ms": meta.map_or(last_ms, |m| m.updated_at_ms),
+                "last_activity_ms": last_ms,
+                "message_count": count,
+                "explicit": meta.is_some(),
+            }));
+        }
+        Ok(json!({ "soul_id": soul_id, "places": places }))
+    }
+
+    /// Creates (idempotently) a chat place for a soul. The place becomes
+    /// explicit in listings even before its first message.
+    pub fn chat_places_create(
+        &self,
+        soul_id: &str,
+        place_id: &str,
+        title: Option<&str>,
+    ) -> Result<Value, AdminError> {
+        self.require_soul_known(Some(soul_id))?;
+        if !valid_chat_place_id(place_id) {
+            return Err(AdminError::invalid_params(format!(
+                "invalid place_id '{place_id}'"
+            )));
+        }
+        let title = title.unwrap_or(place_id);
+        if !valid_chat_title(title) {
+            return Err(AdminError::invalid_params("invalid place title"));
+        }
+        let now_ms = self.handle.clock().now().as_millis();
+        let mut file = self.load_chat_places();
+        let key = chat_place_key(soul_id, place_id);
+        if let Some(existing) = file.places.get_mut(&key) {
+            if !existing.deleted {
+                return Ok(chat_place_view(existing));
+            }
+            existing.deleted = false;
+            existing.title = title.to_owned();
+            existing.updated_at_ms = now_ms;
+            let view = chat_place_view(existing);
+            self.save_chat_places(&file)?;
+            return Ok(view);
+        }
+        let meta = ChatPlaceMeta {
+            soul_id: soul_id.to_owned(),
+            place_id: place_id.to_owned(),
+            title: title.to_owned(),
+            created_at_ms: now_ms,
+            updated_at_ms: now_ms,
+            deleted: false,
+        };
+        let view = chat_place_view(&meta);
+        file.places.insert(key, meta);
+        self.save_chat_places(&file)?;
+        Ok(view)
+    }
+
+    /// Renames a chat place (creating its metadata entry if event-derived only).
+    pub fn chat_places_rename(
+        &self,
+        soul_id: &str,
+        place_id: &str,
+        title: &str,
+    ) -> Result<Value, AdminError> {
+        self.require_soul_known(Some(soul_id))?;
+        if !valid_chat_place_id(place_id) {
+            return Err(AdminError::invalid_params(format!(
+                "invalid place_id '{place_id}'"
+            )));
+        }
+        if !valid_chat_title(title) {
+            return Err(AdminError::invalid_params("invalid place title"));
+        }
+        let now_ms = self.handle.clock().now().as_millis();
+        let mut file = self.load_chat_places();
+        let key = chat_place_key(soul_id, place_id);
+        let meta = file.places.entry(key).or_insert_with(|| ChatPlaceMeta {
+            soul_id: soul_id.to_owned(),
+            place_id: place_id.to_owned(),
+            title: title.to_owned(),
+            created_at_ms: now_ms,
+            updated_at_ms: now_ms,
+            deleted: false,
+        });
+        meta.title = title.to_owned();
+        meta.deleted = false;
+        meta.updated_at_ms = now_ms;
+        let view = chat_place_view(meta);
+        self.save_chat_places(&file)?;
+        Ok(view)
+    }
+
+    /// Tombstones a chat place: it leaves listings, but events remain auditable
+    /// and `chat_history` stays readable.
+    pub fn chat_places_delete(&self, soul_id: &str, place_id: &str) -> Result<Value, AdminError> {
+        self.require_soul_known(Some(soul_id))?;
+        if !valid_chat_place_id(place_id) {
+            return Err(AdminError::invalid_params(format!(
+                "invalid place_id '{place_id}'"
+            )));
+        }
+        let now_ms = self.handle.clock().now().as_millis();
+        let mut file = self.load_chat_places();
+        let key = chat_place_key(soul_id, place_id);
+        let meta = file.places.entry(key).or_insert_with(|| ChatPlaceMeta {
+            soul_id: soul_id.to_owned(),
+            place_id: place_id.to_owned(),
+            title: place_id.to_owned(),
+            created_at_ms: now_ms,
+            updated_at_ms: now_ms,
+            deleted: false,
+        });
+        meta.deleted = true;
+        meta.updated_at_ms = now_ms;
+        self.save_chat_places(&file)?;
+        Ok(json!({ "soul_id": soul_id, "place_id": place_id, "deleted": true }))
+    }
+
+    /// Ordered chat history for one `(soul_id, place)`: percepts as `user`,
+    /// `chat.speak` actions as `assistant`, everything else as `event`.
+    pub async fn chat_history(
+        &self,
+        soul_id: &str,
+        place: &str,
+        from: usize,
+        limit: usize,
+    ) -> Result<Value, AdminError> {
+        self.require_soul_known(Some(soul_id))?;
+        if !valid_chat_place_id(place) {
+            return Err(AdminError::invalid_params(format!(
+                "invalid place '{place}'"
+            )));
+        }
+        let events = self.soul_events(soul_id).await?;
+        let filtered: Vec<&EventRecord> = events
+            .iter()
+            .filter(|ev| ev.place.as_str() == place)
+            .collect();
+        let total = filtered.len();
+        let limit = if limit == 0 { 200 } else { limit.min(1000) };
+        let messages: Vec<Value> = filtered
+            .iter()
+            .skip(from)
+            .take(limit)
+            .map(|ev| project_chat_event(ev))
+            .collect();
+        Ok(json!({
+            "soul_id": soul_id,
+            "place": place,
+            "total": total,
+            "from": from,
+            "messages": messages,
+        }))
+    }
+
+    /// Stages an uploaded attachment blob into custody under scope `soul_id`
+    /// and returns its handle metadata. MIME is validated against the
+    /// pass-through allowlist; the returned `mime_type` is sniffed from bytes
+    /// when recognizable.
+    pub fn chat_attachment_stage(
+        &self,
+        soul_id: &str,
+        bytes: &[u8],
+        mime_type: &str,
+    ) -> Result<Value, AdminError> {
+        self.require_soul_known(Some(soul_id))?;
+        let Some(slot) = crate::attachments::modality_slot_for_mime(mime_type) else {
+            return Err(AdminError::invalid_params(format!(
+                "unsupported attachment mime_type '{mime_type}'"
+            )));
+        };
+        if bytes.is_empty() || bytes.len() > crate::attachments::MAX_UPLOAD_ATTACHMENT_BYTES {
+            return Err(AdminError::invalid_params(format!(
+                "attachment size {} out of bounds (max {})",
+                bytes.len(),
+                crate::attachments::MAX_UPLOAD_ATTACHMENT_BYTES
+            )));
+        }
+        let store =
+            crate::attachments::attachment_store_for_root(&self.data_dir).ok_or_else(|| {
+                AdminError::server("attachment custody store unavailable for this data dir")
+            })?;
+        let now = self.handle.clock().now();
+        let mut guard = store.lock_unpoisoned("attachment store lock");
+        let handle = if bytes.len() <= monoharness_protocol::MAX_INLINE_ATTACHMENT_BYTES {
+            guard.ingest_inline_bytes(soul_id, &self.owner_actor, None, slot, bytes, now)
+        } else {
+            let params = monoharness_protocol::BlobPutParams {
+                headers: monoharness_protocol::Waist2Headers::new(format!("chat-upload-{soul_id}")),
+                sha256: crate::attachments::sha256_hex(bytes),
+                byte_len: bytes.len() as u64,
+                inline_bytes: Some(OpaquePayload::from_bytes(bytes.to_vec())),
+            };
+            let staged = guard
+                .put_staged_blob(Some(soul_id), params, now)
+                .map_err(|e| AdminError::server(e.to_string()))?;
+            guard.promote_staged_blob(
+                &staged.blob_ref,
+                soul_id,
+                &self.owner_actor,
+                None,
+                slot,
+                now,
+            )
+        }
+        .map_err(|e| AdminError::server(e.to_string()))?;
+        let slot_name = match handle.modality_slot {
+            monoharness_protocol::ModalitySlot::Image => "image",
+            monoharness_protocol::ModalitySlot::AudioVoice => "audio_voice",
+            monoharness_protocol::ModalitySlot::Video => "video",
+            monoharness_protocol::ModalitySlot::SensorBlob => "sensor_blob",
+        };
+        Ok(json!({
+            "handle_id": handle.handle_id,
+            "modality_slot": slot_name,
+            "mime_type": crate::attachments::sniff_attachment_mime(bytes).unwrap_or(mime_type),
+            "byte_len": handle.byte_len,
+            "expires_at_ms": handle.expires_at_ms.as_millis(),
+        }))
+    }
+
+    /// Submits one chat turn carrying custody attachment handles (resolved in
+    /// `soul_id` scope, owner scope as fallback). Unknown handles refuse.
+    pub async fn chat_turn_submit(
+        &self,
+        soul_id: &str,
+        place: &str,
+        text: &str,
+        attachment_handle_ids: &[String],
+    ) -> Result<Value, AdminError> {
+        self.require_soul_known(Some(soul_id))?;
+        if !valid_chat_place_id(place) {
+            return Err(AdminError::invalid_params(format!(
+                "invalid place '{place}'"
+            )));
+        }
+        let mut handles = Vec::new();
+        if !attachment_handle_ids.is_empty() {
+            let store =
+                crate::attachments::attachment_store_for_root(&self.data_dir).ok_or_else(|| {
+                    AdminError::server("attachment custody store unavailable for this data dir")
+                })?;
+            let guard = store.lock_unpoisoned("attachment store lock");
+            for id in attachment_handle_ids {
+                match guard
+                    .handle_for_scope_id(soul_id, id)
+                    .or_else(|_| guard.handle_for_scope_id(self.owner_actor.as_str(), id))
+                {
+                    Ok(h) => handles.push(h),
+                    Err(_) => {
+                        return Err(AdminError::invalid_params(format!(
+                            "unknown attachment handle '{id}' for soul '{soul_id}'"
+                        )));
+                    }
+                }
+            }
+        }
+        let actor = self.owner_actor.clone();
+        let target = ActorId::new(soul_id);
+        let now = self.handle.clock().now();
+        let mut percept = Percept::minimal(
+            actor.clone(),
+            PlaceId::new(place),
+            Audience::new([actor.clone(), target.clone()]),
+            now,
+            OpaquePayload::from_bytes(text.as_bytes()),
+        );
+        percept.taint = Taint::Trusted;
+        percept.addressees = vec![target];
+        percept.length = Some(text.len() as u64);
+        percept.attachments = handles;
+        self.turn_submit_percept_to_soul(percept, soul_id).await
     }
 
     pub fn delegations_cancel(&self, params: &Value) -> Result<Value, AdminError> {
@@ -2417,6 +2810,270 @@ impl GatewayOwner {
         }
         json!({ "cancelled": n > 0 })
     }
+}
+
+/// Extracts user-visible text from a chat event payload: speak-act payloads
+/// in ThoughtBatch JSON, plain JSON `text`/`content` envelopes, or raw text.
+fn chat_text_of_event(ev: &EventRecord) -> Option<String> {
+    let text = String::from_utf8_lossy(ev.payload.as_bytes());
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let draft = crate::preview::draft_text_of(trimmed, ev.place.as_str());
+    if !draft.trim().is_empty() {
+        return Some(draft);
+    }
+    if trimmed.starts_with('{') {
+        if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+            for key in ["text", "content", "message"] {
+                if let Some(s) = v.get(key).and_then(Value::as_str)
+                    && !s.trim().is_empty()
+                {
+                    return Some(s.to_owned());
+                }
+            }
+            if let Some(s) = v.pointer("/message/text").and_then(Value::as_str)
+                && !s.trim().is_empty()
+            {
+                return Some(s.to_owned());
+            }
+        }
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn delegation_task_terminal(state: &str) -> bool {
+    matches!(state, "completed" | "failed" | "cancelled" | "unknown")
+}
+
+/// Bounded watcher finalizing one delegation from receiver events (see
+/// `spawn_delegation_watcher`); first terminal signal wins.
+async fn watch_delegation_completion(
+    souls: Arc<Mutex<crate::souls::SoulRegistry>>,
+    handle: GatewayHandle,
+    clock: Arc<dyn crate::clock::Clock>,
+    task_id: String,
+    receiver: String,
+    mut scanned: usize,
+    timeout_ms: u64,
+) {
+    fn finalize(
+        souls: &Arc<Mutex<crate::souls::SoulRegistry>>,
+        clock: &Arc<dyn crate::clock::Clock>,
+        task_id: &str,
+        state: &str,
+        summary: Option<String>,
+        error_code: Option<String>,
+        error_message: Option<String>,
+    ) {
+        let mut reg = souls.lock_unpoisoned("souls registry lock");
+        let Some(current) = reg.task_routable(task_id) else {
+            return;
+        };
+        if delegation_task_terminal(&current.state) {
+            return;
+        }
+        let (state, summary) = if current.cancel_requested && state == "completed" {
+            ("cancelled", summary)
+        } else {
+            (state, summary)
+        };
+        let _ = reg.set_task_state(
+            task_id,
+            state,
+            clock.now().as_millis(),
+            summary.map(|s| crate::souls::bounded_result_summary(&s)),
+            error_code,
+            error_message,
+        );
+    }
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    let mut last_speak: Option<String> = None;
+    let mut silent_since: Option<(std::time::Instant, monoharness_core::DecisionOutcome)> = None;
+    loop {
+        {
+            let reg = souls.lock_unpoisoned("souls registry lock");
+            match reg.task_routable(&task_id) {
+                None => return,
+                Some(current) if delegation_task_terminal(&current.state) => return,
+                Some(_) => {}
+            }
+        }
+        let events = if receiver == crate::souls::DEFAULT_SOUL_ID {
+            handle.read_events().await.unwrap_or_default()
+        } else {
+            handle
+                .read_events_for_soul(Some(&receiver))
+                .await
+                .unwrap_or_default()
+        };
+        let fresh: Vec<&EventRecord> = events.iter().skip(scanned).collect();
+        scanned = events.len();
+        for ev in fresh {
+            match &ev.detail {
+                Some(EventDetail::Action { capability_id, .. })
+                    if capability_id.as_str() == "chat.speak" =>
+                {
+                    if let Some(text) = chat_text_of_event(ev) {
+                        finalize(
+                            &souls,
+                            &clock,
+                            &task_id,
+                            "completed",
+                            Some(text),
+                            None,
+                            None,
+                        );
+                        return;
+                    }
+                }
+                Some(EventDetail::Failure {
+                    component, detail, ..
+                }) => {
+                    finalize(
+                        &souls,
+                        &clock,
+                        &task_id,
+                        "failed",
+                        Some(format!("{component}: {detail}")),
+                        Some("turn_failed".to_owned()),
+                        Some(detail.clone()),
+                    );
+                    return;
+                }
+                Some(EventDetail::Decision { outcome, .. })
+                    if matches!(
+                        outcome,
+                        monoharness_core::DecisionOutcome::Silent
+                            | monoharness_core::DecisionOutcome::DoorBlocked
+                    ) =>
+                {
+                    silent_since.get_or_insert_with(|| (std::time::Instant::now(), *outcome));
+                }
+                _ if ev.kind == EventKind::Thought => {
+                    if let Some(text) = chat_text_of_event(ev) {
+                        last_speak = Some(text);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some((since, outcome)) = silent_since
+            && since.elapsed() >= std::time::Duration::from_millis(500)
+        {
+            if outcome == monoharness_core::DecisionOutcome::DoorBlocked {
+                finalize(
+                    &souls,
+                    &clock,
+                    &task_id,
+                    "failed",
+                    Some(last_speak.unwrap_or_else(|| {
+                        "door_blocked: receiver door refused the delegated turn".to_owned()
+                    })),
+                    Some("door_blocked".to_owned()),
+                    Some("receiver door refused the delegated percept".to_owned()),
+                );
+            } else {
+                finalize(
+                    &souls,
+                    &clock,
+                    &task_id,
+                    "completed",
+                    Some(last_speak.unwrap_or_default()),
+                    None,
+                    None,
+                );
+            }
+            return;
+        }
+        if std::time::Instant::now() >= deadline {
+            finalize(
+                &souls,
+                &clock,
+                &task_id,
+                "unknown",
+                Some(last_speak.unwrap_or_else(|| {
+                    "delegation timed out waiting for receiver turn".to_owned()
+                })),
+                Some("completion_timeout".to_owned()),
+                Some("receiver turn did not complete within the delegation window".to_owned()),
+            );
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+/// Chat place metadata sidecar (`chat_places.json`): titles/tombstones only;
+/// events stay the immutable audit log (production Wave-2 helpers).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+struct ChatPlaceMeta {
+    soul_id: String,
+    place_id: String,
+    title: String,
+    created_at_ms: u64,
+    updated_at_ms: u64,
+    deleted: bool,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+struct ChatPlacesFile {
+    #[serde(default)]
+    places: BTreeMap<String, ChatPlaceMeta>,
+}
+
+fn chat_place_key(soul_id: &str, place_id: &str) -> String {
+    format!("{soul_id}\u{1f}{place_id}")
+}
+
+fn valid_chat_place_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && !s.contains("..")
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || ":_-./".contains(c))
+}
+
+fn valid_chat_title(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 128 && !s.chars().any(|c| c.is_control())
+}
+
+fn chat_place_view(meta: &ChatPlaceMeta) -> Value {
+    json!({
+        "soul_id": meta.soul_id,
+        "place_id": meta.place_id,
+        "title": meta.title,
+        "created_at_ms": meta.created_at_ms,
+        "updated_at_ms": meta.updated_at_ms,
+    })
+}
+
+fn project_chat_event(ev: &EventRecord) -> Value {
+    let (role, text) = match &ev.detail {
+        Some(EventDetail::Action { capability_id, .. })
+            if capability_id.as_str() == "chat.speak" =>
+        {
+            ("assistant", chat_text_of_event(ev).unwrap_or_default())
+        }
+        Some(EventDetail::Failure {
+            component, detail, ..
+        }) => ("event", format!("{component}: {detail}")),
+        _ if ev.kind == EventKind::Percept => ("user", chat_text_of_event(ev).unwrap_or_default()),
+        _ => ("event", String::new()),
+    };
+    json!({
+        "event_id": ev.id.as_u64(),
+        "kind": ev.kind.as_str(),
+        "actor_id": ev.actor.as_str(),
+        "place": ev.place.as_str(),
+        "timestamp_ms": ev.timestamp_ms.as_millis(),
+        "role": role,
+        "text": crate::souls::bounded_result_summary(&text),
+        "attachment_handle_ids": ev.attachments.iter().map(|h| h.handle_id.clone()).collect::<Vec<_>>(),
+    })
 }
 
 /// Sets `[providers.<id>] api_key` in `secrets.toml`, keeping everything else, and leaves the

@@ -244,9 +244,32 @@ async fn non_default_delegation_delivers_in_own_store_and_default_delivers() {
         .delegations_submit(&json!({"sender_soul_id": "soul", "target_soul_id": "bot-a", "idempotency_key": "d1", "message": {"text": "hello bot"}}))
         .await
         .expect("submit to bot");
-    assert_eq!(
-        delegated["state"], "running",
+    assert!(
+        matches!(delegated["state"].as_str(), Some("running" | "completed" | "failed")),
         "registered non-default delivery must dispatch: {delegated}"
+    );
+    // Deterministic completion (webui-first): empty scripted provider fails
+    // the turn, so the watcher finalizes failed with a bounded summary.
+    let task_id = delegated["task_id"].as_str().expect("task id").to_owned();
+    let mut settled = json!(null);
+    for _ in 0..200 {
+        settled = owner
+            .delegations_get(&json!({"task_id": task_id}))
+            .expect("delegation get");
+        if matches!(settled["state"].as_str(), Some("completed" | "failed"))
+            && settled["result"]["summary"].as_str().is_some_and(|s| !s.is_empty())
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        matches!(settled["state"].as_str(), Some("completed" | "failed")),
+        "delegation must settle deterministically: {settled}"
+    );
+    assert!(
+        settled["result"]["summary"].as_str().is_some_and(|s| !s.is_empty()),
+        "settled delegation must carry result_summary: {settled}"
     );
     // The delivered percept lands in bot-a's own store, never Mono's.
     let mut bot_events = Vec::new();
@@ -272,7 +295,10 @@ async fn non_default_delegation_delivers_in_own_store_and_default_delivers() {
         .delegations_submit(&json!({"sender_soul_id": "soul", "target_soul_id": "soul", "idempotency_key": "d2", "message": {"text": "hello self"}}))
         .await
         .expect("submit to default");
-    assert_eq!(delivered["state"], "running");
+    assert!(
+        matches!(delivered["state"].as_str(), Some("running" | "completed" | "failed")),
+        "default-soul delivery must dispatch or settle: {delivered}"
+    );
 
     let mut p = Percept::minimal(
         ActorId::new("per_owner"),
