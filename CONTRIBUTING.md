@@ -1,176 +1,151 @@
-# Contributing to MonoHarness
+# Contributing
 
-MonoHarness is an opinionated, local-first autonomous agent harness built for deterministic, inspectable, policy-governed execution. We value architectural integrity, measurable quality, and concise, well-verified changes over raw code volume.
+MonoHarness is built for developers and researchers pushing deterministic, inspectable, local-first autonomous agents to the limit.
 
-> **Important:** Unsolicited new feature PRs or broad unrelated refactors will be closed without review unless discussed and approved first via an [Issue](https://github.com/AMQStudio/MonoHarness/issues), [Discussion](https://github.com/AMQStudio/MonoHarness/discussions), or an approved [`openspec/changes/`](openspec/changes/) proposal.
+That said, it is also an opinionated project maintained with a clear architectural vision. We are explicitly **NOT INTERESTED** in unsolicited new feature PRs from outside the maintainers, unless discussed and approved first.
 
----
+We are far more bottlenecked by review capacity and architectural integrity than by code volume. In most cases, reviewing a PR thoroughly takes more effort than writing it.
 
-## Table of Contents
+If you are looking for a casual first repository to land drive-by PRs, please look elsewhere — unsolicited feature or refactor PRs will almost certainly be closed.
 
-1. [Scope & What We Accept](#scope--what-we-accept)
-2. [Mandatory Quality Gates](#mandatory-quality-gates)
-3. [Architecture, OpenSpec & Workspace Boundaries](#architecture-openspec--workspace-boundaries)
-4. [Development Environment & Verification](#development-environment--verification)
-5. [Running Desloppify Locally](#running-desloppify-locally)
-6. [Pull Request Rules & Checklist](#pull-request-rules--checklist)
-7. [Documentation Sync Policy](#documentation-sync-policy)
-8. [Security & Responsible Disclosure](#security--responsible-disclosure)
-9. [Forks, Licensing & Brand Assets](#forks-licensing--brand-assets)
+So who should contribute? **Daily users hitting real, reproducible bugs** that haven't been addressed yet.
 
----
+Things we are explicitly **NOT** interested in without prior maintainer approval (and will auto-close):
 
-## Scope & What We Accept
-
-The primary reason to open a pull request is **fixing a reproducible bug** (crash, regression, determinism break, spec violation, security issue, or measurable performance regression).
-
-### Explicitly Out of Scope Without Prior Maintainer Approval
-
-- Unsolicited features or behavior changes (must go through [`openspec/changes/`](openspec/changes/) first)
-- Core invariant changes in [`ARCHITECTURE.md`](ARCHITECTURE.md) (owner-only)
-- Relaxing `crates/valve` / `crates/core` safety guarantees (`Δ_NI == 0`, `#![forbid(unsafe_code)]`, secret isolation, Cedar policy enforcement)
-- Broad unrelated refactors, style sweeps, or UI/theme overhauls
+- Unsolicited new features or behavior changes (all behavior changes must go through [`openspec/changes/`](openspec/changes/) first)
+- UI / theme overhauls
+- Broad unrelated refactors or style sweeps
+- Architecture overhauls (Core invariant changes — only the owner changes [`ARCHITECTURE.md`](ARCHITECTURE.md))
+- New auth schemes or bypasses around Valve / Cedar enforcement
 - Re-adding extracted external plugins or SDKs (`AMQStudio/mono-*`) back into this repository
-- Touching or reading `lab/scenarios/sealed/`
+- Support for additional platforms without an existing maintainer commitment
 
-### High-Value Non-Code Contributions
-
-- **Minimal repros:** Redacted config/log snippets that make a bug effortless to reproduce
-- **Triage & duplicates:** Linking duplicate issues/PRs or confirming whether an older issue still reproduces on the latest release (`mono update`)
-- **Review feedback:** Concrete test reports on existing open PRs
+The primary reason to open a PR is **fixing a bug**. If you want to propose anything from the list above, open an [Issue](https://github.com/AMQStudio/MonoHarness/issues) or [Discussion](https://github.com/AMQStudio/MonoHarness/discussions) first.
 
 ---
 
-## Mandatory Quality Gates
+## The best way to help
 
-Every PR targeting `main` **MUST** pass **100%** of the automated quality gates below. Do not suppress warnings or bypass checks — fix root causes.
+Help us keep the tracker crisp and actionable:
 
-| Gate | Requirement | Enforcement |
-| :--- | :--- | :--- |
-| **GitHub Actions CI** | 100% green across all jobs (`Clippy, Tests & Conformance`, `Web SPA`, `Security`, `Architecture & Abstraction Guard`, `Code Quality`, `CodeQL`) | [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`.github/workflows/codeql.yml`](.github/workflows/codeql.yml) |
-| **SonarCloud Quality Gate** | **Pass A / A / A** (**Security = A**, **Reliability = A**, **Maintainability = A**) with zero open security/reliability issues | Official SonarCloud Code Analysis ([`.sonarcloud.properties`](.sonarcloud.properties)) |
-| **Desloppify Health Scan** | Mechanical codebase health scan passes for both Rust runtime (`crates/`) and Web SPA (`web/src/`) | [`.github/workflows/desloppify.yml`](.github/workflows/desloppify.yml) |
-| **Rust Lint & Format** | Zero warnings under `cargo clippy --workspace --all-targets -- -D warnings` and clean `rustfmt --edition 2024 --check` on changed files | CI (`Code Quality` & `Clippy`) |
-| **Web SPA Verification** | Clean `npm run typecheck`, `npm run lint`, `npm run test` (Vitest), and `npm run build` | CI (`Web SPA`) |
-| **Supply Chain & Workflow Security** | Clean `cargo deny check`, `cargo audit`, `gitleaks`, and `zizmor` (all GitHub Actions SHA-pinned) | CI (`Security`) |
-| **Architecture Guard** | Hourglass DAG, `#![forbid(unsafe_code)]` confinement, zero orphan modules, docs hygiene | `python3 scripts/check-architecture.py` |
-| **Phase-3 Waist-2 Conformance** | Core and Body black-box TCK conformance matrices pass 100% | `cargo run -p monoharness-conformance` |
+- **Duplicates.** Comment with a link to the original issue or PR.
+- **Fixed bugs.** If an open issue no longer reproduces on the latest release (`mono update`), comment with your version and what you saw.
+- **Repros.** Minimal config/log snippets (with secrets redacted) that make a bug effortless to reproduce.
+
+A 👍 or test report on an existing PR is **always** better than opening a duplicate PR. Search open issues and PRs before starting work.
 
 ---
 
-## Architecture, OpenSpec & Workspace Boundaries
+## Rules for a PR
 
-- **Source of Truth:** [`openspec/specs/`](openspec/specs/) defines canonical behavior (see [`openspec/specs/INDEX.md`](openspec/specs/INDEX.md)). Any approved behavior change must start with a validated OpenSpec change (`openspec validate <change-name> --strict`).
-- **Runtime Core Crates:** `crates/{protocol,core,store,valve,reason,gateway,web,cli}`. Keep runtime changes minimal and strictly scoped.
-- **Interactive WebUI:** `crates/web` (localhost Axum HTTP/SSE server with embedded SPA) + `web/` (Vite + React 19 + `@assistant-ui/react` + `motion/react` + reusable `web/src/kit/` boundary following [`web/DESIGN.md`](web/DESIGN.md)). Legacy `crates/tui` is archived outside this repository.
-- **Evaluation & Conformance:** `crates/lab` and `crates/conformance` (excluded from the runtime dependency DAG).
-- **External Plugins & SDKs:** Maintained in standalone `AMQStudio/mono-*` repositories (`mono-sdk`, `mono-telegram`, `mono-whatsapp`, `mono-workspace`, `mono-web-search`, `mono-mcp-bridge`).
-- **Multilingual / i18n-First Rule:** Never hardcode language-specific wordlists (e.g. stopword tables), language-locked heuristics, or scenario-specific strings in runtime crates. Internal system prompts, contracts, and default templates must default to **English**.
+These rules apply to every external PR, including drafts. Following every rule does not guarantee a merge — maintainers do not owe a review or merge.
+
+### Fix a bug
+
+A PR must fix a bug. A crash, a regression, a determinism break, a spec violation, a security issue, or a measurable performance regression are bugs. Changing how the product behaves is a feature, even if the PR title calls it a fix.
+
+- A small fix for an obvious bug needs no prior issue.
+- For any larger fix, link the issue that demonstrates the bug.
+- If a maintainer explicitly asked you to open a non-bug PR (or approved an OpenSpec change), link that discussion or issue.
+
+### One problem per PR
+
+Fix **one** problem per PR. Include everything that single fix requires across crates, tests, and docs. Cleanup, unrelated refactors, and secondary fixes belong in separate PRs.
+
+### Respect workspace, i18n & OpenSpec boundaries
+
+- [`openspec/specs/`](openspec/specs/) is the source of truth for behavior (see [`openspec/specs/INDEX.md`](openspec/specs/INDEX.md)).
+- Never modify [`ARCHITECTURE.md`](ARCHITECTURE.md) invariants or relax `crates/valve` / `crates/core` safety guarantees (`Δ_NI == 0`, `#![forbid(unsafe_code)]`, secret isolation).
+- Keep runtime changes strictly inside `crates/{protocol,core,store,valve,reason,gateway,web,cli}` or `web/`. Never commit secrets (`.env`, `key.txt`), `.desloppify/`, or touch `lab/scenarios/sealed/`.
+- **Multilingual / i18n first:** Never hardcode language-specific wordlists (e.g. stopword tables) or language-locked heuristics in runtime crates. Internal prompts, contracts, and default templates must default to **English**.
+
+### Pass all production quality gates
+
+Every PR targeting `main` must pass **100%** of automated gates — fix root causes rather than suppressing warnings:
+
+- **GitHub Actions CI (100% green):** `Clippy, Tests & Conformance`, `Web SPA`, `Security` (`cargo-deny`, `cargo-audit`, `gitleaks`, `zizmor`), `Architecture & Abstraction Guard`, `Code Quality` (`cargo-machete`, `jscpd`, `rustfmt`), and `CodeQL`.
+- **SonarCloud Pass A / A / A:** **Security = A**, **Reliability = A**, **Maintainability = A** with zero open security/reliability issues.
+- **Desloppify Health Scan:** Mechanical codebase health scan passes for both Rust (`crates/`) and Web SPA (`web/src/`).
+- **Docs Sync:** Behavior, CLI, config, plugin contract, or architecture changes must update in-repo docs (`openspec/specs/`, `docs/`, `README.md`) and keep **`https://docs.amqs.net`** in sync.
+
+### Show that it works
+
+Explain how you found the bug, how you verified the fix, and what you actually observed. **"Tests pass" alone is not evidence.**
+
+- Include exact `cargo test` and `cargo clippy --workspace --all-targets -- -D warnings` results for the affected crates (and `web/` test/build output for WebUI changes).
+- WebUI changes (`crates/web` or `web/`) require **before and after screenshots** uploaded to the PR description (do not commit screenshots into the repo).
+
+### 3 open PRs per person
+
+You may have at most **3 open PRs** at a time. A fourth will be closed upon opening. Get one merged or closed before opening another.
+
+### Keep your PR mergeable
+
+A PR with merge conflicts against `main` gets a `needs-rebase` label. If conflicts remain unresolved for **7 days** with no activity, the PR will be closed.
 
 ---
 
-## Development Environment & Verification
+## Security
 
-### Prerequisites
+Never open a public issue or PR for an unpatched security vulnerability. Follow [`SECURITY.md`](SECURITY.md) for responsible disclosure.
 
-- **Rust:** Latest stable toolchain (`rustup`, Edition 2024)
-- **Node.js:** v22+ (for `web/` SPA)
-- **Python:** 3.11+ (for architecture guard, scripts, and Desloppify)
+---
 
-### Local Verification Suite
+## Bans
 
-Run the full verification suite before opening or updating a PR:
+- Automated PR/issue spam will result in an immediate ban.
+- Making maintainers' lives harder — repeated pings, arguing over a closed PR, or using alternate accounts to bypass limits — will result in a ban.
+
+---
+
+## When your PR is closed
+
+If a PR violates a rule, a maintainer will note which rule was broken and how to fix it. If addressed within 72 hours (or via a clean, focused replacement PR linking the original), it can be reconsidered.
+
+---
+
+## Forks and branding
+
+If you want changes outside our scope, you are welcome to fork the Apache-2.0 licensed source code.
+
+That license covers the **source code only** — **Section 6 of Apache-2.0 explicitly excludes trademarks and brand assets**. The **Mono**, **MonoAgens**, **MonoHarness**, and **Harness** names, the **Continuum** symbol, wordmarks, lockups, and brand board in [`assets/Mono_Brand_Kit/`](assets/Mono_Brand_Kit/) are proprietary assets owned by **Abdul Muqsith (AMQStudio)** (All Rights Reserved).
+
+- **Personal, educational, or non-commercial forks** (e.g., forking on GitHub to submit PRs, study, or self-host personally) do not need to strip the brand assets, provided you do not imply official affiliation or endorsement.
+- **Commercial redistribution, commercial products, or hosted/SaaS offerings** built from a fork or derivative **must remove the proprietary brand assets, use their own distinct name and logos, and make it unmistakably clear that they are unofficial and not affiliated with Abdul Muqsith (AMQStudio)**. Truthful, plain-text attribution is fine; see [`TRADEMARK.md`](TRADEMARK.md).
+
+---
+
+## Development Setup
 
 ```bash
-# 1. Load Rust toolchain
+git clone https://github.com/AMQStudio/MonoHarness.git
+cd MonoHarness
 source "$HOME/.cargo/env"
 
-# 2. Web SPA checks & production bundle (embedded into crates/web)
-cd web
-npm ci --ignore-scripts
-npm run typecheck
-npm run lint
-npm run test
-npm run build
-cd ..
+# Web SPA (typecheck, lint, test & production bundle embedded into crates/web)
+cd web && npm ci --ignore-scripts && npm run typecheck && npm run lint && npm run test && npm run build && cd ..
 
-# 3. Architecture & abstraction guard
+# Architecture & hygiene guard
 python3 scripts/check-architecture.py
 
-# 4. Rust formatting, strict clippy, dependency/license checks & tests
-rustfmt --edition 2024 --check $(git diff --name-only -- '*.rs')
+# Targeted Rust tests
+cargo test -p monoharness-core
+cargo test -p monoharness-gateway --lib
+cargo test -p monoharness-web
+cargo test -p monoharness-cli
+
+# Strict lint & dependency checks (must pass with zero warnings)
 cargo clippy --workspace --all-targets -- -D warnings
 cargo deny check
-cargo test --workspace --exclude monoharness-lab
-cargo test -p monoharness-lab --lib
-```
 
----
-
-## Running Desloppify Locally
-
-MonoHarness uses [Desloppify](https://github.com/peteromallet/desloppify) to continuously detect dead code, duplication, structural smells, and complexity drift across the Rust runtime and Web SPA.
-
-```bash
-# Install (Python 3.11+)
-python -m pip install --upgrade "desloppify[full]"
-
-# Scan each coherent project target separately (monorepo best practice)
+# Optional: run Desloppify mechanical health scan locally (Python 3.11+)
+python -m pip install --only-binary :all: --require-hashes -r .github/desloppify-requirements.txt
 desloppify --lang rust scan --path crates --profile ci --no-badge
 desloppify --lang typescript scan --path web/src --profile ci --no-badge
 
-# Inspect machine-readable health status
-desloppify status --json
+# Build & run local release binary
+cargo build --release -p monoharness-cli
+./target/release/mono
 ```
 
-> **Note:** Local `.desloppify/` state is gitignored and must never be committed.
-
----
-
-## Pull Request Rules & Checklist
-
-These rules apply to every external PR, including drafts. Following every rule does not guarantee a merge.
-
-- **One problem per PR:** Include only the code, tests, and docs required for that single fix.
-- **Evidence required:** Explain how you found the bug, how you verified the fix, and what you observed. *"Tests pass" alone is not sufficient evidence.*
-- **UI changes:** WebUI changes require **before and after screenshots** attached to the PR description (never commit screenshots into the repository).
-- **Open PR limit:** At most **3 open PRs** per contributor at any time.
-- **Rebase discipline:** PRs with merge conflicts receive `needs-rebase` and are closed after **7 days** of inactivity.
-- **Anti-spam policy:** Automated PR/issue spam, repeated pings, or bypassing limits with alternate accounts results in an immediate ban.
-
-### Pre-Submission Checklist
-
-- [ ] Scope is a reproducible bug fix or references an approved Issue / OpenSpec change
-- [ ] `cargo clippy --workspace --all-targets -- -D warnings` passes with zero warnings
-- [ ] `cargo test` passes for all affected crates (and `web/` tests pass if UI changed)
-- [ ] `python3 scripts/check-architecture.py` passes
-- [ ] No secrets, `.env`, `key.txt`, `.desloppify/`, or `lab/scenarios/sealed/` edits included
-- [ ] New or changed behavior is reflected in `openspec/specs/`, `docs/`, and `README.md` (and `../MonoDocs` when applicable)
-- [ ] All GitHub Actions CI checks, SonarCloud (**A / A / A**), and Desloppify health checks are green
-
----
-
-## Documentation Sync Policy
-
-Whenever any feature, CLI command, config schema, plugin contract, memory pipeline, or architecture changes, contributors and maintainers must keep documentation synchronized across:
-
-1. In-repo docs: [`openspec/specs/`](openspec/specs/), [`docs/`](docs/), and [`README.md`](README.md)
-2. Official documentation portal: **`https://docs.amqs.net`** (bilingual EN/ID pages and AI portal artifacts `/llms.txt`, `/architecture.json`, `/file-map.json`)
-
----
-
-## Security & Responsible Disclosure
-
-**Never** open a public issue or PR for an unpatched security vulnerability. Follow [`SECURITY.md`](SECURITY.md) for private disclosure instructions.
-
----
-
-## Forks, Licensing & Brand Assets
-
-The source code is licensed under **Apache-2.0**. Per **Section 6 of Apache-2.0**, the license covers source code only and explicitly excludes trademarks and brand assets.
-
-The **Mono**, **MonoHarness**, and **Harness** names, the **Continuum** symbol, wordmarks, lockups, and brand kit in [`assets/Mono_Brand_Kit/`](assets/Mono_Brand_Kit/) are proprietary assets owned by **Abdul Muqsith (AMQStudio)** (All Rights Reserved). Any public fork or derivative distribution must remove proprietary brand assets, use its own distinct name and logos, and clearly state that it is unofficial. See [`TRADEMARK.md`](TRADEMARK.md).
-
----
-
-For deeper architectural references, see [`AGENTS.md`](AGENTS.md), [`ARCHITECTURE.md`](ARCHITECTURE.md), and [`docs/README.md`](docs/README.md).
+See [`AGENTS.md`](AGENTS.md), [`ARCHITECTURE.md`](ARCHITECTURE.md), and [`docs/README.md`](docs/README.md) for workspace boundaries, OpenSpec commands, and conformance testing.

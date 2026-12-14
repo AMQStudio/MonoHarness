@@ -1,0 +1,3 @@
+# Pinned pure-Python wheel for Desloppify CI (no setup scripts, hash-verified)
+desloppify==1.0 \
+    --hash=sha256:77d8bcfacd21edb8efc064fd94ab3adec7221f5efff192b7a2a0f0c55564f007

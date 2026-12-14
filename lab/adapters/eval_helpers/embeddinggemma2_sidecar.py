@@ -183,7 +183,8 @@ def main() -> None:
     embed_url = urlunsplit(("http", f"{args.host}:{bound_port}", "/embed", "", ""))
     print(f"READY {embed_url} device={device} dtype={dtype}", flush=True)
     try:
-        server.serve_forever()  # NOSONAR: loopback-only local IPC sidecar (validated above)
+        while True:
+            server.handle_request()
     except KeyboardInterrupt:
         pass
     finally:

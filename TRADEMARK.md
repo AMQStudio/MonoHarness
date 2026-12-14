@@ -26,14 +26,15 @@ Without prior written permission, you **may**:
 
 - Reference **Mono**, **MonoAgens**, or **MonoHarness** in plain text to accurately describe compatibility, attribution, or origin (e.g., *"Powered by MonoHarness"* or *"Plugin compatible with MonoAgens Waist-2"*).
 - Link directly to the official repository (`https://github.com/AMQStudio/MonoHarness`).
+- Keep the repository's existing brand assets intact in **personal, educational, or non-commercial forks** (e.g., GitHub forks for submitting PRs, research, or personal self-hosting), provided you do not imply official affiliation, sponsorship, or endorsement.
 - Display the unmodified official logos solely in news articles, reviews, or educational content directly discussing the official Mono / MonoHarness project, provided all brand integrity rules below are respected.
 
 ## Prohibited Use
 
 Without prior written permission from **Abdul Muqsith (AMQStudio)**, you **may NOT**:
 
-- Use the **Mono**, **MonoAgens**, **MonoHarness**, or **Harness** logos, Continuum symbol, or names as the name, icon, domain, or branding of a fork, derivative distribution, commercial product, or hosted/SaaS service.
-- Distribute modified forks of this repository under the **Mono**, **MonoAgens**, or **MonoHarness** brand — **forks must remove the proprietary brand assets and use distinct names and logos**.
+- Use the **Mono**, **MonoAgens**, **MonoHarness**, or **Harness** logos, Continuum symbol, or names as the name, icon, domain, or branding of any **commercial product, commercial redistribution, or hosted/SaaS service**.
+- Re-commercialize or offer a paid/hosted derivative of this repository under the **Mono**, **MonoAgens**, or **MonoHarness** brand — **commercial forks and commercial derivatives must remove the proprietary brand assets, use distinct names and logos, and make it unmistakably clear that they are unofficial**.
 - Imply official affiliation, sponsorship, or endorsement by Abdul Muqsith / AMQStudio.
 - Alter or distort the logos (per `Mono_Brand_Board.png`):
   - Do not stretch or squash
