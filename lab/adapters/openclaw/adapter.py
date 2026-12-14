@@ -30,6 +30,8 @@ from common import (
     MemoryProtocol,
     TransientUpstreamError,
     call_with_retry,
+    format_concise_answer_prompt,
+    format_turn_line,
     run_ndjson_loop,
 )
 
@@ -171,6 +173,22 @@ class OpenClawAdapter(MemoryProtocol):
         with open(self.config_path, "w", encoding="utf-8") as fh:
             json.dump(config, fh, indent=2)
         os.chmod(self.config_path, 0o600)
+        # Provision isolated SQLite auth profile via OpenClaw's official CLI command.
+        api_key = self.api_key or os.environ.get("OPENROUTER_API_KEY") or "lab-proxy-token"
+        proc = subprocess.run(
+            [binary, "models", "auth", "paste-api-key", "--provider", PROVIDER_ID],
+            capture_output=True,
+            text=True,
+            input=f"{api_key}\n",
+            timeout=60,
+            env=self._env(),
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()[-300:]
+            raise RuntimeError(
+                f"openclaw models auth paste-api-key failed (exit {proc.returncode}): {detail}"
+            )
         self.official_config = build_openclaw_config(
             self.model, self.proxy_url, "isolated-workspace"
         )
@@ -203,8 +221,8 @@ class OpenClawAdapter(MemoryProtocol):
             "--local",
             "--session-id",
             self._session_id(conversation_id),
-            "--message",
-            message,
+            "--message-file",
+            "-",
             "--model",
             provider_model_id(self.model),
             "--json",
@@ -216,8 +234,8 @@ class OpenClawAdapter(MemoryProtocol):
                     cmd,
                     capture_output=True,
                     text=True,
+                    input=message,
                     timeout=self.timeout_s,
-                    stdin=subprocess.DEVNULL,
                     env=self._env(),
                     check=False,
                 )
@@ -244,22 +262,15 @@ class OpenClawAdapter(MemoryProtocol):
         return call_with_retry(_once)
 
     def ingest_turns(self, conversation_id: str, turns: list) -> None:
-        transcript = "\n".join(
-            f"{t.get('speaker', 'user')}: {t.get('text', '')}" for t in turns
-        )
+        transcript = "\n".join(format_turn_line(t) for t in turns)
         prompt = (
-            "Remember this conversation in your session memory for later "
-            "questions. Do not answer yet:\n\n" + transcript
+            "Remember this conversation (including all dates/timestamps) in your session memory "
+            "for later questions. Do not answer yet:\n\n" + transcript
         )
         self._run_agent(conversation_id, prompt)
 
     def answer_question(self, conversation_id: str, question: str):
-        prompt = (
-            "Answer the question using only what you remember from this "
-            "conversation session. Be brief and factual. If your memory does "
-            f"not contain the answer, say so.\n\nQuestion: {question}\nAnswer:"
-        )
-        answer = self._run_agent(conversation_id, prompt)
+        answer = self._run_agent(conversation_id, format_concise_answer_prompt(question))
         return answer, []
 
     def reset_conversation(self, conversation_id: str) -> None:

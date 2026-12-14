@@ -16,7 +16,12 @@ import tempfile
 from typing import Any, Dict, List
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from common import MemoryProtocol, package_version, run_ndjson_loop
+from common import (
+    MemoryProtocol,
+    format_turn_line,
+    package_version,
+    run_ndjson_loop,
+)
 
 try:
     from mem0 import Memory as Mem0Memory
@@ -88,17 +93,12 @@ class Mem0Adapter(MemoryProtocol):
         messages = []
         for turn in turns:
             speaker = str(turn.get("speaker", "user"))
-            text = str(turn.get("text", ""))
             role = "user" if speaker == "user" else "assistant"
-            messages.append({"role": role, "content": f"{speaker}: {text}"})
+            messages.append({"role": role, "content": format_turn_line(turn)})
         if messages:
-            # Default infer=False (raw store): with the free profile model the
-            # extraction pass returns no parseable facts and Mem0 stores
-            # nothing (docstore empty after a 400-turn ingest — measured in
-            # the 2026-12-13 pilot). Raw-store keeps Mem0's embedding +
-            # FAISS ranking honest; LAB_MEM0_INFER=1 re-enables extraction.
-            # Recorded as a parity deviation in the head-to-head report.
-            infer = os.environ.get("LAB_MEM0_INFER", "0") == "1"
+            # Official Mem0 default is infer=True (LLM fact extraction + vector store).
+            # Set LAB_MEM0_INFER=0 only for explicit raw-store ablation.
+            infer = os.environ.get("LAB_MEM0_INFER", "1") != "0"
             self.client.add(messages, user_id=conversation_id, infer=infer)
 
     def answer_question(self, conversation_id: str, question: str):

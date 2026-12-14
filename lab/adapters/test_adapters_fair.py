@@ -176,6 +176,11 @@ class OpenClawTests(unittest.TestCase):
             with (
                 mock.patch.object(mod, "resolve_binary", return_value="/fake/openclaw"),
                 mock.patch.object(mod, "probe_version", return_value="openclaw 2026.12.11"),
+                mock.patch.object(
+                    mod.subprocess,
+                    "run",
+                    return_value=mock.Mock(returncode=0, stdout="", stderr=""),
+                ),
             ):
                 adapter.configure()
             self.assertTrue(os.path.isfile(adapter.config_path))

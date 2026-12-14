@@ -29,6 +29,8 @@ from common import (
     check_sealed_barrier,
     compute_c_share,
     compute_e_tok,
+    format_concise_answer_prompt,
+    format_turn_line,
     generation_settings_from,
     run_ndjson_loop,
 )
@@ -87,6 +89,7 @@ class HermesAgentAdapter:
         self._version: Optional[str] = None
         self._version_probed = False
         self._home_ready = False
+        self._session_ids: Dict[str, str] = {}
 
     def hermes_home(self) -> str:
         base = self.state_dir or tempfile.mkdtemp(prefix="hermes-home-")
@@ -144,39 +147,70 @@ class HermesAgentAdapter:
             self._home_ready = True
         return home
 
-    def _run_oneshot(self, prompt: str) -> str:
+    def _run_chat(self, prompt: str, conversation_id: Optional[str] = None) -> str:
         binary = resolve_binary()
         if binary is None:
             raise RuntimeError("hermes binary unavailable")
-        env = dict(os.environ, HERMES_HOME=self._ensure_home())
-        cmd = [binary, "-z", prompt]
-        if self.model:
-            cmd += ["--provider", PROVIDER_CUSTOM, "--model", self.model]
+        home = self._ensure_home()
+        api_key = os.environ.get(ENV_PROXY_KEY) or os.environ.get("OPENROUTER_API_KEY") or "lab-proxy-token"
+        env = dict(
+            os.environ,
+            HERMES_HOME=home,
+            OPENAI_API_KEY=api_key,
+            **{ENV_PROXY_KEY: api_key},
+        )
+        if self.proxy_url:
+            env["OPENAI_BASE_URL"] = self.proxy_url
+        existing_sid = self._session_ids.get(conversation_id) if conversation_id else None
+        cmd = [binary, "chat", "--query-file", "-", "--oneshot", "-Q", "-t", "memory"]
+        if existing_sid:
+            # Hermes v1.0.3 forbids -m/--base-url overrides on --resume; it retains
+            # the provider/model/base_url stored when the session was created.
+            cmd += ["--resume", existing_sid]
+        else:
+            if self.model:
+                cmd += ["-m", self.model]
+            if self.proxy_url:
+                cmd += ["--base-url", self.proxy_url]
 
         def _once() -> str:
             try:
                 proc = subprocess.run(
-                    cmd, capture_output=True,
+                    cmd,
+                    capture_output=True,
                     text=True,
+                    input=prompt,
                     timeout=self.timeout_s,
-                    stdin=subprocess.DEVNULL,
                     env=env,
-                    check=False
+                    check=False,
                 )
             except subprocess.TimeoutExpired as exc:
-                raise TransientUpstreamError(f"hermes -z timed out: {exc}") from exc
+                raise TransientUpstreamError(f"hermes chat timed out: {exc}") from exc
             if proc.returncode != 0:
                 detail = (proc.stderr or proc.stdout or "").strip()[-500:]
                 lowered = detail.lower()
                 if any(marker in lowered for marker in TRANSIENT_STDERR_MARKERS):
                     raise TransientUpstreamError(f"hermes transient failure: {detail}")
-                raise RuntimeError(f"hermes -z failed (exit {proc.returncode}): {detail}")
-            answer = (proc.stdout or "").strip()
+                raise RuntimeError(f"hermes chat failed (exit {proc.returncode}): {detail}")
+            raw_lines = (proc.stdout or "").splitlines()
+            answer_lines = []
+            for line in raw_lines:
+                stripped = line.strip()
+                if stripped.startswith("session_id:"):
+                    sid = stripped.split(":", 1)[1].strip()
+                    if sid and conversation_id:
+                        self._session_ids[conversation_id] = sid
+                    continue
+                answer_lines.append(line)
+            answer = "\n".join(answer_lines).strip()
             if not answer:
-                raise RuntimeError("hermes -z returned empty output")
+                raise RuntimeError("hermes chat returned empty output")
             return answer
 
         return call_with_retry(_once)
+
+    def _run_oneshot(self, prompt: str) -> str:
+        return self._run_chat(prompt)
 
     def _step_response(self, decision: str, action: Any, payload: str, answer: str) -> Dict[str, Any]:
         # hermes -z emits no token usage; estimate from text lengths (4 chars/token).
@@ -225,6 +259,7 @@ class HermesAgentAdapter:
                 self.max_tokens = generation.get("max_tokens", self.max_tokens)
                 self.timeout_s = float(generation.get("timeout_s", self.timeout_s))
                 self._home_ready = False
+                self._session_ids.clear()
                 reason = self.unavailable_reason()
                 return {
                     "ok": True,
@@ -243,6 +278,49 @@ class HermesAgentAdapter:
                     "ram_cleared_on_restart": True,
                     "sdk_verified": self.unavailable_reason() is None,
                 }
+            if op == "ingest":
+                conv_id = str(req.get("conversation_id", "default"))
+                self._session_ids.pop(conv_id, None)
+                turns = req.get("turns") or []
+                transcript = "\n".join(format_turn_line(t) for t in turns)
+                prompt = (
+                    "Remember this conversation (including all dates/timestamps) in your session "
+                    "for later questions. Reply with OK right away without extra tool loops:\n\n"
+                    f"{transcript}"
+                )
+                self._run_chat(prompt, conversation_id=conv_id)
+                return {"ok": True, "ingested": len(turns)}
+            if op == "answer":
+                conv_id = str(req.get("conversation_id", "default"))
+                question = str(req.get("question", ""))
+                answer = self._run_chat(
+                    format_concise_answer_prompt(question),
+                    conversation_id=conv_id,
+                )
+                return {"ok": True, "answer": answer, "recalled": []}
+            if op == "recall":
+                conv_id = str(req.get("conversation_id", "default"))
+                query = str(req.get("query", ""))
+                top_k = int(req.get("top_k", 10))
+                recalled = self._run_chat(
+                    format_concise_answer_prompt(query),
+                    conversation_id=conv_id,
+                )
+                memories = [
+                    {
+                        "text": recalled,
+                        "speaker": "hermes_agent",
+                        "sim_time_rfc3339": self.sim_time,
+                    }
+                ][:top_k]
+                return {"ok": True, "memories": memories}
+            if op == "reset":
+                conv_id = str(req.get("conversation_id", "") or "")
+                if conv_id:
+                    self._session_ids.pop(conv_id, None)
+                else:
+                    self._session_ids.clear()
+                return {"ok": True}
             if op == "step":
                 self.sim_time = str(req.get("sim_time_rfc3339", self.sim_time))
                 self.restart_epoch = int(req.get("restart_epoch", self.restart_epoch))

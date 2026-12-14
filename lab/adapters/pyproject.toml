@@ -10,7 +10,8 @@ dependencies = [
     "langgraph>=1.3.3",
     "langmem>=0.0.30",
     "graphiti-core[falkordblite]>=0.32.1",
-    "hermes-agent @ git+https://github.com/NousResearch/hermes-agent.git@v1.0.3",
+    # External CLI agent harnesses (`hermes-agent v1.0.3`, `openclaw`, `moltis`) are
+    # installed as standalone runtimes (hermes-agent v1.0.3 explicitly disallows wheel builds).
     "torch>=2.0",
     "transformers>=4.40",
 ]

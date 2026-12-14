@@ -628,6 +628,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
     let mut live = false;
     let mut workers: usize = 1;
     let mut memory_only_participants: Vec<String> = Vec::new();
+    let mut max_items_per_dataset: Option<usize> = None;
     let mut render_dry_run = false;
     let mut stage = datasets::BenchmarkStage::Full;
     let mut resume = false;
@@ -731,6 +732,14 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
                     .get(i)
                     .ok_or("--only-participant requires a participant name")?;
                 memory_only_participants.push(val.clone());
+            }
+            "--max-items" => {
+                i += 1;
+                let val = args.get(i).ok_or("--max-items requires an integer")?;
+                max_items_per_dataset = Some(
+                    val.parse::<usize>()
+                        .map_err(|_| format!("invalid --max-items value '{val}'"))?,
+                );
             }
             "--render-dry-run" => render_dry_run = true,
             "--runs-root" => {
@@ -1321,8 +1330,8 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
             judge: None,
             embedder,
             write_report: true,
-            only_datasets: None,
-            max_items_per_dataset: None,
+            only_datasets: only_ids.clone(),
+            max_items_per_dataset,
             reuse_from: memory_reuse_from.clone(),
             adapter_scripts_dir: None,
             workers,

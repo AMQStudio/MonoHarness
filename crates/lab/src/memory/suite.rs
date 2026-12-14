@@ -1552,8 +1552,11 @@ fn count_runaways_by_purpose(ledger_path: &Path) -> BTreeMap<String, u64> {
 
 /// Validates a single rendered dry-run request, blocking live runs on empty triggers or missing capabilities.
 /// Head-to-head participants (task 5.5): exactly five, in report order.
-const HEAD_TO_HEAD_PARTICIPANTS: [(&str, Option<&str>); 5] = [
+const HEAD_TO_HEAD_PARTICIPANTS: [(&str, Option<&str>); 8] = [
     ("monoharness", None),
+    ("hermes_agent", Some("hermes_agent")),
+    ("openclaw", Some("openclaw")),
+    ("moltis", Some("moltis")),
     ("mem0", Some("mem0")),
     ("langmem", Some("langgraph_langmem")),
     ("zep_graphiti", Some("zep_graphiti")),
@@ -1562,10 +1565,10 @@ const HEAD_TO_HEAD_PARTICIPANTS: [(&str, Option<&str>); 5] = [
 
 const HEAD_TO_HEAD_PARITY_DEVIATIONS: [&str; 5] = [
     "Mem0 cannot set custom HTTP headers or reasoning_effort natively; metering proxy enforces model/effort/session headers for all participants (R-56).",
-    "Mem0 ingestion uses infer=False (raw store + FAISS ranking): the free profile model's extraction pass stored zero memories over a 400-turn ingest (measured 2026-12-13); LAB_MEM0_INFER=1 re-enables extraction.",
+    "Mem0 ingestion uses its official default infer=True (LLM extraction + vector store); set LAB_MEM0_INFER=0 for explicit raw-store ablation.",
     "Graphiti skipped in this run by owner decision (per-turn extraction ingest cost); when run, structured extraction routes through chat completions (json_object) instead of the Responses API, which the metering proxy does not serve (R-56).",
     "Letta runs the ADE 0.16.0 server via Podman (rootful; rootless user namespaces are blocked under WSL2) with sqlite archival storage; ingestion is one transcript message per conversation instead of per-turn sends.",
-    "MonoHarness answers through its core renderer (phase 0 prompt); framework adapters answer through the shared template over recalled context.",
+    "All adapters receive identical [sim_time_rfc3339] timestamped turns and verbatim concise factual QA instructions matching MonoHarness; judge_acc is the primary semantic metric alongside token-overlap qa_f1.",
 ];
 
 #[allow(clippy::too_many_arguments)]
@@ -1638,8 +1641,17 @@ fn run_head_to_head(
         } else {
             converted.items
         };
-        let selected = match opts.max_items_per_dataset {
-            Some(max) => selected.into_iter().take(max).collect(),
+        let selected: Vec<_> = match opts.max_items_per_dataset {
+            Some(max) => selected
+                .into_iter()
+                .take(max)
+                .map(|mut item| {
+                    if item.probes.len() > max {
+                        item.probes.truncate(max);
+                    }
+                    item
+                })
+                .collect(),
             None => selected,
         };
         datasets_sel.push(((*dataset_id).to_owned(), selected));

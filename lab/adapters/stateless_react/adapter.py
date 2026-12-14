@@ -18,14 +18,14 @@ from common import (
 )
 
 
-def _metadata() -> Dict[str, Any]:
+def _metadata(model: str = "") -> Dict[str, Any]:
     # Reference algorithm (arXiv:2210.03629): no upstream SDK, no HTTP calls,
     # so the shared retry helper has no call path to wrap in this adapter.
     return build_adapter_metadata(
         adapter="stateless_react",
         upstream_version="reference-arxiv:2210.03629",
-        config={"algorithm": "stateless_react", "version": 1},
-        model="",
+        config={"algorithm": "stateless_react", "version": 1, "model": model},
+        model=model,
         tool_surface=["noop"],
         supported_pillars=["execution"],
         sdk_verified=True,
@@ -39,13 +39,16 @@ class StatelessReActAdapter:
         self.sim_time = ""
         self.restart_epoch = 0
         self.sealed_mode = False
+        self.model = ""
         self.ephemeral_window: List[Dict[str, Any]] = []
         self.ram_cleared_on_restart = False
 
     def handle(self, req: Dict[str, Any]) -> Dict[str, Any]:
         op = req["op"]
+        if req.get("model"):
+            self.model = str(req["model"])
         if op in HEALTH_OPS:
-            return {"ok": True, **_metadata()}
+            return {"ok": True, **_metadata(self.model)}
         if op == "init":
             self.scenario_id = req["scenario_id"]
             self.run_seed = int(req["run_seed"])
@@ -57,7 +60,7 @@ class StatelessReActAdapter:
                 "ok": True,
                 "adapter": "stateless_react",
                 "sdk_verified": True,
-                "adapter_metadata": _metadata(),
+                "adapter_metadata": _metadata(self.model),
             }
 
         if op == "restart_epoch":
