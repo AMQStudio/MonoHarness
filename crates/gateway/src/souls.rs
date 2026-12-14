@@ -112,6 +112,90 @@ fn is_secret_key(k: &str) -> bool {
         || lk.contains("credential")
 }
 
+/// Bot profile `bio`: at most 280 chars, no control characters except `\n`
+/// (empty clears the displayed bio; `null` removes the field entirely).
+fn bio_ok(s: &str) -> bool {
+    s.chars().count() <= 280 && s.chars().all(|c| c == '\n' || !c.is_control())
+}
+
+/// Bot profile `avatar_url`: only same-origin attachment handles
+/// (`/api/attachments/<handle>`) or inline `data:image/(png|jpeg|webp|gif);base64,`
+/// payloads. External `http(s):` tracking URLs, `javascript:`, and control
+/// characters always reject.
+fn avatar_url_ok(s: &str) -> bool {
+    if s.is_empty() || s.chars().count() > 350_000 || s.chars().any(char::is_control) {
+        return false;
+    }
+    if let Some(handle) = s.strip_prefix("/api/attachments/") {
+        return !handle.is_empty()
+            && !handle.contains('/')
+            && !handle.contains("..")
+            && handle
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    }
+    if let Some(rest) = s.strip_prefix("data:image/") {
+        for mime in ["png", "jpeg", "webp", "gif"] {
+            if let Some(payload) = rest
+                .strip_prefix(mime)
+                .and_then(|r| r.strip_prefix(";base64,"))
+            {
+                return !payload.is_empty()
+                    && payload
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='));
+            }
+        }
+    }
+    false
+}
+
+/// Merges top-level `bio` / `avatar_url` params (validated by [`bio_ok`] /
+/// [`avatar_url_ok`]) into a `config_patch`'s `soul` section so create/update
+/// accept profile fields both nested and flat. `null` clears the field.
+fn with_profile_patch(params: &Value, patch: Option<Value>) -> Result<Option<Value>, AdminError> {
+    let mut soul = serde_json::Map::new();
+    let mut any = false;
+    if let Some(v) = params.get("bio") {
+        match v {
+            Value::Null => {
+                soul.insert("bio".to_owned(), Value::Null);
+            }
+            Value::String(s) if bio_ok(s) => {
+                soul.insert("bio".to_owned(), Value::String(s.clone()));
+            }
+            _ => return Err(AdminError::invalid_params("invalid bio")),
+        }
+        any = true;
+    }
+    if let Some(v) = params.get("avatar_url") {
+        match v {
+            Value::Null => {
+                soul.insert("avatar_url".to_owned(), Value::Null);
+            }
+            Value::String(s) if avatar_url_ok(s) => {
+                soul.insert("avatar_url".to_owned(), Value::String(s.clone()));
+            }
+            _ => return Err(AdminError::invalid_params("invalid avatar_url")),
+        }
+        any = true;
+    }
+    if !any {
+        return Ok(patch);
+    }
+    let mut obj = match patch {
+        Some(Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
+    };
+    let mut existing = match obj.get("soul") {
+        Some(Value::Object(m)) => m.clone(),
+        _ => serde_json::Map::new(),
+    };
+    existing.extend(soul);
+    obj.insert("soul".to_owned(), Value::Object(existing));
+    Ok(Some(Value::Object(obj)))
+}
+
 fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
     let mut kept = serde_json::Map::new();
     let mut dropped: Vec<String> = Vec::new();
@@ -155,6 +239,10 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
             ("timezone", Value::String(s)) => tz_ok(s),
             ("seed", Value::Null) => true,
             ("seed", Value::Number(n)) => n.as_u64().is_some(),
+            ("bio", Value::Null) => true,
+            ("bio", Value::String(s)) => bio_ok(s),
+            ("avatar_url", Value::Null) => true,
+            ("avatar_url", Value::String(s)) => avatar_url_ok(s),
             _ => false,
         })
     };
@@ -464,10 +552,28 @@ pub struct SoulRecord {
 }
 
 impl SoulRecord {
+    /// Bot profile `bio` from the persisted `soul` config section (`null` when unset).
+    fn bio(&self) -> Value {
+        self.config_redacted
+            .pointer("/soul/bio")
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+
+    /// Bot profile `avatar_url` from the persisted `soul` config section (`null` when unset).
+    fn avatar_url(&self) -> Value {
+        self.config_redacted
+            .pointer("/soul/avatar_url")
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+
     pub fn summary(&self) -> Value {
         json!({
             "soul_id": self.soul_id,
             "display_name": self.display_name,
+            "bio": self.bio(),
+            "avatar_url": self.avatar_url(),
             "is_default": self.is_default,
             "state": self.state,
             "routable": self.state == "active",
@@ -479,6 +585,8 @@ impl SoulRecord {
         json!({
             "soul_id": self.soul_id,
             "display_name": self.display_name,
+            "bio": self.bio(),
+            "avatar_url": self.avatar_url(),
             "is_default": self.is_default,
             "state": self.state,
             "routable": self.state == "active",
@@ -1159,7 +1267,8 @@ impl SoulRegistry {
                 }
             }
         };
-        let patch_for_hash = p.get("config_patch").cloned().unwrap_or_else(|| json!({}));
+        let patch_for_hash =
+            with_profile_patch(p, p.get("config_patch").cloned())?.unwrap_or_else(|| json!({}));
         {
             let (_allowed, dropped) = allowlist_patch(&patch_for_hash);
             if !dropped.is_empty() {
@@ -1229,7 +1338,7 @@ impl SoulRegistry {
                 ));
             }
         }
-        let patch = p.get("config_patch").cloned().unwrap_or_else(|| json!({}));
+        let patch = patch_for_hash.clone();
         let soul = SoulRecord {
             soul_id: soul_id.clone(),
             display_name: param_str(p, "display_name").unwrap_or_else(|| soul_id.clone()),
@@ -1336,7 +1445,7 @@ impl SoulRegistry {
         {
             return Err(AdminError::invalid_params("invalid display_name"));
         }
-        let patch = p.get("config_patch").cloned();
+        let patch = with_profile_patch(p, p.get("config_patch").cloned())?;
         let new_epoch = soul.epoch + 1;
         let rec = JournalRecord::SoulUpdated {
             soul_id: soul_id.clone(),
@@ -2490,6 +2599,118 @@ mod tests {
             )
             .expect_err("invalid timezone must reject");
         assert_eq!(bad_tz.code, -32602);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bot_profile_bio_and_avatar_roundtrip_and_rejects_external_urls() {
+        let (mut reg, dir) = temp_registry("profile");
+        let created = reg
+            .create_soul(
+                &json!({
+                    "soul_id": "bot-p",
+                    "idempotency_key": "kp",
+                    "display_name": "Profile Bot",
+                    "bio": "Line one\nLine two",
+                    "avatar_url": "data:image/png;base64,iVBORw0KGgo=",
+                }),
+                "owner",
+                true,
+                2000,
+            )
+            .expect("create with flat profile fields");
+        assert_eq!(created["bio"], json!("Line one\nLine two"));
+        assert_eq!(
+            created["avatar_url"],
+            json!("data:image/png;base64,iVBORw0KGgo=")
+        );
+
+        // Nested updates, attachment-handle avatar, then `null` clears bio.
+        let updated = reg
+            .update_soul(
+                &json!({
+                    "soul_id": "bot-p",
+                    "expected_epoch": 1,
+                    "config_patch": { "soul": { "avatar_url": "/api/attachments/att-1" } }
+                }),
+                "owner",
+                true,
+                3000,
+            )
+            .expect("nested avatar update");
+        assert_eq!(updated["avatar_url"], json!("/api/attachments/att-1"));
+        assert_eq!(updated["bio"], json!("Line one\nLine two"));
+        let cleared = reg
+            .update_soul(
+                &json!({
+                    "soul_id": "bot-p",
+                    "expected_epoch": 2,
+                    "bio": null,
+                }),
+                "owner",
+                true,
+                4000,
+            )
+            .expect("clear bio");
+        assert_eq!(cleared["bio"], Value::Null);
+
+        for bad_avatar in [
+            "javascript:alert(1)",
+            "http://tracker.example/pixel.png",
+            "https://example.com/a.png",
+            "data:text/html;base64,PHNjcmlwdD4=",
+        ] {
+            let err = reg
+                .update_soul(
+                    &json!({
+                        "soul_id": "bot-p",
+                        "expected_epoch": 3,
+                        "avatar_url": bad_avatar,
+                    }),
+                    "owner",
+                    true,
+                    5000,
+                )
+                .expect_err("external/script avatar must reject");
+            assert_eq!(err.code, -32602, "avatar {bad_avatar:?}");
+        }
+        let err = reg
+            .update_soul(
+                &json!({
+                    "soul_id": "bot-p",
+                    "expected_epoch": 3,
+                    "bio": "x\twith-tab",
+                }),
+                "owner",
+                true,
+                6000,
+            )
+            .expect_err("control char in bio must reject");
+        assert_eq!(err.code, -32602);
+        let err = reg
+            .update_soul(
+                &json!({
+                    "soul_id": "bot-p",
+                    "expected_epoch": 3,
+                    "bio": "y".repeat(281),
+                }),
+                "owner",
+                true,
+                7000,
+            )
+            .expect_err("overlong bio must reject");
+        assert_eq!(err.code, -32602);
+
+        // List projection carries the same profile fields.
+        let list = reg.list_value().expect("list");
+        let row = list["souls"]
+            .as_array()
+            .expect("souls array")
+            .iter()
+            .find(|s| s["soul_id"] == "bot-p")
+            .expect("bot-p in list");
+        assert_eq!(row["avatar_url"], json!("/api/attachments/att-1"));
+        assert_eq!(row["bio"], Value::Null);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
