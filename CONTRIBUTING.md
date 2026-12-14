@@ -63,7 +63,8 @@ Fix **one** problem per PR. Include everything that single fix requires across c
 
 Every PR targeting `main` must pass **100%** of automated gates — fix root causes rather than suppressing warnings:
 
-- **GitHub Actions CI (100% green):** `Clippy, Tests & Conformance`, `Web SPA`, `Security` (`cargo-deny`, `cargo-audit`, `gitleaks`, `zizmor`), `Architecture & Abstraction Guard`, `Code Quality` (`cargo-machete`, `jscpd`, `rustfmt`), and `CodeQL`.
+- **Run Local CI First (Strongly Recommended):** Run `bash scripts/ci-local.sh` locally (or `--fast` while iterating, `--all` to include Desloppify) and make sure it passes **before opening a PR** to avoid unnecessary CI churn.
+- **GitHub Actions CI (100% green):** `Clippy, Tests & Conformance`, `Web SPA`, `Security` (`cargo-deny`, `cargo-audit`, `gitleaks`, `zizmor`), `Architecture & Abstraction Guard`, `Code Quality` (`cargo-machete`, `jscpd`, `rustfmt`), `Install & CLI E2E`, and `CodeQL`.
 - **SonarCloud Pass A / A / A:** **Security = A**, **Reliability = A**, **Maintainability = A** with zero open security/reliability issues.
 - **Desloppify Health Scan:** Mechanical codebase health scan passes for both Rust (`crates/`) and Web SPA (`web/src/`).
 - **Docs Sync:** Behavior, CLI, config, plugin contract, or architecture changes must update in-repo docs (`openspec/specs/`, `docs/`, `README.md`) and keep **`https://docs.amqs.net`** in sync.
@@ -138,10 +139,15 @@ cargo test -p monoharness-cli
 cargo clippy --workspace --all-targets -- -D warnings
 cargo deny check
 
-# Optional: run Desloppify mechanical health scan locally (Python 3.11+)
+# Run full local CI mirror before opening a PR (strongly recommended)
+bash scripts/ci-local.sh          # full required CI suite
+bash scripts/ci-local.sh --fast   # quick pre-commit subset
+bash scripts/ci-local.sh --all    # full CI + Desloppify (Rust & Web SPA)
+
+# Optional: run Desloppify mechanical health scan directly (Python 3.11+)
 python -m pip install --only-binary :all: --require-hashes -r .github/desloppify-requirements.txt
-desloppify --lang rust scan --path crates --profile ci --no-badge
-desloppify --lang typescript scan --path web/src --profile ci --no-badge
+python scripts/run-desloppify.py --lang rust scan --path crates --profile ci --no-badge
+python scripts/run-desloppify.py --lang typescript scan --path web/src --profile ci --no-badge
 
 # Build & run local release binary
 cargo build --release -p monoharness-cli
