@@ -8,15 +8,15 @@ use std::time::Duration;
 
 use monoharness_gateway::{
     AdminServer, Clock, GatewayOwner, LockError, OwnerMode, OwnerParams, PluginEnvContext,
-    PluginSupervisor, RestartPolicy, RunLog, acquire_data_dir_lock, load_plugin_env_secrets,
+    PluginSupervisor, RestartPolicy, RunLog, acquire_data_dir_lock, load_or_init_gateway_env,
+    load_plugin_env_secrets,
 };
 use monoharness_protocol::ActorId;
+use monoharness_reason::{ModelProvider, ScriptedModelProvider};
 use monoharness_web::{AppState, AuthState, WebConfig};
 
 use crate::WebArgs;
-use crate::common::{
-    BootGatewayParams, BootedGateway, boot_gateway_runtime, load_ready_gateway_env,
-};
+use crate::common::{BootGatewayParams, BootedGateway, boot_gateway_runtime};
 
 fn open_browser(url: &str) {
     // Skip in SSH/headless sessions: the printed URL is the fallback.
@@ -59,9 +59,14 @@ pub(crate) fn cmd_web(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<u8, String> {
-    let Some(loaded) = load_ready_gateway_env(config_path, false, err)? else {
-        return Ok(1);
-    };
+    let loaded = load_or_init_gateway_env(config_path, |k| std::env::var(k).ok())
+        .map_err(|e| e.to_string())?;
+    let provider_override: Option<Arc<dyn ModelProvider>> =
+        if loaded.ensure_startup_ready().is_err() {
+            Some(Arc::new(ScriptedModelProvider::new()))
+        } else {
+            None
+        };
     let lock_dir = args
         .data_dir
         .clone()
@@ -123,7 +128,7 @@ pub(crate) fn cmd_web(
             BootGatewayParams {
                 data_dir: args.data_dir,
                 known_actors,
-                provider_override: None,
+                provider_override,
                 json_mode: false,
             },
             |doors| doors,
