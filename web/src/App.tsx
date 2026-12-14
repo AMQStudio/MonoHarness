@@ -1,25 +1,40 @@
-import { useEffect } from "react";
+import { Suspense, lazy, useEffect } from "react";
 import {
-  ApprovalsDrawer, ArtifactSplitPane, Chat, DelegationsDrawer, MonoClientProvider,
-  QuickSearch, ScopedSettings, SetupWizard, Sidebar, Toasts,
+  AuthGate, Chat, MonoClientProvider, Sidebar, Toasts,
   type MonoKitComposition,
 } from "./kit";
 import { applyTheme, useStore } from "./store";
 
+// Heavy overlays are code-split so the initial entry chunk stays lean.
+const ScopedSettings = lazy(() => import("./kit/ScopedSettings").then((m) => ({ default: m.ScopedSettings })));
+const ArtifactSplitPane = lazy(() => import("./kit/ArtifactSplitPane").then((m) => ({ default: m.ArtifactSplitPane })));
+const ApprovalsDrawer = lazy(() => import("./kit/Drawers").then((m) => ({ default: m.ApprovalsDrawer })));
+const DelegationsDrawer = lazy(() => import("./kit/Drawers").then((m) => ({ default: m.DelegationsDrawer })));
+const SetupWizard = lazy(() => import("./kit/SetupWizard").then((m) => ({ default: m.SetupWizard })));
+const QuickSearch = lazy(() => import("./kit/QuickSearch").then((m) => ({ default: m.QuickSearch })));
+const PluginWebviewHost = lazy(() => import("./kit/PluginWebviewHost").then((m) => ({ default: m.PluginWebviewHost })));
+
 /**
  * MonoHarness local app shell. All reusable UI lives in src/kit; this file
- * only wires composition (provider, layout, setup gate, global shortcuts).
+ * only wires composition (provider, layout, auth gate, setup gate,
+ * global shortcuts, plugin panel host).
  */
 export default function App({
   hideSetupWizard = false,
+  hideAuthGate = false,
   visibleSettingsTabs,
   sidebarHeaderActionsSlot,
   sidebarFooterSlot,
   settingsHeaderSlot,
 }: MonoKitComposition = {}) {
   const needsSetup = useStore((s) => s.needsSetup);
+  const setupWizardOpen = useStore((s) => s.setupWizardOpen);
+  const setSetupWizardOpen = useStore((s) => s.setSetupWizardOpen);
   const theme = useStore((s) => s.theme);
   const setQuickSearchOpen = useStore((s) => s.setQuickSearchOpen);
+  const auth = useStore((s) => s.auth);
+  const activePluginPanel = useStore((s) => s.activePluginPanel);
+  const setActivePluginPanel = useStore((s) => s.setActivePluginPanel);
 
   useEffect(() => {
     void useStore.getState().init();
@@ -39,20 +54,35 @@ export default function App({
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setQuickSearchOpen(true);
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === ",") {
+        e.preventDefault();
+        const s = useStore.getState();
+        s.setSettings(true, s.settingsScope === "global" ? "global" : s.settingsScope, s.settingsTab);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [setQuickSearchOpen]);
 
+  if (!hideAuthGate && auth && (!auth.registered || !auth.authenticated)) {
+    return (
+      <MonoClientProvider>
+        <AuthGate />
+        <Toasts />
+      </MonoClientProvider>
+    );
+  }
+
   if (needsSetup === true && !hideSetupWizard) {
     return (
       <MonoClientProvider>
-        <SetupWizard
-          onComplete={() => {
-            void useStore.getState().init();
-          }}
-        />
+        <Suspense fallback={null}>
+          <SetupWizard
+            onComplete={() => {
+              void useStore.getState().init();
+            }}
+          />
+        </Suspense>
         <Toasts />
       </MonoClientProvider>
     );
@@ -63,12 +93,30 @@ export default function App({
       <div className="flex h-dvh w-full overflow-hidden bg-canvas text-fg" data-testid="app-shell">
         <Sidebar headerActionsSlot={sidebarHeaderActionsSlot} footerSlot={sidebarFooterSlot} />
         <Chat />
-        <ArtifactSplitPane />
+        <Suspense fallback={null}>
+          <ArtifactSplitPane />
+        </Suspense>
       </div>
-      <ScopedSettings visibleTabs={visibleSettingsTabs} headerSlot={settingsHeaderSlot} />
-      <ApprovalsDrawer />
-      <DelegationsDrawer />
-      <QuickSearch />
+      <Suspense fallback={null}>
+        <ScopedSettings visibleTabs={visibleSettingsTabs} headerSlot={settingsHeaderSlot} />
+        <ApprovalsDrawer />
+        <DelegationsDrawer />
+        <QuickSearch />
+      </Suspense>
+      {setupWizardOpen ? (
+        <Suspense fallback={null}>
+          <SetupWizard onClose={() => setSetupWizardOpen(false)} />
+        </Suspense>
+      ) : null}
+      {activePluginPanel ? (
+        <Suspense fallback={null}>
+          <PluginWebviewHost
+            contribution={activePluginPanel}
+            open
+            onClose={() => setActivePluginPanel(null)}
+          />
+        </Suspense>
+      ) : null}
       <Toasts />
     </MonoClientProvider>
   );

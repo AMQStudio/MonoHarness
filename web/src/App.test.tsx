@@ -36,6 +36,11 @@ beforeEach(() => {
     pendingAttachments: [],
     isStreaming: false,
     needsSetup: null,
+    auth: { registered: true, authenticated: true, username: "owner" },
+    setupWizardOpen: false,
+    contributions: null,
+    activePluginPanel: null,
+    settingsQuery: "",
     status: null,
     localeSetting: "auto",
     resolvedLocale: "en",
@@ -47,41 +52,46 @@ beforeEach(() => {
 describe("multi-bot sidebar", () => {
   it("lists Mono and other souls at the same level with sessions underneath", async () => {
     renderApp();
-    expect(await screen.findByText("Mono")).toBeInTheDocument();
+    expect((await screen.findAllByText("Mono")).length).toBeGreaterThan(0);
     expect(await screen.findByText("Sushi")).toBeInTheDocument();
-    expect(await screen.findByText("Welcome")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /New chat with this bot: Sushi/i })).toBeInTheDocument();
+    expect((await screen.findAllByText("Welcome")).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: /More actions: Sushi/i }));
+    expect(screen.getByRole("menuitem", { name: /New chat with this bot: Sushi/i })).toBeInTheDocument();
   });
 
   it("never shows a delete button for the default soul Mono", async () => {
     renderApp();
     await screen.findByText("Sushi");
-    expect(screen.queryByRole("button", { name: /Delete bot: Mono/i })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Delete bot: Sushi/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /More actions: Mono/i }));
+    expect(screen.queryByRole("menuitem", { name: /Delete bot: Mono/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /More actions: Sushi/i }));
+    expect(screen.getByRole("menuitem", { name: /Delete bot: Sushi/i })).toBeInTheDocument();
   });
 
   it("expands/collapses only the clicked soul, never the other one", async () => {
     renderApp();
-    await screen.findByText("Welcome");
-    expect(screen.getByText("Dinner ideas")).toBeInTheDocument();
+    const sidebar = await screen.findByTestId("sidebar");
+    const inSidebar = within(sidebar);
+    await inSidebar.findByText("Welcome");
+    expect(inSidebar.getByText("Dinner ideas")).toBeInTheDocument();
     // Collapse Mono via its own chevron: only Mono's sessions hide.
     fireEvent.click(screen.getByRole("button", { name: /Toggle sessions: Mono/ }));
     await waitFor(() => {
-      expect(screen.queryByText("Welcome")).not.toBeInTheDocument();
+      expect(inSidebar.queryByText("Welcome")).not.toBeInTheDocument();
     });
-    expect(screen.getByText("Dinner ideas")).toBeInTheDocument();
+    expect(inSidebar.getByText("Dinner ideas")).toBeInTheDocument();
     // Collapse Sushi: only Sushi's sessions hide, Mono stays collapsed.
     fireEvent.click(screen.getByRole("button", { name: /Toggle sessions: Sushi/ }));
     await waitFor(
       () => {
-        expect(screen.queryByText("Dinner ideas")).not.toBeInTheDocument();
+        expect(inSidebar.queryByText("Dinner ideas")).not.toBeInTheDocument();
       },
       { timeout: 4000 },
     );
     // Re-expand Mono: only Mono returns.
     fireEvent.click(screen.getByRole("button", { name: /Toggle sessions: Mono/ }));
-    expect(await screen.findByText("Welcome")).toBeInTheDocument();
-    expect(screen.queryByText("Dinner ideas")).not.toBeInTheDocument();
+    expect(await inSidebar.findByText("Welcome")).toBeInTheDocument();
+    expect(inSidebar.queryByText("Dinner ideas")).not.toBeInTheDocument();
   });
 });
 
@@ -89,9 +99,10 @@ describe("i18n EN/ID", () => {
   it("defaults to English and toggles to Indonesian", async () => {
     renderApp();
     expect(await screen.findByPlaceholderText("Message Mono…")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Language: EN/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Owner profile/i }));
+    fireEvent.click(screen.getByRole("radio", { name: /^ID$/i }));
     expect(await screen.findByPlaceholderText("Kirim pesan ke Mono…")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Bahasa: ID/i })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /^ID$/i })).toHaveAttribute("aria-checked", "true");
   });
 
   it("resolves auto locale from the browser language, defaulting to English", () => {
@@ -109,15 +120,25 @@ describe("i18n EN/ID", () => {
 });
 
 describe("scoped settings", () => {
-  it("opens Global vs per-soul scope with all 7 tabs and an animated indicator", async () => {
+  it("opens exact TUI scope tabs: Global has Runtime, per-bot has Soul & Brain/Valve/RBAC", async () => {
     renderApp();
     await screen.findByText("Sushi");
-    fireEvent.click(screen.getByRole("button", { name: /^Settings$/i }));
-    expect(await screen.findByRole("tab", { name: /Appearance & Locale/i })).toBeInTheDocument();
-    for (const label of ["Soul & Brain", "Model & Fallback", "Valve & Governance", "RBAC", "Providers", "Plugins & Marketplace"]) {
+    fireEvent.click(screen.getByRole("button", { name: /Owner profile/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Settings$/i }));
+    expect(await screen.findByRole("tab", { name: /^Appearance$/i })).toBeInTheDocument();
+    for (const label of ["Model", "Providers", "Plugins", "Runtime"]) {
+      expect(screen.getByRole("tab", { name: new RegExp(`^${label}$`, "i") })).toBeInTheDocument();
+    }
+    expect(screen.queryByRole("tab", { name: /Soul & Brain/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /^Global$/i })).toBeInTheDocument();
+    // Lightbulb explainer opens the tab.
+    expect(screen.getByTestId("lightbulb-guide")).toBeInTheDocument();
+    // Per-bot scope swaps the tab set (TUI parity).
+    fireEvent.click(screen.getByRole("tab", { name: /^Mono$/i }));
+    for (const label of ["Soul & Brain", "Valve", "RBAC"]) {
       expect(screen.getByRole("tab", { name: new RegExp(label, "i") })).toBeInTheDocument();
     }
-    expect(screen.getByRole("tab", { name: /^Global$/i })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /^Runtime$/i })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: /Soul & Brain/i }));
     expect(await screen.findByLabelText(/Display name/i)).toBeInTheDocument();
   });
@@ -127,7 +148,8 @@ describe("chat streaming + attachments", () => {
   it("streams a reply with collapsible thinking and tool receipt", async () => {
     renderApp();
     await screen.findByText("Welcome");
-    fireEvent.click(screen.getByRole("button", { name: /New chat with this bot: Mono/i }));
+    fireEvent.click(screen.getByRole("button", { name: /More actions: Mono/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /New chat with this bot: Mono/i }));
     fireEvent.click(await screen.findByText("Run a tool and show the receipt"));
     expect(await screen.findByText(/You said: Run a tool/i, undefined, { timeout: 5000 })).toBeInTheDocument();
     const thinking = screen.getByTestId("reasoning-block");
@@ -183,7 +205,7 @@ describe("artifact sandbox", () => {
 });
 
 describe("setup wizard", () => {
-  it("shows the 3-step flow with provider catalog and write-only key field", async () => {
+  it("shows the animated tour, then prefs, then provider catalog and write-only key field", async () => {
     render(
       <MotionConfig reducedMotion="user">
         <MonoClientProvider>
@@ -192,7 +214,9 @@ describe("setup wizard", () => {
       </MotionConfig>,
     );
     expect(screen.getByTestId("setup-wizard")).toBeInTheDocument();
+    expect(screen.getByText(/The Continuum/i)).toBeInTheDocument();
     expect(screen.getByText(/Language & theme/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
     fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
     expect(await screen.findByLabelText(/Select provider/i)).toBeInTheDocument();
     await waitFor(() => {

@@ -10,13 +10,22 @@ export {
   type MonoApiClient,
 } from "./client";
 
-export { Sidebar, NewBotModal } from "./MultiBotSidebar";
+export { Sidebar, NewBotModal, EditBotModal } from "./MultiBotSidebar";
 export { Chat } from "./ChatCanvas";
 export { ArtifactSplitPane } from "./ArtifactSplitPane";
 export { ScopedSettings } from "./ScopedSettings";
 export { ApprovalsDrawer, DelegationsDrawer } from "./Drawers";
 export { SetupWizard } from "./SetupWizard";
 export { QuickSearch } from "./QuickSearch";
+export { AuthGate } from "./AuthGate";
+export { ThinkingTimeline, MessageToolbar, SourcePills, ContinuumLoader, sourceDomains, relativeTimeLabel } from "./ThinkingTimeline";
+export { PluginWebviewHost } from "./PluginWebviewHost";
+export { BotAvatar, resizeAvatar } from "./BotAvatar";
+export { LightbulbGuide } from "./settings/Lightbulb";
+export { SchemaForm, fuzzyScore } from "./settings/SchemaForm";
+export { RbacMatrix } from "./settings/RbacMatrix";
+export { RuntimeHub } from "./settings/RuntimeHub";
+export { ResetModal } from "./settings/ResetModal";
 export { Toasts } from "./Toasts";
 export { Modal } from "./Modal";
 export { BrandLockup, BrandSymbol, BrandSymbolForTheme, useIsDark } from "./Brand";
@@ -39,11 +48,13 @@ export {
 } from "../lib/greetings";
 
 export type {
-  Approval, Artifact, ArtifactVersion, AttachmentInfo, ChatEvent, Delegation,
-  GlobalEvent, LocaleSetting, MarketplaceEntry, PluginInfo, ProviderInfo,
-  ProviderModel, ResolvedLocale, Session, SetupStatus, Soul, StatusResponse,
-  ThemeSetting, ToolCallInfo, UiMessage,
+  Approval, Artifact, ArtifactVersion, AttachmentInfo, AuthResult, AuthState, ChatEvent,
+  ConfigSchema, Delegation, GlobalEvent, LocaleSetting, MarketplaceEntry,
+  PluginContribution, PluginContributions, PluginInfo, ProviderInfo, ProviderModel,
+  RbacState, ResetMode, ResolvedLocale, Session, SettingDescriptor, SetupStatus,
+  Soul, StatusResponse, ThemeSetting, ToolCallInfo, UiMessage,
 } from "../api/types";
+export { GLOBAL_SETTINGS_TABS, BOT_SETTINGS_TABS } from "../store";
 
 import type { SettingsTab } from "../store";
 import type { ReactNode } from "react";
@@ -56,6 +67,8 @@ export interface MonoKitComposition {
   settingsHeaderSlot?: ReactNode;
   /** Hide the first-run setup wizard (consumer owns onboarding). */
   hideSetupWizard?: boolean;
+  /** Hide the built-in local owner auth gate (consumer owns auth). */
+  hideAuthGate?: boolean;
 }
 
 export type { SettingsTab };

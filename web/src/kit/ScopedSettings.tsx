@@ -2,7 +2,13 @@ import { AnimatePresence, motion } from "motion/react";
 import { CheckCircle2, XCircle } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { DICTS } from "../i18n";
-import { useStore, type SettingsTab } from "../store";
+import { BOT_SETTINGS_TABS, GLOBAL_SETTINGS_TABS, useStore, type SettingsTab } from "../store";
+import { LightbulbGuide } from "./settings/Lightbulb";
+import { SchemaForm } from "./settings/SchemaForm";
+import { RbacMatrix } from "./settings/RbacMatrix";
+import { RuntimeHub } from "./settings/RuntimeHub";
+import { ResetModal } from "./settings/ResetModal";
+import { PluginWebviewHost } from "./PluginWebviewHost";
 import type { LocaleSetting, ThemeSetting } from "../api/types";
 import { Modal } from "./Modal";
 import { useMonoApi } from "./MonoClientProvider";
@@ -17,19 +23,15 @@ function useT() {
   return DICTS[useStore((s) => s.resolvedLocale)];
 }
 
-const ALL_TABS: { id: SettingsTab; labelKey: "tabAppearance" | "tabSoul" | "tabModel" | "tabValve" | "tabRbac" | "tabProviders" | "tabPlugins" }[] = [
-  { id: "appearance", labelKey: "tabAppearance" },
-  { id: "soul", labelKey: "tabSoul" },
-  { id: "model", labelKey: "tabModel" },
-  { id: "valve", labelKey: "tabValve" },
-  { id: "rbac", labelKey: "tabRbac" },
-  { id: "providers", labelKey: "tabProviders" },
-  { id: "plugins", labelKey: "tabPlugins" },
-];
-
-const CORE_CAPABILITIES = [
-  "chat.converse", "memory.read", "memory.write", "workspace.read", "workspace.write",
-  "delegations.submit", "artifacts.create", "tools.execute",
+const ALL_TABS: { id: SettingsTab; labelKey: "tabAppearance" | "tabSoul" | "tabModel" | "tabValve" | "tabRbac" | "tabProviders" | "tabPlugins" | "tabRuntime"; guideKey: "guideAppearance" | "guideSoul" | "guideModel" | "guideValve" | "guideRbac" | "guideProviders" | "guidePlugins" | "guideRuntime" }[] = [
+  { id: "appearance", labelKey: "tabAppearance", guideKey: "guideAppearance" },
+  { id: "soul", labelKey: "tabSoul", guideKey: "guideSoul" },
+  { id: "model", labelKey: "tabModel", guideKey: "guideModel" },
+  { id: "valve", labelKey: "tabValve", guideKey: "guideValve" },
+  { id: "rbac", labelKey: "tabRbac", guideKey: "guideRbac" },
+  { id: "providers", labelKey: "tabProviders", guideKey: "guideProviders" },
+  { id: "plugins", labelKey: "tabPlugins", guideKey: "guidePlugins" },
+  { id: "runtime", labelKey: "tabRuntime", guideKey: "guideRuntime" },
 ];
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
@@ -65,10 +67,17 @@ export function ScopedSettings({
   const souls = useStore((s) => s.souls);
   const toast = useStore((s) => s.toast);
 
+  // Exact TUI scope tabs (crates/tui/src/settings.rs tabs_for_scope):
+  // Global = Appearance/Model/Providers/Plugins/Runtime;
+  // Per-Bot = Soul & Brain/Model/Valve/RBAC/Plugins.
+  const scopeTabs = scope === "global" ? GLOBAL_SETTINGS_TABS : BOT_SETTINGS_TABS;
   const tabs = useMemo(
-    () => (visibleTabs ? ALL_TABS.filter((x) => visibleTabs.includes(x.id)) : ALL_TABS),
-    [visibleTabs],
+    () => ALL_TABS.filter((x) => scopeTabs.includes(x.id) && (!visibleTabs || visibleTabs.includes(x.id))),
+    [scopeTabs.join(","), visibleTabs],
   );
+  const activeTabDef = tabs.find((x) => x.id === tab) ?? tabs[0];
+  const settingsQuery = useStore((s) => s.settingsQuery);
+  const setSettingsQuery = useStore((s) => s.setSettingsQuery);
   const soulId = scope !== "global" ? scope : undefined;
   const scopedSoul = souls.find((s) => s.id === soulId);
   const close = () => setSettings(false);
@@ -79,12 +88,21 @@ export function ScopedSettings({
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm font-medium text-fg2">{t.scopeLabel}</span>
           <div className="flex flex-wrap gap-1 rounded-full border border-border bg-surface2 p-1" role="tablist" aria-label={t.scopeLabel}>
-            <ScopePill active={scope === "global"} label={t.scopeGlobal} onClick={() => setSettings(true, "global")} />
+            <ScopePill active={scope === "global"} label={t.scopeGlobal} onClick={() => setSettings(true, "global", "appearance")} />
             {souls.map((s) => (
-              <ScopePill key={s.id} active={scope === s.id} label={s.name} onClick={() => setSettings(true, s.id)} />
+              <ScopePill key={s.id} active={scope === s.id} label={s.name} onClick={() => setSettings(true, s.id, "soul")} />
             ))}
           </div>
           {headerSlot}
+        </div>
+        <div className="mt-3">
+          <Input
+            value={settingsQuery}
+            onChange={(e) => setSettingsQuery(e.target.value)}
+            placeholder={t.settingsSearch}
+            aria-label={t.settingsSearch}
+            data-testid="settings-search"
+          />
         </div>
 
         <div className="thin-scroll mt-4 flex gap-1 overflow-x-auto border-b border-border" role="tablist" aria-label={t.settings}>
@@ -109,17 +127,39 @@ export function ScopedSettings({
       <div className="px-[21px] py-[21px]">
         <AnimatePresence mode="wait" initial={false}>
           <motion.div key={tab} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.18 }}>
-        {tab === "appearance" ? <AppearanceTab /> : null}
+        {activeTabDef ? <LightbulbGuide text={t[activeTabDef.guideKey]} /> : null}
+        {tab === "appearance" ? (
+          <>
+            <AppearanceTab />
+            <div className="mt-5"><SchemaForm sections={["appearance"]} config={{}} excludeKeys={["appearance.theme"]} /></div>
+          </>
+        ) : null}
         {tab === "soul" ? <SoulTab soulId={soulId} soulName={scopedSoul?.name} /> : null}
-        {tab === "model" ? <ModelTab soulId={soulId} /> : null}
-        {tab === "valve" ? <ValveTab soulId={soulId} /> : null}
-        {tab === "rbac" ? <RbacTab soulId={soulId} /> : null}
+        {tab === "model" ? (
+          <>
+            <ModelTab soulId={soulId} />
+            <ModelSchemaExtra soulId={soulId} />
+          </>
+        ) : null}
+        {tab === "valve" ? (
+          <>
+            <ValveTab soulId={soulId} />
+            <ValveSchemaExtra soulId={soulId} />
+          </>
+        ) : null}
+        {tab === "rbac" ? <RbacMatrix /> : null}
         {tab === "providers" ? <ProvidersTab /> : null}
         {tab === "plugins" ? (
           <PluginsTab
             onSaved={() => toast("ok", t.saved)}
             onError={(m) => toast("err", m)}
           />
+        ) : null}
+        {tab === "runtime" ? (
+          <>
+            <RuntimeHub />
+            <div className="mt-5"><SchemaForm sections={["runtime", "identity"]} config={{}} /></div>
+          </>
         ) : null}
           </motion.div>
         </AnimatePresence>
@@ -162,6 +202,24 @@ function useConfig(soulId?: string) {
     return next;
   }
   return { config, setConfig, loaded, save };
+}
+
+function ModelSchemaExtra({ soulId }: { soulId?: string }) {
+  const { config } = useConfig(soulId);
+  return (
+    <div className="mt-5">
+      <SchemaForm sections={["model"]} soulId={soulId} config={config} excludeKeys={["model.provider", "model.reasoning_effort", "model.fallback_targets"]} />
+    </div>
+  );
+}
+
+function ValveSchemaExtra({ soulId }: { soulId?: string }) {
+  const { config } = useConfig(soulId);
+  return (
+    <div className="mt-5">
+      <SchemaForm sections={["valve"]} soulId={soulId} config={config} excludeKeys={["valve.quiet_hours", "valve.chain_brake_max_depth"]} />
+    </div>
+  );
 }
 
 function AppearanceTab() {
@@ -243,22 +301,24 @@ function SoulTab({ soulId, soulName }: { soulId?: string; soulName?: string }) {
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" onClick={() => void onSave()}>{t.save}</Button>
         <Separator orientation="vertical" className="h-6" />
-        {confirmReset ? (
-          <>
-            <span className="text-sm text-err">{t.resetSoulConfirm}</span>
-            <Button
-              size="sm"
-              variant="destructive"
-              onClick={async () => { await save({ memory_reset: true }); setConfirmReset(false); toast("ok", t.saved); }}
-            >
-              {t.resetSoul}
-            </Button>
-            <Button size="sm" variant="outline" onClick={() => setConfirmReset(false)}>{t.cancel}</Button>
-          </>
-        ) : (
-          <Button size="sm" variant="destructive" onClick={() => setConfirmReset(true)}>{t.resetSoulButton}</Button>
-        )}
+        <Button size="sm" variant="destructive" onClick={() => setConfirmReset(true)}>{t.resetSoulButton}</Button>
       </div>
+      <ResetModal
+        open={confirmReset}
+        onClose={() => setConfirmReset(false)}
+        soulId={soul?.id}
+        soulName={soulName}
+        onDone={() => { setConfirmReset(false); }}
+      />
+      <SoulSchemaExtra soulId={soulId} config={config} />
+    </div>
+  );
+}
+
+function SoulSchemaExtra({ soulId, config }: { soulId?: string; config: Record<string, unknown> }) {
+  return (
+    <div className="mt-2">
+      <SchemaForm sections={["soul", "embeddings"]} soulId={soulId} config={config} excludeKeys={["soul.name", "soul.timezone"]} />
     </div>
   );
 }
@@ -431,66 +491,6 @@ function ValveTab({ soulId }: { soulId?: string }) {
   );
 }
 
-function RbacTab({ soulId }: { soulId?: string }) {
-  const t = useT();
-  const plugins = useStore((s) => s.plugins);
-  const { config, save } = useConfig(soulId);
-  const capabilities = useMemo(() => {
-    const caps = [...CORE_CAPABILITIES];
-    for (const p of plugins) caps.push(p.id);
-    return caps;
-  }, [plugins]);
-
-  const [rbacFilter, setRbacFilter] = useState("");
-  async function toggle(cap: string, allow: boolean) {
-    await save({ [`rbac_${cap}`]: allow ? "allow" : "deny" });
-  }
-
-  return (
-    <div className="space-y-2">
-      <p className="text-sm text-mutedfg">{t.installedOnly}</p>
-      <Input value={rbacFilter} onChange={(e) => setRbacFilter(e.target.value)} placeholder={t.search} aria-label={t.capability} />
-      <div className="overflow-hidden rounded-xl border border-border">
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="bg-surface2 text-left">
-              <th className="px-3 py-2 font-medium">{t.capability}</th>
-              <th className="px-3 py-2 text-right font-medium">{t.allow} / {t.deny}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {capabilities.filter((cap) => cap.toLowerCase().includes(rbacFilter.trim().toLowerCase())).map((cap) => {
-              const allowed = String(config[`rbac_${cap}`] ?? "allow") !== "deny";
-              return (
-                <tr key={cap} className="border-t border-border">
-                  <td className="px-3 py-2 font-mono text-xs text-fg">{cap}</td>
-                  <td className="px-3 py-2 text-right">
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={allowed}
-                      aria-label={`${cap}: ${allowed ? t.allow : t.deny}`}
-                      onClick={() => void toggle(cap, !allowed)}
-                      className={cn("relative h-6 w-11 rounded-full border border-border transition-colors", allowed ? "bg-accent" : "bg-surface2")}
-                    >
-                      <motion.span
-                        layout
-                        transition={springSnappy}
-                        className={cn("absolute top-0.5 size-4.5 rounded-full bg-paper shadow", allowed ? "right-0.5" : "left-0.5 bg-silver")}
-                        style={{ width: 18, height: 18 }}
-                      />
-                    </button>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
-
 function ProvidersTab() {
   const t = useT();
   const api = useMonoApi();
@@ -524,8 +524,57 @@ function ProvidersTab() {
     }
   }
 
+  const [customName, setCustomName] = useState("");
+  const [customId, setCustomId] = useState("");
+  const [customUrl, setCustomUrl] = useState("");
+  const [customKey, setCustomKey] = useState("");
+
+  async function addCustom() {
+    if (!customName.trim()) return;
+    try {
+      await api.createCustomProvider({
+        id: customId.trim() || undefined,
+        name: customName.trim(),
+        base_url: customUrl.trim() || undefined,
+        api_key: customKey.trim() || undefined,
+      });
+      setCustomName(""); setCustomId(""); setCustomUrl(""); setCustomKey("");
+      toast("ok", t.saved);
+      await loadProviders();
+    } catch (e) { toast("err", e instanceof Error ? e.message : t.errorGeneric); }
+  }
+
+  async function discover(id: string) {
+    try {
+      const models = await api.discoverProviderModels(id);
+      setFetchedModels((prev) => ({ ...prev, [id]: models.map((m) => m.id) }));
+    } catch (e) { toast("err", e instanceof Error ? e.message : t.errorGeneric); }
+  }
+
   return (
     <div className="space-y-3">
+      <div className="rounded-xl border border-dashed border-borderstrong p-3" data-testid="custom-provider-form">
+        <p className="mb-2 text-sm font-semibold text-fg">{t.addCustomProvider}</p>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <label className="block space-y-1">
+            <span className="text-xs font-medium text-fg2">{t.providerName}</span>
+            <Input value={customName} onChange={(e) => setCustomName(e.target.value)} placeholder="My provider" aria-label={t.providerName} />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-xs font-medium text-fg2">ID</span>
+            <Input value={customId} onChange={(e) => setCustomId(e.target.value)} placeholder="my-provider" className="font-mono text-xs" aria-label="ID" />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-xs font-medium text-fg2">{t.baseUrl}</span>
+            <Input value={customUrl} onChange={(e) => setCustomUrl(e.target.value)} placeholder="https://api.example.com/v1" className="font-mono text-xs" aria-label={t.baseUrl} />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-xs font-medium text-fg2">{t.enterApiKey}</span>
+            <Input type="password" autoComplete="off" value={customKey} onChange={(e) => setCustomKey(e.target.value)} aria-label={t.enterApiKey} />
+          </label>
+        </div>
+        <Button size="sm" className="mt-2" disabled={!customName.trim()} onClick={() => void addCustom()}>{t.addCustomProvider}</Button>
+      </div>
       {providers.map((p) => (
         <div key={p.id} className="rounded-xl border border-border p-3">
           <div className="mb-2 flex flex-wrap items-center gap-2">
@@ -566,6 +615,7 @@ function ProvidersTab() {
           </div>
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             <Button size="xs" variant="outline" onClick={() => void loadModels(p.id)}>{t.loadModels}</Button>
+            <Button size="xs" variant="outline" onClick={() => void discover(p.id)}>{t.discoverModels}</Button>
             {(fetchedModels[p.id] ?? p.models?.map((m) => m.id) ?? []).map((mid) => (
               <span key={mid} className="inline-flex items-center gap-1 rounded-full border border-border bg-surface2 px-2 py-0.5 font-mono text-[11px] text-fg2">
                 {mid}
@@ -584,6 +634,7 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
   const api = useMonoApi();
   const toast = useStore((s) => s.toast);
   const plugins = useStore((s) => s.plugins);
+  const contributions = useStore((s) => s.contributions);
   const marketplace = useStore((s) => s.marketplace);
   const loadPlugins = useStore((s) => s.loadPlugins);
   const { save } = useConfig(undefined);
@@ -645,6 +696,16 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
                   <Button size="xs" variant="outline" onClick={() => void act(p.id, p.enabled ? "disable" : "enable")}>
                     {p.enabled ? t.disable : t.enable}
                   </Button>
+                  <Button
+                    size="xs"
+                    variant="destructive"
+                    onClick={async () => {
+                      try { await api.removePlugin(p.id); await loadPlugins(); onSaved(); }
+                      catch (e) { onError(e instanceof Error ? e.message : t.errorGeneric); }
+                    }}
+                  >
+                    {t.removePlugin}
+                  </Button>
                   {p.id.includes("whatsapp") ? (
                     <Button size="xs" onClick={() => void pair(p.id)}>{t.pairWhatsApp}</Button>
                   ) : null}
@@ -670,6 +731,12 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
                 </Button>
                 </>) : null}
               </div>
+              {(contributions?.settings_sections ?? []).filter((c) => c.plugin_id === p.id).map((c) => (
+                <div key={c.id} className="mt-2.5">
+                  <p className="mb-1.5 text-xs font-semibold text-fg2">{c.title}</p>
+                  <PluginWebviewHost contribution={c} embedded />
+                </div>
+              ))}
             </div>
           ))}
           {plugins.length === 0 ? <p className="text-sm text-mutedfg">{t.noResults}</p> : null}

@@ -1,11 +1,14 @@
 import {
-  mockApprovals, mockArtifacts, mockConfig, mockDelegations, mockMarketplace,
-  mockMessages, mockPlugins, mockProviders, mockSessions, mockSouls, mockStatus,
-  mockStreamChat, mockUpload,
+  mockActivity, mockApprovals, mockArtifacts, mockAuthState, mockConfig, mockConfigSchema,
+  mockContributions, mockDelegations, mockDoctor, mockLogin, mockLogout, mockMarketplace,
+  mockMessages, mockPeople, mockPlugins, mockPolicy, mockPromises, mockProviders, mockRbac, mockUsage,
+  mockSessions, mockSouls, mockStatus, mockStreamChat, mockUpload,
+  mockRegister as mockRegisterAuth,
 } from "./mock";
 import type {
-  Approval, Artifact, AttachmentInfo, ChatEvent, Delegation, GlobalEvent,
-  MarketplaceEntry, PluginInfo, ProviderInfo, ProviderModel, Session, SetupStatus,
+  Approval, Artifact, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema,
+  Delegation, GlobalEvent, MarketplaceEntry, PluginContributions, PluginInfo,
+  ProviderInfo, ProviderModel, RbacState, ResetMode, Session, SetupStatus,
   Soul, StatusResponse, UiMessage,
 } from "./types";
 
@@ -45,6 +48,8 @@ function normSoul(r: Raw): Soul {
     is_default: Boolean(r.is_default ?? r.isDefault ?? r.default),
     model: r.model ? str(r.model) : undefined,
     effort: r.effort ? str(r.effort) : undefined,
+    bio: r.bio ? str(r.bio) : undefined,
+    avatar_url: (r.avatar_url ?? r.avatarUrl) ? str(r.avatar_url ?? r.avatarUrl) : undefined,
     timezone: r.timezone ? str(r.timezone) : undefined,
     created_at: r.created_at ? str(r.created_at) : undefined,
   };
@@ -239,6 +244,31 @@ export const api = {
     return status;
   },
 
+  async getAuthState(): Promise<AuthState> {
+    if (isMockApi()) return mockAuthState();
+    const r = rec(await request<Raw>("/api/auth/state"));
+    return {
+      registered: Boolean(r.registered),
+      authenticated: Boolean(r.authenticated),
+      username: r.username ? str(r.username) : undefined,
+      needs_setup: r.needs_setup == null ? undefined : Boolean(r.needs_setup),
+    };
+  },
+  async register(username: string, password: string): Promise<AuthResult> {
+    if (isMockApi()) return mockRegisterAuth(username, password);
+    const r = rec(await request<Raw>("/api/auth/register", post({ username, password })));
+    return { ok: Boolean(r.ok ?? true), username: r.username ? str(r.username) : username, needs_setup: r.needs_setup == null ? undefined : Boolean(r.needs_setup), message: r.message ? str(r.message) : undefined };
+  },
+  async login(username: string, password: string): Promise<AuthResult> {
+    if (isMockApi()) return mockLogin(username, password);
+    const r = rec(await request<Raw>("/api/auth/login", post({ username, password })));
+    return { ok: Boolean(r.ok ?? true), username: r.username ? str(r.username) : username, needs_setup: r.needs_setup == null ? undefined : Boolean(r.needs_setup), message: r.message ? str(r.message) : undefined };
+  },
+  async logout(): Promise<void> {
+    if (isMockApi()) { mockLogout(); return; }
+    await request("/api/auth/logout", post({})).catch(() => undefined);
+  },
+
   async getSetupStatus(): Promise<SetupStatus> {
     if (isMockApi()) return { needs_setup: mockStatus().needs_setup };
     return request<SetupStatus>("/api/setup/status");
@@ -254,9 +284,9 @@ export const api = {
     const r = await request<Raw | Raw[]>("/api/souls");
     return arr<Raw>(Array.isArray(r) ? r : r.souls).map(normSoul);
   },
-  async createSoul(body: { name: string; instructions?: string; model?: string; effort?: string }): Promise<Soul> {
+  async createSoul(body: { name: string; instructions?: string; bio?: string; avatar_url?: string; model?: string; effort?: string; timezone?: string }): Promise<Soul> {
     if (isMockApi()) {
-      const s: Soul = { id: body.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "soul-x", name: body.name, instructions: body.instructions ?? "", is_default: false, model: body.model, effort: body.effort };
+      const s: Soul = { id: body.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "soul-x", name: body.name, instructions: body.instructions ?? "", bio: body.bio, avatar_url: body.avatar_url, is_default: false, model: body.model, effort: body.effort, timezone: body.timezone };
       mockSouls.push(s); return s;
     }
     return normSoul(rec(await request("/api/souls", post(body))));
@@ -402,9 +432,139 @@ export const api = {
     return normArtifact(rec(await request(`/api/artifacts/${encodeURIComponent(id)}/versions`, post({ content }))));
   },
 
-  async getConfigSchema(): Promise<unknown> {
-    if (isMockApi()) return { type: "object" };
-    return request("/api/config/schema");
+  async getConfigSchema(): Promise<ConfigSchema> {
+    if (isMockApi()) return mockConfigSchema;
+    const r = rec(await request<Raw>("/api/config/schema"));
+    const settings = arr<Raw>(r.settings).map((s) => ({
+      key: str(s.key), label: str(s.label ?? s.key), description: str(s.description ?? ""),
+      section: str(s.section, "runtime"), subsection: str(s.subsection, "General"),
+      kind: (s.kind ?? "text") as ConfigSchema["settings"][number]["kind"],
+      tier: str(s.tier, "advanced"), apply_mode: str(s.apply_mode, "restart_required"),
+      default_value: s.default_value, optional: Boolean(s.optional),
+      managed_by_view: s.managed_by_view ? str(s.managed_by_view) : undefined,
+      security_sensitive: Boolean(s.security_sensitive),
+    }));
+    return {
+      version: r.version ? Number(r.version) : undefined,
+      sections: arr<Raw>(r.sections).map((s) => ({ id: str(s.id), label: str(s.label ?? s.id), description: s.description ? str(s.description) : undefined })),
+      settings,
+      exclusions: arr<Raw>(r.exclusions).map((s) => ({ key: str(s.key), reason: str(s.reason) })),
+    };
+  },
+
+  async getRbac(): Promise<RbacState> {
+    if (isMockApi()) return mockRbac;
+    const r = rec(await request<Raw>("/api/rbac"));
+    const rb = rec(r.rbac ?? r);
+    return {
+      roles: arr<string>(rb.roles).length ? arr<string>(rb.roles) : ["owner", "member", "guest"],
+      domains: arr<string>(rb.domains),
+      custom_patterns: arr<string>(rb.custom_patterns),
+      matrix: rec(rb.matrix) as RbacState["matrix"],
+      actors: arr<Raw>(rb.actors).map((a) => ({ id: str(a.id), kind: a.kind ? str(a.kind) : undefined, roles: arr<string>(a.roles) })),
+      places: arr<Raw>(rb.places).map((p) => ({ id: str(p.id), roles: arr<string>(p.roles) })),
+    };
+  },
+  async patchRbac(patch: Partial<RbacState>): Promise<RbacState> {
+    if (isMockApi()) {
+      if (patch.matrix) mockRbac.matrix = { ...mockRbac.matrix, ...patch.matrix };
+      if (patch.custom_patterns) mockRbac.custom_patterns = patch.custom_patterns;
+      if (patch.actors) mockRbac.actors = patch.actors;
+      if (patch.places) mockRbac.places = patch.places;
+      return mockRbac;
+    }
+    const r = rec(await request<Raw>("/api/rbac", { method: "PATCH", ...json(patch) }));
+    return rec(r.rbac ?? r) as unknown as RbacState;
+  },
+
+  async resetSoul(id: string, mode: ResetMode): Promise<void> {
+    if (isMockApi()) return;
+    await request(`/api/souls/${encodeURIComponent(id)}/reset`, post({ mode }));
+  },
+
+  async createCustomProvider(body: { id?: string; name: string; base_url?: string; api_key?: string }): Promise<ProviderInfo> {
+    if (isMockApi()) {
+      const p: ProviderInfo = { id: (body.id ?? body.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")) || "custom", name: body.name, configured: Boolean(body.api_key), models: [] };
+      mockProviders.push(p);
+      return p;
+    }
+    return normProvider(rec(await request<Raw>("/api/providers/custom", post(body))));
+  },
+  async discoverProviderModels(id: string): Promise<ProviderModel[]> {
+    return this.listProviderModels(id);
+  },
+  async removePlugin(id: string): Promise<void> {
+    if (isMockApi()) {
+      const i = mockPlugins.findIndex((p) => p.id === id);
+      if (i >= 0) mockPlugins.splice(i, 1);
+      return;
+    }
+    await request(`/api/plugins/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
+
+  async getDoctor(): Promise<Record<string, unknown>> {
+    if (isMockApi()) return mockDoctor;
+    return rec(await request<Raw>("/api/doctor"));
+  },
+  async getUsage(): Promise<Record<string, unknown>> {
+    if (isMockApi()) return mockUsage;
+    return rec(await request<Raw>("/api/usage"));
+  },
+  async getPeople(): Promise<Record<string, unknown>[]> {
+    if (isMockApi()) return mockPeople;
+    const r = await request<Raw | Raw[]>("/api/people");
+    return arr<Raw>(Array.isArray(r) ? r : r.people) as Record<string, unknown>[];
+  },
+  async getPromises(): Promise<Record<string, unknown>[]> {
+    if (isMockApi()) return mockPromises;
+    const r = await request<Raw | Raw[]>("/api/promises");
+    return arr<Raw>(Array.isArray(r) ? r : r.promises) as Record<string, unknown>[];
+  },
+  async getActivity(): Promise<Record<string, unknown>[]> {
+    if (isMockApi()) return mockActivity;
+    const r = await request<Raw | Raw[]>("/api/activity");
+    return arr<Raw>(Array.isArray(r) ? r : r.activity ?? r.items) as Record<string, unknown>[];
+  },
+  async queryEvents(q?: { trace?: string; limit?: number }): Promise<Record<string, unknown>[]> {
+    if (isMockApi()) return mockActivity;
+    const params = new URLSearchParams();
+    if (q?.trace) params.set("trace", q.trace);
+    if (q?.limit) params.set("limit", String(q.limit));
+    const r = await request<Raw | Raw[]>(`/api/events/query${params.size ? `?${params.toString()}` : ""}`);
+    return arr<Raw>(Array.isArray(r) ? r : r.events ?? r.items) as Record<string, unknown>[];
+  },
+  async explainEvent(id: string): Promise<Record<string, unknown>> {
+    if (isMockApi()) return { id, summary: "Mock trace explanation.", events: mockActivity };
+    return rec(await request<Raw>(`/api/events/${encodeURIComponent(id)}/explain`));
+  },
+  async getPolicy(): Promise<Record<string, unknown>> {
+    if (isMockApi()) return mockPolicy;
+    return rec(await request<Raw>("/api/policy"));
+  },
+  async checkUpdates(): Promise<Record<string, unknown>> {
+    if (isMockApi()) return { ok: true, updates_available: 0, checked_at: new Date().toISOString() };
+    return rec(await request<Raw>("/api/update/check"));
+  },
+
+  async listPluginContributions(): Promise<PluginContributions> {
+    if (isMockApi()) return mockContributions;
+    const r = rec(await request<Raw>("/api/plugins/contributions"));
+    const list = (v: unknown): PluginContributions["sidebar_views"] =>
+      arr<Raw>(v).map((c) => ({
+        id: str(c.id), plugin_id: str(c.plugin_id ?? c.pluginId),
+        plugin_name: c.plugin_name ? str(c.plugin_name) : undefined,
+        title: str(c.title ?? c.id), entry: c.entry ? str(c.entry) : undefined,
+        icon: c.icon ? str(c.icon) : undefined,
+      }));
+    return {
+      sidebar_views: list(r.sidebar_views), right_panels: list(r.right_panels),
+      status_bar: list(r.status_bar), settings_sections: list(r.settings_sections),
+      commands: list(r.commands),
+    };
+  },
+  async pluginUiInvoke(pluginId: string, capability: string, payload: unknown): Promise<unknown> {
+    if (isMockApi()) return { ok: true, capability, payload };
+    return request(`/api/plugins/${encodeURIComponent(pluginId)}/ui/invoke`, post({ capability, payload }));
   },
   async getConfig(soulId?: string): Promise<Record<string, unknown>> {
     if (isMockApi()) return { ...mockConfig };

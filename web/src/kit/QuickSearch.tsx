@@ -1,35 +1,143 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { DICTS } from "../i18n";
-import { useStore } from "../store";
+import { useStore, type SettingsTab } from "../store";
+import type { SettingDescriptor } from "../api/types";
+import { fuzzyScore } from "./settings/SchemaForm";
 import { Modal } from "./Modal";
+import { useMonoApi } from "./MonoClientProvider";
 import { Input } from "./ui/input";
+import { cn } from "@/lib/utils";
 
+interface PaletteEntry {
+  section: "chats" | "settings" | "commands" | "plugins";
+  label: string;
+  sub: string;
+  run: () => void;
+}
+
+function tabForSection(section: string): { scope: "global" | "bot"; tab: SettingsTab } {
+  switch (section) {
+    case "appearance": return { scope: "global", tab: "appearance" };
+    case "soul": case "embeddings": return { scope: "bot", tab: "soul" };
+    case "model": return { scope: "global", tab: "model" };
+    case "valve": return { scope: "bot", tab: "valve" };
+    case "rbac": case "people": return { scope: "bot", tab: "rbac" };
+    case "providers": case "secrets": return { scope: "global", tab: "providers" };
+    case "plugins": return { scope: "global", tab: "plugins" };
+    default: return { scope: "global", tab: "runtime" };
+  }
+}
+
+/**
+ * Ctrl+K command palette (mirrors crates/tui/src/palette.rs): fuzzy
+ * search across chats/bots, settings rows (jump straight to the tab),
+ * built-in commands, and plugin-contributed commands.
+ */
 export function QuickSearch() {
   const t = DICTS[useStore((s) => s.resolvedLocale)];
+  const api = useMonoApi();
   const open = useStore((s) => s.quickSearchOpen);
   const setOpen = useStore((s) => s.setQuickSearchOpen);
   const souls = useStore((s) => s.souls);
   const sessionsBySoul = useStore((s) => s.sessionsBySoul);
   const selectSession = useStore((s) => s.selectSession);
   const selectSoul = useStore((s) => s.selectSoul);
+  const setSettings = useStore((s) => s.setSettings);
+  const setSettingsQuery = useStore((s) => s.setSettingsQuery);
+  const setDrawer = useStore((s) => s.setDrawer);
+  const createSession = useStore((s) => s.createSession);
+  const activeSoulId = useStore((s) => s.activeSoulId);
+  const contributions = useStore((s) => s.contributions);
+  const setActivePluginPanel = useStore((s) => s.setActivePluginPanel);
+  const setSetupWizardOpen = useStore((s) => s.setSetupWizardOpen);
+  const logout = useStore((s) => s.logout);
+  const setTheme = useStore((s) => s.setTheme);
+  const theme = useStore((s) => s.theme);
+  const toast = useStore((s) => s.toast);
   const [query, setQuery] = useState("");
+  const [schemaRows, setSchemaRows] = useState<SettingDescriptor[]>([]);
+  const [active, setActive] = useState(0);
 
-  const results = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const out: { kind: "soul" | "session"; label: string; sub: string; soulId: string; place?: string }[] = [];
+  useEffect(() => {
+    if (!open) return;
+    setActive(0);
+    let alive = true;
+    void api.getConfigSchema().then((s) => { if (alive) setSchemaRows(s.settings); }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [open, api]);
+
+  const entries = useMemo<PaletteEntry[]>(() => {
+    const close = () => { setOpen(false); setQuery(""); };
+    const out: PaletteEntry[] = [];
+    const push = (e: PaletteEntry) => {
+      const score = fuzzyScore(query, `${e.label} ${e.sub}`);
+      if (query.trim() && score == null) return;
+      out.push({ ...e, label: e.label });
+      (out[out.length - 1] as PaletteEntry & { score?: number }).score = score ?? 0;
+    };
+
     for (const soul of souls) {
-      const sessions = sessionsBySoul[soul.id] ?? [];
-      if (!q || soul.name.toLowerCase().includes(q)) {
-        out.push({ kind: "soul", label: soul.name, sub: t.settings ? "Soul" : "Soul", soulId: soul.id });
-      }
-      for (const s of sessions) {
-        if (!q || s.title.toLowerCase().includes(q) || soul.name.toLowerCase().includes(q)) {
-          out.push({ kind: "session", label: s.title, sub: soul.name, soulId: soul.id, place: s.place });
-        }
+      push({ section: "chats", label: soul.name, sub: t.botName, run: () => { void selectSoul(soul.id); close(); } });
+      for (const s of sessionsBySoul[soul.id] ?? []) {
+        push({ section: "chats", label: s.title, sub: soul.name, run: () => { void selectSession(s.place, soul.id); close(); } });
       }
     }
-    return out.slice(0, 30);
-  }, [query, souls, sessionsBySoul, t]);
+
+    for (const d of schemaRows) {
+      const target = tabForSection(d.section);
+      push({
+        section: "settings",
+        label: d.label,
+        sub: `${t.settings} · ${d.subsection}`,
+        run: () => {
+          setSettingsQuery(d.label);
+          setSettings(true, target.scope === "bot" ? (activeSoulId ?? "global") : "global", target.tab);
+          close();
+        },
+      });
+    }
+
+    const cycleTheme = () => setTheme(theme === "light" ? "dark" : theme === "dark" ? "system" : "light");
+    const builtins: PaletteEntry[] = [
+      { section: "commands", label: t.newChat, sub: t.paletteCommands, run: () => { void createSession(activeSoulId ?? undefined); close(); } },
+      { section: "commands", label: t.settings, sub: `${t.paletteCommands} · Ctrl+Shift+,`, run: () => { setSettings(true, "global", "appearance"); close(); } },
+      { section: "commands", label: t.theme, sub: t.paletteCommands, run: () => { cycleTheme(); close(); } },
+      { section: "commands", label: t.approvals, sub: t.paletteCommands, run: () => { setDrawer("approvals"); close(); } },
+      { section: "commands", label: t.delegations, sub: t.paletteCommands, run: () => { setDrawer("delegations"); close(); } },
+      { section: "commands", label: t.gettingStarted, sub: t.paletteCommands, run: () => { setSetupWizardOpen(true); close(); } },
+      { section: "commands", label: t.logOut, sub: t.paletteCommands, run: () => { void logout(); close(); } },
+    ];
+    for (const b of builtins) push(b);
+
+    for (const c of contributions?.commands ?? []) {
+      push({
+        section: "plugins",
+        label: c.title,
+        sub: c.plugin_name ?? c.plugin_id,
+        run: () => {
+          if (c.entry && /\.(html|htm)$/i.test(c.entry)) setActivePluginPanel(c);
+          else void api.pluginUiInvoke(c.plugin_id, c.entry ?? c.id, {}).then(() => toast("ok", t.saved)).catch(() => undefined);
+          close();
+        },
+      });
+    }
+
+    const order = { chats: 0, settings: 1, commands: 2, plugins: 3 } as const;
+    return out
+      .sort((a, b) => order[a.section] - order[b.section] || (((b as PaletteEntry & { score?: number }).score ?? 0) - ((a as PaletteEntry & { score?: number }).score ?? 0)))
+      .slice(0, 40);
+  }, [query, souls, sessionsBySoul, schemaRows, contributions, t, activeSoulId, theme,
+    selectSoul, selectSession, setSettings, setSettingsQuery, setDrawer, createSession,
+    setTheme, setSetupWizardOpen, logout, setActivePluginPanel, setOpen, api, toast]);
+
+  const sectionLabel: Record<PaletteEntry["section"], string> = {
+    chats: t.paletteChats,
+    settings: t.paletteSettings,
+    commands: t.paletteCommands,
+    plugins: t.palettePlugins,
+  };
+
+  let flatIndex = -1;
 
   return (
     <Modal open={open} onClose={() => { setOpen(false); setQuery(""); }} title={t.quickSearch}>
@@ -37,30 +145,52 @@ export function QuickSearch() {
         <Input
           autoFocus
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder={t.search}
+          onChange={(e) => { setQuery(e.target.value); setActive(0); }}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown") { e.preventDefault(); setActive((a) => Math.min(entries.length - 1, a + 1)); }
+            else if (e.key === "ArrowUp") { e.preventDefault(); setActive((a) => Math.max(0, a - 1)); }
+            else if (e.key === "Enter" && entries[active]) { e.preventDefault(); entries[active]?.run(); }
+          }}
+          placeholder={t.palettePlaceholder}
           aria-label={t.quickSearch}
+          role="combobox"
+          aria-expanded={open}
+          aria-activedescendant={entries[active] ? `palette-item-${active}` : undefined}
         />
-        <div className="thin-scroll mt-3 max-h-80 space-y-1 overflow-y-auto">
-          {results.length === 0 ? (
+        <div className="thin-scroll mt-3 max-h-96 space-y-3 overflow-y-auto" role="listbox" aria-label={t.quickSearch}>
+          {entries.length === 0 ? (
             <p className="px-2 py-3 text-sm text-mutedfg">{t.noResults}</p>
           ) : (
-            results.map((r, i) => (
-              <button
-                key={`${r.kind}-${r.soulId}-${r.place ?? i}`}
-                type="button"
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-surface2"
-                onClick={() => {
-                  if (r.place) void selectSession(r.place, r.soulId);
-                  else void selectSoul(r.soulId);
-                  setOpen(false);
-                  setQuery("");
-                }}
-              >
-                <span className="min-w-0 flex-1 truncate text-sm text-fg">{r.label}</span>
-                <span className="shrink-0 text-xs text-mutedfg">{r.sub}</span>
-              </button>
-            ))
+            (["chats", "settings", "commands", "plugins"] as const).map((section) => {
+              const items = entries.filter((e) => e.section === section);
+              if (items.length === 0) return null;
+              return (
+                <div key={section}>
+                  <p className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wide text-mutedfg">{sectionLabel[section]}</p>
+                  <div className="space-y-0.5">
+                    {items.map((r) => {
+                      flatIndex += 1;
+                      const idx = flatIndex;
+                      return (
+                        <button
+                          key={`${r.section}-${idx}-${r.label}`}
+                          id={`palette-item-${idx}`}
+                          type="button"
+                          role="option"
+                          aria-selected={idx === active}
+                          className={cn("flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-surface2", idx === active && "bg-surface2")}
+                          onMouseEnter={() => setActive(idx)}
+                          onClick={() => r.run()}
+                        >
+                          <span className="min-w-0 flex-1 truncate text-sm text-fg">{r.label}</span>
+                          <span className="shrink-0 truncate text-xs text-mutedfg">{r.sub}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })
           )}
         </div>
       </div>

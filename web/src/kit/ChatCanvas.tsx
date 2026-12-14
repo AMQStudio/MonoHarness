@@ -1,15 +1,15 @@
 import {
   AssistantRuntimeProvider, ComposerPrimitive, MessagePrimitive, ThreadPrimitive,
   fromThreadMessageLike, useAuiState, useExternalStoreRuntime,
-  type ReasoningMessagePartProps, type TextMessagePartProps, type ToolCallMessagePartProps,
+  type TextMessagePartProps,
 } from "@assistant-ui/react";
 import { AnimatePresence, motion } from "motion/react";
 import {
-  ArrowDown, ArrowUp, Brain, Check, ChevronDown, ClipboardPaste, FileText, Paperclip,
-  RotateCcw, Square, Menu, Wrench, X,
+  ArrowDown, ArrowUp, Check, ClipboardPaste, FileText, MoreHorizontal, PanelRight, Plus,
+  Square, Menu, X,
 } from "lucide-react";
 import {
-  createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FC,
+  createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type FC,
 } from "react";
 import { DICTS } from "../i18n";
 import { bucketForHour, greetingForDate } from "../lib/greetings";
@@ -18,6 +18,9 @@ import { useStore } from "../store";
 import type { AttachmentInfo, UiMessage } from "../api/types";
 import { MarkdownText } from "./assistant-ui/markdown-text";
 import { BrandSymbol } from "./Brand";
+import { BotAvatar } from "./BotAvatar";
+import { MessageToolbar, SourcePills, ThinkingTimeline } from "./ThinkingTimeline";
+import { useMonoApi } from "./MonoClientProvider";
 import { Button } from "./ui/button";
 
 function useT() {
@@ -26,6 +29,7 @@ function useT() {
 
 interface Actions {
   attachmentsByMessage: Record<string, AttachmentInfo[]>;
+  messageById: Record<string, UiMessage>;
   isLastAssistant: (id: string) => boolean;
   onRegenerate: () => void;
   onOpenCodeArtifact: (code: string, lang: string) => void;
@@ -33,6 +37,7 @@ interface Actions {
 }
 const ActionsCtx = createContext<Actions>({
   attachmentsByMessage: {},
+  messageById: {},
   isLastAssistant: () => false,
   onRegenerate: () => undefined,
   onOpenCodeArtifact: () => undefined,
@@ -43,79 +48,6 @@ const UserText: FC<TextMessagePartProps> = ({ text }) => (
   <span className="whitespace-pre-wrap break-words">{text}</span>
 );
 
-function Collapsible({
-  title, icon, children, defaultOpen = false, testId,
-}: {
-  title: string;
-  icon: React.ReactNode;
-  children: React.ReactNode;
-  defaultOpen?: boolean;
-  testId?: string;
-}) {
-  const [open, setOpen] = useState(defaultOpen);
-  return (
-    <div data-testid={testId} className="mb-2 overflow-hidden rounded-xl border border-border bg-surface2/60">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] font-medium text-fg2 hover:text-fg"
-      >
-        {icon}
-        <span className="flex-1">{title}</span>
-        <ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} />
-      </button>
-      <AnimatePresence initial={false}>
-        {open ? (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }}
-            transition={{ type: "spring", stiffness: 360, damping: 34 }}
-            className="overflow-hidden"
-          >
-            <div className="border-t border-border px-3 py-2.5 text-[13px] leading-relaxed text-fg2">{children}</div>
-          </motion.div>
-        ) : null}
-      </AnimatePresence>
-    </div>
-  );
-}
-
-const ReasoningPart: FC<ReasoningMessagePartProps> = ({ text }) => {
-  const t = useT();
-  if (!text) return null;
-  return (
-    <Collapsible title={t.thinking} icon={<Brain className="size-3.5" />} testId="reasoning-block">
-      <p className="whitespace-pre-wrap">{text}</p>
-    </Collapsible>
-  );
-};
-
-const ToolCallPart: FC<ToolCallMessagePartProps> = ({ toolName, argsText, result, isError }) => {
-  const t = useT();
-  const resultText =
-    result == null ? "" : typeof result === "string" ? result : JSON.stringify(result, null, 2);
-  return (
-    <Collapsible
-      title={`${toolName}${isError ? " ⚠️" : ""}`}
-      icon={<Wrench className="size-3.5" />}
-      testId="tool-call-card"
-    >
-      {argsText ? (
-        <>
-          <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-mutedfg">{t.toolCalls} · args</p>
-          <pre className="mb-2 overflow-x-auto font-mono text-xs">{argsText}</pre>
-        </>
-      ) : null}
-      {resultText ? (
-        <>
-          <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-mutedfg">{t.resultSummary}</p>
-          <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-xs">{resultText}</pre>
-        </>
-      ) : null}
-    </Collapsible>
-  );
-};
-
 function getText(message: { content: readonly { type: string }[] }): string {
   return message.content
     .filter((p) => p.type === "text")
@@ -123,7 +55,7 @@ function getText(message: { content: readonly { type: string }[] }): string {
     .join("");
 }
 
-const MessageItem: FC = () => {
+const MessageItem: FC = memo(function MessageItem() {
   const t = useT();
   const message = useAuiState((s) => s.message);
   const actions = useContext(ActionsCtx);
@@ -166,17 +98,19 @@ const MessageItem: FC = () => {
     );
   }
 
+  const raw = actions.messageById[String(message.id)];
+  const isLast = actions.isLastAssistant(String(message.id));
   return (
     <motion.div
       initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.18 }}
       className="w-full px-4 py-2"
     >
+      {raw ? <ThinkingTimeline message={raw} running={raw.pending ?? false} /> : null}
       <div className="text-[15px] leading-relaxed text-fg">
-        <MessagePrimitive.Parts
-          components={{ Text: MarkdownText, Reasoning: ReasoningPart, ToolCall: ToolCallPart } as never}
-        />
+        <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
       </div>
-      {blocks.length > 0 || actions.isLastAssistant(String(message.id)) ? (
+      {raw ? <SourcePills message={raw} /> : null}
+      {blocks.length > 0 ? (
         <div className="mt-1 flex flex-wrap items-center gap-1.5">
           {blocks.map((b, i) => (
             <Button
@@ -189,39 +123,24 @@ const MessageItem: FC = () => {
               {b.lang ? <span className="font-mono text-[10px] opacity-70">{b.lang}</span> : null}
             </Button>
           ))}
-          {actions.isLastAssistant(String(message.id)) ? (
-            <Button
-              variant="ghost"
-              size="xs"
-              disabled={actions.running}
-              onClick={() => actions.onRegenerate()}
-              aria-label={t.regenerate}
-            >
-              <RotateCcw className="size-3.5" /> {t.regenerate}
-            </Button>
-          ) : null}
         </div>
+      ) : null}
+      {raw && text ? (
+        <MessageToolbar
+          text={text}
+          createdAt={raw.created_at ?? raw.finished_at}
+          running={actions.running}
+          onRegenerate={isLast ? () => actions.onRegenerate() : undefined}
+        />
       ) : null}
     </motion.div>
   );
-};
+});
 
 function toThreadParts(m: UiMessage) {
-  const parts: Array<Record<string, unknown>> = [];
-  if (m.role === "assistant" && m.reasoning) parts.push({ type: "reasoning", text: m.reasoning });
-  for (const tc of m.tool_calls ?? []) {
-    parts.push({
-      type: "tool-call",
-      toolCallId: tc.id,
-      toolName: tc.name,
-      args: tc.args && typeof tc.args === "object" ? tc.args : {},
-      argsText: tc.args == null ? "" : typeof tc.args === "string" ? tc.args : JSON.stringify(tc.args),
-      result: tc.result,
-      isError: tc.is_error ?? false,
-    });
-  }
-  parts.push({ type: "text", text: m.text });
-  return parts;
+  // Reasoning/tool calls render through ThinkingTimeline (raw message via
+  // ActionsCtx), so the thread parts carry text only.
+  return [{ type: "text", text: m.text }];
 }
 
 export function Chat() {
@@ -246,6 +165,20 @@ export function Chat() {
   const error = useStore((s) => s.error);
   const setMobileSidebarOpen = useStore((s) => s.setMobileSidebarOpen);
   const gatewayOnline = useStore((s) => s.status?.gateway_online);
+  const api = useMonoApi();
+  const plugins = useStore((s) => s.plugins);
+  const loadPlugins = useStore((s) => s.loadPlugins);
+  const setArtifactOpen = useStore((s) => s.setArtifactOpen);
+  const artifactOpen = useStore((s) => s.artifactOpen);
+  const contributions = useStore((s) => s.contributions);
+  const setActivePluginPanel = useStore((s) => s.setActivePluginPanel);
+  const activePlace = useStore((s) => s.activePlace);
+  const sessionsBySoul = useStore((s) => s.sessionsBySoul);
+  const createSession = useStore((s) => s.createSession);
+  const deleteSession = useStore((s) => s.deleteSession);
+  const [titleMenuOpen, setTitleMenuOpen] = useState(false);
+  const [confirmDeleteChat, setConfirmDeleteChat] = useState(false);
+  const [plusOpen, setPlusOpen] = useState(false);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [nearBottom, setNearBottom] = useState(true);
@@ -264,6 +197,19 @@ export function Chat() {
     for (const m of messages) if (m.attachments?.length) out[m.id] = m.attachments;
     return out;
   }, [messages]);
+
+  const messageById = useMemo(() => {
+    const out: Record<string, UiMessage> = {};
+    for (const m of messages) out[m.id] = m;
+    return out;
+  }, [messages]);
+
+  const activeSessionTitle = useMemo(() => {
+    if (!activeSoulId || !activePlace) return null;
+    return (sessionsBySoul[activeSoulId] ?? []).find((s) => s.place === activePlace)?.title ?? null;
+  }, [activeSoulId, activePlace, sessionsBySoul]);
+
+  const pluginsNeedAttention = plugins.some((p) => p.status === "error" || !p.enabled);
 
   const lastAssistantId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -301,6 +247,7 @@ export function Chat() {
 
   const actions: Actions = {
     attachmentsByMessage,
+    messageById,
     isLastAssistant: (id) => id === lastAssistantId,
     onRegenerate: () => void regenerate(),
     onOpenCodeArtifact: (code, lang) => {
@@ -355,11 +302,60 @@ export function Chat() {
               <Menu className="size-5" />
             </Button>
             <BrandSymbol size={24} className={cn("sm:hidden", isStreaming && "animate-pulse")} />
-            <span className="min-w-0 flex-1 truncate text-sm font-semibold text-fg">{activeSoul?.name ?? "Mono"}</span>
-            <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-mutedfg" title={gatewayOnline ? t.gatewayOnline : t.gatewayOffline}>
+            {activeSoul ? <span className="hidden shrink-0 sm:block"><BotAvatar soul={activeSoul} size={24} /></span> : null}
+            <span className="min-w-0 truncate text-sm font-semibold text-fg" title={activeSessionTitle ?? activeSoul?.name}>
+              {activeSessionTitle ?? activeSoul?.name ?? "Mono"}
+            </span>
+            <div className="relative shrink-0">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-haspopup="menu"
+                aria-expanded={titleMenuOpen}
+                aria-label={t.moreActions}
+                title={t.moreActions}
+                onClick={() => setTitleMenuOpen((v) => !v)}
+              >
+                <MoreHorizontal className="size-4" />
+              </Button>
+              {titleMenuOpen ? (
+                <div role="menu" className="absolute left-0 top-full z-30 mt-1 w-48 rounded-xl border border-border bg-surface p-1 shadow-xl">
+                  <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg" onClick={() => { setTitleMenuOpen(false); void createSession(activeSoulId ?? undefined); }}>
+                    <Plus className="size-3.5" aria-hidden="true" /> {t.newChat}
+                  </button>
+                  {activePlace ? (
+                    confirmDeleteChat ? (
+                      <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg bg-err/10 px-2.5 py-2 text-left text-sm font-medium text-err" aria-label={t.deleteSession} onClick={() => { setTitleMenuOpen(false); setConfirmDeleteChat(false); if (activeSoulId) void deleteSession(activePlace, activeSoulId); }}>
+                        <Check className="size-3.5" aria-hidden="true" /> {t.deleteConfirm}
+                      </button>
+                    ) : (
+                      <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-err hover:bg-err/10" onClick={() => setConfirmDeleteChat(true)}>
+                        {t.deleteSession}
+                      </button>
+                    )
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+            <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[11px] text-mutedfg" title={gatewayOnline ? t.gatewayOnline : t.gatewayOffline}>
               <span className={cn("size-1.5 rounded-full", gatewayOnline ? "bg-ok" : "bg-silver")} />
               <span className="hidden sm:inline">{gatewayOnline ? t.gatewayOnline : t.gatewayOffline}</span>
             </span>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="btn-press shrink-0"
+              aria-label={t.togglePanel}
+              title={t.togglePanel}
+              aria-pressed={artifactOpen}
+              onClick={() => {
+                const panel = contributions?.right_panels?.[0];
+                if (panel) setActivePluginPanel(panel);
+                else setArtifactOpen(!artifactOpen);
+              }}
+            >
+              <PanelRight className="size-4" />
+            </Button>
           </div>
           {error ? (
             <div role="alert" className="shrink-0 border-b border-err/30 bg-err/10 px-4 py-2 text-sm text-err">
@@ -459,16 +455,79 @@ export function Chat() {
                   ) : null}
 
                   <ComposerPrimitive.Root className="flex flex-col gap-1 rounded-[28px] border border-border bg-surface p-2 shadow-[0_2px_16px_rgba(17,17,17,0.06)] dark:shadow-none focus-within:border-borderstrong">
-                    <div className="flex items-end gap-1">
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        aria-label={t.attach}
-                        title={`${t.attach} · ${t.dropHint}`}
-                        onClick={() => fileInputRef.current?.click()}
-                      >
-                        <Paperclip className="size-4" />
-                      </Button>
+                    <div
+                      className="flex items-end gap-1"
+                      onKeyDown={(e) => {
+                        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "u") {
+                          e.preventDefault();
+                          fileInputRef.current?.click();
+                        }
+                      }}
+                    >
+                      <div className="relative shrink-0">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="btn-press"
+                          aria-label={t.addMenu}
+                          title={t.addMenu}
+                          aria-haspopup="menu"
+                          aria-expanded={plusOpen}
+                          onClick={() => setPlusOpen((v) => !v)}
+                        >
+                          <Plus className={cn("size-4 transition-transform duration-150", plusOpen && "rotate-45")} />
+                        </Button>
+                        {plusOpen ? (
+                          <div role="menu" data-testid="composer-plus-menu" className="absolute bottom-full left-0 z-30 mb-2 w-64 rounded-2xl border border-border bg-surface p-1.5 shadow-2xl">
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
+                              onClick={() => { setPlusOpen(false); fileInputRef.current?.click(); }}
+                            >
+                              <FileText className="size-4" aria-hidden="true" />
+                              <span className="flex-1">{t.upload}</span>
+                              <kbd aria-hidden="true" className="rounded border border-border bg-surface2 px-1 font-mono text-[10px] text-mutedfg">Ctrl+U</kbd>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
+                              onClick={() => { setPlusOpen(false); setArtifactOpen(true); }}
+                            >
+                              <PanelRight className="size-4" aria-hidden="true" />
+                              <span className="flex-1">{t.yourArtifacts}</span>
+                              <kbd aria-hidden="true" className="rounded border border-border bg-surface2 px-1 font-mono text-[10px] text-mutedfg">@</kbd>
+                            </button>
+                            <div className="mx-2.5 my-1.5 border-t border-border" role="separator" />
+                            <p className="flex items-center gap-2 px-2.5 pb-1 pt-1.5 text-xs font-semibold uppercase tracking-wide text-mutedfg">
+                              {t.pluginsMenu}
+                              {pluginsNeedAttention ? (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-warn/40 bg-warn/10 px-1.5 py-px text-[10px] font-medium normal-case tracking-normal text-warn" aria-label={t.needsAttention}>
+                                  <span className="size-1.5 rounded-full bg-warn" aria-hidden="true" />
+                                  {t.needsAttention}
+                                </span>
+                              ) : null}
+                            </p>
+                            {plugins.map((p) => (
+                              <button
+                                key={p.id}
+                                type="button"
+                                role="menuitemcheckbox"
+                                aria-checked={p.enabled}
+                                aria-label={p.name}
+                                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
+                                onClick={() => {
+                                  void api.pluginAction(p.id, p.enabled ? "disable" : "enable").then(() => loadPlugins()).catch(() => undefined);
+                                }}
+                              >
+                                <span className="flex-1 truncate">{p.name}</span>
+                                {p.enabled ? <Check className="size-4 text-ok" aria-hidden="true" /> : null}
+                              </button>
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
                       <input
                         ref={fileInputRef}
                         type="file"

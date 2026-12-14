@@ -1,7 +1,159 @@
 import type {
-  Approval, Artifact, AttachmentInfo, ChatEvent, Delegation, MarketplaceEntry,
-  PluginInfo, ProviderInfo, Session, Soul, StatusResponse, UiMessage,
+  Approval, Artifact, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema,
+  Delegation, MarketplaceEntry, PluginContribution, PluginContributions, PluginInfo,
+  ProviderInfo, RbacState, Session, Soul, StatusResponse, UiMessage,
 } from "./types";
+
+/* -- local owner auth (mock) -------------------------------------------
+ * Stored under `mono_mock_auth` as JSON {registered, username, password,
+ * authenticated}. Absent => preview convenience default: a registered,
+ * authenticated "owner" (so standalone preview opens straight into the
+ * app). Seed `{"registered":false,...}` to exercise the AuthGate. */
+interface MockAuthRecord { registered: boolean; username?: string; password?: string; authenticated: boolean }
+
+function readMockAuth(): MockAuthRecord {
+  try {
+    const raw = localStorage.getItem("mono_mock_auth");
+    if (raw) return JSON.parse(raw) as MockAuthRecord;
+  } catch { /* noop */ }
+  return { registered: true, username: "owner", authenticated: true };
+}
+function writeMockAuth(a: MockAuthRecord): void {
+  try { localStorage.setItem("mono_mock_auth", JSON.stringify(a)); } catch { /* noop */ }
+}
+
+export function mockAuthState(): AuthState {
+  const a = readMockAuth();
+  return {
+    registered: a.registered,
+    authenticated: a.registered ? a.authenticated : false,
+    username: a.username,
+    needs_setup: mockStatus().needs_setup,
+  };
+}
+export function mockRegister(username: string, password: string): AuthResult {
+  if (password.length < 8) return { ok: false, message: "Password must be at least 8 characters" };
+  writeMockAuth({ registered: true, username, password, authenticated: true });
+  try { localStorage.setItem("mono_mock_needs_setup", "1"); } catch { /* noop */ }
+  return { ok: true, username, needs_setup: true };
+}
+export function mockLogin(username: string, password: string): AuthResult {
+  const a = readMockAuth();
+  if (!a.registered) return { ok: false, message: "No owner account yet" };
+  if (a.password && a.password !== password) return { ok: false, message: "Invalid username or password" };
+  if (a.username && username && a.username !== username) return { ok: false, message: "Invalid username or password" };
+  writeMockAuth({ ...a, authenticated: true });
+  return { ok: true, username: a.username ?? username };
+}
+export function mockLogout(): void {
+  const a = readMockAuth();
+  writeMockAuth({ ...a, authenticated: false });
+}
+
+/* -- config schema / rbac / runtime / contributions (mock) ------------ */
+
+export const mockConfigSchema: ConfigSchema = {
+  version: 1,
+  sections: [
+    { id: "appearance", label: "Appearance" },
+    { id: "soul", label: "Soul & Brain" },
+    { id: "embeddings", label: "Embeddings" },
+    { id: "model", label: "Model" },
+    { id: "valve", label: "Valve" },
+    { id: "rbac", label: "RBAC" },
+    { id: "providers", label: "Providers" },
+    { id: "plugins", label: "Plugins" },
+    { id: "runtime", label: "Runtime" },
+    { id: "identity", label: "Identity" },
+  ],
+  settings: [
+    { key: "appearance.theme", label: "Theme", description: "Light, dark, or follow the system.", section: "appearance", subsection: "Theme & Layout", kind: { type: "enum", options: [{ value: "light", label: "Light" }, { value: "dark", label: "Dark" }, { value: "system", label: "System" }] }, tier: "primary", apply_mode: "live" },
+    { key: "appearance.reduce_motion", label: "Reduce motion", description: "Calm down animations and shimmer.", section: "appearance", subsection: "Motion & Shimmer", kind: { type: "bool" }, tier: "primary", apply_mode: "live", default_value: false },
+    { key: "soul.name", label: "Soul name", description: "Display name for this bot.", section: "soul", subsection: "Soul Identity", kind: { type: "text" }, tier: "primary", apply_mode: "live" },
+    { key: "soul.timezone", label: "Timezone", description: "IANA timezone, e.g. Asia/Jakarta.", section: "soul", subsection: "Soul Identity", kind: { type: "text" }, tier: "primary", apply_mode: "live", default_value: "Asia/Jakarta" },
+    { key: "embeddings.model", label: "Embedding model", description: "Multilingual embedding model for recall.", section: "embeddings", subsection: "Embeddings", kind: { type: "text" }, tier: "advanced", apply_mode: "restart_required" },
+    { key: "model.provider", label: "Provider", description: "Default model provider.", section: "model", subsection: "Provider & Model", kind: { type: "text" }, tier: "primary", apply_mode: "live" },
+    { key: "model.reasoning_effort", label: "Reasoning effort", description: "How hard the model thinks per reply.", section: "model", subsection: "Provider & Model", kind: { type: "enum", options: [{ value: "auto", label: "Auto" }, { value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" }, { value: "max", label: "Max" }] }, tier: "primary", apply_mode: "live", default_value: "medium" },
+    { key: "model.max_output_tokens", label: "Max output tokens", description: "Upper bound for one reply.", section: "model", subsection: "Output Limits", kind: { type: "number", min: 256, max: 128000, is_float: false }, tier: "advanced", apply_mode: "live", default_value: 8192 },
+    { key: "model.fallback_targets", label: "Fallback targets", description: "provider/model list tried when the primary fails.", section: "model", subsection: "Budget & Headers", kind: { type: "list" }, tier: "advanced", apply_mode: "live" },
+    { key: "valve.mode", label: "Enforcement mode", description: "How the Valve gates risky actions.", section: "valve", subsection: "Enforcement", kind: { type: "enum", options: [{ value: "human_first", label: "Human-first" }, { value: "auto", label: "Automatic" }] }, tier: "primary", apply_mode: "live", default_value: "human_first" },
+    { key: "valve.quiet_hours", label: "Quiet hours", description: "Window where approvals wait silently.", section: "valve", subsection: "Enforcement", kind: { type: "text" }, tier: "primary", apply_mode: "live", default_value: "" },
+    { key: "valve.chain_brake_max_depth", label: "Chain brake depth", description: "Maximum delegation depth before the brake.", section: "valve", subsection: "Rule Toggles", kind: { type: "number", min: 0, max: 10, is_float: false }, tier: "advanced", apply_mode: "live", default_value: 3 },
+    { key: "runtime.request_timeout_s", label: "Request timeout (s)", description: "How long a model request may take.", section: "runtime", subsection: "Timeouts & Cues", kind: { type: "number", min: 5, max: 600, is_float: false }, tier: "primary", apply_mode: "restart_required", default_value: 120 },
+    { key: "runtime.data_dir", label: "Data directory", description: "Where souls, memory, and artifacts live.", section: "runtime", subsection: "Storage", kind: { type: "path" }, tier: "advanced", apply_mode: "restart_required" },
+    { key: "identity.linking_enabled", label: "Identity linking", description: "Link the same person across places.", section: "identity", subsection: "Identity Linking", kind: { type: "bool" }, tier: "primary", apply_mode: "live", default_value: true },
+  ],
+  exclusions: [{ key: "gateway.bind", reason: "Managed by the gateway service, not user settings." }],
+};
+
+export const mockRbac: RbacState = {
+  roles: ["owner", "member", "guest"],
+  domains: ["chat.converse", "memory.read", "memory.write", "workspace.read", "workspace.write", "plugin-workspace", "plugin-whatsapp"],
+  custom_patterns: ["notes.*"],
+  matrix: {
+    "chat.converse": { owner: "allow", member: "allow", guest: "fallback" },
+    "memory.write": { owner: "allow", member: "deny", guest: "deny" },
+    "workspace.write": { owner: "allow", member: "fallback", guest: "deny" },
+  },
+  actors: [
+    { id: "owner", kind: "user", roles: ["owner"] },
+    { id: "family", kind: "group", roles: ["member"] },
+  ],
+  places: [
+    { id: "web:home", roles: ["owner"] },
+    { id: "telegram:family", roles: ["member"] },
+  ],
+};
+
+const contrib = (id: string, plugin_id: string, title: string, entry?: string): PluginContribution =>
+  ({ id, plugin_id, title, entry });
+
+export const mockContributions: PluginContributions = {
+  sidebar_views: [contrib("ws-explorer", "plugin-workspace", "Workspace Explorer", "explorer.html")],
+  right_panels: [contrib("ws-preview", "plugin-workspace", "Workspace Preview", "preview.html")],
+  status_bar: [contrib("ws-status", "plugin-workspace", "Workspace · 3 files")],
+  settings_sections: [contrib("ws-settings", "plugin-workspace", "Workspace storage", "settings.html")],
+  commands: [contrib("ws-search", "plugin-workspace", "Workspace: Search files", "search-files")],
+};
+
+export const mockDoctor: Record<string, unknown> = {
+  overall: "healthy",
+  checks: [
+    { name: "Gateway", status: "ok", detail: "localhost socket reachable" },
+    { name: "Store", status: "ok", detail: "SQLite WAL, 128 events" },
+    { name: "Providers", status: "warn", detail: "1 of 26 providers configured" },
+  ],
+};
+
+export const mockUsage: Record<string, unknown> = {
+  window: "30d",
+  total_tokens: 128400,
+  total_cost_usd: 1.284,
+  by_model: [{ model: "meta/muse-ember-1.1:free", tokens: 128400, cost_usd: 0 }],
+};
+
+export const mockPeople: Record<string, unknown>[] = [
+  { id: "person-owner", name: "Owner", places: ["web:home", "telegram:dm"], linked: true },
+  { id: "person-family", name: "Family (Telegram)", places: ["telegram:family"], linked: false },
+];
+
+export const mockPromises: Record<string, unknown>[] = [
+  { id: "pr-1", text: "Send the project summary by Friday", status: "open", soul_id: "soul" },
+];
+
+export const mockActivity: Record<string, unknown>[] = [
+  { id: "ev-1", type: "chat.completed", summary: "Mono answered in Welcome", created_at: "2026-12-14T09:05:00Z" },
+  { id: "ev-2", type: "approval.decided", summary: "workspace.write approved (R2)", created_at: "2026-12-14T09:06:00Z" },
+];
+
+export const mockPolicy: Record<string, unknown> = {
+  engine: "cedar",
+  policy_count: 3,
+  policies: [
+    { id: "pol-owner", description: "Owner may run any capability.", effect: "permit" },
+    { id: "pol-guest", description: "Guests are read-only by default.", effect: "forbid" },
+  ],
+};
 
 /** In-memory mock backend for VITE_MOCK_API=1 standalone preview/tests. */
 let counter = 100;

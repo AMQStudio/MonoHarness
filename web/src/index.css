@@ -38,6 +38,8 @@
   --ok: #2f6b4f;
   --warn: #8a6d1d;
   --err: #9b3a32;
+  /* Warm terracotta accent (Continuum loader dot only; see DESIGN.md). */
+  --terra: #b06a4a;
   color-scheme: light;
 }
 .dark {
@@ -80,14 +82,36 @@
   --color-ok: var(--ok);
   --color-warn: var(--warn);
   --color-err: var(--err);
+  --color-terra: var(--terra);
   --font-sans: "Figtree", ui-sans-system, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  /* Type scale (Claude.ai density): xs 13 / sm 14 / base 15 / lg 16 / xl 20 */
+  --text-xs: 0.8125rem;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.4286; /* 20px at 14px */
+  --text-base: 0.9375rem;
+  --text-base--line-height: 1.4667; /* 22px at 15px */
+  --text-lg: 1rem;
+  --text-xl: 1.25rem;
+  /* Crisp radii: controls 6-8px, cards 12px, sheets 16px+ */
+  --radius-sm: 6px;
+  --radius-md: 7px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  /* 60ms press feedback (transform/opacity only, GPU-composited) */
+  --duration-press: 60ms;
 }
 
 @layer base {
   * { @apply border-border; }
   html, body, #root { height: 100%; }
-  body { @apply bg-canvas text-fg font-sans antialiased; font-optical-sizing: auto; }
+  body { @apply bg-canvas text-fg font-sans text-sm antialiased; line-height: 20px; font-optical-sizing: auto; }
+  /* WCAG 2.2 AA focus visibility: every keyboard-focusable control gets a
+     clear 2px ring offset (components may add richer rings on top). */
+  :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 2px; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+  }
   ::selection { background: var(--ivory); }
   .dark ::selection { background: var(--graphite); }
 }
@@ -115,6 +139,11 @@
 .thin-scroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
 .thin-scroll::-webkit-scrollbar-track { background: transparent; }
 .thin-scroll { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+
+/* 60ms press feedback for icon buttons & pills (see DESIGN.md). */
+.btn-press { transition: transform var(--duration-press) ease-out, background-color 120ms ease, color 120ms ease; }
+.btn-press:active { transform: scale(0.96); }
+@media (prefers-reduced-motion: reduce) { .btn-press:active { transform: none; } }
 
 /* Smooth theme switching (light <-> dark) without jank; motion transforms unaffected. */
 @media (prefers-reduced-motion: no-preference) {
