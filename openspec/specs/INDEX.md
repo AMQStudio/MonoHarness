@@ -1,16 +1,17 @@
 # OpenSpec Domain Index
 
-This index organizes all **70** active specifications under `openspec/specs/` into **8 canonical domains**.
+This index organizes all **72** active specifications under `openspec/specs/` into **8 canonical domains**.
 
-**Total specs indexed:** `4 + 5 + 13 + 5 + 7 + 27 + 6 + 3 = 70`
+**Total specs indexed:** `5 + 5 + 13 + 6 + 7 + 27 + 6 + 3 = 72`
 
 ---
 
-## 1. `core-loop-and-memory` (4)
-Core event loop, replay/state transitions, chronological context assembly, Memory v4 hybrid recall, event-sourced working memory, capability-triggered discipline, and active-inference memory consolidation.
+## 1. `core-loop-and-memory` (5)
+Core event loop, replay/state transitions, chronological context assembly, Memory v4 hybrid recall, event-sourced working memory, SIM-style skill improvement, receipt artifact spillover & tool-loop braking, capability-triggered discipline, and active-inference memory consolidation.
 
 - [`slim-core-harness`](slim-core-harness/spec.md)
 - [`context-chronological-recall-and-hygiene`](context-chronological-recall-and-hygiene/spec.md)
+- [`core-sim-and-tool-reliability`](core-sim-and-tool-reliability/spec.md)
 - [`proactive-group-embed-s1`](proactive-group-embed-s1/spec.md)
 - [`v3-synaptic-active-inference`](v3-synaptic-active-inference/spec.md)
 
@@ -40,13 +41,14 @@ Single-owner Gateway runtime, multi-soul isolation & privacy erasure, multi-body
 - [`cargo-low-resource-dev-mode`](cargo-low-resource-dev-mode/spec.md)
 - [`release-integrity`](release-integrity/spec.md)
 
-## 4. `providers-and-embedders` (5)
-Model provider catalog, multi-dialect wire adapters, per-provider secrets, model picker/login, and purpose-based routing & usage tracking.
+## 4. `providers-and-embedders` (6)
+Model provider catalog, multi-dialect wire adapters, per-provider secrets, model picker/login, purpose-based routing & usage tracking, and multi-provider fallback circuit breakers + Lab SIM/Pareto telemetry.
 
 - [`model-picker-login`](model-picker-login/spec.md)
 - [`model-provider-catalog`](model-provider-catalog/spec.md)
 - [`model-purposes-and-usage`](model-purposes-and-usage/spec.md)
 - [`provider-config-cleanup`](provider-config-cleanup/spec.md)
+- [`provider-fallback-and-lab-sim`](provider-fallback-and-lab-sim/spec.md)
 - [`provider-key-scope`](provider-key-scope/spec.md)
 
 ## 5. `plugins-and-messaging` (7)

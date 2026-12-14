@@ -2932,10 +2932,10 @@ mod tests {
             ],
         ));
         let fallback = Arc::new(CountingTestProvider::new(
-            "anthropic",
+            "backup-provider",
             [
-                ok_outcome("anthropic", "claude-sonnet-4-6", 80),
-                ok_outcome("anthropic", "claude-sonnet-4-6", 60),
+                ok_outcome("backup-provider", "model-backup", 80),
+                ok_outcome("backup-provider", "model-backup", 60),
             ],
         ));
 
@@ -2943,7 +2943,7 @@ mod tests {
         cfg.model.catalog_provider = Some("openai".to_owned());
         cfg.model.model = "gpt-4o".to_owned();
         cfg.model.fallback = crate::config::ModelFallbackConfig {
-            targets: vec!["anthropic:claude-sonnet-4-6".to_owned()],
+            targets: vec!["backup-provider:model-backup".to_owned()],
             failure_threshold: 2,
             cooldown_secs: 60,
             backoff_base_ms: 0,
@@ -2952,8 +2952,8 @@ mod tests {
         let routes = ModelRoutes::single(Arc::clone(&primary) as Arc<dyn ModelProvider>, &cfg)
             .with_fallback(
                 vec![(
-                    "anthropic".to_owned(),
-                    "claude-sonnet-4-6".to_owned(),
+                    "backup-provider".to_owned(),
+                    "model-backup".to_owned(),
                     Arc::clone(&fallback) as Arc<dyn ModelProvider>,
                 )],
                 cfg.model.fallback.clone(),
@@ -2969,7 +2969,7 @@ mod tests {
         .with_usage_sink(usage_tx);
 
         // Call 1: primary fails twice (RateLimit + Server) reaching threshold=2 -> circuit opens
-        // and fails over to anthropic:claude-sonnet-4-6.
+        // and fails over to backup-provider:model-backup.
         let out1 = exec
             .execute_prepared_cancellable(sample_request(1, "gpt-4o"))
             .await
@@ -2982,8 +2982,8 @@ mod tests {
             }
         );
         let u1 = usage_rx.recv().await.expect("usage 1");
-        assert_eq!(u1.provider, "anthropic");
-        assert_eq!(u1.model, "claude-sonnet-4-6");
+        assert_eq!(u1.provider, "backup-provider");
+        assert_eq!(u1.model, "model-backup");
         assert_eq!(u1.total_tokens, 80);
 
         // Call 2 (within 60s cooldown): primary circuit is Open -> skipped immediately,
@@ -2997,8 +2997,8 @@ mod tests {
         assert_eq!(primary.call_models().len(), 2);
         assert_eq!(fallback.call_models().len(), 2);
         let u2 = usage_rx.recv().await.expect("usage 2");
-        assert_eq!(u2.provider, "anthropic");
-        assert_eq!(u2.model, "claude-sonnet-4-6");
+        assert_eq!(u2.provider, "backup-provider");
+        assert_eq!(u2.model, "model-backup");
 
         // Call 3 (after >= 60s cooldown): primary transitions Open -> HalfOpen, probes and
         // succeeds, closing the circuit back to Closed.
@@ -3047,15 +3047,15 @@ mod tests {
             )],
         ));
         let fallback = Arc::new(CountingTestProvider::new(
-            "anthropic",
-            [ok_outcome("anthropic", "claude-sonnet-4-6", 50)],
+            "backup-provider",
+            [ok_outcome("backup-provider", "model-backup", 50)],
         ));
 
         let mut cfg = GatewayConfig::default();
         cfg.model.catalog_provider = Some("openai".to_owned());
         cfg.model.model = "gpt-4o".to_owned();
         cfg.model.fallback = crate::config::ModelFallbackConfig {
-            targets: vec!["anthropic:claude-sonnet-4-6".to_owned()],
+            targets: vec!["backup-provider:model-backup".to_owned()],
             failure_threshold: 1,
             cooldown_secs: 60,
             backoff_base_ms: 0,
@@ -3064,8 +3064,8 @@ mod tests {
         let routes = ModelRoutes::single(Arc::clone(&primary) as Arc<dyn ModelProvider>, &cfg)
             .with_fallback(
                 vec![(
-                    "anthropic".to_owned(),
-                    "claude-sonnet-4-6".to_owned(),
+                    "backup-provider".to_owned(),
+                    "model-backup".to_owned(),
                     Arc::clone(&fallback) as Arc<dyn ModelProvider>,
                 )],
                 cfg.model.fallback.clone(),
@@ -3109,7 +3109,7 @@ provider = "openai"
 model = "gpt-5.2"
 
 [model.fallback]
-targets = ["anthropic:claude-sonnet-4-6", "groq:llama-3.3-70b-versatile"]
+targets = ["openai:model-b", "groq:model-c"]
 failure_threshold = 4
 cooldown_secs = 45
 backoff_base_ms = 250
@@ -3123,10 +3123,7 @@ max_retries = 3
         .expect("valid fallback config parses");
         assert_eq!(
             cfg.model.fallback.targets,
-            vec![
-                "anthropic:claude-sonnet-4-6".to_owned(),
-                "groq:llama-3.3-70b-versatile".to_owned(),
-            ]
+            vec!["openai:model-b".to_owned(), "groq:model-c".to_owned(),]
         );
         assert_eq!(cfg.model.fallback.failure_threshold, 4);
         assert_eq!(cfg.model.fallback.cooldown_secs, 45);
