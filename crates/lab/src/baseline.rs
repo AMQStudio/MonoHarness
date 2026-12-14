@@ -194,7 +194,7 @@ impl BaselineKind {
             Self::Letta => &[Pillar::Memory, Pillar::Prospective],
             Self::LanggraphLangmem => &[Pillar::Memory, Pillar::SkillLearning],
             Self::ZepGraphiti => &[Pillar::Memory, Pillar::GroupChat],
-            Self::HermesAgent => &[
+            Self::HermesAgent | Self::OpenClaw => &[
                 Pillar::Memory,
                 Pillar::Prospective,
                 Pillar::ProactivityTiming,
@@ -206,6 +206,18 @@ impl BaselineKind {
                 Pillar::Compaction,
                 Pillar::SkillLearning,
                 Pillar::MultiAgent,
+            ],
+            Self::Moltis => &[
+                Pillar::Memory,
+                Pillar::Prospective,
+                Pillar::ProactivityTiming,
+                Pillar::GroupChat,
+                Pillar::TheoryOfMind,
+                Pillar::ToolRag,
+                Pillar::Security,
+                Pillar::Governance,
+                Pillar::Compaction,
+                Pillar::SkillLearning,
             ],
         }
     }
