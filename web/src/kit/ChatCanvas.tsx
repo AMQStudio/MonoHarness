@@ -63,7 +63,9 @@ const MessageItem: FC = memo(function MessageItem() {
   const message = useAuiState((s) => s.message);
   const actions = useContext(ActionsCtx);
   // Code→artifact is a workspace-plugin capability, not a chat primitive.
-  const workspaceAvailable = useStore((s) => workspaceSurfaceAvailable(s.plugins, s.contributions));
+  const workspaceAvailable = useStore((s) =>
+    workspaceSurfaceAvailable(s.plugins, s.contributions, s.workspaceArtifactsEnabled),
+  );
   const isUser = message.role === "user";
   const text = getText(message);
   const atts = actions.attachmentsByMessage[String(message.id)] ?? [];
@@ -258,8 +260,10 @@ function ComposerInputArea({
   const plugins = useStore((s) => s.plugins);
   const loadPlugins = useStore((s) => s.loadPlugins);
   const artifacts = useStore((s) => s.artifacts);
+  const workspaceArtifactsEnabled = useStore((s) => s.workspaceArtifactsEnabled);
   const loadArtifacts = useStore((s) => s.loadArtifacts);
   const contributions = useStore((s) => s.contributions);
+  const workspaceAvailable = workspaceSurfaceAvailable(plugins, contributions, workspaceArtifactsEnabled);
   const composerModel = useStore((s) => s.composerModel);
   const composerEffort = useStore((s) => s.composerEffort);
   const setComposerEffort = useStore((s) => s.setComposerEffort);
@@ -292,10 +296,10 @@ function ComposerInputArea({
   }, [trigger?.kind, trigger?.query]);
 
   useEffect(() => {
-    if (open && trigger?.kind === "mention" && artifacts.length === 0) {
+    if (open && trigger?.kind === "mention" && workspaceAvailable && artifacts.length === 0) {
       void loadArtifacts();
     }
-  }, [open, trigger?.kind, artifacts.length, loadArtifacts]);
+  }, [open, trigger?.kind, workspaceAvailable, artifacts.length, loadArtifacts]);
 
   const items = useMemo<AutocompleteItem[]>(() => {
     if (!open || !trigger) return [];
@@ -356,13 +360,15 @@ function ComposerInputArea({
           icon: <ShieldAlert className="size-4" aria-hidden="true" />,
           onSelect: (replace) => { replace(""); setDrawer("approvals"); },
         },
-        {
-          id: "cmd-artifacts",
-          label: "/artifacts",
-          description: t.artifacts,
-          icon: <FolderOpen className="size-4" aria-hidden="true" />,
-          onSelect: (replace) => { replace(""); setArtifactOpen(true); },
-        },
+        ...(workspaceAvailable
+          ? [{
+              id: "cmd-artifacts",
+              label: "/artifacts",
+              description: t.artifacts,
+              icon: <FolderOpen className="size-4" aria-hidden="true" />,
+              onSelect: (replace: (replacement: string) => void) => { replace(""); setArtifactOpen(true); },
+            }]
+          : []),
         {
           id: "cmd-reset",
           label: "/reset",
@@ -424,19 +430,21 @@ function ComposerInputArea({
         onSelect: (replace) => replace(`@${displayName} `),
       };
     });
-    const artifactItems: AutocompleteItem[] = artifacts.map((a) => ({
-      id: `mention-artifact-${a.id}`,
-      label: a.title || a.id,
-      description: `${a.kind} · ${t.artifacts}`,
-      icon: <FileText className="size-4" aria-hidden="true" />,
-      onSelect: (replace) => replace(`@${a.title || a.id} `),
-    }));
+    const artifactItems: AutocompleteItem[] = workspaceAvailable
+      ? artifacts.map((a) => ({
+          id: `mention-artifact-${a.id}`,
+          label: a.title || a.id,
+          description: `${a.kind} · ${t.artifacts}`,
+          icon: <FileText className="size-4" aria-hidden="true" />,
+          onSelect: (replace) => replace(`@${a.title || a.id} `),
+        }))
+      : [];
     return [uploadItem, ...botItems, ...pluginItems, ...artifactItems].filter((item) =>
       matches(item.label, item.description),
     );
   }, [
     open, trigger, t, composerModel, composerEffort, activeSoulId, contributions,
-    souls, plugins, artifacts, fileInputRef, setSettings, setComposerEffort, toast,
+    souls, plugins, artifacts, workspaceAvailable, fileInputRef, setSettings, setComposerEffort, toast,
     createSession, setDrawer, setArtifactOpen, setSetupWizardOpen, setActivePluginPanel,
   ]);
 
@@ -655,9 +663,11 @@ export function Chat() {
   const setMobileSidebarOpen = useStore((s) => s.setMobileSidebarOpen);
   const gatewayOnline = useStore((s) => s.status?.gateway_online);
   const plugins = useStore((s) => s.plugins);
+  const workspaceArtifactsEnabled = useStore((s) => s.workspaceArtifactsEnabled);
   const setArtifactOpen = useStore((s) => s.setArtifactOpen);
   const artifactOpen = useStore((s) => s.artifactOpen);
   const contributions = useStore((s) => s.contributions);
+  const workspaceAvailable = workspaceSurfaceAvailable(plugins, contributions, workspaceArtifactsEnabled);
   const setActivePluginPanel = useStore((s) => s.setActivePluginPanel);
   const activePlace = useStore((s) => s.activePlace);
   const sessionsBySoul = useStore((s) => s.sessionsBySoul);
@@ -894,7 +904,7 @@ export function Chat() {
                       {panel.plugin_name ? <span className="shrink-0 text-[10px] text-mutedfg">{panel.plugin_name}</span> : null}
                     </button>
                   ))}
-                  {workspaceSurfaceAvailable(plugins, contributions) ? (
+                  {workspaceAvailable ? (
                     <button
                       type="button"
                       role="menuitem"
@@ -909,7 +919,7 @@ export function Chat() {
                       <span className="shrink-0 text-[10px] text-mutedfg">Workspace</span>
                     </button>
                   ) : null}
-                  {(contributions?.right_panels ?? []).length === 0 && !workspaceSurfaceAvailable(plugins, contributions) ? (
+                  {(contributions?.right_panels ?? []).length === 0 && !workspaceAvailable ? (
                     <p className="px-2 py-1.5 text-xs text-mutedfg">{t.noResults}</p>
                   ) : null}
                 </div>

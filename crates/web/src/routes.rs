@@ -17,8 +17,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Router, extract::Request};
 use futures_util::StreamExt;
-use monoharness_gateway::{AdminError, GatewayOwner};
-use monoharness_protocol::ModalitySlot;
+use monoharness_gateway::{AdminError, ERR_CAPABILITY_UNAVAILABLE, GatewayOwner};
+use monoharness_protocol::{ModalitySlot, Receipt, ReceiptOutcome};
 use serde_json::{Value, json};
 
 use crate::AppState;
@@ -83,31 +83,43 @@ fn default_soul_id(owner: &GatewayOwner) -> String {
         .unwrap_or_else(|| DEFAULT_SOUL_ID.to_owned())
 }
 
-/// Setup is needed when the current provider is not keyless and holds no key.
-pub fn needs_setup(owner: &GatewayOwner) -> bool {
-    let Ok(list) = owner.providers_list() else {
-        return true;
-    };
+fn provider_has_credentials(provider: &Value) -> bool {
+    provider.get("key_set").and_then(Value::as_bool) == Some(true)
+        || provider.get("logged_in").and_then(Value::as_bool) == Some(true)
+}
+
+fn provider_is_ready(provider: &Value) -> bool {
+    provider.get("keyless").and_then(Value::as_bool) == Some(true)
+        || provider_has_credentials(provider)
+}
+
+/// Pure setup-readiness check from a `providers.list` payload (single source of
+/// truth for `/api/status`, `/api/setup/status`, chat gating, and `/api/doctor`).
+#[must_use]
+pub fn needs_setup_from_providers_list(list: &Value) -> bool {
     let current = list
         .get("current")
         .and_then(|c| c.get("provider"))
-        .and_then(Value::as_str);
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
     let Some(providers) = list.get("providers").and_then(Value::as_array) else {
         return true;
     };
     match current {
-        None => !providers
-            .iter()
-            .any(|p| p.get("key_set").and_then(Value::as_bool) == Some(true)),
-        Some(cur) => providers
+        None => !providers.iter().any(provider_has_credentials),
+        Some(cur) => !providers
             .iter()
             .find(|p| p.get("id").and_then(Value::as_str) == Some(cur))
-            .is_some_and(|p| {
-                p.get("keyless").and_then(Value::as_bool) != Some(true)
-                    && p.get("key_set").and_then(Value::as_bool) != Some(true)
-                    && p.get("logged_in").and_then(Value::as_bool) != Some(true)
-            }),
+            .is_some_and(provider_is_ready),
     }
+}
+
+/// Setup is needed when the current provider is not keyless and holds no key.
+pub fn needs_setup(owner: &GatewayOwner) -> bool {
+    owner
+        .providers_list()
+        .ok()
+        .is_none_or(|list| needs_setup_from_providers_list(&list))
 }
 
 async fn all_events(owner: &GatewayOwner) -> Result<Vec<Value>, AdminError> {
@@ -194,17 +206,27 @@ fn caller_session(headers: &HeaderMap, state: &AppState) -> Option<(String, Stri
     Some((id.to_owned(), csrf))
 }
 
-fn issue_auth_response(state: &AppState, username: &str) -> Response {
-    let (session_id, csrf_token) = state.auth.issue_session();
+fn auth_session_response(username: &str, session_id: &str, csrf_token: &str) -> Response {
     let mut resp = ok_json(json!({
         "authenticated": true,
         "username": username,
         "csrf_token": csrf_token,
     }));
-    if let Ok(v) = HeaderValue::from_str(&crate::auth::AuthState::cookie_value_for(&session_id)) {
+    if let Ok(v) = HeaderValue::from_str(&crate::auth::AuthState::cookie_value_for(session_id)) {
         resp.headers_mut().insert(header::SET_COOKIE, v);
     }
     resp
+}
+
+fn auth_error_response(err: AuthError) -> Response {
+    match err {
+        AuthError::AlreadyRegistered => err_json(StatusCode::CONFLICT, "already_registered"),
+        AuthError::InvalidUsername => err_json(StatusCode::BAD_REQUEST, "invalid_username"),
+        AuthError::InvalidPassword => err_json(StatusCode::BAD_REQUEST, "invalid_password"),
+        AuthError::RateLimited => err_json(StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+        AuthError::BadCredentials => err_json(StatusCode::UNAUTHORIZED, "invalid_credentials"),
+        AuthError::Io(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
 }
 
 /// `GET /api/auth/state`: registration + authentication probe for the SPA
@@ -220,51 +242,83 @@ pub async fn auth_state_handler(State(s): State<AppState>, headers: HeaderMap) -
     }))
 }
 
+fn extract_credentials(body: &Value) -> Result<(String, String), (StatusCode, &'static str)> {
+    let Some(username) = body
+        .get("username")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
+    else {
+        return Err((StatusCode::BAD_REQUEST, "missing_username"));
+    };
+    let Some(password) = body
+        .get("password")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
+    else {
+        return Err((StatusCode::BAD_REQUEST, "missing_password"));
+    };
+    Ok((username, password))
+}
+
 /// `POST /api/auth/register`: first-visit owner registration (409 once taken).
 pub async fn auth_register_handler(State(s): State<AppState>, Json(body): Json<Value>) -> Response {
-    let Some(username) = body.get("username").and_then(Value::as_str) else {
-        return err_json(StatusCode::BAD_REQUEST, "missing_username");
+    let (username, password) = match extract_credentials(&body) {
+        Ok(pair) => pair,
+        Err((status, msg)) => return err_json(status, msg),
     };
-    let Some(password) = body.get("password").and_then(Value::as_str) else {
-        return err_json(StatusCode::BAD_REQUEST, "missing_password");
-    };
-    match s.owner_auth.register(username, password) {
-        Ok(creds) => issue_auth_response(&s, &creds.username),
-        Err(AuthError::AlreadyRegistered) => err_json(StatusCode::CONFLICT, "already_registered"),
-        Err(AuthError::InvalidUsername) => err_json(StatusCode::BAD_REQUEST, "invalid_username"),
-        Err(AuthError::InvalidPassword) => err_json(StatusCode::BAD_REQUEST, "invalid_password"),
-        Err(AuthError::RateLimited) => err_json(StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
-        Err(AuthError::BadCredentials) => err_json(StatusCode::UNAUTHORIZED, "invalid_credentials"),
-        Err(AuthError::Io(e)) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    let owner_auth = Arc::clone(&s.owner_auth);
+    let auth = Arc::clone(&s.auth);
+    let outcome = tokio::task::spawn_blocking(move || {
+        let creds = owner_auth.register(&username, &password)?;
+        let (session_id, csrf_token) = auth.try_issue_session()?;
+        Ok::<_, AuthError>((creds.username, session_id, csrf_token))
+    })
+    .await;
+    match outcome {
+        Ok(Ok((username, session_id, csrf_token))) => {
+            auth_session_response(&username, &session_id, &csrf_token)
+        }
+        Ok(Err(err)) => auth_error_response(err),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     }
 }
 
 /// `POST /api/auth/login`: constant-time credential check, rate limited.
 pub async fn auth_login_handler(State(s): State<AppState>, Json(body): Json<Value>) -> Response {
-    let Some(username) = body.get("username").and_then(Value::as_str) else {
-        return err_json(StatusCode::BAD_REQUEST, "missing_username");
-    };
-    let Some(password) = body.get("password").and_then(Value::as_str) else {
-        return err_json(StatusCode::BAD_REQUEST, "missing_password");
+    let (username, password) = match extract_credentials(&body) {
+        Ok(pair) => pair,
+        Err((status, msg)) => return err_json(status, msg),
     };
     if s.owner_auth.rate_limited() {
         return err_json(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
-    match s.owner_auth.verify(username, password) {
-        Ok(()) => issue_auth_response(&s, username.trim()),
-        Err(AuthError::RateLimited) => err_json(StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
-        Err(AuthError::BadCredentials) => err_json(StatusCode::UNAUTHORIZED, "invalid_credentials"),
-        Err(AuthError::AlreadyRegistered) => err_json(StatusCode::CONFLICT, "already_registered"),
-        Err(AuthError::InvalidUsername) => err_json(StatusCode::BAD_REQUEST, "invalid_username"),
-        Err(AuthError::InvalidPassword) => err_json(StatusCode::BAD_REQUEST, "invalid_password"),
-        Err(AuthError::Io(e)) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    let owner_auth = Arc::clone(&s.owner_auth);
+    let auth = Arc::clone(&s.auth);
+    let trimmed = username.trim().to_owned();
+    let outcome = tokio::task::spawn_blocking(move || {
+        owner_auth.verify(&username, &password)?;
+        let (session_id, csrf_token) = auth.try_issue_session()?;
+        Ok::<_, AuthError>((trimmed, session_id, csrf_token))
+    })
+    .await;
+    match outcome {
+        Ok(Ok((username, session_id, csrf_token))) => {
+            auth_session_response(&username, &session_id, &csrf_token)
+        }
+        Ok(Err(err)) => auth_error_response(err),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     }
 }
 
 /// `POST /api/auth/logout`: revokes the caller's session and clears the cookie.
 pub async fn auth_logout_handler(State(s): State<AppState>, headers: HeaderMap) -> Response {
     if let Some((session_id, _)) = caller_session(&headers, &s) {
-        s.auth.revoke_session(&session_id);
+        let auth = Arc::clone(&s.auth);
+        match tokio::task::spawn_blocking(move || auth.try_revoke_session(&session_id)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return auth_error_response(e),
+            Err(e) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        }
     }
     let mut resp = ok_json(json!({ "ok": true }));
     if let Ok(v) = HeaderValue::from_str(&crate::auth::AuthState::clear_cookie_value()) {
@@ -312,6 +366,23 @@ pub fn public_auth_router(state: AppState) -> Router<AppState> {
 
 // ---------------------------------------------------------------- status / setup
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReadinessStatus {
+    owner_registered: bool,
+    provider_configured: bool,
+    needs_setup: bool,
+}
+
+fn readiness_status(state: &AppState) -> ReadinessStatus {
+    let owner_registered = state.owner_auth.is_registered();
+    let needs_setup = needs_setup(&state.owner);
+    ReadinessStatus {
+        owner_registered,
+        provider_configured: !needs_setup,
+        needs_setup,
+    }
+}
+
 pub async fn status_handler(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let pending = s.owner.approvals_pending().await.map_or(0, |v| v.len());
     let csrf_token = headers
@@ -319,19 +390,27 @@ pub async fn status_handler(State(s): State<AppState>, headers: HeaderMap) -> Re
         .and_then(|v| session_cookie(v.to_str().ok()))
         .and_then(|id| s.auth.csrf_for_session(id))
         .unwrap_or_else(|| s.auth.csrf_token().to_owned());
+    let readiness = readiness_status(&s);
     ok_json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "csrf_token": csrf_token,
-        "registered": s.owner_auth.is_registered(),
+        "registered": readiness.owner_registered,
+        "owner_registered": readiness.owner_registered,
+        "provider_configured": readiness.provider_configured,
         "default_soul_id": default_soul_id(&s.owner),
-        "needs_setup": needs_setup(&s.owner),
+        "needs_setup": readiness.needs_setup,
         "gateway_online": true,
         "pending_approvals": pending,
     }))
 }
 
 pub async fn setup_status_handler(State(s): State<AppState>) -> Response {
-    ok_json(json!({ "needs_setup": needs_setup(&s.owner) }))
+    let readiness = readiness_status(&s);
+    ok_json(json!({
+        "owner_registered": readiness.owner_registered,
+        "provider_configured": readiness.provider_configured,
+        "needs_setup": readiness.needs_setup,
+    }))
 }
 
 pub async fn setup_complete_handler(
@@ -376,7 +455,13 @@ pub async fn setup_complete_handler(
         return admin_err(&e);
     }
     let _ = s.owner.config_reload().await;
-    ok_json(json!({ "ok": true, "needs_setup": needs_setup(&s.owner) }))
+    let readiness = readiness_status(&s);
+    ok_json(json!({
+        "ok": true,
+        "owner_registered": readiness.owner_registered,
+        "provider_configured": readiness.provider_configured,
+        "needs_setup": readiness.needs_setup,
+    }))
 }
 
 // ---------------------------------------------------------------- souls
@@ -1433,51 +1518,148 @@ pub async fn attachment_get_handler(
 
 // ---------------------------------------------------------------- artifacts
 
-/// Whether a workspace plugin (the ALL-IS-PLUGIN owner of the artifacts
-/// surface) is currently enabled. Artifacts are a workspace capability,
-/// not a core chat primitive: the HTTP seam stays for the plugin host and
-/// legacy content, but responses are tagged with the hosting surface and
-/// whether the workspace plugin is providing it.
-fn workspace_plugin_enabled(s: &AppState) -> bool {
-    s.owner
-        .config_snapshot()
-        .effective_plugins()
-        .iter()
-        .any(|p| p.enabled && p.id.to_ascii_lowercase().contains("workspace"))
-        || s.owner
-            .supervisor()
-            .list()
-            .iter()
-            .any(|i| i.enabled && i.id.to_ascii_lowercase().contains("workspace"))
+/// Whether a live connected Waist-2 body currently advertises `artifact.list`
+/// (the Gateway-first single source of truth for workspace-owned artifacts).
+/// When the workspace plugin is off or disconnected, this is `false` and all
+/// artifact routes fail closed without falling back to `web_artifacts.json`.
+fn workspace_plugin_enabled(s: &AppState, soul: Option<&str>) -> bool {
+    s.owner.has_live_capability("artifact.list", soul)
+}
+
+fn map_workspace_artifact_receipt(
+    res: Result<Receipt, AdminError>,
+) -> Result<Value, (StatusCode, String)> {
+    let receipt = match res {
+        Ok(r) => r,
+        Err(err) if err.code == ERR_CAPABILITY_UNAVAILABLE => {
+            return Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "workspace_plugin_unavailable".to_owned(),
+            ));
+        }
+        Err(err) => return Err((StatusCode::BAD_GATEWAY, err.message)),
+    };
+    match receipt.outcome {
+        ReceiptOutcome::Done => {
+            serde_json::from_str::<Value>(receipt.detail.as_deref().unwrap_or("{}")).map_err(|_| {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    "invalid_workspace_response".to_owned(),
+                )
+            })
+        }
+        ReceiptOutcome::Refused
+        | ReceiptOutcome::Failed
+        | ReceiptOutcome::Held
+        | ReceiptOutcome::Unknown => {
+            let (status, code) = match receipt.reason_code.as_deref() {
+                Some("ERR_NOT_FOUND") => (StatusCode::NOT_FOUND, "artifact_not_found"),
+                Some("ERR_PATH_OUTSIDE_SANDBOX") => {
+                    (StatusCode::BAD_REQUEST, "path_outside_sandbox")
+                }
+                Some("ERR_INVALID_ARGS") => (StatusCode::BAD_REQUEST, "invalid_args"),
+                Some("ERR_QUOTA_EXCEEDED") => (StatusCode::INSUFFICIENT_STORAGE, "quota_exceeded"),
+                Some("ERR_FILE_TOO_LARGE") => (StatusCode::PAYLOAD_TOO_LARGE, "file_too_large"),
+                Some(other) => (StatusCode::BAD_GATEWAY, other),
+                None => (StatusCode::BAD_GATEWAY, "workspace_plugin_failed"),
+            };
+            Err((status, code.to_owned()))
+        }
+    }
 }
 
 pub async fn artifacts_list_handler(State(s): State<AppState>, Query(q): Query<Value>) -> Response {
     let soul = q.get("soul_id").and_then(Value::as_str);
-    let store = s.artifacts.lock().unwrap_or_else(|e| e.into_inner());
-    ok_json(json!({
-        "artifacts": store.list(soul),
-        "surface": "workspace",
-        "workspace_plugin_enabled": workspace_plugin_enabled(&s),
-    }))
+    let place = q.get("place").and_then(Value::as_str);
+    if !workspace_plugin_enabled(&s, soul) {
+        return ok_json(json!({
+            "artifacts": [],
+            "surface": "workspace",
+            "workspace_plugin_enabled": false,
+        }));
+    }
+    let mut payload = serde_json::Map::new();
+    if let Some(sid) = soul {
+        payload.insert("soul_id".to_owned(), json!(sid));
+    }
+    if let Some(pl) = place {
+        payload.insert("place".to_owned(), json!(pl));
+    }
+    match s
+        .owner
+        .invoke_body_capability("artifact.list", Value::Object(payload), soul)
+        .await
+    {
+        Err(err) if err.code == ERR_CAPABILITY_UNAVAILABLE => ok_json(json!({
+            "artifacts": [],
+            "surface": "workspace",
+            "workspace_plugin_enabled": false,
+        })),
+        res => match map_workspace_artifact_receipt(res) {
+            Ok(val) => {
+                let artifacts = val.get("artifacts").cloned().unwrap_or_else(|| json!([]));
+                ok_json(json!({
+                    "artifacts": artifacts,
+                    "surface": "workspace",
+                    "workspace_plugin_enabled": true,
+                }))
+            }
+            Err((status, code)) => err_json(status, &code),
+        },
+    }
 }
 
 pub async fn artifacts_create_handler(
     State(s): State<AppState>,
     Json(body): Json<Value>,
 ) -> Response {
-    let mut store = s.artifacts.lock().unwrap_or_else(|e| e.into_inner());
-    let mut created = store.create(&body);
-    if let Some(obj) = created.as_object_mut() {
-        obj.insert("surface".to_owned(), json!("workspace"));
+    let soul = body.get("soul_id").and_then(Value::as_str);
+    let mut payload = serde_json::Map::new();
+    for key in ["id", "title", "content", "mime_type", "soul_id"] {
+        if let Some(val) = body.get(key).and_then(Value::as_str) {
+            payload.insert(key.to_owned(), json!(val));
+        }
     }
-    (StatusCode::CREATED, Json(created)).into_response()
+    if let Some(kind) = body
+        .get("kind")
+        .or_else(|| body.get("type"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        payload.insert("kind".to_owned(), json!(kind));
+    }
+    if let Some(place) = body
+        .get("place")
+        .or_else(|| body.get("session_place"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        payload.insert("place".to_owned(), json!(place));
+    }
+    let res = s
+        .owner
+        .invoke_body_capability("artifact.write", Value::Object(payload), soul)
+        .await;
+    match map_workspace_artifact_receipt(res) {
+        Ok(mut created) => {
+            if let Some(obj) = created.as_object_mut() {
+                obj.entry("surface".to_owned())
+                    .or_insert_with(|| json!("workspace"));
+            }
+            (StatusCode::CREATED, Json(created)).into_response()
+        }
+        Err((status, code)) => err_json(status, &code),
+    }
 }
 
 pub async fn artifacts_get_handler(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    let store = s.artifacts.lock().unwrap_or_else(|e| e.into_inner());
-    match store.get(&id) {
-        Some(v) => ok_json(v),
-        None => err_json(StatusCode::NOT_FOUND, "artifact_not_found"),
+    let res = s
+        .owner
+        .invoke_body_capability("artifact.get", json!({ "id": id }), None)
+        .await;
+    match map_workspace_artifact_receipt(res) {
+        Ok(v) => ok_json(v),
+        Err((status, code)) => err_json(status, &code),
     }
 }
 
@@ -1486,10 +1668,32 @@ pub async fn artifacts_version_handler(
     Path(id): Path<String>,
     Json(body): Json<Value>,
 ) -> Response {
-    let mut store = s.artifacts.lock().unwrap_or_else(|e| e.into_inner());
-    match store.add_version(&id, &body) {
-        Some(v) => ok_json(v),
-        None => err_json(StatusCode::NOT_FOUND, "artifact_not_found"),
+    let mut payload = serde_json::Map::new();
+    payload.insert("id".to_owned(), json!(id));
+    payload.insert(
+        "content".to_owned(),
+        json!(body.get("content").and_then(Value::as_str).unwrap_or("")),
+    );
+    for key in ["mime_type", "title"] {
+        if let Some(val) = body.get(key).and_then(Value::as_str) {
+            payload.insert(key.to_owned(), json!(val));
+        }
+    }
+    if let Some(kind) = body
+        .get("kind")
+        .or_else(|| body.get("type"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        payload.insert("kind".to_owned(), json!(kind));
+    }
+    let res = s
+        .owner
+        .invoke_body_capability("artifact.version", Value::Object(payload), None)
+        .await;
+    match map_workspace_artifact_receipt(res) {
+        Ok(v) => ok_json(v),
+        Err((status, code)) => err_json(status, &code),
     }
 }
 
@@ -2619,24 +2823,14 @@ pub async fn doctor_handler(State(s): State<AppState>) -> Response {
                 .and_then(|c| c.get("provider"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let configured = list
-                .get("providers")
-                .and_then(Value::as_array)
-                .is_some_and(|rows| {
-                    rows.iter().any(|p| {
-                        (current.is_empty() || p.get("id").and_then(Value::as_str) == Some(current))
-                            && (p.get("keyless").and_then(Value::as_bool) == Some(true)
-                                || p.get("key_set").and_then(Value::as_bool) == Some(true)
-                                || p.get("logged_in").and_then(Value::as_bool) == Some(true))
-                    })
-                });
+            let configured = !needs_setup_from_providers_list(&list);
             if configured {
-                checks.push(doctor_row(
-                    "providers",
-                    "pass",
-                    format!("provider '{current}' configured"),
-                    "",
-                ));
+                let detail = if current.is_empty() {
+                    "provider credentials configured (env/secrets)".to_owned()
+                } else {
+                    format!("provider '{current}' configured")
+                };
+                checks.push(doctor_row("providers", "pass", detail, ""));
             } else {
                 checks.push(doctor_row(
                     "providers",
@@ -3143,5 +3337,75 @@ mod tests {
         let err = extract_turn_error(&events, "web:soul").expect("receipt error");
         assert_eq!(err.code, "place_not_routed");
         assert!(err.detail.contains("ERR_UNKNOWN_PLACE"));
+    }
+
+    #[test]
+    fn needs_setup_from_providers_list_recognizes_env_and_keyless_providers() {
+        // No current provider selected, no credentials anywhere -> needs setup
+        // even though keyless providers like ollama exist in the catalog.
+        let unconfigured = json!({
+            "current": { "provider": Value::Null, "model": "gpt-4o-mini" },
+            "providers": [
+                { "id": "openai", "keyless": false, "key_set": false, "logged_in": false },
+                { "id": "ollama", "keyless": true, "key_set": false, "logged_in": false }
+            ]
+        });
+        assert!(needs_setup_from_providers_list(&unconfigured));
+
+        // No current provider selected, but env-var provider key is reported -> ready.
+        let env_configured = json!({
+            "current": { "provider": Value::Null, "model": "gpt-4o-mini" },
+            "providers": [
+                { "id": "openai", "keyless": false, "key_set": true, "key_source": "env", "logged_in": true },
+                { "id": "ollama", "keyless": true, "key_set": false, "logged_in": false }
+            ]
+        });
+        assert!(!needs_setup_from_providers_list(&env_configured));
+
+        // No current provider selected, enabled keyless provider -> ready.
+        let enabled_keyless = json!({
+            "current": { "provider": Value::Null, "model": "llama3" },
+            "providers": [
+                { "id": "openai", "keyless": false, "key_set": false, "logged_in": false },
+                { "id": "ollama", "keyless": true, "key_set": false, "logged_in": true }
+            ]
+        });
+        assert!(!needs_setup_from_providers_list(&enabled_keyless));
+
+        // Current provider is openai with env key -> ready.
+        let current_env = json!({
+            "current": { "provider": "openai", "model": "gpt-4o" },
+            "providers": [
+                { "id": "openai", "keyless": false, "key_set": true, "key_source": "env", "logged_in": true }
+            ]
+        });
+        assert!(!needs_setup_from_providers_list(&current_env));
+
+        // Current provider is openai without key -> needs setup.
+        let current_missing_key = json!({
+            "current": { "provider": "openai", "model": "gpt-4o" },
+            "providers": [
+                { "id": "openai", "keyless": false, "key_set": false, "logged_in": false }
+            ]
+        });
+        assert!(needs_setup_from_providers_list(&current_missing_key));
+
+        // Current provider is keyless ollama -> ready.
+        let current_keyless = json!({
+            "current": { "provider": "ollama", "model": "alpha" },
+            "providers": [
+                { "id": "ollama", "keyless": true, "key_set": false, "logged_in": false }
+            ]
+        });
+        assert!(!needs_setup_from_providers_list(&current_keyless));
+
+        // Unknown current provider id -> needs setup.
+        let current_unknown = json!({
+            "current": { "provider": "missing-provider", "model": "m" },
+            "providers": [
+                { "id": "openai", "keyless": false, "key_set": true, "logged_in": true }
+            ]
+        });
+        assert!(needs_setup_from_providers_list(&current_unknown));
     }
 }

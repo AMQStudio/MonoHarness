@@ -40,6 +40,8 @@ pub const ERR_METHOD_NOT_FOUND: i32 = -32601;
 pub const ERR_INVALID_PARAMS: i32 = -32602;
 /// Server-side failure while executing a valid request.
 pub const ERR_SERVER: i32 = -32000;
+/// Requested live Waist-2 body capability is not advertised by any connected body.
+pub const ERR_CAPABILITY_UNAVAILABLE: i32 = -32004;
 
 /// Error returned by owner / admin methods (maps to a JSON-RPC error object).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1298,6 +1300,44 @@ impl GatewayOwner {
     #[must_use]
     pub fn runlog(&self) -> &RunLog {
         &self.runlog
+    }
+
+    /// Returns `true` if any currently connected Waist-2 body advertises `capability_id`
+    /// (matching `soul_id` or gateway-level). Returns `false` when the plugin is off or
+    /// disconnected — the capability does not exist.
+    #[must_use]
+    pub fn has_live_capability(&self, capability_id: &str, soul_id: Option<&str>) -> bool {
+        self.handle
+            .router()
+            .has_live_capability(capability_id, soul_id)
+    }
+
+    /// Invokes a live Waist-2 body capability via `action/execute` with `owner_actor` in
+    /// `audience`, awaiting the settled [`monoharness_protocol::Receipt`] under a bounded
+    /// timeout. Fails closed with [`ERR_CAPABILITY_UNAVAILABLE`] (`-32004`) when no
+    /// connected body advertises `capability_id`.
+    pub async fn invoke_body_capability(
+        &self,
+        capability_id: &str,
+        payload: Value,
+        soul_id: Option<&str>,
+    ) -> Result<monoharness_protocol::Receipt, AdminError> {
+        let audience = Audience::new([self.owner_actor.clone()]);
+        match self
+            .handle
+            .router()
+            .invoke_capability(capability_id, payload, audience, soul_id)
+            .await
+        {
+            Ok(Some(receipt)) => Ok(receipt),
+            Ok(None) => Err(AdminError::new(
+                ERR_CAPABILITY_UNAVAILABLE,
+                "capability_unavailable",
+            )),
+            Err(err) => Err(AdminError::server(format!(
+                "capability '{capability_id}' invocation failed: {err}"
+            ))),
+        }
     }
 
     /// Synchronously registers an in-process NDJSON Waist-2 body whose

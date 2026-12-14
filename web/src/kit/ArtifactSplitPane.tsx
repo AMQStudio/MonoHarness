@@ -41,7 +41,7 @@ export function ArtifactSplitPane() {
   const api = useMonoApi();
   const artifact = useStore((s) => s.selectedArtifact);
   const artifacts = useStore((s) => s.artifacts);
-  const open = useStore((s) => s.artifactOpen);
+  const open = useStore((s) => s.artifactOpen && s.workspaceArtifactsEnabled !== false);
   const setOpen = useStore((s) => s.setArtifactOpen);
   const openArtifact = useStore((s) => s.openArtifact);
   const loadArtifacts = useStore((s) => s.loadArtifacts);

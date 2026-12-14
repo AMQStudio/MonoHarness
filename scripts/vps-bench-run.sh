@@ -18,6 +18,9 @@ MODEL="${MODEL:-meta/muse-ember-1.1:free}"
 MAX_RETRIES="${MAX_RETRIES:-8}"
 
 export PATH="$HOME/.local/bin:$HOME/.local/node24/bin:$REPO_DIR/lab/adapters/.venv/bin:$PATH"
+if [[ -x "$HOME/.local/bin/cvc5" ]]; then
+  export CVC5="${CVC5:-$HOME/.local/bin/cvc5}"
+fi
 cd "$REPO_DIR"
 
 if [[ -f .env ]]; then
@@ -37,18 +40,30 @@ if [[ ! -x "$LAB_BIN" ]]; then
 fi
 
 mkdir -p "$OUT_ROOT"
+date +%s > "$OUT_ROOT/.started_at"
 echo "=== MonoHarness v0.1.0 VPS Benchmark Suite ==="
 echo "OUT_ROOT=$OUT_ROOT"
 echo "LAB_BIN=$LAB_BIN"
 echo "PROFILE=$PROFILE"
 
+# Start live status dashboard updater (writes $OUT_ROOT/live-status.log every 15s)
+python3 scripts/vps-bench-status.py --out-root "$OUT_ROOT" --out-file "$OUT_ROOT/live-status.log" --watch 15 &
+PID_STATUS=$!
+cleanup() {
+  kill "$PID_STATUS" 2>/dev/null || true
+  python3 scripts/vps-bench-status.py --out-root "$OUT_ROOT" --out-file "$OUT_ROOT/live-status.log" 2>/dev/null || true
+}
+trap cleanup EXIT
+
 echo "=== [Phase 0] Adapter check & $0 offline engineering-bench ==="
-"$LAB_BIN" adapter-check --json | tee "$OUT_ROOT/adapter-check.json" || true
-"$LAB_BIN" engineering-bench --out-dir "$OUT_ROOT/engineering-bench" --json | tee "$OUT_ROOT/engineering-bench.json"
+for adapter in openclaw moltis hermes_agent mem0 langgraph_langmem stateless_react; do
+  "$LAB_BIN" adapter-check --adapter "$adapter" --model "$MODEL" --proxy-url "http://127.0.0.1:18080/v1" --json | tee "$OUT_ROOT/adapter-check-${adapter}.json" || true
+done
+"$LAB_BIN" engineering-bench --output "$OUT_ROOT/engineering-bench.json" --json | tee "$OUT_ROOT/engineering-bench-stdout.json"
 
 echo "=== [Phase 1] Core harness 100% full (CompactBench, AgentDojo, PM-Bench, When2Speak, ProactiveBench) ==="
 "$LAB_BIN" benchmark \
-  --suite smoke-e2e \
+  --suite in_tree_only \
   --live \
   --stage full \
   --profile "$PROFILE" \
@@ -66,7 +81,7 @@ echo "=== [Phase 1] Core harness 100% full (CompactBench, AgentDojo, PM-Bench, W
 echo "=== [Phase 2] Multi-arm Memory: LoCoMo (100% full) + LongMemEval_S (20% screening) ==="
 # Run max 2 arms concurrently to stay well under 8 GB RAM and OpenRouter free rate limits
 "$LAB_BIN" benchmark \
-  --suite smoke-e2e \
+  --suite in_tree_only \
   --live \
   --stage full \
   --profile "$PROFILE" \
@@ -80,7 +95,7 @@ echo "=== [Phase 2] Multi-arm Memory: LoCoMo (100% full) + LongMemEval_S (20% sc
 PID_LOCOMO=$!
 
 "$LAB_BIN" benchmark \
-  --suite smoke-e2e \
+  --suite in_tree_only \
   --live \
   --stage screening \
   --profile "$PROFILE" \
@@ -118,3 +133,5 @@ else
 fi
 
 echo "=== ALL VPS BENCHMARK PHASES COMPLETE: $OUT_ROOT ==="
+python3 scripts/vps-bench-status.py --out-root "$OUT_ROOT" --out-file "$OUT_ROOT/live-status.log"
+cat "$OUT_ROOT/live-status.log"

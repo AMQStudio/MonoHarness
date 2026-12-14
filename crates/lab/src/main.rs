@@ -1106,7 +1106,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
             cfg.user_agent = Some(lab_ua.clone());
             cfg.max_retries = 5;
             cfg.compat_fallback_on_400 = true;
-            cfg.default_timeout_ms = 300_000;
+            cfg.default_timeout_ms = 90_000;
             Some(OpenAiModelProvider::new(cfg)?)
         } else {
             None
@@ -1132,7 +1132,7 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
             cfg.user_agent = Some(lab_ua);
             cfg.max_retries = 5;
             cfg.compat_fallback_on_400 = true;
-            cfg.default_timeout_ms = 300_000;
+            cfg.default_timeout_ms = 90_000;
             Some(OpenAiModelProvider::new(cfg)?)
         } else {
             None
@@ -1200,7 +1200,13 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
             let model_dir = embed_source_path
                 .clone()
                 .unwrap_or_else(|| datasets_dir.join(&emb_entry.relative_dir));
-            let ws_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let ws_root = std::env::current_dir()
+                .ok()
+                .filter(|d| {
+                    d.join("lab/adapters/eval_helpers/embeddinggemma2_sidecar.py")
+                        .is_file()
+                })
+                .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."));
             let script = ws_root.join("lab/adapters/eval_helpers/embeddinggemma2_sidecar.py");
             let sidecar = LocalEmbedSidecar::start(&script, &model_dir, &ws_root)?;
             embedder_backend = Some(format!(
@@ -2415,7 +2421,13 @@ fn apply_run_profile_to_openai_config(
 }
 
 fn run_smoke_id_cmd(args: &[String]) -> Result<ExitCode, String> {
-    let ws_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let ws_root = std::env::current_dir()
+        .ok()
+        .filter(|d| {
+            d.join("lab/adapters/eval_helpers/embeddinggemma2_sidecar.py")
+                .is_file()
+        })
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."));
     let mut out_dir = PathBuf::from(datasets::DEFAULT_RUNS_ROOT).join("smoke-id");
     let mut embed_endpoint: Option<String> = None;
     let mut embed_source_path: Option<PathBuf> = None;

@@ -6,6 +6,10 @@
 //! atomic temp+rename) as a salted PBKDF2-HMAC-SHA256 hash — plaintext
 //! passwords are never stored or logged. Failed logins are rate limited
 //! in memory (10 per minute per process).
+//!
+//! Authenticated web sessions persist in `<data_dir>/web_auth_sessions.json`
+//! (mode `0600`, atomic temp+rename) storing SHA-256 hashes of session
+//! tokens, their bound CSRF tokens, and creation/expiration timestamps.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Write as _;
@@ -17,64 +21,309 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use sha2::Digest as _;
 use sha2::Sha256;
 
-/// Cookie carrying the per-boot session id.
+/// Cookie carrying the session id.
 pub const SESSION_COOKIE: &str = "mono_session";
 /// Header mutating `/api/*` requests must present with the CSRF token.
 pub const CSRF_HEADER: &str = "x-mono-csrf";
+/// Default lifetime for persisted owner web sessions (30 days in seconds).
+pub const SESSION_TTL_SECS: u64 = 30 * 24 * 60 * 60;
+/// Default lifetime for persisted owner web sessions in milliseconds.
+pub const SESSION_TTL_MS: u64 = SESSION_TTL_SECS * 1000;
+/// Maximum number of persisted sessions retained on disk.
+pub const MAX_PERSISTED_SESSIONS: usize = 32;
+const SESSIONS_FILE_VERSION: u32 = 1;
 
-/// Per-boot secrets generated at server startup (never persisted).
-/// Holds every live session (`session_id -> csrf_token`): the boot session
-/// (CLI-opened browser) plus any session issued by register/login.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct PersistedSession {
+    token_hash_hex: String,
+    csrf_token: String,
+    created_at_ms: u64,
+    expires_at_ms: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct PersistedSessionStore {
+    version: u32,
+    sessions: Vec<PersistedSession>,
+}
+
+#[derive(Debug, Clone)]
+struct SessionEntry {
+    csrf_token: String,
+    created_at_ms: u64,
+    expires_at_ms: u64,
+    persisted: bool,
+}
+
+#[derive(Debug)]
+struct SessionStore {
+    path: Option<PathBuf>,
+    entries: BTreeMap<String, SessionEntry>,
+}
+
+/// Auth secrets + live sessions (`sha256(session_id) -> SessionEntry`):
+/// the per-boot session (CLI-opened browser) plus any session issued by
+/// register/login (persisted to `<data_dir>/web_auth_sessions.json` when bound).
 #[derive(Debug)]
 pub struct AuthState {
     boot_token: String,
     session_id: String,
     csrf_token: String,
-    sessions: Mutex<BTreeMap<String, String>>,
+    sessions: Mutex<SessionStore>,
     port: Arc<AtomicU16>,
 }
 
 impl AuthState {
-    /// Generates fresh 256-bit boot token, session id, and CSRF token.
+    /// `<data_dir>/web_auth_sessions.json`.
+    #[must_use]
+    pub fn sessions_path(data_dir: &Path) -> PathBuf {
+        data_dir.join("web_auth_sessions.json")
+    }
+
+    /// Generates fresh 256-bit boot token, session id, and CSRF token (in-memory
+    /// until bound to a data directory via [`AuthState::bind_data_dir`]).
     pub fn generate(port: u16) -> Self {
         let session_id = random_hex_32();
         let csrf_token = random_hex_32();
-        let mut sessions = BTreeMap::new();
-        sessions.insert(session_id.clone(), csrf_token.clone());
+        let now = now_epoch_ms_u64();
+        let mut entries = BTreeMap::new();
+        entries.insert(
+            hash_session_token(&session_id),
+            SessionEntry {
+                csrf_token: csrf_token.clone(),
+                created_at_ms: now,
+                expires_at_ms: now.saturating_add(SESSION_TTL_MS),
+                persisted: false,
+            },
+        );
         Self {
             boot_token: random_hex_32(),
             session_id,
             csrf_token,
-            sessions: Mutex::new(sessions),
+            sessions: Mutex::new(SessionStore {
+                path: None,
+                entries,
+            }),
             port: Arc::new(AtomicU16::new(port)),
         }
     }
 
-    /// Issues a fresh authenticated session and returns `(session_id, csrf_token)`.
-    pub fn issue_session(&self) -> (String, String) {
+    /// Creates auth state bound to `<data_dir>/web_auth_sessions.json` and
+    /// loads any unexpired persisted sessions from disk.
+    pub fn load_or_init(data_dir: &Path) -> Self {
+        let state = Self::generate(0);
+        if let Err(e) = state.bind_data_dir(data_dir) {
+            eprintln!("web auth: failed to load persisted sessions: {e}");
+        }
+        state
+    }
+
+    /// Binds this `AuthState` to `<data_dir>/web_auth_sessions.json` and loads
+    /// any unexpired persisted sessions. Idempotent once bound to the same dir.
+    pub fn bind_data_dir(&self, data_dir: &Path) -> Result<(), AuthError> {
+        let path = Self::sessions_path(data_dir);
+        let mut store = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        if store.path.as_ref() == Some(&path) {
+            return Ok(());
+        }
+        store.path = Some(path.clone());
+        let (loaded, mut dirty) = load_persisted_sessions(&path, now_epoch_ms_u64());
+        if store.entries.values().any(|entry| entry.persisted) {
+            dirty = true;
+        }
+        for session in loaded {
+            store
+                .entries
+                .entry(session.token_hash_hex)
+                .or_insert(SessionEntry {
+                    csrf_token: session.csrf_token,
+                    created_at_ms: session.created_at_ms,
+                    expires_at_ms: session.expires_at_ms,
+                    persisted: true,
+                });
+        }
+        if Self::trim_persisted_locked(&mut store.entries) {
+            dirty = true;
+        }
+        if dirty {
+            Self::write_persisted_locked(&path, &store.entries)?;
+        }
+        Ok(())
+    }
+
+    fn trim_persisted_locked(entries: &mut BTreeMap<String, SessionEntry>) -> bool {
+        let mut persisted: Vec<(u64, String)> = entries
+            .iter()
+            .filter(|(_, v)| v.persisted)
+            .map(|(k, v)| (v.created_at_ms, k.clone()))
+            .collect();
+        if persisted.len() <= MAX_PERSISTED_SESSIONS {
+            return false;
+        }
+        persisted.sort();
+        let excess = persisted.len() - MAX_PERSISTED_SESSIONS;
+        for (_, key) in persisted.into_iter().take(excess) {
+            entries.remove(&key);
+        }
+        true
+    }
+
+    fn write_persisted_locked(
+        path: &Path,
+        entries: &BTreeMap<String, SessionEntry>,
+    ) -> Result<(), AuthError> {
+        let mut sessions: Vec<PersistedSession> = entries
+            .iter()
+            .filter(|(_, v)| v.persisted)
+            .map(|(token_hash_hex, v)| PersistedSession {
+                token_hash_hex: token_hash_hex.clone(),
+                csrf_token: v.csrf_token.clone(),
+                created_at_ms: v.created_at_ms,
+                expires_at_ms: v.expires_at_ms,
+            })
+            .collect();
+        sessions.sort_by_key(|s| (s.created_at_ms, s.token_hash_hex.clone()));
+        let payload = PersistedSessionStore {
+            version: SESSIONS_FILE_VERSION,
+            sessions,
+        };
+        save_json_atomic(path, "web_auth_sessions", &payload)
+    }
+
+    fn persist_locked(store: &mut SessionStore) -> Result<(), AuthError> {
+        let now = now_epoch_ms_u64();
+        store.entries.retain(|_, v| v.expires_at_ms > now);
+        Self::trim_persisted_locked(&mut store.entries);
+        let Some(path) = store.path.as_ref() else {
+            return Ok(());
+        };
+        Self::write_persisted_locked(path, &store.entries)
+    }
+
+    fn try_issue_session_with_ttl(&self, ttl_ms: u64) -> Result<(String, String), AuthError> {
         let session_id = random_hex_32();
         let csrf_token = random_hex_32();
-        self.sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(session_id.clone(), csrf_token.clone());
-        (session_id, csrf_token)
+        let now = now_epoch_ms_u64();
+        let expires_at_ms = now.saturating_add(ttl_ms);
+        let hash = hash_session_token(&session_id);
+        let mut store = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        store.entries.insert(
+            hash.clone(),
+            SessionEntry {
+                csrf_token: csrf_token.clone(),
+                created_at_ms: now,
+                expires_at_ms,
+                persisted: true,
+            },
+        );
+        if let Err(e) = Self::persist_locked(&mut store) {
+            store.entries.remove(&hash);
+            return Err(e);
+        }
+        Ok((session_id, csrf_token))
+    }
+
+    /// Issues and persists a fresh authenticated session, returning `(session_id, csrf_token)`.
+    pub fn try_issue_session(&self) -> Result<(String, String), AuthError> {
+        self.try_issue_session_with_ttl(SESSION_TTL_MS)
+    }
+
+    /// Issues a fresh authenticated session and returns `(session_id, csrf_token)`.
+    pub fn issue_session(&self) -> (String, String) {
+        match self.try_issue_session() {
+            Ok(pair) => pair,
+            Err(e) => {
+                eprintln!("web auth: failed to persist session: {e}");
+                let session_id = random_hex_32();
+                let csrf_token = random_hex_32();
+                let now = now_epoch_ms_u64();
+                let mut store = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+                store.entries.insert(
+                    hash_session_token(&session_id),
+                    SessionEntry {
+                        csrf_token: csrf_token.clone(),
+                        created_at_ms: now,
+                        expires_at_ms: now.saturating_add(SESSION_TTL_MS),
+                        persisted: false,
+                    },
+                );
+                (session_id, csrf_token)
+            }
+        }
+    }
+
+    /// Persists the boot session when still active (e.g. on `/auth/boot`), or
+    /// issues and persists a fresh session if the boot session was revoked/expired.
+    pub fn persist_boot_session(&self) -> Result<String, AuthError> {
+        let boot_hash = hash_session_token(&self.session_id);
+        let now = now_epoch_ms_u64();
+        {
+            let mut store = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            let found_key = store
+                .entries
+                .iter()
+                .find(|(k, v)| ct_eq(k, &boot_hash) && v.expires_at_ms > now)
+                .map(|(k, _)| k.clone());
+            if let Some(key) = found_key {
+                let was_persisted = store.entries.get(&key).is_some_and(|v| v.persisted);
+                if !was_persisted {
+                    if let Some(entry) = store.entries.get_mut(&key) {
+                        entry.persisted = true;
+                    }
+                    if let Err(e) = Self::persist_locked(&mut store) {
+                        if let Some(entry) = store.entries.get_mut(&key) {
+                            entry.persisted = false;
+                        }
+                        return Err(e);
+                    }
+                }
+                return Ok(self.session_id.clone());
+            }
+        }
+        let (sid, _) = self.try_issue_session()?;
+        Ok(sid)
+    }
+
+    /// Revokes one session (logout) and removes it from persisted storage;
+    /// unknown ids are a no-op.
+    pub fn try_revoke_session(&self, session_id: &str) -> Result<(), AuthError> {
+        if session_id.is_empty() {
+            return Ok(());
+        }
+        let target_hash = hash_session_token(session_id);
+        let mut store = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let before = store.entries.len();
+        store.entries.retain(|k, _| !ct_eq(k, &target_hash));
+        if store.entries.len() != before {
+            Self::persist_locked(&mut store)?;
+        }
+        Ok(())
     }
 
     /// Revokes one session (logout); unknown ids are a no-op.
     pub fn revoke_session(&self, session_id: &str) {
-        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        sessions.retain(|k, _| !ct_eq(k, session_id));
+        if let Err(e) = self.try_revoke_session(session_id) {
+            eprintln!("web auth: failed to revoke persisted session: {e}");
+        }
     }
 
-    /// The CSRF token bound to `session_id`, when that session is live.
+    /// The CSRF token bound to `session_id`, when that session is live and unexpired.
     #[must_use]
     pub fn csrf_for_session(&self, session_id: &str) -> Option<String> {
-        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        sessions
-            .iter()
-            .find(|(k, _)| ct_eq(k, session_id))
-            .map(|(_, v)| v.clone())
+        if session_id.is_empty() {
+            return None;
+        }
+        let target_hash = hash_session_token(session_id);
+        let now = now_epoch_ms_u64();
+        let mut store = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        store.entries.retain(|_, v| v.expires_at_ms > now);
+        let mut matched = None;
+        for (k, v) in &store.entries {
+            if ct_eq(k, &target_hash) {
+                matched = Some(v.csrf_token.clone());
+            }
+        }
+        matched
     }
 
     /// True when `session_id` names a live session.
@@ -86,7 +335,9 @@ impl AuthState {
     /// `Set-Cookie` value issuing `session_id`.
     #[must_use]
     pub fn cookie_value_for(session_id: &str) -> String {
-        format!("{SESSION_COOKIE}={session_id}; HttpOnly; SameSite=Strict; Path=/")
+        format!(
+            "{SESSION_COOKIE}={session_id}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_TTL_SECS}"
+        )
     }
 
     /// `Set-Cookie` value clearing the session cookie (logout).
@@ -123,11 +374,42 @@ impl AuthState {
     /// `Set-Cookie` value issued by the boot exchange.
     #[must_use]
     pub fn session_cookie_value(&self) -> String {
-        format!(
-            "{SESSION_COOKIE}={}; HttpOnly; SameSite=Strict; Path=/",
-            self.session_id
-        )
+        Self::cookie_value_for(&self.session_id)
     }
+}
+
+fn hash_session_token(session_id: &str) -> String {
+    let digest = Sha256::digest(session_id.as_bytes());
+    hex_encode(&digest)
+}
+
+fn is_valid_token_hash_hex(s: &str) -> bool {
+    s.len() == 64 && hex_decode(s).is_some()
+}
+
+fn load_persisted_sessions(path: &Path, now_ms: u64) -> (Vec<PersistedSession>, bool) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return (Vec::new(), false);
+    };
+    let Ok(parsed) = serde_json::from_str::<PersistedSessionStore>(&text) else {
+        return (Vec::new(), false);
+    };
+    if parsed.version != SESSIONS_FILE_VERSION {
+        return (Vec::new(), false);
+    }
+    let mut valid = Vec::new();
+    let mut dirty = false;
+    for session in parsed.sessions {
+        if session.expires_at_ms > now_ms
+            && is_valid_token_hash_hex(&session.token_hash_hex)
+            && !session.csrf_token.is_empty()
+        {
+            valid.push(session);
+        } else {
+            dirty = true;
+        }
+    }
+    (valid, dirty)
 }
 
 /// 32 random bytes as lowercase hex (64 chars).
@@ -361,6 +643,10 @@ fn now_epoch_ms() -> u128 {
         .map_or(0, |d| d.as_millis())
 }
 
+fn now_epoch_ms_u64() -> u64 {
+    u64::try_from(now_epoch_ms()).unwrap_or(u64::MAX)
+}
+
 /// Local owner credential store + in-memory login rate limiter.
 #[derive(Debug)]
 pub struct OwnerAuth {
@@ -499,22 +785,30 @@ impl OwnerAuth {
     }
 }
 
-/// Atomic credential write: temp file in the same directory (mode `0600`
-/// on Unix), fsync, then rename over `web_auth.json`.
-fn save_credentials_atomic(path: &Path, creds: &OwnerCredentials) -> Result<(), AuthError> {
+/// Atomic JSON write: temp file in the same directory (mode `0600` on
+/// Unix), fsync, then rename over `path`.
+fn save_json_atomic<T: serde::Serialize>(
+    path: &Path,
+    tmp_prefix: &str,
+    value: &T,
+) -> Result<(), AuthError> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent).map_err(|e| AuthError::Io(e.to_string()))?;
     let tmp = parent.join(format!(
-        ".web_auth.tmp-{}-{}",
+        ".{tmp_prefix}.tmp-{}-{}",
         std::process::id(),
         &random_hex_32()[..8]
     ));
-    let text = serde_json::to_string_pretty(creds).map_err(|e| AuthError::Io(e.to_string()))?;
+    let text = serde_json::to_string_pretty(value).map_err(|e| AuthError::Io(e.to_string()))?;
     let write_outcome = (|| -> std::io::Result<()> {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -531,6 +825,11 @@ fn save_credentials_atomic(path: &Path, creds: &OwnerCredentials) -> Result<(), 
         let _ = std::fs::remove_file(&tmp);
         AuthError::Io(e.to_string())
     })
+}
+
+/// Atomic credential write over `web_auth.json`.
+fn save_credentials_atomic(path: &Path, creds: &OwnerCredentials) -> Result<(), AuthError> {
+    save_json_atomic(path, "web_auth", creds)
 }
 
 #[cfg(test)]
@@ -662,5 +961,71 @@ mod tests {
         state.revoke_session(&sid);
         assert!(!state.has_session(&sid));
         assert!(AuthState::clear_cookie_value().contains("Max-Age=0"));
+    }
+
+    #[test]
+    fn persisted_sessions_survive_restart_and_clear_on_logout() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let first = AuthState::load_or_init(dir.path());
+        let (sid, csrf) = first.try_issue_session().expect("issue");
+
+        let sessions_path = AuthState::sessions_path(dir.path());
+        let raw = std::fs::read_to_string(&sessions_path).expect("read sessions file");
+        assert!(
+            !raw.contains(&sid),
+            "plaintext session token must not be written to disk"
+        );
+        assert!(raw.contains(&hash_session_token(&sid)));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&sessions_path)
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Simulate restart with fresh AuthState::load_or_init on same data_dir.
+        let restarted = AuthState::load_or_init(dir.path());
+        assert!(restarted.has_session(&sid));
+        assert_eq!(
+            restarted.csrf_for_session(&sid).as_deref(),
+            Some(csrf.as_str())
+        );
+
+        // Simulate restart via generate + bind_data_dir (used by server::start/build_app).
+        let rebound = AuthState::generate(4173);
+        rebound.bind_data_dir(dir.path()).expect("bind");
+        assert!(rebound.has_session(&sid));
+        assert_eq!(
+            rebound.csrf_for_session(&sid).as_deref(),
+            Some(csrf.as_str())
+        );
+
+        // Logout revokes from memory and persisted storage across future restarts.
+        rebound.try_revoke_session(&sid).expect("revoke");
+        assert!(!rebound.has_session(&sid));
+
+        let after_logout = AuthState::load_or_init(dir.path());
+        assert!(!after_logout.has_session(&sid));
+        assert_eq!(after_logout.csrf_for_session(&sid), None);
+    }
+
+    #[test]
+    fn expired_and_corrupt_persisted_sessions_are_ignored() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let first = AuthState::load_or_init(dir.path());
+        let (expired_sid, _) = first.try_issue_session_with_ttl(0).expect("issue expired");
+        assert!(!first.has_session(&expired_sid));
+
+        let restarted = AuthState::load_or_init(dir.path());
+        assert!(!restarted.has_session(&expired_sid));
+
+        // Corrupt JSON does not crash load_or_init.
+        std::fs::write(AuthState::sessions_path(dir.path()), "{not-json").expect("write corrupt");
+        let recovered = AuthState::load_or_init(dir.path());
+        assert!(recovered.has_session(recovered.session_id()));
     }
 }

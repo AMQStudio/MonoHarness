@@ -342,9 +342,181 @@ async fn models_empty_cache_refresh_and_test_warming() {
     drop(env.rt);
 }
 
+fn register_workspace_artifact_body(owner: Arc<GatewayOwner>) {
+    use monoharness_protocol::{
+        ActionExecuteParams, ActionExecuteResult, BodyDiscoverResult, BodyId,
+        CURRENT_PROTOCOL_VERSION, CapabilityDescriptor, CapabilityFlags, CapabilityId,
+        CapabilitySchemaHash, PlaceId, Receipt, ReceiptOutcome, TerminationReason,
+    };
+    use std::sync::Mutex;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    let place = PlaceId::new("workspace:default");
+    let make_cap = |id: &str| CapabilityDescriptor {
+        id: CapabilityId::new(id),
+        description: format!("Workspace {id}"),
+        places: vec![place.clone()],
+        flags: CapabilityFlags {
+            communicative: false,
+            identity_changing: false,
+            irreversible: false,
+            pin_static_core: false,
+            gateway_internal: false,
+        },
+        typical_latency_ms: 10,
+        capability_schema_hash: CapabilitySchemaHash::new(
+            "0000000000000000000000000000000000000000000000000000000000000001",
+        ),
+        sensed_effect: None,
+    };
+    let discover = BodyDiscoverResult {
+        body_id: BodyId::new("plugin-workspace"),
+        protocol_version: CURRENT_PROTOCOL_VERSION,
+        capabilities: vec![
+            make_cap("artifact.list"),
+            make_cap("artifact.get"),
+            make_cap("artifact.write"),
+            make_cap("artifact.version"),
+        ],
+        places: vec![place],
+    };
+
+    let (gw_stream, body_stream) = tokio::io::duplex(64 * 1024);
+    let (gw_read, gw_write) = tokio::io::split(gw_stream);
+    let (body_read, mut body_write) = tokio::io::split(body_stream);
+    let loop_owner = Arc::clone(&owner);
+    let store: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+
+    tokio::spawn(async move {
+        let mut lines = tokio::io::BufReader::new(body_read).lines();
+        let mut seq = 0u64;
+        while let Ok(Some(line)) = lines.next_line().await {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(req) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            let rpc_id = req.get("id").cloned();
+            let Some(method) = req.get("method").and_then(Value::as_str) else {
+                continue;
+            };
+            let params = req.get("params").cloned().unwrap_or(Value::Null);
+            let frame = if method == "action/execute" {
+                let exec: ActionExecuteParams =
+                    serde_json::from_value(params).expect("ActionExecuteParams");
+                let payload: Value =
+                    serde_json::from_slice(exec.payload.as_bytes()).unwrap_or_else(|_| json!({}));
+                let (outcome, reason_code, detail) = match exec.capability_id.as_str() {
+                    "artifact.write" => {
+                        seq += 1;
+                        let id = format!("art_{seq}");
+                        let content = payload.get("content").and_then(Value::as_str).unwrap_or("");
+                        let art = json!({
+                            "id": id,
+                            "title": payload.get("title").and_then(Value::as_str).unwrap_or("Untitled"),
+                            "kind": payload.get("kind").and_then(Value::as_str).unwrap_or("markdown"),
+                            "content": content,
+                            "mime_type": payload.get("mime_type").and_then(Value::as_str).unwrap_or("text/plain"),
+                            "created_at_ms": 1_700_000_000_000u64,
+                            "updated_at_ms": 1_700_000_000_000u64,
+                            "current_version": 1,
+                            "versions": [{ "version": 1, "content": content, "created_at_ms": 1_700_000_000_000u64 }]
+                        });
+                        store.lock().unwrap().push(art.clone());
+                        (ReceiptOutcome::Done, None, art.to_string())
+                    }
+                    "artifact.get" => {
+                        let id = payload.get("id").and_then(Value::as_str).unwrap_or("");
+                        let found = store
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .find(|a| a.get("id").and_then(Value::as_str) == Some(id))
+                            .cloned();
+                        match found {
+                            Some(art) => (ReceiptOutcome::Done, None, art.to_string()),
+                            None => (
+                                ReceiptOutcome::Failed,
+                                Some("ERR_NOT_FOUND".to_owned()),
+                                "not found".to_owned(),
+                            ),
+                        }
+                    }
+                    "artifact.version" => {
+                        let id = payload.get("id").and_then(Value::as_str).unwrap_or("");
+                        let content = payload.get("content").and_then(Value::as_str).unwrap_or("");
+                        let mut guard = store.lock().unwrap();
+                        if let Some(art) = guard
+                            .iter_mut()
+                            .find(|a| a.get("id").and_then(Value::as_str) == Some(id))
+                        {
+                            let next_v = art["current_version"].as_u64().unwrap_or(1) + 1;
+                            art["content"] = json!(content);
+                            art["current_version"] = json!(next_v);
+                            if let Some(arr) = art["versions"].as_array_mut() {
+                                arr.push(json!({
+                                    "version": next_v,
+                                    "content": content,
+                                    "created_at_ms": 1_700_000_000_001u64
+                                }));
+                            }
+                            (ReceiptOutcome::Done, None, art.to_string())
+                        } else {
+                            (
+                                ReceiptOutcome::Failed,
+                                Some("ERR_NOT_FOUND".to_owned()),
+                                "not found".to_owned(),
+                            )
+                        }
+                    }
+                    _ => {
+                        let items = store.lock().unwrap().clone();
+                        let count = items.len();
+                        (
+                            ReceiptOutcome::Done,
+                            None,
+                            json!({ "artifacts": items, "count": count }).to_string(),
+                        )
+                    }
+                };
+                let receipt = Receipt {
+                    action_id: exec.action_id,
+                    capability_id: exec.capability_id,
+                    outcome,
+                    reason_code,
+                    detail: Some(detail),
+                    termination_reason: Some(TerminationReason::Normal),
+                    progress: None,
+                    delivered_units: None,
+                    h_act: exec.h_act,
+                    timestamp_ms: loop_owner.handle().clock().now(),
+                };
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "result": serde_json::to_value(ActionExecuteResult { accepted: true, receipt: Some(receipt) }).unwrap()
+                })
+            } else {
+                json!({ "jsonrpc": "2.0", "id": rpc_id, "result": {} })
+            };
+            let mut line_out = serde_json::to_string(&frame).unwrap();
+            line_out.push('\n');
+            if body_write.write_all(line_out.as_bytes()).await.is_err() {
+                break;
+            }
+            let _ = body_write.flush().await;
+        }
+    });
+
+    owner.register_inprocess_ndjson_body(gw_read, gw_write, discover, Some("Workspace".to_owned()));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn artifact_revise_increments_version_to_v2() {
     let env = boot().await;
+    register_workspace_artifact_body(Arc::clone(&env.state.owner));
     let r = json_req(
         "POST",
         "/api/artifacts",

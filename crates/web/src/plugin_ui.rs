@@ -25,7 +25,7 @@ use monoharness_gateway::plugins::{
     PluginIconResolution, PluginManifest, PluginUiContributions, load_plugin_manifest,
     load_plugin_ui_contributions, resolve_plugin_icon_in_dir, resolve_plugin_icon_path,
 };
-use monoharness_protocol::PlaceId;
+use monoharness_protocol::{BodyId, PlaceId, ReceiptOutcome};
 use serde_json::{Value, json};
 
 use crate::AppState;
@@ -277,10 +277,21 @@ fn enabled_plugins(state: &AppState) -> Vec<(String, String)> {
 }
 
 fn plugin_known(state: &AppState, plugin_id: &str) -> Option<String> {
-    enabled_plugins(state)
+    if let Some((_, name)) = enabled_plugins(state)
         .into_iter()
         .find(|(id, _)| id == plugin_id)
-        .map(|(_, name)| name)
+    {
+        return Some(name);
+    }
+    if state
+        .owner
+        .handle()
+        .router()
+        .is_body_connected(&BodyId::new(plugin_id))
+    {
+        return Some(plugin_id.to_owned());
+    }
+    None
 }
 
 /// Drops hidden contributions (visibility preference) from one plugin's
@@ -446,6 +457,21 @@ fn live_capability_for_plugin(
     capability: &str,
     soul_id: Option<&str>,
 ) -> bool {
+    let b2p = state.owner.body_to_plugin_map();
+    let live_body_declares = state
+        .owner
+        .handle()
+        .router()
+        .capabilities_by_body()
+        .iter()
+        .any(|(body_id, caps)| {
+            let belongs = body_id.as_str() == plugin_id
+                || b2p.get(body_id.as_str()).is_some_and(|p| p == plugin_id);
+            belongs && caps.iter().any(|c| c.id.as_str() == capability)
+        });
+    if live_body_declares && state.owner.has_live_capability(capability, soul_id) {
+        return true;
+    }
     let Ok(list) = state.owner.capabilities_list_soul(soul_id) else {
         return false;
     };
@@ -518,8 +544,8 @@ pub async fn ui_invoke_handler(
     let declared = resolve_plugin_dir(&state, &plugin_id)
         .and_then(|dir| load_plugin_ui_contributions(&dir))
         .is_some_and(|c: PluginUiContributions| c.command_ids().contains(&capability));
-    if !declared && !live_capability_for_plugin(&state, &plugin_id, capability, soul_id.as_deref())
-    {
+    let live_owned = live_capability_for_plugin(&state, &plugin_id, capability, soul_id.as_deref());
+    if !declared && !live_owned {
         return err_json(StatusCode::BAD_REQUEST, "unknown_capability");
     }
     let owner_actor = state.owner.owner_actor().clone();
@@ -581,6 +607,47 @@ pub async fn ui_invoke_handler(
                 || capability == name)
     });
     let Some(spec) = spec else {
+        if live_owned
+            && state
+                .owner
+                .has_live_capability(capability, soul_id.as_deref())
+        {
+            let cap_payload = if payload.is_null() {
+                json!({})
+            } else {
+                payload
+            };
+            return match state
+                .owner
+                .invoke_body_capability(capability, cap_payload, soul_id.as_deref())
+                .await
+            {
+                Ok(receipt) => {
+                    let result_val = receipt.detail.as_deref().map_or(Value::Null, |d| {
+                        serde_json::from_str::<Value>(d)
+                            .unwrap_or_else(|_| Value::String(d.to_owned()))
+                    });
+                    if receipt.outcome == ReceiptOutcome::Done {
+                        ok_json(json!({
+                            "ok": true,
+                            "result": result_val,
+                            "receipt": receipt,
+                        }))
+                    } else {
+                        ok_json(json!({
+                            "ok": false,
+                            "error": receipt
+                                .reason_code
+                                .as_deref()
+                                .unwrap_or("capability_failed"),
+                            "detail": receipt.detail,
+                            "receipt": receipt,
+                        }))
+                    }
+                }
+                Err(e) => admin_err(&e),
+            };
+        }
         return (
             StatusCode::NOT_IMPLEMENTED,
             Json(json!({
