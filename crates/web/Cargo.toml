@@ -1,0 +1,27 @@
+[package]
+name = "monoharness-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+axum = { version = "0.8", features = ["multipart"] }
+futures-util = "0.3"
+getrandom = "0.4"
+mime_guess = "2"
+monoharness-core = { workspace = true }
+monoharness-gateway = { workspace = true }
+monoharness-protocol = { workspace = true }
+rust-embed = "8"
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { version = "1.54", features = ["io-util", "net", "rt-multi-thread", "sync", "time"] }
+
+[dev-dependencies]
+monoharness-core = { workspace = true }
+monoharness-reason = { path = "../reason" }
+tempfile = { workspace = true }
+tower = { version = "0.5", features = ["util"] }
+
+[lints]
+workspace = true
