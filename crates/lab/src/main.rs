@@ -86,8 +86,64 @@ fn run_cli(args: Vec<String>) -> Result<ExitCode, String> {
         "datasets" => run_datasets_cmd(&args[1..]),
         "pareto" => run_pareto_cmd(&args[1..]),
         "sim" => run_sim_cmd(&args[1..]),
+        "engineering-bench" => run_engineering_bench_cmd(&args[1..]),
         "test-body" => run_test_body_stdio(&args[1..]),
         other => Err(format!("unknown subcommand '{other}'\n\n{}", usage())),
+    }
+}
+
+fn run_engineering_bench_cmd(args: &[String]) -> Result<ExitCode, String> {
+    let mut output_path: Option<PathBuf> = None;
+    let mut seed = monoharness_lab::engineering_bench::DEFAULT_ENGINEERING_SEED;
+    let mut json = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--output" => {
+                i += 1;
+                let val = args.get(i).ok_or("--output requires a path")?;
+                output_path = Some(PathBuf::from(val));
+            }
+            "--seed" => {
+                i += 1;
+                let val = args.get(i).ok_or("--seed requires an integer")?;
+                seed = val
+                    .parse::<u64>()
+                    .map_err(|e| format!("invalid --seed '{val}': {e}"))?;
+            }
+            "--json" => json = true,
+            other => return Err(format!("unknown argument '{other}'")),
+        }
+        i += 1;
+    }
+    let report = monoharness_lab::engineering_bench::run_engineering_bench(seed);
+    let rendered = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+    if let Some(out_path) = &output_path {
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|e| format!("create output dir failed: {e}"))?;
+        }
+        fs::write(out_path, format!("{rendered}\n"))
+            .map_err(|e| format!("write scorecard '{}' failed: {e}", out_path.display()))?;
+    }
+    if json || output_path.is_none() {
+        if json {
+            println!("{rendered}");
+        } else {
+            print!("{}", report.format_summary());
+            println!("{rendered}");
+        }
+    } else {
+        print!("{}", report.format_summary());
+        if let Some(out_path) = &output_path {
+            println!("output={}", out_path.display());
+        }
+    }
+    if report.passed {
+        Ok(ExitCode::SUCCESS)
+    } else {
+        Ok(ExitCode::from(1))
     }
 }
 
@@ -2494,7 +2550,7 @@ fn should_enable_semantic_embedder(
 }
 
 fn usage() -> String {
-    "Usage:\n  monoharness-lab run --scenario <path> [--config <path>] [--seed <u64>] [--json] [--record-out <path>]\n  monoharness-lab suite [--root <dir>] [--set development|validation] [--config <path>] [--seeds 1,2] [--json]\n    monoharness-lab replay --scenario <path> [--config <path>] [--seed <u64>] [--json]\n  monoharness-lab baseline --adapter <slug> --scenario <path> [--config <path>] [--seed <u64>] [--sealed] [--timeout-s <u64>] [--json]\n  monoharness-lab benchmark --suite <standard|in_tree_only|smoke|smoke-e2e|memory|prospective|timing|group|tom|indonesian|security> [--datasets-dir <path>] [--config <path>] [--pareto] [--pareto-input <path>] [--report] [--json]\n  monoharness-lab report --run <dir> [--out <dir>] [--manifest <path>] [--samples-per-dataset <N>] [--samples-only] [--note <text>] [--json]\n  monoharness-lab smoke-id [--out-dir <dir>] [--offline-hash] [--live --profile <path>] [--json]\n  monoharness-lab datasets <init|list|pin|fetch|verify> [ids...] [--manifest <path>] [--datasets-dir <path>] [--record-checksums] [--json]\n  monoharness-lab pareto --input <scorecard.json> [--json]\n  monoharness-lab sim <init|record|status|select-pareto|export> --ledger <SIM.json> [--json]\n  monoharness-lab controller [--json]\n  monoharness-lab test-body [--state-dir <path>]".to_owned()
+    "Usage:\n  monoharness-lab run --scenario <path> [--config <path>] [--seed <u64>] [--json] [--record-out <path>]\n  monoharness-lab suite [--root <dir>] [--set development|validation] [--config <path>] [--seeds 1,2] [--json]\n    monoharness-lab replay --scenario <path> [--config <path>] [--seed <u64>] [--json]\n  monoharness-lab baseline --adapter <slug> --scenario <path> [--config <path>] [--seed <u64>] [--sealed] [--timeout-s <u64>] [--json]\n  monoharness-lab benchmark --suite <standard|in_tree_only|smoke|smoke-e2e|memory|prospective|timing|group|tom|indonesian|security> [--datasets-dir <path>] [--config <path>] [--pareto] [--pareto-input <path>] [--report] [--json]\n  monoharness-lab report --run <dir> [--out <dir>] [--manifest <path>] [--samples-per-dataset <N>] [--samples-only] [--note <text>] [--json]\n  monoharness-lab smoke-id [--out-dir <dir>] [--offline-hash] [--live --profile <path>] [--json]\n  monoharness-lab datasets <init|list|pin|fetch|verify> [ids...] [--manifest <path>] [--datasets-dir <path>] [--record-checksums] [--json]\n  monoharness-lab pareto --input <scorecard.json> [--json]\n  monoharness-lab sim <init|record|status|select-pareto|export> --ledger <SIM.json> [--json]\n  monoharness-lab controller [--json]\n  monoharness-lab engineering-bench [--output <path>] [--seed <u64>] [--json]\n  monoharness-lab test-body [--state-dir <path>]".to_owned()
 }
 
 #[cfg(test)]

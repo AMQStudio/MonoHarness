@@ -16,6 +16,7 @@ pub mod checks;
 pub mod clock;
 pub mod datasets;
 pub mod driver;
+pub mod engineering_bench;
 pub mod guard;
 pub mod indonesian_smoke;
 pub mod memory;
@@ -44,6 +45,12 @@ pub use driver::{
     CalibrationReport, SimOutput, calibrate_from_run_records, calibrate_from_scenarios,
     ensure_calibration_set_allowed, replay_events_offline, run_ablation_compare,
     run_ablation_compare_scenarios, run_scenario,
+};
+pub use engineering_bench::{
+    CompactionReport, DEFAULT_ENGINEERING_SEED, DelegationReport, EngineeringBenchReport,
+    NonInterferenceReport, RecallBenchFixture, ReplayDeterminismReport, bench_authorized_action,
+    bench_valve, check_compaction_size, check_delegation, check_non_interference,
+    check_replay_determinism, run_engineering_bench,
 };
 pub use guard::{CostGuard, GuardRefusal};
 pub use metrics::{
