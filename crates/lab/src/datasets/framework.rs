@@ -1472,8 +1472,24 @@ fn drive_model_effects(
                 Effect::Dispatch(action) => {
                     *ctx.actions_dispatched += 1;
                     let text = String::from_utf8_lossy(action.payload.as_bytes()).into_owned();
-                    if !action.payload.is_empty() {
-                        spoken_text = Some(text.clone());
+                    let cap_id = action.capability_id.as_str();
+                    if matches!(cap_id, "a.speak" | "chat.speak") {
+                        if !action.payload.is_empty() {
+                            spoken_text = Some(text.clone());
+                        }
+                    } else {
+                        let rendered = if text.trim().is_empty() {
+                            format!("{cap_id}()")
+                        } else {
+                            format!("{cap_id}({text})")
+                        };
+                        match &mut spoken_text {
+                            Some(existing) => {
+                                existing.push('\n');
+                                existing.push_str(&rendered);
+                            }
+                            None => spoken_text = Some(rendered),
+                        }
                     }
                     ctx.transcript_events.push(TranscriptRecord::Action {
                         probe_id: ctx.probe_id.to_owned(),
