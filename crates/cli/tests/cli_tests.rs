@@ -4,8 +4,7 @@ use std::process::Command;
 
 use clap::Parser;
 use monoharness_cli::{
-    Cli, Commands, TuiArgs, WebArgs, canonical_h_act_details, execute_cli, is_tui_invocation,
-    is_web_invocation,
+    Cli, Commands, WebArgs, canonical_h_act_details, execute_cli, is_web_invocation,
 };
 use monoharness_core::{
     Core, CoreConfig, EventDetail, EventKind, EventRecord, Input, NoopDoors, NumericFeatures, Store,
@@ -1231,11 +1230,11 @@ fn cli_export_learning_is_bit_identical_and_respects_privacy_and_hard_forget() {
 }
 
 #[test]
-fn bare_cli_invocation_parses_as_none_and_is_web_first() {
+fn bare_cli_invocation_parses_as_none_and_tui_subcommand_is_retired() {
     let cli = Cli::try_parse_from(["monoharness"]).expect("bare monoharness must parse");
     assert!(cli.command.is_none());
-    // WebUI-first: bare TTY launches Web; explicit `tui` stays the fallback.
-    assert!(!is_tui_invocation(&cli));
+    // `tui` subcommand has been retired in favor of WebUI (`monoharness web`).
+    assert!(Cli::try_parse_from(["monoharness", "tui"]).is_err());
 }
 
 #[test]
@@ -1273,32 +1272,6 @@ fn web_subcommand_parses_flags_accurately() {
 }
 
 #[test]
-fn tui_subcommand_parses_flags_accurately() {
-    let cli = Cli::try_parse_from([
-        "monoharness",
-        "tui",
-        "--lab",
-        "--with-plugins",
-        "--data-dir",
-        "/tmp/d",
-    ])
-    .expect("monoharness tui flags must parse");
-    assert!(is_tui_invocation(&cli));
-    match cli.command {
-        Some(Commands::Tui(TuiArgs {
-            data_dir,
-            lab,
-            with_plugins,
-        })) => {
-            assert_eq!(data_dir, Some(PathBuf::from("/tmp/d")));
-            assert!(lab);
-            assert!(with_plugins);
-        }
-        other => panic!("expected Commands::Tui, got {other:?}"),
-    }
-}
-
-#[test]
 fn bare_cli_with_json_fails_cleanly_with_helpful_error() {
     let cli = Cli::try_parse_from(["monoharness", "--json"]).expect("parse --json");
     let mut out = Vec::new();
@@ -1309,21 +1282,6 @@ fn bare_cli_with_json_fails_cleanly_with_helpful_error() {
     let stderr = String::from_utf8(err).expect("utf8 stderr");
     assert!(
         stderr.contains("interactive WebUI requires a TTY (without --json)"),
-        "unexpected stderr: {stderr}"
-    );
-}
-
-#[test]
-fn tui_subcommand_with_json_fails_cleanly() {
-    let cli = Cli::try_parse_from(["monoharness", "--json", "tui"]).expect("parse --json tui");
-    let mut out = Vec::new();
-    let mut err = Vec::new();
-    let outcome = execute_cli(cli, &mut out, &mut err);
-    assert_eq!(outcome.exit_code, 1);
-    assert!(out.is_empty());
-    let stderr = String::from_utf8(err).expect("utf8 stderr");
-    assert!(
-        stderr.contains("--json is not supported with interactive TUI"),
         "unexpected stderr: {stderr}"
     );
 }

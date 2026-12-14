@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Write;
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -11,7 +11,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::common::write_json_pretty;
-use crate::{ServiceArgs, ServicePlatformArg, ServiceSubcommand};
+use crate::{ServiceArgs, ServicePlatformArg, ServiceSubcommand, ServiceTargetArg};
 
 /// Concrete service manager target resolved from [`ServicePlatformArg`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -29,6 +29,44 @@ impl ServicePlatform {
             Self::Systemd => "systemd",
             Self::Openrc => "openrc",
             Self::Windows => "windows",
+        }
+    }
+}
+
+/// Resolved service selection (`backend`, `web`, or `both`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceTarget {
+    Backend,
+    Web,
+    Both,
+}
+
+impl ServiceTarget {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Backend => "backend",
+            Self::Web => "web",
+            Self::Both => "both",
+        }
+    }
+}
+
+/// Role of an individual generated OS service unit/task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceRole {
+    Backend,
+    Web,
+}
+
+impl ServiceRole {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Backend => "backend",
+            Self::Web => "web",
         }
     }
 }
@@ -100,6 +138,7 @@ pub struct ServiceContext {
     pub is_windows: bool,
     pub has_systemd_runtime: bool,
     pub has_openrc_runtime: bool,
+    pub is_interactive: bool,
 }
 
 impl ServiceContext {
@@ -147,6 +186,7 @@ impl ServiceContext {
             is_windows,
             has_systemd_runtime,
             has_openrc_runtime,
+            is_interactive: io::stdin().is_terminal() && io::stdout().is_terminal(),
         })
     }
 
@@ -262,6 +302,7 @@ pub fn windows_quote_arg(arg: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct GeneratedService {
     platform: ServicePlatform,
+    role: ServiceRole,
     name: String,
     target_path: Option<PathBuf>,
     content: String,
@@ -272,7 +313,7 @@ struct GeneratedService {
 }
 
 fn serve_args_vec(config_path: Option<&Path>) -> Vec<String> {
-    let mut args = vec!["serve".to_owned()];
+    let mut args = vec!["serve".to_owned(), "--allow-empty".to_owned()];
     if let Some(cfg) = config_path {
         args.push("--config".to_owned());
         args.push(cfg.display().to_string());
@@ -280,13 +321,113 @@ fn serve_args_vec(config_path: Option<&Path>) -> Vec<String> {
     args
 }
 
-fn build_service_spec(
+fn web_args_vec(port: u16, config_path: Option<&Path>) -> Vec<String> {
+    let mut args = vec![
+        "web".to_owned(),
+        "--no-open".to_owned(),
+        "--port".to_owned(),
+        port.to_string(),
+    ];
+    if let Some(cfg) = config_path {
+        args.push("--config".to_owned());
+        args.push(cfg.display().to_string());
+    }
+    args
+}
+
+fn parse_target_choice(raw: &str) -> Option<ServiceTarget> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "1" || trimmed.eq_ignore_ascii_case("backend") {
+        Some(ServiceTarget::Backend)
+    } else if trimmed == "2" || trimmed.eq_ignore_ascii_case("both") {
+        Some(ServiceTarget::Both)
+    } else if trimmed == "3" || trimmed.eq_ignore_ascii_case("web") {
+        Some(ServiceTarget::Web)
+    } else {
+        None
+    }
+}
+
+fn prompt_service_target<R: BufRead>(
+    reader: &mut R,
+    out: &mut dyn Write,
+) -> Result<ServiceTarget, String> {
+    writeln!(
+        out,
+        "Choose which MonoHarness background service(s) to install:"
+    )
+    .map_err(|e| e.to_string())?;
+    writeln!(
+        out,
+        "  1. Backend only (recommended — 24/7 Gateway + plugins)"
+    )
+    .map_err(|e| e.to_string())?;
+    writeln!(
+        out,
+        "  2. Backend + WebUI (24/7 Gateway + persistent WebUI)"
+    )
+    .map_err(|e| e.to_string())?;
+    writeln!(out, "  3. WebUI only (persistent WebUI service)").map_err(|e| e.to_string())?;
+
+    let mut line = String::new();
+    loop {
+        write!(out, "Select [1-3] (default 1): ").map_err(|e| e.to_string())?;
+        out.flush().map_err(|e| e.to_string())?;
+        line.clear();
+        let bytes = reader.read_line(&mut line).map_err(|e| e.to_string())?;
+        if bytes == 0 {
+            return Err("aborted: no target selected on stdin".to_owned());
+        }
+        if let Some(target) = parse_target_choice(&line) {
+            return Ok(target);
+        }
+        writeln!(
+            out,
+            "Invalid selection '{}'. Please enter 1, 2, or 3.",
+            line.trim()
+        )
+        .map_err(|e| e.to_string())?;
+    }
+}
+
+/// Resolves `--target` (prompting interactively on `install` in a TTY when omitted).
+pub fn resolve_service_target<R: BufRead>(
+    args: &ServiceArgs,
+    json_mode: bool,
+    ctx: &ServiceContext,
+    reader: &mut R,
+    out: &mut dyn Write,
+) -> Result<ServiceTarget, String> {
+    if let Some(target) = args.target {
+        return Ok(match target {
+            ServiceTargetArg::Backend => ServiceTarget::Backend,
+            ServiceTargetArg::Web => ServiceTarget::Web,
+            ServiceTargetArg::Both => ServiceTarget::Both,
+        });
+    }
+    if matches!(args.action, ServiceSubcommand::Install)
+        && ctx.is_interactive
+        && !json_mode
+        && !args.dry_run
+    {
+        return prompt_service_target(reader, out);
+    }
+    Ok(ServiceTarget::Backend)
+}
+
+fn build_single_service_spec(
     platform: ServicePlatform,
+    role: ServiceRole,
     name: &str,
+    cli_args: &[String],
+    depends_on: Option<&str>,
     ctx: &ServiceContext,
 ) -> Result<GeneratedService, String> {
     let bin_str = ctx.binary_path.display().to_string();
-    let serve_args = serve_args_vec(ctx.config_path.as_deref());
+    let description = match role {
+        ServiceRole::Backend => format!("MonoHarness Gateway Daemon ({name})"),
+        ServiceRole::Web => format!("MonoHarness WebUI ({name})"),
+    };
 
     match platform {
         ServicePlatform::Systemd => {
@@ -298,15 +439,18 @@ fn build_service_spec(
                 .join(&unit_name);
 
             let mut exec_tokens = vec![systemd_quote_arg(&bin_str)];
-            for arg in &serve_args {
+            for arg in cli_args {
                 exec_tokens.push(systemd_quote_arg(arg));
             }
             let exec_start = exec_tokens.join(" ");
 
             let mut content = String::new();
             let _ = writeln!(content, "[Unit]");
-            let _ = writeln!(content, "Description=MonoHarness Gateway Daemon ({name})");
+            let _ = writeln!(content, "Description={description}");
             let _ = writeln!(content, "After=network-online.target");
+            if let Some(dep) = depends_on {
+                let _ = writeln!(content, "After={dep}.service");
+            }
             let _ = writeln!(content, "Wants=network-online.target");
             let _ = writeln!(content);
             let _ = writeln!(content, "[Service]");
@@ -355,6 +499,7 @@ fn build_service_spec(
 
             Ok(GeneratedService {
                 platform,
+                role,
                 name: name.to_owned(),
                 target_path: Some(unit_path),
                 content,
@@ -379,7 +524,7 @@ fn build_service_spec(
                 )
             };
 
-            let cmd_args_joined = serve_args
+            let cmd_args_joined = cli_args
                 .iter()
                 .map(|a| posix_single_quote(a))
                 .collect::<Vec<_>>()
@@ -390,8 +535,8 @@ fn build_service_spec(
             let _ = writeln!(content);
             let _ = writeln!(
                 content,
-                "description=\"MonoHarness Gateway Daemon ({})\"",
-                posix_double_quote_inner(name)
+                "description=\"{}\"",
+                posix_double_quote_inner(&description)
             );
             let _ = writeln!(
                 content,
@@ -408,69 +553,50 @@ fn build_service_spec(
             let _ = writeln!(content);
             let _ = writeln!(content, "depend() {{");
             let _ = writeln!(content, "\tneed net");
+            if let Some(dep) = depends_on {
+                let _ = writeln!(content, "\tneed {dep}");
+            }
             let _ = writeln!(content, "}}");
 
-            let rc_update_add = if user_flag {
-                vec![
-                    "--user".to_owned(),
-                    "add".to_owned(),
-                    name.to_owned(),
-                    "default".to_owned(),
-                ]
-            } else {
-                vec!["add".to_owned(), name.to_owned(), "default".to_owned()]
-            };
-            let rc_service_start = if user_flag {
-                vec!["--user".to_owned(), name.to_owned(), "start".to_owned()]
-            } else {
-                vec![name.to_owned(), "start".to_owned()]
-            };
-            let rc_service_stop = if user_flag {
-                vec!["--user".to_owned(), name.to_owned(), "stop".to_owned()]
-            } else {
-                vec![name.to_owned(), "stop".to_owned()]
-            };
-            let rc_update_del = if user_flag {
-                vec![
-                    "--user".to_owned(),
-                    "del".to_owned(),
-                    name.to_owned(),
-                    "default".to_owned(),
-                ]
-            } else {
-                vec!["del".to_owned(), name.to_owned(), "default".to_owned()]
-            };
-            let rc_service_status = if user_flag {
-                vec!["--user".to_owned(), name.to_owned(), "status".to_owned()]
-            } else {
-                vec![name.to_owned(), "status".to_owned()]
+            let openrc_flag = |extra: &[&str]| -> Vec<String> {
+                let mut v = if user_flag {
+                    vec!["--user".to_owned()]
+                } else {
+                    Vec::new()
+                };
+                v.extend(extra.iter().map(|s| (*s).to_owned()));
+                v
             };
 
             Ok(GeneratedService {
                 platform,
+                role,
                 name: name.to_owned(),
                 target_path: Some(script_path),
                 content,
                 install_commands: vec![
-                    ServiceCommandSpec::new("rc-update", rc_update_add),
-                    ServiceCommandSpec::new("rc-service", rc_service_start),
+                    ServiceCommandSpec::new("rc-update", openrc_flag(&["add", name, "default"])),
+                    ServiceCommandSpec::new("rc-service", openrc_flag(&[name, "start"])),
                 ],
                 uninstall_commands: vec![
-                    ServiceCommandSpec::new("rc-service", rc_service_stop),
-                    ServiceCommandSpec::new("rc-update", rc_update_del),
+                    ServiceCommandSpec::new("rc-service", openrc_flag(&[name, "stop"])),
+                    ServiceCommandSpec::new("rc-update", openrc_flag(&["del", name, "default"])),
                 ],
-                status_command: ServiceCommandSpec::new("rc-service", rc_service_status),
+                status_command: ServiceCommandSpec::new(
+                    "rc-service",
+                    openrc_flag(&[name, "status"]),
+                ),
                 executable: true,
             })
         }
         ServicePlatform::Windows => {
             let mut tr_tokens = vec![windows_quote_arg(&bin_str)];
-            for arg in &serve_args {
+            for arg in cli_args {
                 tr_tokens.push(windows_quote_arg(arg));
             }
             let tr_cmd = tr_tokens.join(" ");
 
-            let args_ps = serve_args
+            let args_ps = cli_args
                 .iter()
                 .map(|a| windows_quote_arg(a))
                 .collect::<Vec<_>>()
@@ -533,6 +659,7 @@ fn build_service_spec(
 
             Ok(GeneratedService {
                 platform,
+                role,
                 name: name.to_owned(),
                 target_path: None,
                 content,
@@ -541,6 +668,59 @@ fn build_service_spec(
                 status_command,
                 executable: false,
             })
+        }
+    }
+}
+
+fn build_service_specs(
+    platform: ServicePlatform,
+    base_name: &str,
+    target: ServiceTarget,
+    port: u16,
+    ctx: &ServiceContext,
+) -> Result<Vec<GeneratedService>, String> {
+    let serve_args = serve_args_vec(ctx.config_path.as_deref());
+    let web_args = web_args_vec(port, ctx.config_path.as_deref());
+
+    match target {
+        ServiceTarget::Backend => Ok(vec![build_single_service_spec(
+            platform,
+            ServiceRole::Backend,
+            base_name,
+            &serve_args,
+            None,
+            ctx,
+        )?]),
+        ServiceTarget::Web => {
+            let web_name = validate_service_name(&format!("{base_name}-web"))?;
+            Ok(vec![build_single_service_spec(
+                platform,
+                ServiceRole::Web,
+                &web_name,
+                &web_args,
+                None,
+                ctx,
+            )?])
+        }
+        ServiceTarget::Both => {
+            let web_name = validate_service_name(&format!("{base_name}-web"))?;
+            let backend = build_single_service_spec(
+                platform,
+                ServiceRole::Backend,
+                base_name,
+                &serve_args,
+                None,
+                ctx,
+            )?;
+            let web = build_single_service_spec(
+                platform,
+                ServiceRole::Web,
+                &web_name,
+                &web_args,
+                Some(base_name),
+                ctx,
+            )?;
+            Ok(vec![backend, web])
         }
     }
 }
@@ -608,59 +788,86 @@ fn execute_commands(
 }
 
 fn cmd_service_print(
-    spec: &GeneratedService,
+    target: ServiceTarget,
+    specs: &[GeneratedService],
     json_mode: bool,
     out: &mut dyn Write,
 ) -> Result<u8, String> {
     if json_mode {
-        write_json_pretty(
-            out,
-            &json!({
-                "status": "ok",
-                "action": "print",
-                "platform": spec.platform.as_str(),
-                "name": spec.name,
-                "path": spec.target_path.as_ref().map(|p| p.display().to_string()),
-                "content": spec.content,
-            }),
-        )?;
-    } else {
+        if let [spec] = specs {
+            write_json_pretty(
+                out,
+                &json!({
+                    "status": "ok",
+                    "action": "print",
+                    "target": target.as_str(),
+                    "platform": spec.platform.as_str(),
+                    "name": spec.name,
+                    "path": spec.target_path.as_ref().map(|p| p.display().to_string()),
+                    "content": spec.content,
+                }),
+            )?;
+        } else {
+            let services: Vec<serde_json::Value> = specs
+                .iter()
+                .map(|spec| {
+                    json!({
+                        "role": spec.role.as_str(),
+                        "name": spec.name,
+                        "path": spec.target_path.as_ref().map(|p| p.display().to_string()),
+                        "content": spec.content,
+                    })
+                })
+                .collect();
+            write_json_pretty(
+                out,
+                &json!({
+                    "status": "ok",
+                    "action": "print",
+                    "target": target.as_str(),
+                    "platform": specs[0].platform.as_str(),
+                    "services": services,
+                }),
+            )?;
+        }
+    } else if let [spec] = specs {
         write!(out, "{}", spec.content).map_err(|e| e.to_string())?;
+    } else {
+        for (idx, spec) in specs.iter().enumerate() {
+            if idx > 0 {
+                writeln!(out).map_err(|e| e.to_string())?;
+            }
+            writeln!(out, "# === {} ({}) ===", spec.name, spec.role.as_str())
+                .map_err(|e| e.to_string())?;
+            write!(out, "{}", spec.content).map_err(|e| e.to_string())?;
+        }
     }
     Ok(0)
 }
 
-fn cmd_service_install(
+fn install_one_service(
     spec: &GeneratedService,
     dry_run: bool,
-    json_mode: bool,
     runner: &dyn ServiceRunner,
-    out: &mut dyn Write,
-) -> Result<u8, String> {
+) -> Result<(), String> {
     if !dry_run {
         write_service_file(spec)?;
         execute_commands(&spec.install_commands, runner, false)?;
     }
+    Ok(())
+}
 
-    if json_mode {
-        write_json_pretty(
-            out,
-            &json!({
-                "status": if dry_run { "dry_run" } else { "installed" },
-                "action": "install",
-                "dry_run": dry_run,
-                "platform": spec.platform.as_str(),
-                "name": spec.name,
-                "path": spec.target_path.as_ref().map(|p| p.display().to_string()),
-                "commands": spec.install_commands,
-                "content": spec.content,
-            }),
-        )?;
-    } else if dry_run {
+fn write_install_text(
+    spec: &GeneratedService,
+    dry_run: bool,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    if dry_run {
         writeln!(
             out,
-            "[dry-run] platform={} name={}",
+            "[dry-run] platform={} role={} name={}",
             spec.platform.as_str(),
+            spec.role.as_str(),
             spec.name
         )
         .map_err(|e| e.to_string())?;
@@ -675,31 +882,92 @@ fn cmd_service_install(
         match &spec.target_path {
             Some(p) => writeln!(
                 out,
-                "installed {} service '{}' at {}",
+                "installed {} {} service '{}' at {}",
                 spec.platform.as_str(),
+                spec.role.as_str(),
                 spec.name,
                 p.display()
             )
             .map_err(|e| e.to_string())?,
             None => writeln!(
                 out,
-                "installed {} service '{}'",
+                "installed {} {} service '{}'",
                 spec.platform.as_str(),
+                spec.role.as_str(),
                 spec.name
             )
             .map_err(|e| e.to_string())?,
         }
     }
-    Ok(0)
+    Ok(())
 }
 
-fn cmd_service_uninstall(
-    spec: &GeneratedService,
+fn cmd_service_install(
+    target: ServiceTarget,
+    specs: &[GeneratedService],
     dry_run: bool,
     json_mode: bool,
     runner: &dyn ServiceRunner,
     out: &mut dyn Write,
 ) -> Result<u8, String> {
+    for spec in specs {
+        install_one_service(spec, dry_run, runner)?;
+    }
+
+    if json_mode {
+        if let [spec] = specs {
+            write_json_pretty(
+                out,
+                &json!({
+                    "status": if dry_run { "dry_run" } else { "installed" },
+                    "action": "install",
+                    "target": target.as_str(),
+                    "dry_run": dry_run,
+                    "platform": spec.platform.as_str(),
+                    "name": spec.name,
+                    "path": spec.target_path.as_ref().map(|p| p.display().to_string()),
+                    "commands": spec.install_commands,
+                    "content": spec.content,
+                }),
+            )?;
+        } else {
+            let services: Vec<serde_json::Value> = specs
+                .iter()
+                .map(|spec| {
+                    json!({
+                        "role": spec.role.as_str(),
+                        "name": spec.name,
+                        "path": spec.target_path.as_ref().map(|p| p.display().to_string()),
+                        "commands": spec.install_commands,
+                        "content": spec.content,
+                    })
+                })
+                .collect();
+            write_json_pretty(
+                out,
+                &json!({
+                    "status": if dry_run { "dry_run" } else { "installed" },
+                    "action": "install",
+                    "target": target.as_str(),
+                    "dry_run": dry_run,
+                    "platform": specs[0].platform.as_str(),
+                    "services": services,
+                }),
+            )?;
+        }
+    } else {
+        for spec in specs {
+            write_install_text(spec, dry_run, out)?;
+        }
+    }
+    Ok(0)
+}
+
+fn uninstall_one_service(
+    spec: &GeneratedService,
+    dry_run: bool,
+    runner: &dyn ServiceRunner,
+) -> Result<(bool, Vec<String>), String> {
     let mut warnings = Vec::new();
     let mut removed_file = false;
     if !dry_run {
@@ -725,83 +993,104 @@ fn cmd_service_uninstall(
             }
         }
     }
-
-    if json_mode {
-        write_json_pretty(
-            out,
-            &json!({
-                "status": if dry_run { "dry_run" } else { "uninstalled" },
-                "action": "uninstall",
-                "dry_run": dry_run,
-                "platform": spec.platform.as_str(),
-                "name": spec.name,
-                "path": spec.target_path.as_ref().map(|p| p.display().to_string()),
-                "removed_file": removed_file,
-                "commands": spec.uninstall_commands,
-                "warnings": warnings,
-            }),
-        )?;
-    } else if dry_run {
-        writeln!(
-            out,
-            "[dry-run] platform={} name={}",
-            spec.platform.as_str(),
-            spec.name
-        )
-        .map_err(|e| e.to_string())?;
-        for cmd in &spec.uninstall_commands {
-            writeln!(out, "[dry-run] would run: {}", cmd.display()).map_err(|e| e.to_string())?;
-        }
-        if let Some(p) = &spec.target_path {
-            writeln!(out, "[dry-run] would remove {}", p.display()).map_err(|e| e.to_string())?;
-        }
-    } else {
-        writeln!(
-            out,
-            "uninstalled {} service '{}'",
-            spec.platform.as_str(),
-            spec.name
-        )
-        .map_err(|e| e.to_string())?;
-    }
-    Ok(0)
+    Ok((removed_file, warnings))
 }
 
-fn cmd_service_status(
-    spec: &GeneratedService,
+fn cmd_service_uninstall(
+    target: ServiceTarget,
+    specs: &[GeneratedService],
     dry_run: bool,
     json_mode: bool,
     runner: &dyn ServiceRunner,
     out: &mut dyn Write,
 ) -> Result<u8, String> {
-    if dry_run {
-        if json_mode {
+    // Uninstall dependent services (WebUI) before the backend service.
+    let mut outcomes = Vec::with_capacity(specs.len());
+    for spec in specs.iter().rev() {
+        let (removed_file, warnings) = uninstall_one_service(spec, dry_run, runner)?;
+        outcomes.push((spec, removed_file, warnings));
+    }
+
+    if json_mode {
+        if let [(spec, removed_file, warnings)] = outcomes.as_slice() {
             write_json_pretty(
                 out,
                 &json!({
-                    "status": "dry_run",
-                    "action": "status",
-                    "dry_run": true,
+                    "status": if dry_run { "dry_run" } else { "uninstalled" },
+                    "action": "uninstall",
+                    "target": target.as_str(),
+                    "dry_run": dry_run,
                     "platform": spec.platform.as_str(),
                     "name": spec.name,
                     "path": spec.target_path.as_ref().map(|p| p.display().to_string()),
-                    "commands": [&spec.status_command],
+                    "removed_file": removed_file,
+                    "commands": spec.uninstall_commands,
+                    "warnings": warnings,
                 }),
             )?;
         } else {
-            writeln!(
+            let services: Vec<serde_json::Value> = outcomes
+                .iter()
+                .map(|(spec, removed_file, warnings)| {
+                    json!({
+                        "role": spec.role.as_str(),
+                        "name": spec.name,
+                        "path": spec.target_path.as_ref().map(|p| p.display().to_string()),
+                        "removed_file": removed_file,
+                        "commands": spec.uninstall_commands,
+                        "warnings": warnings,
+                    })
+                })
+                .collect();
+            write_json_pretty(
                 out,
-                "[dry-run] would run: {}",
-                spec.status_command.display()
-            )
-            .map_err(|e| e.to_string())?;
+                &json!({
+                    "status": if dry_run { "dry_run" } else { "uninstalled" },
+                    "action": "uninstall",
+                    "target": target.as_str(),
+                    "dry_run": dry_run,
+                    "platform": specs[0].platform.as_str(),
+                    "services": services,
+                }),
+            )?;
         }
-        return Ok(0);
+    } else {
+        for (spec, _, _) in &outcomes {
+            if dry_run {
+                writeln!(
+                    out,
+                    "[dry-run] platform={} role={} name={}",
+                    spec.platform.as_str(),
+                    spec.role.as_str(),
+                    spec.name
+                )
+                .map_err(|e| e.to_string())?;
+                for cmd in &spec.uninstall_commands {
+                    writeln!(out, "[dry-run] would run: {}", cmd.display())
+                        .map_err(|e| e.to_string())?;
+                }
+                if let Some(p) = &spec.target_path {
+                    writeln!(out, "[dry-run] would remove {}", p.display())
+                        .map_err(|e| e.to_string())?;
+                }
+            } else {
+                writeln!(
+                    out,
+                    "uninstalled {} {} service '{}'",
+                    spec.platform.as_str(),
+                    spec.role.as_str(),
+                    spec.name
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
     }
+    Ok(0)
+}
 
+fn query_one_status(spec: &GeneratedService, runner: &dyn ServiceRunner) -> (bool, bool, String) {
     let file_exists = spec.target_path.as_ref().map(|p| p.exists());
-    let cmd_res = runner.run(&spec.status_command);
-    let (installed, active, detail) = match cmd_res {
+    match runner.run(&spec.status_command) {
         Ok(res) => {
             let is_active = res.exit_code == 0;
             let is_installed = match file_exists {
@@ -822,39 +1111,162 @@ fn cmd_service_status(
             (is_installed, is_active, detail)
         }
         Err(e) => (file_exists.unwrap_or(false), false, e),
-    };
+    }
+}
+
+fn cmd_service_status(
+    target: ServiceTarget,
+    specs: &[GeneratedService],
+    dry_run: bool,
+    json_mode: bool,
+    runner: &dyn ServiceRunner,
+    out: &mut dyn Write,
+) -> Result<u8, String> {
+    if dry_run {
+        if json_mode {
+            if let [spec] = specs {
+                write_json_pretty(
+                    out,
+                    &json!({
+                        "status": "dry_run",
+                        "action": "status",
+                        "target": target.as_str(),
+                        "dry_run": true,
+                        "platform": spec.platform.as_str(),
+                        "name": spec.name,
+                        "path": spec.target_path.as_ref().map(|p| p.display().to_string()),
+                        "commands": [&spec.status_command],
+                    }),
+                )?;
+            } else {
+                let services: Vec<serde_json::Value> = specs
+                    .iter()
+                    .map(|spec| {
+                        json!({
+                            "role": spec.role.as_str(),
+                            "name": spec.name,
+                            "path": spec.target_path.as_ref().map(|p| p.display().to_string()),
+                            "commands": [&spec.status_command],
+                        })
+                    })
+                    .collect();
+                write_json_pretty(
+                    out,
+                    &json!({
+                        "status": "dry_run",
+                        "action": "status",
+                        "target": target.as_str(),
+                        "dry_run": true,
+                        "platform": specs[0].platform.as_str(),
+                        "services": services,
+                    }),
+                )?;
+            }
+        } else {
+            for spec in specs {
+                writeln!(
+                    out,
+                    "[dry-run] would run: {}",
+                    spec.status_command.display()
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        return Ok(0);
+    }
+
+    let statuses: Vec<_> = specs
+        .iter()
+        .map(|spec| (spec, query_one_status(spec, runner)))
+        .collect();
 
     if json_mode {
-        write_json_pretty(
-            out,
-            &json!({
-                "platform": spec.platform.as_str(),
-                "name": spec.name,
-                "path": spec.target_path.as_ref().map(|p| p.display().to_string()),
-                "installed": installed,
-                "active": active,
-                "detail": detail,
-            }),
-        )?;
+        if let [(spec, (installed, active, detail))] = statuses.as_slice() {
+            write_json_pretty(
+                out,
+                &json!({
+                    "platform": spec.platform.as_str(),
+                    "target": target.as_str(),
+                    "name": spec.name,
+                    "path": spec.target_path.as_ref().map(|p| p.display().to_string()),
+                    "installed": installed,
+                    "active": active,
+                    "detail": detail,
+                }),
+            )?;
+        } else {
+            let services: Vec<serde_json::Value> = statuses
+                .iter()
+                .map(|(spec, (installed, active, detail))| {
+                    json!({
+                        "role": spec.role.as_str(),
+                        "name": spec.name,
+                        "path": spec.target_path.as_ref().map(|p| p.display().to_string()),
+                        "installed": installed,
+                        "active": active,
+                        "detail": detail,
+                    })
+                })
+                .collect();
+            write_json_pretty(
+                out,
+                &json!({
+                    "platform": specs[0].platform.as_str(),
+                    "target": target.as_str(),
+                    "services": services,
+                }),
+            )?;
+        }
     } else {
-        writeln!(
-            out,
-            "platform={} name={} installed={} active={} detail={}",
-            spec.platform.as_str(),
-            spec.name,
-            installed,
-            active,
-            detail
-        )
-        .map_err(|e| e.to_string())?;
-        if let Some(p) = &spec.target_path {
-            writeln!(out, "  path: {}", p.display()).map_err(|e| e.to_string())?;
+        for (spec, (installed, active, detail)) in &statuses {
+            writeln!(
+                out,
+                "platform={} role={} name={} installed={} active={} detail={}",
+                spec.platform.as_str(),
+                spec.role.as_str(),
+                spec.name,
+                installed,
+                active,
+                detail
+            )
+            .map_err(|e| e.to_string())?;
+            if let Some(p) = &spec.target_path {
+                writeln!(out, "  path: {}", p.display()).map_err(|e| e.to_string())?;
+            }
         }
     }
     Ok(0)
 }
 
-/// Core testable entry point for `monoharness service`.
+/// Core testable entry point for `monoharness service` with an explicit input reader.
+pub fn execute_service_with_io<R: BufRead>(
+    args: ServiceArgs,
+    json_mode: bool,
+    ctx: &ServiceContext,
+    runner: &dyn ServiceRunner,
+    reader: &mut R,
+    out: &mut dyn Write,
+) -> Result<u8, String> {
+    let name = validate_service_name(&args.name)?;
+    let platform = resolve_platform(args.platform, ctx);
+    let target = resolve_service_target(&args, json_mode, ctx, reader, out)?;
+    let specs = build_service_specs(platform, &name, target, args.port, ctx)?;
+
+    match args.action {
+        ServiceSubcommand::Print => cmd_service_print(target, &specs, json_mode, out),
+        ServiceSubcommand::Install => {
+            cmd_service_install(target, &specs, args.dry_run, json_mode, runner, out)
+        }
+        ServiceSubcommand::Uninstall => {
+            cmd_service_uninstall(target, &specs, args.dry_run, json_mode, runner, out)
+        }
+        ServiceSubcommand::Status => {
+            cmd_service_status(target, &specs, args.dry_run, json_mode, runner, out)
+        }
+    }
+}
+
+/// Core testable entry point for `monoharness service` (non-interactive stdin).
 pub fn execute_service_with(
     args: ServiceArgs,
     json_mode: bool,
@@ -862,22 +1274,8 @@ pub fn execute_service_with(
     runner: &dyn ServiceRunner,
     out: &mut dyn Write,
 ) -> Result<u8, String> {
-    let name = validate_service_name(&args.name)?;
-    let platform = resolve_platform(args.platform, ctx);
-    let spec = build_service_spec(platform, &name, ctx)?;
-
-    match args.action {
-        ServiceSubcommand::Print => cmd_service_print(&spec, json_mode, out),
-        ServiceSubcommand::Install => {
-            cmd_service_install(&spec, args.dry_run, json_mode, runner, out)
-        }
-        ServiceSubcommand::Uninstall => {
-            cmd_service_uninstall(&spec, args.dry_run, json_mode, runner, out)
-        }
-        ServiceSubcommand::Status => {
-            cmd_service_status(&spec, args.dry_run, json_mode, runner, out)
-        }
-    }
+    let mut empty = io::empty();
+    execute_service_with_io(args, json_mode, ctx, runner, &mut empty, out)
 }
 
 pub(crate) fn cmd_service(
@@ -887,7 +1285,8 @@ pub(crate) fn cmd_service(
     out: &mut dyn Write,
 ) -> Result<u8, String> {
     let ctx = ServiceContext::from_env(config_path)?;
-    execute_service_with(args, json_mode, &ctx, &SystemRunner, out)
+    let mut stdin = io::stdin().lock();
+    execute_service_with_io(args, json_mode, &ctx, &SystemRunner, &mut stdin, out)
 }
 
 #[cfg(test)]
@@ -943,6 +1342,18 @@ mod tests {
             is_windows: false,
             has_systemd_runtime: true,
             has_openrc_runtime: false,
+            is_interactive: false,
+        }
+    }
+
+    fn base_args(platform: ServicePlatformArg, action: ServiceSubcommand) -> ServiceArgs {
+        ServiceArgs {
+            platform,
+            target: None,
+            port: 3847,
+            dry_run: false,
+            name: "monoharness".to_owned(),
+            action,
         }
     }
 
@@ -1015,10 +1426,8 @@ mod tests {
         let mut out = Vec::new();
         let code = execute_service_with(
             ServiceArgs {
-                platform: ServicePlatformArg::Systemd,
-                dry_run: false,
                 name: "mono-test".to_owned(),
-                action: ServiceSubcommand::Print,
+                ..base_args(ServicePlatformArg::Systemd, ServiceSubcommand::Print)
             },
             false,
             &ctx,
@@ -1030,7 +1439,7 @@ mod tests {
         assert!(runner.calls.borrow().is_empty());
         let printed = String::from_utf8(out).unwrap();
         assert!(printed.contains(
-            "ExecStart=\"/opt/My Bin/monoharness\" serve --config \"/etc/mono/my config.toml\""
+            "ExecStart=\"/opt/My Bin/monoharness\" serve --allow-empty --config \"/etc/mono/my config.toml\""
         ));
         assert!(printed.contains("Restart=on-failure"));
         assert!(printed.contains("RestartSec=5"));
@@ -1040,10 +1449,8 @@ mod tests {
         let mut out = Vec::new();
         execute_service_with(
             ServiceArgs {
-                platform: ServicePlatformArg::Systemd,
-                dry_run: false,
                 name: "mono-test".to_owned(),
-                action: ServiceSubcommand::Install,
+                ..base_args(ServicePlatformArg::Systemd, ServiceSubcommand::Install)
             },
             false,
             &ctx,
@@ -1066,10 +1473,8 @@ mod tests {
         let mut out = Vec::new();
         execute_service_with(
             ServiceArgs {
-                platform: ServicePlatformArg::Systemd,
-                dry_run: false,
                 name: "mono-test".to_owned(),
-                action: ServiceSubcommand::Status,
+                ..base_args(ServicePlatformArg::Systemd, ServiceSubcommand::Status)
             },
             true,
             &ctx,
@@ -1081,15 +1486,14 @@ mod tests {
         assert_eq!(status_json["installed"], true);
         assert_eq!(status_json["active"], true);
         assert_eq!(status_json["platform"], "systemd");
+        assert_eq!(status_json["target"], "backend");
 
         // Uninstall disables, removes file, and daemon-reloads.
         let mut out = Vec::new();
         execute_service_with(
             ServiceArgs {
-                platform: ServicePlatformArg::Systemd,
-                dry_run: false,
                 name: "mono-test".to_owned(),
-                action: ServiceSubcommand::Uninstall,
+                ..base_args(ServicePlatformArg::Systemd, ServiceSubcommand::Uninstall)
             },
             true,
             &ctx,
@@ -1114,10 +1518,8 @@ mod tests {
         let mut out = Vec::new();
         execute_service_with(
             ServiceArgs {
-                platform: ServicePlatformArg::Openrc,
                 dry_run: true,
-                name: "monoharness".to_owned(),
-                action: ServiceSubcommand::Install,
+                ..base_args(ServicePlatformArg::Openrc, ServiceSubcommand::Install)
             },
             true,
             &ctx,
@@ -1137,21 +1539,16 @@ mod tests {
         let content = payload["content"].as_str().unwrap();
         assert!(content.starts_with("#!/sbin/openrc-run\n"));
         assert!(content.contains("command=\"/usr/local/bin/monoharness\""));
-        assert!(
-            content.contains("command_args=\"serve --config /etc/monoharness/monoharness.toml\"")
-        );
+        assert!(content.contains(
+            "command_args=\"serve --allow-empty --config /etc/monoharness/monoharness.toml\""
+        ));
         assert!(content.contains("command_background=true"));
         assert!(content.contains("need net"));
 
         // Actual install writes executable script & runs rc-update + rc-service.
         let mut out = Vec::new();
         execute_service_with(
-            ServiceArgs {
-                platform: ServicePlatformArg::Openrc,
-                dry_run: false,
-                name: "monoharness".to_owned(),
-                action: ServiceSubcommand::Install,
-            },
+            base_args(ServicePlatformArg::Openrc, ServiceSubcommand::Install),
             false,
             &ctx,
             &runner,
@@ -1196,12 +1593,7 @@ mod tests {
         // Print emits PowerShell script with proper single-quote escaping.
         let mut out = Vec::new();
         execute_service_with(
-            ServiceArgs {
-                platform: ServicePlatformArg::Windows,
-                dry_run: false,
-                name: "monoharness".to_owned(),
-                action: ServiceSubcommand::Print,
-            },
+            base_args(ServicePlatformArg::Windows, ServiceSubcommand::Print),
             false,
             &ctx,
             &runner,
@@ -1211,17 +1603,14 @@ mod tests {
         let ps_script = String::from_utf8(out).unwrap();
         assert!(ps_script.contains("Register-ScheduledTask -TaskName 'monoharness'"));
         assert!(ps_script.contains("'C:\\Program Files\\MonoHarness\\monoharness.exe'"));
-        assert!(ps_script.contains("'serve --config C:\\Users\\Alice''s\\mono.toml'"));
+        assert!(
+            ps_script.contains("'serve --allow-empty --config C:\\Users\\Alice''s\\mono.toml'")
+        );
 
         // Install invokes schtasks /Create.
         let mut out = Vec::new();
         execute_service_with(
-            ServiceArgs {
-                platform: ServicePlatformArg::Windows,
-                dry_run: false,
-                name: "monoharness".to_owned(),
-                action: ServiceSubcommand::Install,
-            },
+            base_args(ServicePlatformArg::Windows, ServiceSubcommand::Install),
             true,
             &ctx,
             &runner,
@@ -1238,12 +1627,7 @@ mod tests {
         // Status when missing reports installed=false, active=false.
         let mut out = Vec::new();
         execute_service_with(
-            ServiceArgs {
-                platform: ServicePlatformArg::Windows,
-                dry_run: false,
-                name: "monoharness".to_owned(),
-                action: ServiceSubcommand::Status,
-            },
+            base_args(ServicePlatformArg::Windows, ServiceSubcommand::Status),
             true,
             &ctx,
             &runner,
@@ -1259,10 +1643,8 @@ mod tests {
         let mut out = Vec::new();
         execute_service_with(
             ServiceArgs {
-                platform: ServicePlatformArg::Windows,
                 dry_run: true,
-                name: "monoharness".to_owned(),
-                action: ServiceSubcommand::Uninstall,
+                ..base_args(ServicePlatformArg::Windows, ServiceSubcommand::Uninstall)
             },
             true,
             &ctx,
@@ -1274,6 +1656,400 @@ mod tests {
         let uninst: serde_json::Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(uninst["commands"][0]["program"], "schtasks");
         assert_eq!(uninst["commands"][0]["args"][0], "/Delete");
+    }
+
+    #[test]
+    fn systemd_web_and_both_targets_generate_ordered_units_and_lifecycle() {
+        let tmp = TempDir::new().unwrap();
+        let ctx = test_ctx(&tmp);
+        let runner = MockRunner::ok_all();
+
+        // Web-only print uses `<name>-web` and does not reference `<name>.service`.
+        let mut out = Vec::new();
+        execute_service_with(
+            ServiceArgs {
+                target: Some(ServiceTargetArg::Web),
+                port: 4199,
+                name: "mono".to_owned(),
+                ..base_args(ServicePlatformArg::Systemd, ServiceSubcommand::Print)
+            },
+            false,
+            &ctx,
+            &runner,
+            &mut out,
+        )
+        .unwrap();
+        let web_unit = String::from_utf8(out).unwrap();
+        assert!(web_unit.contains("Description=MonoHarness WebUI (mono-web)"));
+        assert!(
+            web_unit.contains("ExecStart=/usr/local/bin/monoharness web --no-open --port 4199")
+        );
+        assert!(!web_unit.contains("After=mono.service"));
+
+        // `both` print emits backend and web units with `After=<name>.service`.
+        let mut out = Vec::new();
+        execute_service_with(
+            ServiceArgs {
+                target: Some(ServiceTargetArg::Both),
+                port: 3847,
+                name: "mono".to_owned(),
+                ..base_args(ServicePlatformArg::Systemd, ServiceSubcommand::Print)
+            },
+            true,
+            &ctx,
+            &runner,
+            &mut out,
+        )
+        .unwrap();
+        let printed: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(printed["target"], "both");
+        let services = printed["services"].as_array().unwrap();
+        assert_eq!(services.len(), 2);
+        assert_eq!(services[0]["role"], "backend");
+        assert_eq!(services[0]["name"], "mono");
+        assert!(
+            services[0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("ExecStart=/usr/local/bin/monoharness serve --allow-empty")
+        );
+        assert_eq!(services[1]["role"], "web");
+        assert_eq!(services[1]["name"], "mono-web");
+        let web_content = services[1]["content"].as_str().unwrap();
+        assert!(web_content.contains("After=mono.service"));
+        assert!(
+            web_content.contains("ExecStart=/usr/local/bin/monoharness web --no-open --port 3847")
+        );
+
+        // `both` install writes both units and enables backend before web.
+        let mut out = Vec::new();
+        execute_service_with(
+            ServiceArgs {
+                target: Some(ServiceTargetArg::Both),
+                port: 3847,
+                name: "mono".to_owned(),
+                ..base_args(ServicePlatformArg::Systemd, ServiceSubcommand::Install)
+            },
+            true,
+            &ctx,
+            &runner,
+            &mut out,
+        )
+        .unwrap();
+        let backend_path = tmp.path().join("cfg/systemd/user/mono.service");
+        let web_path = tmp.path().join("cfg/systemd/user/mono-web.service");
+        assert!(backend_path.exists());
+        assert!(web_path.exists());
+        let calls = runner.calls.borrow();
+        let enable_units: Vec<&str> = calls
+            .iter()
+            .filter(|c| c.args.get(1).map(String::as_str) == Some("enable"))
+            .map(|c| c.args[3].as_str())
+            .collect();
+        assert_eq!(enable_units, vec!["mono.service", "mono-web.service"]);
+        drop(calls);
+
+        // `both` status reports both units.
+        let mut out = Vec::new();
+        execute_service_with(
+            ServiceArgs {
+                target: Some(ServiceTargetArg::Both),
+                name: "mono".to_owned(),
+                ..base_args(ServicePlatformArg::Systemd, ServiceSubcommand::Status)
+            },
+            true,
+            &ctx,
+            &runner,
+            &mut out,
+        )
+        .unwrap();
+        let st: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(st["target"], "both");
+        assert_eq!(st["services"][0]["name"], "mono");
+        assert_eq!(st["services"][0]["installed"], true);
+        assert_eq!(st["services"][1]["name"], "mono-web");
+        assert_eq!(st["services"][1]["installed"], true);
+
+        // `both` uninstall disables web before backend and removes both files.
+        runner.calls.borrow_mut().clear();
+        let mut out = Vec::new();
+        execute_service_with(
+            ServiceArgs {
+                target: Some(ServiceTargetArg::Both),
+                name: "mono".to_owned(),
+                ..base_args(ServicePlatformArg::Systemd, ServiceSubcommand::Uninstall)
+            },
+            true,
+            &ctx,
+            &runner,
+            &mut out,
+        )
+        .unwrap();
+        assert!(!backend_path.exists());
+        assert!(!web_path.exists());
+        let calls = runner.calls.borrow();
+        let disable_units: Vec<&str> = calls
+            .iter()
+            .filter(|c| c.args.get(1).map(String::as_str) == Some("disable"))
+            .map(|c| c.args[3].as_str())
+            .collect();
+        assert_eq!(disable_units, vec!["mono-web.service", "mono.service"]);
+    }
+
+    #[test]
+    fn openrc_web_and_both_targets_set_need_dependency_and_order() {
+        let tmp = TempDir::new().unwrap();
+        let mut ctx = test_ctx(&tmp);
+        ctx.is_root = true;
+        let runner = MockRunner::ok_all();
+
+        // Web-only script does NOT add `need monoharness`.
+        let mut out = Vec::new();
+        execute_service_with(
+            ServiceArgs {
+                target: Some(ServiceTargetArg::Web),
+                port: 3900,
+                ..base_args(ServicePlatformArg::Openrc, ServiceSubcommand::Print)
+            },
+            false,
+            &ctx,
+            &runner,
+            &mut out,
+        )
+        .unwrap();
+        let web_only = String::from_utf8(out).unwrap();
+        assert!(web_only.contains("command_args=\"web --no-open --port 3900\""));
+        assert!(web_only.contains("need net"));
+        assert!(!web_only.contains("need monoharness"));
+
+        // `both` install writes both scripts with `need monoharness` on `<name>-web`.
+        let mut out = Vec::new();
+        execute_service_with(
+            ServiceArgs {
+                target: Some(ServiceTargetArg::Both),
+                port: 3847,
+                ..base_args(ServicePlatformArg::Openrc, ServiceSubcommand::Install)
+            },
+            false,
+            &ctx,
+            &runner,
+            &mut out,
+        )
+        .unwrap();
+        let backend_script = fs::read_to_string(tmp.path().join("etc-init-d/monoharness")).unwrap();
+        let web_script = fs::read_to_string(tmp.path().join("etc-init-d/monoharness-web")).unwrap();
+        assert!(backend_script.contains("command_args=\"serve --allow-empty\""));
+        assert!(web_script.contains("command_args=\"web --no-open --port 3847\""));
+        assert!(web_script.contains("\tneed net\n\tneed monoharness\n"));
+
+        let calls = runner.calls.borrow();
+        let started: Vec<&str> = calls
+            .iter()
+            .filter(|c| c.program == "rc-service")
+            .map(|c| c.args[0].as_str())
+            .collect();
+        assert_eq!(started, vec!["monoharness", "monoharness-web"]);
+        drop(calls);
+
+        // `both` uninstall stops web before backend.
+        runner.calls.borrow_mut().clear();
+        let mut out = Vec::new();
+        execute_service_with(
+            ServiceArgs {
+                target: Some(ServiceTargetArg::Both),
+                ..base_args(ServicePlatformArg::Openrc, ServiceSubcommand::Uninstall)
+            },
+            false,
+            &ctx,
+            &runner,
+            &mut out,
+        )
+        .unwrap();
+        let calls = runner.calls.borrow();
+        let stopped: Vec<&str> = calls
+            .iter()
+            .filter(|c| c.program == "rc-service")
+            .map(|c| c.args[0].as_str())
+            .collect();
+        assert_eq!(stopped, vec!["monoharness-web", "monoharness"]);
+    }
+
+    #[test]
+    fn windows_web_and_both_targets_register_separate_tasks() {
+        let tmp = TempDir::new().unwrap();
+        let mut ctx = test_ctx(&tmp);
+        ctx.is_windows = true;
+        ctx.binary_path = PathBuf::from("C:\\Mono\\monoharness.exe");
+        let runner = MockRunner::ok_all();
+
+        let mut out = Vec::new();
+        execute_service_with(
+            ServiceArgs {
+                target: Some(ServiceTargetArg::Web),
+                port: 4444,
+                ..base_args(ServicePlatformArg::Windows, ServiceSubcommand::Print)
+            },
+            false,
+            &ctx,
+            &runner,
+            &mut out,
+        )
+        .unwrap();
+        let web_ps = String::from_utf8(out).unwrap();
+        assert!(web_ps.contains("Register-ScheduledTask -TaskName 'monoharness-web'"));
+        assert!(web_ps.contains("'web --no-open --port 4444'"));
+
+        let mut out = Vec::new();
+        execute_service_with(
+            ServiceArgs {
+                target: Some(ServiceTargetArg::Both),
+                port: 3847,
+                ..base_args(ServicePlatformArg::Windows, ServiceSubcommand::Install)
+            },
+            true,
+            &ctx,
+            &runner,
+            &mut out,
+        )
+        .unwrap();
+        let calls = runner.calls.borrow();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].args[3], "monoharness");
+        assert!(calls[0].args[7].contains("serve --allow-empty"));
+        assert_eq!(calls[1].args[3], "monoharness-web");
+        assert!(calls[1].args[7].contains("web --no-open --port 3847"));
+
+        let payload: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(payload["target"], "both");
+        assert_eq!(payload["services"][0]["name"], "monoharness");
+        assert_eq!(payload["services"][1]["name"], "monoharness-web");
+    }
+
+    #[test]
+    fn interactive_install_prompts_when_target_omitted_and_defaults_otherwise() {
+        let tmp = TempDir::new().unwrap();
+        let mut ctx = test_ctx(&tmp);
+        ctx.is_interactive = true;
+
+        // Choice "2" installs both backend and web.
+        let runner = MockRunner::ok_all();
+        let mut out = Vec::new();
+        let mut input = io::Cursor::new(b"2\n");
+        execute_service_with_io(
+            base_args(ServicePlatformArg::Systemd, ServiceSubcommand::Install),
+            false,
+            &ctx,
+            &runner,
+            &mut input,
+            &mut out,
+        )
+        .unwrap();
+        let output_text = String::from_utf8(out).unwrap();
+        assert!(output_text.contains("1. Backend only (recommended — 24/7 Gateway + plugins)"));
+        assert!(output_text.contains("2. Backend + WebUI (24/7 Gateway + persistent WebUI)"));
+        assert!(output_text.contains("3. WebUI only (persistent WebUI service)"));
+        assert!(
+            tmp.path()
+                .join("cfg/systemd/user/monoharness.service")
+                .exists()
+        );
+        assert!(
+            tmp.path()
+                .join("cfg/systemd/user/monoharness-web.service")
+                .exists()
+        );
+
+        // Choice "3" installs web-only.
+        let tmp3 = TempDir::new().unwrap();
+        let mut ctx3 = test_ctx(&tmp3);
+        ctx3.is_interactive = true;
+        let mut out3 = Vec::new();
+        let mut input3 = io::Cursor::new(b"bad\n3\n");
+        execute_service_with_io(
+            base_args(ServicePlatformArg::Systemd, ServiceSubcommand::Install),
+            false,
+            &ctx3,
+            &runner,
+            &mut input3,
+            &mut out3,
+        )
+        .unwrap();
+        let text3 = String::from_utf8(out3).unwrap();
+        assert!(text3.contains("Invalid selection 'bad'"));
+        assert!(
+            !tmp3
+                .path()
+                .join("cfg/systemd/user/monoharness.service")
+                .exists()
+        );
+        assert!(
+            tmp3.path()
+                .join("cfg/systemd/user/monoharness-web.service")
+                .exists()
+        );
+
+        // Empty input defaults to backend only.
+        let tmp1 = TempDir::new().unwrap();
+        let mut ctx1 = test_ctx(&tmp1);
+        ctx1.is_interactive = true;
+        let mut out1 = Vec::new();
+        let mut input1 = io::Cursor::new(b"\n");
+        execute_service_with_io(
+            base_args(ServicePlatformArg::Systemd, ServiceSubcommand::Install),
+            false,
+            &ctx1,
+            &runner,
+            &mut input1,
+            &mut out1,
+        )
+        .unwrap();
+        assert!(
+            tmp1.path()
+                .join("cfg/systemd/user/monoharness.service")
+                .exists()
+        );
+        assert!(
+            !tmp1
+                .path()
+                .join("cfg/systemd/user/monoharness-web.service")
+                .exists()
+        );
+
+        // Even when interactive, `--json` or `--dry-run` skips prompting and defaults to backend.
+        let tmp_dry = TempDir::new().unwrap();
+        let mut ctx_dry = test_ctx(&tmp_dry);
+        ctx_dry.is_interactive = true;
+        let mut out_dry = Vec::new();
+        let mut input_empty = io::Cursor::new(b"");
+        execute_service_with_io(
+            ServiceArgs {
+                dry_run: true,
+                ..base_args(ServicePlatformArg::Systemd, ServiceSubcommand::Install)
+            },
+            false,
+            &ctx_dry,
+            &runner,
+            &mut input_empty,
+            &mut out_dry,
+        )
+        .unwrap();
+        let dry_text = String::from_utf8(out_dry).unwrap();
+        assert!(!dry_text.contains("Select [1-3]"));
+        assert!(dry_text.contains("role=backend"));
+
+        let mut out_json = Vec::new();
+        let mut input_empty2 = io::Cursor::new(b"");
+        execute_service_with_io(
+            base_args(ServicePlatformArg::Systemd, ServiceSubcommand::Install),
+            true,
+            &ctx_dry,
+            &runner,
+            &mut input_empty2,
+            &mut out_json,
+        )
+        .unwrap();
+        let json_payload: serde_json::Value = serde_json::from_slice(&out_json).unwrap();
+        assert_eq!(json_payload["target"], "backend");
     }
 
     #[test]
@@ -1289,6 +2065,10 @@ mod tests {
             "install",
             "--platform",
             "systemd",
+            "--target",
+            "both",
+            "--port",
+            "4200",
             "--dry-run",
             "--name",
             "mono-dev",
@@ -1300,6 +2080,8 @@ mod tests {
             panic!("expected Service");
         };
         assert_eq!(s1.platform, ServicePlatformArg::Systemd);
+        assert_eq!(s1.target, Some(ServiceTargetArg::Both));
+        assert_eq!(s1.port, 4200);
         assert!(s1.dry_run);
         assert_eq!(s1.name, "mono-dev");
         assert!(matches!(s1.action, ServiceSubcommand::Install));
@@ -1309,6 +2091,8 @@ mod tests {
             "service",
             "--platform",
             "openrc",
+            "--target",
+            "web",
             "--dry-run",
             "print",
         ])
@@ -1317,6 +2101,8 @@ mod tests {
             panic!("expected Service");
         };
         assert_eq!(s2.platform, ServicePlatformArg::Openrc);
+        assert_eq!(s2.target, Some(ServiceTargetArg::Web));
+        assert_eq!(s2.port, 3847);
         assert!(s2.dry_run);
         assert_eq!(s2.name, "monoharness");
         assert!(matches!(s2.action, ServiceSubcommand::Print));
