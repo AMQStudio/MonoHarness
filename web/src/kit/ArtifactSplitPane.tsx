@@ -1,9 +1,10 @@
 import { AnimatePresence, motion } from "motion/react";
-import { Bookmark, Check, Copy, Download, FileText, FolderOpen, Pencil, Plus, Trash2, X } from "lucide-react";
+import { Bookmark, Check, Copy, Download, FileText, FolderOpen, GripVertical, Pencil, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { DICTS } from "../i18n";
+import type { Artifact } from "../api/types";
 import { useCopyToClipboard } from "../lib/useCopyToClipboard";
 import { useStore } from "../store";
 import { InlineDiagram } from "./InlineDiagram";
@@ -11,8 +12,27 @@ import { useMonoApi } from "./MonoClientProvider";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Textarea } from "./ui/textarea";
-import { cn, focusRing, sortArtifactsPinnedFirst } from "@/lib/utils";
+import { cn, focusRing, MAX_ATTACHMENT_BYTES, sortArtifactsPinnedFirst } from "@/lib/utils";
 import { GOLDEN } from "./tokens";
+
+const SUPPORTED_ARTIFACT_EXTS = new Set([
+  "md", "markdown", "txt", "html", "htm", "svg", "json", "yaml", "yml",
+  "toml", "csv", "xml", "js", "jsx", "ts", "tsx", "py", "rs", "sh", "css", "sql", "go",
+]);
+
+function isSupportedArtifactFile(file: File): boolean {
+  if (file.type.startsWith("text/") || file.type === "application/json" || file.type === "image/svg+xml") {
+    return true;
+  }
+  const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+  return SUPPORTED_ARTIFACT_EXTS.has(ext);
+}
+
+function setArtifactDragData(e: React.DragEvent, a: Pick<Artifact, "id" | "title" | "kind">) {
+  e.dataTransfer.setData("application/x-mono-artifact", JSON.stringify({ id: a.id, title: a.title, kind: a.kind }));
+  e.dataTransfer.setData("text/plain", a.id);
+  e.dataTransfer.effectAllowed = "copyMove";
+}
 
 function useT() {
   return DICTS[useStore((s) => s.resolvedLocale)];
@@ -66,12 +86,44 @@ export function ArtifactSplitPane() {
   const [loading, setLoading] = useState(false);
   const [dragActive, setDragActive] = useState(false);
 
-  async function onLibraryDrop(e: React.DragEvent) {
+  function onLibraryDragOver(e: React.DragEvent) {
+    const types = Array.from(e.dataTransfer?.types ?? []);
+    if (types.includes("application/x-mono-artifact")) return;
+    if (!types.includes("Files") && (e.dataTransfer?.files?.length ?? 0) === 0) return;
     e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    setDragActive(true);
+  }
+
+  function onLibraryDragLeave(e: React.DragEvent) {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
     setDragActive(false);
-    for (const file of Array.from(e.dataTransfer.files)) {
+  }
+
+  async function onLibraryDrop(e: React.DragEvent) {
+    const types = Array.from(e.dataTransfer?.types ?? []);
+    if (types.includes("application/x-mono-artifact")) {
+      setDragActive(false);
+      return;
+    }
+    const droppedFiles = Array.from(e.dataTransfer?.files ?? []);
+    e.preventDefault();
+    e.stopPropagation();
+    setDragActive(false);
+    for (const file of droppedFiles) {
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        toast("err", t.fileTooLarge);
+        continue;
+      }
+      if (!isSupportedArtifactFile(file)) {
+        toast("err", t.unsupportedArtifactFile);
+        continue;
+      }
       const text = await file.text().catch(() => "");
-      if (!text) continue;
+      if (!text.trim()) {
+        toast("err", t.unsupportedArtifactFile);
+        continue;
+      }
       const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
       const kind =
         ext === "html" || ext === "htm" ? "html"
@@ -79,7 +131,7 @@ export function ArtifactSplitPane() {
         : ext === "svg" ? "svg"
         : ext === "txt" ? "doc"
         : "code";
-      await createArtifactFromCode(text, kind, file.name);
+      await createArtifactFromCode(text, kind, file.name, { open: true, origin: "manual" });
     }
   }
   useEffect(() => {
@@ -199,11 +251,20 @@ export function ArtifactSplitPane() {
                 </div>
               </div>
               <div
-                className={cn("thin-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4", dragActive && "ring-2 ring-accent")}
-                onDragOver={(e) => { e.preventDefault(); setDragActive(true); }}
-                onDragLeave={() => setDragActive(false)}
+                data-testid="artifact-library-dropzone"
+                className={cn(
+                  "thin-scroll relative flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4 transition-colors",
+                  dragActive && "bg-accent/5 ring-2 ring-inset ring-accent",
+                )}
+                onDragOver={onLibraryDragOver}
+                onDragLeave={onLibraryDragLeave}
                 onDrop={(e) => void onLibraryDrop(e)}
               >
+                {dragActive ? (
+                  <div className="rounded-xl border border-dashed border-accent bg-surface px-3 py-2 text-center text-xs font-medium text-fg">
+                    {t.dropFileToArtifactHint}
+                  </div>
+                ) : null}
                 {loading && artifacts.length === 0 ? (
                   <div className="space-y-2" aria-hidden="true">
                     {[0, 1, 2, 3].map((i) => (
@@ -250,15 +311,17 @@ export function ArtifactSplitPane() {
                                 </form>
                               ) : (
                                 <div
+                                  draggable
+                                  onDragStart={(e) => setArtifactDragData(e, a)}
+                                  data-testid={`artifact-row-${a.id}`}
                                   className={cn(
-                                    "flex items-center gap-1.5 rounded-xl border px-3 py-2.5 transition-colors hover:border-borderstrong hover:bg-surface2",
+                                    "flex cursor-grab items-center gap-1.5 rounded-xl border px-3 py-2.5 transition-colors hover:border-borderstrong hover:bg-surface2 active:cursor-grabbing",
                                     a.pinned ? "border-borderstrong bg-surface2/80" : "border-border bg-surface2/40",
                                   )}
                                 >
+                                  <GripVertical className="size-3.5 shrink-0 text-mutedfg/70" aria-hidden="true" />
                                   <button
                                     type="button"
-                                    draggable
-                                    onDragStart={(e) => { e.dataTransfer.setData("text/plain", a.id); e.dataTransfer.effectAllowed = "move"; }}
                                     onClick={() => openArtifact(a)}
                                     className={cn("flex min-w-0 flex-1 items-center gap-2.5 text-left", focusRing)}
                                   >
@@ -360,7 +423,15 @@ export function ArtifactSplitPane() {
                     <Button type="button" size="icon-sm" variant="ghost" aria-label={t.cancel} onClick={() => setRenamingId(null)}><X className="size-3.5" /></Button>
                   </form>
                 ) : (
-                  <span className="min-w-0 flex-1 truncate text-sm font-semibold text-fg" title={artifact.title}>{artifact.title}</span>
+                  <span
+                    draggable
+                    onDragStart={(e) => setArtifactDragData(e, artifact)}
+                    className="inline-flex min-w-0 flex-1 cursor-grab items-center gap-1.5 truncate text-sm font-semibold text-fg active:cursor-grabbing"
+                    title={artifact.title}
+                  >
+                    <GripVertical className="size-3.5 shrink-0 text-mutedfg/70" aria-hidden="true" />
+                    <span className="truncate">{artifact.title}</span>
+                  </span>
                 )}
                 <Button
                   type="button"

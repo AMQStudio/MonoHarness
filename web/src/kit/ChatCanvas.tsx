@@ -16,7 +16,7 @@ import { DICTS } from "../i18n";
 import { bucketForHour, greetingForDate } from "../lib/greetings";
 import { cn, displaySessionTitle, effortOptionsForModel, extractDiagramTitle, focusRing, formatBytes, modShiftHintCombo } from "../lib/utils";
 import { useStore, workspaceSurfaceAvailable } from "../store";
-import type { AttachmentInfo, UiMessage } from "../api/types";
+import type { Artifact, AttachmentInfo, UiMessage } from "../api/types";
 import { MarkdownText } from "./assistant-ui/markdown-text";
 import { BrandSymbol } from "./Brand";
 import { BotAvatar } from "./BotAvatar";
@@ -35,6 +35,41 @@ function useT() {
 }
 
 type ComposerPopoverKind = null | "add" | "model" | "effort" | "approval";
+
+function parseDroppedArtifact(
+  dt: DataTransfer | null | undefined,
+  artifacts: readonly Artifact[],
+): Pick<Artifact, "id" | "title" | "kind"> | null {
+  if (!dt) return null;
+  const rawJson = dt.getData("application/x-mono-artifact");
+  if (rawJson) {
+    try {
+      const parsed = JSON.parse(rawJson) as { id?: string; title?: string; kind?: string };
+      if (parsed?.id) {
+        const match = artifacts.find((a) => a.id === parsed.id);
+        return {
+          id: parsed.id,
+          title: match?.title ?? parsed.title ?? parsed.id,
+          kind: match?.kind ?? parsed.kind ?? "markdown",
+        };
+      }
+    } catch { /* fallback to text/plain */ }
+  }
+  const plainId = dt.getData("text/plain").trim();
+  if (plainId) {
+    const match = artifacts.find((a) => a.id === plainId);
+    if (match) return { id: match.id, title: match.title, kind: match.kind };
+  }
+  return null;
+}
+
+function classifyChatDrag(dt: DataTransfer | null | undefined): "artifact" | "files" | null {
+  if (!dt) return null;
+  const types = Array.from(dt.types ?? []);
+  if (types.includes("application/x-mono-artifact")) return "artifact";
+  if (types.includes("Files") || (dt.files?.length ?? 0) > 0) return "files";
+  return null;
+}
 
 /** Composer approval-mode dropdown: the three non-strict presets with distinct icons + short descriptions. */
 function ApprovalModeSelect({
@@ -268,6 +303,8 @@ const MessageItem: FC = memo(function MessageItem() {
   }, [text, isUser]);
 
   if (isUser) {
+    const rawUser = actions.messageById[String(message.id)];
+    const artifactIds = rawUser?.artifact_ids ?? [];
     return (
       <motion.div
         initial={{ opacity: 0, y: 6 }}
@@ -279,12 +316,18 @@ const MessageItem: FC = memo(function MessageItem() {
           <div className="inline-block rounded-3xl border border-border bg-surface2 px-4 py-2.5 text-[15px] leading-relaxed text-fg">
             <MessagePrimitive.Parts components={{ Text: UserText }} />
           </div>
-          {atts.length > 0 ? (
+          {atts.length > 0 || artifactIds.length > 0 ? (
             <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">
               {atts.map((a) => (
                 <span key={a.handle} className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-2 py-0.5 text-xs text-mutedfg">
                   {a.kind === "image" ? <ImageIcon className="size-3" aria-hidden="true" /> : <FileText className="size-3" />}
                   {a.filename}
+                </span>
+              ))}
+              {artifactIds.map((id) => (
+                <span key={id} className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-2 py-0.5 text-xs text-mutedfg">
+                  <FolderOpen className="size-3" aria-hidden="true" />
+                  {id}
                 </span>
               ))}
             </div>
@@ -858,14 +901,16 @@ export function Chat() {
   const regenerate = useStore((s) => s.regenerate);
   const createArtifactFromCode = useStore((s) => s.createArtifactFromCode);
   const artifacts = useStore((s) => s.artifacts);
-  const openArtifactById = useStore((s) => s.openArtifactById);
   const activeSoulId = useStore((s) => s.activeSoulId);
   const souls = useStore((s) => s.souls);
   const resolvedLocale = useStore((s) => s.resolvedLocale);
   const pendingAttachments = useStore((s) => s.pendingAttachments);
+  const pendingArtifactRefs = useStore((s) => s.pendingArtifactRefs);
   const addPendingFiles = useStore((s) => s.addPendingFiles);
   const retryPending = useStore((s) => s.retryPending);
   const removePending = useStore((s) => s.removePending);
+  const addPendingArtifactRef = useStore((s) => s.addPendingArtifactRef);
+  const removePendingArtifactRef = useStore((s) => s.removePendingArtifactRef);
   const providers = useStore((s) => s.providers);
   const composerModel = useStore((s) => s.composerModel);
   const setComposerModel = useStore((s) => s.setComposerModel);
@@ -921,7 +966,7 @@ export function Chat() {
   const [nearBottom, setNearBottom] = useState(true);
   const stickRef = useRef(true);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [dragOver, setDragOver] = useState(false);
+  const [dragMode, setDragMode] = useState<"artifact" | "files" | null>(null);
 
   const activeSoul = souls.find((s) => s.id === activeSoulId) ?? null;
   const inheritedModel = activeSoul?.model || providers.find((p) => p.current)?.current_model;
@@ -1184,12 +1229,32 @@ export function Chat() {
               <ThreadPrimitive.Viewport
                 ref={viewportRef as never}
                 onScroll={onViewportScroll}
-                onDragOver={(e) => e.preventDefault()}
+                onDragOver={(e) => {
+                  const kind = classifyChatDrag(e.dataTransfer);
+                  if (!kind) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "copy";
+                  setDragMode(kind);
+                }}
+                onDragLeave={(e) => {
+                  if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+                  setDragMode(null);
+                }}
                 onDrop={(e) => {
-                  const id = e.dataTransfer.getData("text/plain");
-                  if (id && artifacts.some((a) => a.id === id)) {
+                  const droppedArtifact = parseDroppedArtifact(e.dataTransfer, artifacts);
+                  const droppedFiles = e.dataTransfer?.files;
+                  if (droppedArtifact) {
                     e.preventDefault();
-                    void openArtifactById(id);
+                    e.stopPropagation();
+                    setDragMode(null);
+                    addPendingArtifactRef(droppedArtifact);
+                    return;
+                  }
+                  if (droppedFiles && droppedFiles.length > 0) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDragMode(null);
+                    handleFiles(droppedFiles);
                   }
                 }}
                 className="thin-scroll min-h-0 flex-1 overflow-y-auto"
@@ -1260,15 +1325,62 @@ export function Chat() {
               <div className="shrink-0 px-3 pt-[13px] pb-[21px] sm:px-4">
                 <div
                   ref={composerRootRef}
-                  className={cn("mx-auto w-full max-w-3xl", dragOver && "outline-2 outline-dashed outline-silver rounded-[28px]")}
-                  onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
-                  onDragLeave={() => setDragOver(false)}
-                  onDrop={(e) => { e.preventDefault(); setDragOver(false); handleFiles(e.dataTransfer.files); }}
+                  data-testid="chat-composer-dropzone"
+                  className={cn(
+                    "mx-auto w-full max-w-3xl transition-colors",
+                    dragMode === "artifact" && "rounded-[28px] outline-2 outline-dashed outline-accent",
+                    dragMode === "files" && "rounded-[28px] outline-2 outline-dashed outline-silver",
+                  )}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "copy";
+                    setDragMode(classifyChatDrag(e.dataTransfer) ?? "files");
+                  }}
+                  onDragLeave={(e) => {
+                    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+                    setDragMode(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDragMode(null);
+                    const droppedArtifact = parseDroppedArtifact(e.dataTransfer, artifacts);
+                    if (droppedArtifact) {
+                      addPendingArtifactRef(droppedArtifact);
+                      return;
+                    }
+                    handleFiles(e.dataTransfer.files);
+                  }}
                   onPaste={(e) => {
                     const files = Array.from(e.clipboardData.files);
                     if (files.length) handleFiles(e.clipboardData.files);
                   }}
                 >
+                  {dragMode === "artifact" ? (
+                    <p className="mb-1.5 px-2 text-xs font-medium text-fg" data-testid="artifact-drop-hint">{t.dropArtifactHint}</p>
+                  ) : null}
+                  {pendingArtifactRefs.length > 0 ? (
+                    <div className="mb-2 flex flex-wrap gap-1.5" data-testid="pending-artifact-refs">
+                      {pendingArtifactRefs.map((art) => (
+                        <span
+                          key={art.id}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-borderstrong bg-surface2 px-2.5 py-1 text-xs text-fg"
+                        >
+                          <FolderOpen className="size-3.5 shrink-0 text-fg2" aria-hidden="true" />
+                          <span className="max-w-48 truncate font-medium">{art.title}</span>
+                          <span className="text-mutedfg">{art.kind}</span>
+                          <button
+                            type="button"
+                            aria-label={`${t.removeArtifactRef}: ${art.title}`}
+                            onClick={() => removePendingArtifactRef(art.id)}
+                            className="text-mutedfg hover:text-fg"
+                          >
+                            <X className="size-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
                   {pendingAttachments.length > 0 ? (
                     <div className="mb-2 flex flex-wrap gap-1.5" data-testid="pending-attachments">
                       {pendingAttachments.map((a, i) => (

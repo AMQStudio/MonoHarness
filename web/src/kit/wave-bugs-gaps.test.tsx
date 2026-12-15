@@ -295,4 +295,80 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
     });
     expect(screen.getByRole("button", { name: /^Send message$/i })).not.toBeDisabled();
   });
+
+  it("Artifact drag-and-drop: attaches dragged artifact as composer pill and creates artifact from dropped markdown file", async () => {
+    const sampleArt = {
+      id: "art-drag-1",
+      title: "Architecture Spec",
+      kind: "markdown",
+      content: "# Arch",
+      current_version: 1,
+      pinned: false,
+      origin: "manual" as const,
+    };
+    vi.spyOn(defaultApiClient, "listArtifactsState").mockResolvedValue({
+      artifacts: [sampleArt],
+      workspacePluginEnabled: true,
+    });
+    const createArtSpy = vi.spyOn(defaultApiClient, "createArtifact").mockResolvedValue({
+      id: "art-dropped-2",
+      title: "notes.md",
+      kind: "markdown",
+      content: "# Dropped",
+      current_version: 1,
+      origin: "manual",
+    });
+    useStore.setState({
+      artifactOpen: true,
+      selectedArtifact: null,
+      artifacts: [sampleArt],
+      pendingArtifactRefs: [],
+    });
+
+    wrap(
+      <>
+        <Chat />
+        <ArtifactSplitPane />
+      </>,
+    );
+
+    const row = await screen.findByTestId("artifact-row-art-drag-1");
+    const storeMap = new Map<string, string>();
+    const dt = {
+      types: ["application/x-mono-artifact", "text/plain"],
+      files: [] as unknown as FileList,
+      effectAllowed: "all",
+      dropEffect: "none",
+      setData: (k: string, v: string) => storeMap.set(k, v),
+      getData: (k: string) => storeMap.get(k) ?? "",
+    };
+    fireEvent.dragStart(row, { dataTransfer: dt });
+    expect(storeMap.get("text/plain")).toBe("art-drag-1");
+
+    const composerZone = screen.getByTestId("chat-composer-dropzone");
+    fireEvent.dragOver(composerZone, { dataTransfer: dt });
+    expect(screen.getByTestId("artifact-drop-hint")).toBeInTheDocument();
+    fireEvent.drop(composerZone, { dataTransfer: dt });
+
+    const refsContainer = await screen.findByTestId("pending-artifact-refs");
+    expect(refsContainer).toHaveTextContent("Architecture Spec");
+
+    const mdFile = new File(["# Dropped"], "notes.md", { type: "text/markdown" });
+    Object.defineProperty(mdFile, "text", { value: async () => "# Dropped" });
+    const fileDt = {
+      types: ["Files"],
+      files: [mdFile] as unknown as FileList,
+      dropEffect: "none",
+      getData: () => "",
+    };
+    const artZone = screen.getByTestId("artifact-library-dropzone");
+    fireEvent.dragOver(artZone, { dataTransfer: fileDt });
+    fireEvent.drop(artZone, { dataTransfer: fileDt });
+
+    await waitFor(() => expect(createArtSpy).toHaveBeenCalledWith(expect.objectContaining({
+      title: "notes.md",
+      kind: "markdown",
+      content: "# Dropped",
+    })));
+  });
 });

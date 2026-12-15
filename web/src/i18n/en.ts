@@ -429,6 +429,10 @@ export const en = {
   retryUpload: "Retry",
   uploadBlockedHint: "Wait for uploads to finish or retry failed files before sending.",
   errorTimedOut: "The assistant took too long to respond. You can try again.",
+  dropArtifactHint: "Drop to attach artifact to message",
+  dropFileToArtifactHint: "Drop text or code files to save as artifacts",
+  unsupportedArtifactFile: "Only text, Markdown, HTML, SVG, or code files can be saved as artifacts.",
+  removeArtifactRef: "Remove artifact",
 } as const;
 
 export type Dictionary = { [K in keyof typeof en]: string };
