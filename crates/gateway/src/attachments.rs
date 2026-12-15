@@ -1543,11 +1543,7 @@ impl AttachmentCustodySeam for GatewayAttachmentBridge {
         let mut promoted_pairs: Vec<(String, String)> = Vec::new();
         if let Ok(text) = std::str::from_utf8(percept.payload.as_bytes()) {
             for marker_id in scan_attachment_marker_ids(text) {
-                if percept
-                    .attachments
-                    .iter()
-                    .any(|h| h.handle_id == marker_id)
-                {
+                if percept.attachments.iter().any(|h| h.handle_id == marker_id) {
                     continue;
                 }
                 if marker_id.starts_with("blob://staged/") {
@@ -2143,10 +2139,7 @@ mod tests {
         let mut percept = Percept::minimal(
             ActorId::new("per_owner"),
             monoharness_protocol::PlaceId::new("web:chat"),
-            monoharness_protocol::Audience::new([
-                ActorId::new("per_owner"),
-                ActorId::new("soul"),
-            ]),
+            monoharness_protocol::Audience::new([ActorId::new("per_owner"), ActorId::new("soul")]),
             now,
             OpaquePayload::from_bytes(text.as_bytes().to_vec()),
         );

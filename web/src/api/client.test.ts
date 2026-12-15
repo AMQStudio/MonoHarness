@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { api } from "./client";
 import { contributionVisibilityKey, expandDottedPatch, flattenContributions } from "./types";
 import { filterHiddenContributions } from "../store";
 
@@ -73,6 +74,59 @@ describe("expandDottedPatch (valve preset contract)", () => {
     ).toEqual({
       valve: { quiet_hours_start: "22:00", quiet_hours_end: "07:00" },
       theme: "dark",
+    });
+  });
+});
+
+describe("api.getPeople and api.resolveApproval contracts", () => {
+  afterEach(() => {
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it("normalizes /api/people { configured_persons, active_links } payload", async () => {
+    localStorage.removeItem("mono_mock_api");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          configured_persons: [
+            {
+              actor_id: "per_owner",
+              name: "Owner",
+              is_owner: true,
+              accounts: [{ body_id: "telegram", account_id: "42" }],
+            },
+          ],
+          active_links: [
+            { body_id: "whatsapp", account_id: "99", from_actor: "per_owner", to_actor: "per_owner" },
+          ],
+          fallback_role: "guest",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const people = await api.getPeople();
+    expect(fetchSpy).toHaveBeenCalledWith("/api/people", expect.anything());
+    expect(people).toHaveLength(1);
+    expect(people[0]).toMatchObject({
+      id: "per_owner",
+      name: "Owner",
+      linked: true,
+      places: ["telegram:42", "whatsapp:99"],
+    });
+  });
+
+  it("sends { approved, decision, status } from resolveApproval", async () => {
+    localStorage.removeItem("mono_mock_api");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ applied: true }), { status: 200 }),
+    );
+    await api.resolveApproval("act-1", "approve");
+    const init = fetchSpy.mock.calls[0]?.[1] as RequestInit;
+    expect(JSON.parse(String(init.body))).toEqual({
+      approved: true,
+      decision: "approve",
+      status: "approved",
     });
   });
 });

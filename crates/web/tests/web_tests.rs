@@ -1752,7 +1752,11 @@ fn register_fake_workspace_body(owner: Arc<GatewayOwner>) {
                             .find(|a| a.get("id").and_then(Value::as_str) == Some(id))
                         {
                             art["title"] = json!(title);
-                            (ReceiptOutcome::Done, None, json!({ "artifact": art.clone() }).to_string())
+                            (
+                                ReceiptOutcome::Done,
+                                None,
+                                json!({ "artifact": art.clone() }).to_string(),
+                            )
                         } else {
                             (
                                 ReceiptOutcome::Failed,
@@ -1763,14 +1767,21 @@ fn register_fake_workspace_body(owner: Arc<GatewayOwner>) {
                     }
                     "artifact.pin" => {
                         let id = payload.get("id").and_then(Value::as_str).unwrap_or("");
-                        let pinned = payload.get("pinned").and_then(Value::as_bool).unwrap_or(false);
+                        let pinned = payload
+                            .get("pinned")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
                         let mut guard = store.lock().unwrap();
                         if let Some(art) = guard
                             .iter_mut()
                             .find(|a| a.get("id").and_then(Value::as_str) == Some(id))
                         {
                             art["pinned"] = json!(pinned);
-                            (ReceiptOutcome::Done, None, json!({ "artifact": art.clone() }).to_string())
+                            (
+                                ReceiptOutcome::Done,
+                                None,
+                                json!({ "artifact": art.clone() }).to_string(),
+                            )
                         } else {
                             (
                                 ReceiptOutcome::Failed,
@@ -1785,7 +1796,11 @@ fn register_fake_workspace_body(owner: Arc<GatewayOwner>) {
                         let before = guard.len();
                         guard.retain(|a| a.get("id").and_then(Value::as_str) != Some(id));
                         if guard.len() < before {
-                            (ReceiptOutcome::Done, None, json!({ "ok": true, "id": id }).to_string())
+                            (
+                                ReceiptOutcome::Done,
+                                None,
+                                json!({ "ok": true, "id": id }).to_string(),
+                            )
                         } else {
                             (
                                 ReceiptOutcome::Failed,
@@ -2095,7 +2110,11 @@ async fn large_non_pdf_upload_workspace_staging_and_artifact_patch_delete_roundt
     let (status, _, body) = call(&env.app, r).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let patched: Value = serde_json::from_str(&body).expect("patched");
-    assert_eq!(patched["artifact"]["title"], json!("Pinned Final"), "{body}");
+    assert_eq!(
+        patched["artifact"]["title"],
+        json!("Pinned Final"),
+        "{body}"
+    );
     assert_eq!(patched["artifact"]["pinned"], json!(true), "{body}");
 
     let r = json_req(
@@ -2197,7 +2216,8 @@ async fn sessions_omit_forced_concierge_sort_recent_first_and_souls_expose_memor
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn default_and_created_souls_reload_config_and_memory_stats_and_unconfigured_config_apply_succeeds() {
+async fn default_and_created_souls_reload_config_and_memory_stats_and_unconfigured_config_apply_succeeds()
+ {
     let dir = tempfile::Builder::new()
         .prefix("web-b1b2o2-")
         .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
@@ -2207,7 +2227,14 @@ async fn default_and_created_souls_reload_config_and_memory_stats_and_unconfigur
     let (rt, state, app) = boot_app_on_existing_dir(dir.path(), toml_text, 4173).await;
     let csrf = state.auth.csrf_token().to_owned();
     let cookie = format!("mono_session={}", state.auth.session_id());
-    let env = Env { rt, state, app, dir, cookie, csrf };
+    let env = Env {
+        rt,
+        state,
+        app,
+        dir,
+        cookie,
+        csrf,
+    };
 
     // BUG-2: PATCH /api/config for [soul] / [model] during initial setup returns 200 OK (no 500 rebuild error).
     let r = json_req(
@@ -2269,12 +2296,34 @@ async fn default_and_created_souls_reload_config_and_memory_stats_and_unconfigur
         "{body}"
     );
     for row in souls {
-        assert!(row.get("memory_events").and_then(Value::as_u64).is_some(), "{row}");
-        assert!(row.get("events_count").and_then(Value::as_u64).is_some(), "{row}");
-        assert!(row.get("memory_facts").and_then(Value::as_u64).is_some(), "{row}");
-        assert!(row.get("facts_count").and_then(Value::as_u64).is_some(), "{row}");
-        assert!(row.get("memory_embeddings").and_then(Value::as_u64).is_some(), "{row}");
-        assert!(row.get("embeddings_count").and_then(Value::as_u64).is_some(), "{row}");
+        assert!(
+            row.get("memory_events").and_then(Value::as_u64).is_some(),
+            "{row}"
+        );
+        assert!(
+            row.get("events_count").and_then(Value::as_u64).is_some(),
+            "{row}"
+        );
+        assert!(
+            row.get("memory_facts").and_then(Value::as_u64).is_some(),
+            "{row}"
+        );
+        assert!(
+            row.get("facts_count").and_then(Value::as_u64).is_some(),
+            "{row}"
+        );
+        assert!(
+            row.get("memory_embeddings")
+                .and_then(Value::as_u64)
+                .is_some(),
+            "{row}"
+        );
+        assert!(
+            row.get("embeddings_count")
+                .and_then(Value::as_u64)
+                .is_some(),
+            "{row}"
+        );
     }
 
     let r = json_req("GET", "/api/config?soul_id=soul", &json!({}), &env, false);
@@ -2292,6 +2341,323 @@ async fn default_and_created_souls_reload_config_and_memory_stats_and_unconfigur
         json!("medium"),
         "{body}"
     );
+
+    drop(env.rt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn wave2b_wave3_wave4_plugin_provider_model_prefs_and_app_mono() {
+    let extra_cfg = r#"
+[plugins.managed-plug]
+enabled = true
+kind = "adapter"
+transport = "stdio"
+command = "/bin/false"
+managed = true
+runtime_managed_lifecycle = true
+
+[plugins.scoped-plug]
+enabled = false
+kind = "adapter"
+transport = "stdio"
+command = "/bin/false"
+
+[providers.custom.managed-cloud]
+base_url = "https://relay.example/v1"
+display_name = "Managed Cloud Relay"
+managed = true
+enabled = true
+"#;
+    let env = boot_with_config(extra_cfg).await;
+
+    // Seed plugin-metadata.json for `scoped-plug` in data_dir/plugins/scoped-plug/.
+    let scoped_dir = env.dir.path().join("plugins").join("scoped-plug");
+    std::fs::create_dir_all(&scoped_dir).expect("mkdir scoped-plug");
+    std::fs::write(
+        scoped_dir.join("plugin-metadata.json"),
+        r#"{
+            "icon_svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect width=\"16\" height=\"16\" x=\"4\" y=\"4\"/></svg>",
+            "assistant_scope": "per_assistant",
+            "config_schema": [
+                {
+                    "key": "session_mode",
+                    "type": "string",
+                    "label": "Session Mode",
+                    "default": "qr"
+                }
+            ]
+        }"#,
+    )
+    .expect("write plugin-metadata.json");
+    *env.state.plugin_roots.lock().expect("roots") = vec![env.dir.path().join("plugins")];
+
+    // 1. Wave 2B: `GET /api/plugins` exposes icon_svg, assistant_scope, config_schema, managed, runtime_managed_lifecycle.
+    let (status, _, body) = call(
+        &env.app,
+        json_req("GET", "/api/plugins", &json!({}), &env, false),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let pv: Value = serde_json::from_str(&body).expect("plugins json");
+    let plugins = pv["plugins"].as_array().expect("plugins array");
+    let mp = plugins
+        .iter()
+        .find(|p| p["id"] == "managed-plug")
+        .expect("managed-plug");
+    assert_eq!(mp["managed"], json!(true));
+    assert_eq!(mp["runtime_managed_lifecycle"], json!(true));
+
+    let sp = plugins
+        .iter()
+        .find(|p| p["id"] == "scoped-plug")
+        .expect("scoped-plug");
+    assert_eq!(sp["assistant_scope"], json!("per_assistant"));
+    assert!(sp["icon_svg"].as_str().is_some_and(|s| s.contains("<rect")));
+    assert_eq!(sp["config_schema"][0]["key"], json!("session_mode"));
+
+    // Inline SVG icon route serves image/svg+xml.
+    let (status, headers, icon_body) = call(
+        &env.app,
+        json_req(
+            "GET",
+            "/api/plugins/scoped-plug/icon",
+            &json!({}),
+            &env,
+            false,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{icon_body}");
+    assert_eq!(
+        headers.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/svg+xml")
+    );
+    assert!(icon_body.contains("<rect"), "{icon_body}");
+
+    // Managed plugin rejects lifecycle mutations with 403 `plugin_managed`, while allowing config PUT.
+    for (method, path) in [
+        ("POST", "/api/plugins/managed-plug/disable"),
+        ("POST", "/api/plugins/managed-plug/stop"),
+        ("POST", "/api/plugins/managed-plug/restart"),
+        ("POST", "/api/plugins/managed-plug/remove"),
+        ("DELETE", "/api/plugins/managed-plug"),
+    ] {
+        let (status, _, body) =
+            call(&env.app, json_req(method, path, &json!({}), &env, true)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {body}");
+        let err: Value = serde_json::from_str(&body).expect("err json");
+        assert_eq!(err["code"], json!("plugin_managed"), "{body}");
+    }
+    let (status, _, body) = call(
+        &env.app,
+        json_req(
+            "PUT",
+            "/api/plugins/managed-plug/config",
+            &json!({ "config": { "mode": "cloud" } }),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Per-assistant plugin refuses global enable without `?soul_id`, and supports `?soul_id=bot-x`.
+    let (status, _, body) = call(
+        &env.app,
+        json_req(
+            "POST",
+            "/api/plugins/scoped-plug/enable",
+            &json!({}),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let err: Value = serde_json::from_str(&body).expect("err json");
+    assert_eq!(
+        err["code"],
+        json!("plugin_scope_per_assistant_only"),
+        "{body}"
+    );
+
+    let (status, _, body) = call(
+        &env.app,
+        json_req(
+            "POST",
+            "/api/souls",
+            &json!({ "soul_id": "bot-x", "display_name": "Bot X" }),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let (status, _, body) = call(
+        &env.app,
+        json_req(
+            "POST",
+            "/api/plugins/scoped-plug/enable?soul_id=bot-x",
+            &json!({}),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, _, body) = call(
+        &env.app,
+        json_req(
+            "PUT",
+            "/api/plugins/scoped-plug/config?soul_id=bot-x",
+            &json!({ "config": { "session_mode": "pairing_code" } }),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, _, body) = call(
+        &env.app,
+        json_req("GET", "/api/plugins?soul_id=bot-x", &json!({}), &env, false),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let spv: Value = serde_json::from_str(&body).expect("soul plugins json");
+    let bot_scoped = spv["plugins"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|p| p["id"] == "scoped-plug"))
+        .expect("bot-x scoped-plug");
+    assert_eq!(bot_scoped["enabled"], json!(true), "{bot_scoped}");
+
+    let (status, _, body) = call(
+        &env.app,
+        json_req(
+            "POST",
+            "/api/plugins/scoped-plug/disable?soul_id=bot-x",
+            &json!({}),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // 2. Wave 3: Providers `enabled`/`managed`/`display_name`, toggle, `0 Models` auto-discovery, per-model preferences.
+    let (status, _, body) = call(
+        &env.app,
+        json_req("GET", "/api/providers", &json!({}), &env, false),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let prv: Value = serde_json::from_str(&body).expect("providers json");
+    let providers = prv["providers"].as_array().expect("providers array");
+    let ollama = providers
+        .iter()
+        .find(|p| p["id"] == "ollama")
+        .expect("ollama");
+    assert_eq!(ollama["enabled"], json!(true), "{ollama}");
+    assert!(
+        ollama["model_count"].as_u64().unwrap_or(0) >= 1,
+        "0 Models fix should auto-discover models for enabled provider: {ollama}"
+    );
+    let managed_prov = providers
+        .iter()
+        .find(|p| p["id"] == "managed-cloud")
+        .expect("managed-cloud");
+    assert_eq!(managed_prov["managed"], json!(true), "{managed_prov}");
+    assert_eq!(
+        managed_prov["display_name"],
+        json!("Managed Cloud Relay"),
+        "{managed_prov}"
+    );
+
+    for (method, path, body) in [
+        (
+            "POST",
+            "/api/providers/managed-cloud/toggle",
+            json!({ "enabled": false }),
+        ),
+        (
+            "PUT",
+            "/api/providers/managed-cloud",
+            json!({ "display_name": "Hacked" }),
+        ),
+        ("DELETE", "/api/providers/managed-cloud", json!({})),
+    ] {
+        let (status, _, body) = call(&env.app, json_req(method, path, &body, &env, true)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {body}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["code"],
+            json!("provider_managed"),
+            "{method} {path}: {body}"
+        );
+    }
+
+    let (status, _, body) = call(
+        &env.app,
+        json_req(
+            "PUT",
+            "/api/models/preferences",
+            &json!({
+                "preferences": {
+                    "ollama/alpha": { "enabled_in_selector": false, "default_effort": "high" }
+                }
+            }),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, _, body) = call(
+        &env.app,
+        json_req("GET", "/api/models/preferences", &json!({}), &env, false),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let pref_json: Value = serde_json::from_str(&body).expect("prefs json");
+    assert_eq!(
+        pref_json["preferences"]["ollama/alpha"]["enabled_in_selector"],
+        json!(false)
+    );
+    assert_eq!(
+        pref_json["preferences"]["ollama/alpha"]["default_effort"],
+        json!("high")
+    );
+
+    let (status, _, body) = call(
+        &env.app,
+        json_req("GET", "/api/models", &json!({}), &env, false),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mv: Value = serde_json::from_str(&body).expect("models json");
+    let alpha = mv["models"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|m| m["id"] == "alpha"))
+        .expect("alpha model");
+    assert_eq!(alpha["enabled_in_selector"], json!(false), "{alpha}");
+    assert_eq!(alpha["default_effort"], json!("high"), "{alpha}");
+
+    // 3. Wave 4: Self-guide uses "App Mono" rather than legacy "WebUI".
+    let self_snap = monoharness_core::CoreSelfSnapshot {
+        protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
+        visible_scope_summary: monoharness_core::VisibleScopeSummary {
+            audience_count: 1,
+            target_place: Some(monoharness_protocol::PlaceId::new("web:soul:untitled")),
+            active_declass_tokens: 0,
+        },
+        auto_recall_state: monoharness_core::AutoRecallTriggerState::default(),
+        recent_receipt_cues: Vec::new(),
+    };
+    let guide_text = monoharness_reason::render_self_guide(&self_snap, None);
+    assert!(guide_text.contains("App Mono"), "{guide_text}");
+    assert!(!guide_text.contains("WebUI"), "{guide_text}");
 
     drop(env.rt);
 }

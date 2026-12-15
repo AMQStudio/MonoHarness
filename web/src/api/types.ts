@@ -241,19 +241,65 @@ export function expandDottedPatch(patch: Record<string, unknown>): Record<string
 
 export type ResetMode = "soft" | "hard";
 
+export interface ArtifactBundleFile {
+  path: string;
+  content: string;
+  mime?: string;
+  encoding?: "utf-8" | "base64" | string;
+}
+
+export interface ArtifactPreviewSummary {
+  previewable?: boolean;
+  preview_kind?: string;
+  entry_file?: string;
+  entry_mime?: string;
+  file_count?: number;
+}
+
+export interface ArtifactPreviewInfo {
+  id: string;
+  title?: string;
+  version?: number;
+  bundle_kind?: "single" | "project";
+  previewable?: boolean;
+  preview_kind?: string;
+  entry_file?: string;
+  entry_mime?: string;
+  entry_content?: string;
+  files?: ArtifactBundleFile[];
+}
+
+export interface WorkspaceFileEntry {
+  name: string;
+  path: string;
+  kind: "file" | "dir";
+  size_bytes?: number;
+  modified_ms?: number;
+  mime?: string;
+}
+
 export interface ArtifactVersion {
   version: number;
   content: string;
   created_at?: string;
+  bundle_kind?: "single" | "project";
+  entry_file?: string;
+  files?: ArtifactBundleFile[];
+  workspace_dir?: string;
 }
 
 export interface Artifact {
   id: string;
   title: string;
-  kind: string; // html | markdown | code | svg | doc
+  kind: string; // html | markdown | code | svg | doc | project
   content: string;
   current_version: number;
   versions?: ArtifactVersion[];
+  bundle_kind?: "single" | "project";
+  entry_file?: string;
+  files?: ArtifactBundleFile[];
+  workspace_dir?: string;
+  preview?: ArtifactPreviewSummary;
   session_place?: string;
   created_at?: string;
   updated_at?: string;
@@ -265,7 +311,11 @@ export interface Artifact {
 export interface ProviderInfo {
   id: string;
   name: string;
+  display_name?: string;
   configured: boolean;
+  enabled?: boolean;
+  managed?: boolean;
+  custom?: boolean;
   current?: boolean;
   current_model?: string;
   model_count?: number;
@@ -278,8 +328,29 @@ export interface ProviderInfo {
 export interface ProviderModel {
   id: string;
   name?: string;
+  provider?: string;
   supports_reasoning?: boolean;
   supported_efforts?: string[];
+  enabled_in_selector?: boolean;
+  default_effort?: "low" | "medium" | "high" | string;
+}
+
+export interface ModelPreference {
+  enabled_in_selector?: boolean;
+  default_effort?: "low" | "medium" | "high" | string;
+}
+
+export type ModelPreferencesMap = Record<string, ModelPreference>;
+
+export interface PluginConfigField {
+  key: string;
+  type: "string" | "boolean" | "number" | "select" | "secret" | "string_list" | string;
+  label?: Record<string, string> | string;
+  description?: Record<string, string> | string;
+  default?: unknown;
+  required?: boolean;
+  secret?: boolean;
+  options?: string[];
 }
 
 export interface PluginInfo {
@@ -287,6 +358,11 @@ export interface PluginInfo {
   name: string;
   display_name?: string;
   icon_url?: string;
+  icon_svg?: string;
+  assistant_scope?: "all_assistants" | "per_assistant";
+  config_schema?: PluginConfigField[];
+  managed?: boolean;
+  runtime_managed_lifecycle?: boolean;
   version?: string;
   description?: string;
   status: string; // running | stopped | error | ...
@@ -303,6 +379,8 @@ export interface MarketplaceEntry {
   name: string;
   display_name?: string;
   icon_url?: string;
+  icon_svg?: string;
+  assistant_scope?: "all_assistants" | "per_assistant";
   description?: string;
   repo?: string;
   installed?: boolean;
@@ -313,6 +391,7 @@ export interface Approval {
   id: string;
   soul_id?: string;
   soul_name?: string;
+  places?: string[];
   action?: string;
   summary?: string;
   human_prompt?: string;
@@ -321,6 +400,24 @@ export interface Approval {
   payload?: unknown;
   status: string; // pending | approved | denied
   created_at?: string;
+}
+
+export interface ActiveTurn {
+  turn_id: string;
+  soul_id: string;
+  place: string;
+  started_at_ms: number;
+  phase?: {
+    phase: PhaseKind;
+    tool_name?: string;
+    attempt?: number;
+    detail?: string;
+  } | null;
+  thinking_chunks: string[];
+  draft_text: string;
+  status: "running" | "completed" | "failed" | string;
+  finished_at_ms?: number;
+  is_tombstone?: boolean;
 }
 
 export interface Delegation {
@@ -340,6 +437,7 @@ export type ChatEvent =
   | { type: "tool_result"; tool_call: ToolCallInfo }
   | { type: "artifact"; artifact: Artifact }
   | { type: "session_title"; place?: string; title: string }
+  | { type: "approval_requested"; action_id?: string; soul_id?: string; place?: string; verdict?: string }
   | { type: "done" }
   | { type: "error"; message: string; code?: string; upstream_status?: number; detail?: string };
 

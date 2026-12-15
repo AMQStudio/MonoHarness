@@ -359,6 +359,8 @@ pub struct ApprovalResolveOutcome {
 pub const CONCIERGE_READONLY_CAPABILITIES: &[&str] = &[
     "system.config_inspect",
     "system.status_diagnose",
+    "system.plugin_catalog",
+    "system.subscription_info",
 ];
 
 /// Returns `true` when `capability_id` is one of the built-in read-only Gateway config
@@ -376,6 +378,8 @@ pub const CONCIERGE_MUTATING_CAPABILITIES: &[&str] = &[
     "system.interaction_request",
     "system.rbac_manage",
     "system.people_manage",
+    "system.soul_manage",
+    "system.schedule_manage",
 ];
 
 /// Returns `true` when `capability_id` is one of the built-in mutating Gateway config
@@ -585,7 +589,15 @@ fn format_rbac_approval_summary(payload: &[u8]) -> String {
         return "Modify RBAC policy (unparseable payload)".to_owned();
     };
     let mut parts = Vec::new();
-    for field in ["action", "op", "role", "actor_id", "place", "capability", "fallback_role"] {
+    for field in [
+        "action",
+        "op",
+        "role",
+        "actor_id",
+        "place",
+        "capability",
+        "fallback_role",
+    ] {
         if let Some(serde_json::Value::String(v)) = obj.get(field) {
             let trimmed = v.trim();
             if !trimmed.is_empty() {
@@ -641,9 +653,7 @@ pub fn requires_mandatory_owner_approval(capability_id: &str, payload: &[u8]) ->
             let Ok(serde_json::Value::Object(obj)) =
                 serde_json::from_slice::<serde_json::Value>(payload)
             else {
-                return Some(
-                    "Approve system.plugin_manage (unparseable payload)".to_owned(),
-                );
+                return Some("Approve system.plugin_manage (unparseable payload)".to_owned());
             };
             let action = obj
                 .get("action")
@@ -676,24 +686,22 @@ pub fn requires_mandatory_owner_approval(capability_id: &str, payload: &[u8]) ->
                     )),
                     None => "Register new plugin in monoharness.toml".to_owned(),
                 }),
-                Some("unregister" | "remove") => Some(match plugin_id {
+                Some("unregister" | "remove" | "uninstall") => Some(match plugin_id {
                     Some(id) => sanitize_approval_summary(&format!(
                         "Remove plugin '{id}' from monoharness.toml"
                     )),
                     None => "Remove plugin from monoharness.toml".to_owned(),
                 }),
-                _ => Some(
-                    "Approve system.plugin_manage (unrecognized or missing action)".to_owned(),
-                ),
+                _ => {
+                    Some("Approve system.plugin_manage (unrecognized or missing action)".to_owned())
+                }
             }
         }
         "system.plugin_config" => {
             let Ok(serde_json::Value::Object(obj)) =
                 serde_json::from_slice::<serde_json::Value>(payload)
             else {
-                return Some(
-                    "Approve system.plugin_config (unparseable payload)".to_owned(),
-                );
+                return Some("Approve system.plugin_config (unparseable payload)".to_owned());
             };
             let action = obj
                 .get("action")
@@ -714,12 +722,92 @@ pub fn requires_mandatory_owner_approval(capability_id: &str, payload: &[u8]) ->
                     )),
                     None => "Modify plugin configuration (plugins/<id>.toml)".to_owned(),
                 }),
-                _ => Some(
-                    "Approve system.plugin_config (unrecognized or missing action)".to_owned(),
-                ),
+                _ => {
+                    Some("Approve system.plugin_config (unrecognized or missing action)".to_owned())
+                }
             }
         }
         "system.interaction_request" => None,
+        "system.soul_manage" => {
+            let Ok(serde_json::Value::Object(obj)) =
+                serde_json::from_slice::<serde_json::Value>(payload)
+            else {
+                return Some("Approve system.soul_manage (unparseable payload)".to_owned());
+            };
+            let action = obj
+                .get("action")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim);
+            let soul_label = obj
+                .get("display_name")
+                .or_else(|| obj.get("name"))
+                .or_else(|| obj.get("soul_id"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match action {
+                Some("list") => None,
+                Some("create") => Some(match soul_label {
+                    Some(name) => sanitize_approval_summary(&format!("Create assistant '{name}'")),
+                    None => "Create new assistant".to_owned(),
+                }),
+                Some("update") => Some(match soul_label {
+                    Some(name) => sanitize_approval_summary(&format!("Update assistant '{name}'")),
+                    None => "Update assistant settings".to_owned(),
+                }),
+                Some("delete") => Some(match soul_label {
+                    Some(name) => sanitize_approval_summary(&format!("Delete assistant '{name}'")),
+                    None => "Delete assistant".to_owned(),
+                }),
+                _ => Some("Approve system.soul_manage (unrecognized or missing action)".to_owned()),
+            }
+        }
+        "system.schedule_manage" => {
+            let Ok(serde_json::Value::Object(obj)) =
+                serde_json::from_slice::<serde_json::Value>(payload)
+            else {
+                return Some("Approve system.schedule_manage (unparseable payload)".to_owned());
+            };
+            let action = obj
+                .get("action")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim);
+            let target_id = obj
+                .get("schedule_id")
+                .or_else(|| obj.get("id"))
+                .or_else(|| obj.get("label"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match action {
+                Some("list") => None,
+                Some("create") => {
+                    let desc = obj
+                        .get("cron")
+                        .and_then(serde_json::Value::as_str)
+                        .or_else(|| obj.get("prompt").and_then(serde_json::Value::as_str))
+                        .unwrap_or("scheduled task");
+                    Some(sanitize_approval_summary(&format!(
+                        "Create schedule ({desc})"
+                    )))
+                }
+                Some("pause") => Some(match target_id {
+                    Some(id) => sanitize_approval_summary(&format!("Pause schedule '{id}'")),
+                    None => "Pause schedule".to_owned(),
+                }),
+                Some("resume") => Some(match target_id {
+                    Some(id) => sanitize_approval_summary(&format!("Resume schedule '{id}'")),
+                    None => "Resume schedule".to_owned(),
+                }),
+                Some("delete") => Some(match target_id {
+                    Some(id) => sanitize_approval_summary(&format!("Delete schedule '{id}'")),
+                    None => "Delete schedule".to_owned(),
+                }),
+                _ => Some(
+                    "Approve system.schedule_manage (unrecognized or missing action)".to_owned(),
+                ),
+            }
+        }
         "system.config_set" => {
             let Ok(entries) = flatten_config_patch_keys(payload) else {
                 return Some("Modify configuration (unparseable payload)".to_owned());
@@ -1177,7 +1265,9 @@ impl ApprovalManager {
                                         .timestamp_ms
                                         .saturating_add_ms(ttl_s.saturating_mul(1000)),
                                     places,
-                                    reason: Some(ValveReasonTag::PendingApproval.as_str().to_owned()),
+                                    reason: Some(
+                                        ValveReasonTag::PendingApproval.as_str().to_owned(),
+                                    ),
                                 };
                                 self.pending.insert(action_id.clone(), pending);
                                 self.pending_taints.insert(action_id.clone(), taint);
@@ -1310,10 +1400,14 @@ impl ApprovalManager {
         self.record_resolution_latency(latency_ms);
 
         self.pending.remove(action_id);
-        let is_embodied = self.pending_embodied.get(action_id).copied().unwrap_or_else(|| {
-            let lower = pending.capability_id.as_str().to_ascii_lowercase();
-            lower.contains("actuator") || lower.contains("ros2")
-        });
+        let is_embodied = self
+            .pending_embodied
+            .get(action_id)
+            .copied()
+            .unwrap_or_else(|| {
+                let lower = pending.capability_id.as_str().to_ascii_lowercase();
+                lower.contains("actuator") || lower.contains("ros2")
+            });
         let action = self.pending_actions.get(action_id).cloned();
 
         let ttl_s = if is_embodied {

@@ -8,8 +8,8 @@ use monoharness_core::{
     ContextPlan, ContextSlotKind, DoorDecision, Doors, DroppedContextItem, EventRecord, LogSeq,
 };
 use monoharness_protocol::{
-    Action, ActionId, ActorId, ApprovalResolveParams, Audience, CapabilityFlags, DeclassToken, EventId, HAct,
-    OwnerSigned, Percept, PlaceId, Taint, Time, VisibleScope,
+    Action, ActionId, ActorId, ApprovalResolveParams, Audience, CapabilityFlags, DeclassToken,
+    EventId, HAct, OwnerSigned, Percept, PlaceId, Taint, Time, VisibleScope,
 };
 
 use crate::approvals::{
@@ -351,7 +351,11 @@ impl Valve {
     }
 
     /// Cancels any queued digest items matching `(place, topic_or_expectation_id)` before dispatch.
-    pub fn cancel_queued_digests(&mut self, place: &PlaceId, topic_or_expectation_id: &str) -> usize {
+    pub fn cancel_queued_digests(
+        &mut self,
+        place: &PlaceId,
+        topic_or_expectation_id: &str,
+    ) -> usize {
         let cancelled = self
             .digest_queue
             .cancel_matching(place, topic_or_expectation_id);
@@ -395,7 +399,8 @@ impl Valve {
                         .digest_queue
                         .cancel_for_expectation(&ev.place, *expectation_id);
                     if let Some(aid) = action_id {
-                        cancelled_total += self.digest_queue.cancel_matching(&ev.place, aid.as_str());
+                        cancelled_total +=
+                            self.digest_queue.cancel_matching(&ev.place, aid.as_str());
                     }
                 }
                 (
@@ -563,9 +568,7 @@ impl Valve {
             .as_ref()
             .map(|seg| seg.origin_actor.actor_id().clone());
         let is_owner_or_internal = caller.as_ref().is_none_or(|actor| {
-            self.snapshot.is_owner(actor)
-                || actor.as_str() == "soul"
-                || actor.as_str() == "core"
+            self.snapshot.is_owner(actor) || actor.as_str() == "soul" || actor.as_str() == "core"
         });
         let rbac = if self.config.is_rule_active(ValveRuleToggle::Rbac) {
             self.config.rbac.as_ref()
@@ -1082,28 +1085,27 @@ impl Valve {
         } else {
             None
         };
-        let rbac_decision = if !roles.is_owner
-            && is_concierge_readonly_capability(action.capability_id.as_str())
-        {
-            match self.config.rbac.as_ref() {
-                Some(rbac_cfg)
-                    if self.config.is_rule_active(ValveRuleToggle::Rbac)
-                        && rbac_cfg
-                            .permission_bases
-                            .contains_key(action.capability_id.as_str()) =>
-                {
-                    rbac_decision
+        let rbac_decision =
+            if !roles.is_owner && is_concierge_readonly_capability(action.capability_id.as_str()) {
+                match self.config.rbac.as_ref() {
+                    Some(rbac_cfg)
+                        if self.config.is_rule_active(ValveRuleToggle::Rbac)
+                            && rbac_cfg
+                                .permission_bases
+                                .contains_key(action.capability_id.as_str()) =>
+                    {
+                        rbac_decision
+                    }
+                    _ => Some(RbacDecision::Deny {
+                        reason: format!(
+                            "permission '{}' is restricted to owner",
+                            action.capability_id.as_str()
+                        ),
+                    }),
                 }
-                _ => Some(RbacDecision::Deny {
-                    reason: format!(
-                        "permission '{}' is restricted to owner",
-                        action.capability_id.as_str()
-                    ),
-                }),
-            }
-        } else {
-            rbac_decision
-        };
+            } else {
+                rbac_decision
+            };
 
         let taint_check = if self.config.is_rule_active(ValveRuleToggle::TaintBlocking) {
             Some(check_action_under_taint(

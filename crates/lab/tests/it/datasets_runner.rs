@@ -1575,7 +1575,10 @@ fn live_deviation_is_recorded_invalid_and_excluded_from_reports() {
     .expect("deviating live run still records an invalid record");
 
     let rec = &rep.run_records[0];
-    assert_eq!(rec.monoharness_mode.as_deref(), Some(MONOHARNESS_MODE_INVALID));
+    assert_eq!(
+        rec.monoharness_mode.as_deref(),
+        Some(MONOHARNESS_MODE_INVALID)
+    );
     assert_eq!(rec.history_reasoning_mode.as_deref(), Some("live"));
     assert!(!rec.is_full_monoharness());
     let row = rep
@@ -1591,12 +1594,7 @@ fn live_deviation_is_recorded_invalid_and_excluded_from_reports() {
         MONOHARNESS_MODE_INVALID
     );
     assert_eq!(
-        derive_monoharness_mode(
-            false,
-            false,
-            Some("scripted_silent"),
-            Some("core_render")
-        ),
+        derive_monoharness_mode(false, false, Some("scripted_silent"), Some("core_render")),
         MONOHARNESS_MODE_OFFLINE
     );
 
@@ -1856,7 +1854,10 @@ fn report_generates_conversation_samples_balancing_pass_and_fail() {
     // Seed mixed PASS and FAIL outcomes + JSONL transcripts to verify balanced digest rendering.
     let tx_dir = out_dir.join("transcripts/longmemeval");
     fs::create_dir_all(&tx_dir).unwrap();
-    for (item_id, text) in [("item_pass", "Ruang rapat dipindah ke aula."), ("item_fail", "Lupa catat.")] {
+    for (item_id, text) in [
+        ("item_pass", "Ruang rapat dipindah ke aula."),
+        ("item_fail", "Lupa catat."),
+    ] {
         let rec = TranscriptRecord::Percept {
             phase: "probe".to_owned(),
             turn_or_probe_id: "p0".to_owned(),
@@ -1929,9 +1930,18 @@ fn report_generates_conversation_samples_balancing_pass_and_fail() {
 
     let report_dir = PathBuf::from(&summary.report_dir);
     let samples_md = fs::read_to_string(report_dir.join("CONVERSATION_SAMPLES.md")).unwrap();
-    assert!(samples_md.contains("[PASS] `longmemeval` / `item_pass`"), "{samples_md}");
-    assert!(samples_md.contains("[FAIL] `longmemeval` / `item_fail`"), "{samples_md}");
-    assert!(samples_md.contains("Ruang rapat dipindah ke aula."), "{samples_md}");
+    assert!(
+        samples_md.contains("[PASS] `longmemeval` / `item_pass`"),
+        "{samples_md}"
+    );
+    assert!(
+        samples_md.contains("[FAIL] `longmemeval` / `item_fail`"),
+        "{samples_md}"
+    );
+    assert!(
+        samples_md.contains("Ruang rapat dipindah ke aula."),
+        "{samples_md}"
+    );
     let report_md = fs::read_to_string(report_dir.join("REPORT.md")).unwrap();
     assert!(report_md.contains("CONVERSATION_SAMPLES.md"));
 

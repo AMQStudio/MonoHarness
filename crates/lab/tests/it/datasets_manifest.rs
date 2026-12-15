@@ -117,7 +117,10 @@ fn manifest_skeleton_parses_strictly_and_matches_registry() {
             e.core_applicability,
             monoharness_lab::datasets::CoreApplicability::NotMappable
         );
-        assert_eq!(e.lane, monoharness_lab::datasets::DatasetLane::EmbedderProbe);
+        assert_eq!(
+            e.lane,
+            monoharness_lab::datasets::DatasetLane::EmbedderProbe
+        );
     }
 }
 

@@ -10,8 +10,8 @@ const api: MonoApiClient = new Proxy({} as MonoApiClient, {
   get: (_target, prop) => Reflect.get(getMonoApiClient(), prop),
 });
 import type {
-  Approval, Artifact, AttachmentInfo, AuthState, Delegation, LocaleSetting, MarketplaceEntry,
-  PluginContributions, PluginContribution, PluginInfo, ProviderInfo, Session, Soul,
+  ActiveTurn, Approval, Artifact, AttachmentInfo, AuthState, ChatEvent, Delegation, LocaleSetting,
+  MarketplaceEntry, ModelPreference, ModelPreferencesMap, PluginContributions, PluginContribution, PluginInfo, ProviderInfo, Session, Soul,
   StatusResponse, ThemeSetting, UiMessage,
 } from "./api/types";
 import { contributionVisibilityKey, type ContributionSurface } from "./api/types";
@@ -115,6 +115,7 @@ interface State {
   approvals: Approval[];
   delegations: Delegation[];
   providers: ProviderInfo[];
+  modelPreferences: ModelPreferencesMap;
   plugins: PluginInfo[];
   marketplace: MarketplaceEntry[];
   artifacts: Artifact[];
@@ -172,8 +173,10 @@ interface State {
   resolveApproval: (id: string, decision: "approved" | "denied") => Promise<void>;
   loadDelegations: () => Promise<void>;
   loadProviders: () => Promise<void>;
+  loadModelPreferences: () => Promise<void>;
+  updateModelPreference: (providerId: string, modelId: string, patch: ModelPreference) => Promise<void>;
   setProviderModels: (id: string, models: ProviderInfo["models"]) => void;
-  loadPlugins: () => Promise<void>;
+  loadPlugins: (soulId?: string) => Promise<void>;
   loadArtifacts: () => Promise<void>;
   openArtifact: (artifact: Artifact) => void;
   openArtifactById: (id: string) => Promise<void>;
@@ -200,19 +203,19 @@ interface State {
 
 let abortController: AbortController | null = null;
 
-async function streamAssistantTurn(
+async function consumeChatStream(
   place: string,
   assistantId: string,
-  body: { text: string; attachments?: string[]; model?: string; effort?: string },
+  streamFactory: (signal: AbortSignal) => AsyncGenerator<ChatEvent>,
   set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void,
   get: () => State,
+  startedMs = Date.now(),
 ) {
   abortController = new AbortController();
   const patchAssistant = (patch: Partial<UiMessage> | ((m: UiMessage) => Partial<UiMessage>)) =>
     set((s) => ({
       messages: s.messages.map((m) => (m.id === assistantId ? { ...m, ...(typeof patch === "function" ? patch(m) : patch) } : m)),
     }));
-  const startedMs = Date.now();
   let receivedError: string | null = null;
   let receivedErrorCode = "";
   let sawContent = false;
@@ -250,7 +253,7 @@ async function streamAssistantTurn(
     }
   };
   try {
-    for await (const ev of api.streamChat(place, body, abortController.signal)) {
+    for await (const ev of streamFactory(abortController.signal)) {
       if (ev.type === "delta") { sawContent = true; bufferText("text", ev.text); }
       else if (ev.type === "reasoning") { sawContent = true; bufferText("reasoning", ev.text); }
       else if (ev.type === "phase") {
@@ -261,6 +264,10 @@ async function streamAssistantTurn(
           phase_attempt: ev.attempt,
           phase_detail: ev.detail,
         });
+      }
+      else if (ev.type === "approval_requested") {
+        flushText();
+        void get().loadApprovals();
       }
       else if (ev.type === "session_title") {
         const targetPlace = ev.place || place;
@@ -368,6 +375,63 @@ async function streamAssistantTurn(
   }
   return { sawContent, errorDetail: [receivedError ?? "", receivedErrorCode].filter(Boolean).join(" ") };
 }
+
+async function streamAssistantTurn(
+  place: string,
+  assistantId: string,
+  body: { text: string; attachments?: string[]; model?: string; effort?: string },
+  set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void,
+  get: () => State,
+) {
+  return consumeChatStream(
+    place,
+    assistantId,
+    (signal) => api.streamChat(place, body, signal),
+    set,
+    get,
+  );
+}
+
+async function reattachActiveTurn(
+  turn: ActiveTurn,
+  set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void,
+  get: () => State,
+) {
+  if (typeof api.streamTurn !== "function" || get().isStreaming) return;
+  const assistantId = `turn-${turn.turn_id}`;
+  set((s) => {
+    if (s.activePlace !== turn.place) return {};
+    const filtered = s.messages.filter((m) => m.id !== assistantId && !m.pending);
+    return {
+      messages: [
+        ...filtered,
+        {
+          id: assistantId,
+          role: "assistant",
+          text: "",
+          reasoning: "",
+          tool_calls: [],
+          pending: true,
+          phase: turn.phase?.phase ?? "waiting_model",
+          phase_tool: turn.phase?.tool_name,
+          phase_attempt: turn.phase?.attempt,
+          phase_detail: turn.phase?.detail,
+          started_at: new Date(turn.started_at_ms || Date.now()).toISOString(),
+        },
+      ],
+      isStreaming: true,
+      processingPlaces: { ...s.processingPlaces, [turn.place]: true },
+    };
+  });
+  await consumeChatStream(
+    turn.place,
+    assistantId,
+    (signal) => api.streamTurn(turn.turn_id, signal),
+    set,
+    get,
+    turn.started_at_ms || Date.now(),
+  );
+}
 let toastCounter = 0;
 
 function storedTheme(): ThemeSetting {
@@ -415,6 +479,33 @@ function isSetupSkipped(): boolean {
   }
 }
 
+function storedActiveSoulId(): string | null {
+  try {
+    const v = localStorage.getItem("mono_active_soul_id");
+    return v && v.trim() ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function storedActivePlace(): string | null {
+  try {
+    const v = localStorage.getItem("mono_active_place");
+    return v && v.trim() ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function persistActiveSelection(soulId: string | null, place: string | null): void {
+  try {
+    if (soulId) localStorage.setItem("mono_active_soul_id", soulId);
+    else localStorage.removeItem("mono_active_soul_id");
+    if (place) localStorage.setItem("mono_active_place", place);
+    else localStorage.removeItem("mono_active_place");
+  } catch { /* noop */ }
+}
+
 export function applyTheme(theme: ThemeSetting): void {
   if (typeof document === "undefined") return;
   const prefersDark =
@@ -444,8 +535,8 @@ export const useStore = create<State>((set, get) => ({
   settingsQuery: "",
   souls: [],
   sessionsBySoul: {},
-  activeSoulId: null,
-  activePlace: null,
+  activeSoulId: storedActiveSoulId(),
+  activePlace: storedActivePlace(),
   messages: [],
   isStreaming: false,
   processingPlaces: {},
@@ -454,6 +545,7 @@ export const useStore = create<State>((set, get) => ({
   approvals: [],
   delegations: [],
   providers: [],
+  modelPreferences: {},
   plugins: [],
   marketplace: [],
   artifacts: [],
@@ -609,14 +701,30 @@ export const useStore = create<State>((set, get) => ({
     set({ bootReady: true, initialLoading: true });
     await get().loadSoulsAndSessions();
     set({ initialLoading: false });
-    await Promise.allSettled([
+    const [, , , , , , , activeTurnsRes] = await Promise.allSettled([
       get().loadApprovals(),
       get().loadDelegations(),
       get().loadProviders(),
+      get().loadModelPreferences(),
       get().loadPlugins(),
       get().loadArtifacts(),
       get().loadContributions(),
+      typeof api.getActiveTurns === "function" ? api.getActiveTurns() : Promise.resolve([] as ActiveTurn[]),
     ]);
+    if (activeTurnsRes.status === "fulfilled") {
+      const running = activeTurnsRes.value.filter((t) => t.status === "running");
+      if (running.length > 0) {
+        set((s) => {
+          const nextProc = { ...s.processingPlaces };
+          for (const t of running) nextProc[t.place] = true;
+          return { processingPlaces: nextProc };
+        });
+        const activeTurn = running.find((t) => t.place === get().activePlace);
+        if (activeTurn) {
+          void reattachActiveTurn(activeTurn, set, get);
+        }
+      }
+    }
     const unsubscribe = api.subscribeEvents((ev) => {
       const evType = typeof ev.type === "string" ? ev.type : "";
       if (evType.includes("approval") || evType.includes("status")) {
@@ -688,16 +796,22 @@ export const useStore = create<State>((set, get) => ({
           catch { sessionsBySoul[soul.id] = []; }
         }),
       );
+      const prevSoulId = get().activeSoulId;
       const activeSoulId =
-        get().activeSoulId && souls.some((s) => s.id === get().activeSoulId)
-          ? get().activeSoulId
+        prevSoulId && souls.some((s) => s.id === prevSoulId)
+          ? prevSoulId
           : (souls.find((s) => s.is_default)?.id ?? souls[0]?.id ?? null);
+      const soulSessions = activeSoulId ? (sessionsBySoul[activeSoulId] ?? []) : [];
+      const prevPlace = get().activePlace;
+      const targetSession =
+        (prevPlace ? soulSessions.find((s) => s.place === prevPlace) : undefined)
+        ?? soulSessions[0];
       set({ souls, sessionsBySoul, activeSoulId, error: null });
-      const first = activeSoulId ? sessionsBySoul[activeSoulId]?.[0] : undefined;
-      if (first && !get().activePlace) {
-        await get().selectSession(first.place, activeSoulId ?? undefined);
+      if (targetSession) {
+        await get().selectSession(targetSession.place, activeSoulId ?? undefined);
       } else if (activeSoulId) {
-        set({ activeSoulId });
+        persistActiveSelection(activeSoulId, null);
+        set({ activeSoulId, activePlace: null });
       }
     } catch (e) {
       set({ error: e instanceof Error ? e.message : "Failed to load souls" });
@@ -709,10 +823,15 @@ export const useStore = create<State>((set, get) => ({
     const sessions = sortSessionsRecentFirst(get().sessionsBySoul[soulId] ?? []);
     const first = sessions[0];
     if (first) await get().selectSession(first.place, soulId);
-    else set({ activePlace: null, loadingSessionPlace: null, messages: [], error: null });
+    else {
+      persistActiveSelection(soulId, null);
+      set({ activePlace: null, loadingSessionPlace: null, messages: [], error: null });
+    }
   },
 
   selectSession: async (place, soulId) => {
+    const resolvedSoulId = soulId ?? get().activeSoulId;
+    persistActiveSelection(resolvedSoulId, place);
     set((s) => {
       const nextUnread = { ...s.unreadPlaces };
       delete nextUnread[place];
@@ -730,7 +849,17 @@ export const useStore = create<State>((set, get) => ({
     });
     try {
       const messages = await api.listMessages(place);
-      if (get().activePlace === place) set({ messages, loadingSessionPlace: null });
+      if (get().activePlace === place) {
+        set({ messages, loadingSessionPlace: null });
+        if (get().processingPlaces[place] && !get().isStreaming && typeof api.getActiveTurns === "function") {
+          void api.getActiveTurns().then((turns) => {
+            const running = turns.find((t) => t.status === "running" && t.place === place);
+            if (running && get().activePlace === place && !get().isStreaming) {
+              void reattachActiveTurn(running, set, get);
+            }
+          }).catch(() => undefined);
+        }
+      }
     } catch (e) {
       if (get().activePlace === place) {
         set({ loadingSessionPlace: null, error: e instanceof Error ? e.message : "Failed to load messages" });
@@ -768,7 +897,9 @@ export const useStore = create<State>((set, get) => ({
         delete sessionsBySoul[id];
         const souls = s.souls.filter((x) => x.id !== id);
         const activeSoulId = s.activeSoulId === id ? (souls.find((x) => x.is_default)?.id ?? souls[0]?.id ?? null) : s.activeSoulId;
-        return { souls, sessionsBySoul, activeSoulId, activePlace: s.activeSoulId === id ? null : s.activePlace, messages: s.activeSoulId === id ? [] : s.messages };
+        const activePlace = s.activeSoulId === id ? null : s.activePlace;
+        persistActiveSelection(activeSoulId, activePlace);
+        return { souls, sessionsBySoul, activeSoulId, activePlace, messages: s.activeSoulId === id ? [] : s.messages };
       });
     } catch (e) {
       get().toast("err", e instanceof Error ? e.message : "Delete failed");
@@ -778,6 +909,7 @@ export const useStore = create<State>((set, get) => ({
   startDraftSession: (soulId) => {
     const target = soulId ?? get().activeSoulId;
     if (!target) return;
+    persistActiveSelection(target, null);
     set({
       activeSoulId: target,
       activePlace: null,
@@ -794,6 +926,7 @@ export const useStore = create<State>((set, get) => ({
     try {
       const created = await api.createSession(target);
       const session: Session = { ...created, last_activity_ms: created.last_activity_ms ?? Date.now() };
+      persistActiveSelection(target, session.place);
       set((s) => ({
         sessionsBySoul: { ...s.sessionsBySoul, [target]: sortSessionsRecentFirst([session, ...(s.sessionsBySoul[target] ?? [])]) },
         activeSoulId: target,
@@ -831,9 +964,11 @@ export const useStore = create<State>((set, get) => ({
         delete nextProc[place];
         const nextProm = { ...s.promiseAlertsByPlace };
         delete nextProm[place];
+        const nextPlace = s.activePlace === place ? null : s.activePlace;
+        if (s.activePlace === place) persistActiveSelection(s.activeSoulId, null);
         return {
           sessionsBySoul: { ...s.sessionsBySoul, [soulId]: (s.sessionsBySoul[soulId] ?? []).filter((x) => x.place !== place) },
-          activePlace: s.activePlace === place ? null : s.activePlace,
+          activePlace: nextPlace,
           loadingSessionPlace: s.loadingSessionPlace === place ? null : s.loadingSessionPlace,
           messages: s.activePlace === place ? [] : s.messages,
           unreadPlaces: nextUnread,
@@ -1041,6 +1176,8 @@ export const useStore = create<State>((set, get) => ({
     try {
       await api.resolveApproval(id, decision);
       set((s) => ({ approvals: s.approvals.map((a) => (a.id === id ? { ...a, status: decision } : a)) }));
+      void get().loadApprovals();
+      void api.getStatus().then((s) => set({ status: s })).catch(() => undefined);
     } catch (e) { get().toast("err", e instanceof Error ? e.message : "Resolve failed"); }
   },
   loadDelegations: async () => {
@@ -1052,13 +1189,57 @@ export const useStore = create<State>((set, get) => ({
       set({ providers });
     } catch { /* noop */ }
   },
+  loadModelPreferences: async () => {
+    try {
+      if (typeof api.getModelPreferences !== "function") return;
+      const modelPreferences = await api.getModelPreferences();
+      set({ modelPreferences });
+    } catch { /* noop */ }
+  },
+  updateModelPreference: async (providerId, modelId, patch) => {
+    const key = `${providerId}/${modelId}`;
+    const prev = get().modelPreferences;
+    const mergedEntry: ModelPreference = { ...(prev[key] ?? {}), ...patch };
+    const nextPrefs: ModelPreferencesMap = { ...prev, [key]: mergedEntry };
+    set((s) => ({
+      modelPreferences: nextPrefs,
+      providers: s.providers.map((p) =>
+        p.id === providerId && p.models
+          ? {
+              ...p,
+              models: p.models.map((m) =>
+                m.id === modelId
+                  ? {
+                      ...m,
+                      ...(mergedEntry.enabled_in_selector !== undefined
+                        ? { enabled_in_selector: mergedEntry.enabled_in_selector }
+                        : {}),
+                      ...(mergedEntry.default_effort !== undefined
+                        ? { default_effort: mergedEntry.default_effort }
+                        : {}),
+                    }
+                  : m,
+              ),
+            }
+          : p,
+      ),
+    }));
+    try {
+      if (typeof api.saveModelPreferences === "function") {
+        await api.saveModelPreferences({ [key]: mergedEntry });
+      }
+    } catch (e) {
+      set({ modelPreferences: prev });
+      get().toast("err", e instanceof Error ? e.message : "Failed to save model preference");
+    }
+  },
   setProviderModels: (id, models) =>
     set((s) => ({
       providers: s.providers.map((p) => (p.id === id ? { ...p, models, model_count: models?.length ?? p.model_count } : p)),
     })),
-  loadPlugins: async () => {
+  loadPlugins: async (soulId?: string) => {
     try {
-      const [plugins, marketplace] = await Promise.all([api.listPlugins(), api.listMarketplace()]);
+      const [plugins, marketplace] = await Promise.all([api.listPlugins(soulId), api.listMarketplace()]);
       set({ plugins, marketplace });
       void get().loadArtifacts();
     } catch { /* noop */ }

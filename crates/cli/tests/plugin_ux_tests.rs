@@ -56,7 +56,11 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
         "stderr={}",
         String::from_utf8_lossy(&install_custom.stderr)
     );
-    assert!(bak_path.is_file(), "expected backup at {}", bak_path.display());
+    assert!(
+        bak_path.is_file(),
+        "expected backup at {}",
+        bak_path.display()
+    );
 
     let bak_raw = fs::read_to_string(&bak_path).expect("read .bak");
     assert!(bak_raw.contains("# Top-level operator comment"));
@@ -88,7 +92,13 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
 
     // 3. List plugins in JSON mode and inspect configured + catalog entries.
     let list_out = Command::new(monoharness_bin())
-        .args(["--config", cfg_path.to_str().unwrap(), "--json", "plugin", "list"])
+        .args([
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--json",
+            "plugin",
+            "list",
+        ])
         .output()
         .expect("run plugin list --json");
     assert!(
@@ -96,8 +106,11 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
         "stderr={}",
         String::from_utf8_lossy(&list_out.stderr)
     );
-    let list_json: Value = serde_json::from_slice(&list_out.stdout).expect("valid plugin list json");
-    let configured = list_json["configured"].as_array().expect("configured array");
+    let list_json: Value =
+        serde_json::from_slice(&list_out.stdout).expect("valid plugin list json");
+    let configured = list_json["configured"]
+        .as_array()
+        .expect("configured array");
     assert_eq!(configured.len(), 3);
 
     let find_cfg = |id: &str| -> &Value {
@@ -112,7 +125,10 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
     assert_eq!(custom["command"], "/usr/bin/env");
     assert_eq!(custom["args"], serde_json::json!(["python3", "tool.py"]));
     assert_eq!(custom["dependencies"], serde_json::json!(["rbac"]));
-    assert_eq!(custom["optional_dependencies"], serde_json::json!(["workspace"]));
+    assert_eq!(
+        custom["optional_dependencies"],
+        serde_json::json!(["workspace"])
+    );
 
     let tg = find_cfg("telegram");
     assert_eq!(tg["kind"], "adapter");
@@ -189,7 +205,13 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
         .expect("run plugin enable");
     assert!(enable_out.status.success());
     let enabled_list = Command::new(monoharness_bin())
-        .args(["--config", cfg_path.to_str().unwrap(), "--json", "plugin", "list"])
+        .args([
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--json",
+            "plugin",
+            "list",
+        ])
         .output()
         .expect("run plugin list after enable");
     let enabled_json: Value = serde_json::from_slice(&enabled_list.stdout).unwrap();
@@ -233,10 +255,7 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
             .args(&full_args)
             .output()
             .expect("run failing plugin cmd");
-        assert!(
-            !res.status.success(),
-            "expected failure for {full_args:?}"
-        );
+        assert!(!res.status.success(), "expected failure for {full_args:?}");
     }
 }
 
@@ -355,7 +374,10 @@ fn cli_secret_set_list_unset_never_prints_values_and_enforces_0600_unix() {
             .permissions()
             .mode()
             & 0o777;
-        assert_eq!(mode, 0o600, "expected 0600 permissions on secrets.toml, got {mode:o}");
+        assert_eq!(
+            mode, 0o600,
+            "expected 0600 permissions on secrets.toml, got {mode:o}"
+        );
     }
 
     // 4. List in both human and JSON modes, asserting values NEVER appear.
@@ -575,7 +597,10 @@ if "--exit-code" in sys.argv:
         recorded["body_state_dir"],
         serde_json::json!(expected_state_dir.display().to_string())
     );
-    assert_eq!(recorded["pair_env_secret"], serde_json::json!("pair-secret-val"));
+    assert_eq!(
+        recorded["pair_env_secret"],
+        serde_json::json!("pair-secret-val")
+    );
     assert_eq!(recorded["state_dir_exists"], serde_json::json!(true));
 
     // 2. Verify `--db` override and non-zero exit code propagation.
@@ -611,7 +636,12 @@ if "--exit-code" in sys.argv:
 
     // 3. Unknown plugin and unix_socket plugin fail cleanly on `pair`.
     let pair_unknown = Command::new(monoharness_bin())
-        .args(["--config", cfg_path.to_str().unwrap(), "pair", "unknown-plugin"])
+        .args([
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "pair",
+            "unknown-plugin",
+        ])
         .output()
         .expect("pair unknown plugin");
     assert!(!pair_unknown.status.success());
@@ -632,7 +662,12 @@ if "--exit-code" in sys.argv:
     assert!(install_sock.status.success());
 
     let pair_sock = Command::new(monoharness_bin())
-        .args(["--config", cfg_path.to_str().unwrap(), "pair", "sock-plugin"])
+        .args([
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "pair",
+            "sock-plugin",
+        ])
         .output()
         .expect("pair unix_socket plugin");
     assert!(!pair_sock.status.success());

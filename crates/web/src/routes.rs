@@ -14,12 +14,13 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Router, extract::Request};
 use futures_util::StreamExt;
 use monoharness_gateway::{
-    AdminError, ERR_CAPABILITY_UNAVAILABLE, GatewayOwner, MAX_UPLOAD_ATTACHMENT_BYTES,
-    PreviewEvent, SoulMemoryStats, sha256_hex, upload_modality_slot_for_mime,
+    AdminError, AssistantScope, ERR_CAPABILITY_UNAVAILABLE, GatewayOwner,
+    MAX_UPLOAD_ATTACHMENT_BYTES, PreviewEvent, SoulMemoryStats, sha256_hex,
+    upload_modality_slot_for_mime,
 };
 use monoharness_protocol::{
     BlobPutParams, MAX_INLINE_ATTACHMENT_BYTES, ModalitySlot, OpaquePayload, Receipt,
@@ -36,6 +37,7 @@ use crate::sse::{
     detail_field, event_audience, event_caused_by, event_id_value, event_kind, event_place,
     messages_from_events, sse_event, turn_reply_texts_in_window, value_text,
 };
+use crate::turn_registry::{ActiveTurnRegistry, TurnEvent};
 
 const DEFAULT_SOUL_ID: &str = "soul";
 
@@ -59,6 +61,10 @@ const CHAT_TURN_WATCHDOG: Duration = Duration::from_secs(180);
 
 pub fn err_json(status: StatusCode, msg: &str) -> Response {
     (status, Json(json!({ "error": msg }))).into_response()
+}
+
+pub fn err_code_json(status: StatusCode, code: &str, msg: &str) -> Response {
+    (status, Json(json!({ "code": code, "error": msg }))).into_response()
 }
 
 pub fn admin_err(e: &AdminError) -> Response {
@@ -410,7 +416,7 @@ fn readiness_status(state: &AppState) -> ReadinessStatus {
 }
 
 pub async fn status_handler(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    let pending = s.owner.approvals_pending().await.map_or(0, |v| v.len());
+    let pending = all_pending_approvals(&s.owner).await.map_or(0, |v| v.len());
     let csrf_token = headers
         .get(header::COOKIE)
         .and_then(|v| session_cookie(v.to_str().ok()))
@@ -861,26 +867,72 @@ pub async fn messages_handler(State(s): State<AppState>, Path(place): Path<Strin
 
 // ---------------------------------------------------------------- chat SSE
 
-struct ChatStream {
+/// Deduplicates final `chat.speak` texts against already-streamed draft text
+/// so `PreviewEvent::Draft` followed by `PreviewEvent::End` never re-emits
+/// the full reply as a duplicate `delta`.
+fn dedup_flush_deltas(
+    texts: &[String],
+    current_draft: &str,
+    last_emitted_draft: &str,
+    emitted_text: &str,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for text in texts {
+        if *text == current_draft
+            || *text == last_emitted_draft
+            || *text == emitted_text
+            || (!text.is_empty() && emitted_text.ends_with(text.as_str()))
+        {
+            continue;
+        }
+        if !last_emitted_draft.is_empty()
+            && let Some(suffix) = text.strip_prefix(last_emitted_draft)
+        {
+            if !suffix.is_empty() {
+                out.push(suffix.to_owned());
+            }
+            continue;
+        }
+        if !current_draft.is_empty()
+            && let Some(suffix) = text.strip_prefix(current_draft)
+        {
+            if !suffix.is_empty() {
+                out.push(suffix.to_owned());
+            }
+            continue;
+        }
+        out.push(text.clone());
+    }
+    out
+}
+
+struct TurnDriver {
+    turns: Arc<ActiveTurnRegistry>,
+    turn_id: String,
     owner: Arc<GatewayOwner>,
     soul_id: String,
     place: String,
     preview: Option<monoharness_gateway::PreviewSubscription>,
     result_rx: Option<tokio::sync::oneshot::Receiver<Result<Value, TurnError>>>,
-    last_draft: String,
+    current_draft: String,
+    last_emitted_draft: String,
+    emitted_text: String,
     start_total: usize,
     seen_window_events: usize,
     started_at: std::time::Instant,
     flushing_started_at: Option<std::time::Instant>,
     finished: bool,
-    pending: VecDeque<Event>,
 }
 
-impl ChatStream {
-    /// Checks the event log window once for newly executed tools (emitting
-    /// honest `phase` events) and checks whether this turn has produced
-    /// final assistant speech or a terminal error. Returns `true` when
-    /// terminal events (`delta`/`error` + `done`) have been queued.
+impl TurnDriver {
+    fn publish(&self, event: TurnEvent) {
+        self.turns
+            .publish(&self.turn_id, event, now_ms(&self.owner));
+    }
+
+    /// Checks the event log window once for newly executed tools/approvals
+    /// (emitting honest `phase` / `approval_requested` events) and checks
+    /// whether this turn has produced final assistant speech or a terminal error.
     async fn poll_flush_step(&mut self) -> bool {
         let events = all_events_for_soul(&self.owner, &self.soul_id)
             .await
@@ -896,24 +948,40 @@ impl ChatStream {
                             detail_field(ev, "capability_id").and_then(Value::as_str)
                             && cap_id != "chat.speak"
                         {
-                            self.pending.push_back(sse_event(
-                                "phase",
-                                &json!({
-                                    "type": "phase",
-                                    "phase": "tool_call",
-                                    "tool_name": cap_id,
-                                }),
-                            ));
+                            self.publish(TurnEvent::Phase {
+                                phase: "tool_call".to_owned(),
+                                tool_name: Some(cap_id.to_owned()),
+                                attempt: None,
+                                detail: None,
+                            });
                         }
                     }
                     "receipt" => {
-                        self.pending.push_back(sse_event(
-                            "phase",
-                            &json!({
-                                "type": "phase",
-                                "phase": "waiting_model",
-                            }),
-                        ));
+                        self.publish(TurnEvent::Phase {
+                            phase: "waiting_model".to_owned(),
+                            tool_name: None,
+                            attempt: None,
+                            detail: None,
+                        });
+                    }
+                    "doorverdict" | "door_verdict" => {
+                        let verdict = detail_field(ev, "verdict")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        if verdict.starts_with("hold:") {
+                            self.publish(TurnEvent::Phase {
+                                phase: "approval_wait".to_owned(),
+                                tool_name: None,
+                                attempt: None,
+                                detail: Some(verdict.to_owned()),
+                            });
+                            self.publish(TurnEvent::ApprovalRequested {
+                                action_id: None,
+                                soul_id: self.soul_id.clone(),
+                                place: self.place.clone(),
+                                verdict: Some(verdict.to_owned()),
+                            });
+                        }
                     }
                     _ => {}
                 }
@@ -923,21 +991,24 @@ impl ChatStream {
 
         if !texts.is_empty() || extract_turn_error(window, &self.place).is_some() {
             let had_error = texts.is_empty();
-            for text in &texts {
-                if *text == self.last_draft {
-                    continue;
-                }
-                self.pending
-                    .push_back(sse_event("delta", &json!({ "text": text })));
+            for delta in dedup_flush_deltas(
+                &texts,
+                &self.current_draft,
+                &self.last_emitted_draft,
+                &self.emitted_text,
+            ) {
+                self.emitted_text.push_str(&delta);
+                self.publish(TurnEvent::Delta { text: delta });
             }
             if had_error {
                 let err = extract_turn_error(window, &self.place)
                     .unwrap_or_else(|| TurnError::empty_reply(self.place.clone()));
                 err.record(&self.owner, &self.place);
-                self.pending.push_back(sse_event("error", &err.payload()));
+                self.publish(TurnEvent::Error {
+                    payload: err.payload(),
+                });
             }
-            self.pending
-                .push_back(sse_event("done", &json!({ "ok": !had_error })));
+            self.publish(TurnEvent::Done { ok: !had_error });
             return true;
         }
         false
@@ -1304,33 +1375,37 @@ fn extract_turn_error(events: &[Value], place: &str) -> Option<TurnError> {
     None
 }
 
-async fn next_chat_event(st: &mut ChatStream) -> Option<Event> {
-    loop {
-        if let Some(ev) = st.pending.pop_front() {
-            return Some(ev);
-        }
-        if st.finished {
-            return None;
-        }
-        // Poll live preview stream during admission and multi-turn flushing.
-        if (st.result_rx.is_some() || st.flushing_started_at.is_some())
-            && let Some(preview) = st.preview.as_mut()
+async fn run_turn_driver(mut drv: TurnDriver) {
+    let mut max_flush_start: Option<std::time::Instant> = None;
+    while !drv.finished {
+        if (drv.result_rx.is_some() || drv.flushing_started_at.is_some())
+            && let Some(preview) = drv.preview.as_mut()
         {
             match tokio::time::timeout(Duration::from_millis(30), preview.recv()).await {
                 Ok(Some(PreviewEvent::Draft { text, .. })) => {
                     let suffix = text
-                        .strip_prefix(&st.last_draft)
+                        .strip_prefix(&drv.current_draft)
                         .unwrap_or(&text)
                         .to_owned();
-                    st.last_draft = text;
+                    drv.current_draft = text.clone();
+                    if !text.is_empty() {
+                        drv.last_emitted_draft = text;
+                    }
                     if !suffix.is_empty() {
-                        return Some(sse_event("delta", &json!({ "text": suffix })));
+                        drv.emitted_text.push_str(&suffix);
+                        drv.publish(TurnEvent::Delta { text: suffix });
+                    }
+                    if drv.flushing_started_at.is_some() {
+                        drv.flushing_started_at = Some(std::time::Instant::now());
                     }
                     continue;
                 }
                 Ok(Some(PreviewEvent::Reasoning { text, .. })) => {
                     if !text.is_empty() {
-                        return Some(sse_event("reasoning", &json!({ "text": text })));
+                        drv.publish(TurnEvent::Thinking { text });
+                    }
+                    if drv.flushing_started_at.is_some() {
+                        drv.flushing_started_at = Some(std::time::Instant::now());
                     }
                     continue;
                 }
@@ -1341,103 +1416,166 @@ async fn next_chat_event(st: &mut ChatStream) -> Option<Event> {
                     detail,
                     ..
                 })) => {
-                    let mut obj = json!({ "type": "phase", "phase": phase });
-                    if let Some(t) = tool_name {
-                        obj["tool_name"] = json!(t);
+                    drv.publish(TurnEvent::Phase {
+                        phase,
+                        tool_name,
+                        attempt: attempt.map(u64::from),
+                        detail,
+                    });
+                    if drv.flushing_started_at.is_some() {
+                        drv.flushing_started_at = Some(std::time::Instant::now());
                     }
-                    if let Some(a) = attempt {
-                        obj["attempt"] = json!(a);
-                    }
-                    if let Some(d) = detail {
-                        obj["detail"] = json!(d);
-                    }
-                    return Some(sse_event("phase", &obj));
+                    continue;
                 }
                 Ok(Some(PreviewEvent::End { .. })) => {
-                    // Keep subscription alive so subsequent tool-call turns continue streaming.
-                    st.last_draft.clear();
+                    if !drv.current_draft.is_empty() {
+                        drv.last_emitted_draft = drv.current_draft.clone();
+                    }
+                    drv.current_draft.clear();
                 }
-                Ok(None) => st.preview = None,
+                Ok(None) => drv.preview = None,
                 Err(_) => {}
             }
         }
-        if let Some(rx) = st.result_rx.as_mut()
+
+        if let Some(rx) = drv.result_rx.as_mut()
             && let Ok(result) = rx.try_recv()
         {
-            st.result_rx = None;
+            drv.result_rx = None;
             match result {
                 Ok(_) => {
-                    st.flushing_started_at = Some(std::time::Instant::now());
-                    if st.poll_flush_step().await {
-                        st.finished = true;
-                        st.flushing_started_at = None;
+                    let now = std::time::Instant::now();
+                    drv.flushing_started_at = Some(now);
+                    max_flush_start = Some(now);
+                    if drv.poll_flush_step().await {
+                        drv.finished = true;
+                        drv.flushing_started_at = None;
                     }
                 }
                 Err(err) => {
-                    st.finished = true;
-                    err.record(&st.owner, &st.place.clone());
-                    st.pending.push_back(sse_event("error", &err.payload()));
-                    st.pending
-                        .push_back(sse_event("done", &json!({ "ok": false })));
+                    drv.finished = true;
+                    err.record(&drv.owner, &drv.place);
+                    drv.publish(TurnEvent::Error {
+                        payload: err.payload(),
+                    });
+                    drv.publish(TurnEvent::Done { ok: false });
                 }
             }
             continue;
         }
-        if let Some(flush_start) = st.flushing_started_at {
-            if st.poll_flush_step().await {
-                st.finished = true;
-                st.flushing_started_at = None;
+
+        if let Some(flush_start) = drv.flushing_started_at {
+            let prev_seen = drv.seen_window_events;
+            if drv.poll_flush_step().await {
+                drv.finished = true;
+                drv.flushing_started_at = None;
                 continue;
             }
-            if !st.pending.is_empty() {
-                continue;
+            if drv.seen_window_events > prev_seen {
+                drv.flushing_started_at = Some(std::time::Instant::now());
             }
-            if flush_start.elapsed() >= CHAT_FLUSH_TIMEOUT {
-                st.finished = true;
-                st.flushing_started_at = None;
+            let hard_cap_elapsed =
+                max_flush_start.is_some_and(|s| s.elapsed() >= CHAT_FLUSH_TIMEOUT * 5);
+            if flush_start.elapsed() >= CHAT_FLUSH_TIMEOUT || hard_cap_elapsed {
+                drv.finished = true;
+                drv.flushing_started_at = None;
                 let err = TurnError::new(
                     "provider_timeout",
                     "The assistant timed out before answering. Try again.",
                     format!(
                         "no reply recorded within {}s for this turn at {}",
                         CHAT_FLUSH_TIMEOUT.as_secs(),
-                        st.place
+                        drv.place
                     ),
                     None,
                 );
-                err.record(&st.owner, &st.place);
-                st.pending.push_back(sse_event("error", &err.payload()));
-                st.pending
-                    .push_back(sse_event("done", &json!({ "ok": false })));
+                err.record(&drv.owner, &drv.place);
+                drv.publish(TurnEvent::Error {
+                    payload: err.payload(),
+                });
+                drv.publish(TurnEvent::Done { ok: false });
                 continue;
             }
             tokio::time::sleep(CHAT_FLUSH_POLL).await;
             continue;
         }
-        // Watchdog: a submission that never returns admission must not hold
-        // the SSE stream open forever (keep-alive comments flow meanwhile).
-        if st.result_rx.is_some() && st.started_at.elapsed() >= CHAT_TURN_WATCHDOG {
-            st.result_rx = None;
-            st.finished = true;
+
+        if drv.result_rx.is_some() && drv.started_at.elapsed() >= CHAT_TURN_WATCHDOG {
+            drv.result_rx = None;
+            drv.finished = true;
             let err = TurnError::new(
                 "provider_timeout",
                 "The assistant timed out before answering. Try again.",
                 format!(
                     "turn submission did not complete within {}s at {}",
                     CHAT_TURN_WATCHDOG.as_secs(),
-                    st.place
+                    drv.place
                 ),
                 None,
             );
-            err.record(&st.owner, &st.place.clone());
-            st.pending.push_back(sse_event("error", &err.payload()));
-            st.pending
-                .push_back(sse_event("done", &json!({ "ok": false })));
+            err.record(&drv.owner, &drv.place);
+            drv.publish(TurnEvent::Error {
+                payload: err.payload(),
+            });
+            drv.publish(TurnEvent::Done { ok: false });
             continue;
         }
-        st.result_rx.as_ref()?;
+
+        if drv.result_rx.is_none() && drv.flushing_started_at.is_none() {
+            break;
+        }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+struct TurnSseState {
+    initial: VecDeque<TurnEvent>,
+    rx: Option<tokio::sync::broadcast::Receiver<TurnEvent>>,
+    done: bool,
+}
+
+fn turn_event_sse_stream(
+    initial: Vec<TurnEvent>,
+    rx: Option<tokio::sync::broadcast::Receiver<TurnEvent>>,
+) -> Response {
+    let state = TurnSseState {
+        initial: VecDeque::from(initial),
+        rx,
+        done: false,
+    };
+    let stream = futures_util::stream::unfold(state, |mut st| async move {
+        if st.done {
+            return None;
+        }
+        if let Some(ev) = st.initial.pop_front() {
+            if matches!(ev, TurnEvent::Done { .. }) {
+                st.done = true;
+            }
+            return Some((Ok::<Event, Infallible>(ev.to_sse_event()), st));
+        }
+        let rx = st.rx.as_mut()?;
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    if matches!(ev, TurnEvent::Done { .. }) {
+                        st.done = true;
+                    }
+                    return Some((Ok::<Event, Infallible>(ev.to_sse_event()), st));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    });
+    let mut resp = Sse::new(stream.boxed())
+        .keep_alive(
+            KeepAlive::new()
+                .interval(Duration::from_secs(15))
+                .text("keep-alive"),
+        )
+        .into_response();
+    resp.headers_mut().extend(headers_event_stream());
+    resp
 }
 
 async fn chat_sse_response(
@@ -1447,14 +1585,14 @@ async fn chat_sse_response(
     text: String,
     auto_title: Option<String>,
 ) -> Response {
-    let mut pending = VecDeque::new();
-    if let Some(title) = auto_title {
-        pending.push_back(sse_event(
-            "session_title",
-            &json!({ "type": "session_title", "place": place, "title": title }),
-        ));
-    }
     if needs_setup(&state.owner) {
+        let mut initial = Vec::new();
+        if let Some(title) = auto_title {
+            initial.push(TurnEvent::SessionTitle {
+                place: place.clone(),
+                title,
+            });
+        }
         let err = TurnError::new(
             "no_provider",
             "No AI provider is configured yet. Open Settings \u{2192} AI Providers to add an API key.",
@@ -1462,21 +1600,25 @@ async fn chat_sse_response(
             None,
         );
         err.record(&state.owner, &place);
-        pending.push_back(sse_event("error", &err.payload()));
-        pending.push_back(sse_event("done", &json!({ "ok": false })));
-        let stream = futures_util::stream::iter(pending.into_iter().map(Ok::<Event, Infallible>));
-        let mut resp = Sse::new(stream.boxed()).into_response();
-        resp.headers_mut().extend(headers_event_stream());
-        return resp;
+        initial.push(TurnEvent::Error {
+            payload: err.payload(),
+        });
+        initial.push(TurnEvent::Done { ok: false });
+        return turn_event_sse_stream(initial, None);
     }
     let owner = Arc::clone(&state.owner);
+    let started_ms = now_ms(&owner);
+    let (turn_id, rx) =
+        state
+            .turns
+            .start_turn(soul_id.clone(), place.clone(), started_ms, auto_title);
     // Capture the pre-turn event count so the final flush only emits this
     // turn's assistant texts.
     let start_total = all_events_for_soul(&owner, &soul_id)
         .await
         .map_or(0, |e| e.len());
     let preview = owner.handle().preview().subscribe();
-    let (tx, rx) = tokio::sync::oneshot::channel::<Result<Value, TurnError>>();
+    let (tx, result_rx) = tokio::sync::oneshot::channel::<Result<Value, TurnError>>();
     let owner_t = Arc::clone(&owner);
     let place_t = place.clone();
     let soul_t = soul_id.clone();
@@ -1491,35 +1633,39 @@ async fn chat_sse_response(
         };
         let _ = tx.send(res.map_err(|e| turn_error_from_admin(&e)));
     });
-    let stream = futures_util::stream::unfold(
-        ChatStream {
-            owner,
-            soul_id,
-            place,
-            preview: Some(preview),
-            result_rx: Some(rx),
-            last_draft: String::new(),
-            start_total,
-            seen_window_events: 0,
-            started_at: std::time::Instant::now(),
-            flushing_started_at: None,
-            finished: false,
-            pending,
-        },
-        |mut st| async move {
-            let ev = next_chat_event(&mut st).await?;
-            Some((Ok::<Event, Infallible>(ev), st))
-        },
-    );
-    let mut resp = Sse::new(stream.boxed())
-        .keep_alive(
-            KeepAlive::new()
-                .interval(Duration::from_secs(15))
-                .text("keep-alive"),
-        )
-        .into_response();
-    resp.headers_mut().extend(headers_event_stream());
-    resp
+    let driver = TurnDriver {
+        turns: Arc::clone(&state.turns),
+        turn_id,
+        owner,
+        soul_id,
+        place,
+        preview: Some(preview),
+        result_rx: Some(result_rx),
+        current_draft: String::new(),
+        last_emitted_draft: String::new(),
+        emitted_text: String::new(),
+        start_total,
+        seen_window_events: 0,
+        started_at: std::time::Instant::now(),
+        flushing_started_at: None,
+        finished: false,
+    };
+    tokio::spawn(run_turn_driver(driver));
+    turn_event_sse_stream(Vec::new(), Some(rx))
+}
+
+pub async fn active_turns_handler(State(s): State<AppState>) -> Response {
+    ok_json(json!({ "turns": s.turns.list_active() }))
+}
+
+pub async fn turn_stream_handler(
+    State(s): State<AppState>,
+    Path(turn_id): Path<String>,
+) -> Response {
+    let Some((replay, live_rx)) = s.turns.reattach(&turn_id) else {
+        return err_json(StatusCode::NOT_FOUND, "turn_not_found");
+    };
+    turn_event_sse_stream(replay, live_rx)
 }
 
 fn headers_event_stream() -> HeaderMap {
@@ -1561,10 +1707,7 @@ pub async fn chat_handler(
         meta.touch(&place, now_ms);
         let cur = meta.title_for(&place).map(str::trim);
         let needs_auto = !is_concierge
-            && matches!(
-                cur,
-                None | Some("") | Some("Chat baru") | Some("New chat")
-            )
+            && matches!(cur, None | Some("") | Some("Chat baru") | Some("New chat"))
             || cur == Some(place.as_str());
         if needs_auto {
             if let Some(derived) = derive_session_title(&raw_text) {
@@ -1587,10 +1730,7 @@ pub async fn chat_handler(
     let actor_str = s.owner.owner_actor().as_str().to_owned();
     if let Some(handles) = body.get("attachments").and_then(Value::as_array) {
         let att_meta: Vec<(String, Option<(String, String)>)> = {
-            let meta_map = s
-                .attachment_meta
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let meta_map = s.attachment_meta.lock().unwrap_or_else(|e| e.into_inner());
             handles
                 .iter()
                 .filter_map(|h| {
@@ -1731,10 +1871,16 @@ pub async fn attachment_post_handler(State(s): State<AppState>, mut mp: Multipar
                 store
                     .ingest_inline_bytes("web", &actor, None, slot, &bytes, now)
                     .map_err(|e| match e {
-                        monoharness_gateway::AttachmentCustodyError::InlineLimitExceeded { .. } => {
-                            (StatusCode::PAYLOAD_TOO_LARGE, "attachment_too_large".to_owned())
-                        }
-                        other => (StatusCode::INTERNAL_SERVER_ERROR, format!("custody_error:{other}")),
+                        monoharness_gateway::AttachmentCustodyError::InlineLimitExceeded {
+                            ..
+                        } => (
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            "attachment_too_large".to_owned(),
+                        ),
+                        other => (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("custody_error:{other}"),
+                        ),
                     })
             } else {
                 let params = BlobPutParams {
@@ -1747,9 +1893,15 @@ pub async fn attachment_post_handler(State(s): State<AppState>, mut mp: Multipar
                     Ok(staged) => store
                         .promote_staged_blob(&staged.blob_ref, "web", &actor, None, slot, now)
                         .map_err(|e| {
-                            (StatusCode::INTERNAL_SERVER_ERROR, format!("custody_error:{e}"))
+                            (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                format!("custody_error:{e}"),
+                            )
                         }),
-                    Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, format!("custody_error:{e}"))),
+                    Err(e) => Err((
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("custody_error:{e}"),
+                    )),
                 }
             }
         };
@@ -1978,11 +2130,7 @@ pub async fn artifacts_patch_handler(
     if let Some(title) = title {
         let res = s
             .owner
-            .invoke_body_capability(
-                "artifact.rename",
-                json!({ "id": id, "title": title }),
-                soul,
-            )
+            .invoke_body_capability("artifact.rename", json!({ "id": id, "title": title }), soul)
             .await;
         match map_workspace_artifact_receipt(res) {
             Ok(v) => latest = Some(v),
@@ -1992,11 +2140,7 @@ pub async fn artifacts_patch_handler(
     if let Some(pinned) = pinned {
         let res = s
             .owner
-            .invoke_body_capability(
-                "artifact.pin",
-                json!({ "id": id, "pinned": pinned }),
-                soul,
-            )
+            .invoke_body_capability("artifact.pin", json!({ "id": id, "pinned": pinned }), soul)
             .await;
         match map_workspace_artifact_receipt(res) {
             Ok(v) => latest = Some(v),
@@ -2095,7 +2239,10 @@ fn valve_projection(owner: &GatewayOwner, soul_config: Option<&Value>) -> Value 
 
 pub async fn config_get_handler(State(s): State<AppState>, Query(q): Query<Value>) -> Response {
     let mut params = serde_json::Map::new();
-    let queried_soul = q.get("soul_id").and_then(Value::as_str).unwrap_or(DEFAULT_SOUL_ID);
+    let queried_soul = q
+        .get("soul_id")
+        .and_then(Value::as_str)
+        .unwrap_or(DEFAULT_SOUL_ID);
     if let Some(sid) = q.get("soul_id").and_then(Value::as_str) {
         params.insert("soul_id".to_owned(), json!(sid));
     }
@@ -2148,6 +2295,32 @@ pub async fn config_patch_handler(
     }
 }
 
+fn mark_provider_discovery_needed(s: &AppState, id: &str) {
+    s.provider_discovery_attempted
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(id);
+}
+
+fn should_attempt_auto_discovery(s: &AppState, id: &str) -> bool {
+    s.provider_discovery_attempted
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id.to_owned())
+}
+
+fn reject_if_provider_managed(s: &AppState, id: &str) -> Option<Response> {
+    if s.owner.is_provider_managed(id) {
+        Some(err_code_json(
+            StatusCode::FORBIDDEN,
+            "provider_managed",
+            &format!("provider '{id}' is managed and cannot be modified or deleted"),
+        ))
+    } else {
+        None
+    }
+}
+
 pub async fn providers_list_handler(State(s): State<AppState>) -> Response {
     match s.owner.providers_list() {
         Ok(mut v) => {
@@ -2156,8 +2329,9 @@ pub async fn providers_list_handler(State(s): State<AppState>) -> Response {
                 .and_then(|c| c.get("provider"))
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
+            let mut to_discover: Vec<(usize, String)> = Vec::new();
             if let Some(rows) = v.get_mut("providers").and_then(Value::as_array_mut) {
-                for row in rows {
+                for (idx, row) in rows.iter_mut().enumerate() {
                     let Some(obj) = row.as_object_mut() else {
                         continue;
                     };
@@ -2166,23 +2340,70 @@ pub async fn providers_list_handler(State(s): State<AppState>) -> Response {
                         .get("logged_in")
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
+                    let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+                    let configured = key_set || logged_in;
                     obj.insert("key_set".to_owned(), json!(key_set));
                     obj.insert("logged_in".to_owned(), json!(logged_in));
-                    obj.insert("configured".to_owned(), json!(key_set || logged_in));
+                    obj.insert("configured".to_owned(), json!(configured));
                     if let Some(id) = obj.get("id").and_then(Value::as_str).map(ToOwned::to_owned) {
-                        obj.insert(
-                            "current".to_owned(),
-                            json!(current_provider.as_deref() == Some(id.as_str())),
-                        );
-                        // Cached discovery count only (cache read, no network).
-                        let model_count = match s.owner.models_discover(&id, false).await {
-                            Ok(cached) => cached
-                                .get("models")
-                                .and_then(Value::as_array)
-                                .map_or(0, Vec::len),
-                            Err(_) => 0,
-                        };
+                        let is_current = current_provider.as_deref() == Some(id.as_str());
+                        obj.insert("current".to_owned(), json!(is_current));
+                        let cached = s.owner.models_discover(&id, false).await.ok();
+                        let model_count = cached
+                            .as_ref()
+                            .and_then(|c| c.get("models"))
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len);
+                        let fetched_at_ms = cached
+                            .as_ref()
+                            .and_then(|c| c.get("fetched_at_ms"))
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
                         obj.insert("model_count".to_owned(), json!(model_count));
+                        if model_count == 0
+                            && fetched_at_ms == 0
+                            && (configured || is_current)
+                            && enabled
+                            && should_attempt_auto_discovery(&s, &id)
+                        {
+                            to_discover.push((idx, id));
+                        }
+                    }
+                }
+                if !to_discover.is_empty() {
+                    let results =
+                        futures_util::future::join_all(to_discover.into_iter().map(|(idx, id)| {
+                            let state = s.clone();
+                            async move {
+                                let res = tokio::time::timeout(
+                                    Duration::from_millis(2000),
+                                    state.owner.models_discover(&id, true),
+                                )
+                                .await;
+                                match res {
+                                    Ok(Ok(fresh)) => {
+                                        let cnt = fresh
+                                            .get("models")
+                                            .and_then(Value::as_array)
+                                            .map_or(0, Vec::len);
+                                        Some((idx, cnt))
+                                    }
+                                    Err(_) => {
+                                        let bg_owner = Arc::clone(&state.owner);
+                                        tokio::spawn(async move {
+                                            let _ = bg_owner.models_discover(&id, true).await;
+                                        });
+                                        None
+                                    }
+                                    Ok(Err(_)) => None,
+                                }
+                            }
+                        }))
+                        .await;
+                    for item in results.into_iter().flatten() {
+                        if let Some(obj) = rows.get_mut(item.0).and_then(Value::as_object_mut) {
+                            obj.insert("model_count".to_owned(), json!(item.1));
+                        }
                     }
                 }
             }
@@ -2197,6 +2418,9 @@ pub async fn provider_secret_handler(
     Path(id): Path<String>,
     Json(body): Json<Value>,
 ) -> Response {
+    if let Some(resp) = reject_if_provider_managed(&s, &id) {
+        return resp;
+    }
     let Some(api_key) = body
         .get("api_key")
         .or_else(|| body.get("key"))
@@ -2204,7 +2428,157 @@ pub async fn provider_secret_handler(
     else {
         return err_json(StatusCode::BAD_REQUEST, "missing_api_key");
     };
+    mark_provider_discovery_needed(&s, &id);
     match s.owner.secrets_set(&id, api_key).await {
+        Ok(v) => ok_json(v),
+        Err(e) => admin_err(&e),
+    }
+}
+
+pub async fn provider_toggle_handler(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<Value>>,
+) -> Response {
+    if let Some(resp) = reject_if_provider_managed(&s, &id) {
+        return resp;
+    }
+    let explicit = body.and_then(|Json(v)| v.get("enabled").and_then(Value::as_bool));
+    mark_provider_discovery_needed(&s, &id);
+    match s.owner.provider_toggle(&id, explicit).await {
+        Ok(v) => ok_json(v),
+        Err(e) => admin_err(&e),
+    }
+}
+
+pub async fn provider_update_handler(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Some(resp) = reject_if_provider_managed(&s, &id) {
+        return resp;
+    }
+    mark_provider_discovery_needed(&s, &id);
+    match s.owner.provider_update(&id, &body).await {
+        Ok(v) => ok_json(v),
+        Err(e) => admin_err(&e),
+    }
+}
+
+pub async fn provider_delete_handler(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    if let Some(resp) = reject_if_provider_managed(&s, &id) {
+        return resp;
+    }
+    match s.owner.provider_delete(&id).await {
+        Ok(v) => ok_json(v),
+        Err(e) => admin_err(&e),
+    }
+}
+
+pub async fn provider_custom_create_handler(
+    State(s): State<AppState>,
+    Json(body): Json<Value>,
+) -> Response {
+    match s.owner.provider_create_custom(&body).await {
+        Ok(v) => ok_json(v),
+        Err(e) => admin_err(&e),
+    }
+}
+
+pub async fn models_list_handler(State(s): State<AppState>, Query(q): Query<Value>) -> Response {
+    let provider_filter = q
+        .get("provider")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let refresh = refresh_requested(&q);
+    let listed = match s.owner.providers_list() {
+        Ok(v) => v,
+        Err(e) => return admin_err(&e),
+    };
+    let providers = listed
+        .get("providers")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut all_models: Vec<Value> = Vec::new();
+    for p in providers {
+        let Some(id) = p.get("id").and_then(Value::as_str).map(ToOwned::to_owned) else {
+            continue;
+        };
+        if let Some(want) = provider_filter
+            && want != id
+        {
+            continue;
+        }
+        let enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+        let current = p.get("current").and_then(Value::as_bool).unwrap_or(false);
+        if provider_filter.is_none() && !enabled && !current {
+            continue;
+        }
+        let provider_label = p
+            .get("display_name")
+            .and_then(Value::as_str)
+            .or_else(|| p.get("label").and_then(Value::as_str))
+            .unwrap_or(&id)
+            .to_owned();
+        let res = if refresh {
+            s.owner.models_discover(&id, true).await
+        } else {
+            let cached = s.owner.models_discover(&id, false).await;
+            match cached {
+                Ok(c) => {
+                    let empty = c.get("fetched_at_ms").and_then(Value::as_u64).unwrap_or(0) == 0
+                        && c.get("models")
+                            .and_then(Value::as_array)
+                            .is_none_or(Vec::is_empty);
+                    if empty && should_attempt_auto_discovery(&s, &id) {
+                        match tokio::time::timeout(
+                            Duration::from_millis(2000),
+                            s.owner.models_discover(&id, true),
+                        )
+                        .await
+                        {
+                            Ok(Ok(fresh)) => Ok(fresh),
+                            _ => Ok(c),
+                        }
+                    } else {
+                        Ok(c)
+                    }
+                }
+                Err(e) => Err(e),
+            }
+        };
+        if let Ok(disc) = res
+            && let Some(models) = disc.get("models").and_then(Value::as_array)
+        {
+            for m in models {
+                let mut row = m.clone();
+                if let Some(obj) = row.as_object_mut() {
+                    obj.entry("provider".to_owned())
+                        .or_insert_with(|| json!(id));
+                    obj.insert("provider_label".to_owned(), json!(provider_label));
+                }
+                all_models.push(row);
+            }
+        }
+    }
+    ok_json(json!({ "models": all_models }))
+}
+
+pub async fn models_preferences_get_handler(State(s): State<AppState>) -> Response {
+    ok_json(s.owner.models_preferences_get())
+}
+
+pub async fn models_preferences_put_handler(
+    State(s): State<AppState>,
+    Json(body): Json<Value>,
+) -> Response {
+    match s.owner.models_preferences_put(&body).await {
         Ok(v) => ok_json(v),
         Err(e) => admin_err(&e),
     }
@@ -2312,10 +2686,12 @@ fn enrich_web_plugin_entry(s: &AppState, obj: &mut serde_json::Map<String, Value
     };
     obj.insert("display_name".to_owned(), Value::String(resolved_display));
 
-    let has_icon = matches!(
+    let visual = crate::plugin_ui::resolve_plugin_visual_in_state(s, &id);
+    let has_file_icon = matches!(
         crate::plugin_ui::resolve_plugin_icon_in_state(s, &id),
         monoharness_gateway::PluginIconResolution::Valid(_)
     );
+    let has_icon = has_file_icon || visual.icon_svg.is_some();
     obj.insert("has_icon".to_owned(), Value::Bool(has_icon));
     obj.insert(
         "icon_url".to_owned(),
@@ -2325,6 +2701,27 @@ fn enrich_web_plugin_entry(s: &AppState, obj: &mut serde_json::Map<String, Value
             Value::Null
         },
     );
+    if !obj.contains_key("icon_svg") || obj.get("icon_svg").is_some_and(Value::is_null) {
+        obj.insert("icon_svg".to_owned(), json!(visual.icon_svg));
+    }
+    obj.insert(
+        "assistant_scope".to_owned(),
+        Value::String(visual.assistant_scope.as_str().to_owned()),
+    );
+    if !visual.config_schema.is_empty()
+        || !obj.contains_key("config_schema")
+        || obj
+            .get("config_schema")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+    {
+        obj.insert("config_schema".to_owned(), json!(visual.config_schema));
+    }
+    let managed = s.owner.is_plugin_managed(&id);
+    obj.entry("managed".to_owned())
+        .or_insert(Value::Bool(managed));
+    obj.entry("runtime_managed_lifecycle".to_owned())
+        .or_insert(Value::Bool(false));
     let info = s.owner.supervisor().info(&id);
     let state = obj
         .get("state")
@@ -2371,10 +2768,12 @@ fn enrich_web_marketplace_entry(s: &AppState, obj: &mut serde_json::Map<String, 
         .unwrap_or_else(|| monoharness_gateway::friendly_plugin_label(&id, None));
     obj.insert("display_name".to_owned(), Value::String(resolved_display));
 
-    let has_icon = matches!(
+    let visual = crate::plugin_ui::resolve_plugin_visual_in_state(s, &id);
+    let has_file_icon = matches!(
         crate::plugin_ui::resolve_plugin_icon_in_state(s, &id),
         monoharness_gateway::PluginIconResolution::Valid(_)
     );
+    let has_icon = has_file_icon || visual.icon_svg.is_some();
     obj.insert(
         "icon_url".to_owned(),
         if has_icon {
@@ -2383,18 +2782,50 @@ fn enrich_web_marketplace_entry(s: &AppState, obj: &mut serde_json::Map<String, 
             Value::Null
         },
     );
+    obj.insert("icon_svg".to_owned(), json!(visual.icon_svg));
+    obj.insert(
+        "assistant_scope".to_owned(),
+        Value::String(visual.assistant_scope.as_str().to_owned()),
+    );
+    obj.insert("config_schema".to_owned(), json!(visual.config_schema));
 }
 
-pub async fn plugins_list_handler(State(s): State<AppState>) -> Response {
-    let mut v = s.owner.plugins_list();
-    if let Some(arr) = v.get_mut("plugins").and_then(Value::as_array_mut) {
-        for item in arr {
-            if let Some(obj) = item.as_object_mut() {
-                enrich_web_plugin_entry(&s, obj);
-            }
-        }
+fn opt_soul_id(q: &Value) -> Option<&str> {
+    q.get("soul_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+}
+
+fn reject_if_plugin_managed(s: &AppState, id: &str) -> Option<Response> {
+    if s.owner.is_plugin_managed(id) {
+        Some(err_code_json(
+            StatusCode::FORBIDDEN,
+            "plugin_managed",
+            &format!(
+                "plugin '{id}' is managed and cannot be stopped, restarted, disabled, or removed"
+            ),
+        ))
+    } else {
+        None
     }
-    ok_json(v)
+}
+
+pub async fn plugins_list_handler(State(s): State<AppState>, Query(q): Query<Value>) -> Response {
+    let soul_id = opt_soul_id(&q);
+    match s.owner.plugins_list_soul(soul_id) {
+        Ok(mut v) => {
+            if let Some(arr) = v.get_mut("plugins").and_then(Value::as_array_mut) {
+                for item in arr {
+                    if let Some(obj) = item.as_object_mut() {
+                        enrich_web_plugin_entry(&s, obj);
+                    }
+                }
+            }
+            ok_json(v)
+        }
+        Err(e) => admin_err(&e),
+    }
 }
 
 pub async fn marketplace_handler(State(s): State<AppState>) -> Response {
@@ -2454,42 +2885,118 @@ pub async fn plugin_start_handler(
     Path(id): Path<String>,
     Query(q): Query<Value>,
 ) -> Response {
-    plugin_action(&s, &id, "start", q.get("soul_id").and_then(Value::as_str)).await
+    plugin_action(&s, &id, "start", opt_soul_id(&q)).await
 }
 pub async fn plugin_stop_handler(
     State(s): State<AppState>,
     Path(id): Path<String>,
     Query(q): Query<Value>,
 ) -> Response {
-    plugin_action(&s, &id, "stop", q.get("soul_id").and_then(Value::as_str)).await
+    if let Some(resp) = reject_if_plugin_managed(&s, &id) {
+        return resp;
+    }
+    plugin_action(&s, &id, "stop", opt_soul_id(&q)).await
 }
 pub async fn plugin_restart_handler(
     State(s): State<AppState>,
     Path(id): Path<String>,
     Query(q): Query<Value>,
 ) -> Response {
-    plugin_action(&s, &id, "restart", q.get("soul_id").and_then(Value::as_str)).await
-}
-
-async fn plugin_enable_handler(s: &AppState, id: String, enabled: bool) -> Response {
-    let patch = json!({ "plugins": { id.clone(): { "enabled": enabled } } });
-    match s.owner.config_apply(&patch).await {
-        Ok(_) => ok_json(json!({ "ok": true, "id": id, "enabled": enabled })),
-        Err(e) => admin_err(&e),
+    if let Some(resp) = reject_if_plugin_managed(&s, &id) {
+        return resp;
     }
+    plugin_action(&s, &id, "restart", opt_soul_id(&q)).await
 }
 
 pub async fn plugin_enable_true_handler(
     State(s): State<AppState>,
     Path(id): Path<String>,
+    Query(q): Query<Value>,
 ) -> Response {
-    plugin_enable_handler(&s, id, true).await
+    let soul_id = opt_soul_id(&q);
+    if soul_id.is_none()
+        && crate::plugin_ui::resolve_plugin_visual_in_state(&s, &id).assistant_scope
+            == AssistantScope::PerAssistant
+    {
+        return err_code_json(
+            StatusCode::BAD_REQUEST,
+            "plugin_scope_per_assistant_only",
+            &format!(
+                "plugin '{id}' has per_assistant scope and cannot be enabled globally without ?soul_id=<id>"
+            ),
+        );
+    }
+    match s.owner.plugin_set_enabled_soul(&id, true, soul_id).await {
+        Ok(()) => ok_json(json!({ "ok": true, "id": id, "enabled": true, "soul_id": soul_id })),
+        Err(e) => admin_err(&e),
+    }
 }
 pub async fn plugin_enable_false_handler(
     State(s): State<AppState>,
     Path(id): Path<String>,
+    Query(q): Query<Value>,
 ) -> Response {
-    plugin_enable_handler(&s, id, false).await
+    if let Some(resp) = reject_if_plugin_managed(&s, &id) {
+        return resp;
+    }
+    let soul_id = opt_soul_id(&q);
+    match s.owner.plugin_set_enabled_soul(&id, false, soul_id).await {
+        Ok(()) => ok_json(json!({ "ok": true, "id": id, "enabled": false, "soul_id": soul_id })),
+        Err(e) => admin_err(&e),
+    }
+}
+
+pub async fn plugin_remove_handler(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    if let Some(resp) = reject_if_plugin_managed(&s, &id) {
+        return resp;
+    }
+    match s.owner.plugin_remove(&id).await {
+        Ok(report) => ok_json(json!({ "ok": true, "id": id, "removed": true, "reload": report })),
+        Err(e) => admin_err(&e),
+    }
+}
+
+pub async fn plugin_config_get_handler(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<Value>,
+) -> Response {
+    match s.owner.plugin_config_get(&id, opt_soul_id(&q)) {
+        Ok(mut v) => {
+            let visual = crate::plugin_ui::resolve_plugin_visual_in_state(&s, &id);
+            if !visual.config_schema.is_empty()
+                && let Some(obj) = v.as_object_mut()
+            {
+                obj.insert("config_schema".to_owned(), json!(visual.config_schema));
+            }
+            ok_json(v)
+        }
+        Err(e) => admin_err(&e),
+    }
+}
+
+pub async fn plugin_config_put_handler(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<Value>,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut patch = match body.get("config").and_then(Value::as_object) {
+        Some(obj) => obj.clone(),
+        None => match body.as_object() {
+            Some(obj) => obj.clone(),
+            None => return err_json(StatusCode::BAD_REQUEST, "plugin_config_must_be_object"),
+        },
+    };
+    patch.remove("soul_id");
+    match s
+        .owner
+        .plugin_config_set(&id, &patch, opt_soul_id(&q))
+        .await
+    {
+        Ok(v) => ok_json(v),
+        Err(e) => admin_err(&e),
+    }
 }
 
 struct PairStream {
@@ -2640,8 +3147,55 @@ fn approval_human_prompt(canonical_payload_utf8: &str) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
+async fn all_pending_approvals(
+    owner: &GatewayOwner,
+) -> Result<Vec<monoharness_gateway::governance::PendingApprovalEntry>, AdminError> {
+    let mut entries = owner.approvals_pending().await?;
+    let mut seen: std::collections::HashSet<String> =
+        entries.iter().map(|e| e.action_id.clone()).collect();
+    if let Ok(souls_val) = owner.souls_list()
+        && let Some(souls) = souls_val.get("souls").and_then(Value::as_array)
+    {
+        for item in souls {
+            let Some(sid) = item
+                .get("soul_id")
+                .or_else(|| item.get("id"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && *s != DEFAULT_SOUL_ID)
+            else {
+                continue;
+            };
+            if let Ok(extra) = owner.approvals_pending_for_soul(sid).await {
+                for e in extra {
+                    if seen.insert(e.action_id.clone()) {
+                        entries.push(e);
+                    }
+                }
+            }
+        }
+    }
+    Ok(entries)
+}
+
+fn parse_approval_decision(body: &Value) -> Result<bool, &'static str> {
+    if let Some(v) = body.get("approved").and_then(Value::as_bool) {
+        return Ok(v);
+    }
+    if let Some(v) = body.get("approve").and_then(Value::as_bool) {
+        return Ok(v);
+    }
+    if let Some(dec) = body.get("decision").and_then(Value::as_str) {
+        return match dec.trim().to_ascii_lowercase().as_str() {
+            "approve" | "approved" | "allow" | "yes" | "true" => Ok(true),
+            "deny" | "denied" | "reject" | "rejected" | "no" | "false" => Ok(false),
+            _ => Err("invalid_approval_decision"),
+        };
+    }
+    Ok(false)
+}
+
 pub async fn approvals_list_handler(State(s): State<AppState>) -> Response {
-    match s.owner.approvals_pending().await {
+    match all_pending_approvals(&s.owner).await {
         Ok(entries) => {
             let list: Vec<Value> = entries
                 .iter()
@@ -2671,12 +3225,11 @@ pub async fn approval_resolve_handler(
     Path(id): Path<String>,
     Json(body): Json<Value>,
 ) -> Response {
-    let approved = body
-        .get("approved")
-        .and_then(Value::as_bool)
-        .or_else(|| body.get("approve").and_then(Value::as_bool))
-        .unwrap_or(false);
-    let entries = match s.owner.approvals_pending().await {
+    let approved = match parse_approval_decision(&body) {
+        Ok(v) => v,
+        Err(code) => return err_json(StatusCode::BAD_REQUEST, code),
+    };
+    let entries = match all_pending_approvals(&s.owner).await {
         Ok(v) => v,
         Err(e) => return admin_err(&e),
     };
@@ -2692,30 +3245,49 @@ pub async fn approval_resolve_handler(
         .get("state_epoch")
         .and_then(Value::as_u64)
         .unwrap_or(entry.state_epoch);
-    let params_json = json!({
-        "headers": {
-            "idempotency_key": format!("web-{}", crate::auth::random_hex_32()[..16].to_owned()),
-            "protocol_version": { "major": 1, "minor": 0 },
-        },
-        "action_id": id,
-        "h_act": h_act,
-        "state_epoch": state_epoch,
-        "approved": approved,
-        "resolver": s.owner.owner_actor().as_str(),
-        "resolved_at_ms": now_ms(&s.owner),
-    });
-    let params: monoharness_protocol::ApprovalResolveParams =
-        match serde_json::from_value(params_json) {
-            Ok(p) => p,
-            Err(e) => {
-                return err_json(
-                    StatusCode::BAD_REQUEST,
-                    &format!("invalid_resolve_params:{e}"),
-                );
-            }
+    let secrets =
+        match monoharness_gateway::load_approval_secrets(Some(s.owner.secrets_path()), |k| {
+            std::env::var(k).ok()
+        }) {
+            Ok(v) => v,
+            Err(e) => return admin_err(&AdminError::server(e.to_string())),
         };
+    let mac_key = monoharness_gateway::resolve_approval_mac_key(&secrets);
+    let action_id = monoharness_protocol::ActionId::new(&id);
+    let h_act_typed = monoharness_protocol::HAct::new(&h_act);
+    let resolved_at_ms = s.owner.handle().clock().now();
+    let signature = monoharness_valve::sign_approval_resolution(
+        &mac_key,
+        &action_id,
+        &h_act_typed,
+        state_epoch,
+        approved,
+        resolved_at_ms,
+    );
+    let params = monoharness_protocol::ApprovalResolveParams {
+        headers: Waist2Headers::new(format!("web-{}", &crate::auth::random_hex_32()[..16])),
+        action_id,
+        h_act: h_act_typed,
+        state_epoch,
+        approved,
+        resolver: s.owner.owner_actor().clone(),
+        resolved_at_ms,
+        signature: Some(signature),
+        out_of_band_channel: true,
+    };
+    let (soul_id, _) = approval_soul(&s.owner, &entry.places, &entry.audience);
+    let place = entry.places.first().cloned().unwrap_or_default();
     match s.owner.approvals_resolve(params).await {
-        Ok(v) => ok_json(v),
+        Ok(v) => {
+            s.turns.emit_global(json!({
+                "type": "approval.resolved",
+                "action_id": id,
+                "approved": approved,
+                "soul_id": soul_id,
+                "place": place,
+            }));
+            ok_json(v)
+        }
         Err(e) => admin_err(&e),
     }
 }
@@ -2731,15 +3303,20 @@ pub async fn delegations_handler(State(s): State<AppState>) -> Response {
 
 struct EventsStream {
     owner: Arc<GatewayOwner>,
+    turns: Arc<ActiveTurnRegistry>,
+    global_rx: tokio::sync::broadcast::Receiver<Value>,
     cursors: BTreeMap<String, usize>,
     started: bool,
     pending: VecDeque<Event>,
 }
 
 pub async fn events_stream_handler(State(s): State<AppState>) -> Response {
+    let global_rx = s.turns.subscribe_global();
     let stream = futures_util::stream::unfold(
         EventsStream {
             owner: Arc::clone(&s.owner),
+            turns: Arc::clone(&s.turns),
+            global_rx,
             cursors: BTreeMap::new(),
             started: false,
             pending: VecDeque::new(),
@@ -2748,7 +3325,20 @@ pub async fn events_stream_handler(State(s): State<AppState>) -> Response {
             if let Some(ev) = st.pending.pop_front() {
                 return Some((Ok::<Event, Infallible>(ev), st));
             }
-            tokio::time::sleep(Duration::from_millis(400)).await;
+            let sleep_fut = tokio::time::sleep(Duration::from_millis(400));
+            tokio::pin!(sleep_fut);
+            let immediate_global = tokio::select! {
+                () = &mut sleep_fut => None,
+                recv = st.global_rx.recv() => match recv {
+                    Ok(v) => Some(v),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => None,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
+                },
+            };
+            if let Some(ev) = immediate_global {
+                let kind = ev.get("type").and_then(Value::as_str).unwrap_or("event");
+                return Some((Ok::<Event, Infallible>(sse_event(kind, &ev)), st));
+            }
             let mut soul_ids: Vec<String> = st
                 .owner
                 .souls_list()
@@ -2804,16 +3394,47 @@ pub async fn events_stream_handler(State(s): State<AppState>) -> Response {
                                     "soul_id": sid,
                                 }),
                             ));
+                        } else if (kind == "doorverdict" || kind == "door_verdict")
+                            && !place.is_empty()
+                        {
+                            let verdict = detail_field(ev, "verdict")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            if verdict.starts_with("hold:") {
+                                st.turns.notify_place_approval(sid, &place, Some(verdict));
+                                derived_events.push(sse_event(
+                                    "approval.created",
+                                    &json!({
+                                        "type": "approval.created",
+                                        "place": place,
+                                        "soul_id": sid,
+                                        "verdict": verdict,
+                                    }),
+                                ));
+                            } else if verdict == "approval_granted" || verdict == "approval_denied"
+                            {
+                                derived_events.push(sse_event(
+                                    "approval.resolved",
+                                    &json!({
+                                        "type": "approval.resolved",
+                                        "place": place,
+                                        "soul_id": sid,
+                                        "approved": verdict == "approval_granted",
+                                    }),
+                                ));
+                            }
                         } else if kind == "action"
                             && let Some(cap_id) =
                                 detail_field(ev, "capability_id").and_then(Value::as_str)
                         {
                             if cap_id == "chat.speak" && !place.is_empty() {
-                                let text =
-                                    value_text(ev.get("payload").unwrap_or(&Value::Null));
+                                let text = value_text(ev.get("payload").unwrap_or(&Value::Null));
                                 if !text.is_empty() {
-                                    let ev_name =
-                                        if batch_has_promise { "promise" } else { "reply" };
+                                    let ev_name = if batch_has_promise {
+                                        "promise"
+                                    } else {
+                                        "reply"
+                                    };
                                     derived_events.push(sse_event(
                                         ev_name,
                                         &json!({
@@ -2823,6 +3444,17 @@ pub async fn events_stream_handler(State(s): State<AppState>) -> Response {
                                             "text": text,
                                         }),
                                     ));
+                                    if !batch_has_promise {
+                                        derived_events.push(sse_event(
+                                            "turn.completed",
+                                            &json!({
+                                                "type": "turn.completed",
+                                                "place": place,
+                                                "soul_id": sid,
+                                                "ok": true,
+                                            }),
+                                        ));
+                                    }
                                 }
                             } else if cap_id.starts_with("promise.") && !place.is_empty() {
                                 derived_events.push(sse_event(
@@ -3139,8 +3771,12 @@ pub async fn jobs_handler(State(s): State<AppState>, Query(q): Query<Value>) -> 
         .filter(|v| !v.is_empty())
         .map(ToOwned::to_owned);
     let soul_filter = soul_id.as_deref().filter(|sid| *sid != DEFAULT_SOUL_ID);
-    let jobs = merged_promises(&s, soul_filter).await;
-    ok_json(json!({ "jobs": jobs, "reminders": jobs }))
+    let mut jobs = merged_promises(&s, soul_filter).await;
+    let schedules = monoharness_gateway::list_persisted_schedules(&s.data_dir, soul_id.as_deref());
+    for sched in &schedules {
+        jobs.push(sched.clone());
+    }
+    ok_json(json!({ "jobs": jobs, "reminders": jobs, "schedules": schedules }))
 }
 
 /// Epoch-ms -> ISO-8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`, civil-from-days).
@@ -3611,10 +4247,13 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route("/sessions/{place}/chat", post(chat_handler))
         .route("/sessions/{place}/cancel", post(cancel_handler))
         .route("/sessions/{place}/regenerate", post(regenerate_handler))
+        .route("/turns/active", get(active_turns_handler))
+        .route("/turns/{turn_id}/stream", get(turn_stream_handler))
         .route(
             "/attachments",
-            post(attachment_post_handler)
-                .layer(DefaultBodyLimit::max(MAX_UPLOAD_ATTACHMENT_BYTES + 1024 * 1024)),
+            post(attachment_post_handler).layer(DefaultBodyLimit::max(
+                MAX_UPLOAD_ATTACHMENT_BYTES + 1024 * 1024,
+            )),
         )
         .route("/attachments/{handle}", get(attachment_get_handler))
         .route(
@@ -3634,17 +4273,35 @@ pub fn api_router(state: AppState) -> Router<AppState> {
             get(config_get_handler).patch(config_patch_handler),
         )
         .route("/providers", get(providers_list_handler))
+        .route("/providers/custom", post(provider_custom_create_handler))
+        .route(
+            "/providers/{id}",
+            put(provider_update_handler).delete(provider_delete_handler),
+        )
+        .route("/providers/{id}/toggle", post(provider_toggle_handler))
         .route("/providers/{id}/secret", post(provider_secret_handler))
         .route("/providers/{id}/test", post(provider_test_handler))
         .route("/providers/{id}/models", get(provider_models_handler))
+        .route("/models", get(models_list_handler))
+        .route(
+            "/models/preferences",
+            get(models_preferences_get_handler).put(models_preferences_put_handler),
+        )
         .route("/plugins", get(plugins_list_handler))
         .route("/marketplace", get(marketplace_handler))
         .route("/plugins/install", post(plugins_install_handler))
+        .route("/plugins/{id}", delete(plugin_remove_handler))
+        .route("/plugins/{id}/remove", post(plugin_remove_handler))
+        .route("/plugins/{id}/uninstall", post(plugin_remove_handler))
         .route("/plugins/{id}/start", post(plugin_start_handler))
         .route("/plugins/{id}/stop", post(plugin_stop_handler))
         .route("/plugins/{id}/restart", post(plugin_restart_handler))
         .route("/plugins/{id}/enable", post(plugin_enable_true_handler))
         .route("/plugins/{id}/disable", post(plugin_enable_false_handler))
+        .route(
+            "/plugins/{id}/config",
+            get(plugin_config_get_handler).put(plugin_config_put_handler),
+        )
         .route("/plugins/{id}/pair", post(plugin_pair_handler))
         .route("/approvals", get(approvals_list_handler))
         .route("/approvals/{id}/resolve", post(approval_resolve_handler))
@@ -3899,5 +4556,63 @@ mod tests {
         );
         let att_only = "[attachment:att_1]\n[staged_workspace_file: path=\".uploads/a.pptx\"]";
         assert_eq!(crate::artifacts::derive_session_title(att_only), None);
+    }
+
+    #[test]
+    fn dedup_flush_deltas_prevents_double_emit_after_preview_end() {
+        // Case 1: Single wake streamed "Hello world", PreviewEvent::End cleared
+        // current_draft while preserving last_emitted_draft = "Hello world".
+        let texts = vec!["Hello world".to_owned()];
+        let deltas = dedup_flush_deltas(&texts, "", "Hello world", "Hello world");
+        assert!(deltas.is_empty(), "expected no duplicate delta: {deltas:?}");
+
+        // Case 2: Multi-wake (tool call) where wake 1 streamed "Checking..."
+        // and wake 2 streamed "Done!".
+        let deltas2 = dedup_flush_deltas(&["Done!".to_owned()], "", "Done!", "Checking...Done!");
+        assert!(
+            deltas2.is_empty(),
+            "expected no duplicate delta: {deltas2:?}"
+        );
+
+        // Case 3: Partial draft streamed "Hel", final chat.speak is "Hello".
+        let deltas3 = dedup_flush_deltas(&["Hello".to_owned()], "", "Hel", "Hel");
+        assert_eq!(deltas3, vec!["lo".to_owned()]);
+
+        // Case 4: Non-streaming provider (no draft emitted yet).
+        let deltas4 = dedup_flush_deltas(&["Full reply".to_owned()], "", "", "");
+        assert_eq!(deltas4, vec!["Full reply".to_owned()]);
+    }
+
+    #[test]
+    fn parse_approval_decision_accepts_approved_approve_and_decision() {
+        assert_eq!(
+            parse_approval_decision(&json!({ "approved": true })),
+            Ok(true)
+        );
+        assert_eq!(
+            parse_approval_decision(&json!({ "approved": false })),
+            Ok(false)
+        );
+        assert_eq!(
+            parse_approval_decision(&json!({ "approve": true })),
+            Ok(true)
+        );
+        assert_eq!(
+            parse_approval_decision(&json!({ "decision": "approve" })),
+            Ok(true)
+        );
+        assert_eq!(
+            parse_approval_decision(&json!({ "decision": "approved" })),
+            Ok(true)
+        );
+        assert_eq!(
+            parse_approval_decision(&json!({ "decision": "deny" })),
+            Ok(false)
+        );
+        assert_eq!(
+            parse_approval_decision(&json!({ "decision": "denied" })),
+            Ok(false)
+        );
+        assert!(parse_approval_decision(&json!({ "decision": "maybe" })).is_err());
     }
 }

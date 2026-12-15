@@ -13,7 +13,7 @@ use crate::event::{
     DecisionOutcome, EventDetail, EventKind, EventRecord, ExpectationLifecycleState, LogSeq,
     NumericFeatures, encode_core_config,
 };
-use crate::expectations::{ExpectationRecord, advance_recurrence_schedule};
+use crate::expectations::{ExpectationRecord, advance_recurrence_schedule_with_tz};
 use crate::gate::DecisionReason;
 use crate::r#loop::QueueClass;
 use crate::ports::{Doors, SnapshotCheckpoint, Store};
@@ -272,7 +272,13 @@ pub(crate) fn run_startup_recovery<S: Store>(
         let Some(rec_spec) = &exp.recurrence else {
             continue;
         };
-        let (next_due_ms, slots) = advance_recurrence_schedule(&rec_spec.schedule, exp.due_ms, now);
+        let (next_due_ms, slots) = advance_recurrence_schedule_with_tz(
+            &rec_spec.schedule,
+            exp.due_ms,
+            now,
+            &core.state().soul_timezone,
+            core.state().local_cron_mapper,
+        );
         if slots == 0 {
             continue;
         }

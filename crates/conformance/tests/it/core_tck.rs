@@ -163,10 +163,7 @@ fn core_tck_passes_neutral_profile() {
         "core profile '{profile}' failed conformance: {report:?}"
     );
     assert!(
-        report
-            .checks
-            .iter()
-            .all(|c| c.status == CheckStatus::Pass),
+        report.checks.iter().all(|c| c.status == CheckStatus::Pass),
         "expected all checks Pass for '{profile}', got: {:?}",
         report.checks
     );

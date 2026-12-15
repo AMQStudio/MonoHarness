@@ -50,8 +50,10 @@ fn rbac(guest_allow: &[&str]) -> RbacConfig {
         fallback_role: Some("guest".to_owned()),
         ..RbacConfig::default()
     };
-    cfg.roles
-        .insert("guest".to_owned(), role("guest", RoleTier::Guest, guest_allow));
+    cfg.roles.insert(
+        "guest".to_owned(),
+        role("guest", RoleTier::Guest, guest_allow),
+    );
     cfg.roles
         .insert("family".to_owned(), role("family", RoleTier::Member, &[]));
     cfg
@@ -91,12 +93,18 @@ fn guest_is_admitted_when_rbac_grants_converse_and_refused_otherwise() {
     // `unknown_audience`.
     let mut denied = valve(true, Some(rbac(&[])));
     let mut p = percept(WA);
-    assert_eq!(refusal(&denied.inbound(&mut p)), Some("agent_not_permitted"));
+    assert_eq!(
+        refusal(&denied.inbound(&mut p)),
+        Some("agent_not_permitted")
+    );
 
     // No RBAC table: guests may not wake the agent either.
     let mut no_rbac = valve(true, None);
     let mut p = percept(WA);
-    assert_eq!(refusal(&no_rbac.inbound(&mut p)), Some("agent_not_permitted"));
+    assert_eq!(
+        refusal(&no_rbac.inbound(&mut p)),
+        Some("agent_not_permitted")
+    );
 }
 
 #[test]
@@ -137,7 +145,12 @@ fn guests_are_rebuilt_from_percept_events_after_restart() {
     let mut restarted = valve(true, Some(rbac(&[PERMISSION_AGENT_CONVERSE])));
     assert!(restarted.snapshot().guest_actors.is_empty());
     restarted.replay_from_events(&[ev]);
-    assert!(restarted.snapshot().guest_actors.contains(&ActorId::new(WA)));
+    assert!(
+        restarted
+            .snapshot()
+            .guest_actors
+            .contains(&ActorId::new(WA))
+    );
     let mut p = percept(WA);
     assert_eq!(restarted.inbound(&mut p), DoorDecision::Allow);
 }
@@ -150,7 +163,12 @@ fn admitted_guest_is_default_denied_unlisted_capabilities_while_member_base_and_
     let owner_actor = ActorId::new("per_owner");
 
     // 1. Guest with allow = ["chat.*", "web.search", "web.fetch", "agent.converse"] and empty permission_bases.
-    let mut cfg = rbac(&["chat.*", "web.search", "web.fetch", PERMISSION_AGENT_CONVERSE]);
+    let mut cfg = rbac(&[
+        "chat.*",
+        "web.search",
+        "web.fetch",
+        PERMISSION_AGENT_CONVERSE,
+    ]);
     cfg.actor_roles
         .insert(member_actor.clone(), vec!["family".to_owned()]);
 
@@ -158,7 +176,12 @@ fn admitted_guest_is_default_denied_unlisted_capabilities_while_member_base_and_
     let mut p = percept(WA);
     assert_eq!(v.inbound(&mut p), DoorDecision::Allow);
 
-    for cap in ["chat.speak", "web.search", "web.fetch", PERMISSION_AGENT_CONVERSE] {
+    for cap in [
+        "chat.speak",
+        "web.search",
+        "web.fetch",
+        PERMISSION_AGENT_CONVERSE,
+    ] {
         assert_eq!(
             v.check_rbac(&guest_actor, Some(&place), cap),
             RbacDecision::Allow,
@@ -287,8 +310,10 @@ fn context_door_strips_unauthorized_and_identity_changing_tools_for_member_and_b
     };
 
     let mut cfg = rbac(&[]);
-    cfg.roles
-        .insert("member".to_owned(), role("member", RoleTier::Member, &["chat.*"]));
+    cfg.roles.insert(
+        "member".to_owned(),
+        role("member", RoleTier::Member, &["chat.*"]),
+    );
     cfg.actor_roles
         .insert(ActorId::new("per_family"), vec!["member".to_owned()]);
 
@@ -349,7 +374,10 @@ fn context_door_strips_unauthorized_and_identity_changing_tools_for_member_and_b
         .chain(plan.sections.dynamic_caps.iter())
         .map(|c| c.id.as_str())
         .collect();
-    assert!(all_ids.contains(&"chat.speak"), "chat.speak kept: {all_ids:?}");
+    assert!(
+        all_ids.contains(&"chat.speak"),
+        "chat.speak kept: {all_ids:?}"
+    );
     assert!(
         all_ids.contains(&"chat.react"),
         "permitted chat.react should be backfilled: {all_ids:?}"

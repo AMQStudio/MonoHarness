@@ -76,6 +76,14 @@ pub(super) fn parse_plugins_and_bodies_sections(
             )?;
             let sandbox =
                 get_opt_bool(tbl, "sandbox", &format!("{prefix}.sandbox"))?.unwrap_or(false);
+            let managed =
+                get_opt_bool(tbl, "managed", &format!("{prefix}.managed"))?.unwrap_or(false);
+            let runtime_managed_lifecycle = get_opt_bool(
+                tbl,
+                "runtime_managed_lifecycle",
+                &format!("{prefix}.runtime_managed_lifecycle"),
+            )?
+            .unwrap_or(false);
             cfg.plugins.push(PluginConfig {
                 id: trimmed_id.to_owned(),
                 display_name,
@@ -85,6 +93,8 @@ pub(super) fn parse_plugins_and_bodies_sections(
                 dependencies,
                 optional_dependencies,
                 sandbox,
+                managed,
+                runtime_managed_lifecycle,
             });
         }
     }

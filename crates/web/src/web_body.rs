@@ -42,8 +42,8 @@ fn speak_descriptor() -> CapabilityDescriptor {
     let hash = hasher.finalize();
     CapabilityDescriptor {
         id: CapabilityId::new(SPEAK_CAPABILITY),
-        description: "Speak a reply into a WebUI conversation place (web:*). \
-                      The WebUI renders replies from the event log."
+        description: "Speak a reply into an App Mono conversation place (web:*). \
+                      App Mono renders replies from the event log."
             .to_owned(),
         places: vec![PlaceId::new(WEB_PLACE_ID)],
         flags: CapabilityFlags {
@@ -97,7 +97,7 @@ pub fn register_web_body(owner: Arc<GatewayOwner>) {
         gw_read,
         gw_write,
         discover_result(),
-        Some("WebUI".to_owned()),
+        Some("App Mono".to_owned()),
     );
 }
 
@@ -125,7 +125,7 @@ where
             "body/discover" => {
                 let mut val = serde_json::to_value(discover_result()).unwrap_or(Value::Null);
                 if let Some(obj) = val.as_object_mut() {
-                    obj.insert("_meta".to_owned(), json!({ "display_name": "WebUI" }));
+                    obj.insert("_meta".to_owned(), json!({ "display_name": "App Mono" }));
                 }
                 json!({ "jsonrpc": "2.0", "id": rpc_id, "result": val })
             }
@@ -146,7 +146,7 @@ where
                             Some("ERR_CAPABILITY_NOT_SUPPORTED".to_owned())
                         },
                         detail: Some(if is_speak {
-                            "delivered to WebUI conversation".to_owned()
+                            "delivered to App Mono conversation".to_owned()
                         } else {
                             "web body only delivers chat.speak".to_owned()
                         }),

@@ -1248,7 +1248,30 @@ pub fn is_positive_verdict_label(label: &str) -> bool {
     )
 }
 
-/// Advances a [`RecurrenceSchedule`] from `due_ms` past `now_ms`, returning `(next_due_ms, due_slot_count)`.
+/// Local calendar fields (`minute`, `hour`, `dom`, `month`, `dow`) returned by a host
+/// timezone mapper for a given IANA `timezone` and epoch milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalCronFields {
+    pub minute: u32,
+    pub hour: u32,
+    pub dom: u32,
+    pub month: u32,
+    pub dow: u32,
+}
+
+/// Host-supplied pure function mapping `(timezone, epoch_ms)` -> `LocalCronFields`
+/// (e.g. backed by `jiff::tz::TimeZone` in `monoharness-gateway`), keeping `monoharness-core`
+/// strictly dependency-free (`protocol` + `serde` only).
+#[derive(Debug, Clone, Copy)]
+pub struct LocalCronMapper(pub fn(&str, i64) -> Option<LocalCronFields>);
+
+impl PartialEq for LocalCronMapper {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+/// Advances a [`RecurrenceSchedule`] from `due_ms` past `now_ms` in `"UTC"`, returning `(next_due_ms, due_slot_count)`.
 ///
 /// `due_slot_count == 0` when `due_ms > now_ms` (never fires early).
 #[must_use]
@@ -1256,6 +1279,22 @@ pub fn advance_recurrence_schedule(
     schedule: &RecurrenceSchedule,
     due_ms: Time,
     now_ms: Time,
+) -> (Time, u64) {
+    advance_recurrence_schedule_with_tz(schedule, due_ms, now_ms, "UTC", None)
+}
+
+/// Advances a [`RecurrenceSchedule`] from `due_ms` past `now_ms` using the supplied
+/// IANA `timezone` and optional `mapper` (falling back to UTC if `mapper` is `None` or
+/// `timezone` is unknown), returning `(next_due_ms, due_slot_count)`.
+///
+/// `due_slot_count == 0` when `due_ms > now_ms` (never fires early).
+#[must_use]
+pub fn advance_recurrence_schedule_with_tz(
+    schedule: &RecurrenceSchedule,
+    due_ms: Time,
+    now_ms: Time,
+    timezone: &str,
+    mapper: Option<LocalCronMapper>,
 ) -> (Time, u64) {
     if due_ms > now_ms {
         return (due_ms, 0);
@@ -1268,18 +1307,61 @@ pub fn advance_recurrence_schedule(
             let next_due = due_ms.saturating_add_ms(slots.saturating_mul(iv));
             (next_due, slots)
         }
-        RecurrenceSchedule::Cron(expr) => advance_cron_utc(expr, due_ms, now_ms),
+        RecurrenceSchedule::Cron(expr) => {
+            advance_cron_with_tz(expr, due_ms, now_ms, timezone, mapper)
+        }
     }
 }
 
-/// Deterministic UTC 5-field cron evaluator (`min hour dom month dow`) with zero wall clock.
-fn advance_cron_utc(expr: &str, due_ms: Time, now_ms: Time) -> (Time, u64) {
+/// Validates a 5-field cron expression (or `@hourly` / `@daily` / `@weekly`).
+pub fn validate_cron_expr(expr: &str) -> Result<(), String> {
+    ParsedCron::parse(expr).map(|_| ()).map_err(|()| {
+        format!("invalid cron expression '{expr}' (expected 5 fields: min hour dom month dow)")
+    })
+}
+
+/// Computes the next matching cron timestamp strictly after `after_ms` in `timezone` (falling back to UTC).
+pub fn next_cron_due_ms_with_tz(
+    expr: &str,
+    after_ms: Time,
+    timezone: &str,
+    mapper: Option<LocalCronMapper>,
+) -> Result<Time, String> {
+    let cron = ParsedCron::parse(expr).map_err(|()| {
+        format!("invalid cron expression '{expr}' (expected 5 fields: min hour dom month dow)")
+    })?;
+    const MIN_MS: u64 = 60_000;
+    let mut next_m = (after_ms.as_millis() / MIN_MS).saturating_add(1);
+    let limit = next_m.saturating_add(527_040);
+    while next_m <= limit {
+        if cron.matches_epoch_minute_with_tz(next_m, timezone, mapper) {
+            return Ok(Time::from_millis(next_m.saturating_mul(MIN_MS)));
+        }
+        next_m += 1;
+    }
+    Ok(Time::from_millis(
+        (after_ms.as_millis() / MIN_MS)
+            .saturating_add(60)
+            .saturating_mul(MIN_MS),
+    ))
+}
+
+/// Deterministic timezone-aware 5-field cron evaluator (`min hour dom month dow`).
+fn advance_cron_with_tz(
+    expr: &str,
+    due_ms: Time,
+    now_ms: Time,
+    timezone: &str,
+    mapper: Option<LocalCronMapper>,
+) -> (Time, u64) {
     let Ok(cron) = ParsedCron::parse(expr) else {
         // Fallback: treat malformed cron safely as 1-hour interval to avoid infinite loop.
-        return advance_recurrence_schedule(
+        return advance_recurrence_schedule_with_tz(
             &RecurrenceSchedule::IntervalMs(3_600_000),
             due_ms,
             now_ms,
+            timezone,
+            mapper,
         );
     };
     const MIN_MS: u64 = 60_000;
@@ -1295,7 +1377,7 @@ fn advance_cron_utc(expr: &str, due_ms: Time, now_ms: Time) -> (Time, u64) {
     }
     let mut m = start_min;
     while m <= scan_end {
-        if cron.matches_epoch_minute(m) {
+        if cron.matches_epoch_minute_with_tz(m, timezone, mapper) {
             slots = slots.saturating_add(1);
         }
         m += 1;
@@ -1308,7 +1390,7 @@ fn advance_cron_utc(expr: &str, due_ms: Time, now_ms: Time) -> (Time, u64) {
     let mut next_m = now_min.saturating_add(1);
     let limit = next_m.saturating_add(527_040);
     while next_m <= limit {
-        if cron.matches_epoch_minute(next_m) {
+        if cron.matches_epoch_minute_with_tz(next_m, timezone, mapper) {
             return (Time::from_millis(next_m.saturating_mul(MIN_MS)), slots);
         }
         next_m += 1;
@@ -1349,7 +1431,22 @@ impl ParsedCron {
         })
     }
 
-    fn matches_epoch_minute(&self, epoch_min: u64) -> bool {
+    fn matches_epoch_minute_with_tz(
+        &self,
+        epoch_min: u64,
+        timezone: &str,
+        mapper: Option<LocalCronMapper>,
+    ) -> bool {
+        if let Some(map_fn) = mapper
+            && let Ok(ms) = i64::try_from(epoch_min.saturating_mul(60_000))
+            && let Some(fields) = (map_fn.0)(timezone, ms)
+        {
+            return self.minutes.contains(&fields.minute)
+                && self.hours.contains(&fields.hour)
+                && self.dows.contains(&fields.dow)
+                && self.months.contains(&fields.month)
+                && self.doms.contains(&fields.dom);
+        }
         let min = (epoch_min % 60) as u32;
         if !self.minutes.contains(&min) {
             return false;
@@ -1860,6 +1957,48 @@ mod tests {
         );
         assert_eq!(cron_slots, 4);
         assert_eq!(cron_next, Time::from_millis(18_000_000));
+
+        // Timezone-aware cron with host mapper (+7h offset for "Asia/Jakarta").
+        fn plus7_mapper(tz: &str, ms: i64) -> Option<super::LocalCronFields> {
+            let off_ms: i64 = if tz == "Asia/Jakarta" {
+                7 * 3_600_000
+            } else {
+                0
+            };
+            let local_min = ((ms + off_ms) / 60_000) as u64;
+            let minute = (local_min % 60) as u32;
+            let total_hours = local_min / 60;
+            let hour = (total_hours % 24) as u32;
+            let days = (total_hours / 24) as i64;
+            let dow = ((days + 4).rem_euclid(7)) as u32;
+            let (_y, month, dom) = super::civil_from_days(days);
+            Some(super::LocalCronFields {
+                minute,
+                hour,
+                dom,
+                month,
+                dow,
+            })
+        }
+        let (jkt_next, jkt_slots) = super::advance_recurrence_schedule_with_tz(
+            &RecurrenceSchedule::Cron("0 8 * * *".to_owned()),
+            Time::from_millis(0),
+            Time::from_millis(0),
+            "Asia/Jakarta",
+            Some(super::LocalCronMapper(plus7_mapper)),
+        );
+        assert_eq!(jkt_slots, 1);
+        assert_eq!(jkt_next, Time::from_millis(3_600_000));
+
+        // Unknown/unmapped timezone falls back safely to UTC (08:00 UTC == 28_800_000 ms).
+        let (utc_fb_next, _) = super::advance_recurrence_schedule_with_tz(
+            &RecurrenceSchedule::Cron("0 8 * * *".to_owned()),
+            Time::from_millis(0),
+            Time::from_millis(0),
+            "UTC",
+            Some(super::LocalCronMapper(plus7_mapper)),
+        );
+        assert_eq!(utc_fb_next, Time::from_millis(28_800_000));
     }
 
     #[test]

@@ -71,6 +71,15 @@ pub struct CatalogEntry {
     /// Optional JSON parameter name for the output-token limit (dialect default when absent).
     #[serde(default)]
     pub output_limit_param: Option<String>,
+    /// Optional explicit enable/disable override (`None` falls back to key/custom/managed check).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// When `true`, provider is platform-managed and cannot be modified or deleted by the user.
+    #[serde(default)]
+    pub managed: bool,
+    /// Optional human-friendly display name overriding the default `label`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -188,6 +197,9 @@ pub fn custom_entry(name: &str, base_url: &str, dialect: Dialect, keyless: bool)
         discovery_url: None,
         model_id_prefix: None,
         output_limit_param: None,
+        enabled: None,
+        managed: false,
+        display_name: None,
     }
 }
 

@@ -1,5 +1,5 @@
 import { AnimatePresence, LayoutGroup, motion } from "motion/react";
-import { Check, CheckCircle2, ChevronDown, ChevronRight, Copy, Loader2, Plus, Trash2, XCircle } from "lucide-react";
+import { Check, CheckCircle2, ChevronDown, ChevronRight, Copy, Eye, EyeOff, Folder, Loader2, Lock, Plus, Settings as SettingsIcon, Trash2, X, XCircle } from "lucide-react";
 import QRCode from "qrcode";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DICTS } from "../i18n";
@@ -11,8 +11,9 @@ import { RuntimeHub } from "./settings/RuntimeHub";
 import { ResetModal } from "./settings/ResetModal";
 import { PluginWebviewHost } from "./PluginWebviewHost";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
-import { ModelSelect, ProviderLogo, ProviderSelect, formatProviderName } from "./ProviderBrand";
-import type { LocaleSetting, MarketplaceEntry, SettingDescriptor, ThemeSetting } from "../api/types";
+import { ModelSelect, ProviderLogo, ProviderSelect, formatModelName, formatProviderName } from "./ProviderBrand";
+import { TimezonePicker } from "./TimezonePicker";
+import type { LocaleSetting, MarketplaceEntry, PluginConfigField, PluginInfo, SettingDescriptor, ThemeSetting } from "../api/types";
 import { contributionVisibilityKey } from "../api/types";
 import { Modal } from "./Modal";
 import { APPROVAL_PRESETS, detectPreset, valveValue, type ApprovalPreset } from "./approvalMode";
@@ -54,7 +55,7 @@ const selectCls =
 
 /**
  * Scoped settings (Global vs per-Soul) with animated tab indicator.
- * Composition: `visibleTabs` lets a consumer (e.g. MonoSaaS) render a
+ * Composition: `visibleTabs` lets a consumer render a
  * sleeker subset; `headerSlot` injects consumer chrome.
  */
 export function ScopedSettings({
@@ -207,6 +208,7 @@ export function ScopedSettings({
         {tab === "providers" ? <ProvidersTab /> : null}
         {tab === "plugins" ? (
           <PluginsTab
+            soulId={soulId}
             onSaved={() => toast("ok", t.saved)}
             onError={(m) => toast("err", m)}
           />
@@ -283,10 +285,35 @@ function ValveSchemaExtra({ soulId }: { soulId?: string }) {
 
 function AppearanceTab() {
   const t = useT();
+  const toast = useStore((s) => s.toast);
   const theme = useStore((s) => s.theme);
   const setTheme = useStore((s) => s.setTheme);
   const localeSetting = useStore((s) => s.localeSetting);
   const setLocale = useStore((s) => s.setLocale);
+  const { config, save, loaded } = useConfig(undefined);
+  const cfgSoul = config.soul && typeof config.soul === "object" ? (config.soul as Record<string, unknown>) : {};
+  const savedTimezone =
+    (typeof cfgSoul.timezone === "string" && cfgSoul.timezone) ||
+    (typeof config.timezone === "string" && config.timezone) ||
+    "";
+  const [timezone, setTimezone] = useState("");
+
+  useEffect(() => {
+    if (loaded && savedTimezone) setTimezone(savedTimezone);
+  }, [loaded, savedTimezone]);
+
+  async function handleTimezoneChange(nextTz: string) {
+    setTimezone(nextTz);
+    try {
+      await save({ soul: { timezone: nextTz } });
+      if (savedTimezone && savedTimezone !== "UTC") {
+        toast("ok", t.saved);
+      }
+    } catch (e) {
+      toast("err", e instanceof Error ? e.message : t.errorGeneric);
+    }
+  }
+
   const pillCls = (active: boolean) => cn(
     "rounded-full px-3 py-1 text-[13px] font-medium transition-colors",
     active ? "bg-accent text-accentfg shadow-2xs" : "text-fg2 hover:text-fg",
@@ -313,6 +340,15 @@ function AppearanceTab() {
           ))}
         </div>
       </fieldset>
+      <div className="space-y-1.5">
+        <span className="block text-sm font-medium text-fg">{t.timezone}</span>
+        <TimezonePicker
+          value={timezone || savedTimezone}
+          onChange={(tz) => void handleTimezoneChange(tz)}
+          ariaLabel={t.timezone}
+          autoDetect={loaded}
+        />
+      </div>
     </div>
   );
 }
@@ -356,9 +392,10 @@ function SoulTab({ soulId, soulName }: { soulId?: string; soulName?: string }) {
       <Field label={t.instructions}>
         <Textarea value={instructions} onChange={(e) => setInstructions(e.target.value)} rows={5} disabled={!soul} />
       </Field>
-      <Field label={t.timezone}>
-        <Input value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="Asia/Jakarta" className="font-mono text-xs" />
-      </Field>
+      <div className="space-y-1.5">
+        <span className="block text-sm font-medium text-fg">{t.timezone}</span>
+        <TimezonePicker value={timezone} onChange={setTimezone} ariaLabel={t.timezone} />
+      </div>
       <div className="rounded-xl border border-border bg-surface2/60 p-3 text-sm text-fg2" data-testid="soul-memory-stats">
         <span className="font-medium text-fg">{t.memoryStats}</span>
         {": "}
@@ -395,7 +432,10 @@ function ModelTab({ soulId }: { soulId?: string }) {
   const api = useMonoApi();
   const toast = useStore((s) => s.toast);
   const providers = useStore((s) => s.providers);
+  const modelPreferences = useStore((s) => s.modelPreferences);
   const loadProviders = useStore((s) => s.loadProviders);
+  const loadModelPreferences = useStore((s) => s.loadModelPreferences);
+  const updateModelPreference = useStore((s) => s.updateModelPreference);
   const setProviderModels = useStore((s) => s.setProviderModels);
   const { config, save, loaded } = useConfig(soulId);
   const [providerId, setProviderId] = useState("");
@@ -406,9 +446,14 @@ function ModelTab({ soulId }: { soulId?: string }) {
   const [breaker, setBreaker] = useState("5");
   const [cooldown, setCooldown] = useState("60");
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
+  const [loadingFolderId, setLoadingFolderId] = useState<string | null>(null);
   const hydratedFor = useRef<string | null>(null);
 
-  useEffect(() => { void loadProviders(); }, [loadProviders]);
+  useEffect(() => {
+    void loadProviders();
+    void loadModelPreferences();
+  }, [loadProviders, loadModelPreferences]);
   useEffect(() => {
     const hydrateKey = soulId ?? "global";
     if (!loaded || hydratedFor.current === hydrateKey) return;
@@ -585,6 +630,122 @@ function ModelTab({ soulId }: { soulId?: string }) {
       ) : null}
       <div className="flex gap-2">
         <Button size="sm" onClick={() => void onSave()}>{t.save}</Button>
+      </div>
+
+      <Separator />
+
+      <div className="space-y-2.5">
+        <p className="text-sm font-semibold text-fg">{t.modelCatalogTitle}</p>
+        {providers
+          .filter((p) => p.enabled !== false && (p.current || p.configured || p.managed || (p.models?.length ?? 0) > 0))
+          .map((p) => {
+            const pLabel = p.display_name || formatProviderName(p.id, p.name);
+            const isOpen = openFolders[p.id] ?? Boolean(p.current || p.managed);
+            const folderModels = p.models ?? [];
+            const count = folderModels.length || p.model_count || 0;
+            return (
+              <div
+                key={p.id}
+                className="rounded-xl border border-border bg-surface"
+                data-testid={`model-provider-folder-${p.id}`}
+              >
+                <button
+                  type="button"
+                  aria-expanded={isOpen}
+                  onClick={async () => {
+                    const nextOpen = !isOpen;
+                    setOpenFolders((prev) => ({ ...prev, [p.id]: nextOpen }));
+                    if (nextOpen && folderModels.length === 0) {
+                      setLoadingFolderId(p.id);
+                      try {
+                        const ms = await api.listProviderModels(p.id);
+                        if (ms.length) setProviderModels(p.id, ms);
+                      } catch { /* noop */ }
+                      finally { setLoadingFolderId(null); }
+                    }
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-2.5 text-left transition-colors hover:bg-surface2/60"
+                >
+                  {isOpen ? <ChevronDown className="size-4 text-mutedfg" aria-hidden="true" /> : <ChevronRight className="size-4 text-mutedfg" aria-hidden="true" />}
+                  <Folder className="size-4 shrink-0 text-mutedfg" aria-hidden="true" />
+                  <ProviderLogo id={p.id} name={pLabel} size={16} />
+                  <span className="min-w-0 flex-1 truncate text-sm font-semibold text-fg">{pLabel}</span>
+                  <span className="shrink-0 rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] text-mutedfg">
+                    {count} {t.models}
+                  </span>
+                </button>
+                {isOpen ? (
+                  <div className="space-y-2 border-t border-border p-3">
+                    {loadingFolderId === p.id ? (
+                      <div className="flex items-center gap-2 text-xs text-mutedfg">
+                        <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                        {t.loading}
+                      </div>
+                    ) : folderModels.length === 0 ? (
+                      <p className="text-xs text-mutedfg">{t.noModelsInFolder}</p>
+                    ) : (
+                      folderModels.map((m) => {
+                        const prefKey = `${p.id}/${m.id}`;
+                        const pref = modelPreferences[prefKey];
+                        const inSelector = pref?.enabled_in_selector ?? m.enabled_in_selector ?? true;
+                        const defaultEff = pref?.default_effort ?? m.default_effort ?? "";
+                        const modelDisplay = formatModelName(m.id, m.name);
+                        const logoId = m.id.includes("/") ? m.id : p.id;
+                        return (
+                          <div
+                            key={m.id}
+                            data-testid={`model-pref-card-${p.id}-${m.id}`}
+                            className="flex flex-wrap items-center gap-3 rounded-lg border border-border/80 bg-surface2/40 px-3 py-2"
+                          >
+                            <div className="min-w-36 flex-1">
+                              <p className="truncate text-xs font-semibold text-fg">{modelDisplay}</p>
+                              <p className="truncate font-mono text-[10px] text-mutedfg">{m.id}</p>
+                            </div>
+                            <label className="flex items-center gap-1.5 text-[11px] text-fg2">
+                              <span>{t.showInChatSelector}</span>
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={inSelector}
+                                aria-label={`${t.showInChatSelector}: ${modelDisplay}`}
+                                onClick={() => void updateModelPreference(p.id, m.id, { enabled_in_selector: !inSelector })}
+                                className={cn(
+                                  "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-200",
+                                  inSelector ? "border-fg bg-fg" : "border-borderstrong bg-surface2",
+                                )}
+                              >
+                                <span
+                                  className={cn(
+                                    "block size-3.5 rounded-full shadow-xs transition-transform duration-200 ease-out",
+                                    inSelector ? "translate-x-[18px] bg-canvas" : "translate-x-[2px] bg-fg/70",
+                                  )}
+                                />
+                              </button>
+                            </label>
+                            <label className="flex items-center gap-1.5 text-[11px] text-fg2">
+                              <span className="hidden sm:inline">{t.defaultThinkingEffort}</span>
+                              <select
+                                aria-label={`${t.defaultThinkingEffort}: ${modelDisplay}`}
+                                value={defaultEff}
+                                onChange={(e) => void updateModelPreference(p.id, m.id, { default_effort: e.target.value })}
+                                className="h-7 rounded-md border border-border bg-surface px-1.5 text-xs text-fg outline-none focus-visible:border-ring"
+                              >
+                                <option value="">{t.auto}</option>
+                                <option value="low">{t.effortLow}</option>
+                                <option value="medium">{t.effortMedium}</option>
+                                <option value="high">{t.effortHigh}</option>
+                              </select>
+                            </label>
+                            <ProviderLogo id={logoId} name={pLabel} size={18} className="shrink-0" />
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
       </div>
     </div>
   );
@@ -797,9 +958,20 @@ function ProvidersTab() {
 
 
   const sortedProviders = [...providers].sort((a, b) => {
-    const score = (p: (typeof providers)[number]) => (p.current ? 0 : p.configured ? 1 : p.keyless ? 2 : 3);
+    const score = (p: (typeof providers)[number]) =>
+      p.managed ? -1 : p.current ? 0 : p.enabled !== false && p.configured ? 1 : p.configured ? 2 : p.keyless ? 3 : 4;
     return score(a) - score(b) || a.name.localeCompare(b.name);
   });
+
+  async function toggleProviderEnabled(id: string, nextEnabled: boolean) {
+    try {
+      await api.toggleProvider(id, nextEnabled);
+      await loadProviders();
+      toast("ok", t.saved);
+    } catch (e) {
+      toast("err", e instanceof Error ? e.message : t.errorGeneric);
+    }
+  }
 
   return (
     <div className="space-y-3">
@@ -836,11 +1008,53 @@ function ProvidersTab() {
       </div>
       ) : null}
       {sortedProviders.map((p) => {
-        const displayName = formatProviderName(p.id, p.name);
+        const displayName = p.managed
+          ? (p.display_name && !/monosaas|\(custom\)/i.test(p.display_name) ? p.display_name : "Mono")
+          : formatProviderName(p.id, p.display_name ?? p.name);
+        const count = fetchedModels[p.id]?.length ?? modelCounts[p.id] ?? p.model_count ?? p.models?.length ?? 0;
+
+        if (p.managed) {
+          return (
+            <div
+              key={p.id}
+              data-testid={`managed-provider-card-${p.id}`}
+              className="rounded-xl border border-borderstrong bg-surface2/40 p-3"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <ProviderLogo id={p.id} name={displayName} size={18} />
+                <span className="text-sm font-semibold text-fg">{displayName}</span>
+                <span className="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-fg2">
+                  <Lock className="size-2.5" aria-hidden="true" />
+                  {t.managedProviderBadge}
+                </span>
+                {p.current ? (
+                  <span className="rounded-full border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent">{t.currentBadge}</span>
+                ) : null}
+                <span className="text-xs text-mutedfg">{count} {t.models}</span>
+                <Button size="xs" variant="outline" className="ml-auto" onClick={() => void refreshModels(p.id)}>
+                  {t.refreshModels}
+                </Button>
+              </div>
+              <p className="mt-1 text-xs text-mutedfg">{t.managedProviderReady}</p>
+              {(fetchedModels[p.id] ?? p.models?.map((m) => m.id) ?? []).length > 0 ? (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  {(fetchedModels[p.id] ?? p.models?.map((m) => m.id) ?? []).map((mid) => (
+                    <span key={mid} className="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 font-mono text-[11px] text-fg2">
+                      {mid}
+                      <button type="button" className="font-sans font-medium text-fg hover:underline" onClick={() => { setComposerModel(mid); toast("ok", `${t.useModel}: ${mid}`); }}>{t.useModel}</button>
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          );
+        }
+
+        const isEnabled = p.enabled ?? p.configured;
         const keylessLocal = p.keyless || ["ollama", "vllm", "lm-studio", "lmstudio", "llamacpp", "llama.cpp"].includes(p.id.toLowerCase());
         const canTest = Boolean(p.configured || keys[p.id]?.trim() || keylessLocal);
         return (
-        <div key={p.id} className="rounded-xl border border-border p-3">
+        <div key={p.id} className={cn("rounded-xl border border-border p-3", !isEnabled && "opacity-75")} data-testid={`provider-card-${p.id}`}>
           <div className="mb-2 flex flex-wrap items-center gap-2">
             <ProviderLogo id={p.id} name={displayName} size={18} />
             <span className="text-sm font-semibold text-fg">{displayName}</span>
@@ -850,9 +1064,50 @@ function ProvidersTab() {
             {p.current ? (
               <span className="rounded-full border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent">{t.currentBadge}</span>
             ) : null}
-            <span className="text-xs text-mutedfg">{fetchedModels[p.id]?.length ?? modelCounts[p.id] ?? p.model_count ?? p.models?.length ?? 0} {t.models}</span>
+            <span className="text-xs text-mutedfg">{count} {t.models}</span>
             {results[p.id] === "ok" ? <CheckCircle2 className="size-4 text-ok" aria-label={t.setupTestOk} /> : null}
             {results[p.id] === "fail" ? <XCircle className="size-4 text-err" aria-label={t.setupTestFail} /> : null}
+            <div className="ml-auto flex items-center gap-2">
+              <span className="text-[11px] text-mutedfg">{isEnabled ? t.providerEnabled : t.providerDisabled}</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={isEnabled}
+                aria-label={`${isEnabled ? t.disableProvider : t.enableProvider}: ${displayName}`}
+                onClick={() => void toggleProviderEnabled(p.id, !isEnabled)}
+                className={cn(
+                  "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-200",
+                  isEnabled ? "border-fg bg-fg" : "border-borderstrong bg-surface2",
+                )}
+              >
+                <span
+                  className={cn(
+                    "block size-3.5 rounded-full shadow-xs transition-transform duration-200 ease-out",
+                    isEnabled ? "translate-x-[18px] bg-canvas" : "translate-x-[2px] bg-fg/70",
+                  )}
+                />
+              </button>
+              {p.custom ? (
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label={`${t.deleteProvider}: ${displayName}`}
+                  title={t.deleteProvider}
+                  onClick={async () => {
+                    try {
+                      await api.deleteProvider(p.id);
+                      await loadProviders();
+                      toast("ok", t.deleted);
+                    } catch (e) {
+                      toast("err", e instanceof Error ? e.message : t.errorGeneric);
+                    }
+                  }}
+                >
+                  <Trash2 className="size-3.5 text-mutedfg hover:text-err" />
+                </Button>
+              ) : null}
+            </div>
           </div>
           <div className="flex gap-2">
             <Input
@@ -1050,8 +1305,245 @@ interface PairingUiState {
   message?: string;
 }
 
-function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: string) => void }) {
+function resolveLocalizedFieldText(
+  raw: Record<string, string> | string | undefined,
+  locale: string,
+): string {
+  if (!raw) return "";
+  if (typeof raw === "string") return raw;
+  return raw[locale] ?? raw.en ?? Object.values(raw)[0] ?? "";
+}
+
+function normalizeStringListValue(v: unknown): string[] {
+  if (Array.isArray(v)) return v.map((x) => String(x)).filter(Boolean);
+  if (typeof v === "string") {
+    return v
+      .split(/[\n,]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+function PluginSchemaFieldInput({
+  field,
+  value,
+  locale,
+  t,
+  revealed,
+  onToggleReveal,
+  onChange,
+}: {
+  field: PluginConfigField;
+  value: unknown;
+  locale: string;
+  t: ReturnType<typeof useT>;
+  revealed: boolean;
+  onToggleReveal: () => void;
+  onChange: (next: unknown) => void;
+}) {
+  const [listDraft, setListDraft] = useState("");
+  const label = resolveLocalizedFieldText(field.label, locale) || field.key;
+  const description = resolveLocalizedFieldText(field.description, locale);
+  const effectiveVal = value !== undefined ? value : field.default;
+  const isSecret = field.secret || field.type === "secret";
+
+  if (field.type === "boolean") {
+    const checked = Boolean(effectiveVal);
+    return (
+      <div className="flex items-start justify-between gap-3 rounded-lg border border-border/70 bg-surface px-3 py-2">
+        <div className="min-w-0">
+          <p className="text-xs font-medium text-fg">
+            {label}
+            {field.required ? <span className="ml-1 text-err">*</span> : null}
+          </p>
+          {description ? <p className="mt-0.5 text-[11px] text-mutedfg">{description}</p> : null}
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={checked}
+          aria-label={label}
+          onClick={() => onChange(!checked)}
+          className={cn(
+            "relative mt-0.5 inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-200",
+            checked ? "border-fg bg-fg" : "border-borderstrong bg-surface2",
+          )}
+        >
+          <span
+            className={cn(
+              "block size-3.5 rounded-full shadow-xs transition-transform duration-200 ease-out",
+              checked ? "translate-x-[18px] bg-canvas" : "translate-x-[2px] bg-fg/70",
+            )}
+          />
+        </button>
+      </div>
+    );
+  }
+
+  if (field.type === "select" && field.options?.length) {
+    const strVal = effectiveVal == null ? "" : String(effectiveVal);
+    return (
+      <label className="block space-y-1">
+        <span className="block text-xs font-medium text-fg">
+          {label}
+          {field.required ? <span className="ml-1 text-err">*</span> : null}
+        </span>
+        <select
+          aria-label={label}
+          value={strVal}
+          onChange={(e) => onChange(e.target.value)}
+          className={selectCls}
+        >
+          {!field.required ? <option value="">—</option> : null}
+          {field.options.map((opt) => (
+            <option key={opt} value={opt}>{opt}</option>
+          ))}
+        </select>
+        {description ? <span className="block text-[11px] text-mutedfg">{description}</span> : null}
+      </label>
+    );
+  }
+
+  if (field.type === "string_list") {
+    const items = normalizeStringListValue(effectiveVal);
+    const addItem = () => {
+      const next = listDraft.trim();
+      if (!next) return;
+      onChange([...items, next]);
+      setListDraft("");
+    };
+    return (
+      <div className="space-y-1.5">
+        <span className="block text-xs font-medium text-fg">
+          {label}
+          {field.required ? <span className="ml-1 text-err">*</span> : null}
+        </span>
+        {items.length > 0 ? (
+          <div className="flex flex-wrap gap-1.5">
+            {items.map((item, i) => (
+              <span
+                key={`${item}-${i}`}
+                className="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 font-mono text-[11px] text-fg"
+              >
+                {item}
+                <button
+                  type="button"
+                  aria-label={`${t.delete}: ${item}`}
+                  onClick={() => onChange(items.filter((_, idx) => idx !== i))}
+                  className="text-mutedfg hover:text-err"
+                >
+                  <X className="size-3" />
+                </button>
+              </span>
+            ))}
+          </div>
+        ) : null}
+        <div className="flex gap-1.5">
+          <Input
+            value={listDraft}
+            onChange={(e) => setListDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                addItem();
+              }
+            }}
+            placeholder={t.addListItemPlaceholder}
+            aria-label={label}
+            className="h-7 flex-1 font-mono text-xs"
+          />
+          <Button type="button" size="xs" variant="outline" disabled={!listDraft.trim()} onClick={addItem}>
+            {t.addListItem}
+          </Button>
+        </div>
+        {description ? <span className="block text-[11px] text-mutedfg">{description}</span> : null}
+      </div>
+    );
+  }
+
+  if (isSecret) {
+    const rawStr = effectiveVal == null ? "" : String(effectiveVal);
+    const isRedacted = rawStr === "[REDACTED]";
+    return (
+      <label className="block space-y-1">
+        <span className="block text-xs font-medium text-fg">
+          {label}
+          {field.required ? <span className="ml-1 text-err">*</span> : null}
+        </span>
+        <div className="flex gap-1.5">
+          <Input
+            type={revealed ? "text" : "password"}
+            autoComplete="off"
+            aria-label={label}
+            value={isRedacted ? "" : rawStr}
+            placeholder={isRedacted ? t.secretSavedPlaceholder : ""}
+            onChange={(e) => onChange(e.target.value)}
+            className="h-8 flex-1 font-mono text-xs"
+          />
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="outline"
+            aria-label={revealed ? t.hideSecret : t.showSecret}
+            onClick={onToggleReveal}
+          >
+            {revealed ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+          </Button>
+        </div>
+        {description ? <span className="block text-[11px] text-mutedfg">{description}</span> : null}
+      </label>
+    );
+  }
+
+  if (field.type === "number") {
+    return (
+      <label className="block space-y-1">
+        <span className="block text-xs font-medium text-fg">
+          {label}
+          {field.required ? <span className="ml-1 text-err">*</span> : null}
+        </span>
+        <Input
+          type="number"
+          aria-label={label}
+          value={effectiveVal == null ? "" : String(effectiveVal)}
+          onChange={(e) => onChange(e.target.value === "" ? "" : Number(e.target.value))}
+          className="h-8 font-mono text-xs"
+        />
+        {description ? <span className="block text-[11px] text-mutedfg">{description}</span> : null}
+      </label>
+    );
+  }
+
+  return (
+    <label className="block space-y-1">
+      <span className="block text-xs font-medium text-fg">
+        {label}
+        {field.required ? <span className="ml-1 text-err">*</span> : null}
+      </span>
+      <Input
+        type="text"
+        aria-label={label}
+        value={effectiveVal == null ? "" : String(effectiveVal)}
+        onChange={(e) => onChange(e.target.value)}
+        className="h-8 text-xs"
+      />
+      {description ? <span className="block text-[11px] text-mutedfg">{description}</span> : null}
+    </label>
+  );
+}
+
+function PluginsTab({
+  soulId,
+  onSaved,
+  onError,
+}: {
+  soulId?: string;
+  onSaved: () => void;
+  onError: (m: string) => void;
+}) {
   const t = useT();
+  const locale = useStore((s) => s.resolvedLocale);
   const api = useMonoApi();
   const toast = useStore((s) => s.toast);
   const plugins = useStore((s) => s.plugins);
@@ -1059,11 +1551,16 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
   const loadAllContributions = useStore((s) => s.loadAllContributions);
   const marketplace = useStore((s) => s.marketplace);
   const loadPlugins = useStore((s) => s.loadPlugins);
-  const { save } = useConfig(undefined);
+  const { save } = useConfig(soulId);
   const [repo, setRepo] = useState("");
   const [tomls, setTomls] = useState<Record<string, string>>({});
   const [entriesByPlugin, setEntriesByPlugin] = useState<Record<string, TomlEntry[]>>({});
+  const [schemaValuesByPlugin, setSchemaValuesByPlugin] = useState<Record<string, Record<string, unknown>>>({});
+  const [schemaByPlugin, setSchemaByPlugin] = useState<Record<string, PluginConfigField[]>>({});
+  const [secretRevealed, setSecretRevealed] = useState<Record<string, boolean>>({});
   const [configOpen, setConfigOpen] = useState<Record<string, boolean>>({});
+  const [configDirty, setConfigDirty] = useState<Record<string, boolean>>({});
+  const [configLoading, setConfigLoading] = useState<Record<string, boolean>>({});
   const [rawTomlMode, setRawTomlMode] = useState<Record<string, boolean>>({});
   const [newKey, setNewKey] = useState<Record<string, string>>({});
   const [newType, setNewType] = useState<Record<string, TomlEntryType>>({});
@@ -1073,15 +1570,45 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
   const [pairing, setPairing] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
 
-  useEffect(() => { void loadPlugins(); void loadAllContributions(); }, [loadPlugins, loadAllContributions]);
+  const scopeKey = soulId ?? "global";
+
+  useEffect(() => {
+    void loadPlugins(soulId);
+    void loadAllContributions();
+    setConfigOpen({});
+    setSchemaValuesByPlugin({});
+    setConfigDirty({});
+  }, [loadPlugins, loadAllContributions, soulId]);
+
+  async function openPluginConfig(p: PluginInfo) {
+    const nextOpen = !configOpen[p.id];
+    setConfigOpen((prev) => ({ ...prev, [p.id]: nextOpen }));
+    if (!nextOpen) return;
+    setConfigLoading((prev) => ({ ...prev, [p.id]: true }));
+    try {
+      const res = await api.getPluginConfig(p.id, soulId);
+      if (res.config_schema?.length) {
+        setSchemaByPlugin((prev) => ({ ...prev, [p.id]: res.config_schema! }));
+      }
+      setSchemaValuesByPlugin((prev) => ({ ...prev, [p.id]: res.config ?? {} }));
+      if (res.config_toml !== undefined) {
+        setTomls((prev) => ({ ...prev, [p.id]: res.config_toml! }));
+        setEntriesByPlugin((prev) => ({ ...prev, [p.id]: parseSimpleToml(res.config_toml!) }));
+      }
+    } catch {
+      /* fallback to existing plugin metadata */
+    } finally {
+      setConfigLoading((prev) => ({ ...prev, [p.id]: false }));
+    }
+  }
 
   async function act(id: string, action: "start" | "stop" | "restart" | "enable" | "disable") {
-    try { await api.pluginAction(id, action); await loadPlugins(); }
+    try { await api.pluginAction(id, action, soulId); await loadPlugins(soulId); }
     catch (e) { onError(e instanceof Error ? e.message : t.errorGeneric); }
   }
 
   async function install(body: { id?: string; repo?: string }) {
-    try { await api.installPlugin(body); await loadPlugins(); onSaved(); }
+    try { await api.installPlugin(body); await loadPlugins(soulId); onSaved(); }
     catch (e) { onError(e instanceof Error ? e.message : t.errorGeneric); }
   }
 
@@ -1129,8 +1656,8 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
     setPairing(true);
     setPairState({ status: "waiting" });
     try {
-      await api.pluginAction(id, "start");
-      await loadPlugins();
+      await api.pluginAction(id, "start", soulId);
+      await loadPlugins(soulId);
       await runPairStream(id);
     } catch (e) {
       setPairState({ status: "error", message: e instanceof Error ? e.message : t.errorGeneric });
@@ -1152,10 +1679,61 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
   function updateEntries(id: string, next: TomlEntry[]) {
     setEntriesByPlugin((prev) => ({ ...prev, [id]: next }));
     setTomls((prev) => ({ ...prev, [id]: serializeSimpleToml(next) }));
+    setConfigDirty((prev) => ({ ...prev, [id]: true }));
+  }
+
+  async function savePluginSettings(p: PluginInfo) {
+    const schema = schemaByPlugin[p.id] ?? p.config_schema ?? [];
+    const isRaw = !!rawTomlMode[p.id];
+    try {
+      if (!isRaw && schema.length > 0) {
+        const rawVals = schemaValuesByPlugin[p.id] ?? {};
+        const patch: Record<string, unknown> = {};
+        for (const field of schema) {
+          const v = rawVals[field.key];
+          if (v === undefined) continue;
+          if ((field.secret || field.type === "secret") && v === "[REDACTED]") continue;
+          if (field.type === "number" && v !== "") {
+            const num = Number(v);
+            if (Number.isFinite(num)) patch[field.key] = num;
+          } else if (field.type === "boolean") {
+            patch[field.key] = Boolean(v);
+          } else if (field.type === "string_list") {
+            patch[field.key] = normalizeStringListValue(v);
+          } else {
+            patch[field.key] = v;
+          }
+        }
+        await api.savePluginConfig(p.id, patch, soulId);
+      } else if (!isRaw) {
+        const entries = getPluginEntries(p.id, p.config_toml);
+        const patch: Record<string, unknown> = {};
+        for (const e of entries) {
+          if (!e.key.trim()) continue;
+          patch[e.key.trim()] =
+            e.type === "boolean" ? e.value === "true" : e.type === "number" ? Number(e.value) || 0 : e.value;
+        }
+        await api.savePluginConfig(p.id, patch, soulId);
+      } else if (!soulId && p.id in tomls) {
+        await save({ [`plugin_config_${p.id}`]: tomls[p.id] });
+      } else {
+        const entries = parseSimpleToml(tomls[p.id] ?? p.config_toml ?? "");
+        const patch: Record<string, unknown> = {};
+        for (const e of entries) {
+          patch[e.key] = e.type === "boolean" ? e.value === "true" : e.type === "number" ? Number(e.value) || 0 : e.value;
+        }
+        await api.savePluginConfig(p.id, patch, soulId);
+      }
+      setConfigDirty((prev) => ({ ...prev, [p.id]: false }));
+      onSaved();
+      await loadPlugins(soulId);
+    } catch (e) {
+      onError(e instanceof Error ? e.message : t.errorGeneric);
+    }
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5" data-scope={scopeKey}>
       <section>
         <h3 className="mb-2 text-sm font-semibold text-fg">{t.installedPlugins}</h3>
         <div className="space-y-2">
@@ -1164,11 +1742,17 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
             const normalizedId = p.id.toLowerCase().replace(/^plugin-/, "");
             const showIdSub = normalizedId !== displayName.toLowerCase().replace(/\s+/g, "-") && normalizedId !== displayName.toLowerCase();
             const entries = getPluginEntries(p.id, p.config_toml);
+            const schema = schemaByPlugin[p.id] ?? p.config_schema ?? [];
             const isRaw = !!rawTomlMode[p.id];
+            const isManaged = Boolean(p.managed);
+            const isRuntimeManaged = Boolean(p.runtime_managed_lifecycle);
+            const isPerAssistantInGlobal = !soulId && p.assistant_scope === "per_assistant";
+            const schemaVals = schemaValuesByPlugin[p.id] ?? {};
+
             return (
-              <div key={p.id} className="rounded-xl border border-border p-3">
+              <div key={p.id} className="rounded-xl border border-border p-3" data-testid={`plugin-card-${p.id}`}>
                 <div className="flex flex-wrap items-center gap-2">
-                  <PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} size={20} />
+                  <PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} iconSvg={p.icon_svg} size={20} />
                   <span className={cn("size-2 rounded-full", p.status === "running" ? "bg-ok" : p.status === "error" ? "bg-err" : "bg-silver")} aria-hidden="true" />
                   <span className="text-sm font-semibold text-fg">{displayName}</span>
                   {showIdSub || p.version ? (
@@ -1179,44 +1763,154 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
                     </span>
                   ) : null}
                   <span className="text-xs text-mutedfg">{p.status === "running" ? t.running : t.stopped}</span>
+                  {isManaged ? (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-border bg-surface2 px-2 py-0.5 text-[10px] font-medium text-fg2">
+                      <Lock className="size-2.5" aria-hidden="true" />
+                      {t.managedPluginBadge}
+                    </span>
+                  ) : null}
+                  {isPerAssistantInGlobal ? (
+                    <span className="rounded-full border border-warn/40 bg-warn/10 px-2 py-0.5 text-[10px] font-medium text-warn">
+                      {t.configurePerAssistant}
+                    </span>
+                  ) : null}
+
                   <span className="ml-auto flex flex-wrap gap-1">
-                    {p.status === "running" ? (
-                      <Button size="xs" variant="outline" onClick={() => void act(p.id, "stop")}>{t.stopPlugin}</Button>
+                    {isManaged ? (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        aria-expanded={!!configOpen[p.id]}
+                        onClick={() => void openPluginConfig(p)}
+                      >
+                        <SettingsIcon className="size-3" aria-hidden="true" />
+                        {t.pluginSettingsBtn}
+                      </Button>
+                    ) : isRuntimeManaged ? (
+                      <>
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={isPerAssistantInGlobal}
+                          title={isPerAssistantInGlobal ? t.configurePerAssistantHint : undefined}
+                          onClick={() => void act(p.id, p.enabled ? "disable" : "enable")}
+                        >
+                          {p.enabled ? t.disable : t.enable}
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          aria-expanded={!!configOpen[p.id]}
+                          onClick={() => void openPluginConfig(p)}
+                        >
+                          <SettingsIcon className="size-3" aria-hidden="true" />
+                          {t.pluginSettingsBtn}
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="destructive"
+                          onClick={async () => {
+                            try { await api.removePlugin(p.id); await loadPlugins(soulId); onSaved(); }
+                            catch (e) { onError(e instanceof Error ? e.message : t.errorGeneric); }
+                          }}
+                        >
+                          {t.removePlugin}
+                        </Button>
+                        {p.needs_pairing || p.needs?.includes("pairing") ? (
+                          <Button size="xs" disabled={isPerAssistantInGlobal} onClick={() => void pair(p.id)}>{t.pairPlugin}</Button>
+                        ) : null}
+                      </>
                     ) : (
-                      <Button size="xs" variant="outline" onClick={() => void act(p.id, "start")}>{t.start}</Button>
+                      <>
+                        {p.status === "running" ? (
+                          <Button size="xs" variant="outline" onClick={() => void act(p.id, "stop")}>{t.stopPlugin}</Button>
+                        ) : (
+                          <Button size="xs" variant="outline" onClick={() => void act(p.id, "start")}>{t.start}</Button>
+                        )}
+                        <Button size="xs" variant="outline" disabled={p.status === "stopped"} onClick={() => void act(p.id, "restart")}>{t.restart}</Button>
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={isPerAssistantInGlobal}
+                          title={isPerAssistantInGlobal ? t.configurePerAssistantHint : undefined}
+                          onClick={() => void act(p.id, p.enabled ? "disable" : "enable")}
+                        >
+                          {p.enabled ? t.disable : t.enable}
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          aria-expanded={!!configOpen[p.id]}
+                          onClick={() => void openPluginConfig(p)}
+                        >
+                          <SettingsIcon className="size-3" aria-hidden="true" />
+                          {t.pluginSettingsBtn}
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="destructive"
+                          onClick={async () => {
+                            try { await api.removePlugin(p.id); await loadPlugins(soulId); onSaved(); }
+                            catch (e) { onError(e instanceof Error ? e.message : t.errorGeneric); }
+                          }}
+                        >
+                          {t.removePlugin}
+                        </Button>
+                        {p.needs_pairing || p.needs?.includes("pairing") ? (
+                          <Button size="xs" disabled={isPerAssistantInGlobal} onClick={() => void pair(p.id)}>{t.pairPlugin}</Button>
+                        ) : null}
+                      </>
                     )}
-                    <Button size="xs" variant="outline" disabled={p.status === "stopped"} onClick={() => void act(p.id, "restart")}>{t.restart}</Button>
-                    <Button size="xs" variant="outline" onClick={() => void act(p.id, p.enabled ? "disable" : "enable")}>
-                      {p.enabled ? t.disable : t.enable}
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant="destructive"
-                      onClick={async () => {
-                        try { await api.removePlugin(p.id); await loadPlugins(); onSaved(); }
-                        catch (e) { onError(e instanceof Error ? e.message : t.errorGeneric); }
-                      }}
-                    >
-                      {t.removePlugin}
-                    </Button>
-                    {p.needs_pairing || p.needs?.includes("pairing") ? (
-                      <Button size="xs" onClick={() => void pair(p.id)}>{t.pairPlugin}</Button>
-                    ) : null}
                   </span>
                 </div>
+
+                {isPerAssistantInGlobal ? (
+                  <p className="mt-1.5 text-[11px] text-mutedfg">{t.configurePerAssistantHint}</p>
+                ) : null}
 
                 <div className="mt-2.5 space-y-2">
                   <button
                     type="button"
                     aria-expanded={!!configOpen[p.id]}
-                    onClick={() => setConfigOpen((prev) => ({ ...prev, [p.id]: !prev[p.id] }))}
+                    onClick={() => void openPluginConfig(p)}
                     className="text-xs font-medium text-fg2 hover:text-fg"
                   >
                     <span className="inline-flex items-center gap-1">{t.visualSettings} {configOpen[p.id] ? <ChevronDown className="size-3.5" aria-hidden="true" /> : <ChevronRight className="size-3.5" aria-hidden="true" />}</span>
                   </button>
                   {configOpen[p.id] ? (
                     <div className="space-y-2.5 rounded-lg border border-border bg-surface2/40 p-3">
-                      {!isRaw ? (
+                      {configLoading[p.id] ? (
+                        <div className="flex items-center gap-2 text-xs text-mutedfg">
+                          <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                          {t.loading}
+                        </div>
+                      ) : !isRaw && schema.length > 0 ? (
+                        <div className="space-y-2.5" data-testid={`plugin-schema-form-${p.id}`}>
+                          {schema.map((field) => (
+                            <PluginSchemaFieldInput
+                              key={field.key}
+                              field={field}
+                              value={schemaVals[field.key]}
+                              locale={locale}
+                              t={t}
+                              revealed={Boolean(secretRevealed[`${p.id}:${field.key}`])}
+                              onToggleReveal={() =>
+                                setSecretRevealed((prev) => ({
+                                  ...prev,
+                                  [`${p.id}:${field.key}`]: !prev[`${p.id}:${field.key}`],
+                                }))
+                              }
+                              onChange={(nextVal) => {
+                                setSchemaValuesByPlugin((prev) => ({
+                                  ...prev,
+                                  [p.id]: { ...(prev[p.id] ?? {}), [field.key]: nextVal },
+                                }));
+                                setConfigDirty((prev) => ({ ...prev, [p.id]: true }));
+                              }}
+                            />
+                          ))}
+                        </div>
+                      ) : !isRaw ? (
                         <div className="space-y-2">
                           {entries.map((entry, idx) => (
                             <div key={`${entry.key}-${idx}`} className="flex flex-wrap items-center gap-2">
@@ -1319,6 +2013,7 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
                             const val = e.target.value;
                             setTomls((prev) => ({ ...prev, [p.id]: val }));
                             setEntriesByPlugin((prev) => ({ ...prev, [p.id]: parseSimpleToml(val) }));
+                            setConfigDirty((prev) => ({ ...prev, [p.id]: true }));
                           }}
                         />
                       )}
@@ -1326,8 +2021,8 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
                         <Button
                           size="xs"
                           variant="outline"
-                          disabled={!(p.id in tomls)}
-                          onClick={async () => { await save({ [`plugin_config_${p.id}`]: tomls[p.id] }); onSaved(); }}
+                          disabled={!configDirty[p.id] && !(p.id in tomls)}
+                          onClick={() => void savePluginSettings(p)}
                         >
                           {t.save}
                         </Button>
@@ -1418,7 +2113,7 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
             const displayName = getPluginDisplayName(m);
             return (
               <div key={m.id} className="flex items-center gap-2.5 rounded-xl border border-border p-3">
-                <PluginIcon id={m.id} name={m.name} displayName={m.display_name} iconUrl={m.icon_url} size={24} />
+                <PluginIcon id={m.id} name={m.name} displayName={m.display_name} iconUrl={m.icon_url} iconSvg={m.icon_svg} size={24} />
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-medium text-fg">{displayName}</p>
                   {m.description ? <p className="truncate text-xs text-mutedfg">{m.description}</p> : null}
@@ -1440,7 +2135,7 @@ function PluginsTab({ onSaved, onError }: { onSaved: () => void; onError: (m: st
           <Button size="sm" disabled={!repo.trim()} onClick={() => { void install({ repo: repo.trim() }); setRepo(""); }}>{t.install}</Button>
         </div>
         <p className="mt-1 text-xs text-mutedfg">{t.customRepo}</p>
-        <Button size="sm" variant="outline" className="mt-3" onClick={() => { void loadPlugins().then(() => toast("ok", t.updatesOk)); }}>{t.checkUpdates}</Button>
+        <Button size="sm" variant="outline" className="mt-3" onClick={() => { void loadPlugins(soulId).then(() => toast("ok", t.updatesOk)); }}>{t.checkUpdates}</Button>
       </section>
     </div>
   );

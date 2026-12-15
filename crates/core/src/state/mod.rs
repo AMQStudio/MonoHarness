@@ -140,6 +140,9 @@ pub struct CoreState {
     pub unconsumed_inputs: BTreeMap<EventId, EventRecord>,
 
     pub soul_actor_id: ActorId,
+    pub soul_timezone: String,
+    #[serde(skip)]
+    pub local_cron_mapper: Option<crate::expectations::LocalCronMapper>,
     pub place_presence: BTreeMap<PlaceId, ActivationTrace>,
     pub actor_exchanges: BTreeMap<ActorId, ActivationTrace>,
     pub place_history: BTreeMap<PlaceId, Vec<PlaceHistoryEntry>>,
@@ -237,6 +240,8 @@ impl CoreState {
             terminal_receipts: BTreeMap::new(),
             unconsumed_inputs: BTreeMap::new(),
             soul_actor_id: ActorId::new("soul"),
+            soul_timezone: "UTC".to_owned(),
+            local_cron_mapper: None,
             place_presence: BTreeMap::new(),
             actor_exchanges: BTreeMap::new(),
             place_history: BTreeMap::new(),

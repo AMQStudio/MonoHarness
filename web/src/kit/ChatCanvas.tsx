@@ -23,7 +23,7 @@ import { BotAvatar } from "./BotAvatar";
 import { DeleteChatModal } from "./DeleteChatModal";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { MessageToolbar, SourcePills, ThinkingTimeline } from "./ThinkingTimeline";
-import { ModelSelect } from "./ProviderBrand";
+import { ModelSelect, formatProviderName, type ModelGroupOption } from "./ProviderBrand";
 import { useMonoApi } from "./MonoClientProvider";
 import { APPROVAL_PRESETS, detectPreset, type ApprovalPreset } from "./approvalMode";
 import { useConfig } from "./useConfig";
@@ -421,7 +421,7 @@ const MessageItem: FC = memo(function MessageItem() {
           ))}
         </div>
       ) : null}
-      {raw && text ? (
+      {raw && text && !raw.pending ? (
         <MessageToolbar
           text={text}
           createdAt={raw.created_at ?? raw.finished_at}
@@ -673,7 +673,7 @@ function ComposerInputArea({
         id: `mention-plugin-${p.id}`,
         label: displayName,
         description: p.status === "running" ? t.running : t.stopped,
-        icon: <PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} size={16} />,
+        icon: <PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} iconSvg={p.icon_svg} size={16} />,
         onSelect: (replace) => replace(`@${displayName} `),
       };
     });
@@ -826,7 +826,7 @@ function ComposerInputArea({
                     void api.pluginAction(p.id, p.enabled ? "disable" : "enable").then(() => loadPlugins()).catch(() => undefined);
                   }}
                 >
-                  <PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} size={16} />
+                  <PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} iconSvg={p.icon_svg} size={16} />
                   <span className="flex-1 truncate">{displayName}</span>
                   {p.enabled ? <Check className="size-4 text-ok" aria-hidden="true" /> : null}
                 </button>
@@ -912,6 +912,7 @@ export function Chat() {
   const addPendingArtifactRef = useStore((s) => s.addPendingArtifactRef);
   const removePendingArtifactRef = useStore((s) => s.removePendingArtifactRef);
   const providers = useStore((s) => s.providers);
+  const modelPreferences = useStore((s) => s.modelPreferences);
   const composerModel = useStore((s) => s.composerModel);
   const setComposerModel = useStore((s) => s.setComposerModel);
   const composerEffort = useStore((s) => s.composerEffort);
@@ -932,6 +933,10 @@ export function Chat() {
   const sessionsBySoul = useStore((s) => s.sessionsBySoul);
   const startDraftSession = useStore((s) => s.startDraftSession);
   const deleteSession = useStore((s) => s.deleteSession);
+  const approvals = useStore((s) => s.approvals);
+  const resolveApproval = useStore((s) => s.resolveApproval);
+  const setDrawer = useStore((s) => s.setDrawer);
+  const [resolvingApprovalId, setResolvingApprovalId] = useState<string | null>(null);
   const [titleMenuOpen, setTitleMenuOpen] = useState(false);
   const [panelMenuOpen, setPanelMenuOpen] = useState(false);
   const [deleteChatModalOpen, setDeleteChatModalOpen] = useState(false);
@@ -954,11 +959,18 @@ export function Chat() {
     };
   }, [openPopover]);
 
+  const requestedProviderModelsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    const current = providers.find((p) => p.current) ?? providers.find((p) => p.configured) ?? providers[0];
-    if (!current || current.models?.length) return;
+    const activeProviders = providers.filter((p) => p.enabled !== false && (p.current || p.configured || p.managed));
+    const targets = activeProviders.length > 0 ? activeProviders : providers.slice(0, 1);
     let alive = true;
-    void api.listProviderModels(current.id).then((ms) => { if (alive && ms.length) setProviderModels(current.id, ms); }).catch(() => undefined);
+    for (const p of targets) {
+      if (p.models?.length || requestedProviderModelsRef.current.has(p.id)) continue;
+      requestedProviderModelsRef.current.add(p.id);
+      void api.listProviderModels(p.id).then((ms) => {
+        if (alive && ms.length) setProviderModels(p.id, ms);
+      }).catch(() => undefined);
+    }
     return () => { alive = false; };
   }, [providers, api, setProviderModels]);
 
@@ -967,6 +979,8 @@ export function Chat() {
   const stickRef = useRef(true);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dragMode, setDragMode] = useState<"artifact" | "files" | null>(null);
+  const dragDepthRef = useRef(0);
+  const viewportDragDepthRef = useRef(0);
 
   const activeSoul = souls.find((s) => s.id === activeSoulId) ?? null;
   const inheritedModel = activeSoul?.model || providers.find((p) => p.current)?.current_model;
@@ -1058,16 +1072,54 @@ export function Chat() {
     setNearBottom(true);
   }, []);
 
+  const restoredPlaceRef = useRef<string | null>(null);
   useEffect(() => {
-    if (stickRef.current) scrollToBottom("auto");
-  }, [messages, scrollToBottom]);
+    restoredPlaceRef.current = null;
+  }, [activePlace]);
+
+  const showChatSkeleton =
+    Boolean(loadingSessionPlace && loadingSessionPlace === activePlace) ||
+    Boolean(initialLoading && messages.length === 0);
+
+  useEffect(() => {
+    if (!activePlace || showChatSkeleton || messages.length === 0) return;
+    if (restoredPlaceRef.current === activePlace) return;
+    restoredPlaceRef.current = activePlace;
+    const el = viewportRef.current;
+    if (!el) return;
+    try {
+      const rawSaved = sessionStorage.getItem(`mono_scroll_${activePlace}`);
+      if (rawSaved) {
+        const parsed = JSON.parse(rawSaved) as { top?: number; nearBottom?: boolean };
+        if (parsed && parsed.nearBottom === false && typeof parsed.top === "number" && Number.isFinite(parsed.top)) {
+          el.scrollTop = parsed.top;
+          stickRef.current = false;
+          setNearBottom(false);
+          return;
+        }
+      }
+    } catch { /* noop */ }
+    scrollToBottom("auto");
+  }, [activePlace, showChatSkeleton, messages.length, scrollToBottom]);
+
+  useEffect(() => {
+    if (stickRef.current && (!activePlace || restoredPlaceRef.current === activePlace)) {
+      scrollToBottom("auto");
+    }
+  }, [messages, activePlace, scrollToBottom]);
 
   function onViewportScroll() {
     const el = viewportRef.current;
     if (!el) return;
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-    stickRef.current = dist < 140;
-    setNearBottom(dist < 140);
+    const isNear = dist < 140;
+    stickRef.current = isNear;
+    setNearBottom(isNear);
+    if (activePlace) {
+      try {
+        sessionStorage.setItem(`mono_scroll_${activePlace}`, JSON.stringify({ top: el.scrollTop, nearBottom: isNear }));
+      } catch { /* noop */ }
+    }
   }
 
   function handleFiles(files: FileList | null) {
@@ -1075,16 +1127,56 @@ export function Chat() {
     addPendingFiles(Array.from(files));
   }
 
+  const modelGroups: ModelGroupOption[] = useMemo(() => {
+    const out: ModelGroupOption[] = [];
+    for (const p of providers) {
+      const isEnabledProvider = p.enabled !== false && (p.current || p.configured || p.managed || (p.models?.length ?? 0) > 0);
+      if (!isEnabledProvider) continue;
+      const models = (p.models ?? []).filter((m) => {
+        if (m.id === composerModel) return true;
+        const pref = modelPreferences[`${p.id}/${m.id}`];
+        const enabled = pref?.enabled_in_selector ?? m.enabled_in_selector ?? true;
+        return enabled !== false;
+      });
+      if (models.length === 0) continue;
+      out.push({
+        providerId: p.id,
+        providerLabel: p.display_name || formatProviderName(p.id, p.name),
+        models: models.map((m) => ({ id: m.id, name: m.name })),
+      });
+    }
+    return out;
+  }, [providers, modelPreferences, composerModel]);
+
   const modelOptions = useMemo(() => {
     const seen = new Set<string>();
     const out: { id: string; label: string }[] = [];
-    for (const p of providers) {
-      for (const m of p.models ?? []) {
+    for (const g of modelGroups) {
+      for (const m of g.models) {
         if (!seen.has(m.id)) { seen.add(m.id); out.push({ id: m.id, label: m.name ?? m.id }); }
       }
     }
     return out;
-  }, [providers]);
+  }, [modelGroups]);
+
+  const handleSelectComposerModel = useCallback(
+    (nextModelId: string) => {
+      setComposerModel(nextModelId);
+      const lookupId = nextModelId || inheritedModel;
+      if (!lookupId) return;
+      for (const p of providers) {
+        const match = (p.models ?? []).find((m) => m.id === lookupId);
+        if (match) {
+          const prefEffort = modelPreferences[`${p.id}/${match.id}`]?.default_effort ?? match.default_effort;
+          if (prefEffort) {
+            setComposerEffort(prefEffort);
+          }
+          break;
+        }
+      }
+    },
+    [setComposerModel, inheritedModel, providers, modelPreferences, setComposerEffort],
+  );
 
   const selectedModelId = composerModel || inheritedModel;
   const selectedModelEntry = providers.flatMap((p) => p.models ?? []).find((m) => m.id === selectedModelId);
@@ -1100,11 +1192,32 @@ export function Chat() {
     }
   }, [selectedModelEntry, composerEffort, setComposerEffort]);
 
-  const showChatSkeleton =
-    Boolean(loadingSessionPlace && loadingSessionPlace === activePlace) ||
-    Boolean(initialLoading && messages.length === 0);
   const hasFailedUpload = pendingAttachments.some((a) => Boolean(a.error));
   const attachmentsBlocked = pendingAttachments.some((a) => a.uploading || Boolean(a.error));
+
+  const pendingApprovals = useMemo(
+    () => approvals.filter((a) => a.status === "pending"),
+    [approvals],
+  );
+  const bannerApproval = useMemo(() => {
+    if (pendingApprovals.length === 0) return null;
+    return (
+      pendingApprovals.find((a) => {
+        if (a.soul_id && activeSoulId && a.soul_id !== activeSoulId) return true;
+        if (a.places?.length && activePlace && !a.places.includes(activePlace)) return true;
+        return false;
+      }) ?? null
+    );
+  }, [pendingApprovals, activeSoulId, activePlace]);
+
+  async function handleBannerResolve(id: string, decision: "approved" | "denied") {
+    setResolvingApprovalId(id);
+    try {
+      await resolveApproval(id, decision);
+    } finally {
+      setResolvingApprovalId(null);
+    }
+  }
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
@@ -1223,26 +1336,87 @@ export function Chat() {
               {error}
             </div>
           ) : null}
+          {bannerApproval ? (
+            <div
+              role="region"
+              aria-label={t.pendingApprovalBanner}
+              data-testid="global-approval-banner"
+              className="flex shrink-0 flex-wrap items-center gap-2 border-b border-warn/35 bg-warn/10 px-3 py-2 text-xs text-fg"
+            >
+              <ShieldAlert className="size-4 shrink-0 text-warn" aria-hidden="true" />
+              <span className="rounded-full border border-warn/30 bg-surface px-2 py-0.5 font-semibold text-fg">
+                {bannerApproval.soul_name?.trim() || bannerApproval.soul_id?.trim() || "Mono"}
+              </span>
+              <span className="min-w-0 flex-1 truncate font-medium text-fg">
+                {bannerApproval.human_prompt
+                  || bannerApproval.summary
+                  || t.approvalPermissionFallback
+                    .replace("{bot}", bannerApproval.soul_name?.trim() || bannerApproval.soul_id?.trim() || "Mono")
+                    .replace("{action}", bannerApproval.action ?? "action")}
+              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={resolvingApprovalId === bannerApproval.id}
+                  onClick={() => void handleBannerResolve(bannerApproval.id, "approved")}
+                >
+                  <Check className="size-3" aria-hidden="true" />
+                  {t.approve}
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="destructive"
+                  disabled={resolvingApprovalId === bannerApproval.id}
+                  onClick={() => void handleBannerResolve(bannerApproval.id, "denied")}
+                >
+                  <X className="size-3" aria-hidden="true" />
+                  {t.denyAction}
+                </Button>
+                {pendingApprovals.length > 1 ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => setDrawer("approvals")}
+                  >
+                    {t.pendingApprovalsMore.replace("{n}", String(pendingApprovals.length - 1))}
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
 
           <div className="relative flex min-h-0 flex-1 flex-col">
             <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
               <ThreadPrimitive.Viewport
                 ref={viewportRef as never}
                 onScroll={onViewportScroll}
+                onDragEnter={(e) => {
+                  const kind = classifyChatDrag(e.dataTransfer);
+                  if (!kind) return;
+                  viewportDragDepthRef.current += 1;
+                  setDragMode((prev) => (prev === kind ? prev : kind));
+                }}
                 onDragOver={(e) => {
                   const kind = classifyChatDrag(e.dataTransfer);
                   if (!kind) return;
                   e.preventDefault();
                   e.dataTransfer.dropEffect = "copy";
-                  setDragMode(kind);
+                  setDragMode((prev) => (prev === kind ? prev : kind));
                 }}
-                onDragLeave={(e) => {
-                  if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
-                  setDragMode(null);
+                onDragLeave={() => {
+                  viewportDragDepthRef.current = Math.max(0, viewportDragDepthRef.current - 1);
+                  if (viewportDragDepthRef.current === 0 && dragDepthRef.current === 0) {
+                    setDragMode(null);
+                  }
                 }}
                 onDrop={(e) => {
                   const droppedArtifact = parseDroppedArtifact(e.dataTransfer, artifacts);
                   const droppedFiles = e.dataTransfer?.files;
+                  viewportDragDepthRef.current = 0;
+                  dragDepthRef.current = 0;
                   if (droppedArtifact) {
                     e.preventDefault();
                     e.stopPropagation();
@@ -1327,22 +1501,33 @@ export function Chat() {
                   ref={composerRootRef}
                   data-testid="chat-composer-dropzone"
                   className={cn(
-                    "mx-auto w-full max-w-3xl transition-colors",
-                    dragMode === "artifact" && "rounded-[28px] outline-2 outline-dashed outline-accent",
-                    dragMode === "files" && "rounded-[28px] outline-2 outline-dashed outline-silver",
+                    "mx-auto w-full max-w-3xl rounded-[28px] border-2 border-dashed transition-[opacity,border-color] duration-150 ease-out",
+                    dragMode === "artifact" && "border-accent px-5 pt-2.5 pb-1",
+                    dragMode === "files" && "border-silver px-5 pt-2.5 pb-1",
+                    !dragMode && "border-transparent",
                   )}
+                  onDragEnter={(e) => {
+                    const kind = classifyChatDrag(e.dataTransfer) ?? "files";
+                    dragDepthRef.current += 1;
+                    setDragMode((prev) => (prev === kind ? prev : kind));
+                  }}
                   onDragOver={(e) => {
                     e.preventDefault();
                     e.dataTransfer.dropEffect = "copy";
-                    setDragMode(classifyChatDrag(e.dataTransfer) ?? "files");
+                    const kind = classifyChatDrag(e.dataTransfer) ?? "files";
+                    setDragMode((prev) => (prev === kind ? prev : kind));
                   }}
-                  onDragLeave={(e) => {
-                    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
-                    setDragMode(null);
+                  onDragLeave={() => {
+                    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+                    if (dragDepthRef.current === 0) {
+                      setDragMode(null);
+                    }
                   }}
                   onDrop={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
+                    dragDepthRef.current = 0;
+                    viewportDragDepthRef.current = 0;
                     setDragMode(null);
                     const droppedArtifact = parseDroppedArtifact(e.dataTransfer, artifacts);
                     if (droppedArtifact) {
@@ -1357,7 +1542,7 @@ export function Chat() {
                   }}
                 >
                   {dragMode === "artifact" ? (
-                    <p className="mb-1.5 px-2 text-xs font-medium text-fg" data-testid="artifact-drop-hint">{t.dropArtifactHint}</p>
+                    <p className="mb-1.5 px-5 pt-2.5 pb-1 text-xs font-medium text-fg transition-opacity duration-150 ease-out" data-testid="artifact-drop-hint">{t.dropArtifactHint}</p>
                   ) : null}
                   {pendingArtifactRefs.length > 0 ? (
                     <div className="mb-2 flex flex-wrap gap-1.5" data-testid="pending-artifact-refs">
@@ -1446,10 +1631,12 @@ export function Chat() {
                         <ModelSelect
                           compact
                           models={modelOptions.map((m) => ({ id: m.id, name: m.label }))}
+                          groups={modelGroups}
                           value={composerModel}
-                          onChange={setComposerModel}
+                          onChange={handleSelectComposerModel}
                           ariaLabel={t.model}
                           emptyLabel={t.auto}
+                          emptyHint={t.noEnabledModelsHint}
                           inheritedModel={inheritedModel}
                           className="w-auto"
                           open={openPopover === "model"}

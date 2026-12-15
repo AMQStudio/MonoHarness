@@ -1746,6 +1746,22 @@ fn is_percept_trigger<S: Store>(core: &Core<S>, plan: &ContextPlan) -> bool {
     })
 }
 
+pub(crate) fn jiff_cron_mapper(
+    timezone: &str,
+    epoch_ms: i64,
+) -> Option<monoharness_core::LocalCronFields> {
+    let tz = jiff::tz::TimeZone::get(timezone.trim()).unwrap_or(jiff::tz::TimeZone::UTC);
+    let ts = jiff::Timestamp::from_millisecond(epoch_ms).ok()?;
+    let zoned = ts.to_zoned(tz);
+    Some(monoharness_core::LocalCronFields {
+        minute: u32::try_from(zoned.minute()).ok()?,
+        hour: u32::try_from(zoned.hour()).ok()?,
+        dom: u32::try_from(zoned.day()).ok()?,
+        month: u32::try_from(zoned.month()).ok()?,
+        dow: u32::try_from(zoned.weekday().to_sunday_zero_offset()).ok()?,
+    })
+}
+
 async fn run_core_owner_task<S, F, D>(
     open_store: F,
     core_config: CoreConfig,
@@ -1774,6 +1790,10 @@ async fn run_core_owner_task<S, F, D>(
             return;
         }
     };
+    core.set_soul_timezone(
+        &ctx.base_config.soul.timezone,
+        Some(monoharness_core::LocalCronMapper(jiff_cron_mapper)),
+    );
 
     let startup_now = ctx.clock.now();
     let startup_events = core
@@ -2731,6 +2751,8 @@ pub fn apply_soul_config_overlay(
                     dependencies: Vec::new(),
                     optional_dependencies: Vec::new(),
                     sandbox: po.get("sandbox").and_then(|v| v.as_bool()).unwrap_or(false),
+                    managed: false,
+                    runtime_managed_lifecycle: false,
                 });
             }
             if let Some(perms) = po.get("permissions").and_then(|v| v.as_object()) {
@@ -2961,6 +2983,10 @@ async fn ensure_soul_bundle<S: Store>(
     cfg.daily_budget_limit = eff_cfg.model.daily_token_budget as f64;
     let mut core = Core::open(store, cfg).map_err(|e| e.to_string())?;
     core.set_soul_actor_id(monoharness_protocol::ActorId::new(target));
+    core.set_soul_timezone(
+        &eff_cfg.soul.timezone,
+        Some(monoharness_core::LocalCronMapper(jiff_cron_mapper)),
+    );
     // Per-soul plugin instances: separate child processes bound to this soul
     // only (registered "{plugin}@{soul}"), with soul-scoped state dirs and
     // env secrets filtered to this soul's `plugin_secrets` allowlist.
@@ -3428,14 +3454,25 @@ async fn handle_control_routed<S: Store, D: DoorController>(
             ctx.base_config = *config.clone();
             ctx.plugin_configs = config.plugins.clone();
             ctx.plugin_rbac_enabled = config.rbac.is_some();
+            if let Some(SoulBundle::Default(core)) = bundles.get_mut(crate::souls::DEFAULT_SOUL_ID)
+            {
+                core.set_soul_timezone(
+                    &config.soul.timezone,
+                    Some(monoharness_core::LocalCronMapper(jiff_cron_mapper)),
+                );
+            }
 
             if !ctx.soul_data_root.as_os_str().is_empty() {
                 let reg = crate::souls::SoulRegistry::load_readonly(&ctx.soul_data_root);
                 for (sid, bundle) in bundles.iter_mut() {
-                    if let SoulBundle::Extra(_core, Some(doors), _) = bundle
+                    if let SoulBundle::Extra(core, Some(doors), _) = bundle
                         && let Some(rec) = reg.soul_record(sid)
                         && let Ok((eff_cfg, _)) = soul_effective_gateway_config(&config, &rec)
                     {
+                        core.set_soul_timezone(
+                            &eff_cfg.soul.timezone,
+                            Some(monoharness_core::LocalCronMapper(jiff_cron_mapper)),
+                        );
                         applied |= doors.reload_valve(&eff_cfg);
                         ctx.model_exec.set_soul_render_config(sid, &eff_cfg);
                         ctx.soul_languages

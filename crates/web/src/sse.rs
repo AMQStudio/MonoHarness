@@ -508,9 +508,19 @@ mod tests {
 
     #[test]
     fn numeric_boolean_and_json_speak_replies_are_preserved() {
-        for reply in ["4", "424242", "3.14", "true", "false", "null", "[1, 2]", "{\"answer\":42}"] {
+        for reply in [
+            "4",
+            "424242",
+            "3.14",
+            "true",
+            "false",
+            "null",
+            "[1, 2]",
+            "{\"answer\":42}",
+        ] {
             let percept = json!({"id": 100, "place": "web:soul", "kind": "percept", "actor": "per_owner", "payload": "q"});
-            let thought = json!({"id": 101, "place": "web:soul", "kind": "thought", "caused_by": [100]});
+            let thought =
+                json!({"id": 101, "place": "web:soul", "kind": "thought", "caused_by": [100]});
             let action = json!({
                 "id": 102,
                 "seq": 102,

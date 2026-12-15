@@ -9,7 +9,8 @@ use std::time::Duration;
 use monoharness_core::{CoreConfig, EventDetail, EventKind, EventRecord, Input, LogSeq, MemStore};
 use monoharness_gateway::{
     BodyTransportConfig, CAP_CONFIG_INSPECT, CAP_CONFIG_SET, CAP_INTERACTION_REQUEST,
-    CAP_PEOPLE_MANAGE, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE, CAP_STATUS_DIAGNOSE,
+    CAP_PEOPLE_MANAGE, CAP_PLUGIN_CATALOG, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE,
+    CAP_SCHEDULE_MANAGE, CAP_SOUL_MANAGE, CAP_STATUS_DIAGNOSE, CAP_SUBSCRIPTION_INFO,
     CONCIERGE_BODY_ID, CONCIERGE_PLACE_ID, Clock, CueRecorder, DiagnosticSink, GatewayConfig,
     GatewayOptions, GatewayOwner, GatewayRuntime, GatewaySeams, IdentityResolver, InteractionState,
     ModelProviderKind, OwnerMode, OwnerParams, PersonAccountConfig, PersonMappingConfig,
@@ -277,6 +278,12 @@ impl ConciergeHarness {
             extra_toml.push_str(&format!("\n[plugins.{}]\n", pl.id));
             extra_toml.push_str(&format!("enabled = {}\n", pl.enabled));
             extra_toml.push_str(&format!("kind = \"{}\"\n", pl.kind.as_str()));
+            if pl.managed {
+                extra_toml.push_str("managed = true\n");
+            }
+            if pl.runtime_managed_lifecycle {
+                extra_toml.push_str("runtime_managed_lifecycle = true\n");
+            }
             if let BodyTransportConfig::Stdio { command, args } = &pl.transport {
                 extra_toml.push_str("transport = \"stdio\"\n");
                 extra_toml.push_str(&format!("command = \"{command}\"\n"));
@@ -502,9 +509,93 @@ impl ConciergeHarness {
             .nth(before_receipts)
             .expect("new receipt event");
         match &receipt_ev.detail {
-            Some(EventDetail::Receipt { outcome, .. }) => {
-                let (code, detail_val) = parse_receipt_payload(receipt_ev.payload.as_bytes());
-                (*outcome, code, detail_val)
+            Some(EventDetail::Receipt {
+                outcome,
+                reason_code,
+                detail,
+                ..
+            }) => {
+                let (code, mut detail_val) = parse_receipt_payload(receipt_ev.payload.as_bytes());
+                if detail_val.get("raw").and_then(Value::as_str) == Some("") {
+                    let door_verdicts: Vec<String> = events
+                        .iter()
+                        .filter_map(|e| match &e.detail {
+                            Some(EventDetail::DoorVerdict {
+                                door,
+                                rule,
+                                verdict,
+                                ..
+                            }) => Some(format!("{door:?}:{rule}:{verdict}")),
+                            _ => None,
+                        })
+                        .collect();
+                    detail_val = json!({
+                        "reason_code": reason_code,
+                        "detail": detail,
+                        "door_verdicts": door_verdicts,
+                    });
+                }
+                (*outcome, code.or_else(|| reason_code.clone()), detail_val)
+            }
+            other => panic!("expected Receipt detail, got {other:?}"),
+        }
+    }
+
+    async fn run_owner_concierge_turn_approved(
+        &self,
+        cap_id: &str,
+        payload: &Value,
+        prompt: &str,
+    ) -> (ReceiptOutcome, Option<String>, Value) {
+        let before_receipts = self
+            .owner
+            .handle()
+            .read_events()
+            .await
+            .expect("events")
+            .iter()
+            .filter(|e| e.kind == EventKind::Receipt)
+            .count();
+
+        let first = self.run_owner_concierge_turn(cap_id, payload, prompt).await;
+        if first.0 != ReceiptOutcome::Held {
+            return first;
+        }
+        self.approve_latest_pending().await;
+        let events = self.wait_for_receipt_count(before_receipts + 2).await;
+        let receipt_ev = events
+            .iter()
+            .filter(|e| e.kind == EventKind::Receipt)
+            .nth(before_receipts + 1)
+            .expect("post-approval receipt event");
+        match &receipt_ev.detail {
+            Some(EventDetail::Receipt {
+                outcome,
+                reason_code,
+                detail,
+                ..
+            }) => {
+                let (code, mut detail_val) = parse_receipt_payload(receipt_ev.payload.as_bytes());
+                if detail_val.get("raw").and_then(Value::as_str) == Some("") {
+                    let door_verdicts: Vec<String> = events
+                        .iter()
+                        .filter_map(|e| match &e.detail {
+                            Some(EventDetail::DoorVerdict {
+                                door,
+                                rule,
+                                verdict,
+                                ..
+                            }) => Some(format!("{door:?}:{rule}:{verdict}")),
+                            _ => None,
+                        })
+                        .collect();
+                    detail_val = json!({
+                        "reason_code": reason_code,
+                        "detail": detail,
+                        "door_verdicts": door_verdicts,
+                    });
+                }
+                (*outcome, code.or_else(|| reason_code.clone()), detail_val)
             }
             other => panic!("expected Receipt detail, got {other:?}"),
         }
@@ -598,10 +689,15 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
     let caps = by_body
         .get(&bid)
         .expect("concierge capabilities discovered");
-    assert_eq!(caps.len(), 8, "expected 8 concierge capabilities");
+    assert_eq!(caps.len(), 12, "expected 12 concierge capabilities");
 
     let by_id: BTreeMap<&str, _> = caps.iter().map(|c| (c.id.as_str(), c)).collect();
-    for ro in [CAP_CONFIG_INSPECT, CAP_STATUS_DIAGNOSE] {
+    for ro in [
+        CAP_CONFIG_INSPECT,
+        CAP_STATUS_DIAGNOSE,
+        CAP_PLUGIN_CATALOG,
+        CAP_SUBSCRIPTION_INFO,
+    ] {
         let d = by_id.get(ro).expect("readonly cap");
         assert!(
             !d.flags.identity_changing,
@@ -620,6 +716,8 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
         CAP_CONFIG_SET,
         CAP_PLUGIN_MANAGE,
         CAP_PLUGIN_CONFIG,
+        CAP_SOUL_MANAGE,
+        CAP_SCHEDULE_MANAGE,
         CAP_INTERACTION_REQUEST,
         CAP_RBAC_MANAGE,
         CAP_PEOPLE_MANAGE,
@@ -675,11 +773,13 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
         .expect("builtin-concierge group present in capabilities.list");
     assert_eq!(group["label"], "System Concierge");
     let group_caps = group["capabilities"].as_array().expect("group caps");
-    assert_eq!(group_caps.len(), 8);
+    assert_eq!(group_caps.len(), 12);
     for mut_cap in [
         CAP_CONFIG_SET,
         CAP_PLUGIN_MANAGE,
         CAP_PLUGIN_CONFIG,
+        CAP_SOUL_MANAGE,
+        CAP_SCHEDULE_MANAGE,
         CAP_INTERACTION_REQUEST,
         CAP_RBAC_MANAGE,
         CAP_PEOPLE_MANAGE,
@@ -791,6 +891,8 @@ async fn config_inspect_and_status_diagnose_return_schema_readiness_and_zero_sec
         dependencies: Vec::new(),
         optional_dependencies: Vec::new(),
         sandbox: false,
+        managed: false,
+        runtime_managed_lifecycle: false,
     };
 
     let h = ConciergeHarness::boot(cfg, Some(&secrets_toml), vec![unready_telegram]).await;
@@ -1091,6 +1193,8 @@ async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settleme
         dependencies: Vec::new(),
         optional_dependencies: Vec::new(),
         sandbox: false,
+        managed: false,
+        runtime_managed_lifecycle: false,
     };
 
     let h = ConciergeHarness::boot(cfg, None, vec![unready_telegram]).await;
@@ -2161,6 +2265,198 @@ async fn memory_inventory_and_forget_scopes_are_server_resolved_and_confirmed() 
     assert!(
         yours["events"].as_u64().unwrap_or(0) >= 1,
         "owner events survive: {yours}"
+    );
+
+    h.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wave4_catalog_soul_schedule_subscription_and_managed_plugin_locks() {
+    let managed_plug = PluginConfig {
+        id: "managed-plug".to_owned(),
+        display_name: None,
+        enabled: true,
+        kind: PluginKind::Adapter,
+        transport: BodyTransportConfig::Stdio {
+            command: "/bin/false".to_owned(),
+            args: Vec::new(),
+        },
+        dependencies: Vec::new(),
+        optional_dependencies: Vec::new(),
+        sandbox: false,
+        managed: true,
+        runtime_managed_lifecycle: true,
+    };
+
+    let h = ConciergeHarness::boot(GatewayConfig::default(), None, vec![managed_plug]).await;
+
+    // 1. `system.plugin_catalog` returns catalog entries enriched with `assistant_scope` + `managed`.
+    let (outcome, _, cat_val) = h
+        .run_owner_concierge_turn(
+            CAP_PLUGIN_CATALOG,
+            &json!({}),
+            "list installable plugin catalog",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{cat_val}");
+    assert!(
+        cat_val.get("entries").and_then(Value::as_array).is_some(),
+        "{cat_val}"
+    );
+
+    // 2. `system.plugin_manage` refuses mutating lifecycle on a `managed = true` plugin.
+    for action in ["disable", "stop", "restart", "remove", "uninstall"] {
+        let (outcome, _, err_val) = h
+            .run_owner_concierge_turn_approved(
+                CAP_PLUGIN_MANAGE,
+                &json!({ "action": action, "plugin_id": "managed-plug" }),
+                &format!("try {action} managed plugin"),
+            )
+            .await;
+        assert_eq!(outcome, ReceiptOutcome::Refused, "{action}: {err_val}");
+        assert_eq!(
+            err_val["code"],
+            json!("PLUGIN_MANAGED"),
+            "{action}: {err_val}"
+        );
+    }
+
+    // 3. `system.soul_manage`: create -> list -> update -> delete.
+    let (outcome, _, created_soul) = h
+        .run_owner_concierge_turn_approved(
+            CAP_SOUL_MANAGE,
+            &json!({
+                "action": "create",
+                "display_name": "Sushi",
+                "instructions": "Help with Tokyo reservations.",
+                "timezone": "Asia/Tokyo"
+            }),
+            "create sushi assistant",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{created_soul}");
+    assert_eq!(
+        created_soul["soul"]["soul_id"],
+        json!("sushi"),
+        "{created_soul}"
+    );
+
+    let (outcome, _, listed_souls) = h
+        .run_owner_concierge_turn(CAP_SOUL_MANAGE, &json!({ "action": "list" }), "list souls")
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{listed_souls}");
+    assert!(
+        listed_souls["souls"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|s| s["soul_id"] == "sushi")),
+        "{listed_souls}"
+    );
+
+    let (outcome, _, updated_soul) = h
+        .run_owner_concierge_turn_approved(
+            CAP_SOUL_MANAGE,
+            &json!({
+                "action": "update",
+                "soul_id": "sushi",
+                "display_name": "Sushi Chef",
+                "timezone": "Asia/Jakarta"
+            }),
+            "update sushi assistant",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{updated_soul}");
+    assert_eq!(
+        updated_soul["soul"]["display_name"],
+        json!("Sushi Chef"),
+        "{updated_soul}"
+    );
+
+    // Advance virtual clock by 1h so Valve's per-hour oversight prompt budget resets across test stages.
+    h.clock.advance_by(3_600_000);
+
+    // 4. `system.schedule_manage`: create with IANA timezone -> list -> pause -> resume -> delete.
+    let (outcome, _, created_sched) = h
+        .run_owner_concierge_turn_approved(
+            CAP_SCHEDULE_MANAGE,
+            &json!({
+                "action": "create",
+                "soul_id": "sushi",
+                "cron": "0 9 * * *",
+                "timezone": "Asia/Tokyo",
+                "prompt": "Morning kitchen briefing",
+                "place": "web:sushi:schedule"
+            }),
+            "create schedule for sushi",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{created_sched}");
+    let sched_id = created_sched["schedule"]["id"]
+        .as_str()
+        .expect("schedule id")
+        .to_owned();
+    assert_eq!(created_sched["schedule"]["timezone"], json!("Asia/Tokyo"));
+    assert_eq!(created_sched["schedule"]["status"], json!("active"));
+
+    let (outcome, _, paused) = h
+        .run_owner_concierge_turn_approved(
+            CAP_SCHEDULE_MANAGE,
+            &json!({ "action": "pause", "schedule_id": sched_id }),
+            "pause sushi schedule",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{paused}");
+    assert_eq!(paused["schedule"]["status"], json!("paused"));
+
+    let (outcome, _, resumed) = h
+        .run_owner_concierge_turn_approved(
+            CAP_SCHEDULE_MANAGE,
+            &json!({ "action": "resume", "schedule_id": sched_id }),
+            "resume sushi schedule",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{resumed}");
+    assert_eq!(resumed["schedule"]["status"], json!("active"));
+
+    h.clock.advance_by(3_600_000);
+
+    let (outcome, _, deleted_sched) = h
+        .run_owner_concierge_turn_approved(
+            CAP_SCHEDULE_MANAGE,
+            &json!({ "action": "delete", "schedule_id": sched_id }),
+            "delete sushi schedule",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{deleted_sched}");
+
+    let (outcome, _, deleted_soul) = h
+        .run_owner_concierge_turn_approved(
+            CAP_SOUL_MANAGE,
+            &json!({ "action": "delete", "soul_id": "sushi" }),
+            "delete sushi assistant",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{deleted_soul}");
+
+    // 5. `system.subscription_info` is strictly read-only and never exposes billing mutations.
+    let (outcome, _, sub_info) = h
+        .run_owner_concierge_turn(
+            CAP_SUBSCRIPTION_INFO,
+            &json!({}),
+            "check subscription and quota info",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{sub_info}");
+    assert_eq!(sub_info["read_only"], json!(true), "{sub_info}");
+    assert_eq!(
+        sub_info["subscription_mutations_allowed"],
+        json!(false),
+        "{sub_info}"
+    );
+    assert!(
+        sub_info["guidance"]
+            .as_str()
+            .is_some_and(|g| g.contains("App Mono")),
+        "{sub_info}"
     );
 
     h.shutdown().await;

@@ -14,6 +14,7 @@ import { DeleteChatModal } from "./DeleteChatModal";
 import { useMonoApi } from "./MonoClientProvider";
 import { GOLDEN } from "./tokens";
 import { Modal } from "./Modal";
+import { TimezonePicker } from "./TimezonePicker";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Textarea } from "./ui/textarea";
@@ -184,10 +185,10 @@ export function NewBotModal({
             </select>
           </label>
         </div>
-        <label className="block space-y-1.5">
-          <span className="text-sm font-medium">{t.timezone}</span>
-          <Input value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="Asia/Jakarta" className="font-mono text-xs" />
-        </label>
+        <div className="space-y-1.5">
+          <span className="block text-sm font-medium">{t.timezone}</span>
+          <TimezonePicker value={timezone} onChange={setTimezone} ariaLabel={t.timezone} />
+        </div>
         {editing ? (
           <button
             type="button"

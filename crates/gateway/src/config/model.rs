@@ -10,65 +10,131 @@ pub(super) fn parse_providers_and_model_sections(
 ) -> Result<(), ConfigError> {
     parse_providers_section(root, cfg)?;
     parse_model_section(root, cfg)?;
+    parse_models_preferences_section(root, cfg)?;
     Ok(())
 }
 
+fn parse_provider_entry_fields(
+    tbl: &dyn TableLike,
+    prefix: &str,
+) -> Result<ProviderEntryConfig, ConfigError> {
+    let enabled = get_opt_bool(tbl, "enabled", &format!("{prefix}.enabled"))?;
+    let managed = get_opt_bool(tbl, "managed", &format!("{prefix}.managed"))?.unwrap_or(false);
+    let display_name = get_opt_str(tbl, "display_name", &format!("{prefix}.display_name"))?
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    Ok(ProviderEntryConfig {
+        enabled,
+        managed,
+        display_name,
+    })
+}
+
 fn parse_providers_section(root: &Table, cfg: &mut GatewayConfig) -> Result<(), ConfigError> {
-    if let Some(providers_tbl) = get_opt_table(root, "providers")? {
+    let Some(providers_tbl) = get_opt_table(root, "providers")? else {
+        return Ok(());
+    };
+    if providers_tbl.get("enabled").is_some_and(|i| !i.is_none()) {
         cfg.enabled_providers = get_opt_str_array(providers_tbl, "enabled", "providers.enabled")?;
     }
-    if let Some(providers_tbl) = get_opt_table(root, "providers")?
-        && let Some(custom_tbl) = get_opt_table(providers_tbl, "custom")?
-    {
-        for (name, item) in custom_tbl.iter() {
-            let key = format!("providers.custom.{name}");
-            let valid_name = !name.is_empty()
-                && name.len() <= 64
-                && name
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-            if !valid_name {
-                return Err(ConfigError::InvalidValue {
-                    key,
-                    value: name.to_owned(),
-                    expected: "a name of 1..=64 characters of A-Z, a-z, 0-9, '-' or '_'",
-                });
-            }
-            let tbl = item
+
+    for (name, item) in providers_tbl.iter() {
+        if name == "enabled" || item.is_none() {
+            continue;
+        }
+        if name == "custom" {
+            let custom_tbl = item
                 .as_table_like()
                 .ok_or_else(|| ConfigError::InvalidType {
-                    key: key.clone(),
+                    key: "providers.custom".to_owned(),
                     expected: "table",
                 })?;
-            let base_url = get_opt_str(tbl, "base_url", &format!("{key}.base_url"))?
-                .map(|u| u.trim().to_owned())
-                .filter(|u| !u.is_empty())
-                .ok_or_else(|| ConfigError::InvalidValue {
-                    key: format!("{key}.base_url"),
-                    value: String::new(),
-                    expected: "a non-empty base URL",
-                })?;
-            let dialect = match get_opt_str(tbl, "dialect", &format!("{key}.dialect"))?.as_deref() {
-                None | Some("openai_chat") => {
-                    monoharness_reason::model::catalog::Dialect::OpenAiChat
-                }
-                Some("messages_api") => monoharness_reason::model::catalog::Dialect::MessagesApi,
-                Some("generate_content_api") => {
-                    monoharness_reason::model::catalog::Dialect::GenerateContentApi
-                }
-                Some(other) => {
+            for (cname, citem) in custom_tbl.iter() {
+                let key = format!("providers.custom.{cname}");
+                let valid_name = !cname.is_empty()
+                    && cname.len() <= 64
+                    && cname
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+                if !valid_name {
                     return Err(ConfigError::InvalidValue {
-                        key: format!("{key}.dialect"),
-                        value: other.to_owned(),
-                        expected: "'openai_chat', 'messages_api', or 'generate_content_api'",
+                        key,
+                        value: cname.to_owned(),
+                        expected: "a name of 1..=64 characters of A-Z, a-z, 0-9, '-' or '_'",
                     });
                 }
-            };
-            let keyless = get_opt_bool(tbl, "keyless", &format!("{key}.keyless"))?.unwrap_or(false);
-            let entry =
-                monoharness_reason::model::catalog::custom_entry(name, &base_url, dialect, keyless);
-            monoharness_reason::model::catalog::register_custom(entry.clone());
-            cfg.custom_providers.push(entry);
+                let tbl = citem
+                    .as_table_like()
+                    .ok_or_else(|| ConfigError::InvalidType {
+                        key: key.clone(),
+                        expected: "table",
+                    })?;
+                let base_url = get_opt_str(tbl, "base_url", &format!("{key}.base_url"))?
+                    .map(|u| u.trim().to_owned())
+                    .filter(|u| !u.is_empty())
+                    .ok_or_else(|| ConfigError::InvalidValue {
+                        key: format!("{key}.base_url"),
+                        value: String::new(),
+                        expected: "a non-empty base URL",
+                    })?;
+                let dialect = match get_opt_str(tbl, "dialect", &format!("{key}.dialect"))?
+                    .as_deref()
+                {
+                    None | Some("openai_chat") => {
+                        monoharness_reason::model::catalog::Dialect::OpenAiChat
+                    }
+                    Some("messages_api") => {
+                        monoharness_reason::model::catalog::Dialect::MessagesApi
+                    }
+                    Some("generate_content_api") => {
+                        monoharness_reason::model::catalog::Dialect::GenerateContentApi
+                    }
+                    Some(other) => {
+                        return Err(ConfigError::InvalidValue {
+                            key: format!("{key}.dialect"),
+                            value: other.to_owned(),
+                            expected: "'openai_chat', 'messages_api', or 'generate_content_api'",
+                        });
+                    }
+                };
+                let keyless =
+                    get_opt_bool(tbl, "keyless", &format!("{key}.keyless"))?.unwrap_or(false);
+                let entry_cfg = parse_provider_entry_fields(tbl, &key)?;
+                let mut entry = monoharness_reason::model::catalog::custom_entry(
+                    cname, &base_url, dialect, keyless,
+                );
+                entry.enabled = entry_cfg.enabled;
+                entry.managed = entry_cfg.managed;
+                entry.display_name.clone_from(&entry_cfg.display_name);
+                monoharness_reason::model::catalog::register_custom(entry.clone());
+                cfg.custom_providers.push(entry);
+                let existing = cfg.provider_configs.entry(cname.to_owned()).or_default();
+                if entry_cfg.enabled.is_some() {
+                    existing.enabled = entry_cfg.enabled;
+                }
+                existing.managed |= entry_cfg.managed;
+                if entry_cfg.display_name.is_some() {
+                    existing.display_name = entry_cfg.display_name;
+                }
+            }
+            continue;
+        }
+
+        let key = format!("providers.{name}");
+        let tbl = item
+            .as_table_like()
+            .ok_or_else(|| ConfigError::InvalidType {
+                key: key.clone(),
+                expected: "table",
+            })?;
+        let entry_cfg = parse_provider_entry_fields(tbl, &key)?;
+        let existing = cfg.provider_configs.entry(name.to_owned()).or_default();
+        if entry_cfg.enabled.is_some() {
+            existing.enabled = entry_cfg.enabled;
+        }
+        existing.managed |= entry_cfg.managed;
+        if entry_cfg.display_name.is_some() {
+            existing.display_name = entry_cfg.display_name;
         }
     }
 
@@ -403,5 +469,80 @@ fn parse_model_section(root: &Table, cfg: &mut GatewayConfig) -> Result<(), Conf
         parse_model_fallback(model_tbl, cfg)?;
     }
 
+    Ok(())
+}
+
+fn parse_models_preferences_section(
+    root: &Table,
+    cfg: &mut GatewayConfig,
+) -> Result<(), ConfigError> {
+    let prefs_tbl = if let Some(models_tbl) = get_opt_table(root, "models")? {
+        get_opt_table(models_tbl, "preferences")?
+    } else {
+        None
+    };
+    let model_prefs_tbl = if let Some(model_tbl) = get_opt_table(root, "model")? {
+        get_opt_table(model_tbl, "preferences")?
+    } else {
+        None
+    };
+    for (section_prefix, tbl_opt) in [
+        ("models.preferences", prefs_tbl),
+        ("model.preferences", model_prefs_tbl),
+    ] {
+        let Some(tbl) = tbl_opt else {
+            continue;
+        };
+        for (model_key, item) in tbl.iter() {
+            let trimmed_key = model_key.trim();
+            if trimmed_key.is_empty() || item.is_none() {
+                continue;
+            }
+            let full_prefix = format!("{section_prefix}.{trimmed_key}");
+            let entry_tbl = item
+                .as_table_like()
+                .ok_or_else(|| ConfigError::InvalidType {
+                    key: full_prefix.clone(),
+                    expected: "table",
+                })?;
+            let enabled_in_selector = get_opt_bool(
+                entry_tbl,
+                "enabled_in_selector",
+                &format!("{full_prefix}.enabled_in_selector"),
+            )?
+            .unwrap_or(true);
+            let default_effort = match get_opt_str(
+                entry_tbl,
+                "default_effort",
+                &format!("{full_prefix}.default_effort"),
+            )? {
+                None => None,
+                Some(raw) => {
+                    let t = raw.trim();
+                    if t.is_empty() {
+                        None
+                    } else if t.eq_ignore_ascii_case("auto") {
+                        Some("auto".to_owned())
+                    } else {
+                        let parsed = t.parse::<monoharness_reason::ReasoningEffort>().map_err(|_| {
+                            ConfigError::InvalidValue {
+                                key: format!("{full_prefix}.default_effort"),
+                                value: raw,
+                                expected: "auto | off | minimal | low | medium | high | xhigh | max",
+                            }
+                        })?;
+                        Some(parsed.as_str().to_owned())
+                    }
+                }
+            };
+            cfg.model.preferences.insert(
+                trimmed_key.to_owned(),
+                ModelPreference {
+                    enabled_in_selector,
+                    default_effort,
+                },
+            );
+        }
+    }
     Ok(())
 }

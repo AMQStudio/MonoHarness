@@ -352,9 +352,7 @@ args = ["{}", "--body-id", "wa-mock-body", "--log-file", "{}", "--emit-place", "
     );
     assert!(
         mock_events.iter().any(|e| {
-            e["type"] == "response"
-                && e["id"] == 9001
-                && e["result"]["accepted"] == json!(true)
+            e["type"] == "response" && e["id"] == 9001 && e["result"]["accepted"] == json!(true)
         }),
         "expected accepted percept/emit response in {mock_events:?}"
     );
@@ -428,7 +426,10 @@ args = ["{}", "--body-id", "b-mock", "--log-file", "{}"]
     assert_eq!(bodies[0]["config_id"], "body-b");
     assert_eq!(bodies[0]["body_id"], "b-mock");
 
-    assert!(read_mock_log(&log_a).is_empty(), "body-a must not be started");
+    assert!(
+        read_mock_log(&log_a).is_empty(),
+        "body-a must not be started"
+    );
     assert!(
         read_mock_log(&log_b)
             .iter()
@@ -481,7 +482,10 @@ args = ["{}", "--body-id", "wa-sigterm", "--log-file", "{}"]
     assert!(kill_status.success());
 
     let status = child.wait().expect("wait serve exit");
-    assert!(status.success(), "serve should exit 0 on SIGTERM: {status:?}");
+    assert!(
+        status.success(),
+        "serve should exit 0 on SIGTERM: {status:?}"
+    );
 
     let mock_events = read_mock_log(&log_file);
     assert!(
@@ -684,7 +688,10 @@ args = ["{}", "--body-id", "cap-missing-mock", "--cap-id", "missing.run", "--log
     assert!(cmds.contains(&"help"), "expected 'help' in {cmds:?}");
     assert!(cmds.contains(&"whoami"), "expected 'whoami' in {cmds:?}");
     assert!(cmds.contains(&"roles"), "expected 'roles' in {cmds:?}");
-    assert!(!cmds.contains(&"approve"), "unexpected 'approve' in {cmds:?}");
+    assert!(
+        !cmds.contains(&"approve"),
+        "unexpected 'approve' in {cmds:?}"
+    );
     assert!(!cmds.contains(&"deny"), "unexpected 'deny' in {cmds:?}");
     assert!(cmds.contains(&"search"), "expected 'search' in {cmds:?}");
 
@@ -728,10 +735,7 @@ args = ["{}", "--body-id", "cap-missing-mock", "--cap-id", "missing.run", "--log
             .iter()
             .find(|e| e["type"] == "discover")
             .unwrap_or_else(|| panic!("expected discover for {plugin_id} in {events:?}"));
-        let expected_cfg = tmp
-            .path()
-            .join("plugins")
-            .join(format!("{plugin_id}.toml"));
+        let expected_cfg = tmp.path().join("plugins").join(format!("{plugin_id}.toml"));
         let expected_state = data_dir.join("plugins").join(plugin_id);
         assert_eq!(
             discover["plugin_config"],
@@ -876,7 +880,12 @@ fn cli_serve_refuses_a_second_host_on_the_same_data_dir_naming_the_holder_pid() 
     assert!(line.contains("monoharness serve running"), "line={line}");
 
     let second = Command::new(monoharness_bin())
-        .args(["--config", cfg_path.to_str().unwrap(), "serve", "--allow-empty"])
+        .args([
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "serve",
+            "--allow-empty",
+        ])
         .output()
         .expect("run second serve");
     assert_eq!(second.status.code(), Some(1));
@@ -886,7 +895,10 @@ fn cli_serve_refuses_a_second_host_on_the_same_data_dir_naming_the_holder_pid() 
         "stderr must name the holder pid {}: {stderr}",
         first.id()
     );
-    assert!(stderr.contains("Attach"), "stderr must carry a hint: {stderr}");
+    assert!(
+        stderr.contains("Attach"),
+        "stderr must carry a hint: {stderr}"
+    );
 
     // The lock dies with its holder, and a new serve boots normally.
     first.kill().expect("kill first");

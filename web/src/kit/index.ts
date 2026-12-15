@@ -1,6 +1,6 @@
 /**
- * Mono UI kit barrel — reusable boundary for MonoHarness and future
- * consumers (e.g. MonoSaaS). Kit components talk to the backend only
+ * Mono UI kit barrel — reusable boundary for MonoHarness and App Mono
+ * consumers. Kit components talk to the backend only
  * through the injected MonoApiClient (see MonoClientProvider); the app
  * shell (src/App.tsx, src/main.tsx) wires the real client + composition.
  */
@@ -33,6 +33,7 @@ export { Toasts } from "./Toasts";
 export { Modal } from "./Modal";
 export { BrandLockup, BrandSymbol, BrandSymbolForTheme, useIsDark } from "./Brand";
 export { ProviderLogo, ProviderSelect, ModelSelect, formatProviderName, formatModelName, inferBrandKey } from "./ProviderBrand";
+export { TimezonePicker, detectBrowserTimezone, formatTimezoneTime } from "./TimezonePicker";
 
 export { Button, buttonVariants, type ButtonProps } from "./ui/button";
 export { Input } from "./ui/input";
@@ -52,11 +53,12 @@ export {
 } from "../lib/greetings";
 
 export type {
-  Approval, Artifact, ArtifactVersion, AttachmentInfo, AuthResult, AuthState, ChatEvent,
-  ConfigSchema, Delegation, GlobalEvent, LocaleSetting, MarketplaceEntry,
-  PluginContribution, PluginContributions, PluginInfo, ProviderInfo, ProviderModel,
-  RbacState, ResetMode, ResolvedLocale, Session, SettingDescriptor, SetupStatus,
-  Soul, StatusResponse, ThemeSetting, ToolCallInfo, UiMessage,
+  Approval, Artifact, ArtifactBundleFile, ArtifactPreviewInfo, ArtifactPreviewSummary, ArtifactVersion,
+  AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, Delegation, GlobalEvent, LocaleSetting,
+  MarketplaceEntry, ModelPreference, ModelPreferencesMap, PluginConfigField, PluginContribution,
+  PluginContributions, PluginInfo, ProviderInfo, ProviderModel, RbacState, ResetMode, ResolvedLocale,
+  Session, SettingDescriptor, SetupStatus, Soul, StatusResponse, ThemeSetting, ToolCallInfo, UiMessage,
+  WorkspaceFileEntry,
 } from "../api/types";
 export { GLOBAL_SETTINGS_TABS, BOT_SETTINGS_TABS } from "../store";
 

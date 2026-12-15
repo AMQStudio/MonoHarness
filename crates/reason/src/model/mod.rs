@@ -132,7 +132,7 @@ pub struct ModelRequest {
 }
 
 impl ModelRequest {
-    /// Constructs a stateless text request with default `30_000 ms` timeout and strict schema matching `purpose`.
+    /// Constructs a stateless text request with default `120_000 ms` timeout and strict schema matching `purpose`.
     #[must_use]
     pub fn text(
         request_id: EventId,
@@ -157,7 +157,7 @@ impl ModelRequest {
             ],
             response_schema,
             parse_options: ParseOptions::default(),
-            timeout_ms: 30_000,
+            timeout_ms: 120_000,
             max_output_tokens: None,
             temperature: None,
             reasoning_effort: None,

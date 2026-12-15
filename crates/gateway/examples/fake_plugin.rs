@@ -47,12 +47,21 @@ fn setting_u64(name: &str, arg: &str) -> Option<u64> {
 /// that exists means "set up", so tests can flip readiness while the gateway runs.
 fn status_report() {
     let needs: Vec<String> = setting("FAKE_NEEDS", "--needs")
-        .map(|v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect())
+        .map(|v| {
+            v.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
         .unwrap_or_default();
     let satisfied = setting("FAKE_NEEDS_FILE", "--needs-file")
         .is_some_and(|p| std::path::Path::new(&p).exists());
     let needs = if satisfied { Vec::new() } else { needs };
-    println!("{}", json!({ "ready": needs.is_empty(), "needs": needs, "detail": "fake" }));
+    println!(
+        "{}",
+        json!({ "ready": needs.is_empty(), "needs": needs, "detail": "fake" })
+    );
 }
 
 fn main() {
@@ -71,8 +80,8 @@ fn main() {
         let _ = err.flush();
     }
     if let Some(ms) = setting_u64("FAKE_CRASH_AFTER_MS", "--crash-after-ms") {
-        let code = i32::try_from(setting_u64("FAKE_EXIT_CODE", "--exit-code").unwrap_or(1))
-            .unwrap_or(1);
+        let code =
+            i32::try_from(setting_u64("FAKE_EXIT_CODE", "--exit-code").unwrap_or(1)).unwrap_or(1);
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(ms));
             std::process::exit(code);
@@ -141,7 +150,11 @@ fn main() {
                         .and_then(|p| p.get("payload"))
                         .map(Value::to_string)
                         .unwrap_or_default();
-                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                    if let Ok(mut f) = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(path)
+                    {
                         let _ = writeln!(f, "{text}");
                     }
                 }

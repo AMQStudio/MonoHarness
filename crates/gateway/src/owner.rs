@@ -202,7 +202,7 @@ impl GatewayOwner {
         owner
     }
 
-    fn clone_without_guard(&self) -> Self {
+    pub(crate) fn clone_without_guard(&self) -> Self {
         Self {
             handle: self.handle.clone(),
             supervisor: self.supervisor.clone(),
@@ -291,7 +291,10 @@ impl GatewayOwner {
         if !cfg.soul.name.trim().is_empty() {
             soul_map.insert("name".to_owned(), json!(cfg.soul.name));
         }
-        if let Some(src_soul) = rec_cfg.and_then(|c| c.get("soul")).and_then(Value::as_object) {
+        if let Some(src_soul) = rec_cfg
+            .and_then(|c| c.get("soul"))
+            .and_then(Value::as_object)
+        {
             for (k, v) in src_soul {
                 soul_map.insert(k.clone(), v.clone());
             }
@@ -1630,27 +1633,51 @@ impl GatewayOwner {
             .flatten()
     }
 
-    /// `true` when `entry` counts as logged in: it has its own key (secrets or env), or it is a
-    /// keyless provider the owner enabled in `/provider`.
-    fn is_logged_in(&self, entry: &CatalogEntry, secrets: &ProviderSecrets) -> bool {
-        secrets
-            .api_key_for(entry, |n| std::env::var(n).ok())
-            .is_some()
-            || (entry.keyless
-                && self
-                    .config
-                    .lock_unpoisoned("owner config lock")
-                    .enabled_providers
-                    .iter()
-                    .any(|p| p == &entry.id))
+    fn provider_is_enabled_in_cfg(
+        cfg: &GatewayConfig,
+        entry: &CatalogEntry,
+        is_custom: bool,
+        key_set: bool,
+    ) -> bool {
+        let pcfg = cfg.provider_configs.get(&entry.id);
+        let managed = pcfg.is_some_and(|p| p.managed) || entry.managed;
+        if let Some(explicit) = pcfg.and_then(|p| p.enabled).or(entry.enabled) {
+            return explicit;
+        }
+        cfg.enabled_providers.contains(&entry.id) || key_set || is_custom || managed
     }
 
-    /// `providers.list`: `{current:{provider,model}, providers:[{id,label,keyless,key_set,
-    /// key_source,logged_in,custom,base_url,discovery,default_model,current}]}` from the
+    /// True when `[providers.<id>].managed = true` or `[providers.custom.<id>].managed = true`.
+    #[must_use]
+    pub fn is_provider_managed(&self, id: &str) -> bool {
+        let cfg = self.config.lock_unpoisoned("owner config lock");
+        cfg.provider_configs.get(id).is_some_and(|p| p.managed)
+            || cfg.custom_providers.iter().any(|c| c.id == id && c.managed)
+    }
+
+    /// `true` when `entry` counts as logged in: it has its own key (secrets or env), or it is a
+    /// keyless provider that is enabled/custom/managed.
+    fn is_logged_in(&self, entry: &CatalogEntry, secrets: &ProviderSecrets) -> bool {
+        if secrets
+            .api_key_for(entry, |n| std::env::var(n).ok())
+            .is_some()
+        {
+            return true;
+        }
+        if !entry.keyless {
+            return false;
+        }
+        let cfg = self.config.lock_unpoisoned("owner config lock");
+        let is_custom = cfg.custom_providers.iter().any(|c| c.id == entry.id);
+        Self::provider_is_enabled_in_cfg(&cfg, entry, is_custom, false)
+    }
+
+    /// `providers.list`: `{current:{provider,model}, providers:[{id,label,display_name,keyless,key_set,
+    /// key_source,logged_in,enabled,managed,custom,base_url,discovery,default_model,current}]}` from the
     /// catalog, the named custom providers and key state. Never returns key material.
     pub fn providers_list(&self) -> Result<Value, AdminError> {
         let secrets = self.load_secrets()?;
-        let (current, model, custom_ids, enabled) = {
+        let (current, model, custom_ids, cfg_snap) = {
             let cfg = self.config.lock_unpoisoned("owner config lock");
             (
                 cfg.model.catalog_provider.clone(),
@@ -1659,7 +1686,7 @@ impl GatewayOwner {
                     .iter()
                     .map(|e| e.id.clone())
                     .collect::<Vec<_>>(),
-                cfg.enabled_providers.clone(),
+                cfg.clone(),
             )
         };
         let mut all: Vec<&'static CatalogEntry> = catalog::entries().iter().collect();
@@ -1680,14 +1707,24 @@ impl GatewayOwner {
                 } else {
                     None
                 };
+                let key_set = source.is_some();
+                let pcfg = cfg_snap.provider_configs.get(&e.id);
+                let managed = pcfg.is_some_and(|p| p.managed) || e.managed;
+                let enabled = Self::provider_is_enabled_in_cfg(&cfg_snap, e, is_custom, key_set);
+                let display_name = pcfg
+                    .and_then(|p| p.display_name.clone())
+                    .or_else(|| e.display_name.clone());
+                let label = display_name.clone().unwrap_or_else(|| e.label.clone());
                 json!({
                     "id": e.id,
-                    "label": e.label,
+                    "label": label,
+                    "display_name": display_name,
                     "keyless": e.keyless,
-                    "key_set": source.is_some(),
+                    "key_set": key_set,
                     "key_source": source,
                     "logged_in": self.is_logged_in(e, &secrets),
-                    "enabled": enabled.contains(&e.id),
+                    "enabled": enabled,
+                    "managed": managed,
                     "custom": is_custom,
                     "base_url": if is_custom { Value::String(e.base_url.clone()) } else { Value::Null },
                     "discovery": e.discovery != catalog::DiscoveryMode::None,
@@ -1699,9 +1736,300 @@ impl GatewayOwner {
         Ok(json!({ "current": { "provider": current, "model": model }, "providers": providers }))
     }
 
-    fn enrich_models_efforts(
-        mut models: Vec<discovery::ModelInfo>,
-    ) -> Vec<discovery::ModelInfo> {
+    /// Toggles or sets `enabled` for a provider (`[providers.<id>].enabled` and `[providers].enabled`).
+    pub async fn provider_toggle(
+        &self,
+        id: &str,
+        explicit_enabled: Option<bool>,
+    ) -> Result<Value, AdminError> {
+        let _ = Self::catalog_entry(id)?;
+        let (next_enabled, mut enabled_list, is_custom) = {
+            let cfg = self.config.lock_unpoisoned("owner config lock");
+            let secrets = self.load_secrets()?;
+            let entry = Self::catalog_entry(id)?;
+            let is_custom = cfg.custom_providers.iter().any(|c| c.id == id);
+            let key_set = secrets
+                .api_key_for(entry, |n| std::env::var(n).ok())
+                .is_some();
+            let cur = Self::provider_is_enabled_in_cfg(&cfg, entry, is_custom, key_set);
+            let next = explicit_enabled.unwrap_or(!cur);
+            (next, cfg.enabled_providers.clone(), is_custom)
+        };
+        if next_enabled {
+            if !enabled_list.iter().any(|p| p == id) {
+                enabled_list.push(id.to_owned());
+            }
+        } else {
+            enabled_list.retain(|p| p != id);
+        }
+        let mut prov_patch = serde_json::Map::new();
+        prov_patch.insert("enabled".to_owned(), json!(enabled_list));
+        prov_patch.insert(id.to_owned(), json!({ "enabled": next_enabled }));
+        if is_custom {
+            prov_patch.insert(
+                "custom".to_owned(),
+                json!({ id: { "enabled": next_enabled } }),
+            );
+        }
+        self.config_apply(&json!({ "providers": Value::Object(prov_patch) }))
+            .await?;
+        Ok(json!({ "ok": true, "id": id, "enabled": next_enabled }))
+    }
+
+    /// Updates mutable fields (`enabled`, `display_name`, `base_url`, `dialect`, `keyless`) on a provider.
+    pub async fn provider_update(&self, id: &str, body: &Value) -> Result<Value, AdminError> {
+        let _ = Self::catalog_entry(id)?;
+        let (mut enabled_list, is_custom) = {
+            let cfg = self.config.lock_unpoisoned("owner config lock");
+            (
+                cfg.enabled_providers.clone(),
+                cfg.custom_providers.iter().any(|c| c.id == id),
+            )
+        };
+        let mut entry_patch = serde_json::Map::new();
+        let mut custom_patch = serde_json::Map::new();
+        if let Some(en) = body.get("enabled").and_then(Value::as_bool) {
+            entry_patch.insert("enabled".to_owned(), json!(en));
+            custom_patch.insert("enabled".to_owned(), json!(en));
+            if en {
+                if !enabled_list.iter().any(|p| p == id) {
+                    enabled_list.push(id.to_owned());
+                }
+            } else {
+                enabled_list.retain(|p| p != id);
+            }
+        }
+        if let Some(dn) = body.get("display_name") {
+            match dn {
+                Value::Null => {
+                    entry_patch.insert("display_name".to_owned(), Value::Null);
+                    custom_patch.insert("display_name".to_owned(), Value::Null);
+                }
+                Value::String(s) => {
+                    let trimmed = s.trim();
+                    let v = if trimmed.is_empty() {
+                        Value::Null
+                    } else {
+                        Value::String(trimmed.to_owned())
+                    };
+                    entry_patch.insert("display_name".to_owned(), v.clone());
+                    custom_patch.insert("display_name".to_owned(), v);
+                }
+                _ => {
+                    return Err(AdminError::invalid_params(
+                        "provider display_name must be a string or null",
+                    ));
+                }
+            }
+        }
+        if is_custom {
+            for k in ["base_url", "dialect", "keyless"] {
+                if let Some(v) = body.get(k) {
+                    custom_patch.insert(k.to_owned(), v.clone());
+                }
+            }
+        }
+        let mut prov_patch = serde_json::Map::new();
+        prov_patch.insert("enabled".to_owned(), json!(enabled_list));
+        if !entry_patch.is_empty() {
+            prov_patch.insert(id.to_owned(), Value::Object(entry_patch));
+        }
+        if is_custom && !custom_patch.is_empty() {
+            prov_patch.insert(
+                "custom".to_owned(),
+                json!({ id: Value::Object(custom_patch) }),
+            );
+        }
+        self.config_apply(&json!({ "providers": Value::Object(prov_patch) }))
+            .await?;
+        if let Some(api_key) = body
+            .get("api_key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.secrets_set(id, api_key).await?;
+        }
+        let listed = self.providers_list()?;
+        let row = listed
+            .get("providers")
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|p| p.get("id").and_then(Value::as_str) == Some(id))
+            })
+            .cloned()
+            .unwrap_or_else(|| json!({ "id": id }));
+        Ok(json!({ "ok": true, "provider": row }))
+    }
+
+    /// Creates a custom provider `[providers.custom.<id>]` and optionally stores its API key.
+    pub async fn provider_create_custom(&self, body: &Value) -> Result<Value, AdminError> {
+        let raw_name = body
+            .get("name")
+            .or_else(|| body.get("display_name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let raw_id = body
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let id = match (raw_id, raw_name) {
+            (Some(i), _) => i.to_owned(),
+            (None, Some(n)) => {
+                let slug: String = n
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() {
+                            c.to_ascii_lowercase()
+                        } else {
+                            '-'
+                        }
+                    })
+                    .collect();
+                let slug = slug.trim_matches('-').to_owned();
+                if slug.is_empty() {
+                    return Err(AdminError::invalid_params("invalid custom provider name"));
+                }
+                slug
+            }
+            (None, None) => {
+                return Err(AdminError::invalid_params(
+                    "custom provider requires 'id' or 'name'",
+                ));
+            }
+        };
+        let Some(base_url) = body
+            .get("base_url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Err(AdminError::invalid_params(
+                "custom provider requires non-empty 'base_url'",
+            ));
+        };
+        let dialect = body
+            .get("dialect")
+            .and_then(Value::as_str)
+            .unwrap_or("openai_chat");
+        let keyless = body
+            .get("keyless")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let mut custom_obj = serde_json::Map::new();
+        custom_obj.insert("base_url".to_owned(), json!(base_url));
+        custom_obj.insert("dialect".to_owned(), json!(dialect));
+        custom_obj.insert("keyless".to_owned(), json!(keyless));
+        custom_obj.insert("enabled".to_owned(), json!(true));
+        if let Some(name) = raw_name {
+            custom_obj.insert("display_name".to_owned(), json!(name));
+        }
+        self.config_apply(&json!({
+            "providers": {
+                "custom": { id.clone(): Value::Object(custom_obj) }
+            }
+        }))
+        .await?;
+        if let Some(api_key) = body
+            .get("api_key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.secrets_set(&id, api_key).await?;
+        }
+        let listed = self.providers_list()?;
+        let row = listed
+            .get("providers")
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|p| p.get("id").and_then(Value::as_str) == Some(&id))
+            })
+            .cloned()
+            .unwrap_or_else(|| json!({ "id": id }));
+        Ok(row)
+    }
+
+    /// Removes a custom provider (or clears per-provider overrides on a catalog provider).
+    pub async fn provider_delete(&self, id: &str) -> Result<Value, AdminError> {
+        let is_custom = self
+            .config
+            .lock_unpoisoned("owner config lock")
+            .custom_providers
+            .iter()
+            .any(|c| c.id == id);
+        if !is_custom {
+            return Err(AdminError::invalid_params(format!(
+                "built-in provider '{id}' cannot be deleted; disable it instead"
+            )));
+        }
+        let mut enabled_list = self
+            .config
+            .lock_unpoisoned("owner config lock")
+            .enabled_providers
+            .clone();
+        enabled_list.retain(|p| p != id);
+        self.config_apply(&json!({
+            "providers": {
+                "enabled": enabled_list,
+                "custom": { id: Value::Null },
+                id: Value::Null,
+            }
+        }))
+        .await?;
+        Ok(json!({ "ok": true, "id": id, "deleted": true }))
+    }
+
+    /// Returns all per-model preferences (`[models.preferences]`).
+    #[must_use]
+    pub fn models_preferences_get(&self) -> Value {
+        let prefs = self
+            .config
+            .lock_unpoisoned("owner config lock")
+            .model
+            .preferences
+            .clone();
+        json!({ "preferences": prefs })
+    }
+
+    /// Updates per-model preferences (`[models.preferences."<provider>/<model_id>"]`).
+    pub async fn models_preferences_put(&self, body: &Value) -> Result<Value, AdminError> {
+        let prefs_obj = body
+            .get("preferences")
+            .and_then(Value::as_object)
+            .or_else(|| body.as_object())
+            .ok_or_else(|| {
+                AdminError::invalid_params("models preferences payload must be a JSON object")
+            })?;
+        let mut patch_map = serde_json::Map::new();
+        if let Some(key) = prefs_obj.get("key").and_then(Value::as_str) {
+            let mut entry = serde_json::Map::new();
+            if let Some(v) = prefs_obj.get("enabled_in_selector") {
+                entry.insert("enabled_in_selector".to_owned(), v.clone());
+            }
+            if let Some(v) = prefs_obj.get("default_effort") {
+                entry.insert("default_effort".to_owned(), v.clone());
+            }
+            patch_map.insert(key.to_owned(), Value::Object(entry));
+        } else {
+            for (k, v) in prefs_obj {
+                patch_map.insert(k.clone(), v.clone());
+            }
+        }
+        self.config_apply(&json!({
+            "models": {
+                "preferences": Value::Object(patch_map)
+            }
+        }))
+        .await?;
+        Ok(self.models_preferences_get())
+    }
+
+    fn enrich_models_efforts(mut models: Vec<discovery::ModelInfo>) -> Vec<discovery::ModelInfo> {
         for m in &mut models {
             if m.supported_efforts.is_none() {
                 let efforts: Vec<String> = monoharness_reason::supported_efforts_for_model(
@@ -1715,6 +2043,40 @@ impl GatewayOwner {
             }
         }
         models
+    }
+
+    fn enrich_models_with_prefs(
+        &self,
+        provider_id: &str,
+        models: Vec<discovery::ModelInfo>,
+    ) -> Vec<Value> {
+        let prefs = self
+            .config
+            .lock_unpoisoned("owner config lock")
+            .model
+            .preferences
+            .clone();
+        Self::enrich_models_efforts(models)
+            .into_iter()
+            .map(|m| {
+                let key = format!("{provider_id}/{}", m.id);
+                let pref = prefs.get(&key);
+                let mut val = serde_json::to_value(&m).unwrap_or(Value::Null);
+                if let Value::Object(ref mut obj) = val {
+                    obj.insert("provider".to_owned(), json!(provider_id));
+                    obj.insert("key".to_owned(), json!(key));
+                    obj.insert(
+                        "enabled_in_selector".to_owned(),
+                        json!(pref.is_none_or(|p| p.enabled_in_selector)),
+                    );
+                    obj.insert(
+                        "default_effort".to_owned(),
+                        json!(pref.and_then(|p| p.default_effort.clone())),
+                    );
+                }
+                val
+            })
+            .collect()
     }
 
     /// `models.discover` `{provider, refresh}`: `{provider, models:[ModelInfo], fetched_at_ms,
@@ -1732,8 +2094,12 @@ impl GatewayOwner {
             let list = discovery::read_cache(&cache_dir, &entry.id);
             return Ok(match list {
                 Some(l) => json!({
-                    "provider": entry.id, "models": Self::enrich_models_efforts(l.models), "fetched_at_ms": l.fetched_at_ms,
-                    "stale": false, "cached": true, "error": null,
+                    "provider": entry.id,
+                    "models": self.enrich_models_with_prefs(&entry.id, l.models),
+                    "fetched_at_ms": l.fetched_at_ms,
+                    "stale": false,
+                    "cached": true,
+                    "error": null,
                 }),
                 None => json!({
                     "provider": entry.id, "models": [], "fetched_at_ms": 0,
@@ -1748,7 +2114,7 @@ impl GatewayOwner {
             let cached = discovery::read_cache(&cache_dir, &entry.id);
             return Ok(json!({
                 "provider": entry.id,
-                "models": cached.as_ref().map_or_else(Vec::new, |l| Self::enrich_models_efforts(l.models.clone())),
+                "models": cached.as_ref().map_or_else(Vec::new, |l| self.enrich_models_with_prefs(&entry.id, l.models.clone())),
                 "fetched_at_ms": cached.as_ref().map_or(0, |l| l.fetched_at_ms),
                 "stale": cached.is_some(), "cached": true, "error": "not logged in",
             }));
@@ -1779,7 +2145,9 @@ impl GatewayOwner {
             }
         }
         Ok(json!({
-            "provider": entry.id, "models": Self::enrich_models_efforts(list.models), "fetched_at_ms": list.fetched_at_ms,
+            "provider": entry.id,
+            "models": self.enrich_models_with_prefs(&entry.id, list.models),
+            "fetched_at_ms": list.fetched_at_ms,
             "stale": list.stale, "cached": false, "error": error,
         }))
     }
@@ -2598,12 +2966,88 @@ impl GatewayOwner {
         Ok(report)
     }
 
+    /// Resolves merged [`PluginVisualMetadata`] for `plugin_id` from live `body/discover` `_meta`,
+    /// `default_plugin_candidate_dirs`, and any extra caller-provided `extra_dirs`.
+    #[must_use]
+    pub fn plugin_visual_metadata(
+        &self,
+        plugin_id: &str,
+        extra_dirs: &[PathBuf],
+    ) -> crate::plugins::PluginVisualMetadata {
+        let mut candidate_dirs = crate::plugins::default_plugin_candidate_dirs(plugin_id);
+        for d in extra_dirs {
+            if !candidate_dirs.contains(d) {
+                candidate_dirs.push(d.clone());
+            }
+        }
+        let manifest = crate::plugins::load_plugin_manifest_from_dirs(&candidate_dirs);
+        let body_meta_map = self.handle.router().body_visual_metadata();
+        let sup_body_id = self.supervisor.info(plugin_id).and_then(|i| i.body_id);
+        let prefix = format!("{plugin_id}@");
+        let live_meta = sup_body_id
+            .as_deref()
+            .and_then(|bid| body_meta_map.get(&BodyId::new(bid)))
+            .or_else(|| body_meta_map.get(&BodyId::new(plugin_id)))
+            .or_else(|| {
+                body_meta_map
+                    .iter()
+                    .find(|(bid, _)| bid.as_str().starts_with(&prefix))
+                    .map(|(_, m)| m)
+            });
+
+        let mut merged = manifest
+            .map(|m| crate::plugins::PluginVisualMetadata {
+                icon_svg: m.icon_svg,
+                assistant_scope: m.assistant_scope,
+                config_schema: m.config_schema,
+            })
+            .unwrap_or_default();
+        if let Some(live) = live_meta {
+            if live.icon_svg.is_some() {
+                merged.icon_svg = live.icon_svg.clone();
+            }
+            if live.assistant_scope != crate::plugins::AssistantScope::AllAssistants {
+                merged.assistant_scope = live.assistant_scope;
+            }
+            if !live.config_schema.is_empty() {
+                merged.config_schema = live.config_schema.clone();
+            }
+        }
+        merged
+    }
+
+    /// True when `[plugins.<id>].managed = true` is configured for `id`.
+    #[must_use]
+    pub fn is_plugin_managed(&self, id: &str) -> bool {
+        self.config
+            .lock_unpoisoned("owner config lock")
+            .effective_plugins()
+            .into_iter()
+            .any(|p| p.id == id && p.managed)
+    }
+
+    /// Resolves `assistant_scope` for `id` (`"all_assistants"` or `"per_assistant"`).
+    #[must_use]
+    pub fn plugin_assistant_scope(
+        &self,
+        id: &str,
+        extra_dirs: &[PathBuf],
+    ) -> crate::plugins::AssistantScope {
+        self.plugin_visual_metadata(id, extra_dirs).assistant_scope
+    }
+
     fn enrich_plugin_list(&self, plugins: Vec<PluginInfo>) -> Vec<Value> {
         let body_display_names = self.handle.router().body_display_names();
+        let body_visual_map = self.handle.router().body_visual_metadata();
         let cfg_plugins = self
             .config
             .lock_unpoisoned("owner config lock")
             .effective_plugins();
+        let env_ctx = self.plugin_env_context();
+        let cfg_dir = env_ctx
+            .config_dir
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("."));
         let mut out = Vec::with_capacity(plugins.len());
         for info in plugins {
             let declared_body_name = info
@@ -2612,26 +3056,81 @@ impl GatewayOwner {
                 .and_then(|bid| body_display_names.get(&BodyId::new(bid)))
                 .or_else(|| body_display_names.get(&BodyId::new(&info.id)))
                 .map(String::as_str);
-            let configured_name = cfg_plugins
-                .iter()
-                .find(|p| p.id == info.id)
-                .and_then(|p| p.display_name.as_deref());
+            let cfg_entry = cfg_plugins.iter().find(|p| p.id == info.id);
+            let configured_name = cfg_entry.and_then(|p| p.display_name.as_deref());
+            let managed = cfg_entry.is_some_and(|p| p.managed);
+            let runtime_managed_lifecycle = cfg_entry.is_some_and(|p| p.runtime_managed_lifecycle);
             let candidate_dirs = crate::plugins::default_plugin_candidate_dirs(&info.id);
+            let manifest = crate::plugins::load_plugin_manifest_from_dirs(&candidate_dirs);
             let display_name = crate::plugins::resolve_plugin_display_name(
                 &info.id,
                 declared_body_name,
                 configured_name,
                 &candidate_dirs,
             );
+            let prefix = format!("{}@", info.id);
+            let live_visual = info
+                .body_id
+                .as_deref()
+                .and_then(|bid| body_visual_map.get(&BodyId::new(bid)))
+                .or_else(|| body_visual_map.get(&BodyId::new(&info.id)))
+                .or_else(|| {
+                    body_visual_map
+                        .iter()
+                        .find(|(bid, _)| bid.as_str().starts_with(&prefix))
+                        .map(|(_, m)| m)
+                });
+            let mut visual = manifest
+                .map(|m| crate::plugins::PluginVisualMetadata {
+                    icon_svg: m.icon_svg,
+                    assistant_scope: m.assistant_scope,
+                    config_schema: m.config_schema,
+                })
+                .unwrap_or_default();
+            if let Some(live) = live_visual {
+                if live.icon_svg.is_some() {
+                    visual.icon_svg = live.icon_svg.clone();
+                }
+                if live.assistant_scope != crate::plugins::AssistantScope::AllAssistants {
+                    visual.assistant_scope = live.assistant_scope;
+                }
+                if !live.config_schema.is_empty() {
+                    visual.config_schema = live.config_schema.clone();
+                }
+            }
             let icon_path = match crate::plugins::resolve_plugin_icon_from_dirs(&candidate_dirs) {
                 crate::plugins::PluginIconResolution::Valid(p) => Some(p),
                 _ => None,
             };
-            let has_icon = icon_path.is_some();
+            let has_icon = icon_path.is_some() || visual.icon_svg.is_some();
+            let cfg_file = cfg_dir.join("plugins").join(format!("{}.toml", info.id));
+            let (_, mut cfg_values) = crate::plugins::read_plugin_toml_config(&cfg_file);
+            for field in &visual.config_schema {
+                if field.secret
+                    && env_ctx
+                        .plugin_env
+                        .get(&field.key)
+                        .is_some_and(|s| !s.expose().trim().is_empty())
+                {
+                    cfg_values.insert(field.key.clone(), json!("[REDACTED]"));
+                }
+            }
             let mut val = serde_json::to_value(&info).unwrap_or(Value::Null);
             if let Value::Object(ref mut map) = val {
                 map.insert("display_name".to_owned(), Value::String(display_name));
                 map.insert("has_icon".to_owned(), Value::Bool(has_icon));
+                map.insert("icon_svg".to_owned(), json!(visual.icon_svg));
+                map.insert(
+                    "assistant_scope".to_owned(),
+                    Value::String(visual.assistant_scope.as_str().to_owned()),
+                );
+                map.insert("config_schema".to_owned(), json!(visual.config_schema));
+                map.insert("managed".to_owned(), Value::Bool(managed));
+                map.insert(
+                    "runtime_managed_lifecycle".to_owned(),
+                    Value::Bool(runtime_managed_lifecycle),
+                );
+                map.insert("config".to_owned(), Value::Object(cfg_values));
             }
             out.push(val);
         }
@@ -2671,14 +3170,316 @@ impl GatewayOwner {
         matches!(soul_id, None | Some(crate::souls::DEFAULT_SOUL_ID))
     }
 
-    /// `plugins.list` with additive `soul_id` (per-soul supervisor plugins for extra souls).
+    /// `plugins.list` with additive `soul_id` (per-soul supervisor plugins + config for extra souls).
     pub fn plugins_list_soul(&self, soul_id: Option<&str>) -> Result<Value, AdminError> {
         let sup = self.supervisor_for_soul(soul_id)?;
         if Self::is_default_soul(soul_id) {
             return Ok(self.plugins_list());
         }
-        let plugins = sup.map(|s| s.list()).unwrap_or_default();
-        Ok(json!({ "plugins": self.enrich_plugin_list(plugins), "soul_id": soul_id }))
+        let sid = soul_id.unwrap_or_default();
+        let rec_opt = self
+            .souls
+            .lock_unpoisoned("souls registry lock")
+            .soul_record(sid);
+        let sup_list = sup.map(|s| s.list()).unwrap_or_default();
+        let global_list = self.supervisor.list();
+
+        let mut merged_infos: Vec<PluginInfo> =
+            Vec::with_capacity(global_list.len().max(sup_list.len()));
+        let mut seen = std::collections::BTreeSet::new();
+        for g in &global_list {
+            seen.insert(g.id.clone());
+            let mut info = g.clone();
+            let scope = self.plugin_assistant_scope(&g.id, &[]);
+            if let Some(s_info) = sup_list.iter().find(|s| s.id == g.id) {
+                info = s_info.clone();
+            } else if scope == crate::plugins::AssistantScope::PerAssistant {
+                info.enabled = false;
+                info.state = crate::supervisor::PluginState::Stopped;
+                info.pid = None;
+                info.body_id = None;
+                info.reason = None;
+            }
+            if let Some(rec) = rec_opt.as_ref()
+                && let Some(plugins_val) = rec.config_redacted.get("plugins")
+            {
+                match plugins_val {
+                    Value::Array(arr) => {
+                        info.enabled = arr.iter().any(|v| v.as_str() == Some(g.id.as_str()));
+                    }
+                    Value::Object(map) => {
+                        if let Some(en) = map
+                            .get(&g.id)
+                            .and_then(|v| v.get("enabled"))
+                            .and_then(Value::as_bool)
+                        {
+                            info.enabled = en;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            merged_infos.push(info);
+        }
+        for s_info in sup_list {
+            if seen.insert(s_info.id.clone()) {
+                merged_infos.push(s_info);
+            }
+        }
+
+        let mut enriched = self.enrich_plugin_list(merged_infos);
+        if let Some(rec) = rec_opt.as_ref() {
+            for item in &mut enriched {
+                let Some(obj) = item.as_object_mut() else {
+                    continue;
+                };
+                let Some(pid) = obj.get("id").and_then(Value::as_str).map(ToOwned::to_owned) else {
+                    continue;
+                };
+                if let Some(per_soul_cfg) = rec.plugin_config(&pid) {
+                    obj.insert("config".to_owned(), per_soul_cfg);
+                } else if obj.get("assistant_scope").and_then(Value::as_str)
+                    == Some(crate::plugins::AssistantScope::PerAssistant.as_str())
+                {
+                    obj.insert("config".to_owned(), json!({}));
+                }
+            }
+        }
+        Ok(json!({ "plugins": enriched, "soul_id": soul_id }))
+    }
+
+    /// Updates `enabled` for `id` either globally/default-soul (`[plugins.<id>]`) or
+    /// per-soul (`souls.update` `plugins.<id>.enabled`).
+    pub async fn plugin_set_enabled_soul(
+        &self,
+        id: &str,
+        enabled: bool,
+        soul_id: Option<&str>,
+    ) -> Result<(), AdminError> {
+        self.require_soul_known(soul_id)?;
+        if Self::is_default_soul(soul_id) {
+            let patch = json!({ "plugins": { id: { "enabled": enabled } } });
+            self.config_apply(&patch).await?;
+            return Ok(());
+        }
+        let sid = soul_id.unwrap_or_default();
+        let (epoch, existing_plugins) = {
+            let reg = self.souls.lock_unpoisoned("souls registry lock");
+            let rec = reg
+                .soul_record(sid)
+                .ok_or_else(|| AdminError::invalid_params(format!("soul not found: {sid}")))?;
+            (rec.epoch, rec.config_redacted.get("plugins").cloned())
+        };
+        let plugins_patch = match existing_plugins {
+            Some(Value::Array(arr)) => {
+                let mut map = serde_json::Map::new();
+                for item in arr {
+                    if let Some(existing_id) = item.as_str() {
+                        map.insert(existing_id.to_owned(), json!({ "enabled": true }));
+                    }
+                }
+                map.insert(id.to_owned(), json!({ "enabled": enabled }));
+                Value::Object(map)
+            }
+            _ => json!({ id: { "enabled": enabled } }),
+        };
+        self.souls_update(&json!({
+            "soul_id": sid,
+            "expected_epoch": epoch,
+            "config_patch": { "plugins": plugins_patch },
+        }))?;
+        if let Some(sup) = self.handle.soul_supervisor(sid)
+            && sup.info(id).is_some()
+        {
+            if enabled {
+                let _ = sup.start(id).await;
+            } else {
+                let _ = sup.stop(id).await;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads redacted configuration and schema for `id` (global or per-soul).
+    pub fn plugin_config_get(&self, id: &str, soul_id: Option<&str>) -> Result<Value, AdminError> {
+        self.require_soul_known(soul_id)?;
+        let env_ctx = self.plugin_env_context();
+        let visual = self.plugin_visual_metadata(id, &[]);
+        if !Self::is_default_soul(soul_id) {
+            let sid = soul_id.unwrap_or_default();
+            let reg = self.souls.lock_unpoisoned("souls registry lock");
+            let rec = reg
+                .soul_record(sid)
+                .ok_or_else(|| AdminError::invalid_params(format!("soul not found: {sid}")))?;
+            let mut cfg = rec
+                .plugin_config(id)
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+            for field in &visual.config_schema {
+                if field.secret
+                    && env_ctx
+                        .plugin_env
+                        .get(&field.key)
+                        .is_some_and(|s| !s.expose().trim().is_empty())
+                {
+                    cfg.insert(field.key.clone(), json!("[REDACTED]"));
+                }
+            }
+            return Ok(json!({
+                "ok": true,
+                "plugin_id": id,
+                "soul_id": sid,
+                "config": Value::Object(cfg),
+                "config_schema": visual.config_schema,
+            }));
+        }
+        let cfg_dir = env_ctx
+            .config_dir
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("."));
+        let cfg_file = cfg_dir.join("plugins").join(format!("{id}.toml"));
+        let (exists, mut cfg) = crate::plugins::read_plugin_toml_config(&cfg_file);
+        for field in &visual.config_schema {
+            if field.secret
+                && env_ctx
+                    .plugin_env
+                    .get(&field.key)
+                    .is_some_and(|s| !s.expose().trim().is_empty())
+            {
+                cfg.insert(field.key.clone(), json!("[REDACTED]"));
+            }
+        }
+        Ok(json!({
+            "ok": true,
+            "plugin_id": id,
+            "soul_id": soul_id,
+            "exists": exists,
+            "config": Value::Object(cfg),
+            "config_schema": visual.config_schema,
+        }))
+    }
+
+    /// Updates configuration for `id` (global `plugins/<id>.toml` or per-soul `plugins.<id>.config`),
+    /// routing `secret: true` / secret-like keys safely into `secrets.toml` `[env]`.
+    pub async fn plugin_config_set(
+        &self,
+        id: &str,
+        patch: &serde_json::Map<String, Value>,
+        soul_id: Option<&str>,
+    ) -> Result<Value, AdminError> {
+        self.require_soul_known(soul_id)?;
+        let visual = self.plugin_visual_metadata(id, &[]);
+        let mut non_secret_patch = serde_json::Map::new();
+        let mut updated_keys = Vec::new();
+        for (k, v) in patch {
+            let is_schema_secret = visual
+                .config_schema
+                .iter()
+                .any(|f| f.key == *k && (f.secret || f.field_type == "secret"));
+            if is_schema_secret || crate::plugins::is_secret_like_plugin_key(k) {
+                match v {
+                    Value::Null => {
+                        self.secrets_set_named("env", k, None)?;
+                        updated_keys.push(k.clone());
+                    }
+                    Value::String(s) => {
+                        let trimmed = s.trim();
+                        if trimmed != "[REDACTED]" {
+                            let val_opt = (!trimmed.is_empty()).then_some(trimmed);
+                            self.secrets_set_named("env", k, val_opt)?;
+                            updated_keys.push(k.clone());
+                        }
+                    }
+                    _ => {
+                        return Err(AdminError::invalid_params(format!(
+                            "secret field '{k}' must be a string or null"
+                        )));
+                    }
+                }
+            } else {
+                non_secret_patch.insert(k.clone(), v.clone());
+                updated_keys.push(k.clone());
+            }
+        }
+
+        if !Self::is_default_soul(soul_id) {
+            if !non_secret_patch.is_empty() {
+                let sid = soul_id.unwrap_or_default();
+                let (epoch, existing_plugins) = {
+                    let reg = self.souls.lock_unpoisoned("souls registry lock");
+                    let rec = reg.soul_record(sid).ok_or_else(|| {
+                        AdminError::invalid_params(format!("soul not found: {sid}"))
+                    })?;
+                    (rec.epoch, rec.config_redacted.get("plugins").cloned())
+                };
+                let mut merged_cfg = existing_plugins
+                    .as_ref()
+                    .and_then(|p| p.get(id))
+                    .and_then(|e| e.get("config"))
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                for (k, v) in &non_secret_patch {
+                    if v.is_null() {
+                        merged_cfg.remove(k);
+                    } else {
+                        merged_cfg.insert(k.clone(), v.clone());
+                    }
+                }
+                let plugins_patch = match existing_plugins {
+                    Some(Value::Array(arr)) => {
+                        let mut map = serde_json::Map::new();
+                        for item in arr {
+                            if let Some(existing_id) = item.as_str() {
+                                map.insert(existing_id.to_owned(), json!({ "enabled": true }));
+                            }
+                        }
+                        map.insert(
+                            id.to_owned(),
+                            json!({ "config": Value::Object(merged_cfg) }),
+                        );
+                        Value::Object(map)
+                    }
+                    _ => json!({ id: { "config": Value::Object(merged_cfg) } }),
+                };
+                self.souls_update(&json!({
+                    "soul_id": sid,
+                    "expected_epoch": epoch,
+                    "config_patch": { "plugins": plugins_patch },
+                }))?;
+            }
+            return Ok(json!({
+                "ok": true,
+                "plugin_id": id,
+                "soul_id": soul_id,
+                "applied_keys": updated_keys,
+            }));
+        }
+
+        if !non_secret_patch.is_empty() {
+            let env_ctx = self.plugin_env_context();
+            let cfg_dir = env_ctx.config_dir.unwrap_or_else(|| PathBuf::from("."));
+            let cfg_file = cfg_dir.join("plugins").join(format!("{id}.toml"));
+            tokio::task::spawn_blocking(move || {
+                crate::plugins::write_plugin_toml_config(&cfg_file, &non_secret_patch)
+            })
+            .await
+            .map_err(|e| AdminError::server(format!("plugin config write failed: {e}")))?
+            .map_err(AdminError::server)?;
+        }
+        Ok(json!({
+            "ok": true,
+            "plugin_id": id,
+            "soul_id": soul_id,
+            "applied_keys": updated_keys,
+        }))
+    }
+
+    /// Stops and removes `[plugins.<id>]` from `monoharness.toml`.
+    pub async fn plugin_remove(&self, id: &str) -> Result<ReloadReport, AdminError> {
+        let _ = self.plugins_stop(id).await;
+        let patch = json!({ "plugins": { id: Value::Null } });
+        self.config_apply(&patch).await
     }
 
     /// `plugins.start|stop|restart` with additive `soul_id`.

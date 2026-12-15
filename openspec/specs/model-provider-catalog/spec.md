@@ -80,3 +80,17 @@ The `generate_content_api` dialect SHALL send `POST {base}/models/{model}:genera
 #### Scenario: Gemini errors scrub secrets and classify HTTP status
 - **WHEN** the Gemini endpoint returns HTTP 401/403, 429, or 5xx (including array-wrapped JSON error bodies)
 - **THEN** the returned failure carries the matching `ProviderFailureClass` (`Authentication`, `RateLimit`, or `Server`) and contains zero unredacted API key bytes
+
+### Requirement: Provider enable/managed state and empty-cache auto-discovery
+Providers SHALL expose `enabled`, `managed`, and `display_name` plus `POST /api/providers/{id}/toggle`; mutations (`PUT`, `DELETE`, `secret`, `toggle`) on `managed = true` providers SHALL fail with `403 { code: "provider_managed" }`. When `GET /api/providers` or `GET /api/models` sees an enabled/configured/current provider with `fetched_at_ms == 0` and empty models, Gateway SHALL run a `2000 ms` bounded `models_discover(id, true)` refresh (continuing in background on timeout).
+
+#### Scenario: Managed provider is locked and empty cache auto-discovers
+- **WHEN** a client toggles or deletes a `managed = true` provider, and lists an enabled provider with `fetched_at_ms == 0`
+- **THEN** the managed mutation returns `403 provider_managed` and `GET /api/providers` performs bounded auto-discovery instead of returning stale `0` models
+
+### Requirement: Per-model selector visibility and default reasoning effort preferences
+`[models.preferences."<provider>/<model_id>"]` SHALL persist `enabled_in_selector` and `default_effort` via `GET` and `PUT /api/models/preferences`, and Gateway SHALL merge those preferences onto entries returned by `GET /api/models`.
+
+#### Scenario: Model preferences persist and enrich model listings
+- **WHEN** a client updates `PUT /api/models/preferences` for `"ollama/alpha"` (`enabled_in_selector: false`, `default_effort: "high"`)
+- **THEN** `GET /api/models/preferences` and `GET /api/models` return the persisted visibility and default effort fields

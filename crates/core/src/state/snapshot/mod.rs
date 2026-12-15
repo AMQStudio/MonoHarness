@@ -74,6 +74,8 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoreState, EventFormatError> {
         terminal_receipts: core_maps.terminal_receipts,
         unconsumed_inputs: core_maps.unconsumed_inputs,
         soul_actor_id: core_maps.soul_actor_id,
+        soul_timezone: "UTC".to_owned(),
+        local_cron_mapper: None,
         place_presence: core_maps.place_presence,
         actor_exchanges: core_maps.actor_exchanges,
         place_history: core_maps.place_history,

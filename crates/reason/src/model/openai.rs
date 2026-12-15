@@ -21,6 +21,36 @@ use crate::model::{
 use crate::parse::{strict_classification_verdict_schema, strict_thought_batch_schema};
 use crate::secrets::{SecretString, redact_secrets};
 
+/// Default per-chunk / TTFB idle timeout for SSE streaming responses (45s).
+pub const DEFAULT_STREAM_IDLE_TIMEOUT_MS: u64 = 45_000;
+/// Maximum total duration cap for an actively streaming model call (10m).
+pub const MAX_STREAM_TOTAL_CAP_MS: u64 = 600_000;
+
+struct DeadlineReader<R> {
+    inner: R,
+    deadline: Instant,
+}
+
+impl<R: std::io::Read> std::io::Read for DeadlineReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if Instant::now() >= self.deadline {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "streaming total timeout cap exhausted",
+            ));
+        }
+        self.inner.read(buf)
+    }
+}
+
+fn io_error_is_timeout(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::TimedOut
+        || err
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<reqwest::Error>())
+            .is_some_and(reqwest::Error::is_timeout)
+}
+
 /// Reasoning effort level sent as `reasoning_effort` on OpenAI-compatible requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -277,6 +307,8 @@ pub struct OpenAiModelConfig {
     pub endpoint_url: String,
     pub api_key: Option<SecretString>,
     pub default_timeout_ms: u64,
+    /// Per-chunk / idle read timeout for SSE streaming responses (defaults to 45s).
+    pub stream_idle_timeout_ms: u64,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub extra_headers: Vec<(String, ExtraHeaderValue)>,
     pub usage_paths: UsageFieldPaths,
@@ -300,6 +332,7 @@ impl fmt::Debug for OpenAiModelConfig {
             .field("endpoint_url", &self.endpoint_url)
             .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
             .field("default_timeout_ms", &self.default_timeout_ms)
+            .field("stream_idle_timeout_ms", &self.stream_idle_timeout_ms)
             .field("reasoning_effort", &self.reasoning_effort)
             .field("extra_header_names", &header_names)
             .field("usage_paths", &self.usage_paths)
@@ -320,7 +353,8 @@ impl OpenAiModelConfig {
         Self {
             endpoint_url: endpoint_url.into(),
             api_key,
-            default_timeout_ms: 30_000,
+            default_timeout_ms: 120_000,
+            stream_idle_timeout_ms: DEFAULT_STREAM_IDLE_TIMEOUT_MS,
             reasoning_effort: None,
             extra_headers: Vec::new(),
             usage_paths: UsageFieldPaths::default(),
@@ -403,6 +437,7 @@ impl OpenAiTelemetrySnapshot {
 pub struct OpenAiModelProvider {
     config: OpenAiModelConfig,
     client: Client,
+    stream_client: Client,
     parsed_headers: HeaderMap,
     conversation_headers: Vec<HeaderName>,
     header_secrets: Vec<SecretString>,
@@ -455,6 +490,8 @@ impl OpenAiModelProvider {
         }
         let mut builder =
             Client::builder().timeout(Duration::from_millis(config.default_timeout_ms.max(1)));
+        let mut stream_builder =
+            Client::builder().timeout(Duration::from_millis(config.stream_idle_timeout_ms.max(1)));
         if let Some(ua) = config
             .user_agent
             .as_deref()
@@ -462,13 +499,18 @@ impl OpenAiModelProvider {
             .filter(|s| !s.is_empty())
         {
             builder = builder.user_agent(ua);
+            stream_builder = stream_builder.user_agent(ua);
         }
         let client = builder
             .build()
             .map_err(|err| format!("failed to build HTTP client: {err}"))?;
+        let stream_client = stream_builder
+            .build()
+            .map_err(|err| format!("failed to build streaming HTTP client: {err}"))?;
         Ok(Self {
             config,
             client,
+            stream_client,
             parsed_headers,
             conversation_headers,
             header_secrets,
@@ -719,7 +761,19 @@ impl OpenAiModelProvider {
             );
         }
 
-        let mut retry = RetryBudget::new(start, timeout_ms, self.config.max_retries);
+        let is_streaming = stream.is_some();
+        let use_idle_stream_client =
+            is_streaming && (timeout_ms >= 5_000 || self.config.stream_idle_timeout_ms < 5_000);
+        let budget_ms = if use_idle_stream_client {
+            timeout_ms
+                .saturating_mul(3)
+                .clamp(timeout_ms, MAX_STREAM_TOTAL_CAP_MS)
+        } else {
+            timeout_ms
+        };
+        let stream_deadline = start + Duration::from_millis(budget_ms);
+
+        let mut retry = RetryBudget::new(start, budget_ms, self.config.max_retries);
         let conv_header_val = request
             .conversation_id
             .as_deref()
@@ -755,12 +809,18 @@ impl OpenAiModelProvider {
                 };
                 headers.insert(h_name, h_val);
             }
-            let mut req = self
-                .client
-                .post(&self.config.endpoint_url)
-                .timeout(remaining)
-                .headers(headers)
-                .json(&payload);
+            let mut req = if use_idle_stream_client {
+                self.stream_client
+                    .post(&self.config.endpoint_url)
+                    .headers(headers)
+                    .json(&payload)
+            } else {
+                self.client
+                    .post(&self.config.endpoint_url)
+                    .timeout(remaining)
+                    .headers(headers)
+                    .json(&payload)
+            };
             if let Some(key) = &self.config.api_key {
                 let clean = key.expose().trim();
                 if !clean.is_empty() {
@@ -806,22 +866,22 @@ impl OpenAiModelProvider {
                     let body_result: Result<String, (bool, String)> = match stream.as_deref_mut() {
                         Some(sink) if status.is_success() && is_event_stream => {
                             let mut folder = match reasoning.as_deref_mut() {
-                                Some(rsink) => {
-                                    crate::model::sse::ChatStreamFolder::with_reasoning(
-                                        sink,
-                                        Some(rsink),
-                                    )
-                                }
+                                Some(rsink) => crate::model::sse::ChatStreamFolder::with_reasoning(
+                                    sink,
+                                    Some(rsink),
+                                ),
                                 None => crate::model::sse::ChatStreamFolder::new(sink),
                             };
-                            let read = crate::model::sse::read_sse(resp, |d| folder.feed(d));
+                            let reader = DeadlineReader {
+                                inner: resp,
+                                deadline: stream_deadline,
+                            };
+                            let read = crate::model::sse::read_sse(reader, |d| folder.feed(d));
                             let folded = folder.finish();
                             emitted_text = folded.emitted_text;
                             match read {
                                 Ok(()) => Ok(folded.envelope.to_string()),
-                                Err(e) => {
-                                    Err((e.kind() == std::io::ErrorKind::TimedOut, e.to_string()))
-                                }
+                                Err(e) => Err((io_error_is_timeout(&e), e.to_string())),
                             }
                         }
                         _ => resp.text().map_err(|e| (e.is_timeout(), e.to_string())),
@@ -1579,5 +1639,117 @@ mod tests {
                 ReasoningEffort::High
             ]
         );
+    }
+
+    #[test]
+    fn streaming_uses_idle_read_timeout_and_survives_past_single_window() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+
+        // Server sends 4 SSE chunks spaced 120ms apart (total ~480ms > 300ms timeout_ms),
+        // each chunk well under 300ms stream_idle_timeout_ms and total under 900ms cap.
+        let srv = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(headers.as_bytes());
+                let _ = stream.flush();
+
+                let c1 = format!(
+                    "data: {}\n\n",
+                    json!({"id":"1","choices":[{"delta":{"content":"{\"protocol_version\":{"}}]})
+                );
+                let c2 = format!(
+                    "data: {}\n\n",
+                    json!({"id":"1","choices":[{"delta":{"content":"\"major\":1,\"minor\":0},"}}]})
+                );
+                let c3 = format!(
+                    "data: {}\n\n",
+                    json!({"id":"1","choices":[{"delta":{"content":"\"acts\":[]"}}]})
+                );
+                let c4 = format!(
+                    "data: {}\n\ndata: [DONE]\n\n",
+                    json!({"id":"1","choices":[{"delta":{"content":"}"},"finish_reason":"stop"}]})
+                );
+                for chunk in [c1, c2, c3, c4] {
+                    thread::sleep(Duration::from_millis(120));
+                    let frame = format!("{:x}\r\n{}\r\n", chunk.len(), chunk);
+                    let _ = stream.write_all(frame.as_bytes());
+                    let _ = stream.flush();
+                }
+                let _ = stream.write_all(b"0\r\n\r\n");
+                let _ = stream.flush();
+            }
+        });
+
+        let mut cfg = OpenAiModelConfig::new(format!("http://{addr}/v1/chat/completions"), None);
+        cfg.stream_idle_timeout_ms = 300;
+        let provider = OpenAiModelProvider::new(cfg).expect("provider");
+        let mut req = ModelRequest::text(
+            EventId::new(100),
+            ModelPurpose::Reason,
+            "test-model",
+            "sys",
+            "usr",
+        );
+        req.timeout_ms = 300;
+        let mut seen = String::new();
+        let res = provider.invoke_streaming(&req, &mut |delta| seen.push_str(delta));
+        assert!(
+            res.is_ok(),
+            "active stream should survive past 300ms total: {res:?}"
+        );
+        assert!(!seen.is_empty(), "expected streamed delta chunks");
+        let _ = srv.join();
+    }
+
+    #[test]
+    fn streaming_times_out_when_idle_between_chunks_exceeds_idle_limit() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+
+        let srv = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(headers.as_bytes());
+                let first =
+                    "data: {\"id\":\"1\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n";
+                let frame = format!("{:x}\r\n{}\r\n", first.len(), first);
+                let _ = stream.write_all(frame.as_bytes());
+                let _ = stream.flush();
+                // Stall longer than stream_idle_timeout_ms (200ms).
+                thread::sleep(Duration::from_millis(500));
+            }
+        });
+
+        let mut cfg = OpenAiModelConfig::new(format!("http://{addr}/v1/chat/completions"), None);
+        cfg.stream_idle_timeout_ms = 200;
+        let provider = OpenAiModelProvider::new(cfg).expect("provider");
+        let mut req = ModelRequest::text(
+            EventId::new(101),
+            ModelPurpose::Reason,
+            "test-model",
+            "sys",
+            "usr",
+        );
+        req.timeout_ms = 300;
+        let err = provider
+            .invoke_streaming(&req, &mut |_delta| {})
+            .expect_err("stalled stream must fail with timeout");
+        assert_eq!(err.class, ProviderFailureClass::Timeout);
+        let _ = srv.join();
     }
 }

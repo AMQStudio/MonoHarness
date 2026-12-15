@@ -134,7 +134,13 @@ fn make_valve(with_rbac: bool, turn_taint: Taint) -> Valve {
     Valve::with_default_policies(cfg, snap).expect("default verified valve")
 }
 
-fn make_action(id: &str, cap: &str, actor: ActorId, taint: Taint, payload: serde_json::Value) -> Action {
+fn make_action(
+    id: &str,
+    cap: &str,
+    actor: ActorId,
+    taint: Taint,
+    payload: serde_json::Value,
+) -> Action {
     Action {
         protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
         action_id: ActionId::new(id),
@@ -365,7 +371,8 @@ fn tainted_owner_turn_is_quarantined_on_identity_changing_even_under_rbac_allow(
 }
 
 #[test]
-fn security_sensitive_concierge_mutations_always_hold_as_pending_approval_and_unlock_after_resolve() {
+fn security_sensitive_concierge_mutations_always_hold_as_pending_approval_and_unlock_after_resolve()
+{
     let mut valve = make_valve(true, Taint::Trusted);
     let cases = [
         (
@@ -422,13 +429,8 @@ fn security_sensitive_concierge_mutations_always_hold_as_pending_approval_and_un
         .cloned()
         .expect("pending act_valve_off");
     let now = valve.snapshot().t_now;
-    let sig = valve.sign_approval_resolution(
-        &target_id,
-        &pending.h_act,
-        pending.state_epoch,
-        true,
-        now,
-    );
+    let sig =
+        valve.sign_approval_resolution(&target_id, &pending.h_act, pending.state_epoch, true, now);
     valve
         .resolve_approval(&ApprovalResolveParams {
             headers: monoharness_protocol::Waist2Headers::new("oob-1"),
@@ -503,10 +505,22 @@ fn safe_owner_preferences_execute_smoothly_for_trusted_owner_with_or_without_rba
         let mut valve = make_valve(with_rbac, Taint::Trusted);
         for (idx, (cap, payload)) in [
             ("system.config_set", json!({"soul.language": "id"})),
-            ("system.config_set", json!({"soul": {"timezone": "Asia/Jakarta", "name": "Mono"}})),
-            ("system.config_set", json!({"patch": {"model.model": "gpt-5.4", "valve.quiet_hours": true}})),
-            ("system.plugin_manage", json!({"action": "status", "id": "telegram"})),
-            ("system.plugin_manage", json!({"action": "disable", "id": "telegram"})),
+            (
+                "system.config_set",
+                json!({"soul": {"timezone": "Asia/Jakarta", "name": "Mono"}}),
+            ),
+            (
+                "system.config_set",
+                json!({"patch": {"model.model": "gpt-5.4", "valve.quiet_hours": true}}),
+            ),
+            (
+                "system.plugin_manage",
+                json!({"action": "status", "id": "telegram"}),
+            ),
+            (
+                "system.plugin_manage",
+                json!({"action": "disable", "id": "telegram"}),
+            ),
         ]
         .into_iter()
         .enumerate()

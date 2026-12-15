@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-/** Ported from MonoSaaS hooks/use-copy-to-clipboard (no Next.js deps). */
+/** Clipboard copy helper with timed copied state (no external deps). */
 export function useCopyToClipboard(copiedDuration = 2000) {
   const [isCopied, setIsCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);

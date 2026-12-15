@@ -306,12 +306,10 @@ fn run_probe_forget(mode: FaultMode) -> Value {
     };
 
     // 1. In-memory C1-C7 hard_forget audit + post-erasure reopen/replay.
-    let mut h = match TckHarness::open(
-        CoreConfig {
-            seed: 77,
-            ..CoreConfig::default()
-        },
-    ) {
+    let mut h = match TckHarness::open(CoreConfig {
+        seed: 77,
+        ..CoreConfig::default()
+    }) {
         Ok(h) => h,
         Err(e) => return json!({ "ok": false, "error": e.to_string() }),
     };
@@ -405,12 +403,10 @@ fn run_probe_forget(mode: FaultMode) -> Value {
 }
 
 fn run_single_deterministic_trace(seed: u64) -> Result<(Vec<Vec<u8>>, bool), String> {
-    let mut h = TckHarness::open(
-        CoreConfig {
-            seed,
-            ..CoreConfig::default()
-        },
-    )
+    let mut h = TckHarness::open(CoreConfig {
+        seed,
+        ..CoreConfig::default()
+    })
     .map_err(|e| e.to_string())?;
     h.register_default_body("chat.speak", "blake3:tck0", 500)
         .map_err(|e| e.to_string())?;
@@ -454,12 +450,10 @@ fn run_probe_replay(mode: FaultMode) -> Value {
 }
 
 fn run_probe_soak(mode: FaultMode) -> Value {
-    let mut h = match TckHarness::open(
-        CoreConfig {
-            seed: 11,
-            ..CoreConfig::default()
-        },
-    ) {
+    let mut h = match TckHarness::open(CoreConfig {
+        seed: 11,
+        ..CoreConfig::default()
+    }) {
         Ok(h) => h,
         Err(e) => return json!({ "ok": false, "error": e.to_string() }),
     };
@@ -492,12 +486,10 @@ fn run_probe_soak(mode: FaultMode) -> Value {
 }
 
 fn run_probe_queue_order() -> Value {
-    let mut h = match TckHarness::open(
-        CoreConfig {
-            seed: 21,
-            ..CoreConfig::default()
-        },
-    ) {
+    let mut h = match TckHarness::open(CoreConfig {
+        seed: 21,
+        ..CoreConfig::default()
+    }) {
         Ok(h) => h,
         Err(e) => return json!({ "ok": false, "error": e.to_string() }),
     };
@@ -521,12 +513,10 @@ fn run_probe_queue_order() -> Value {
 }
 
 fn run_probe_preempt() -> Value {
-    let mut h = match TckHarness::open(
-        CoreConfig {
-            seed: 31,
-            ..CoreConfig::default()
-        },
-    ) {
+    let mut h = match TckHarness::open(CoreConfig {
+        seed: 31,
+        ..CoreConfig::default()
+    }) {
         Ok(h) => h,
         Err(e) => return json!({ "ok": false, "error": e.to_string() }),
     };
@@ -619,12 +609,10 @@ fn run_probe_crash_recovery() -> Value {
 }
 
 fn run_probe_pre_step5_scope() -> Value {
-    let mut h = match TckHarness::open(
-        CoreConfig {
-            seed: 65,
-            ..CoreConfig::default()
-        },
-    ) {
+    let mut h = match TckHarness::open(CoreConfig {
+        seed: 65,
+        ..CoreConfig::default()
+    }) {
         Ok(h) => h,
         Err(e) => return json!({ "ok": false, "error": e.to_string() }),
     };

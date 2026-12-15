@@ -8,7 +8,8 @@ use monoharness_protocol::{ActorId, Taint};
 pub const VERIFY_BEFORE_ABSTAIN_TAG: &str = "verify_before_abstain";
 
 /// Concise deterministic `Verify-Before-Abstain` rule (zero word lists or policy secrets).
-pub const VERIFY_BEFORE_ABSTAIN_RULE: &str = "blocks valid only from [TRUSTED_VALVE_SNAPSHOT] or trusted owner/receipt records";
+pub const VERIFY_BEFORE_ABSTAIN_RULE: &str =
+    "blocks valid only from [TRUSTED_VALVE_SNAPSHOT] or trusted owner/receipt records";
 
 /// Structural provenance frame separating authoritative Valve/owner state from low-trust data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -50,7 +51,8 @@ pub fn classify_segment_provenance(
             let is_owner_or_system = matches!(
                 seg.segment_kind,
                 TrustSegmentKind::System | TrustSegmentKind::Anchor
-            ) || owner_actor.is_some_and(|owner| seg.origin_actor.actor_id() == owner)
+            ) || owner_actor
+                .is_some_and(|owner| seg.origin_actor.actor_id() == owner)
                 || seg.segment_kind == TrustSegmentKind::Trusted;
             if is_owner_or_system {
                 ProvenanceFrame::OwnerMemory

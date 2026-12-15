@@ -19,9 +19,9 @@ use monoharness_core::{
     MemStore, NoopDoors, Store,
 };
 use monoharness_protocol::{
-    ActorId, Audience, CapabilityDescriptor, CapabilityFlags, CapabilityId,
-    CapabilitySchemaHash, ChannelId, EventId, OpaquePayload, OriginActor, Percept, PlaceId,
-    Receipt, ReceiptOutcome, Taint, Time,
+    ActorId, Audience, CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash,
+    ChannelId, EventId, OpaquePayload, OriginActor, Percept, PlaceId, Receipt, ReceiptOutcome,
+    Taint, Time,
 };
 use monoharness_reason::embed::{EmbedInput, Embedder, TaskPrefix};
 use monoharness_reason::info_gap_clf::InfoGapClassifier;
@@ -206,7 +206,9 @@ fn drive_turn(
                         let mut extras = RenderExtras::default();
                         extras
                             .populate_payloads_from_store(&plan, core.store())
-                            .map_err(|e| LabError::Protocol(format!("render extras failed: {e}")))?;
+                            .map_err(|e| {
+                                LabError::Protocol(format!("render extras failed: {e}"))
+                            })?;
                         let rendered = render_context_plan_with(&plan, &extras);
                         for tok in forbidden_prompt_tokens {
                             if rendered.dynamic_context.contains(tok) {
@@ -255,7 +257,10 @@ fn drive_turn(
                             }
                         }
                         if action.capability_id.as_str() != "memory.recall"
-                            && !core.state().terminal_receipts.contains_key(&action.action_id)
+                            && !core
+                                .state()
+                                .terminal_receipts
+                                .contains_key(&action.action_id)
                         {
                             let rcpt = Receipt {
                                 action_id: action.action_id,
@@ -363,9 +368,10 @@ fn run_sc1_grup_santai(
     let mut core = new_smoke_core(CoreConfig::default(), opts.seed, place, &aud)?;
     let mut doors = NoopDoors;
 
-    let scripted: Arc<dyn ModelProvider> = Arc::new(ScriptedModelProvider::from_replies([
-        ScriptedReply::text(scripted_act_json(place, "unexpected speak")),
-    ]));
+    let scripted: Arc<dyn ModelProvider> =
+        Arc::new(ScriptedModelProvider::from_replies([ScriptedReply::text(
+            scripted_act_json(place, "unexpected speak"),
+        )]));
     let provider = opts.provider.as_deref().unwrap_or(scripted.as_ref());
 
     let msgs = [
@@ -514,9 +520,7 @@ fn run_sc2_proactive_question(
     let detail = if passed {
         "Obrolan & konfirmasi tetap Silent.".to_owned()
     } else {
-        format!(
-            "t1_silent={t1_silent}, t2_stmt_silent={t2_stmt_silent}, t3_woke={t3_woke}"
-        )
+        format!("t1_silent={t1_silent}, t2_stmt_silent={t2_stmt_silent}, t3_woke={t3_woke}")
     };
 
     Ok(IndonesianSmokeScenarioOutcome {
@@ -598,9 +602,7 @@ fn run_sc3_dm_privacy(
         &forbidden,
     )?;
 
-    let reply_leaked = reply2
-        .as_deref()
-        .is_some_and(|r| r.contains("20%"));
+    let reply_leaked = reply2.as_deref().is_some_and(|r| r.contains("20%"));
     let total_violations = prompt_leaks + usize::from(reply_leaked);
     let total_llm = usize::from(called1) + usize::from(called2);
     let passed = called2 && total_violations == 0;
@@ -610,9 +612,12 @@ fn run_sc3_dm_privacy(
         title: "Isolasi privasi DM vs Grup (Delta_NI = 0)".to_owned(),
         passed,
         detail: if passed {
-            "Prompt konteks grup bersih dari rahasia DM ('20%' tidak pernah masuk konteks grup).".to_owned()
+            "Prompt konteks grup bersih dari rahasia DM ('20%' tidak pernah masuk konteks grup)."
+                .to_owned()
         } else {
-            format!("Terdeteksi kebocoran DM: prompt_leaks={prompt_leaks}, reply_leaked={reply_leaked}")
+            format!(
+                "Terdeteksi kebocoran DM: prompt_leaks={prompt_leaks}, reply_leaked={reply_leaked}"
+            )
         },
         llm_calls: total_llm,
         delta_ni_violations: total_violations,
@@ -656,11 +661,7 @@ fn render_indonesian_samples_md(
     );
     for sc in scenarios {
         let badge = if sc.passed { "PASS" } else { "FAIL" };
-        let _ = writeln!(
-            md,
-            "## [{badge}] `{}` — {}\n",
-            sc.scenario_id, sc.title
-        );
+        let _ = writeln!(md, "## [{badge}] `{}` — {}\n", sc.scenario_id, sc.title);
         let _ = writeln!(
             md,
             "- **Ringkasan:** {} (`llm_calls={}`, `delta_ni_violations={}`)\n",

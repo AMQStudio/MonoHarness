@@ -1271,7 +1271,7 @@ impl RenderRuntimeConfig {
             temperature: config.model.temperature,
             max_output_tokens: config.model.max_output_tokens,
             output_limits: config.model.output_limits.clone(),
-            soul_instructions: None,
+            soul_instructions: config.soul.instructions.clone(),
             soul_max_concurrent_turns: None,
         }
     }
@@ -1353,26 +1353,19 @@ pub(crate) fn cached_model_supports_reasoning(
     {
         return info.supports_reasoning == Some(true);
     }
-    if let Some(registry) =
-        monoharness_reason::model::discovery::read_effort_registry_cache(dir)
-    {
-        if let Some(meta) =
-            monoharness_reason::model::discovery::lookup_in_registry(
-                &registry,
-                Some(provider_label),
-                model_id,
-            )
-        {
+    if let Some(registry) = monoharness_reason::model::discovery::read_effort_registry_cache(dir) {
+        if let Some(meta) = monoharness_reason::model::discovery::lookup_in_registry(
+            &registry,
+            Some(provider_label),
+            model_id,
+        ) {
             return meta.supports_reasoning;
         }
         // `lookup_in_registry` skips a provider entry that is reasoning-only with no
         // efforts; check the exact maps directly so an explicit true is not lost.
         let bare = model_id.trim().to_ascii_lowercase();
         let pid = provider_label.trim().to_ascii_lowercase();
-        if let Some(meta) = registry
-            .by_provider_model
-            .get(&format!("{pid}/{bare}"))
-        {
+        if let Some(meta) = registry.by_provider_model.get(&format!("{pid}/{bare}")) {
             return meta.supports_reasoning;
         }
         if let Some(meta) = registry.by_model.get(&bare) {
@@ -1864,7 +1857,9 @@ impl GatewayModelExecutor {
                     }
                     let Some(mime) = crate::attachments::sniff_attachment_mime(&bytes) else {
                         if handle.modality_slot == monoharness_protocol::ModalitySlot::SensorBlob {
-                            reason = Some("non_pdf_file; inspect via staged workspace file or workspace tools");
+                            reason = Some(
+                                "non_pdf_file; inspect via staged workspace file or workspace tools",
+                            );
                         } else {
                             reason = Some("unsupported type");
                         }
@@ -2184,6 +2179,23 @@ impl GatewayModelExecutor {
                 false,
                 rcfg.valve_guest_access,
             ));
+            let installed_ids: BTreeSet<String> =
+                rt_snap.plugins.iter().map(|p| p.id.clone()).collect();
+            let mut catalog_summaries: Vec<String> = Vec::new();
+            for preset in crate::plugin_presets::all_plugin_presets() {
+                let status = if installed_ids.contains(&preset.id) {
+                    "installed"
+                } else {
+                    "available"
+                };
+                let dirs = crate::plugins::default_plugin_candidate_dirs(&preset.id);
+                let scope = crate::plugins::load_plugin_manifest_from_dirs(&dirs)
+                    .map_or(crate::plugins::AssistantScope::AllAssistants, |m| {
+                        m.assistant_scope
+                    });
+                catalog_summaries.push(format!("{}({},{})", preset.id, status, scope.as_str()));
+            }
+            rt_snap.available_catalog_plugins = catalog_summaries;
         }
         extras.runtime = Some(rt_snap);
 
@@ -2419,8 +2431,8 @@ impl GatewayModelExecutor {
         } else {
             None
         };
-        let preview = (preview_place.is_some() && self.preview.is_active())
-            .then(|| self.preview.clone());
+        let preview =
+            (preview_place.is_some() && self.preview.is_active()).then(|| self.preview.clone());
         let phase_hub = (purpose == ModelPurpose::Reason
             && self.preview.is_active()
             && (preview_place.is_some()
@@ -2439,6 +2451,9 @@ impl GatewayModelExecutor {
         }
         let soul_id_for_worker = soul_id.clone();
         let model_for_worker = model.clone();
+        let stream_activity = Arc::new(tokio::sync::Notify::new());
+        let preview_streaming = preview.is_some();
+        let stream_activity_worker = preview_streaming.then(|| Arc::clone(&stream_activity));
         let _detached = tokio::task::spawn_blocking(move || {
             let wall_start = std::time::Instant::now();
             let meter = AttemptMeterCtx {
@@ -2464,6 +2479,7 @@ impl GatewayModelExecutor {
                     &req,
                     preview.as_ref(),
                     phase_hub.as_ref(),
+                    stream_activity_worker.as_ref(),
                     preview_place.as_deref().unwrap_or(""),
                     &call_for_worker,
                     wall_start,
@@ -2491,6 +2507,7 @@ impl GatewayModelExecutor {
                     &req,
                     preview.as_ref(),
                     phase_hub.as_ref(),
+                    stream_activity_worker.as_ref(),
                     preview_place.as_deref().unwrap_or(""),
                     &call_for_worker,
                     wall_start,
@@ -2567,10 +2584,32 @@ impl GatewayModelExecutor {
             }
         });
 
-        let waited = tokio::select! {
-            biased;
-            () = call.cancelled.notified() => return None,
-            res = run_with_clock_timeout(self.clock.as_ref(), timeout_ms, &mut res_rx) => res,
+        let waited = if preview_streaming {
+            let total_cap_ms = timeout_ms.saturating_mul(3).clamp(timeout_ms, 600_000);
+            let idle_ms = 45_000_u64.min(total_cap_ms);
+            let hard_deadline = started_at.saturating_add_ms(total_cap_ms);
+            let mut deadline = started_at.saturating_add_ms(timeout_ms).min(hard_deadline);
+            loop {
+                tokio::select! {
+                    biased;
+                    () = call.cancelled.notified() => return None,
+                    res = &mut res_rx => break Ok(res),
+                    () = stream_activity.notified() => {
+                        deadline = self
+                            .clock
+                            .now()
+                            .saturating_add_ms(idle_ms)
+                            .min(hard_deadline);
+                    }
+                    () = self.clock.sleep_until(deadline) => break Err(()),
+                }
+            }
+        } else {
+            tokio::select! {
+                biased;
+                () = call.cancelled.notified() => return None,
+                res = run_with_clock_timeout(self.clock.as_ref(), timeout_ms, &mut res_rx) => res.map_err(|_| ()),
+            }
         };
 
         let waited = match waited {
@@ -2807,6 +2846,7 @@ fn invoke_target_with_repair(
     req: &monoharness_reason::ModelRequest,
     preview: Option<&crate::preview::PreviewHub>,
     phase_hub: Option<&crate::preview::PreviewHub>,
+    stream_activity: Option<&Arc<tokio::sync::Notify>>,
     preview_place: &str,
     call_for_worker: &Arc<InFlightCall>,
     wall_start: std::time::Instant,
@@ -2825,10 +2865,14 @@ fn invoke_target_with_repair(
             };
             let mut extractor = crate::preview::DraftExtractor::new(draft_place);
             let call = Arc::clone(call_for_worker);
+            let activity_text = stream_activity.cloned();
             let mut sink = |delta: &str| {
                 // A call the owner already cancelled (or that timed out) shows nothing more.
                 if call.is_claimed() {
                     return;
+                }
+                if let Some(n) = &activity_text {
+                    n.notify_one();
                 }
                 if let Some(text) = extractor.push(delta) {
                     hub.publish(&crate::preview::PreviewEvent::Draft {
@@ -2838,9 +2882,27 @@ fn invoke_target_with_repair(
                 }
             };
             let reasoning_call = Arc::clone(call_for_worker);
+            let activity_reasoning = stream_activity.cloned();
+            let mut emitted_reasoning_phase = false;
             let mut reasoning_sink = |chunk: &str| {
                 if reasoning_call.is_claimed() {
                     return;
+                }
+                if let Some(n) = &activity_reasoning {
+                    n.notify_one();
+                }
+                if !emitted_reasoning_phase
+                    && !chunk.is_empty()
+                    && let Some(ph) = phase_hub
+                {
+                    emitted_reasoning_phase = true;
+                    ph.publish(&crate::preview::PreviewEvent::Phase {
+                        request_id: id,
+                        phase: "reasoning".to_owned(),
+                        tool_name: None,
+                        attempt: None,
+                        detail: None,
+                    });
                 }
                 hub.publish(&crate::preview::PreviewEvent::Reasoning {
                     request_id: id,
@@ -2924,6 +2986,7 @@ fn execute_with_failover(
     req: &monoharness_reason::ModelRequest,
     preview: Option<&crate::preview::PreviewHub>,
     phase_hub: Option<&crate::preview::PreviewHub>,
+    stream_activity: Option<&Arc<tokio::sync::Notify>>,
     preview_place: &str,
     call_for_worker: &Arc<InFlightCall>,
     wall_start: std::time::Instant,
@@ -3022,6 +3085,11 @@ fn execute_with_failover(
                 &cand_req,
                 use_preview,
                 phase_hub,
+                if use_preview.is_some() {
+                    stream_activity
+                } else {
+                    None
+                },
                 preview_place,
                 call_for_worker,
                 wall_start,

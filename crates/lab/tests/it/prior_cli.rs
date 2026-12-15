@@ -2,7 +2,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-use monoharness_core::{CoreConfig, CoreState, LogSeq, MemStore, SnapshotCheckpoint, Store, blake3};
+use monoharness_core::{
+    CoreConfig, CoreState, LogSeq, MemStore, SnapshotCheckpoint, Store, blake3,
+};
 use monoharness_lab::{
     RunRecord, Scenario, ScenarioAnnotations, ScenarioSet, ScriptedEvent, ScriptedEventKind,
     TestBodySpec, load_scenarios_from_set, run_scenario,
@@ -191,7 +193,10 @@ fn lab_run_config_flag_updates_run_record_and_scenario_config_wins() {
         .unwrap();
     assert!(!out_bad.status.success());
     let stderr = String::from_utf8_lossy(&out_bad.stderr);
-    assert!(stderr.contains("missing_core_config.json"), "stderr={stderr}");
+    assert!(
+        stderr.contains("missing_core_config.json"),
+        "stderr={stderr}"
+    );
 }
 
 #[test]
@@ -345,4 +350,3 @@ fn unchanged_dev_scenario_passes_with_and_without_open_config_loaded_event() {
         assert_eq!(with_cfg.events.len(), without_cfg.events.len() + 1);
     }
 }
-

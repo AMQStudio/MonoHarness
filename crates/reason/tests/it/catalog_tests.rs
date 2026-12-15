@@ -11,8 +11,16 @@ fn catalog_lists_every_provider_with_dialect_and_base_url() {
     let oa = Dialect::OpenAiChat;
     let expected = [
         ("openai", oa, "https://api.openai.com/v1"),
-        ("anthropic", Dialect::MessagesApi, "https://api.anthropic.com/v1"),
-        ("gemini", Dialect::GenerateContentApi, "https://generativelanguage.googleapis.com/v1beta"),
+        (
+            "anthropic",
+            Dialect::MessagesApi,
+            "https://api.anthropic.com/v1",
+        ),
+        (
+            "gemini",
+            Dialect::GenerateContentApi,
+            "https://generativelanguage.googleapis.com/v1beta",
+        ),
         ("openrouter", oa, "https://openrouter.ai/api/v1"),
         ("groq", oa, "https://api.groq.com/openai/v1"),
         ("mistral", oa, "https://api.mistral.ai/v1"),
@@ -26,12 +34,24 @@ fn catalog_lists_every_provider_with_dialect_and_base_url() {
         ("moonshot", oa, "https://api.moonshot.ai/v1"),
         ("zai", oa, "https://api.z.ai/api/paas/v4"),
         ("minimax", oa, "https://api.minimax.io/v1"),
-        ("dashscope", oa, "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"),
+        (
+            "dashscope",
+            oa,
+            "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+        ),
         ("huggingface", oa, "https://router.huggingface.co/v1"),
         ("sambanova", oa, "https://api.sambanova.ai/v1"),
         ("novita", oa, "https://api.novita.ai/v3/openai"),
-        ("opencode-go", oa, "https://opencode.ai/inference/go/openai/v1"),
-        ("opencode-zen", oa, "https://opencode.ai/inference/openai/v1"),
+        (
+            "opencode-go",
+            oa,
+            "https://opencode.ai/inference/go/openai/v1",
+        ),
+        (
+            "opencode-zen",
+            oa,
+            "https://opencode.ai/inference/openai/v1",
+        ),
         ("ollama", oa, "http://127.0.0.1:11434/v1"),
         ("lm-studio", oa, "http://127.0.0.1:1234/v1"),
         ("llama-cpp", oa, "http://127.0.0.1:8080/v1"),
@@ -56,7 +76,10 @@ fn keyless_entries_env_names_and_data_driven_constants() {
     let a = catalog::find("anthropic").unwrap();
     assert_eq!(a.discovery, DiscoveryMode::ModelsListHeaderKey);
     assert_eq!(a.key_header.as_deref(), Some("x-api-key"));
-    assert_eq!(a.extra_headers.get("anthropic-version").map(String::as_str), Some("2023-06-01"));
+    assert_eq!(
+        a.extra_headers.get("anthropic-version").map(String::as_str),
+        Some("2023-06-01")
+    );
     assert!(catalog::find("nope").is_none());
 }
 
@@ -84,8 +107,7 @@ fn endpoint_derivation_and_override() {
 #[test]
 fn models_dev_registry_auto_discovers_exact_and_consensus_efforts() {
     use monoharness_reason::{
-        ReasoningEffort, lookup_in_registry, parse_models_dev_registry,
-        supported_efforts_for_model,
+        ReasoningEffort, lookup_in_registry, parse_models_dev_registry, supported_efforts_for_model,
     };
 
     let sample = r#"{
@@ -138,15 +160,18 @@ fn models_dev_registry_auto_discovers_exact_and_consensus_efforts() {
     );
 
     // Exact provider match for off + high only (no medium/xhigh/max!).
-    let gemma = lookup_in_registry(&reg, Some("powerspring"), "gemma-4-26b-a4b")
-        .expect("gemma exact");
+    let gemma =
+        lookup_in_registry(&reg, Some("powerspring"), "gemma-4-26b-a4b").expect("gemma exact");
     assert_eq!(
         supported_efforts_for_model(Some(&gemma.efforts), Some(gemma.supports_reasoning)),
         vec![ReasoningEffort::Off, ReasoningEffort::High]
     );
 
     // Non-reasoning model resolves empty list!
-    let plain = lookup_in_registry(&reg, Some("provider_a"), "plain-chat-model")
-        .expect("plain model");
-    assert!(supported_efforts_for_model(Some(&plain.efforts), Some(plain.supports_reasoning)).is_empty());
+    let plain =
+        lookup_in_registry(&reg, Some("provider_a"), "plain-chat-model").expect("plain model");
+    assert!(
+        supported_efforts_for_model(Some(&plain.efforts), Some(plain.supports_reasoning))
+            .is_empty()
+    );
 }

@@ -359,7 +359,9 @@ fn visiblescope_pre_step5_zero_private_title_count_or_use_leakage() {
                     salience.to_bits(),
                     threshold.to_bits(),
                     probability.to_bits(),
-                    trace.as_ref().map(|t| (t.draw.to_bits(), t.probability.to_bits())),
+                    trace
+                        .as_ref()
+                        .map(|t| (t.draw.to_bits(), t.probability.to_bits())),
                 )),
                 _ => None,
             })
@@ -1404,4 +1406,3 @@ fn r40_core_open_and_filtered_vector_index_scale_slos() {
     }
     assert!(misses.is_empty(), "R-40 vector SLO misses: {misses:?}");
 }
-

@@ -1,0 +1,515 @@
+import {
+  Check, ChevronRight, Download, Eye, FileText, Folder, FolderPlus,
+  Loader2, Pencil, RefreshCw, Trash2, Upload, X,
+} from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { DICTS } from "../i18n";
+import type { WorkspaceFileEntry } from "../api/types";
+import { useStore } from "../store";
+import { useMonoApi } from "./MonoClientProvider";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
+import { cn, focusRing, formatBytes, MAX_ATTACHMENT_BYTES } from "@/lib/utils";
+
+function useT() {
+  return DICTS[useStore((s) => s.resolvedLocale)];
+}
+
+async function fileToBase64(file: File): Promise<string> {
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8Array(b64: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function base64ToUtf8(b64: string): string {
+  const bytes = base64ToUint8Array(b64);
+  return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+}
+
+function isTextPreviewMime(mime: string, name: string): boolean {
+  const lower = mime.toLowerCase();
+  if (lower.startsWith("text/") || lower === "application/json" || lower === "application/xml" || lower === "application/javascript") {
+    return true;
+  }
+  const ext = name.split(".").pop()?.toLowerCase() ?? "";
+  return new Set(["md", "txt", "json", "yaml", "yml", "toml", "csv", "xml", "html", "htm", "css", "js", "jsx", "ts", "tsx", "py", "rs", "sh", "sql", "go", "svg"]).has(ext);
+}
+
+function isImageMime(mime: string, name: string): boolean {
+  const lower = mime.toLowerCase();
+  if (lower.startsWith("image/")) return true;
+  const ext = name.split(".").pop()?.toLowerCase() ?? "";
+  return new Set(["png", "jpg", "jpeg", "gif", "webp", "svg"]).has(ext);
+}
+
+export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: string }) {
+  const t = useT();
+  const api = useMonoApi();
+  const activeSoulId = useStore((s) => s.activeSoulId);
+  const setSettings = useStore((s) => s.setSettings);
+  const toast = useStore((s) => s.toast);
+
+  const [currentDir, setCurrentDir] = useState("");
+  const [entries, setEntries] = useState<WorkspaceFileEntry[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [folderDraft, setFolderDraft] = useState("");
+  const [renamingPath, setRenamingPath] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [dragActive, setDragActive] = useState(false);
+  const [previewFile, setPreviewFile] = useState<{ path: string; name: string; mime: string; contentBase64: string } | null>(null);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const dragDepthRef = useRef(0);
+
+  const loadDir = useCallback(
+    async (dirPath: string) => {
+      setLoading(true);
+      setUnavailable(false);
+      try {
+        const res = await api.workspaceListDir(dirPath, activeSoulId ?? undefined, workspacePluginId);
+        setEntries(res.entries);
+        setCurrentDir(res.path);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (/unavailable|not_found|not_routed|404|503/i.test(msg)) {
+          setUnavailable(true);
+          setEntries([]);
+        } else {
+          toast("err", msg);
+        }
+      } finally {
+        setLoading(false);
+      }
+    },
+    [api, activeSoulId, workspacePluginId, toast],
+  );
+
+  useEffect(() => {
+    void loadDir(currentDir);
+  }, [loadDir, currentDir]);
+
+  async function uploadFiles(files: FileList | File[] | null) {
+    if (!files) return;
+    const list = Array.from(files);
+    if (list.length === 0) return;
+    for (const file of list) {
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        toast("err", t.fileTooLarge);
+        continue;
+      }
+      try {
+        const b64 = await fileToBase64(file);
+        const dest = currentDir ? `${currentDir}/${file.name}` : file.name;
+        await api.workspaceWriteBinary(dest, b64, activeSoulId ?? undefined, workspacePluginId);
+      } catch (e) {
+        toast("err", e instanceof Error ? e.message : t.uploadFailed);
+      }
+    }
+    toast("ok", t.saved);
+    await loadDir(currentDir);
+  }
+
+  async function handleCreateFolder() {
+    const clean = folderDraft.trim().replace(/^\/+|\/+$/g, "");
+    if (!clean) return;
+    try {
+      const dest = currentDir ? `${currentDir}/${clean}` : clean;
+      await api.workspaceMkdir(dest, activeSoulId ?? undefined, workspacePluginId);
+      setFolderDraft("");
+      setCreatingFolder(false);
+      await loadDir(currentDir);
+    } catch (e) {
+      toast("err", e instanceof Error ? e.message : t.errorGeneric);
+    }
+  }
+
+  async function handleRename(oldPath: string) {
+    const nextName = renameDraft.trim();
+    if (!nextName) return;
+    const parent = oldPath.includes("/") ? oldPath.slice(0, oldPath.lastIndexOf("/")) : "";
+    const toPath = parent ? `${parent}/${nextName}` : nextName;
+    if (toPath === oldPath) {
+      setRenamingPath(null);
+      return;
+    }
+    try {
+      await api.workspaceRename(oldPath, toPath, false, activeSoulId ?? undefined, workspacePluginId);
+      setRenamingPath(null);
+      if (previewFile?.path === oldPath) setPreviewFile(null);
+      await loadDir(currentDir);
+    } catch (e) {
+      toast("err", e instanceof Error ? e.message : t.errorGeneric);
+    }
+  }
+
+  async function handleDelete(entry: WorkspaceFileEntry) {
+    try {
+      await api.workspaceDelete(entry.path, true, activeSoulId ?? undefined, workspacePluginId);
+      if (previewFile?.path === entry.path) setPreviewFile(null);
+      await loadDir(currentDir);
+    } catch (e) {
+      toast("err", e instanceof Error ? e.message : t.errorGeneric);
+    }
+  }
+
+  async function handleDownload(entry: WorkspaceFileEntry) {
+    try {
+      const data = await api.workspaceReadBinary(entry.path, activeSoulId ?? undefined, workspacePluginId);
+      const bytes = base64ToUint8Array(data.content_base64);
+      const blob = new Blob([bytes], { type: data.mime || "application/octet-stream" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = entry.name;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      toast("err", e instanceof Error ? e.message : t.errorGeneric);
+    }
+  }
+
+  async function handlePreview(entry: WorkspaceFileEntry) {
+    try {
+      const data = await api.workspaceReadBinary(entry.path, activeSoulId ?? undefined, workspacePluginId);
+      setPreviewFile({
+        path: entry.path,
+        name: entry.name,
+        mime: data.mime || entry.mime || "application/octet-stream",
+        contentBase64: data.content_base64,
+      });
+    } catch (e) {
+      toast("err", e instanceof Error ? e.message : t.errorGeneric);
+    }
+  }
+
+  if (unavailable) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center p-6 text-center" data-testid="workspace-files-unavailable">
+        <Folder className="size-8 text-mutedfg" aria-hidden="true" />
+        <p className="mt-3 max-w-xs text-sm text-fg2">{t.workspacePluginDisconnected}</p>
+        <Button size="sm" variant="outline" className="mt-4" onClick={() => setSettings(true, "global", "plugins")}>
+          {t.openPluginSettings}
+        </Button>
+      </div>
+    );
+  }
+
+  const breadcrumbs = currentDir ? currentDir.split("/").filter(Boolean) : [];
+
+  if (previewFile) {
+    const isSvg = previewFile.mime.includes("svg") || previewFile.name.toLowerCase().endsWith(".svg");
+    const isHtml = previewFile.mime.includes("html") || /\.(html|htm)$/i.test(previewFile.name);
+    const isMd = previewFile.mime.includes("markdown") || /\.md$/i.test(previewFile.name);
+    const isImg = !isSvg && isImageMime(previewFile.mime, previewFile.name);
+    const isText = isTextPreviewMime(previewFile.mime, previewFile.name);
+    const textContent = isText ? base64ToUtf8(previewFile.contentBase64) : "";
+
+    return (
+      <div className="flex min-h-0 flex-1 flex-col" data-testid="workspace-file-preview">
+        <div className="flex items-center gap-2 border-b border-border px-3 py-2">
+          <Button variant="ghost" size="xs" onClick={() => setPreviewFile(null)} aria-label={t.close}>
+            ←
+          </Button>
+          <span className="min-w-0 flex-1 truncate font-mono text-xs font-semibold text-fg" title={previewFile.path}>
+            {previewFile.path}
+          </span>
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() =>
+              void handleDownload({
+                name: previewFile.name,
+                path: previewFile.path,
+                kind: "file",
+                mime: previewFile.mime,
+              })
+            }
+          >
+            <Download className="size-3.5" aria-hidden="true" />
+            {t.download}
+          </Button>
+        </div>
+        <div className="thin-scroll min-h-0 flex-1 overflow-y-auto">
+          {isHtml || isSvg ? (
+            <iframe
+              title={previewFile.name}
+              sandbox="allow-scripts"
+              referrerPolicy="no-referrer"
+              srcDoc={textContent}
+              className="h-full min-h-[50vh] w-full bg-white"
+            />
+          ) : isMd ? (
+            <div className="md artifact-md mx-auto w-full max-w-[720px] px-5 py-4">
+              <ReactMarkdown remarkPlugins={[remarkGfm]}>{textContent}</ReactMarkdown>
+            </div>
+          ) : isImg ? (
+            <div className="flex items-center justify-center p-4">
+              <img
+                src={`data:${previewFile.mime};base64,${previewFile.contentBase64}`}
+                alt={previewFile.name}
+                className="max-h-[65vh] max-w-full rounded-lg border border-border object-contain"
+              />
+            </div>
+          ) : isText ? (
+            <pre className="p-4 font-mono text-[13px] leading-relaxed text-fg whitespace-pre-wrap break-words">
+              {textContent}
+            </pre>
+          ) : (
+            <div className="p-6 text-center text-sm text-fg2">
+              <p>{t.previewNotSupported}</p>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-testid="workspace-files-pane"
+      className={cn(
+        "flex min-h-0 flex-1 flex-col transition-[border-color,opacity] duration-150 ease-out",
+        dragActive && "ring-2 ring-inset ring-accent",
+      )}
+      onDragEnter={(e) => {
+        if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
+        dragDepthRef.current += 1;
+        setDragActive(true);
+      }}
+      onDragOver={(e) => {
+        if (!Array.from(e.dataTransfer?.types ?? []).includes("Files") && (e.dataTransfer?.files?.length ?? 0) === 0) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+        setDragActive(true);
+      }}
+      onDragLeave={() => {
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) {
+          setDragActive(false);
+        }
+      }}
+      onDrop={(e) => {
+        const files = e.dataTransfer?.files;
+        dragDepthRef.current = 0;
+        setDragActive(false);
+        if (files && files.length > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          void uploadFiles(files);
+        }
+      }}
+    >
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-border px-3 py-2">
+        <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 flex-wrap items-center gap-1 text-xs">
+          <button
+            type="button"
+            onClick={() => setCurrentDir("")}
+            className={cn(
+              "rounded px-1.5 py-0.5 font-medium hover:bg-surface2",
+              !currentDir ? "text-fg" : "text-mutedfg",
+              focusRing,
+            )}
+          >
+            {t.filesBreadcrumbRoot}
+          </button>
+          {breadcrumbs.map((part, idx) => {
+            const pathUpTo = breadcrumbs.slice(0, idx + 1).join("/");
+            const isLast = idx === breadcrumbs.length - 1;
+            return (
+              <span key={pathUpTo} className="inline-flex items-center gap-1">
+                <ChevronRight className="size-3 text-mutedfg" aria-hidden="true" />
+                <button
+                  type="button"
+                  onClick={() => setCurrentDir(pathUpTo)}
+                  className={cn(
+                    "max-w-28 truncate rounded px-1.5 py-0.5 font-mono text-[11px] hover:bg-surface2",
+                    isLast ? "font-semibold text-fg" : "text-mutedfg",
+                    focusRing,
+                  )}
+                >
+                  {part}
+                </button>
+              </span>
+            );
+          })}
+        </nav>
+
+        <input
+          ref={uploadInputRef}
+          type="file"
+          multiple
+          className="hidden"
+          aria-label={t.uploadFiles}
+          data-testid="workspace-upload-input"
+          onChange={(e) => {
+            void uploadFiles(e.target.files);
+            e.target.value = "";
+          }}
+        />
+        <Button size="xs" variant="outline" onClick={() => uploadInputRef.current?.click()}>
+          <Upload className="size-3" aria-hidden="true" />
+          {t.uploadFiles}
+        </Button>
+        <Button size="xs" variant="outline" onClick={() => setCreatingFolder((v) => !v)}>
+          <FolderPlus className="size-3" aria-hidden="true" />
+          {t.newFolder}
+        </Button>
+        <Button size="icon-sm" variant="ghost" aria-label={t.refresh} title={t.refresh} onClick={() => void loadDir(currentDir)}>
+          <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
+        </Button>
+      </div>
+
+      {creatingFolder ? (
+        <form
+          className="flex items-center gap-1.5 border-b border-border bg-surface2/40 px-3 py-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleCreateFolder();
+          }}
+        >
+          <Input
+            autoFocus
+            value={folderDraft}
+            onChange={(e) => setFolderDraft(e.target.value)}
+            placeholder={t.newFolderPlaceholder}
+            aria-label={t.newFolder}
+            className="h-7 flex-1 font-mono text-xs"
+          />
+          <Button type="submit" size="xs" disabled={!folderDraft.trim()}>{t.create}</Button>
+          <Button type="button" size="xs" variant="ghost" onClick={() => setCreatingFolder(false)}>{t.cancel}</Button>
+        </form>
+      ) : null}
+
+      <div className="thin-scroll min-h-0 flex-1 overflow-y-auto p-3">
+        {loading && entries.length === 0 ? (
+          <div className="flex items-center justify-center py-8 text-xs text-mutedfg">
+            <Loader2 className="mr-2 size-4 animate-spin" aria-hidden="true" />
+            {t.loading}
+          </div>
+        ) : entries.length === 0 ? (
+          <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-borderstrong bg-surface2/40 p-6 text-center">
+            <Folder className="size-7 text-mutedfg" aria-hidden="true" />
+            <p className="mt-2.5 max-w-xs text-xs leading-relaxed text-fg2">{t.emptyDirectory}</p>
+          </div>
+        ) : (
+          <ul className="space-y-1.5">
+            {entries.map((entry) => (
+              <li key={entry.path}>
+                {renamingPath === entry.path ? (
+                  <form
+                    className="flex items-center gap-1 rounded-xl border border-border bg-surface2/50 px-2.5 py-1.5"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleRename(entry.path);
+                    }}
+                  >
+                    <Input
+                      autoFocus
+                      value={renameDraft}
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      className="h-7 flex-1 font-mono text-xs"
+                      aria-label={t.renameFile}
+                    />
+                    <Button type="submit" size="icon-sm" variant="ghost" aria-label={t.save}><Check className="size-3.5" /></Button>
+                    <Button type="button" size="icon-sm" variant="ghost" aria-label={t.cancel} onClick={() => setRenamingPath(null)}><X className="size-3.5" /></Button>
+                  </form>
+                ) : (
+                  <div className="flex items-center gap-2 rounded-xl border border-border bg-surface2/35 px-2.5 py-2 transition-colors hover:border-borderstrong hover:bg-surface2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (entry.kind === "dir") setCurrentDir(entry.path);
+                        else void handlePreview(entry);
+                      }}
+                      className={cn("flex min-w-0 flex-1 items-center gap-2 text-left", focusRing)}
+                    >
+                      {entry.kind === "dir" ? (
+                        <Folder className="size-4 shrink-0 text-fg2" aria-hidden="true" />
+                      ) : (
+                        <FileText className="size-4 shrink-0 text-mutedfg" aria-hidden="true" />
+                      )}
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-mono text-xs font-medium text-fg">{entry.name}</span>
+                        <span className="block text-[10px] text-mutedfg">
+                          {entry.kind === "dir"
+                            ? "Folder"
+                            : `${entry.size_bytes != null ? formatBytes(entry.size_bytes) : ""}${entry.mime ? ` · ${entry.mime}` : ""}`}
+                        </span>
+                      </span>
+                    </button>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      {entry.kind === "file" ? (
+                        <>
+                          <Button
+                            type="button"
+                            size="icon-sm"
+                            variant="ghost"
+                            aria-label={`${t.preview}: ${entry.name}`}
+                            title={t.preview}
+                            onClick={() => void handlePreview(entry)}
+                          >
+                            <Eye className="size-3.5 text-mutedfg" />
+                          </Button>
+                          <Button
+                            type="button"
+                            size="icon-sm"
+                            variant="ghost"
+                            aria-label={`${t.download}: ${entry.name}`}
+                            title={t.download}
+                            onClick={() => void handleDownload(entry)}
+                          >
+                            <Download className="size-3.5 text-mutedfg" />
+                          </Button>
+                        </>
+                      ) : null}
+                      <Button
+                        type="button"
+                        size="icon-sm"
+                        variant="ghost"
+                        aria-label={`${t.renameFile}: ${entry.name}`}
+                        title={t.renameFile}
+                        onClick={() => {
+                          setRenamingPath(entry.path);
+                          setRenameDraft(entry.name);
+                        }}
+                      >
+                        <Pencil className="size-3.5 text-mutedfg" />
+                      </Button>
+                      <Button
+                        type="button"
+                        size="icon-sm"
+                        variant="ghost"
+                        aria-label={`${t.deleteFile}: ${entry.name}`}
+                        title={t.deleteFile}
+                        onClick={() => void handleDelete(entry)}
+                      >
+                        <Trash2 className="size-3.5 text-mutedfg hover:text-err" />
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
