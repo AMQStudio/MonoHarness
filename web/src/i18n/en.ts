@@ -37,6 +37,7 @@ export const en = {
   openAsArtifact: "Open as artifact",
   saveAsArtifact: "Save to artifacts",
   attach: "Attach files",
+  uploadFailed: "Upload failed",
   dropHint: "Drop files to attach, or paste images",
   placeholder: "Message Mono…",
   emptySubtitle: "Your personal assistant. Private, local, and ready.",

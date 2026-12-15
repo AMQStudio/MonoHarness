@@ -1503,10 +1503,58 @@ impl AttachmentCustodySeam for GatewayAttachmentBridge {
 
         let scope_id = percept.actor.as_str().to_owned();
 
+        // Web chat references uploaded custody handles only as literal
+        // `[attachment:<handle_id>]` markers in the turn text. Resolve markers that
+        // name a blob in this custody store into real percept attachments so the
+        // model/tool seam can resolve them; unknown ids stay untouched text.
+        let mut promoted_pairs: Vec<(String, String)> = Vec::new();
+        if let Ok(text) = std::str::from_utf8(percept.payload.as_bytes()) {
+            for marker_id in scan_attachment_marker_ids(text) {
+                if percept
+                    .attachments
+                    .iter()
+                    .any(|h| h.handle_id == marker_id)
+                {
+                    continue;
+                }
+                if marker_id.starts_with("blob://staged/") {
+                    if let Ok(promoted) = guard.promote_staged_blob(
+                        &marker_id,
+                        &scope_id,
+                        &percept.actor,
+                        None,
+                        ModalitySlot::SensorBlob,
+                        now,
+                    ) {
+                        promoted_pairs.push((marker_id.clone(), promoted.handle_id.clone()));
+                        percept.attachments.push(promoted);
+                    }
+                    continue;
+                }
+                // Permanent handles embed their custody scope (`att:<scope>:<hex>`).
+                // Only the percept actor's own scope and the web-upload scope are
+                // resolvable from chat text; anything else is left as plain text.
+                let Some(marker_scope) = marker_id
+                    .strip_prefix("att:")
+                    .and_then(|rest| rest.split_once(':'))
+                    .map(|(scope, _)| scope)
+                else {
+                    continue;
+                };
+                if marker_scope != scope_id && marker_scope != "web" {
+                    continue;
+                }
+                if let Ok(handle) = guard.handle_for_scope_id(marker_scope, &marker_id)
+                    && now <= handle.expires_at_ms
+                {
+                    percept.attachments.push(handle);
+                }
+            }
+        }
+
         // Promote any staged `blob://staged/...` handles into scope custody, and rewrite any
         // matching staged `blob_ref` occurrences in UTF-8 JSON payloads so downstream tools
         // (e.g. `pdf.index`) see the permanent handle resolvable via `blob/get`.
-        let mut promoted_pairs: Vec<(String, String)> = Vec::new();
         for handle in &mut percept.attachments {
             if handle.handle_id.starts_with("blob://staged/") {
                 let old_id = handle.handle_id.clone();
@@ -1581,6 +1629,29 @@ impl AttachmentCustodySeam for GatewayAttachmentBridge {
             .map(|_| ())
             .map_err(|e| SeamError::new("attachments", e.to_string()))
     }
+}
+
+/// Extracts handle ids from `[attachment:<id>]` markers in chat text (manual scan).
+fn scan_attachment_marker_ids(text: &str) -> Vec<String> {
+    const MARKER: &str = "[attachment:";
+    let mut ids = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(MARKER) {
+        let after = &rest[start + MARKER.len()..];
+        let Some(end) = after.find(']') else {
+            break;
+        };
+        let id = &after[..end];
+        if !id.is_empty()
+            && !id
+                .bytes()
+                .any(|b| matches!(b, b' ' | b'\n' | b'\r' | b'\t' | b'['))
+        {
+            ids.push(id.to_owned());
+        }
+        rest = &after[end + 1..];
+    }
+    ids
 }
 
 fn infer_modality_from_fmodal(slot_val: f32) -> ModalitySlot {
@@ -1916,6 +1987,62 @@ mod tests {
             store
                 .handle_for_scope_id("soul-b", &handle.handle_id)
                 .is_err()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn marker_for_custody_blob_becomes_percept_attachment_unknown_marker_untouched() {
+        let dir = std::env::temp_dir().join(format!("att-marker-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let now = Time::from_millis(1_700_000_000_000);
+        let store = AttachmentStore::open(
+            &dir,
+            AttachmentMasterKey::from_secret_str("test-master-key-material-0123"),
+        )
+        .expect("open store");
+        let store = Arc::new(Mutex::new(store));
+        let handle = {
+            let mut guard = store.lock_unpoisoned("attachment store lock");
+            guard
+                .ingest_inline_bytes(
+                    "web",
+                    &ActorId::new("per_owner"),
+                    None,
+                    ModalitySlot::SensorBlob,
+                    b"%PDF-1.7 fake bytes",
+                    now,
+                )
+                .expect("ingest web blob")
+        };
+        let mut bridge = GatewayAttachmentBridge::new(
+            Arc::clone(&store),
+            Arc::new(crate::clock::VirtualClock::new(now)),
+        );
+        let unknown = "att:web:00000000000000000000000000000000";
+        let text = format!(
+            "please read this\n[attachment:{}]\n[attachment:{}]",
+            handle.handle_id, unknown
+        );
+        let mut percept = Percept::minimal(
+            ActorId::new("per_owner"),
+            monoharness_protocol::PlaceId::new("web:chat"),
+            monoharness_protocol::Audience::new([
+                ActorId::new("per_owner"),
+                ActorId::new("soul"),
+            ]),
+            now,
+            OpaquePayload::from_bytes(text.as_bytes().to_vec()),
+        );
+        bridge
+            .ingest_percept_attachments(&BodyId::new("mod-test"), &mut percept)
+            .expect("seam ingest");
+        assert_eq!(percept.attachments.len(), 1);
+        assert_eq!(percept.attachments[0].handle_id, handle.handle_id);
+        let payload = String::from_utf8(percept.payload.as_bytes().to_vec()).expect("utf8");
+        assert!(
+            payload.contains(unknown),
+            "unknown marker stays as text: {payload}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -15,7 +15,7 @@ import type {
   StatusResponse, ThemeSetting, UiMessage,
 } from "./api/types";
 import { contributionVisibilityKey, type ContributionSurface } from "./api/types";
-import { detectLocale } from "./i18n";
+import { detectLocale, DICTS } from "./i18n";
 
 /** All contribution surfaces (hide/show toggler + client-side filter). */
 export const CONTRIBUTION_SURFACES: ContributionSurface[] = [
@@ -651,9 +651,16 @@ export const useStore = create<State>((set, get) => ({
     // Upload pending attachments first.
     const pending = get().pendingAttachments;
     const uploaded: AttachmentInfo[] = [];
-    for (const p of pending) {
+    for (const [index, p] of pending.entries()) {
       try { uploaded.push(await api.uploadAttachment(p.file)); }
-      catch { /* keep local chip info */ uploaded.push({ handle: p.file.name, filename: p.file.name, mime_type: p.file.type, size_bytes: p.file.size, kind: p.file.type.startsWith("image/") ? "image" : "file" }); }
+      catch {
+        const message = DICTS[get().resolvedLocale].uploadFailed;
+        set((s) => ({
+          pendingAttachments: s.pendingAttachments.map((x, i) => (i === index ? { ...x, error: message, uploading: false } : x)),
+        }));
+        get().toast("err", message);
+        return;
+      }
     }
     set({ pendingAttachments: [] });
     const userId = `user-${Date.now()}`;
