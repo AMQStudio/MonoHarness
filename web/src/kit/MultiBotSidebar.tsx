@@ -2,7 +2,7 @@ import {
   Camera, Check, ChevronDown, FolderOpen, History, LogOut, Moon, MoreHorizontal,
   Pencil, Plus, Puzzle, Search, Settings as SettingsIcon, Settings2, ShieldAlert, Sparkles, Sun, Trash2, X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, useId, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { DICTS } from "../i18n";
 import { useStore, workspaceSurfaceAvailable } from "../store";
@@ -837,31 +837,78 @@ function FooterButton({
   onClick: () => void;
   children: React.ReactNode;
 }) {
+  // Short hints are keyboard shortcuts and stay compact chips; longer hints
+  // are prose and get a readable tooltip bubble instead of a squeezed kbd.
+  // The bubble portals to the body: the sidebar clips absolutely-positioned
+  // descendants, so a plain positioned span would be cut off at its edge.
+  const longHint = hint != null && hint.length > 12;
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const hintId = useId();
+  const [tipPos, setTipPos] = useState<{ left: number; top: number } | null>(null);
+  const showTip = () => {
+    const rect = buttonRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    setTipPos({
+      left: Math.min(rect.right + 8, window.innerWidth - 232),
+      top: rect.top + rect.height / 2,
+    });
+  };
+  const hideTip = () => setTipPos(null);
+  useEffect(() => {
+    if (!tipPos) return;
+    const hide = () => setTipPos(null);
+    window.addEventListener("resize", hide);
+    window.addEventListener("scroll", hide, true);
+    return () => {
+      window.removeEventListener("resize", hide);
+      window.removeEventListener("scroll", hide, true);
+    };
+  }, [tipPos]);
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label={label}
-      title={label}
-      className={cn(
-        "relative flex items-center gap-2 rounded-lg px-2.5 py-2.5 text-sm text-fg2 transition-colors hover:bg-surface2 hover:text-fg",
-        collapsed ? "justify-center px-0" : "w-full text-left",
-      )}
-    >
-      {children}
-      {!collapsed ? <span className="min-w-0 flex-1 truncate">{visibleLabel ?? label}</span> : null}
-      {!collapsed && hint ? (
-        <kbd aria-hidden="true" className="rounded border border-border bg-surface px-1 font-mono text-[10px] text-mutedfg">{hint}</kbd>
-      ) : null}
-      {badge != null && badge > 0 ? (
-        <span className="absolute right-1.5 top-1 flex min-w-5 items-center justify-center rounded-full bg-err px-1 text-[10px] font-semibold leading-4 text-white" aria-label={`${badge} pending`}>
-          {badge}
-        </span>
-      ) : null}
-    </button>
+    <>
+      <button
+        ref={buttonRef}
+        type="button"
+        onClick={onClick}
+        onMouseEnter={longHint ? showTip : undefined}
+        onMouseLeave={longHint ? hideTip : undefined}
+        onFocus={longHint ? showTip : undefined}
+        onBlur={longHint ? hideTip : undefined}
+        aria-label={longHint ? `${label}. ${hint}` : label}
+        aria-describedby={longHint ? hintId : undefined}
+        title={longHint ? undefined : label}
+        className={cn(
+          "relative flex items-center gap-2 rounded-lg px-2.5 py-2.5 text-sm text-fg2 transition-colors hover:bg-surface2 hover:text-fg",
+          collapsed ? "justify-center px-0" : "w-full text-left",
+        )}
+      >
+        {children}
+        {!collapsed ? <span className="min-w-0 flex-1 truncate">{visibleLabel ?? label}</span> : null}
+        {!collapsed && hint && !longHint ? (
+          <kbd aria-hidden="true" className="rounded border border-border bg-surface px-1 font-mono text-[10px] text-mutedfg">{hint}</kbd>
+        ) : null}
+        {badge != null && badge > 0 ? (
+          <span className="absolute right-1.5 top-1 flex min-w-5 items-center justify-center rounded-full bg-err px-1 text-[10px] font-semibold leading-4 text-white" aria-label={`${badge} pending`}>
+            {badge}
+          </span>
+        ) : null}
+      </button>
+      {longHint && tipPos
+        ? createPortal(
+            <span
+              id={hintId}
+              role="tooltip"
+              style={{ left: tipPos.left, top: tipPos.top, transform: "translateY(-50%)" }}
+              className="pointer-events-none fixed z-[60] w-56 rounded-lg border border-border bg-surface px-3 py-2 text-left text-xs leading-relaxed text-fg shadow-xl"
+            >
+              {hint}
+            </span>,
+            document.body,
+          )
+        : null}
+    </>
   );
 }
-
 function ChevronDoubleLeft() {
   return (
     <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

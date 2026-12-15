@@ -145,7 +145,7 @@ export const id: Dictionary = {
   updatesOk: "Semua plugin sudah terbaru.",
   scanQr: "Pindai kode ini dengan aplikasi Anda untuk menyelesaikan pemasangan",
   concierge: "Concierge",
-  conciergeHint: "Konfigurasikan MonoHarness lewat chat — asisten sistem meminta konfirmasi Anda.",
+  conciergeHint: "Atur Mono lewat chat — Mono meminta konfirmasi Anda sebelum mengubah apa pun.",
   pluginMenus: "Menu plugin",
   menuShown: "Menu ditampilkan",
   menuHidden: "Menu disembunyikan",

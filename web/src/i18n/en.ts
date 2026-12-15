@@ -143,7 +143,7 @@ export const en = {
   updatesOk: "All plugins are up to date.",
   scanQr: "Scan this code with your app to finish pairing",
   concierge: "Concierge",
-  conciergeHint: "Configure MonoHarness by chat — the system assistant confirms changes with you.",
+  conciergeHint: "Set up Mono in chat — Mono confirms with you before making changes.",
   pluginMenus: "Plugin menus",
   menuShown: "Menu shown",
   menuHidden: "Menu hidden",
