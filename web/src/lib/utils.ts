@@ -115,6 +115,40 @@ export function sortArtifactsPinnedFirst<
   });
 }
 
+export function trimSlashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) === 47) start += 1;
+  while (end > start && value.charCodeAt(end - 1) === 47) end -= 1;
+  return start === 0 && end === value.length ? value : value.slice(start, end);
+}
+
+function extractMermaidTitle(trimmed: string): string | null {
+  const lines = trimmed.split("\n");
+  for (const line of lines) {
+    const lower = line.toLowerCase();
+    const accIdx = lower.indexOf("acctitle");
+    if (accIdx >= 0) {
+      const after = line.slice(accIdx + 8).trimStart();
+      if (after.startsWith(":")) {
+        const val = after.slice(1).trim();
+        if (val) return val.slice(0, 72);
+      }
+    }
+  }
+  for (const line of lines) {
+    const stripped = line.trimStart();
+    if (stripped.length > 5 && stripped.slice(0, 5).toLowerCase() === "title") {
+      const rest = stripped.slice(5);
+      if (rest.length > 0 && (rest[0] === " " || rest[0] === "\t")) {
+        const val = rest.trim();
+        if (val) return val.slice(0, 72);
+      }
+    }
+  }
+  return null;
+}
+
 export function extractDiagramTitle(code: string, kind: string, fallback: string): string {
   const trimmed = code.trim();
   if (!trimmed) return fallback;
@@ -124,8 +158,8 @@ export function extractDiagramTitle(code: string, kind: string, fallback: string
     return fallback;
   }
   if (kind === "mermaid") {
-    const accTitle = trimmed.match(/accTitle\s*:\s*(.+)/i) ?? trimmed.match(/^\s*title\s+(.+)/im);
-    if (accTitle?.[1]?.trim()) return accTitle[1].trim().slice(0, 72);
+    const mermaidTitle = extractMermaidTitle(trimmed);
+    if (mermaidTitle) return mermaidTitle;
     const firstLine = trimmed.split("\n")[0]?.trim() ?? "";
     if (firstLine) return `Diagram — ${firstLine.slice(0, 48)}`;
   }

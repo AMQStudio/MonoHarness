@@ -76,7 +76,12 @@ export function formatProviderName(id: string, fallbackName?: string): string {
   if (fb && fb.toLowerCase() !== key) {
     const fbKey = fb.toLowerCase();
     if (fbKey in PROVIDER_NAMES) return PROVIDER_NAMES[fbKey];
-    return fb.replace(/\s*\(custom\)\s*$/i, "").trim() || fb;
+    const trimmedFb = fb.trim();
+    const customSuffix = "(custom)";
+    const stripped = trimmedFb.toLowerCase().endsWith(customSuffix)
+      ? trimmedFb.slice(0, trimmedFb.length - customSuffix.length).trim()
+      : trimmedFb;
+    return stripped || fb;
   }
   return titleCase(id) || id;
 }

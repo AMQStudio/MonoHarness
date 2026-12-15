@@ -11,7 +11,7 @@ import { useStore } from "../store";
 import { useMonoApi } from "./MonoClientProvider";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
-import { cn, focusRing, formatBytes, MAX_ATTACHMENT_BYTES } from "@/lib/utils";
+import { cn, focusRing, formatBytes, MAX_ATTACHMENT_BYTES, trimSlashes } from "@/lib/utils";
 
 function useT() {
   return DICTS[useStore((s) => s.resolvedLocale)];
@@ -127,7 +127,7 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
   }
 
   async function handleCreateFolder() {
-    const clean = folderDraft.trim().replace(/^\/+|\/+$/g, "");
+    const clean = trimSlashes(folderDraft.trim());
     if (!clean) return;
     try {
       const dest = currentDir ? `${currentDir}/${clean}` : clean;

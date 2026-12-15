@@ -6,9 +6,11 @@
 #
 # Usage:
 #   bash scripts/ci-local.sh            # Full CI (all required GitHub Actions jobs)
-#   bash scripts/ci-local.sh --fast     # Fast pre-commit checks (arch, security, rustfmt, clippy, web)
+#   bash scripts/ci-local.sh --fast     # Fast pre-commit checks (arch, security, rustfmt, web TZ=UTC + Sonar guard, clippy)
 #   bash scripts/ci-local.sh --all      # Full CI + Desloppify (Web SPA & Rust)
-#   bash scripts/ci-local.sh --job <id> # Single job: arch|security|quality|web|rust|conformance|e2e|desloppify
+#   bash scripts/ci-local.sh --job <id> # Single job: arch|security|quality|web|rust|conformance|e2e|desloppify|sonar|codeql
+#   bash scripts/ci-local.sh --sonar    # Also run sonar-scanner when installed and SONAR_TOKEN is set
+#   bash scripts/ci-local.sh --codeql   # Also run codeql CLI analysis when installed
 
 set -euo pipefail
 
@@ -25,6 +27,8 @@ export CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-0}"
 
 MODE="full"
 SINGLE_JOB=""
+WITH_SONAR=0
+WITH_CODEQL=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -40,9 +44,17 @@ while [[ $# -gt 0 ]]; do
       MODE="all"
       shift
       ;;
+    --sonar)
+      WITH_SONAR=1
+      shift
+      ;;
+    --codeql)
+      WITH_CODEQL=1
+      shift
+      ;;
     --job)
       if [[ $# -lt 2 ]]; then
-        echo "ERROR: --job requires a job name (arch|security|quality|web|rust|conformance|e2e|desloppify)" >&2
+        echo "ERROR: --job requires a job name (arch|security|quality|web|rust|conformance|e2e|desloppify|sonar|codeql)" >&2
         exit 2
       fi
       MODE="single"
@@ -121,12 +133,44 @@ run_rustfmt_changed() {
   fi
 }
 
+run_sonar_static_guard() {
+  step_banner "Sonar-Equivalent Static Guard (offline Web SPA & duplication)"
+  require_cmd python3
+  python3 - "$ROOT_DIR/web/src" <<'PY'
+import pathlib, re, sys
+
+root = pathlib.Path(sys.argv[1])
+errors: list[str] = []
+for path in sorted(root.rglob("*.ts*")):
+    if path.name.endswith(".test.ts") or path.name.endswith(".test.tsx"):
+        continue
+    text = path.read_text(encoding="utf-8")
+    rel = path.relative_to(root.parent.parent)
+    if re.search(r'addEventListener\(\s*["\']message["\']', text) and ".origin" not in text:
+        errors.append(f"{rel}: S2819 message event listener missing event.origin check")
+    if re.search(r'new\s+Promise\s*\(\s*async\b', text):
+        errors.append(f"{rel}: S4324/Reliability async Promise executor")
+    if re.search(r'\.sort\(\s*\)', text):
+        errors.append(f"{rel}: S2871 comparator-less .sort() call")
+
+if errors:
+    for err in errors:
+        print(f"ERROR: {err}", file=sys.stderr)
+    sys.exit(1)
+print("Static guard passed (0 S2819 / async Promise / comparator-less .sort issues in web/src).")
+PY
+  if command -v jscpd >/dev/null 2>&1; then
+    jscpd --min-lines 10 --min-tokens 70 --ignore "**/target/**,**/*.test.*,**/dist/**" --reporters consoleFull "$ROOT_DIR/web/src" || true
+  fi
+}
+
 run_quality() {
   step_banner "Code Quality (cargo-machete, jscpd & changed-file rustfmt)"
   require_cmd cargo-machete
   require_cmd npx
 
   cargo machete --with-metadata || true
+  run_sonar_static_guard
   if [[ "$MODE" != "fast" ]]; then
     npx --yes --ignore-scripts jscpd@4 \
       --format rust \
@@ -140,9 +184,10 @@ run_quality() {
 }
 
 run_web() {
-  step_banner "Web SPA (typecheck, lint, test & build)"
+  step_banner "Web SPA (typecheck, lint, TZ=UTC test & build)"
   require_cmd npm
 
+  run_sonar_static_guard
   (
     cd "$ROOT_DIR/web"
     if [[ ! -d node_modules ]]; then
@@ -150,7 +195,7 @@ run_web() {
     fi
     npm run typecheck
     npm run lint
-    npm run test
+    TZ=UTC npm run test
     npm run build
   )
 }
@@ -226,6 +271,32 @@ run_desloppify() {
   fi
 }
 
+run_sonar() {
+  step_banner "SonarCloud Scanner (opt-in --sonar)"
+  if ! command -v sonar-scanner >/dev/null 2>&1; then
+    echo "Skipping sonar-scanner: binary not installed."
+    return 0
+  fi
+  if [[ -z "${SONAR_TOKEN:-}" ]]; then
+    echo "Skipping sonar-scanner: SONAR_TOKEN is not set."
+    return 0
+  fi
+  sonar-scanner
+}
+
+run_codeql() {
+  step_banner "CodeQL Local Analysis (opt-in --codeql)"
+  if ! command -v codeql >/dev/null 2>&1; then
+    echo "Skipping codeql: CLI not installed."
+    return 0
+  fi
+  local db_dir
+  db_dir="$(mktemp -d "${TMPDIR:-/tmp}/monoharness-codeql-XXXXXX")"
+  trap 'rm -rf "$db_dir"' RETURN
+  codeql database create "$db_dir" --language=rust,javascript-typescript,python --source-root="$ROOT_DIR"
+  codeql database analyze "$db_dir" --format=sarif-latest --output="$db_dir/results.sarif"
+}
+
 case "$MODE" in
   fast)
     run_arch
@@ -268,8 +339,10 @@ case "$MODE" in
       conformance) run_conformance ;;
       e2e) run_e2e ;;
       desloppify) run_desloppify ;;
+      sonar) run_sonar ;;
+      codeql) run_codeql ;;
       *)
-        echo "ERROR: Unknown job: $SINGLE_JOB (expected: arch|security|quality|web|rust|conformance|e2e|desloppify)" >&2
+        echo "ERROR: Unknown job: $SINGLE_JOB (expected: arch|security|quality|web|rust|conformance|e2e|desloppify|sonar|codeql)" >&2
         exit 2
         ;;
     esac
@@ -279,5 +352,12 @@ case "$MODE" in
     exit 2
     ;;
 esac
+
+if [[ "$WITH_SONAR" -eq 1 && "$SINGLE_JOB" != "sonar" ]]; then
+  run_sonar
+fi
+if [[ "$WITH_CODEQL" -eq 1 && "$SINGLE_JOB" != "codeql" ]]; then
+  run_codeql
+fi
 
 printf '\n✅ [ci-local] Mode "%s" passed completely.\n' "$MODE"

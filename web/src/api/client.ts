@@ -1,4 +1,5 @@
 import { humanizePluginName } from "../kit/PluginIcon";
+import { trimSlashes } from "../lib/utils";
 import {
   mockActivity, mockApprovals, mockArtifacts, mockAuthState, mockConfig, mockConfigSchema,
   mockContributionsGrouped, mockDelegations, mockDoctor, mockHiddenPluginUi, mockLogin, mockLogout, mockMarketplace,
@@ -925,7 +926,7 @@ export const api = {
   },
   async workspaceListDir(path = "", soulId?: string, pluginId = "workspace"): Promise<{ path: string; entries: WorkspaceFileEntry[] }> {
     if (isMockApi()) {
-      const norm = path.replace(/^\/+|\/+$/g, "");
+      const norm = trimSlashes(path);
       const entries = mockWorkspaceFiles
         .filter(({ entry }) => {
           const parent = entry.path.includes("/") ? entry.path.slice(0, entry.path.lastIndexOf("/")) : "";
@@ -948,7 +949,7 @@ export const api = {
   },
   async workspaceMkdir(path: string, soulId?: string, pluginId = "workspace"): Promise<void> {
     if (isMockApi()) {
-      const clean = path.replace(/^\/+|\/+$/g, "");
+      const clean = trimSlashes(path);
       if (!clean) return;
       if (!mockWorkspaceFiles.some((f) => f.entry.path === clean)) {
         const name = clean.includes("/") ? clean.slice(clean.lastIndexOf("/") + 1) : clean;
@@ -960,7 +961,7 @@ export const api = {
   },
   async workspaceRename(from: string, to: string, overwrite = false, soulId?: string, pluginId = "workspace"): Promise<void> {
     if (isMockApi()) {
-      const cleanTo = to.replace(/^\/+|\/+$/g, "");
+      const cleanTo = trimSlashes(to);
       for (const item of mockWorkspaceFiles) {
         if (item.entry.path === from) {
           item.entry.path = cleanTo;
@@ -1004,7 +1005,7 @@ export const api = {
   },
   async workspaceWriteBinary(path: string, contentBase64: string, soulId?: string, pluginId = "workspace"): Promise<void> {
     if (isMockApi()) {
-      const clean = path.replace(/^\/+|\/+$/g, "");
+      const clean = trimSlashes(path);
       const name = clean.includes("/") ? clean.slice(clean.lastIndexOf("/") + 1) : clean;
       const idx = mockWorkspaceFiles.findIndex((f) => f.entry.path === clean);
       const entry: WorkspaceFileEntry = {

@@ -503,11 +503,19 @@ impl ConciergeHarness {
             .await;
 
         let events = self.wait_for_receipt_count(before_receipts + 1).await;
+        Self::extract_receipt_outcome(&events, before_receipts, "new receipt event")
+    }
+
+    fn extract_receipt_outcome(
+        events: &[EventRecord],
+        receipt_idx: usize,
+        expect_msg: &str,
+    ) -> (ReceiptOutcome, Option<String>, Value) {
         let receipt_ev = events
             .iter()
             .filter(|e| e.kind == EventKind::Receipt)
-            .nth(before_receipts)
-            .expect("new receipt event");
+            .nth(receipt_idx)
+            .expect(expect_msg);
         match &receipt_ev.detail {
             Some(EventDetail::Receipt {
                 outcome,
@@ -563,42 +571,7 @@ impl ConciergeHarness {
         }
         self.approve_latest_pending().await;
         let events = self.wait_for_receipt_count(before_receipts + 2).await;
-        let receipt_ev = events
-            .iter()
-            .filter(|e| e.kind == EventKind::Receipt)
-            .nth(before_receipts + 1)
-            .expect("post-approval receipt event");
-        match &receipt_ev.detail {
-            Some(EventDetail::Receipt {
-                outcome,
-                reason_code,
-                detail,
-                ..
-            }) => {
-                let (code, mut detail_val) = parse_receipt_payload(receipt_ev.payload.as_bytes());
-                if detail_val.get("raw").and_then(Value::as_str) == Some("") {
-                    let door_verdicts: Vec<String> = events
-                        .iter()
-                        .filter_map(|e| match &e.detail {
-                            Some(EventDetail::DoorVerdict {
-                                door,
-                                rule,
-                                verdict,
-                                ..
-                            }) => Some(format!("{door:?}:{rule}:{verdict}")),
-                            _ => None,
-                        })
-                        .collect();
-                    detail_val = json!({
-                        "reason_code": reason_code,
-                        "detail": detail,
-                        "door_verdicts": door_verdicts,
-                    });
-                }
-                (*outcome, code.or_else(|| reason_code.clone()), detail_val)
-            }
-            other => panic!("expected Receipt detail, got {other:?}"),
-        }
+        Self::extract_receipt_outcome(&events, before_receipts + 1, "post-approval receipt event")
     }
 
     async fn approve_latest_pending(
