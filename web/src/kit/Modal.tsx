@@ -41,12 +41,12 @@ function ModalCard({
       style={{ pointerEvents: isPresent ? undefined : "none" }}
       initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}
     >
-      <button type="button" aria-label={t.close} className="absolute inset-0 bg-carbon/40" onClick={onClose} />
+      <button type="button" aria-label={t.close} className="absolute inset-0 bg-carbon/50 backdrop-blur-sm" onClick={onClose} />
       <motion.div
         ref={(el) => { panelRef.current = el; }}
         role="dialog" aria-modal="true" aria-labelledby={labelId} tabIndex={-1}
         className={cn(
-          "relative flex max-h-[92vh] w-full flex-col overflow-hidden rounded-t-2xl border border-border bg-surface shadow-2xl outline-none sm:rounded-2xl",
+          "mono-pop-in relative flex max-h-[92vh] w-full flex-col overflow-hidden rounded-t-2xl border border-border bg-surface shadow-2xl outline-none sm:rounded-2xl",
           wide ? "sm:max-w-4xl" : "sm:max-w-lg",
           className,
         )}

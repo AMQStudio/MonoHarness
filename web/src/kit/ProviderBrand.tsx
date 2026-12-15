@@ -351,7 +351,7 @@ function CustomBrandSelect({
           role="listbox"
           aria-label={ariaLabel}
           className={cn(
-            "thin-scroll absolute left-0 z-50 max-h-60 w-full min-w-[210px] overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-xl",
+            "mono-pop-in thin-scroll absolute left-0 z-50 max-h-60 w-full min-w-[210px] overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-xl",
             compact ? "bottom-full mb-1" : "top-full mt-1",
           )}
         >

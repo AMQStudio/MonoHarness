@@ -40,14 +40,14 @@ function DrawerCard({
       <motion.button
         type="button" aria-label={t.close} className="absolute inset-0 bg-carbon/40"
         initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-        transition={{ duration: 0.18, ease: "easeOut" }}
+        transition={{ duration: 0.24, ease: "easeOut" }}
         onClick={onClose}
       />
       <motion.aside
         ref={(el) => { panelRef.current = el; }}
         role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}
         initial={{ opacity: 0, scale: 0.98, x: 24 }} animate={{ opacity: 1, scale: 1, x: 0 }} exit={{ opacity: 0, scale: 0.98, x: 24 }}
-        transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+        transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
         className="absolute inset-y-0 right-0 flex w-full max-w-sm flex-col border-l border-border bg-surface shadow-2xl outline-none"
       >
         <div className="flex items-center justify-between border-b border-border px-4 py-3">

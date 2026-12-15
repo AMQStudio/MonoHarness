@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import { DICTS } from "../i18n";
 import { useStore, workspaceSurfaceAvailable } from "../store";
 import type { Soul } from "../api/types";
-import { cn, displaySessionTitle, focusRing } from "@/lib/utils";
+import { cn, displaySessionTitle, focusRing, modHintCombo, modShiftHintCombo } from "@/lib/utils";
 import { BrandLockup, BrandSymbol } from "./Brand";
 import { BotAvatar, resizeAvatar } from "./BotAvatar";
 import { useMonoApi } from "./MonoClientProvider";
@@ -427,7 +427,7 @@ export function Sidebar({
     <aside
       data-testid="sidebar"
       style={{ width: collapsed ? GOLDEN.sidebarCollapsedPx : sidebarWidth }}
-      className={cn("fixed inset-y-0 left-0 z-40 flex h-full shrink-0 flex-col overflow-hidden border-r border-border bg-sidebar text-fg sm:relative sm:z-20 sm:translate-x-0", sidebarDragging ? "transition-none" : "transition-[width,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none", !mobileOpen && "-translate-x-full sm:translate-x-0")}
+      className={cn("fixed inset-y-0 left-0 z-40 flex h-full shrink-0 flex-col overflow-hidden border-r border-border bg-sidebar text-fg sm:relative sm:z-20 sm:translate-x-0", sidebarDragging ? "transition-none" : "transition-[width,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none", !mobileOpen && "-translate-x-full sm:translate-x-0")}
     >
       {!collapsed ? (
         <div
@@ -470,7 +470,7 @@ export function Sidebar({
             <FooterButton label={t.newChat} onClick={() => void createSession(activeSoulId ?? undefined)}>
               <Plus className="size-4" />
             </FooterButton>
-            <FooterButton label={t.searchShort} hint="Ctrl+K" onClick={() => setQuickSearchOpen(true)}>
+            <FooterButton label={t.searchShort} hint={modHintCombo()} onClick={() => setQuickSearchOpen(true)}>
               <Search className="size-4" />
             </FooterButton>
             <FooterButton label={t.concierge} hint={t.conciergeHint} onClick={() => void openConcierge()}>
@@ -663,7 +663,7 @@ export function Sidebar({
             ) : null}
           </button>
           {ownerOpen ? (
-            <div role="menu" data-testid="owner-popover" className="absolute bottom-full left-0 z-40 mb-2 w-64 rounded-2xl border border-border bg-surface p-2 shadow-2xl" style={collapsed ? { left: 44 } : undefined}>
+            <div role="menu" data-testid="owner-popover" className="mono-pop-in absolute bottom-full left-0 z-40 mb-2 w-64 rounded-2xl border border-border bg-surface p-2 shadow-2xl" style={collapsed ? { left: 44 } : undefined}>
               <p className="px-2.5 pb-1.5 pt-1 text-sm font-semibold text-fg">{authUsername ?? t.owner}</p>
               <p className="-mt-1 px-2.5 pb-2 text-xs text-mutedfg">{t.profileMenu}</p>
               <button
@@ -675,7 +675,7 @@ export function Sidebar({
               >
                 <SettingsIcon className="size-4" aria-hidden="true" />
                 <span className="flex-1">{t.settings}</span>
-                <kbd aria-hidden="true" className="rounded border border-border bg-surface2 px-1 font-mono text-[10px] text-mutedfg">Ctrl+Shift+,</kbd>
+                <kbd aria-hidden="true" className="rounded border border-border bg-surface2 px-1 font-mono text-[10px] text-mutedfg">{modShiftHintCombo()}</kbd>
               </button>
               <div className="px-2.5 py-2">
                 <p className="mb-1.5 text-xs font-medium text-mutedfg">{t.language}</p>
@@ -758,7 +758,7 @@ export function Sidebar({
             role="menu"
             data-testid="sidebar-context-menu"
             style={{ position: "fixed", left: portalMenu.x, top: portalMenu.y }}
-            className="z-50 w-44 rounded-lg border border-border bg-surface p-1 shadow-lg"
+            className="mono-pop-in z-50 w-44 rounded-lg border border-border bg-surface p-1 shadow-lg"
           >
             {portalMenu.kind === "bot" ? (
               <>
