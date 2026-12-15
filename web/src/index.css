@@ -152,7 +152,7 @@
   .mono-skeleton { animation: none; }
 }
 
-/* Concierge tooltip bubble: .18s dropdown rise from the button side. */
+/* Concierge tooltip bubble: .26s dropdown rise from the button side. */
 @keyframes mono-tip-in {
   from { opacity: 0; transform: translateY(calc(-50% + 6px)); }
   to { opacity: 1; transform: translateY(-50%); }
@@ -160,8 +160,15 @@
 .concierge-tip {
   transform: translateY(-50%);
   transform-origin: left center;
-  animation: mono-tip-in 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: mono-tip-in 0.26s cubic-bezier(0.22, 1, 0.36, 1);
 }
+
+/* Pop-in entrance for menus/popovers/dialogs: fade + rise + settle scale. */
+@keyframes mono-pop-in {
+  from { opacity: 0; transform: translateY(4px) scale(.98); }
+  to { opacity: 1; transform: none; }
+}
+.mono-pop-in { animation: mono-pop-in .26s cubic-bezier(0.22,1,0.36,1); transform-origin: top left; }
 
 .thin-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
 .thin-scroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }

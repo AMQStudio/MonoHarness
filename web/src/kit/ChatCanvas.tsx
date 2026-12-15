@@ -14,7 +14,7 @@ import {
 } from "react";
 import { DICTS } from "../i18n";
 import { bucketForHour, greetingForDate } from "../lib/greetings";
-import { cn, displaySessionTitle, formatBytes } from "../lib/utils";
+import { cn, displaySessionTitle, formatBytes, modShiftHintCombo } from "../lib/utils";
 import { useStore, workspaceSurfaceAvailable } from "../store";
 import type { AttachmentInfo, UiMessage } from "../api/types";
 import { MarkdownText } from "./assistant-ui/markdown-text";
@@ -85,7 +85,7 @@ const MessageItem: FC = memo(function MessageItem() {
       <motion.div
         initial={{ opacity: 0, y: 6 }}
         animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.18, ease: "easeOut" }}
+        transition={{ duration: 0.26, ease: "easeOut" }}
         className="flex w-full justify-end px-4 py-2"
       >
         <div className="max-w-[85%] sm:max-w-[75%]">
@@ -113,7 +113,7 @@ const MessageItem: FC = memo(function MessageItem() {
     <motion.div
       initial={{ opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.18, ease: "easeOut" }}
+      transition={{ duration: 0.26, ease: "easeOut" }}
       className="w-full px-4 py-2"
     >
       {raw ? <ThinkingTimeline message={raw} running={raw.pending ?? false} /> : null}
@@ -342,7 +342,7 @@ function ComposerInputArea({
           id: "cmd-settings",
           label: "/settings",
           description: t.settings,
-          shortcut: "Ctrl+Shift+,",
+          shortcut: modShiftHintCombo(),
           icon: <Settings className="size-4" aria-hidden="true" />,
           onSelect: (replace) => { replace(""); setSettings(true, activeSoulId ?? "global", "appearance"); },
         },

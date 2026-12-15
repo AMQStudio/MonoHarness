@@ -6,7 +6,7 @@ import { fuzzyScore } from "./settings/SchemaForm";
 import { Modal } from "./Modal";
 import { useMonoApi } from "./MonoClientProvider";
 import { Input } from "./ui/input";
-import { cn, displaySessionTitle } from "@/lib/utils";
+import { cn, displaySessionTitle, modShiftHintCombo } from "@/lib/utils";
 
 interface PaletteEntry {
   section: "chats" | "assistants" | "settings" | "commands" | "plugins";
@@ -106,7 +106,7 @@ export function QuickSearch() {
     const cycleTheme = () => setTheme(theme === "light" ? "dark" : theme === "dark" ? "system" : "light");
     const builtins: PaletteEntry[] = [
       { section: "commands", label: t.newChat, sub: t.paletteCommands, run: () => { void createSession(activeSoulId ?? undefined); close(); } },
-      { section: "commands", label: t.settings, sub: `${t.paletteCommands} · Ctrl+Shift+,`, run: () => { setSettings(true, "global", "appearance"); close(); } },
+      { section: "commands", label: t.settings, sub: `${t.paletteCommands} · ${modShiftHintCombo()}`, run: () => { setSettings(true, "global", "appearance"); close(); } },
       { section: "commands", label: t.theme, sub: t.paletteCommands, run: () => { cycleTheme(); close(); } },
       { section: "commands", label: t.approvals, sub: t.paletteCommands, run: () => { setDrawer("approvals"); close(); } },
       { section: "commands", label: t.delegations, sub: t.paletteCommands, run: () => { setDrawer("delegations"); close(); } },

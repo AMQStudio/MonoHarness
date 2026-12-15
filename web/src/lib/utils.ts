@@ -17,6 +17,22 @@ export function timeOfDay(date = new Date()): number {
   return date.getHours();
 }
 
+/** Platform shortcut hint for the mod key (`⌘` on Apple platforms, `Ctrl` elsewhere). */
+export function modHintCombo(platform?: string): string {
+  const p =
+    platform ??
+    (typeof navigator !== "undefined" ? (navigator.platform ?? "") : "");
+  return /Mac|iPhone|iPad/.test(p) ? "⌘K" : "Ctrl+K";
+}
+
+/** Platform shortcut hint for mod+shift+comma (`⌘⇧,` on Apple platforms). */
+export function modShiftHintCombo(platform?: string): string {
+  const p =
+    platform ??
+    (typeof navigator !== "undefined" ? (navigator.platform ?? "") : "");
+  return /Mac|iPhone|iPad/.test(p) ? "⌘⇧," : "Ctrl+Shift+,";
+}
+
 export function displaySessionTitle(
   session: { title?: string | null; place?: string | null } | null | undefined,
   fallback: string,
