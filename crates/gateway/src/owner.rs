@@ -2862,6 +2862,23 @@ impl GatewayOwner {
         self.refuse_if_needs_setup(id, outcome)
     }
 
+    /// Runs the attachment custody seam over a locally built turn percept before
+    /// submission, mirroring the Waist-2 `percept/emit` path: `[attachment:<id>]`
+    /// markers in the text resolve into percept attachments (web-scope blobs are
+    /// promoted into the actor scope and markers rewritten) and staged handles
+    /// promote to permanent custody. Without a registered store this is a no-op.
+    fn ingest_turn_attachments(&self, percept: &mut Percept) -> Result<(), AdminError> {
+        use crate::seams::AttachmentCustodySeam;
+        let Some(store) = crate::attachments::attachment_store_for_root(&self.data_dir) else {
+            return Ok(());
+        };
+        let mut bridge =
+            crate::attachments::GatewayAttachmentBridge::new(store, self.handle.clock().clone());
+        bridge
+            .ingest_percept_attachments(&BodyId::new("web:chat"), percept)
+            .map_err(|e| AdminError::server(e.to_string()))
+    }
+
     /// Delegation delivery: submits `text` to `receiver_soul_id` on behalf of the
     /// registry-authenticated `sender_soul_id`.
     ///
@@ -2895,6 +2912,7 @@ impl GatewayOwner {
         percept.taint = Taint::Trusted;
         percept.addressees = vec![target];
         percept.length = Some(text.len() as u64);
+        self.ingest_turn_attachments(&mut percept)?;
         if let Some(pq) = self.handle.pre_queue_service() {
             let _ = pq.enrich_percept_async(&mut percept).await;
         }
@@ -2933,6 +2951,7 @@ impl GatewayOwner {
         percept.addressees = vec![target];
         percept.length = Some(text.len() as u64);
         percept.channel = channel.map(ChannelId::new);
+        self.ingest_turn_attachments(&mut percept)?;
         if let Some(pq) = self.handle.pre_queue_service() {
             let _ = pq.enrich_percept_async(&mut percept).await;
         }
@@ -2968,6 +2987,7 @@ impl GatewayOwner {
         percept.addressees = vec![ActorId::new("soul")];
         percept.length = Some(text.len() as u64);
         percept.channel = channel.map(ChannelId::new);
+        self.ingest_turn_attachments(&mut percept)?;
         if let Some(pq) = self.handle.pre_queue_service() {
             let _ = pq.enrich_percept_async(&mut percept).await;
         }
@@ -2987,6 +3007,7 @@ impl GatewayOwner {
         mut percept: Percept,
         soul_id: &str,
     ) -> Result<Value, AdminError> {
+        self.ingest_turn_attachments(&mut percept)?;
         if let Some(pq) = self.handle.pre_queue_service() {
             let _ = pq.enrich_percept_async(&mut percept).await;
         }
@@ -2999,6 +3020,7 @@ impl GatewayOwner {
     }
 
     pub async fn turn_submit_percept(&self, mut percept: Percept) -> Result<Value, AdminError> {
+        self.ingest_turn_attachments(&mut percept)?;
         if let Some(pq) = self.handle.pre_queue_service() {
             let _ = pq.enrich_percept_async(&mut percept).await;
         }

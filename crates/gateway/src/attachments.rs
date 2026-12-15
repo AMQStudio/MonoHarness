@@ -631,23 +631,22 @@ impl AttachmentStore {
             });
         }
 
-        // 2. Committed custody lookup strictly scoped to `requester_scope`.
-        let Some(req_scope) = requester_scope else {
-            return Err(Waist2Error::invalid_receipt_transition(format!(
-                "blob '{}' not found",
-                params.blob_ref
-            )));
-        };
-
+        // 2. Committed custody lookup by handle id. A caller that asserts a
+        // scope (meta) must match the row's scope exactly — mismatches get the
+        // same not-found as a missing blob (zero cross-tenant oracle). A
+        // caller without scope meta (body-side `blob/get` bridges, e.g.
+        // `pdf.index`) resolves by possession: the handle id embeds the
+        // sanitized scope plus 128 bits of scope-keyed BLAKE3, so knowing the
+        // full handle is the authorization, mirroring staged refs above.
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT blob_hex, sha256_hex, byte_len, rel_path, expires_at_ms
-                 FROM attachment_blobs WHERE scope_id = ?1 AND handle_id = ?2",
+                "SELECT scope_id, blob_hex, sha256_hex, byte_len, rel_path, expires_at_ms
+                 FROM attachment_blobs WHERE handle_id = ?1",
             )
             .map_err(|e| Waist2Error::invalid_receipt_transition(e.to_string()))?;
         let mut rows = stmt
-            .query(params![req_scope, &params.blob_ref])
+            .query(params![&params.blob_ref])
             .map_err(|e| Waist2Error::invalid_receipt_transition(e.to_string()))?;
         let Some(row) = rows
             .next()
@@ -659,20 +658,31 @@ impl AttachmentStore {
             )));
         };
 
-        let blob_hex: String = row
+        let row_scope: String = row
             .get(0)
             .map_err(|e| Waist2Error::invalid_receipt_transition(e.to_string()))?;
-        let stored_sha: String = row
+        if let Some(req_scope) = requester_scope
+            && req_scope != row_scope
+        {
+            return Err(Waist2Error::invalid_receipt_transition(format!(
+                "blob '{}' not found",
+                params.blob_ref
+            )));
+        }
+        let blob_hex: String = row
             .get(1)
             .map_err(|e| Waist2Error::invalid_receipt_transition(e.to_string()))?;
-        let byte_len: i64 = row
+        let stored_sha: String = row
             .get(2)
             .map_err(|e| Waist2Error::invalid_receipt_transition(e.to_string()))?;
-        let rel_path: String = row
+        let byte_len: i64 = row
             .get(3)
             .map_err(|e| Waist2Error::invalid_receipt_transition(e.to_string()))?;
-        let expires_ms: i64 = row
+        let rel_path: String = row
             .get(4)
+            .map_err(|e| Waist2Error::invalid_receipt_transition(e.to_string()))?;
+        let expires_ms: i64 = row
+            .get(5)
             .map_err(|e| Waist2Error::invalid_receipt_transition(e.to_string()))?;
 
         if now_ms > Time::from_millis(expires_ms as u64) {
@@ -683,7 +693,7 @@ impl AttachmentStore {
         }
 
         let plaintext = self
-            .decrypt_custody_file(req_scope, &blob_hex, &self.root_dir.join(&rel_path))
+            .decrypt_custody_file(&row_scope, &blob_hex, &self.root_dir.join(&rel_path))
             .map_err(|e| Waist2Error::invalid_receipt_transition(e.to_string()))?;
 
         let actual_sha = sha256_hex(&plaintext);
@@ -2012,6 +2022,65 @@ mod tests {
                 .handle_for_scope_id("soul-b", &handle.handle_id)
                 .is_err()
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn get_blob_committed_resolves_by_possession_without_scope_meta() {
+        let dir = std::env::temp_dir().join(format!("att-getblob-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let now = Time::from_millis(1_700_000_000_000);
+        let store = AttachmentStore::open(
+            &dir,
+            AttachmentMasterKey::from_secret_str("test-master-key-material-0123"),
+        )
+        .expect("open store");
+        let store = Arc::new(Mutex::new(store));
+        let handle = {
+            let mut guard = store.lock_unpoisoned("attachment store lock");
+            guard
+                .ingest_inline_bytes(
+                    "per_owner",
+                    &ActorId::new("per_owner"),
+                    None,
+                    ModalitySlot::SensorBlob,
+                    b"%PDF-1.7 fake bytes",
+                    now,
+                )
+                .expect("ingest blob")
+        };
+        let get = |meta_scope: Option<&str>| {
+            let mut headers = monoharness_protocol::Waist2Headers::new("test-blob-get");
+            if let Some(scope) = meta_scope {
+                headers
+                    .meta
+                    .insert("scope_id".to_owned(), MetaValue::String(scope.to_owned()));
+            }
+            BlobGetParams {
+                headers,
+                blob_ref: handle.handle_id.clone(),
+                expected_sha256: None,
+            }
+        };
+        let guard = store.lock_unpoisoned("attachment store lock");
+        // Body-side bridges (pdf.index) send no scope meta: possession of the
+        // full handle id resolves the blob in its owning scope.
+        let res = guard
+            .get_blob(None, get(None), now)
+            .expect("possession get without scope meta");
+        assert_eq!(
+            res.bytes.map(|p| p.0),
+            Some(b"%PDF-1.7 fake bytes".to_vec())
+        );
+        // An asserted scope must match the owning scope exactly.
+        guard
+            .get_blob(None, get(Some("per_owner")), now)
+            .expect("get with owning scope meta");
+        assert!(
+            guard.get_blob(None, get(Some("other_scope")), now).is_err(),
+            "asserted foreign scope must not resolve"
+        );
+        drop(guard);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
