@@ -694,6 +694,14 @@ impl OpenAiModelProvider {
             }
             if let Some(effort) = request.reasoning_effort.or(self.config.reasoning_effort) {
                 obj.insert("reasoning_effort".to_owned(), json!(effort.wire_str()));
+                // OpenRouter-style relays only return plaintext reasoning
+                // summaries for the nested `reasoning` object; strict
+                // OpenAI-compatible servers reject it and compat level 1
+                // removes both fields (see apply_compat_level).
+                obj.insert(
+                    "reasoning".to_owned(),
+                    json!({ "effort": effort.wire_str() }),
+                );
             }
         }
 
@@ -1168,7 +1176,7 @@ fn strip_markdown_json_fence(raw: &str) -> String {
 /// Applies progressive OpenAI-compatible payload simplification for third-party relays
 /// that reject newer/strict OpenAI fields with HTTP 400/422.
 ///
-/// - Level 1: removes `store`, `reasoning_effort`, `stream_options`, and renames
+/// - Level 1: removes `store`, `reasoning_effort`, `reasoning`, `stream_options`, and renames
 ///   `max_completion_tokens` -> `max_tokens` while keeping strict `response_format`.
 /// - Level 2: downgrades `response_format` (`json_schema` -> `json_object`) and injects
 ///   `[OUTPUT_SCHEMA]` instructions into the system prompt so the model still knows the exact schema.
@@ -1184,7 +1192,7 @@ fn apply_compat_level(
     let mut changed = false;
     if let Some(obj) = payload.as_object_mut() {
         if level >= 1 {
-            for key in ["store", "reasoning_effort", "stream_options"] {
+            for key in ["store", "reasoning_effort", "reasoning", "stream_options"] {
                 if obj.remove(key).is_some() {
                     changed = true;
                 }
@@ -1303,6 +1311,7 @@ mod tests {
         let _ = provider.invoke(&req).expect("invoke override");
         let parsed1: Value = serde_json::from_str(&cap1.lock().unwrap()).expect("json1");
         assert_eq!(parsed1["reasoning_effort"], "low");
+        assert_eq!(parsed1["reasoning"]["effort"], "low");
 
         // Request override = None falls back to config High.
         let cap2 = Arc::new(Mutex::new(String::new()));
@@ -1321,6 +1330,7 @@ mod tests {
         let _ = provider2.invoke(&req2).expect("invoke fallback");
         let parsed2: Value = serde_json::from_str(&cap2.lock().unwrap()).expect("json2");
         assert_eq!(parsed2["reasoning_effort"], "high");
+        assert_eq!(parsed2["reasoning"]["effort"], "high");
     }
 
     #[test]
