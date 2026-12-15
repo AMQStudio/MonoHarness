@@ -1565,6 +1565,10 @@ impl AttachmentCustodySeam for GatewayAttachmentBridge {
                             now,
                             handle.expires_at_ms,
                         ) {
+                            // Rewrite the literal marker in the text to the
+                            // promoted id so tools resolve the actor-scoped
+                            // handle, not the web-scoped one.
+                            promoted_pairs.push((marker_id.clone(), promoted.handle_id.clone()));
                             percept.attachments.push(promoted);
                         }
                     }
@@ -2078,6 +2082,14 @@ mod tests {
         assert!(
             payload.contains(unknown),
             "unknown marker stays as text: {payload}"
+        );
+        assert!(
+            !payload.contains(&handle.handle_id),
+            "web marker rewritten to promoted id: {payload}"
+        );
+        assert!(
+            payload.contains(&promoted.handle_id),
+            "promoted id present in text: {payload}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
