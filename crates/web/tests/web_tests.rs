@@ -1222,14 +1222,22 @@ async fn chat_without_provider_emits_explicit_sse_error_event() {
 
     let r = json_req(
         "POST",
-        "/api/sessions/cli:terminal/chat",
-        &json!({ "text": "hello" }),
+        "/api/sessions/web:soul:untitled/chat",
+        &json!({ "text": "Quarterly budget planning review" }),
         &env,
         true,
     );
     let (status, _, body) = call(&env.app, r).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(body.contains("event: error"), "{body}");
+    let idx_title = body
+        .find("event: session_title")
+        .expect("no-provider path must still emit session_title");
+    let idx_err = body.find("event: error").expect("error event");
+    assert!(
+        idx_title < idx_err,
+        "session_title must precede error event: {body}"
+    );
+    assert!(body.contains("Quarterly budget planning review"), "{body}");
     assert!(body.contains("\"type\":\"error\""), "{body}");
     assert!(body.contains("No AI provider is configured yet"), "{body}");
     assert!(body.contains("event: done"), "{body}");
@@ -2184,6 +2192,106 @@ async fn sessions_omit_forced_concierge_sort_recent_first_and_souls_expose_memor
         .filter_map(|s| s["place"].as_str())
         .collect();
     assert_eq!(ordered[0], "web:soul:newer", "{ordered:?}");
+
+    drop(env.rt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn default_and_created_souls_reload_config_and_memory_stats_and_unconfigured_config_apply_succeeds() {
+    let dir = tempfile::Builder::new()
+        .prefix("web-b1b2o2-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .expect("tempdir");
+    // Unconfigured initial setup: no catalog_provider set yet.
+    let toml_text = "version = 1\n";
+    let (rt, state, app) = boot_app_on_existing_dir(dir.path(), toml_text, 4173).await;
+    let csrf = state.auth.csrf_token().to_owned();
+    let cookie = format!("mono_session={}", state.auth.session_id());
+    let env = Env { rt, state, app, dir, cookie, csrf };
+
+    // BUG-2: PATCH /api/config for [soul] / [model] during initial setup returns 200 OK (no 500 rebuild error).
+    let r = json_req(
+        "PATCH",
+        "/api/config",
+        &json!({ "soul": { "timezone": "Asia/Pontianak" }, "model": { "reasoning_effort": "high" } }),
+        &env,
+        true,
+    );
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // BUG-1 (default soul): PATCH /api/souls/soul instructions/timezone/effort reloads via GET /api/souls & GET /api/config?soul_id=soul.
+    let r = json_req(
+        "PATCH",
+        "/api/souls/soul",
+        &json!({
+            "display_name": "AuditSoul",
+            "instructions": "Be concise and cite files.",
+            "timezone": "Asia/Jakarta",
+            "effort": "medium"
+        }),
+        &env,
+        true,
+    );
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // OBS-2: Newly created non-default soul gets all 6 numeric memory-stat fields (default 0) too.
+    let r = json_req(
+        "POST",
+        "/api/souls",
+        &json!({ "soul_id": "bot-2", "display_name": "Bot Two", "instructions": "Review PRs." }),
+        &env,
+        true,
+    );
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let r = json_req("GET", "/api/souls", &json!({}), &env, false);
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sv: Value = serde_json::from_str(&body).expect("souls json");
+    let souls = sv["souls"].as_array().expect("souls array");
+    let default_soul = souls.iter().find(|s| s["soul_id"] == "soul").unwrap();
+    assert_eq!(
+        default_soul["config"]["soul"]["instructions"],
+        json!("Be concise and cite files."),
+        "{body}"
+    );
+    assert_eq!(
+        default_soul["config"]["soul"]["timezone"],
+        json!("Asia/Jakarta"),
+        "{body}"
+    );
+    assert_eq!(
+        default_soul["config"]["model"]["reasoning_effort"],
+        json!("medium"),
+        "{body}"
+    );
+    for row in souls {
+        assert!(row.get("memory_events").and_then(Value::as_u64).is_some(), "{row}");
+        assert!(row.get("events_count").and_then(Value::as_u64).is_some(), "{row}");
+        assert!(row.get("memory_facts").and_then(Value::as_u64).is_some(), "{row}");
+        assert!(row.get("facts_count").and_then(Value::as_u64).is_some(), "{row}");
+        assert!(row.get("memory_embeddings").and_then(Value::as_u64).is_some(), "{row}");
+        assert!(row.get("embeddings_count").and_then(Value::as_u64).is_some(), "{row}");
+    }
+
+    let r = json_req("GET", "/api/config?soul_id=soul", &json!({}), &env, false);
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let cv: Value = serde_json::from_str(&body).expect("config json");
+    assert_eq!(cv["soul_id"], json!("soul"), "{body}");
+    assert_eq!(
+        cv["soul_config"]["soul"]["instructions"],
+        json!("Be concise and cite files."),
+        "{body}"
+    );
+    assert_eq!(
+        cv["soul_config"]["model"]["reasoning_effort"],
+        json!("medium"),
+        "{body}"
+    );
 
     drop(env.rt);
 }

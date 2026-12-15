@@ -512,19 +512,18 @@ pub async fn souls_list_handler(State(s): State<AppState>) -> Response {
         Ok(v) => v,
         Err(e) => return admin_err(&e),
     };
-    if let Ok(stats_map) = s.owner.all_souls_memory_stats().await
-        && let Some(arr) = v.get_mut("souls").and_then(Value::as_array_mut)
-    {
+    let stats_map = s.owner.all_souls_memory_stats().await.unwrap_or_default();
+    if let Some(arr) = v.get_mut("souls").and_then(Value::as_array_mut) {
         for item in arr {
-            if let Some(obj) = item.as_object_mut()
-                && let Some(id) = obj
+            if let Some(obj) = item.as_object_mut() {
+                let id = obj
                     .get("soul_id")
                     .or_else(|| obj.get("id"))
                     .and_then(Value::as_str)
-                    .map(ToOwned::to_owned)
-                && let Some(stats) = stats_map.get(&id)
-            {
-                inject_memory_stats(obj, stats);
+                    .unwrap_or(DEFAULT_SOUL_ID)
+                    .to_owned();
+                let stats = stats_map.get(&id).cloned().unwrap_or_default();
+                inject_memory_stats(obj, &stats);
             }
         }
     }
@@ -1448,6 +1447,13 @@ async fn chat_sse_response(
     text: String,
     auto_title: Option<String>,
 ) -> Response {
+    let mut pending = VecDeque::new();
+    if let Some(title) = auto_title {
+        pending.push_back(sse_event(
+            "session_title",
+            &json!({ "type": "session_title", "place": place, "title": title }),
+        ));
+    }
     if needs_setup(&state.owner) {
         let err = TurnError::new(
             "no_provider",
@@ -1456,7 +1462,6 @@ async fn chat_sse_response(
             None,
         );
         err.record(&state.owner, &place);
-        let mut pending = VecDeque::new();
         pending.push_back(sse_event("error", &err.payload()));
         pending.push_back(sse_event("done", &json!({ "ok": false })));
         let stream = futures_util::stream::iter(pending.into_iter().map(Ok::<Event, Infallible>));
@@ -1486,13 +1491,6 @@ async fn chat_sse_response(
         };
         let _ = tx.send(res.map_err(|e| turn_error_from_admin(&e)));
     });
-    let mut pending = VecDeque::new();
-    if let Some(title) = auto_title {
-        pending.push_back(sse_event(
-            "session_title",
-            &json!({ "type": "session_title", "place": place, "title": title }),
-        ));
-    }
     let stream = futures_util::stream::unfold(
         ChatStream {
             owner,
