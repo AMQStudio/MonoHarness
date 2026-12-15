@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change tui-governance-observability. Update Purpose after archive.
+Defines the historical TUI read-only adapter activity feed, linking turns and outcomes with filters and restart persistence.
 
 ## Requirements
 

@@ -1,12 +1,13 @@
 //! Backend-owned active turn registry for HTTP/SSE-disconnect resilience,
 //! reload re-attachment, and cross-chat activity tracking.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use axum::response::sse::Event;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
@@ -15,9 +16,56 @@ use crate::sse::sse_event;
 /// Retention duration for completed/failed turn tombstones so reloads and
 /// late re-attach requests still observe the terminal snapshot.
 pub const TOMBSTONE_TTL: Duration = Duration::from_secs(60);
+/// Maximum persisted turn traces retained per conversation place.
+pub const MAX_TRACES_PER_PLACE: usize = 64;
 
 const TURN_CHANNEL_CAPACITY: usize = 1024;
 const GLOBAL_CHANNEL_CAPACITY: usize = 256;
+const TRACES_FILENAME: &str = "web_turn_traces.json";
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Recorded tool invocation captured during a turn for reload persistence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnToolCall {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_error: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+}
+
+/// Persisted per-turn trace (thinking, tool calls, timing, and terminal error)
+/// stored atomically in `<data_dir>/web_turn_traces.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnTrace {
+    pub turn_id: String,
+    pub user_text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub assistant_text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reasoning: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<TurnToolCall>,
+    pub started_at: u64,
+    pub finished_at: u64,
+    pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_upstream_status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_detail: Option<String>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -144,9 +192,11 @@ struct TurnRecord {
     turn_id: String,
     soul_id: String,
     place: String,
+    user_text: String,
     started_at_ms: u64,
     phase: Option<TurnPhase>,
     thinking_chunks: Vec<String>,
+    tool_calls: Vec<TurnToolCall>,
     draft_text: String,
     session_title: Option<String>,
     error: Option<Value>,
@@ -171,25 +221,96 @@ impl TurnRecord {
             is_tombstone: self.status != TurnStatus::Running,
         }
     }
+
+    fn to_trace(&self, finished_at: u64, ok: bool) -> TurnTrace {
+        let (error, error_code, error_upstream_status, error_detail) = match &self.error {
+            Some(err) => (
+                err.get("user_message")
+                    .or_else(|| err.get("message"))
+                    .or_else(|| err.get("error"))
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                err.get("code")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                err.get("upstream_status")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u16::try_from(n).ok()),
+                err.get("technical_detail")
+                    .or_else(|| err.get("detail"))
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+            ),
+            None if !ok => (
+                Some("The assistant could not generate a response.".to_owned()),
+                Some("turn_failed".to_owned()),
+                None,
+                None,
+            ),
+            None => (None, None, None, None),
+        };
+        TurnTrace {
+            turn_id: self.turn_id.clone(),
+            user_text: self.user_text.clone(),
+            assistant_text: self.draft_text.clone(),
+            reasoning: self.thinking_chunks.concat(),
+            tool_calls: self.tool_calls.clone(),
+            started_at: self.started_at_ms,
+            finished_at,
+            duration_ms: finished_at.saturating_sub(self.started_at_ms),
+            error,
+            error_code,
+            error_upstream_status,
+            error_detail,
+        }
+    }
 }
 
 struct RegistryInner {
     turns: HashMap<(String, String), TurnRecord>,
     by_id: HashMap<String, (String, String)>,
     next_seq: u64,
+    traces: BTreeMap<String, Vec<TurnTrace>>,
 }
 
 /// In-memory registry of active (and recently finished tombstone) chat turns
-/// keyed by `(soul_id, place)`.
+/// keyed by `(soul_id, place)`, with atomic per-place trace persistence.
 pub struct ActiveTurnRegistry {
     inner: Mutex<RegistryInner>,
     global_tx: broadcast::Sender<Value>,
     tombstone_ttl: Duration,
+    traces_path: Option<PathBuf>,
+    persist_lock: Mutex<()>,
 }
 
 impl Default for ActiveTurnRegistry {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+fn load_traces_file(path: &Path) -> BTreeMap<String, Vec<TurnTrace>> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return BTreeMap::new();
+    };
+    let mut map: BTreeMap<String, Vec<TurnTrace>> =
+        serde_json::from_slice(&bytes).unwrap_or_default();
+    for list in map.values_mut() {
+        if list.len() > MAX_TRACES_PER_PLACE {
+            let excess = list.len() - MAX_TRACES_PER_PLACE;
+            list.drain(..excess);
+        }
+    }
+    map
+}
+
+fn write_traces_atomic(path: &Path, json_bytes: &[u8]) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, json_bytes).is_ok() {
+        let _ = std::fs::rename(tmp, path);
     }
 }
 
@@ -207,9 +328,32 @@ impl ActiveTurnRegistry {
                 turns: HashMap::new(),
                 by_id: HashMap::new(),
                 next_seq: 0,
+                traces: BTreeMap::new(),
             }),
             global_tx,
             tombstone_ttl,
+            traces_path: None,
+            persist_lock: Mutex::new(()),
+        }
+    }
+
+    /// Creates a registry backed by `<data_dir>/web_turn_traces.json`.
+    #[must_use]
+    pub fn with_data_dir(data_dir: &Path) -> Self {
+        let traces_path = data_dir.join(TRACES_FILENAME);
+        let traces = load_traces_file(&traces_path);
+        let (global_tx, _) = broadcast::channel(GLOBAL_CHANNEL_CAPACITY);
+        Self {
+            inner: Mutex::new(RegistryInner {
+                turns: HashMap::new(),
+                by_id: HashMap::new(),
+                next_seq: 0,
+                traces,
+            }),
+            global_tx,
+            tombstone_ttl: TOMBSTONE_TTL,
+            traces_path: Some(traces_path),
+            persist_lock: Mutex::new(()),
         }
     }
 
@@ -239,6 +383,18 @@ impl ActiveTurnRegistry {
         started_at_ms: u64,
         auto_title: Option<String>,
     ) -> (String, broadcast::Receiver<TurnEvent>) {
+        self.start_turn_with_prompt(soul_id, place, started_at_ms, auto_title, String::new())
+    }
+
+    /// Registers a new running turn including the triggering `user_text`.
+    pub fn start_turn_with_prompt(
+        &self,
+        soul_id: String,
+        place: String,
+        started_at_ms: u64,
+        auto_title: Option<String>,
+        user_text: String,
+    ) -> (String, broadcast::Receiver<TurnEvent>) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         Self::prune_expired(&mut inner, self.tombstone_ttl);
 
@@ -262,6 +418,7 @@ impl ActiveTurnRegistry {
             turn_id: turn_id.clone(),
             soul_id: soul_id.clone(),
             place: place.clone(),
+            user_text,
             started_at_ms,
             phase: Some(TurnPhase {
                 phase: "waiting_model".to_owned(),
@@ -270,6 +427,7 @@ impl ActiveTurnRegistry {
                 detail: None,
             }),
             thinking_chunks: Vec::new(),
+            tool_calls: Vec::new(),
             draft_text: String::new(),
             session_title: auto_title,
             error: None,
@@ -293,86 +451,199 @@ impl ActiveTurnRegistry {
         (turn_id, rx)
     }
 
+    /// Records a tool call observed during `turn_id`.
+    pub fn record_tool_call(&self, turn_id: &str, tc: TurnToolCall) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(key) = inner.by_id.get(turn_id).cloned() else {
+            return;
+        };
+        let Some(rec) = inner.turns.get_mut(&key) else {
+            return;
+        };
+        if let Some(existing) = rec.tool_calls.iter_mut().find(|x| x.id == tc.id) {
+            *existing = tc;
+        } else {
+            rec.tool_calls.push(tc);
+        }
+    }
+
+    /// Updates the matching (or latest) tool call with a settlement receipt.
+    pub fn update_tool_receipt(
+        &self,
+        turn_id: &str,
+        action_id: Option<&str>,
+        outcome: &str,
+        result: Option<Value>,
+    ) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(key) = inner.by_id.get(turn_id).cloned() else {
+            return;
+        };
+        let Some(rec) = inner.turns.get_mut(&key) else {
+            return;
+        };
+        let target = if let Some(aid) = action_id {
+            rec.tool_calls.iter_mut().find(|x| x.id == aid)
+        } else {
+            rec.tool_calls.last_mut()
+        };
+        if let Some(tc) = target {
+            tc.status = Some(outcome.to_owned());
+            tc.is_error =
+                outcome.eq_ignore_ascii_case("refused") || outcome.eq_ignore_ascii_case("failed");
+            if result.is_some() {
+                tc.result = result;
+            }
+        }
+    }
+
+    /// Cancels and removes any still-running turn on `(soul_id, place)` so a
+    /// retry/regenerate starts cleanly without a stale driver overwriting it.
+    pub fn cancel_active_for_place(&self, soul_id: &str, place: &str) -> bool {
+        let removed = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let key = (soul_id.to_owned(), place.to_owned());
+            if inner
+                .turns
+                .get(&key)
+                .is_some_and(|r| r.status == TurnStatus::Running)
+            {
+                if let Some(rec) = inner.turns.remove(&key) {
+                    inner.by_id.remove(&rec.turn_id);
+                    Some(rec)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(rec) = removed {
+            let _ = rec.tx.send(TurnEvent::Done { ok: false });
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns persisted turn traces for `place` in chronological order.
+    #[must_use]
+    pub fn traces_for_place(&self, place: &str) -> Vec<TurnTrace> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.traces.get(place).cloned().unwrap_or_default()
+    }
+
+    /// Returns whether `(soul_id, place)` currently has a running turn.
+    #[must_use]
+    pub fn is_running(&self, soul_id: &str, place: &str) -> bool {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner
+            .turns
+            .get(&(soul_id.to_owned(), place.to_owned()))
+            .is_some_and(|r| r.status == TurnStatus::Running)
+    }
+
     /// Publishes one turn lifecycle event to both the snapshot state and any
-    /// attached SSE subscribers.
+    /// attached SSE subscribers, persisting completed/failed traces atomically.
     pub fn publish(&self, turn_id: &str, event: TurnEvent, now_ms: u64) {
         let mut global_ev: Option<Value> = None;
+        let mut snapshot_to_write: Option<Vec<u8>> = None;
         {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let Some(key) = inner.by_id.get(turn_id).cloned() else {
                 return;
             };
-            let Some(rec) = inner.turns.get_mut(&key) else {
-                return;
-            };
-            match &event {
-                TurnEvent::SessionTitle { title, .. } => {
-                    rec.session_title = Some(title.clone());
-                }
-                TurnEvent::Phase {
-                    phase,
-                    tool_name,
-                    attempt,
-                    detail,
-                } => {
-                    rec.phase = Some(TurnPhase {
-                        phase: phase.clone(),
-                        tool_name: tool_name.clone(),
-                        attempt: *attempt,
-                        detail: detail.clone(),
-                    });
-                }
-                TurnEvent::Thinking { text } => {
-                    rec.thinking_chunks.push(text.clone());
-                }
-                TurnEvent::Delta { text } => {
-                    rec.draft_text.push_str(text);
-                }
-                TurnEvent::ApprovalRequested {
-                    action_id,
-                    soul_id,
-                    place,
-                    verdict,
-                } => {
-                    let mut payload = json!({
-                        "type": "approval.created",
-                        "turn_id": turn_id,
-                        "soul_id": soul_id,
-                        "place": place,
-                    });
-                    if let Some(id) = action_id {
-                        payload["action_id"] = json!(id);
+            let mut done_trace: Option<(String, TurnTrace)> = None;
+            {
+                let Some(rec) = inner.turns.get_mut(&key) else {
+                    return;
+                };
+                match &event {
+                    TurnEvent::SessionTitle { title, .. } => {
+                        rec.session_title = Some(title.clone());
                     }
-                    if let Some(v) = verdict {
-                        payload["verdict"] = json!(v);
+                    TurnEvent::Phase {
+                        phase,
+                        tool_name,
+                        attempt,
+                        detail,
+                    } => {
+                        rec.phase = Some(TurnPhase {
+                            phase: phase.clone(),
+                            tool_name: tool_name.clone(),
+                            attempt: *attempt,
+                            detail: detail.clone(),
+                        });
                     }
-                    global_ev = Some(payload);
+                    TurnEvent::Thinking { text } => {
+                        rec.thinking_chunks.push(text.clone());
+                    }
+                    TurnEvent::Delta { text } => {
+                        rec.draft_text.push_str(text);
+                    }
+                    TurnEvent::ApprovalRequested {
+                        action_id,
+                        soul_id,
+                        place,
+                        verdict,
+                    } => {
+                        let mut payload = json!({
+                            "type": "approval.created",
+                            "turn_id": turn_id,
+                            "soul_id": soul_id,
+                            "place": place,
+                        });
+                        if let Some(id) = action_id {
+                            payload["action_id"] = json!(id);
+                        }
+                        if let Some(v) = verdict {
+                            payload["verdict"] = json!(v);
+                        }
+                        global_ev = Some(payload);
+                    }
+                    TurnEvent::Error { payload } => {
+                        rec.error = Some(payload.clone());
+                    }
+                    TurnEvent::Done { ok } => {
+                        rec.status = if *ok {
+                            TurnStatus::Completed
+                        } else {
+                            TurnStatus::Failed
+                        };
+                        rec.finished_at = Some(Instant::now());
+                        rec.finished_at_ms = Some(now_ms);
+                        let trace = rec.to_trace(now_ms, *ok);
+                        done_trace = Some((rec.place.clone(), trace));
+                        global_ev = Some(json!({
+                            "type": "turn.completed",
+                            "turn_id": turn_id,
+                            "soul_id": rec.soul_id,
+                            "place": rec.place,
+                            "ok": ok,
+                            "finished_at_ms": now_ms,
+                        }));
+                    }
                 }
-                TurnEvent::Error { payload } => {
-                    rec.error = Some(payload.clone());
+                let _ = rec.tx.send(event);
+            }
+            if let Some((trace_place, trace)) = done_trace {
+                let list = inner.traces.entry(trace_place).or_default();
+                list.push(trace);
+                if list.len() > MAX_TRACES_PER_PLACE {
+                    let excess = list.len() - MAX_TRACES_PER_PLACE;
+                    list.drain(..excess);
                 }
-                TurnEvent::Done { ok } => {
-                    rec.status = if *ok {
-                        TurnStatus::Completed
-                    } else {
-                        TurnStatus::Failed
-                    };
-                    rec.finished_at = Some(Instant::now());
-                    rec.finished_at_ms = Some(now_ms);
-                    global_ev = Some(json!({
-                        "type": "turn.completed",
-                        "turn_id": turn_id,
-                        "soul_id": rec.soul_id,
-                        "place": rec.place,
-                        "ok": ok,
-                        "finished_at_ms": now_ms,
-                    }));
+                if self.traces_path.is_some() {
+                    snapshot_to_write = serde_json::to_vec_pretty(&inner.traces).ok();
                 }
             }
-            let _ = rec.tx.send(event);
         }
         if let Some(ev) = global_ev {
             let _ = self.global_tx.send(ev);
+        }
+        if let (Some(path), Some(bytes)) = (&self.traces_path, snapshot_to_write) {
+            let _guard = self.persist_lock.lock().unwrap_or_else(|e| e.into_inner());
+            write_traces_atomic(path, &bytes);
         }
     }
 
@@ -539,5 +810,86 @@ mod tests {
         std::thread::sleep(Duration::from_millis(45));
         assert!(reg.list_active().is_empty());
         assert!(reg.reattach(&tid).is_none());
+    }
+
+    #[test]
+    fn turn_traces_persist_atomically_across_reopen_and_bound_ring_buffer() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let reg = ActiveTurnRegistry::with_data_dir(dir.path());
+        let (tid1, _) = reg.start_turn_with_prompt(
+            "soul".to_owned(),
+            "web:s1".to_owned(),
+            1000,
+            None,
+            "hello".to_owned(),
+        );
+        reg.publish(
+            &tid1,
+            TurnEvent::Thinking {
+                text: "step 1".to_owned(),
+            },
+            1050,
+        );
+        reg.record_tool_call(
+            &tid1,
+            TurnToolCall {
+                id: "tc1".to_owned(),
+                name: "workspace.read".to_owned(),
+                args: Some(json!({ "path": "a.txt" })),
+                result: None,
+                is_error: false,
+                status: Some("running".to_owned()),
+            },
+        );
+        reg.update_tool_receipt(&tid1, Some("tc1"), "ok", Some(json!("contents")));
+        reg.publish(
+            &tid1,
+            TurnEvent::Delta {
+                text: "done".to_owned(),
+            },
+            1100,
+        );
+        reg.publish(&tid1, TurnEvent::Done { ok: true }, 1500);
+
+        let (tid2, _) = reg.start_turn_with_prompt(
+            "soul".to_owned(),
+            "web:s1".to_owned(),
+            2000,
+            None,
+            "make 3d game".to_owned(),
+        );
+        reg.publish(
+            &tid2,
+            TurnEvent::Thinking {
+                text: "planning".to_owned(),
+            },
+            2100,
+        );
+        reg.publish(
+            &tid2,
+            TurnEvent::Error {
+                payload: json!({
+                    "type": "error",
+                    "code": "provider_timeout",
+                    "user_message": "Timed out",
+                    "upstream_status": 504,
+                    "technical_detail": "idle read timeout"
+                }),
+            },
+            2500,
+        );
+        reg.publish(&tid2, TurnEvent::Done { ok: false }, 2500);
+
+        let reopened = ActiveTurnRegistry::with_data_dir(dir.path());
+        let traces = reopened.traces_for_place("web:s1");
+        assert_eq!(traces.len(), 2);
+        assert_eq!(traces[0].reasoning, "step 1");
+        assert_eq!(traces[0].duration_ms, 500);
+        assert_eq!(traces[0].tool_calls.len(), 1);
+        assert_eq!(traces[0].tool_calls[0].status.as_deref(), Some("ok"));
+        assert_eq!(traces[1].error.as_deref(), Some("Timed out"));
+        assert_eq!(traces[1].error_code.as_deref(), Some("provider_timeout"));
+        assert_eq!(traces[1].error_upstream_status, Some(504));
+        assert_eq!(traces[1].error_detail.as_deref(), Some("idle read timeout"));
     }
 }

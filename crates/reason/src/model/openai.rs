@@ -488,10 +488,15 @@ impl OpenAiModelProvider {
                 }
             }
         }
-        let mut builder =
-            Client::builder().timeout(Duration::from_millis(config.default_timeout_ms.max(1)));
-        let mut stream_builder =
-            Client::builder().timeout(Duration::from_millis(config.stream_idle_timeout_ms.max(1)));
+        let mut builder = Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_millis(config.default_timeout_ms.max(1)));
+        // In reqwest::blocking, ClientBuilder::timeout bounds connect+headers and
+        // each individual Response::read() call (per-chunk idle timeout), while
+        // DeadlineReader enforces the overall MAX_STREAM_TOTAL_CAP_MS cap.
+        let mut stream_builder = Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_millis(config.stream_idle_timeout_ms.max(1)));
         if let Some(ua) = config
             .user_agent
             .as_deref()
@@ -1750,6 +1755,76 @@ mod tests {
             .invoke_streaming(&req, &mut |_delta| {})
             .expect_err("stalled stream must fail with timeout");
         assert_eq!(err.class, ProviderFailureClass::Timeout);
+        let _ = srv.join();
+    }
+
+    #[test]
+    fn streaming_survives_past_2x_idle_timeout_with_steady_chunks() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+
+        // 6 chunks spaced 100ms apart (~600ms total > 2 * 250ms stream_idle_timeout_ms),
+        // while each inter-chunk gap stays well under 250ms.
+        let srv = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(headers.as_bytes());
+                let _ = stream.flush();
+
+                let parts = [
+                    "{\"protocol_version\":{",
+                    "\"major\":1,",
+                    "\"minor\":0},",
+                    "\"acts\"",
+                    ":[]",
+                    "}",
+                ];
+                for (idx, piece) in parts.iter().enumerate() {
+                    thread::sleep(Duration::from_millis(100));
+                    let chunk = if idx + 1 == parts.len() {
+                        format!(
+                            "data: {}\n\ndata: [DONE]\n\n",
+                            json!({"id":"1","choices":[{"delta":{"content":piece},"finish_reason":"stop"}]})
+                        )
+                    } else {
+                        format!(
+                            "data: {}\n\n",
+                            json!({"id":"1","choices":[{"delta":{"content":piece}}]})
+                        )
+                    };
+                    let frame = format!("{:x}\r\n{}\r\n", chunk.len(), chunk);
+                    let _ = stream.write_all(frame.as_bytes());
+                    let _ = stream.flush();
+                }
+                let _ = stream.write_all(b"0\r\n\r\n");
+                let _ = stream.flush();
+            }
+        });
+
+        let mut cfg = OpenAiModelConfig::new(format!("http://{addr}/v1/chat/completions"), None);
+        cfg.stream_idle_timeout_ms = 250;
+        let provider = OpenAiModelProvider::new(cfg).expect("provider");
+        let mut req = ModelRequest::text(
+            EventId::new(102),
+            ModelPurpose::Reason,
+            "test-model",
+            "sys",
+            "usr",
+        );
+        req.timeout_ms = 250;
+        let mut seen = String::new();
+        let res = provider.invoke_streaming(&req, &mut |delta| seen.push_str(delta));
+        assert!(
+            res.is_ok(),
+            "steady stream > 2x idle timeout must succeed: {res:?}"
+        );
         let _ = srv.join();
     }
 }

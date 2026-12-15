@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change tui-conversation. Update Purpose after archive.
+Defines chat titling, topic-shift re-titling, search, pinning, delete confirmation, and Markdown export semantics.
 
 ## Requirements
 

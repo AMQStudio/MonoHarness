@@ -12,7 +12,7 @@ export {
 
 export { Sidebar, NewBotModal, EditBotModal } from "./MultiBotSidebar";
 export { DeleteChatModal } from "./DeleteChatModal";
-export { InlineDiagram } from "./InlineDiagram";
+export { InlineDiagram, SandboxedHtmlPreview, stripCodeFences } from "./InlineDiagram";
 export { Chat } from "./ChatCanvas";
 export { ArtifactSplitPane } from "./ArtifactSplitPane";
 export { ScopedSettings } from "./ScopedSettings";

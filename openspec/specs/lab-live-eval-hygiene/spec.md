@@ -1,7 +1,7 @@
 # lab-live-eval-hygiene Specification
 
 ## Purpose
-TBD - created by archiving change lab-live-eval-hygiene. Update Purpose after archive.
+Defines live benchmark evaluation hygiene: When2Speak scorer normalization, high-effort retry headroom, direct-answer `[ANCHOR]` ordering, and EmbeddingGemma 2 auto-start.
 
 ## Requirements
 

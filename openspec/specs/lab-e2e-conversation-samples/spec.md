@@ -1,7 +1,7 @@
 # lab-e2e-conversation-samples Specification
 
 ## Purpose
-TBD - created by archiving change lab-e2e-conversation-samples. Update Purpose after archive.
+Defines representative PASS/FAIL conversation digests, the low-budget `smoke-e2e` preset, and the multilingual Indonesian group/privacy smoke suite.
 
 ## Requirements
 

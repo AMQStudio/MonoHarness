@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change tui-multibot-sidebar-and-scoped-settings. Update Purpose after archive.
+Defines multi-soul sidebar grouping, active soul chrome visibility, scoped settings inheritance, RBAC domain filtering, and offline plugin install parity.
 
 ## Requirements
 

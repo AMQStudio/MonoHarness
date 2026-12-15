@@ -3685,7 +3685,14 @@ fn handle_soul_manage(
             create_params.insert("idempotency_key".to_owned(), json!(idem_key));
             populate_soul_mutation_params(&args, &mut create_params, display_name);
             match owner.souls_create(&Value::Object(create_params)) {
-                Ok(soul) => done(json!({ "ok": true, "action": "create", "soul": soul })),
+                Ok(soul) => {
+                    let activated = soul
+                        .get("soul_id")
+                        .and_then(Value::as_str)
+                        .and_then(|id| owner.souls_activate(id).ok())
+                        .unwrap_or(soul);
+                    done(json!({ "ok": true, "action": "create", "soul": activated }))
+                }
                 Err(e) => refuse(
                     "SOUL_CREATE_FAILED",
                     json!({ "code": "SOUL_CREATE_FAILED", "message": e.message }),

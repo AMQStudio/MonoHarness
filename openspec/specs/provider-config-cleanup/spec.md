@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change adapter-and-provider-hotfixes. Update Purpose after archive.
+Defines migration of legacy single-endpoint configs into named providers and filtering model pickers to configured/logged-in providers.
 
 ## Requirements
 

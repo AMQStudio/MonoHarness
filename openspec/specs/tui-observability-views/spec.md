@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change tui-governance-observability. Update Purpose after archive.
+Defines historical TUI observability views: filtered event logs, traces, status summaries, and Lab-only replay/export.
 
 ## Requirements
 

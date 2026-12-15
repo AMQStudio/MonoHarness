@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change adapter-and-provider-hotfixes. Update Purpose after archive.
+Defines runtime hardening fixes across live model rebuilds, messaging adapter handshakes and rate-limit retries, burst coalescing, daily token budget persistence, error handling, capability routing, and idle sleep deferral.
 
 ## Requirements
 
@@ -39,7 +39,7 @@ Both the OpenAI-compatible provider (`openai_chat`) and the Gemini native provid
 - **THEN** the provider issues exactly 1 HTTP request and returns an `InvalidOutput` / client error immediately
 
 ### Requirement: Per-Place Burst Serialization and Multi-Bubble Batching Prevent Parallel Wakes
-The runtime SHALL record every percept immediately (record-first) and batch rapid same-`(place, audience)` messages chronologically inside `[TRIGGER]` (`coalesced_triggers` + `trigger`) without launching parallel wakes or burying buffered bubbles in `[RECALLED]`. External chat adapter places SHALL apply a configurable sliding pre-wake debounce (`runtime.burst_debounce_ms`, default `2500` ms, capped by `runtime.burst_max_wait_ms`, default `8000` ms), while local CLI/TUI places and `0` fire immediately.
+The runtime SHALL record every percept immediately and batch rapid same-`(place, audience)` messages chronologically in `[TRIGGER]` (`coalesced_triggers` + `trigger`) without parallel wakes. External chat places SHALL apply configurable sliding debounce (`runtime.burst_debounce_ms`, default `2500` ms, capped by `runtime.burst_max_wait_ms`, default `8000` ms), while local CLI/TUI places and `0` fire immediately.
 
 #### Scenario: Rapid 3-bubble chat burst batches into one wake with all 3 bubbles in `[TRIGGER]`
 - **WHEN** 3 messages arrive for the same external DM `place` within the sliding `burst_debounce_ms` window while idle

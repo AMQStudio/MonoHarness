@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change tui-foundation. Update Purpose after archive.
+Defines dependency-ordered plugin auto-start, crash recovery visibility, duplicate spawn prevention, busy-state completion guarantees, and input queueing.
 
 ## Requirements
 

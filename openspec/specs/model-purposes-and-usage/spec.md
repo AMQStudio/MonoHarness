@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change model-provider-catalog. Update Purpose after archive.
+Defines purpose-specific model routing (titler following classify), known-price cost visibility, and usage inspection.
 
 ## Requirements
 

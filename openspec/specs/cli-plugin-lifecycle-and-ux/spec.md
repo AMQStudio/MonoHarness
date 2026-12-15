@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change cli-plugin-lifecycle-and-ux. Update Purpose after archive.
+Defines zero-copy-paste CLI plugin lifecycle, pairing, secret management, and read-only official catalog commands without raw chat bypass.
 
 ## Requirements
 

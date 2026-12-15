@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change adapter-and-provider-hotfixes. Update Purpose after archive.
+Ensures stable person/account identity resolution across messaging adapter identifiers (such as WhatsApp LIDs and group participants).
 
 ## Requirements
 

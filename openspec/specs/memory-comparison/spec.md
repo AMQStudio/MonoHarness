@@ -9,25 +9,14 @@ against dedicated memory frameworks, in one memory-only report.
 ## Requirements
 
 ### Requirement: Every model call uses one shared model and judge
-Every LLM call of every participant, ingestion included, and every judge call SHALL use
-the single Lab run profile selected for the run (model, endpoint and reasoning effort recorded
-in the run record). The originally specified `deepseek-v4.1-flash` via OpenCode Go profile was
-substituted by owner direction on 2026-12-13 with the free OpenRouter profile
-`meta/muse-ember-1.1:free`; renames to `_non_official_judge` apply wherever a substituted judge
-differs from a published official judge. Reports SHALL NOT show scores published by others
-beside the Lab's scores.
+Every LLM call (ingestion included) and judge call SHALL use the single Lab run profile selected for the run (model, endpoint, and reasoning effort recorded in the run record). Owner-directed substitutions (such as `meta/muse-ember-1.1:free`) SHALL apply `_non_official_judge` naming when differing from published official judges, and reports SHALL NOT show external published scores beside Lab scores.
 
 #### Scenario: Checking a run's model calls
 - **WHEN** the ledger of any memory suite run is read
 - **THEN** every participant and judge call shows the run profile's model and effort, and the report contains no externally published score
 
 ### Requirement: Phase 0 measures the full MonoHarness alone
-Phase 0 SHALL run only the full MonoHarness (as the `lab-datasets` full-MonoHarness rule defines it),
-once, from the current code. By owner decision on 2026-12-13 the accepted completion scope is
-the pilot (one LoCoMo conversation and 20 seeded stratified LongMemEval-S questions); the full
-10-conversation/500-question run is descoped (a future change may reopen it). Its run record
-SHALL state `development_exposure = "none"` per benchmark, meaning no MonoHarness change was
-informed by either benchmark, and any later run SHALL record its exposure.
+Phase 0 SHALL run only the full MonoHarness once from current code. By owner decision (2026-12-13), the accepted pilot scope covers one LoCoMo conversation and 20 seeded stratified LongMemEval-S questions, with the full 10-conversation / 500-question run descoped unless reopened. Run records SHALL state `development_exposure = "none"` per benchmark when no change was informed by either benchmark.
 
 #### Scenario: Reading the phase 0 report
 - **WHEN** phase 0 completes at the accepted pilot scope
@@ -72,15 +61,7 @@ judge model, profile and prompt version SHALL be recorded; intervals are cluster
 - **THEN** the empty answer is judged as given and counted in a reported silence rate
 
 ### Requirement: Head-to-head runs only dedicated memory frameworks under parity
-Head-to-head SHALL start only after the owner's decision. It SHALL run exactly the full
-MonoHarness, Mem0, Letta, Zep/Graphiti and LangMem, with the same items in the same order and the
-same answer-format instruction; each stores and recalls memories its own way. It SHALL NOT run a
-full-transcript, no-memory or any substitute arm. A framework that cannot run under parity SHALL
-be reported as a gap with its reason. By owner decision on 2026-12-13 the accepted completion
-scope is the pilot (one LoCoMo conversation per participant); Graphiti was skipped in the pilot
-run by owner decision (per-turn extraction ingest cost) and is reported as a gap with that
-reason — its adapter is implemented and embedded-FalkorDB verified separately. The full rest
-is descoped (a future change may reopen it).
+Head-to-head SHALL run full MonoHarness, Mem0, Letta, Zep/Graphiti, and LangMem with identical items, order, and answer-format instructions, without substitute no-memory arms. Pilot scope covers one LoCoMo conversation; skipped frameworks under parity (such as Graphiti due to per-turn ingest cost) SHALL be reported as gaps with reasons, with remaining scale descoped unless reopened.
 
 #### Scenario: A framework cannot run under parity
 - **WHEN** one framework cannot be configured with the shared model, judge or items

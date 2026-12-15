@@ -504,6 +504,12 @@ impl GatewayOwner {
             .create_soul(params, "owner", true, now_ms)
     }
 
+    pub fn souls_activate(&self, soul_id: &str) -> Result<Value, AdminError> {
+        self.souls
+            .lock_unpoisoned("souls registry lock")
+            .activate_soul(soul_id)
+    }
+
     pub fn souls_update(&self, params: &Value) -> Result<Value, AdminError> {
         let now_ms = self.handle.clock().now().as_millis();
         self.souls
@@ -2032,14 +2038,19 @@ impl GatewayOwner {
     fn enrich_models_efforts(mut models: Vec<discovery::ModelInfo>) -> Vec<discovery::ModelInfo> {
         for m in &mut models {
             if m.supported_efforts.is_none() {
-                let efforts: Vec<String> = monoharness_reason::supported_efforts_for_model(
-                    m.supported_efforts.as_deref(),
-                    m.supports_reasoning,
-                )
-                .into_iter()
-                .map(|e| e.as_str().to_owned())
-                .collect();
-                m.supported_efforts = Some(efforts);
+                if m.supports_reasoning == Some(false) {
+                    m.supported_efforts = Some(Vec::new());
+                } else if m.supports_reasoning == Some(true) {
+                    m.supported_efforts = Some(vec![
+                        "off".to_owned(),
+                        "minimal".to_owned(),
+                        "low".to_owned(),
+                        "medium".to_owned(),
+                        "high".to_owned(),
+                        "xhigh".to_owned(),
+                        "max".to_owned(),
+                    ]);
+                }
             }
         }
         models

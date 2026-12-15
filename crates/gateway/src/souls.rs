@@ -845,6 +845,9 @@ enum JournalRecord {
     SoulCreated {
         soul: SoulRecord,
     },
+    SoulActivated {
+        soul_id: String,
+    },
     /// Pre-activation intent: replayed without a following activation the
     /// soul stays quarantined (never routable), owner-visible for cleanup.
     SoulCreateIntent {
@@ -1095,6 +1098,13 @@ impl SoulRegistry {
                     a.consumed = true;
                 }
                 self.souls.insert(soul.soul_id.clone(), soul);
+            }
+            JournalRecord::SoulActivated { soul_id } => {
+                if let Some(s) = self.souls.get_mut(&soul_id)
+                    && s.state != "tombstoned"
+                {
+                    s.state = "active".to_owned();
+                }
             }
             JournalRecord::SoulUpdated {
                 soul_id,
@@ -1533,6 +1543,27 @@ impl SoulRegistry {
         self.append(&rec)?;
         self.apply(rec);
         Ok(soul.view())
+    }
+
+    pub fn activate_soul(&mut self, soul_id: &str) -> Result<Value, AdminError> {
+        self.ensure_healthy()?;
+        let current_state = self
+            .known_soul(soul_id)
+            .ok_or_else(|| err(ERR_SOUL_NOT_FOUND, format!("soul not found: {soul_id}")))?
+            .state
+            .clone();
+        if current_state != "active" {
+            let rec = JournalRecord::SoulActivated {
+                soul_id: soul_id.to_owned(),
+            };
+            self.append(&rec)?;
+            self.apply(rec);
+        }
+        Ok(self
+            .souls
+            .get(soul_id)
+            .ok_or_else(|| err(ERR_SOUL_NOT_FOUND, format!("soul not found: {soul_id}")))?
+            .view())
     }
 
     pub fn update_soul(

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change tui-settings-complete. Update Purpose after archive.
+Defines historical TUI settings navigation, scrollable slash menus, selector widgets, live slash descriptions, and per-screen help overlays.
 
 ## Requirements
 

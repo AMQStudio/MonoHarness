@@ -10,7 +10,8 @@ import { DICTS } from "../i18n";
 import type { Artifact, ArtifactBundleFile } from "../api/types";
 import { useCopyToClipboard } from "../lib/useCopyToClipboard";
 import { useStore } from "../store";
-import { InlineDiagram } from "./InlineDiagram";
+import { InlineDiagram, SandboxedHtmlPreview } from "./InlineDiagram";
+import { MarkdownErrorBoundary, sharedMarkdownElements } from "./assistant-ui/markdown-text";
 import { useMonoApi } from "./MonoClientProvider";
 import { WorkspaceFilesPanel } from "./WorkspaceFilesPanel";
 import { Button } from "./ui/button";
@@ -102,7 +103,11 @@ export function ArtifactSplitPane() {
   const artifact = useStore((s) => s.selectedArtifact);
   const artifacts = useStore((s) => s.artifacts);
   const plugins = useStore((s) => s.plugins);
-  const open = useStore((s) => s.artifactOpen && s.workspaceArtifactsEnabled !== false);
+  const open = useStore((s) =>
+    s.artifactOpen &&
+    (s.workspaceArtifactsEnabled !== false || Boolean(s.selectedArtifact?.id.startsWith("ephemeral-"))),
+  );
+  const isEphemeral = Boolean(artifact?.id.startsWith("ephemeral-"));
   const setOpen = useStore((s) => s.setArtifactOpen);
   const openArtifact = useStore((s) => s.openArtifact);
   const loadArtifacts = useStore((s) => s.loadArtifacts);
@@ -616,8 +621,15 @@ export function ArtifactSplitPane() {
                         {t.projectBundleBadge}
                       </span>
                     ) : null}
+                    {isEphemeral ? (
+                      <span className="shrink-0 rounded-full border border-border bg-surface2 px-1.5 py-px text-[10px] font-medium text-mutedfg">
+                        {t.previewOnlyBadge}
+                      </span>
+                    ) : null}
                   </span>
                 )}
+                {!isEphemeral ? (
+                  <>
                 <Button
                   type="button"
                   variant="ghost"
@@ -658,6 +670,8 @@ export function ArtifactSplitPane() {
                     <option key={v.version} value={v.version}>v{v.version}</option>
                   ))}
                 </select>
+                  </>
+                ) : null}
               </div>
 
               <div className="flex items-center gap-1.5 border-b border-border px-3 py-2">
@@ -732,12 +746,11 @@ export function ArtifactSplitPane() {
                 {tab === "code" ? (
                   <pre className="p-4 font-mono text-[13px] leading-relaxed text-fg whitespace-pre-wrap break-words">{content}</pre>
                 ) : html ? (
-                  <iframe
+                  <SandboxedHtmlPreview
                     title={artifact.title}
-                    sandbox="allow-scripts"
-                    referrerPolicy="no-referrer"
-                    srcDoc={entryHtmlContent}
-                    className="h-full min-h-[50vh] w-full bg-white"
+                    code={entryHtmlContent}
+                    testId="artifact-html-iframe"
+                    className="h-full min-h-[50vh] bg-canvas"
                   />
                 ) : isMermaid ? (
                   <div className="p-4">
@@ -745,13 +758,18 @@ export function ArtifactSplitPane() {
                   </div>
                 ) : isMarkdown ? (
                   <div className="md artifact-md mx-auto w-full max-w-[720px] px-5 py-4">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
+                    <MarkdownErrorBoundary fallback={content}>
+                      <ReactMarkdown remarkPlugins={[remarkGfm]} components={sharedMarkdownElements}>
+                        {content}
+                      </ReactMarkdown>
+                    </MarkdownErrorBoundary>
                   </div>
                 ) : (
                   <pre className="p-4 font-mono text-[13px] leading-relaxed text-fg whitespace-pre-wrap break-words">{content}</pre>
                 )}
               </div>
 
+              {!isEphemeral ? (
               <div className="border-t border-border p-3">
                 <Textarea
                   value={reviseText}
@@ -765,6 +783,7 @@ export function ArtifactSplitPane() {
                   <Button size="sm" disabled={!reviseText.trim()} onClick={() => void saveRevision()}>{t.revise}</Button>
                 </div>
               </div>
+              ) : null}
             </>
           )}
         </motion.section>

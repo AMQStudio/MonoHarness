@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change gateway-multi-body-daemon. Update Purpose after archive.
+Defines the long-lived multi-body Gateway daemon, dynamic place ownership anti-hijack guards, bounded queues, soul timezone propagation, and bidirectional Waist-2 SDK clients.
 
 ## Requirements
 

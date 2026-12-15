@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change interactive-tui. Update Purpose after archive.
+Documents the historical interactive TUI chat surface, live plugin badges, LLM auto-titling, `/settings` overlay, mouse support, and `/lab` command gating.
 
 ## Requirements
 

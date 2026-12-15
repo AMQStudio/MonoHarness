@@ -3,13 +3,18 @@ import { MotionConfig } from "motion/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ArtifactSplitPane, buildProjectSrcDoc } from "./ArtifactSplitPane";
 import { Chat } from "./ChatCanvas";
+import { InlineDiagram, stripCodeFences } from "./InlineDiagram";
 import { MonoClientProvider } from "./MonoClientProvider";
 import { NewBotModal, Sidebar } from "./MultiBotSidebar";
 import { sanitizeSvgToDataUri } from "./PluginIcon";
 import { ScopedSettings } from "./ScopedSettings";
 import { ThinkingTimeline } from "./ThinkingTimeline";
 import { TimezonePicker } from "./TimezonePicker";
+import { WorkspaceFilesPanel } from "./WorkspaceFilesPanel";
+import { MarkdownErrorBoundary, sharedMarkdownElements } from "./assistant-ui/markdown-text";
 import { defaultApiClient } from "./client";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { DICTS } from "../i18n";
 import { useStore } from "../store";
 
@@ -160,7 +165,10 @@ describe("Wave 3-5 WebUI features", () => {
     const wsCard = await screen.findByTestId("plugin-card-workspace");
     expect(within(wsCard).getByRole("button", { name: /^Settings$/i })).toBeInTheDocument();
     expect(within(wsCard).queryByRole("button", { name: /Remove|Disable|Stop|Restart/i })).not.toBeInTheDocument();
-    expect(within(wsCard).getByTestId("plugin-icon-img").getAttribute("src")).toContain("data:image/svg+xml");
+    const wsIcon = within(wsCard).getByTestId("plugin-icon-img");
+    expect(wsIcon.getAttribute("data-icon-src")).toContain("data:image/svg+xml");
+    expect(wsIcon.className).toContain("bg-current");
+    expect(wsIcon.className).toContain("text-fg");
 
     // Per-assistant plugin in global scope: badged and global Enable disabled
     const waCard = screen.getByTestId("plugin-card-whatsapp");
@@ -391,5 +399,398 @@ describe("Wave 3-5 WebUI features", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /Delete: README\.md/i }));
     await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith("README.md", true, "soul", "workspace"));
+  });
+
+  it("Bug & Gap 3: ThinkingTimeline hides phase_detail/slugs, omits chevron without trace, and uses clean left-border trace", () => {
+    const { rerender } = wrap(
+      <ThinkingTimeline
+        running
+        message={{
+          id: "a-run",
+          role: "assistant",
+          text: "",
+          pending: true,
+          started_at: new Date(Date.now() - 1000).toISOString(),
+          phase: "waiting_model",
+          phase_detail: "meta/muse-ember-1.1:free",
+        }}
+      />,
+    );
+    const block = screen.getByTestId("reasoning-block");
+    expect(block).not.toHaveTextContent("meta/muse-ember-1.1:free");
+    const trigger = block.querySelector("button") as HTMLButtonElement;
+    expect(trigger.className).not.toContain("rounded-full");
+    expect(trigger.getAttribute("aria-expanded")).toBeNull();
+    // Brandkit Mono Continuum SVG infinity ribbon instead of 4-dot carnival
+    const loader = screen.getByTestId("continuum-loader");
+    expect(loader.querySelectorAll("svg path").length).toBeGreaterThanOrEqual(1);
+    expect(loader.querySelectorAll("span")).toHaveLength(0);
+
+    rerender(
+      <MotionConfig reducedMotion="user">
+        <MonoClientProvider>
+          <ThinkingTimeline
+            running={false}
+            message={{
+              id: "a-done",
+              role: "assistant",
+              text: "Answer",
+              reasoning: "Step by step",
+              duration_ms: 4000,
+              phase_detail: "meta/muse-ember-1.1:free",
+            }}
+          />
+        </MonoClientProvider>
+      </MotionConfig>,
+    );
+    const doneBtn = screen.getByTestId("reasoning-block").querySelector("button") as HTMLButtonElement;
+    expect(doneBtn).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(doneBtn);
+    expect(screen.getByText("Step by step")).toBeInTheDocument();
+    expect(screen.getByTestId("reasoning-block")).not.toHaveTextContent("meta/muse-ember-1.1:free");
+  });
+
+  it("Bug & Gap 3: clicking bot row starts New Chat draft even with existing sessions, and auto-fetches empty managed models", async () => {
+    wrap(<Sidebar />);
+    expect(useStore.getState().activePlace).toBe("web:recent");
+    fireEvent.click(screen.getByRole("button", { name: /^Mono/i }));
+    expect(useStore.getState().activeSoulId).toBe("soul");
+    expect(useStore.getState().activePlace).toBeNull();
+
+    const managedEmpty = [
+      {
+        id: "monosaas-relay",
+        name: "Mono",
+        display_name: "Mono",
+        configured: true,
+        enabled: true,
+        managed: true,
+        current: true,
+        model_count: 0,
+        models: [],
+      },
+    ];
+    vi.spyOn(defaultApiClient, "listProviders").mockResolvedValue(managedEmpty);
+    const listModelsSpy = vi.spyOn(defaultApiClient, "listProviderModels").mockResolvedValue([
+      { id: "meta/muse-ember-1.1:free", name: "Muse Ember 1.1", supports_reasoning: true, supported_efforts: ["low", "medium", "high"] },
+    ]);
+    vi.spyOn(defaultApiClient, "getModelPreferences").mockResolvedValue({});
+
+    useStore.setState({
+      providers: managedEmpty,
+      settingsOpen: true,
+      settingsScope: "global",
+      settingsTab: "providers",
+    });
+    wrap(<ScopedSettings />);
+    const managedCard = await screen.findByTestId("managed-provider-card-monosaas-relay");
+    await waitFor(() => expect(listModelsSpy).toHaveBeenCalledWith("monosaas-relay"));
+    await waitFor(() => expect(managedCard).toHaveTextContent("1 Model"));
+    expect(managedCard).not.toHaveTextContent("1 Models");
+  });
+
+  it("Bug & Gap 3: client request() handles non-JSON/empty responses, loadSession restores error/duration, and regenerate cancels lingering turn", async () => {
+    localStorage.removeItem("mono_mock_api");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response("<html><body>Bad Gateway</body></html>", { status: 502, headers: { "content-type": "text/html" } }),
+    );
+    await expect(defaultApiClient.listProviders()).rejects.toThrow(/Request failed \(502\)/);
+
+    fetchSpy.mockResolvedValueOnce(
+      new Response("<html><body>Login</body></html>", { status: 200, headers: { "content-type": "text/html" } }),
+    );
+    await expect(defaultApiClient.listProviders()).rejects.toThrow(/Unexpected non-JSON response \(200\)/);
+
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          place: "web:s1",
+          messages: [
+            { id: "u1", role: "user", text: "Hi", timestamp_ms: 1000 },
+            {
+              id: "trace-t1",
+              role: "assistant",
+              text: "",
+              reasoning: "Persisted trace",
+              duration_ms: 12000,
+              error: "The AI provider timed out.",
+              error_code: "provider_timeout",
+              error_upstream_status: 504,
+              error_detail: "idle read timeout",
+              timestamp_ms: 13000,
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    const msgs = await defaultApiClient.listMessages("web:s1");
+    expect(msgs[1].reasoning).toBe("Persisted trace");
+    expect(msgs[1].duration_ms).toBe(12000);
+    expect(msgs[1].error_code).toBe("provider_timeout");
+    expect(msgs[1].error_upstream_status).toBe(504);
+
+    localStorage.setItem("mono_mock_api", "1");
+    const cancelSpy = vi.spyOn(defaultApiClient, "cancelChat").mockResolvedValue(undefined);
+    useStore.setState({
+      activePlace: "web:recent",
+      isStreaming: false,
+      messages: [
+        { id: "u1", role: "user", text: "build 3d game" },
+        { id: "a1", role: "assistant", text: "", error: "Timed out", error_code: "provider_timeout" },
+      ],
+    });
+    await useStore.getState().regenerate();
+    expect(cancelSpy).toHaveBeenCalledWith("web:recent");
+  });
+
+  it("Addendum #1 & #2: Mermaid strips fences + suppresses document.body bomb SVGs, HTML preview is unified, and tricky markdown renders safely", async () => {
+    expect(stripCodeFences("```mermaid\nflowchart TD\nA-->B\n```")).toBe("flowchart TD\nA-->B");
+
+    const rogue = document.createElement("svg");
+    rogue.id = "dmermaid-test";
+    document.body.appendChild(rogue);
+
+    wrap(<InlineDiagram kind="mermaid" code={"```mermaid\ninvalid %%% syntax\n```"} />);
+    await waitFor(() => expect(screen.getByTestId("mermaid-fallback")).toBeInTheDocument(), { timeout: 2000 });
+    // Fallback renders cleanly inline without leaking bomb SVG into document.body
+    expect(document.body.textContent).not.toContain("Syntax error in text");
+    rogue.remove();
+
+    // Unified HTML preview between InlineDiagram and ArtifactSplitPane
+    const htmlArt = {
+      id: "art-3d",
+      title: "3D Game",
+      kind: "html",
+      content: '<!doctype html><html><head><script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script></head><body><canvas id="c"></canvas></body></html>',
+      current_version: 1,
+    };
+    useStore.setState({ artifactOpen: true, selectedArtifact: htmlArt, artifacts: [htmlArt] });
+    wrap(
+      <>
+        <InlineDiagram kind="html" code={htmlArt.content} />
+        <ArtifactSplitPane />
+      </>,
+    );
+    const inlineFrame = screen.getByTestId("inline-html-iframe");
+    const artifactFrame = screen.getByTestId("artifact-html-iframe");
+    expect(inlineFrame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(artifactFrame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(inlineFrame.getAttribute("srcdoc")).toContain("https:");
+    expect(artifactFrame.getAttribute("srcdoc")).toContain("https:");
+    expect(artifactFrame.className).toContain("bg-canvas");
+    expect(artifactFrame.className).not.toContain("bg-white");
+
+    // Tricky Markdown: tables, fenced code, inline code, links (blocking javascript:), partial streaming fence, ErrorBoundary
+    const trickyMd = [
+      "# Title",
+      "",
+      "| Col A | Col B |",
+      "| --- | --- |",
+      "| `inline` | [safe](https://example.com) [xss](javascript:alert(1)) |",
+      "",
+      "```ts",
+      "const partial = true;",
+    ].join("\n");
+    const { container } = wrap(
+      <div className="md">
+        <MarkdownErrorBoundary fallback={trickyMd}>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={sharedMarkdownElements}>
+            {trickyMd}
+          </ReactMarkdown>
+        </MarkdownErrorBoundary>
+      </div>,
+    );
+    expect(container.querySelector("table")).toBeInTheDocument();
+    expect(container.querySelector("a[href='https://example.com']")).toHaveAttribute("rel", "noopener noreferrer");
+    expect(container.querySelector("a[href^='javascript:']")).toBeNull();
+    expect(container.textContent).toContain("const partial = true;");
+  });
+
+  it("QA polish: 403 artifact_writes_disabled opens ephemeral preview, PluginIcon uses CSS mask, composer + closes on textarea focus, and Concierge soul_manage refreshes souls", async () => {
+    localStorage.setItem("mono_mock_api", "1");
+    // 1. 403 artifact_writes_disabled -> ephemeral in-memory preview + quiet info toast
+    const err403 = Object.assign(new Error("Artifact writes disabled"), {
+      status: 403,
+      code: "artifact_writes_disabled",
+    });
+    const createArtSpy = vi.spyOn(defaultApiClient, "createArtifact").mockRejectedValueOnce(err403);
+    useStore.setState({
+      workspaceArtifactsEnabled: true,
+      artifactOpen: false,
+      selectedArtifact: null,
+      toasts: [],
+    });
+    const created = await useStore
+      .getState()
+      .createArtifactFromCode("<div>Hello</div>", "html", "Ephemeral Demo", { open: true, origin: "manual" });
+    expect(created).not.toBeNull();
+    expect(created?.id).toMatch(/^ephemeral-/);
+    expect(useStore.getState().artifactOpen).toBe(true);
+    expect(useStore.getState().selectedArtifact?.title).toBe("Ephemeral Demo");
+    expect(useStore.getState().toasts.some((t) => t.kind === "info")).toBe(true);
+    createArtSpy.mockRestore();
+
+    // 2. Composer + menu closes when focusing/clicking into chat textarea
+    const { unmount } = wrap(<Chat />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Add$/i }));
+    expect(await screen.findByTestId("composer-plus-menu")).toBeInTheDocument();
+    const textarea = screen.getByPlaceholderText(/Message/i);
+    fireEvent.focus(textarea);
+    await waitFor(() => expect(screen.queryByTestId("composer-plus-menu")).not.toBeInTheDocument());
+    unmount();
+
+    // 3. Concierge system.soul_manage tool result triggers loadSoulsAndSessions()
+    const loadSoulsSpy = vi.spyOn(useStore.getState(), "loadSoulsAndSessions").mockResolvedValue(undefined);
+    const streamSpy = vi.spyOn(defaultApiClient, "streamChat").mockImplementationOnce(async function* () {
+      yield {
+        type: "tool_result",
+        tool_call: {
+          id: "tc-soul",
+          name: "system.soul_manage",
+          result: { ok: true, action: "create", soul: { soul_id: "assistant-riset", routable: true } },
+          status: "ok",
+          is_error: false,
+        },
+      };
+      yield { type: "delta", text: "Created Assistant Riset." };
+      yield { type: "done" };
+    });
+    useStore.setState({ activePlace: "web:soul", isStreaming: false, messages: [] });
+    await useStore.getState().sendMessage("create Assistant Riset");
+    expect(loadSoulsSpy).toHaveBeenCalled();
+    streamSpy.mockRestore();
+    loadSoulsSpy.mockRestore();
+  });
+
+  it("Live cross-check fixes: no duplicate Copy/model, no dropHint, full XHigh/Max efforts, Brandkit loader, no cross-soul session leak, no chat ghosting, and WorkspaceFilesPanel clicks", async () => {
+    // 1. ModelSelect deduplicates inheritedModel from grouped folder (no double Muse Ember entry)
+    useStore.setState({
+      composerModel: "",
+      composerEffort: "medium",
+      providers: [
+        {
+          id: "monosaas-relay",
+          name: "Mono",
+          display_name: "Mono",
+          configured: true,
+          enabled: true,
+          managed: true,
+          current: true,
+          current_model: "meta/muse-ember-1.1:free",
+          models: [
+            {
+              id: "meta/muse-ember-1.1:free",
+              name: "Muse Ember 1.1 (Free)",
+              supports_reasoning: true,
+              supported_efforts: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+            },
+          ],
+        },
+      ],
+      modelPreferences: {},
+    });
+    const chatRender = wrap(<Chat />);
+    // Drop hint removed from composer bar
+    expect(screen.queryByText(/Drop files to attach, or paste images/i)).not.toBeInTheDocument();
+
+    // Model selector shows Muse Ember strictly ONCE inside MONO folder
+    fireEvent.click(screen.getByRole("button", { name: /^Model/i }));
+    const listbox = await screen.findByRole("listbox", { name: /^Model/i });
+    expect(within(listbox).getAllByText(/Muse Ember/i)).toHaveLength(1);
+    fireEvent.click(within(listbox).getByText(/Muse Ember/i));
+
+    // Effort selector includes XHigh and Max
+    fireEvent.click(screen.getByRole("button", { name: /^Thinking depth/i }));
+    const effortMenu = await screen.findByRole("menu", { name: /^Thinking depth/i });
+    expect(within(effortMenu).getByRole("menuitemradio", { name: /Extra high|XHigh/i })).toBeInTheDocument();
+    expect(within(effortMenu).getByRole("menuitemradio", { name: /Maximum/i })).toBeInTheDocument();
+    chatRender.unmount();
+
+    // 2. Brandkit ThinkingTimeline SVG infinity ribbon + seamless shimmer
+    const tl = wrap(
+      <ThinkingTimeline
+        message={{ id: "a-run", role: "assistant", text: "", started_at: new Date().toISOString() }}
+        running={true}
+      />,
+    );
+    const loader = screen.getByTestId("continuum-loader");
+    expect(loader.querySelector("svg path")).toBeTruthy();
+    expect(screen.getByTestId("thinking-pill-text").querySelector(".mono-thinking-shimmer")).toBeTruthy();
+    tl.unmount();
+
+    // 3. Cross-soul scoping & non-ghosting fallback when stream ends empty/aborted
+    const listSessionsSpy = vi.spyOn(defaultApiClient, "listSessions").mockImplementation(async (sid) => {
+      if (sid === "soul") {
+        return [
+          { place: "web:soul:s1", soul_id: "soul", title: "Mono chat" },
+          { place: "web:coding:leak", soul_id: "coding", title: "Edit html ini" },
+        ];
+      }
+      return [{ place: "web:coding:leak", soul_id: "coding", title: "Edit html ini" }];
+    });
+    const listSoulsSpy = vi.spyOn(defaultApiClient, "listSouls").mockResolvedValue([
+      { id: "soul", name: "Mono", instructions: "", is_default: true },
+      { id: "coding", name: "Coding", instructions: "", is_default: false },
+    ]);
+    vi.spyOn(defaultApiClient, "listMessages").mockResolvedValue([]);
+    await useStore.getState().loadSoulsAndSessions();
+    expect(useStore.getState().sessionsBySoul.soul.map((s) => s.place)).toEqual(["web:soul:s1"]);
+    expect(useStore.getState().sessionsBySoul.coding.map((s) => s.place)).toEqual(["web:coding:leak"]);
+    listSessionsSpy.mockRestore();
+    listSoulsSpy.mockRestore();
+
+    // Aborted/empty stream never leaves a blank ghost message
+    const emptyStreamSpy = vi.spyOn(defaultApiClient, "streamChat").mockImplementationOnce(async function* () {
+      yield { type: "done" };
+    });
+    useStore.setState({ activeSoulId: "soul", activePlace: "web:soul:s1", isStreaming: false, messages: [] });
+    await useStore.getState().sendMessage("Ya edit apapun");
+    const lastAfterEmpty = useStore.getState().messages.at(-1);
+    expect(lastAfterEmpty?.role).toBe("assistant");
+    expect(lastAfterEmpty?.error_code).toBe("empty_reply");
+    expect(useStore.getState().isStreaming).toBe(false);
+    emptyStreamSpy.mockRestore();
+
+    // 4. WorkspaceFilesPanel clicks: folder navigation, file preview, stopPropagation on action buttons, activeSoulId reset
+    const listDirSpy = vi.spyOn(defaultApiClient, "workspaceListDir").mockImplementation(async (dirPath) => {
+      if (dirPath === "src") {
+        return {
+          path: "/src/",
+          entries: [{ name: "app.ts", path: "src/app.ts", kind: "file", size_bytes: 42, mime: "text/typescript" }],
+        };
+      }
+      return {
+        path: "",
+        entries: [
+          { name: "src", path: "src", kind: "dir" },
+          { name: "readme.md", path: "readme.md", kind: "file", size_bytes: 12, mime: "text/markdown" },
+        ],
+      };
+    });
+    const readBinSpy = vi.spyOn(defaultApiClient, "workspaceReadBinary").mockResolvedValue({
+      path: "src/app.ts",
+      mime: "text/typescript",
+      content_base64: btoa("console.log(1);"),
+      size_bytes: 15,
+    });
+    useStore.setState({ activeSoulId: "soul" });
+    const filesRender = wrap(<WorkspaceFilesPanel workspacePluginId="workspace" />);
+    const srcFolderBtn = await screen.findByRole("button", { name: /^src\b/i });
+    // Clicking Rename on readme.md does NOT trigger row preview
+    fireEvent.click(screen.getByRole("button", { name: /Rename: readme\.md/i }));
+    expect(readBinSpy).not.toHaveBeenCalled();
+    expect(screen.getByDisplayValue("readme.md")).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByDisplayValue("readme.md"), { key: "Escape" });
+    expect(screen.queryByDisplayValue("readme.md")).not.toBeInTheDocument();
+
+    // Navigate into folder -> click file -> opens preview
+    fireEvent.click(srcFolderBtn);
+    const appBtn = await screen.findByRole("button", { name: /^app\.ts/i });
+    fireEvent.click(appBtn);
+    expect(await screen.findByTestId("workspace-file-preview")).toHaveTextContent("console.log(1);");
+    filesRender.unmount();
+    listDirSpy.mockRestore();
+    readBinSpy.mockRestore();
   });
 });

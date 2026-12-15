@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change core-sim-and-tool-reliability. Update Purpose after archive.
+Defines Core's SIM-style SkillBook, hybrid skill retrieval, tool-output artifact spillover, per-place anti-loop stall detection, and snapshot compatibility.
 
 ## Requirements
 

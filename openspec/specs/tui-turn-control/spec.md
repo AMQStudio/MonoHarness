@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change tui-conversation. Update Purpose after archive.
+Defines turn interruption (`Esc` twice), interrupt reporting, queued message preservation, and retrying failed turns.
 
 ## Requirements
 

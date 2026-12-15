@@ -547,6 +547,10 @@ pub fn install_binary_atomically(
 struct GitHubReleasePayload {
     tag_name: Option<String>,
     #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
     assets: Vec<GitHubReleaseAsset>,
 }
 
@@ -556,25 +560,32 @@ struct GitHubReleaseAsset {
     browser_download_url: String,
 }
 
-fn curl_download_bytes(
+fn http_download_bytes(
     url: &str,
-    max_time_secs: &str,
+    timeout_secs: u64,
     accept: Option<&str>,
 ) -> Result<Vec<u8>, String> {
-    let mut cmd = Command::new("curl");
-    cmd.args(["-fsSL", "--max-time", max_time_secs]);
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(timeout_secs.max(1)))
+        .build()
+        .map_err(|e| format!("failed to build HTTP client for '{url}': {e}"))?;
+    let mut req = client.get(url).header("User-Agent", "MonoHarness-CLI");
     if let Some(hdr) = accept {
-        cmd.args(["-H", &format!("Accept: {hdr}")]);
+        req = req.header("Accept", hdr);
     }
-    cmd.args(["-H", "User-Agent: MonoHarness-CLI", url]);
-    let output = cmd
-        .output()
-        .map_err(|e| format!("failed to run curl for '{url}': {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("download failed for '{url}': {}", stderr.trim()));
+    let resp = req
+        .send()
+        .map_err(|e| format!("download failed for '{url}': {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "download failed for '{url}': HTTP {}",
+            resp.status()
+        ));
     }
-    Ok(output.stdout)
+    resp.bytes()
+        .map(|b| b.to_vec())
+        .map_err(|e| format!("failed to read response body for '{url}': {e}"))
 }
 
 fn select_release_asset<'a>(
@@ -777,6 +788,62 @@ pub struct GithubInstallRequest<'a> {
     pub json_mode: bool,
 }
 
+fn fetch_github_release_metadata(
+    api_base: &str,
+    slug: &str,
+    version: Option<&str>,
+) -> Result<GitHubReleasePayload, String> {
+    match version {
+        Some(tag) => {
+            let release_url = format!("{api_base}/repos/{slug}/releases/tags/{tag}");
+            let release_raw =
+                http_download_bytes(&release_url, 15, Some("application/vnd.github+json"))?;
+            serde_json::from_slice(&release_raw)
+                .map_err(|e| format!("invalid GitHub release JSON from '{release_url}': {e}"))
+        }
+        None => {
+            let release_url = format!("{api_base}/repos/{slug}/releases/latest");
+            match http_download_bytes(&release_url, 15, Some("application/vnd.github+json")) {
+                Ok(release_raw) => serde_json::from_slice(&release_raw)
+                    .map_err(|e| format!("invalid GitHub release JSON from '{release_url}': {e}")),
+                Err(latest_err) if latest_err.contains("HTTP 404") => {
+                    let list_url = format!("{api_base}/repos/{slug}/releases?per_page=5");
+                    let list_raw = match http_download_bytes(
+                        &list_url,
+                        15,
+                        Some("application/vnd.github+json"),
+                    ) {
+                        Ok(bytes) => bytes,
+                        Err(e) if e.contains("HTTP 404") => {
+                            return Err(format!("No prebuilt release published yet for {slug}"));
+                        }
+                        Err(e) => return Err(e),
+                    };
+                    let releases: Vec<GitHubReleasePayload> = serde_json::from_slice(&list_raw)
+                        .map_err(|e| {
+                            format!("invalid GitHub releases JSON from '{list_url}': {e}")
+                        })?;
+                    let mut candidates = releases
+                        .into_iter()
+                        .filter(|r| !r.draft)
+                        .collect::<Vec<_>>();
+                    if let Some(pos) = candidates
+                        .iter()
+                        .position(|r| !r.prerelease && !r.assets.is_empty())
+                        .or_else(|| candidates.iter().position(|r| !r.assets.is_empty()))
+                        .or_else(|| (!candidates.is_empty()).then_some(0))
+                    {
+                        Ok(candidates.swap_remove(pos))
+                    } else {
+                        Err(format!("No prebuilt release published yet for {slug}"))
+                    }
+                }
+                Err(e) => Err(e),
+            }
+        }
+    }
+}
+
 /// Installs a prebuilt GitHub release asset verified against `SHA256SUMS.txt`.
 pub fn install_from_github_release(
     req: &GithubInstallRequest<'_>,
@@ -813,11 +880,6 @@ pub fn install_from_github_release(
         .unwrap_or_else(|_| "https://github.com".to_owned());
     let download_base = download_base.trim_end_matches('/');
 
-    let release_url = match version {
-        Some(tag) => format!("{api_base}/repos/{}/releases/tags/{tag}", repo.slug()),
-        None => format!("{api_base}/repos/{}/releases/latest", repo.slug()),
-    };
-
     if !json_mode {
         let _ = writeln!(
             err,
@@ -826,9 +888,7 @@ pub fn install_from_github_release(
             repo.slug()
         );
     }
-    let release_raw = curl_download_bytes(&release_url, "15", Some("application/vnd.github+json"))?;
-    let release: GitHubReleasePayload = serde_json::from_slice(&release_raw)
-        .map_err(|e| format!("invalid GitHub release JSON from '{release_url}': {e}"))?;
+    let release = fetch_github_release_metadata(api_base, &repo.slug(), version)?;
     let resolved_version = release
         .tag_name
         .clone()
@@ -840,7 +900,7 @@ pub fn install_from_github_release(
 
     let staging = StagingDir::create()?;
     let archive_path = staging.path.join(&asset.name);
-    let archive_bytes = curl_download_bytes(&asset.browser_download_url, "60", None)?;
+    let archive_bytes = http_download_bytes(&asset.browser_download_url, 60, None)?;
     std::fs::write(&archive_path, &archive_bytes)
         .map_err(|e| format!("failed to write staged archive: {e}"))?;
 
@@ -856,7 +916,7 @@ pub fn install_from_github_release(
             )
         });
 
-    let integrity = match curl_download_bytes(&sums_url, "15", None) {
+    let integrity = match http_download_bytes(&sums_url, 15, None) {
         Ok(sums_bytes) => {
             let sums_text = String::from_utf8(sums_bytes).map_err(|_| {
                 "integrity check failed: SHA256SUMS.txt is not valid UTF-8".to_owned()
@@ -1867,5 +1927,104 @@ mod tests {
             catalog.validate(),
             Err(MarketplaceError::Validation(_))
         ));
+    }
+
+    #[test]
+    fn http_download_bytes_works_without_curl_binary() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let srv = std::thread::spawn(move || {
+            for idx in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 2048];
+                    let _ = stream.read(&mut buf);
+                    if idx == 0 {
+                        let body = br#"{"tag_name":"v0.1.0","assets":[]}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.write_all(body);
+                    } else {
+                        let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                    let _ = stream.flush();
+                }
+            }
+        });
+
+        let ok_url = format!("http://{addr}/release.json");
+        let bytes = http_download_bytes(&ok_url, 5, Some("application/vnd.github+json"))
+            .expect("native reqwest download without curl");
+        assert!(String::from_utf8_lossy(&bytes).contains("v0.1.0"));
+
+        let err_url = format!("http://{addr}/missing");
+        let err = http_download_bytes(&err_url, 5, None).expect_err("404 must error");
+        assert!(err.contains("404"), "{err}");
+
+        let _ = srv.join();
+    }
+
+    #[test]
+    fn release_latest_404_falls_back_to_prerelease_or_friendly_error() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let srv = std::thread::spawn(move || {
+            for idx in 0..4 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 2048];
+                    let _ = stream.read(&mut buf);
+                    match idx {
+                        // Call 1: latest -> 404, releases?per_page=5 -> prerelease with asset
+                        0 | 2 => {
+                            let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                            let _ = stream.write_all(resp.as_bytes());
+                        }
+                        1 => {
+                            let body = br#"[{"tag_name":"v0.1.0-rc.1","prerelease":true,"draft":false,"assets":[{"name":"mono-whatsapp-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://example.com/a.tar.gz"}]}]"#;
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                body.len()
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                            let _ = stream.write_all(body);
+                        }
+                        // Call 2: latest -> 404, releases?per_page=5 -> empty array []
+                        _ => {
+                            let body = b"[]";
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                body.len()
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                            let _ = stream.write_all(body);
+                        }
+                    }
+                    let _ = stream.flush();
+                }
+            }
+        });
+
+        let api_base = format!("http://{addr}");
+        let rel = fetch_github_release_metadata(&api_base, "AMQStudio/mono-whatsapp", None)
+            .expect("prerelease fallback succeeds");
+        assert_eq!(rel.tag_name.as_deref(), Some("v0.1.0-rc.1"));
+
+        let empty_err = fetch_github_release_metadata(&api_base, "AMQStudio/mono-whatsapp", None)
+            .expect_err("empty releases must report friendly message");
+        assert!(
+            empty_err.contains("No prebuilt release published yet for AMQStudio/mono-whatsapp"),
+            "{empty_err}"
+        );
+
+        let _ = srv.join();
     }
 }

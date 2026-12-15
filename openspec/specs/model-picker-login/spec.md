@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change model-provider-catalog. Update Purpose after archive.
+Defines interactive model selection and provider login flows, key prompts before selection, live slash descriptions, and user-facing provider error notices.
 
 ## Requirements
 

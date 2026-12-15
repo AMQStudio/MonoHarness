@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change tui-governance-observability. Update Purpose after archive.
+Defines the historical TUI pending approvals panel with grant/deny confirmation and pending count badges.
 
 ## Requirements
 

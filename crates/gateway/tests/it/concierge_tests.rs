@@ -2313,15 +2313,25 @@ async fn wave4_catalog_soul_schedule_subscription_and_managed_plugin_locks() {
         json!("sushi"),
         "{created_soul}"
     );
+    assert_eq!(
+        created_soul["soul"]["state"],
+        json!("active"),
+        "{created_soul}"
+    );
+    assert_eq!(
+        created_soul["soul"]["routable"],
+        json!(true),
+        "{created_soul}"
+    );
 
     let (outcome, _, listed_souls) = h
         .run_owner_concierge_turn(CAP_SOUL_MANAGE, &json!({ "action": "list" }), "list souls")
         .await;
     assert_eq!(outcome, ReceiptOutcome::Done, "{listed_souls}");
     assert!(
-        listed_souls["souls"]
-            .as_array()
-            .is_some_and(|arr| arr.iter().any(|s| s["soul_id"] == "sushi")),
+        listed_souls["souls"].as_array().is_some_and(|arr| arr
+            .iter()
+            .any(|s| s["soul_id"] == "sushi" && s["routable"] == json!(true))),
         "{listed_souls}"
     );
 

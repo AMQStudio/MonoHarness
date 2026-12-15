@@ -6,12 +6,87 @@ import {
   type CodeHeaderProps,
 } from "@assistant-ui/react-markdown";
 import { Check, Copy } from "lucide-react";
-import { memo, type FC } from "react";
+import { Children, Component, isValidElement, memo, type FC, type ReactNode } from "react";
 import type { TextMessagePartProps } from "@assistant-ui/react";
 import remarkGfm from "remark-gfm";
 import { useCopyToClipboard } from "@/lib/useCopyToClipboard";
 import { cn } from "@/lib/utils";
 import { InlineDiagram } from "../InlineDiagram";
+
+/** Error boundary preventing malformed markdown or streaming syntax from crashing chat/previews. */
+export class MarkdownErrorBoundary extends Component<
+  { fallback: string; children: ReactNode },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  componentDidUpdate(prevProps: { fallback: string }) {
+    if (this.state.hasError && prevProps.fallback !== this.props.fallback) {
+      this.setState({ hasError: false });
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-fg">
+          {this.props.fallback}
+        </pre>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+export function isSafeHref(href: string | undefined): boolean {
+  if (!href) return false;
+  const trimmed = href.trim().toLowerCase();
+  if (trimmed.startsWith("javascript:") || trimmed.startsWith("vbscript:") || trimmed.startsWith("data:")) {
+    return false;
+  }
+  return true;
+}
+
+function hasBlockChild(children: ReactNode): boolean {
+  return Children.toArray(children).some((child) => {
+    if (!isValidElement(child)) return false;
+    const t = child.type;
+    if (typeof t === "string") {
+      return t === "div" || t === "pre" || t === "table" || t === "blockquote" || t === "ul" || t === "ol";
+    }
+    return t === InlineDiagram;
+  });
+}
+
+export const sharedMarkdownElements = {
+  p({ children }: { children?: ReactNode }) {
+    if (hasBlockChild(children)) {
+      return <div className="my-[13px] first:mt-0 last:mb-0">{children}</div>;
+    }
+    return <p>{children}</p>;
+  },
+  a({ href, children }: { href?: string; children?: ReactNode }) {
+    if (!isSafeHref(href)) {
+      return <span className="underline decoration-silver">{children}</span>;
+    }
+    return (
+      <a href={href} target="_blank" rel="noopener noreferrer">
+        {children}
+      </a>
+    );
+  },
+  table({ children }: { children?: ReactNode }) {
+    return (
+      <div className="my-3 overflow-x-auto">
+        <table>{children}</table>
+      </div>
+    );
+  },
+};
 
 /**
  * MarkdownTextPrimitive + memoized components + code header with copy.
@@ -38,6 +113,7 @@ const CodeHeader: FC<CodeHeaderProps> = ({ language, code }) => {
 
 const defaultComponents = memoizeMarkdownComponents({
   CodeHeader,
+  ...sharedMarkdownElements,
   pre({ children }: { children?: React.ReactNode }) {
     return <>{children}</>;
   },
@@ -74,14 +150,17 @@ const componentsByLanguage = {
 type MarkdownTextProps = Partial<TextMessagePartProps>;
 
 const MarkdownTextImpl: FC<MarkdownTextProps> = (props) => {
+  const rawFallback = typeof (props as { text?: unknown }).text === "string" ? (props as { text: string }).text : "";
   return (
     <div className="md">
-      <MarkdownTextPrimitive
-        remarkPlugins={[remarkGfm]}
-        components={defaultComponents}
-        componentsByLanguage={componentsByLanguage}
-        {...props}
-      />
+      <MarkdownErrorBoundary fallback={rawFallback}>
+        <MarkdownTextPrimitive
+          remarkPlugins={[remarkGfm]}
+          components={defaultComponents}
+          componentsByLanguage={componentsByLanguage}
+          {...props}
+        />
+      </MarkdownErrorBoundary>
     </div>
   );
 };

@@ -130,6 +130,7 @@ export const en = {
   enterApiKey: "Enter API key",
   updateKey: "Update key",
   testConnection: "Test connection",
+  modelSingular: "Model",
   models: "Models",
   installedPlugins: "Installed plugins",
   officialCatalog: "Official catalog",
@@ -477,6 +478,8 @@ export const en = {
   workspacePluginDisconnected: "Connect the Workspace plugin in Settings → Plugins to browse and manage files.",
   openPluginSettings: "Open Plugins",
   previewNotSupported: "Binary file preview is not available. Click Download to save it.",
+  artifactPreviewOnly: "Opened in-memory preview (saving artifacts is disabled).",
+  previewOnlyBadge: "Preview",
 } as const;
 
 export type Dictionary = { [K in keyof typeof en]: string };

@@ -875,6 +875,8 @@ async fn operator_endpoints_and_bot_profile() {
     let (status, _, body) = call(&env.app, r).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let created: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(created["state"], json!("active"), "{body}");
+    assert_eq!(created["routable"], json!(true), "{body}");
     assert_eq!(created["bio"], json!("hi\nthere"));
     assert_eq!(created["avatar_url"], json!("/api/attachments/att-9"));
     let soul_id = created["soul_id"].as_str().expect("soul id").to_owned();
@@ -2071,6 +2073,132 @@ enabled = true
     let guide_text = monoharness_reason::render_self_guide(&self_snap, None);
     assert!(guide_text.contains("App Mono"), "{guide_text}");
     assert!(!guide_text.contains("WebUI"), "{guide_text}");
+
+    drop(env.rt);
+}
+
+#[tokio::test]
+async fn managed_provider_discovers_models_and_turn_traces_persist_across_reload() {
+    let base = serve_fake();
+    let toml_text = format!(
+        r#"
+version = 1
+
+[model]
+provider = "monosaas-relay"
+model = "alpha"
+
+[providers.custom.monosaas-relay]
+base_url = "{base}/v1"
+display_name = "Mono"
+managed = true
+enabled = true
+"#
+    );
+    let speak_json = r#"{"acts":[{"act":"act","capability_id":"chat.speak","places":["web:soul:trace-test"],"people":[],"payload":"recovered reply","motivation":4,"confidence_0_20":10,"used_ids":[]}]}"#;
+    let scripted = monoharness_reason::ScriptedModelProvider::from_replies([
+        monoharness_reason::ScriptedReply::failure(
+            monoharness_reason::ProviderFailureClass::Timeout,
+            "simulated idle timeout",
+        ),
+        monoharness_reason::ScriptedReply::text(speak_json),
+    ]);
+
+    let dir = tempfile::Builder::new()
+        .prefix("web-bug3-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .expect("tempdir");
+    std::fs::write(dir.path().join("monoharness.toml"), &toml_text).unwrap();
+    std::fs::write(
+        dir.path().join("secrets.toml"),
+        "[providers.monosaas-relay]\napi_key = \"relay-tok\"\n",
+    )
+    .unwrap();
+    let cfg: monoharness_gateway::GatewayConfig = monoharness_gateway::parse_config_str(
+        &toml_text,
+        Path::new("monoharness.toml"),
+        Path::new("."),
+    )
+    .expect("parse config");
+    let env = common::finish_boot(cfg.clone(), dir, Some(Arc::new(scripted))).await;
+
+    // 1. Managed provider auto-discovers models on GET /api/providers without manual refresh.
+    let (status, _, body) = call(
+        &env.app,
+        json_req("GET", "/api/providers", &json!({}), &env, false),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let pv: Value = serde_json::from_str(&body).expect("providers json");
+    let relay = pv["providers"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|p| p["id"] == "monosaas-relay"))
+        .expect("monosaas-relay");
+    assert_eq!(relay["managed"], json!(true), "{relay}");
+    assert_eq!(relay["model_count"], json!(1), "{relay}");
+    assert_eq!(relay["models"][0]["id"], json!("alpha"), "{relay}");
+
+    // 2. Turn failure persists trace to web_turn_traces.json and restores error card on reload.
+    let place = "web:soul:trace-test";
+    let (status, _, sse_err_body) = call(
+        &env.app,
+        json_req(
+            "POST",
+            &format!("/api/sessions/{place}/chat"),
+            &json!({ "text": "build a 3d game" }),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{sse_err_body}");
+    assert!(sse_err_body.contains("provider_timeout"), "{sse_err_body}");
+
+    // Rebuild AppState on the same data_dir to simulate a full process/page reload.
+    let reloaded_state = monoharness_web::AppState::new(
+        Arc::clone(&env.state.owner),
+        Arc::clone(&env.state.auth),
+        env.dir.path().to_path_buf(),
+        None,
+    );
+    let reloaded_app = monoharness_web::build_app(reloaded_state);
+    let (status, _, msgs_body) = call(
+        &reloaded_app,
+        json_req(
+            "GET",
+            &format!("/api/sessions/{place}/messages"),
+            &json!({}),
+            &env,
+            false,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{msgs_body}");
+    let mv: Value = serde_json::from_str(&msgs_body).expect("messages json");
+    let msgs = mv["messages"].as_array().expect("messages array");
+    assert!(
+        msgs.iter()
+            .any(|m| m["role"] == "assistant" && m["error_code"] == "provider_timeout"),
+        "reloaded messages must restore failed turn error card: {msgs_body}"
+    );
+
+    // 3. Retry (regenerate) after timeout cancels any lingering turn and succeeds cleanly.
+    let (status, _, retry_body) = call(
+        &env.app,
+        json_req(
+            "POST",
+            &format!("/api/sessions/{place}/regenerate"),
+            &json!({}),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{retry_body}");
+    assert!(
+        retry_body.contains("recovered reply") || retry_body.contains(r#""ok":true"#),
+        "retry should recover cleanly: {retry_body}"
+    );
 
     drop(env.rt);
 }
