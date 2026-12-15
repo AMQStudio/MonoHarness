@@ -2,7 +2,7 @@ import {
   Camera, Check, ChevronDown, FolderOpen, History, LogOut, Moon, MoreHorizontal,
   Pencil, Plus, Puzzle, Search, Settings as SettingsIcon, Settings2, ShieldAlert, Sparkles, Sun, Trash2, X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, useId, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, useId, type FormEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { DICTS } from "../i18n";
 import { useStore, workspaceSurfaceAvailable } from "../store";
@@ -272,6 +272,23 @@ export function Sidebar({
   const mobileOpen = useStore((s) => s.mobileSidebarOpen);
   const setMobileOpen = useStore((s) => s.setMobileSidebarOpen);
   const toggleSidebar = useStore((s) => s.toggleSidebar);
+  const sidebarWidth = useStore((s) => s.sidebarWidth);
+  const setSidebarWidth = useStore((s) => s.setSidebarWidth);
+  const [sidebarDragging, setSidebarDragging] = useState(false);
+  const sidebarDragRef = useRef<{ startX: number; startW: number } | null>(null);
+  function onSidebarDragStart(e: ReactPointerEvent) {
+    sidebarDragRef.current = { startX: e.clientX, startW: sidebarWidth };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    setSidebarDragging(true);
+  }
+  function onSidebarDragMove(e: ReactPointerEvent) {
+    if (!sidebarDragRef.current) return;
+    setSidebarWidth(sidebarDragRef.current.startW + (e.clientX - sidebarDragRef.current.startX));
+  }
+  function onSidebarDragEnd() {
+    sidebarDragRef.current = null;
+    setSidebarDragging(false);
+  }
   const souls = useStore((s) => s.souls);
   const sessionsBySoul = useStore((s) => s.sessionsBySoul);
   const activeSoulId = useStore((s) => s.activeSoulId);
@@ -409,9 +426,30 @@ export function Sidebar({
       ) : null}
     <aside
       data-testid="sidebar"
-      style={{ width: collapsed ? 64 : GOLDEN.sidebarWidthPx }}
-      className={cn("fixed inset-y-0 left-0 z-40 flex h-full shrink-0 flex-col overflow-hidden border-r border-border bg-sidebar text-fg transition-[width,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:relative sm:z-20 sm:translate-x-0", !mobileOpen && "-translate-x-full sm:translate-x-0")}
+      style={{ width: collapsed ? 64 : sidebarWidth }}
+      className={cn("fixed inset-y-0 left-0 z-40 flex h-full shrink-0 flex-col overflow-hidden border-r border-border bg-sidebar text-fg sm:relative sm:z-20 sm:translate-x-0", sidebarDragging ? "transition-none" : "transition-[width,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none", !mobileOpen && "-translate-x-full sm:translate-x-0")}
     >
+      {!collapsed ? (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={t.resizeSidebar}
+          aria-valuemin={220}
+          aria-valuemax={420}
+          aria-valuenow={sidebarWidth}
+          tabIndex={0}
+          onPointerDown={onSidebarDragStart}
+          onPointerMove={onSidebarDragMove}
+          onPointerUp={onSidebarDragEnd}
+          onPointerCancel={onSidebarDragEnd}
+          onDoubleClick={() => setSidebarWidth(GOLDEN.sidebarWidthPx)}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowLeft") setSidebarWidth(sidebarWidth - 16);
+            else if (e.key === "ArrowRight") setSidebarWidth(sidebarWidth + 16);
+          }}
+          className="absolute inset-y-0 right-0 z-10 hidden w-2 cursor-col-resize touch-none sm:block hover:bg-silver/40"
+        />
+      ) : null}
       <div className={cn("flex items-center gap-2 px-[13px] pt-[21px] pb-[13px]", collapsed && "flex-col px-2")}>
         {collapsed ? (
           <BrandSymbol size={28} />

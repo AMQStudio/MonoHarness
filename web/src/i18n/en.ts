@@ -15,6 +15,7 @@ export const en = {
   auto: "Auto",
   collapseSidebar: "Collapse sidebar",
   expandSidebar: "Expand sidebar",
+  resizeSidebar: "Resize sidebar",
   rename: "Rename",
   delete: "Delete",
   cancel: "Cancel",
