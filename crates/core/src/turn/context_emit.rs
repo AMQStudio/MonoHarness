@@ -5,14 +5,16 @@ use std::collections::BTreeSet;
 use monoharness_protocol::{
     Action, ActorId, Audience, CURRENT_PROTOCOL_VERSION, CapabilityDescriptor, CapabilityFlags,
     CapabilityId, CapabilitySchemaHash, ChannelId, EventId, ExpectKind, OpaquePayload, OriginActor,
-    PlaceId, ReceiptOutcome, TaggedEmbedding, Taint, TerminationReason, Time, VisibleScope,
+    ModalitySlot, PlaceId, ReceiptOutcome, TaggedEmbedding, Taint, TerminationReason, Time,
+    VisibleScope,
     sort_capabilities,
 };
 
 use crate::activation::{DEFAULT_PETROV_D, closeness_from_trace};
 use crate::consolidation::{DEFAULT_PROC_UCB_C, EpisodeBook};
 use crate::context::{
-    AutoRecallTriggerState, CommitmentSlotItem, ContextSections, ContextSegment, ContextSlotKind,
+    AutoRecallTriggerState, CapabilityCatalogEntry, CommitmentSlotItem, ContextSections,
+    ContextSegment, ContextSlotKind,
     CoreSelfSnapshot, ModelTask, ProcedureEntry, SelectedToolSet, SimLessonContextItem,
     ToolSelectionBudget, enforce_context_budget, segment_from_event, segment_from_recalled,
     select_tools_for_context_with_ucb,
@@ -153,6 +155,7 @@ fn assemble_full_context_plan<S: Store>(
     ensure_memory_recall_in_static_core(&mut selected_tools.static_core);
     maybe_disclose_working_memory_update(&catalog, &mut selected_tools);
     maybe_disclose_artifact_read(core.state(), &scope, now, &mut selected_tools.dynamic_caps);
+    maybe_disclose_attachment_pdf_caps(&catalog, trigger, &mut selected_tools.dynamic_caps);
 
     // 2. Anchor-check cadence & optional [SELF_GUIDE] CoreSelfSnapshot.
     let interval = ANCHOR_CHECK_INTERVAL_WAKES;
@@ -677,6 +680,33 @@ fn maybe_disclose_working_memory_update(
         sort_capabilities(&mut selected.static_core);
     } else {
         selected.dynamic_caps.push(wm_cap);
+    }
+}
+
+/// A percept carrying a `SensorBlob` attachment (e.g. an uploaded PDF) must
+/// always disclose the attachment-reading `pdf.*` capabilities: the model's
+/// next action is driven by the attachment itself, not by query keywords, so
+/// BM25 top-K selection alone would nondeterministically leave `pdf.index`
+/// undisclosed and the door would refuse the model's attachment action.
+fn maybe_disclose_attachment_pdf_caps(
+    catalog: &[CapabilityCatalogEntry],
+    trigger: &EventRecord,
+    dynamic_caps: &mut Vec<CapabilityDescriptor>,
+) {
+    if !trigger
+        .attachments
+        .iter()
+        .any(|a| a.modality_slot == ModalitySlot::SensorBlob)
+    {
+        return;
+    }
+    for cap in catalog {
+        if cap.active
+            && cap.descriptor.id.as_str().starts_with("pdf.")
+            && !dynamic_caps.iter().any(|c| c.id == cap.descriptor.id)
+        {
+            dynamic_caps.push(cap.descriptor.clone());
+        }
     }
 }
 
@@ -2677,6 +2707,51 @@ mod tests {
     use crate::config::CoreConfig;
     use crate::consolidation::EpisodeAdmitParams;
     use monoharness_protocol::EmbeddingTag;
+
+    #[test]
+    fn attachment_pdf_caps_disclosed_for_sensor_blob_trigger_only() {
+        use monoharness_protocol::AttachmentHandle;
+        let entry = |id: &str| CapabilityCatalogEntry {
+            descriptor: CapabilityDescriptor {
+                id: CapabilityId::new(id),
+                description: String::new(),
+                places: Vec::new(),
+                flags: CapabilityFlags::default(),
+                typical_latency_ms: 1,
+                capability_schema_hash: CapabilitySchemaHash::new("test:v1"),
+                sensed_effect: None,
+            },
+            is_static_core: false,
+            owner_signed: false,
+            active: true,
+            audience: Audience::empty(),
+            embedding: None,
+        };
+        let catalog = vec![entry("pdf.index"), entry("pdf.search"), entry("workspace.read")];
+
+        // No attachment: nothing pinned.
+        let plain = dummy_rec(1, 1000, "alice");
+        let mut caps: Vec<CapabilityDescriptor> = Vec::new();
+        maybe_disclose_attachment_pdf_caps(&catalog, &plain, &mut caps);
+        assert!(caps.is_empty());
+
+        // SensorBlob attachment: pdf.* pinned, other caps untouched.
+        let mut with_pdf = dummy_rec(2, 1000, "alice");
+        with_pdf.attachments.push(AttachmentHandle {
+            handle_id: "att:per_owner:abc".to_owned(),
+            modality_slot: ModalitySlot::SensorBlob,
+            byte_len: 10,
+            expires_at_ms: Time::from_millis(9_999_999),
+            embed_model_ver: "test".to_owned(),
+        });
+        maybe_disclose_attachment_pdf_caps(&catalog, &with_pdf, &mut caps);
+        let ids: Vec<&str> = caps.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, vec!["pdf.index", "pdf.search"]);
+
+        // Idempotent: a second pass does not duplicate.
+        maybe_disclose_attachment_pdf_caps(&catalog, &with_pdf, &mut caps);
+        assert_eq!(caps.len(), 2);
+    }
 
     fn dummy_rec(id: u64, ts_ms: u64, actor: &str) -> EventRecord {
         let mut r = EventRecord::new_root(
