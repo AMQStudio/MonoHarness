@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use monoharness_gateway::{AttachmentMasterKey, AttachmentStore, GatewayOwner};
+use monoharness_gateway::{
+    AttachmentMasterKey, AttachmentStore, GatewayOwner, attachment_store_for_root,
+};
 use serde_json::Value;
 
 pub mod artifacts;
@@ -48,10 +50,15 @@ pub struct AppState {
 impl AppState {
     /// Opens the local stores under the gateway data dir and bundles state.
     ///
+    /// Reuses the gateway-registered custody store for this data dir when one
+    /// exists (the `monoharness web` boot registers it first), so uploads are
+    /// encrypted under the persisted master key and resolvable by gateway
+    /// tools (`blob/get`, promotion). Falls back to a freshly opened store
+    /// with an ephemeral master key only when no seam was registered (tests).
+    ///
     /// # Panics
-    /// Panics only if the OS RNG is unavailable (token generation) — the
-    /// attachment custody store falls back to an ephemeral master key, so web
-    /// uploads never outlive this boot (by design: staging for chat turns).
+    /// Panics only if the OS RNG is unavailable (token generation) or the
+    /// fallback custody store cannot open under the gateway data dir.
     pub fn new(
         owner: Arc<GatewayOwner>,
         auth: Arc<AuthState>,
@@ -62,10 +69,15 @@ impl AppState {
         // places: without it Core refuses every web reply as an
         // undisclosed capability when no TUI body is connected.
         web_body::register_web_body(Arc::clone(&owner));
-        let master = AttachmentMasterKey::generate_ephemeral()
-            .unwrap_or_else(|_| AttachmentMasterKey::from_secret_str("monoharness-web-ephemeral"));
-        let store = AttachmentStore::open(&data_dir, master)
-            .expect("attachment custody store must open under the gateway data dir");
+        let store = attachment_store_for_root(&data_dir).unwrap_or_else(|| {
+            let master = AttachmentMasterKey::generate_ephemeral().unwrap_or_else(|_| {
+                AttachmentMasterKey::from_secret_str("monoharness-web-ephemeral")
+            });
+            Arc::new(Mutex::new(
+                AttachmentStore::open(&data_dir, master)
+                    .expect("attachment custody store must open under the gateway data dir"),
+            ))
+        });
         Self {
             owner,
             auth,
@@ -75,7 +87,7 @@ impl AppState {
             dev_proxy,
             sessions: Arc::new(Mutex::new(artifacts::SessionsMeta::open(&data_dir))),
             plugin_ui_hidden: Arc::new(Mutex::new(plugin_ui::load_hidden_keys(&data_dir))),
-            attachments: Arc::new(Mutex::new(store)),
+            attachments: store,
             attachment_meta: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }

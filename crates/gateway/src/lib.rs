@@ -49,7 +49,7 @@ pub use admin::{
 pub use attachments::{
     AttachmentCustodyError, AttachmentMasterKey, AttachmentStore, DEFAULT_CUSTODY_TTL_MS,
     GatewayAttachmentBridge, HardForgetAttachmentReport, STAGING_TTL_MS,
-    ScopedAttachmentBlobReader, open_attachment_seam, sha256_hex,
+    ScopedAttachmentBlobReader, attachment_store_for_root, open_attachment_seam, sha256_hex,
 };
 pub use capabilities::{
     CAPABILITY_CACHE_FILENAME, CapabilityCache, friendly_capability_label,
