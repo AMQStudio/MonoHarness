@@ -470,6 +470,36 @@ mod tests {
     }
 
     #[test]
+    fn real_recorded_multi_step_speak_action_recognized() {
+        // Shape captured from a prod tenant SSE stream: byte-array payloads,
+        // percept -> thought -> action causal chain at a session place.
+        let percept = json!({
+            "id": 547, "seq": 547, "kind": "percept", "place": "web:soul:f673cbc3",
+            "actor": "per_owner", "caused_by": [],
+            "payload": [83, 97, 121, 32, 111, 110, 108, 121, 58, 32, 112, 111, 110, 103, 51]
+        });
+        let thought = json!({
+            "id": 552, "seq": 552, "kind": "thought", "place": "web:soul:f673cbc3",
+            "actor": "soul", "caused_by": [547], "payload": []
+        });
+        let action = json!({
+            "id": 553, "seq": 553, "kind": "action", "place": "web:soul:f673cbc3",
+            "actor": "soul", "caused_by": [552, 547],
+            "detail": {"detail_kind": "action", "action_id": "act-26", "capability_id": "chat.speak", "h_act": null, "correlation_id": null},
+            "payload": [112, 111, 110, 103, 51]
+        });
+        let all = vec![percept, thought, action];
+        assert_eq!(
+            turn_reply_texts_in_window(&all, 0, "web:soul:f673cbc3"),
+            vec!["pong3".to_owned()]
+        );
+        let msgs = messages_from_events(&all, "web:soul:f673cbc3", "per_owner");
+        let assistant: Vec<_> = msgs.iter().filter(|m| m["role"] == "assistant").collect();
+        assert_eq!(assistant.len(), 1);
+        assert_eq!(assistant[0]["text"], "pong3");
+    }
+
+    #[test]
     fn failure_event_is_never_speech() {
         let failure = json!({"id": 20, "place": "web:soul", "kind": "failure", "detail": {"detail_kind": "failure", "component": "model", "detail": "HTTP 429"}, "payload": "model call failed"});
         assert!(turn_reply_texts(std::slice::from_ref(&failure), "web:soul").is_empty());
