@@ -25,6 +25,8 @@ pub fn sse_event(kind: &str, data: &Value) -> Event {
 pub fn value_text(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
         Value::Array(items) => {
             let bytes: Vec<u8> = items
                 .iter()
@@ -235,9 +237,17 @@ pub fn action_text(ev: &Value) -> String {
     }
     if let Ok(v) = serde_json::from_str::<Value>(&raw) {
         if v.get("acts").is_some() {
-            return speak_texts(payload, None).join("\n\n");
+            let joined = speak_texts(payload, None).join("\n\n");
+            if !joined.is_empty() {
+                return joined;
+            }
         }
-        return value_text(&v);
+        if v.is_object() {
+            let extracted = value_text(&v);
+            if !extracted.is_empty() {
+                return extracted;
+            }
+        }
     }
     raw
 }
@@ -464,5 +474,33 @@ mod tests {
         let failure = json!({"id": 20, "place": "web:soul", "kind": "failure", "detail": {"detail_kind": "failure", "component": "model", "detail": "HTTP 429"}, "payload": "model call failed"});
         assert!(turn_reply_texts(std::slice::from_ref(&failure), "web:soul").is_empty());
         assert!(messages_from_events(&[failure], "web:soul", "per_owner").is_empty());
+    }
+
+    #[test]
+    fn numeric_boolean_and_json_speak_replies_are_preserved() {
+        for reply in ["4", "424242", "3.14", "true", "false", "null", "[1, 2]", "{\"answer\":42}"] {
+            let percept = json!({"id": 100, "place": "web:soul", "kind": "percept", "actor": "per_owner", "payload": "q"});
+            let thought = json!({"id": 101, "place": "web:soul", "kind": "thought", "caused_by": [100]});
+            let action = json!({
+                "id": 102,
+                "seq": 102,
+                "place": "web:soul",
+                "kind": "action",
+                "actor": "soul",
+                "caused_by": [101, 100],
+                "detail": {"detail_kind": "action", "capability_id": "chat.speak"},
+                "payload": reply,
+            });
+            let events = vec![percept, thought, action];
+            assert_eq!(
+                turn_reply_texts_in_window(&events, 0, "web:soul"),
+                vec![reply.to_owned()],
+                "SSE reply dropped for payload: {reply}"
+            );
+            let msgs = messages_from_events(&events, "web:soul", "per_owner");
+            let assistant: Vec<_> = msgs.iter().filter(|m| m["role"] == "assistant").collect();
+            assert_eq!(assistant.len(), 1, "history dropped for payload: {reply}");
+            assert_eq!(assistant[0]["text"], reply);
+        }
     }
 }
