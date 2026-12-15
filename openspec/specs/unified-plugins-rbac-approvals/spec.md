@@ -55,3 +55,17 @@ When Valve holds an action (`ApprovalLogRecord::Held`), Gateway SHALL automatica
 #### Scenario: Held tool action in a mixed batch does not leave the user in silence
 - **WHEN** a `Thought` emits `[workspace.write(...), chat.speak(...)]` and Valve returns `Hold` for `workspace.write`
 - **THEN** Core does not silently suppress `chat.speak` as `premature_speak_with_pending_tool`, and Gateway dispatches `approval.prompt` when the adapter supports it
+
+### Requirement: Plugin Metadata v2 (`schema: 2`) visual descriptors and XSS validation
+Plugin manifests (`plugin-metadata.json` `schema: 2`, backward-compatible with `schema: 1`) and `body/discover._meta` SHALL support `icon_svg` (sanitized self-contained `<svg ...>...</svg>` rejecting `<script>`, `<foreignObject>`, `javascript:`, and `on*`; max `16 KiB` in Gateway / `4096 B` in `mono-sdk`), `assistant_scope` (`"all_assistants"` | `"per_assistant"`), and typed `config_schema` fields (`string`, `boolean`, `number`, `select`, `secret`, `string_list`).
+
+#### Scenario: Manifest v2 metadata is sanitized and served
+- **WHEN** a plugin declares `icon_svg`, `assistant_scope`, and `config_schema`
+- **THEN** Gateway validates `icon_svg` against XSS vectors and exposes all visual fields on `GET /api/plugins`
+
+### Requirement: Managed plugin locks and per-assistant scoping (`?soul_id=`)
+`[plugins.<id>]` SHALL expose `managed` and `runtime_managed_lifecycle` on `GET /api/plugins`; `managed = true` SHALL block `stop`, `restart`, `disable`, `remove`, and `uninstall` with `403 { code: "plugin_managed" }` while allowing config updates. `GET /api/plugins`, `POST /api/plugins/{id}/{enable,disable}`, and `GET/PUT /api/plugins/{id}/config` SHALL support `?soul_id=`, rejecting global enable of `per_assistant` plugins with `400 { code: "plugin_scope_per_assistant_only" }`.
+
+#### Scenario: Managed plugin blocks removal while per-assistant plugin enforces soul scoping
+- **WHEN** a client requests `DELETE /api/plugins/workspace` on a `managed = true` plugin, or `POST /api/plugins/telegram/enable` without `?soul_id=`
+- **THEN** Gateway refuses the first with `403 plugin_managed` and the second with `400 plugin_scope_per_assistant_only`, while allowing `POST /api/plugins/telegram/enable?soul_id=bot-2` and `GET/PUT /api/plugins/workspace/config`

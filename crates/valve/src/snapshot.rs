@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use monoharness_core::{DecisionOutcome, DecisionReason, EventDetail, EventKind, EventRecord, LogSeq};
+use monoharness_core::{
+    DecisionOutcome, DecisionReason, EventDetail, EventKind, EventRecord, LogSeq,
+};
 use monoharness_protocol::{
     ActionId, ActorId, Audience, CapabilityDescriptor, CapabilityId, DeclassToken, EventId,
     OriginActor, OwnerSigned, PendingApproval, PlaceId, Taint, Time,

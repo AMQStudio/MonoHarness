@@ -227,6 +227,8 @@ fn dummy_plugin(id: &str, enabled: bool, deps: &[&str], opt_deps: &[&str]) -> Pl
         dependencies: deps.iter().map(|s| (*s).to_owned()).collect(),
         optional_dependencies: opt_deps.iter().map(|s| (*s).to_owned()).collect(),
         sandbox: false,
+        managed: false,
+        runtime_managed_lifecycle: false,
     }
 }
 
@@ -306,6 +308,8 @@ sleep 2"#;
             dependencies: vec!["missing-dep".to_owned()],
             optional_dependencies: Vec::new(),
             sandbox: false,
+            managed: false,
+            runtime_managed_lifecycle: false,
         },
         PluginConfig {
             id: "echo-plugin".to_owned(),
@@ -319,6 +323,8 @@ sleep 2"#;
             dependencies: Vec::new(),
             optional_dependencies: vec!["rbac".to_owned()],
             sandbox: false,
+            managed: false,
+            runtime_managed_lifecycle: false,
         },
     ];
 
@@ -641,6 +647,8 @@ sleep 2"#;
         dependencies: Vec::new(),
         optional_dependencies: Vec::new(),
         sandbox: false,
+        managed: false,
+        runtime_managed_lifecycle: false,
     }];
 
     let report = handle.connect_configured_plugins(&plugins, &env_ctx).await;

@@ -59,7 +59,7 @@ impl GenerateContentModelConfig {
             base_url: normalize_base_url(&base_url.into()),
             api_key,
             extra_headers: Vec::new(),
-            default_timeout_ms: 30_000,
+            default_timeout_ms: 120_000,
             output_limits: OutputLimitProfile::default(),
             profile_name: None,
             max_retries: 0,
@@ -409,9 +409,7 @@ impl GenerateContentModelProvider {
                                         Some(rsink),
                                     )
                                 }
-                                None => {
-                                    crate::model::sse::GenerateContentStreamFolder::new(sink)
-                                }
+                                None => crate::model::sse::GenerateContentStreamFolder::new(sink),
                             };
                             let read = crate::model::sse::read_sse(resp, |d| folder.feed(d));
                             let folded = folder.finish();

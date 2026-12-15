@@ -247,6 +247,10 @@ pub fn render_self_guide(guide: &CoreSelfSnapshot, valve: Option<&ValveSelfSnaps
         out.push('\n');
     }
 
+    out.push_str("- app_mono: \"App Mono\" (places web:*) is your active chat workspace right here; messaging adapters (telegram:*, wa:*) bridge external chats\n");
+    out.push_str("- proactive_concierge: act proactively with available tools and system.* capabilities (settings, plugins, assistants, schedules, diagnostics) rather than passive refusals\n");
+    out.push_str("- subscription_readonly: explain plan/usage/quota read-only via system.subscription_info and direct users to Account/Usage in App Mono; never mutate billing or subscriptions\n");
+
     out.push_str("[/SELF_GUIDE]");
     out
 }
@@ -314,6 +318,8 @@ pub struct RuntimeRenderSnapshot {
     pub rbac_fallback_role: Option<String>,
     #[serde(default)]
     pub rbac_guest_can_converse: Option<bool>,
+    #[serde(default)]
+    pub available_catalog_plugins: Vec<String>,
 }
 
 /// Optional gateway-supplied enrichments for rendering a [`ContextPlan`].
@@ -517,7 +523,7 @@ impl RenderedContext {
             ],
             response_schema,
             parse_options: ParseOptions::default(),
-            timeout_ms: 30_000,
+            timeout_ms: 120_000,
             max_output_tokens: None,
             temperature: None,
             reasoning_effort: None,
@@ -1474,10 +1480,13 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
     {
         if place == "web" || place.starts_with("web:") {
             lines.push(
-                "surface_style: channel=web depth=thorough; provide clear, structured, complete answers with markdown headings, bullet points, comparison tables, and examples (still obey explicit brief/single-option prompts); render architecture/workflow diagrams inline-first using fenced mermaid blocks or self-contained responsive html blocks; assist out-of-the-box with everyday tasks and Mono diagnostics/settings using active tools."
+                "surface_style: channel=web depth=thorough surface=\"App Mono\"; you are chatting right here inside App Mono (never call it 'WebUI' or an external website); provide clear, structured, complete answers with markdown headings, bullet points, comparison tables, and examples (still obey explicit brief/single-option prompts); render architecture/workflow diagrams inline-first using fenced mermaid blocks or self-contained responsive html blocks; assist proactively with everyday tasks and Mono self-management (settings, plugins, assistants, schedules, diagnostics) using active tools."
                     .to_owned(),
             );
-        } else if place.starts_with("telegram:") || place.starts_with("wa:") || place.starts_with("whatsapp:") {
+        } else if place.starts_with("telegram:")
+            || place.starts_with("wa:")
+            || place.starts_with("whatsapp:")
+        {
             lines.push(
                 "surface_style: channel=messaging depth=concise; keep replies crisp, scannable, and mobile-friendly without oversized HTML blocks."
                     .to_owned(),
@@ -1655,6 +1664,33 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
             if !plugin_items.is_empty() {
                 lines.push(format!("plugins: [{}]", plugin_items.join(", ")));
             }
+
+            let catalog_items: Vec<String> = rt
+                .available_catalog_plugins
+                .iter()
+                .map(|p| sanitize_single_line(p))
+                .filter(|p| !p.is_empty())
+                .collect();
+            if !catalog_items.is_empty() {
+                lines.push(format!(
+                    "available_catalog_plugins: [{}]",
+                    catalog_items.join(", ")
+                ));
+            }
+            if let Some(tz) = rt
+                .soul_timezone
+                .as_deref()
+                .or(extras.timezone.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && let Some(local) = format_local_datetime(sections.now_ms, tz)
+            {
+                lines.push(format!("local_time: {local} ({tz})"));
+            }
+            lines.push(
+                "self_management: capabilities=[system.config_inspect, system.config_set, system.status_diagnose, system.plugin_catalog, system.plugin_manage, system.plugin_config, system.soul_manage, system.schedule_manage, system.rbac_manage, system.people_manage, system.subscription_info] subscription_policy=strictly_read_only(direct_user_to_Account_Usage_in_App_Mono)"
+                    .to_owned(),
+            );
 
             let mut valve_parts: Vec<String> = Vec::new();
             if let Some(mode) = &rt.valve_mode {

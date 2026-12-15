@@ -6,8 +6,8 @@ use monoharness_core::{
 };
 use monoharness_protocol::{
     ActorId, Audience, BodyId, CapabilityDescriptor, CapabilityFlags, CapabilityId,
-    CapabilitySchemaHash, EmbeddingTag, EventId, OpaquePayload, Percept, PlaceId,
-    TaggedEmbedding, Time, VisibleScope,
+    CapabilitySchemaHash, EmbeddingTag, EventId, OpaquePayload, Percept, PlaceId, TaggedEmbedding,
+    Time, VisibleScope,
 };
 use monoharness_store::{BruteForceFlatIndex, IdBitmap, SegmentedStore, StoreConfig, VectorIndex};
 use proptest::prelude::*;

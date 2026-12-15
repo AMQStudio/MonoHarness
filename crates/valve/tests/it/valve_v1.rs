@@ -863,7 +863,11 @@ fn core_step_integrates_valve_context_snapshot_and_records_door_verdicts() {
         b"hello without presence",
     );
     let _ = core
-        .step(Input::Percept(Box::new(p_stranger)), t_ms(1_000_005), &mut valve)
+        .step(
+            Input::Percept(Box::new(p_stranger)),
+            t_ms(1_000_005),
+            &mut valve,
+        )
         .expect("step stranger");
 
     let events = core.store().read_in_order(None, 100).expect("read");

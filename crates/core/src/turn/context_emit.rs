@@ -4,20 +4,18 @@ use std::collections::BTreeSet;
 
 use monoharness_protocol::{
     Action, ActorId, Audience, CURRENT_PROTOCOL_VERSION, CapabilityDescriptor, CapabilityFlags,
-    CapabilityId, CapabilitySchemaHash, ChannelId, EventId, ExpectKind, OpaquePayload, OriginActor,
-    ModalitySlot, PlaceId, ReceiptOutcome, TaggedEmbedding, Taint, TerminationReason, Time,
-    VisibleScope,
-    sort_capabilities,
+    CapabilityId, CapabilitySchemaHash, ChannelId, EventId, ExpectKind, ModalitySlot,
+    OpaquePayload, OriginActor, PlaceId, ReceiptOutcome, TaggedEmbedding, Taint, TerminationReason,
+    Time, VisibleScope, sort_capabilities,
 };
 
 use crate::activation::{DEFAULT_PETROV_D, closeness_from_trace};
 use crate::consolidation::{DEFAULT_PROC_UCB_C, EpisodeBook};
 use crate::context::{
     AutoRecallTriggerState, CapabilityCatalogEntry, CommitmentSlotItem, ContextSections,
-    ContextSegment, ContextSlotKind,
-    CoreSelfSnapshot, ModelTask, ProcedureEntry, SelectedToolSet, SimLessonContextItem,
-    ToolSelectionBudget, enforce_context_budget, segment_from_event, segment_from_recalled,
-    select_tools_for_context_with_ucb,
+    ContextSegment, ContextSlotKind, CoreSelfSnapshot, ModelTask, ProcedureEntry, SelectedToolSet,
+    SimLessonContextItem, ToolSelectionBudget, enforce_context_budget, segment_from_event,
+    segment_from_recalled, select_tools_for_context_with_ucb,
 };
 use crate::event::{
     DecisionOutcome, DoorKind, EventDetail, EventKind, EventRecord, ExpectationLifecycleState,
@@ -156,6 +154,7 @@ fn assemble_full_context_plan<S: Store>(
     maybe_disclose_working_memory_update(&catalog, &mut selected_tools);
     maybe_disclose_artifact_read(core.state(), &scope, now, &mut selected_tools.dynamic_caps);
     maybe_disclose_attachment_caps(&catalog, trigger, &mut selected_tools.dynamic_caps);
+    maybe_disclose_concierge_caps(&catalog, &mut selected_tools.dynamic_caps);
 
     // 2. Anchor-check cadence & optional [SELF_GUIDE] CoreSelfSnapshot.
     let interval = ANCHOR_CHECK_INTERVAL_WAKES;
@@ -781,6 +780,25 @@ fn maybe_disclose_artifact_read(
         capability_schema_hash: CapabilitySchemaHash::new("core:artifact.read:v1"),
         sensed_effect: None,
     });
+}
+
+/// Discloses active `system.*` concierge capabilities in `[DYNAMIC_CAPABILITIES]` so
+/// owner-authenticated places (including `web:*` App Mono chats) can invoke Mono
+/// self-awareness and management tools directly. Valve's Line 1 context door strips
+/// all `system.*` capabilities for non-owner callers.
+fn maybe_disclose_concierge_caps(
+    catalog: &[CapabilityCatalogEntry],
+    dynamic_caps: &mut Vec<CapabilityDescriptor>,
+) {
+    for cap in catalog {
+        if cap.active
+            && cap.descriptor.id.as_str().starts_with("system.")
+            && !cap.descriptor.flags.gateway_internal
+            && !dynamic_caps.iter().any(|c| c.id == cap.descriptor.id)
+        {
+            dynamic_caps.push(cap.descriptor.clone());
+        }
+    }
 }
 
 /// Language-agnostic structural embedding blend for short triggers (`<= 64` bytes): incorporates

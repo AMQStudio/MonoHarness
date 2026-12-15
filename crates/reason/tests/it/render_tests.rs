@@ -2436,7 +2436,14 @@ fn surface_style_adapts_by_channel_without_changing_static_prefix() {
 
     assert_eq!(r_web.static_prefix, r_tg.static_prefix);
     assert_eq!(web_plan.static_prefix_digest, tg_plan.static_prefix_digest);
-    assert!(r_web.dynamic_context.contains("surface_style: channel=web depth=thorough"));
+    assert!(
+        r_web
+            .dynamic_context
+            .contains("surface_style: channel=web depth=thorough")
+    );
     assert!(r_web.dynamic_context.contains("mermaid"));
-    assert!(r_tg.dynamic_context.contains("surface_style: channel=messaging depth=concise"));
+    assert!(
+        r_tg.dynamic_context
+            .contains("surface_style: channel=messaging depth=concise")
+    );
 }

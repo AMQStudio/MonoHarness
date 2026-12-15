@@ -312,7 +312,13 @@ fn calibration_rejects_external_inputs_with_error() {
         cost_guard: None,
         annotations: ScenarioAnnotations::default(),
     };
-    let out = run_scenario(monoharness_core::MemStore::new(), CoreConfig::default(), &sc, 1).unwrap();
+    let out = run_scenario(
+        monoharness_core::MemStore::new(),
+        CoreConfig::default(),
+        &sc,
+        1,
+    )
+    .unwrap();
     let recs: Vec<RunRecord> = vec![out.run_record];
     let err_rec =
         calibrate_from_run_records(&recs).expect_err("calibrate_from_run_records must fail");
@@ -660,7 +666,8 @@ fn live_probe_uses_core_rendered_sections_and_dispatched_act_payload() {
         fn invoke(
             &self,
             request: &ModelRequest,
-        ) -> Result<ModelCallSuccess, monoharness_lab::reason_seam::model::ModelCallFailure> {
+        ) -> Result<ModelCallSuccess, monoharness_lab::reason_seam::model::ModelCallFailure>
+        {
             self.seen
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())

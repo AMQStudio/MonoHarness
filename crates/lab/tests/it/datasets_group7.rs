@@ -162,7 +162,10 @@ fn assert_items_contain_no_literal_gold_answers(conv: &ConvertedDataset, extra_f
     }
 }
 
-fn find_metric<'a>(rep: &'a ScorerReport, name: &str) -> &'a monoharness_lab::datasets::ScorerMetric {
+fn find_metric<'a>(
+    rep: &'a ScorerReport,
+    name: &str,
+) -> &'a monoharness_lab::datasets::ScorerMetric {
     rep.metrics
         .iter()
         .find(|m| m.name == name)

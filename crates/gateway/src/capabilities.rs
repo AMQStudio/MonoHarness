@@ -56,11 +56,15 @@ fn builtin_capability_label(id: &str) -> Option<&'static str> {
         "system.config_inspect" => "Inspect Settings",
         "system.status_diagnose" => "Diagnose Status",
         "system.config_set" => "Change Settings",
+        "system.plugin_catalog" => "Browse Plugin Catalog",
         "system.plugin_manage" => "Manage Plugins",
         "system.plugin_config" => "Configure Plugin Settings",
         "system.interaction_request" => "Interactive User Prompt",
         "system.rbac_manage" => "Manage Roles & Permissions",
         "system.people_manage" => "Manage People & Links",
+        "system.soul_manage" => "Manage Assistants",
+        "system.schedule_manage" => "Manage Schedules",
+        "system.subscription_info" => "View Plan & Usage",
         _ => return None,
     })
 }

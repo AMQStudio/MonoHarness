@@ -932,3 +932,280 @@ async fn plugin_ui_visibility_roundtrip_and_validation() {
     assert!(env.state.data_dir.join("web_plugin_ui.json").exists());
     drop(env.rt);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn active_turns_and_reattach_stream_replay_running_and_tombstone() {
+    let env = boot().await;
+    let (turn_id, _rx) = env.state.turns.start_turn(
+        "soul".to_owned(),
+        "web:soul:reload".to_owned(),
+        1_700_000_000_000,
+        Some("Reload Test".to_owned()),
+    );
+    env.state.turns.publish(
+        &turn_id,
+        monoharness_web::turn_registry::TurnEvent::Thinking {
+            text: "Checking steps".to_owned(),
+        },
+        1_700_000_000_100,
+    );
+    env.state.turns.publish(
+        &turn_id,
+        monoharness_web::turn_registry::TurnEvent::Delta {
+            text: "Partial reply".to_owned(),
+        },
+        1_700_000_000_200,
+    );
+
+    let r = json_req("GET", "/api/turns/active", &json!({}), &env, false);
+    let (status, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("json");
+    let turns = v["turns"].as_array().expect("turns array");
+    assert_eq!(turns.len(), 1, "{body}");
+    assert_eq!(turns[0]["turn_id"], json!(turn_id));
+    assert_eq!(turns[0]["status"], json!("running"));
+    assert_eq!(turns[0]["draft_text"], json!("Partial reply"));
+
+    // Finish turn (keeps 60s tombstone so re-attach replays snapshot + done).
+    env.state.turns.publish(
+        &turn_id,
+        monoharness_web::turn_registry::TurnEvent::Done { ok: true },
+        1_700_000_000_300,
+    );
+
+    let r = json_req(
+        "GET",
+        &format!("/api/turns/{turn_id}/stream"),
+        &json!({}),
+        &env,
+        false,
+    );
+    let (status, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("Partial reply"), "{body}");
+    assert!(body.contains("Checking steps"), "{body}");
+    assert!(body.contains("event: done"), "{body}");
+    drop(env.rt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn approval_resolve_endpoint_signs_oob_and_succeeds() {
+    use monoharness_core::{EventDetail, EventKind, EventRecord, NumericFeatures, Store};
+    use monoharness_gateway::governance::{build_valve_config, build_valve_snapshot};
+    use monoharness_gateway::{
+        Clock, ValveDoorController, load_approval_secrets, resolve_approval_mac_key,
+    };
+    use monoharness_protocol::{
+        Action, ActionId, Audience, CURRENT_PROTOCOL_VERSION, CapabilityId, OpaquePayload,
+        OriginActor, PlaceId, ReceiptOutcome, Taint, TerminationReason, Time,
+    };
+    use monoharness_valve::{Valve, compute_h_act};
+
+    let text = format!(
+        "{}\n[valve]\nmode = \"enforcing\"\npending_approval = true\n",
+        ollama_config("http://127.0.0.1:9")
+    );
+    let dir = tempfile::Builder::new()
+        .prefix("web-approval-oob-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .expect("tempdir under target");
+    let config_path = dir.path().join("monoharness.toml");
+    let secrets_path = dir.path().join("secrets.toml");
+    std::fs::write(&config_path, &text).unwrap();
+    std::fs::write(
+        &secrets_path,
+        "approval_attestation_key = \"test-secret-key\"\n",
+    )
+    .unwrap();
+    let cfg: GatewayConfig = parse_config_str(&text, &config_path, &secrets_path).expect("parse");
+
+    let clock = Arc::new(SystemClock::new());
+    let now = clock.now();
+    let owner_actor = ActorId::new("per_owner");
+    let approval_secrets =
+        load_approval_secrets(Some(&secrets_path), |_| None).expect("approval secrets");
+    let mac_key = resolve_approval_mac_key(&approval_secrets);
+    let valve_cfg = build_valve_config(&cfg);
+    let mut snap = build_valve_snapshot(&cfg, &owner_actor, now);
+    snap.known_actors.insert(ActorId::new("soul"));
+    let mut valve = tokio::task::block_in_place(|| Valve::with_default_policies(valve_cfg, snap))
+        .expect("build valve");
+    valve.set_approval_attestation_key(mac_key);
+
+    let action_id = ActionId::new("act-web-oob-1");
+    let cap_id = CapabilityId::new("shell.exec");
+    let payload_bytes = br#"{"command":"echo hi","human_prompt":"May I run echo hi?"}"#.to_vec();
+    let places = vec![PlaceId::new("web:soul:main")];
+    let act = Action {
+        protocol_version: CURRENT_PROTOCOL_VERSION,
+        action_id: action_id.clone(),
+        capability_id: cap_id.clone(),
+        places,
+        audience: Audience::new([owner_actor.clone()]),
+        origin_actor: OriginActor::new(ActorId::new("soul")),
+        taint: Taint::Trusted,
+        payload: OpaquePayload::from_bytes(payload_bytes.clone()),
+        correlation_id: None,
+        expected_effect: None,
+        h_act: None,
+        timestamp_ms: now,
+    };
+    let h_act = compute_h_act(&act, 0);
+    let seeded_action = EventRecord::new_root(
+        EventKind::Action,
+        now,
+        ActorId::new("soul"),
+        PlaceId::new("web:soul:main"),
+        Audience::new([owner_actor.clone()]),
+        OriginActor::new(ActorId::new("soul")),
+        Taint::Trusted,
+        NumericFeatures::default(),
+        OpaquePayload::from_bytes(payload_bytes),
+        Vec::new(),
+        Some(EventDetail::Action {
+            action_id: action_id.clone(),
+            capability_id: cap_id.clone(),
+            h_act: Some(h_act.clone()),
+            correlation_id: None,
+        }),
+    );
+    let seeded_receipt = EventRecord::new_root(
+        EventKind::Receipt,
+        Time::from_millis(now.as_millis() + 1),
+        ActorId::new("soul"),
+        PlaceId::new("web:soul:main"),
+        Audience::new([owner_actor.clone()]),
+        OriginActor::new(ActorId::new("soul")),
+        Taint::Trusted,
+        NumericFeatures::default(),
+        OpaquePayload::default(),
+        Vec::new(),
+        Some(EventDetail::Receipt {
+            action_id,
+            capability_id: cap_id,
+            outcome: ReceiptOutcome::Held,
+            reason_code: None,
+            detail: None,
+            termination_reason: Some(TerminationReason::Normal),
+            progress: Some(0.0),
+            delivered_units: Some(0),
+            h_act: Some(h_act),
+        }),
+    );
+
+    let secrets = ProviderSecrets::default();
+    let rt = GatewayRuntime::start(
+        cfg.clone(),
+        &secrets,
+        move || {
+            let mut store = MemStore::new();
+            store.append(seeded_action.clone()).expect("append action");
+            store
+                .append(seeded_receipt.clone())
+                .expect("append receipt");
+            Ok(store)
+        },
+        CoreConfig::default(),
+        ValveDoorController::new(valve),
+        GatewayOptions {
+            clock: clock.clone(),
+            provider: None,
+            diagnostics: DiagnosticSink::new(&secrets),
+            cues: CueRecorder::new(),
+            seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
+        },
+    )
+    .await
+    .expect("start gateway");
+    let handle = rt.handle();
+    let log = RunLog::new(
+        Arc::clone(handle.clock()),
+        handle.diagnostics().clone(),
+        None,
+    );
+    let sup = PluginSupervisor::new(
+        handle.clone(),
+        PluginEnvContext {
+            config_dir: None,
+            data_dir: Some(dir.path().to_path_buf()),
+            rbac_enabled: false,
+            plugin_env: Default::default(),
+        },
+        Arc::clone(handle.clock()),
+        log.clone(),
+        RestartPolicy::default(),
+        cfg.effective_plugins(),
+    );
+    let owner = Arc::new(GatewayOwner::new(OwnerParams {
+        handle: handle.clone(),
+        supervisor: sup,
+        runlog: log,
+        mode: OwnerMode::Serve,
+        config: cfg,
+        config_path,
+        secrets_path,
+        data_dir: dir.path().to_path_buf(),
+        owner_actor,
+    }));
+    let auth = Arc::new(AuthState::generate(4173));
+    let csrf = auth.csrf_token().to_owned();
+    let cookie = format!("mono_session={}", auth.session_id());
+    let state = AppState::new(owner, auth, dir.path().to_path_buf(), None);
+    let app = build_app(state.clone());
+    let env = Env {
+        rt,
+        state,
+        app,
+        _dir: dir,
+        cookie,
+        csrf,
+    };
+
+    // Verify GET /api/approvals lists it.
+    let r = json_req("GET", "/api/approvals", &json!({}), &env, false);
+    let (status, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("act-web-oob-1"), "{body}");
+
+    // Resolve with { decision: "approve" } (must sign with keyed-BLAKE3 + out_of_band_channel: true).
+    let r = json_req(
+        "POST",
+        "/api/approvals/act-web-oob-1/resolve",
+        &json!({ "decision": "approve" }),
+        &env,
+        true,
+    );
+    let (status, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(v["applied"], json!(true), "{body}");
+    drop(env.rt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn system_and_status_endpoints_return_expected_shapes() {
+    let env = boot().await;
+    let endpoints = [
+        ("/api/doctor", "checks"),
+        ("/api/usage", "purposes"),
+        ("/api/people", "configured_persons"),
+        ("/api/promises", "promises"),
+        ("/api/activity", "activity"),
+        ("/api/policy", "rules"),
+        ("/api/update/check", "current_version"),
+    ];
+    for (uri, expected_key) in endpoints {
+        let r = json_req("GET", uri, &json!({}), &env, false);
+        let (status, body) = call(&env.app, r).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        let v: Value = serde_json::from_str(&body).expect("json");
+        assert!(
+            v.get(expected_key).is_some(),
+            "{uri} missing '{expected_key}': {body}"
+        );
+    }
+    drop(env.rt);
+}

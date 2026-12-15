@@ -1,6 +1,7 @@
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, Folder } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { cn, focusRing } from "@/lib/utils";
+import { BrandSymbol } from "./Brand";
 
 const PROVIDER_NAMES: Record<string, string> = {
   openai: "OpenAI",
@@ -68,10 +69,14 @@ export function formatProviderName(id: string, fallbackName?: string): string {
   const key = id.trim().toLowerCase();
   if (key in PROVIDER_NAMES) return PROVIDER_NAMES[key];
   const fb = fallbackName?.trim();
+  if (key.includes("monosaas") || key === "mono-relay") {
+    if (fb && !/monosaas|\(custom\)/i.test(fb)) return fb;
+    return "Mono";
+  }
   if (fb && fb.toLowerCase() !== key) {
     const fbKey = fb.toLowerCase();
     if (fbKey in PROVIDER_NAMES) return PROVIDER_NAMES[fbKey];
-    return fb;
+    return fb.replace(/\s*\(custom\)\s*$/i, "").trim() || fb;
   }
   return titleCase(id) || id;
 }
@@ -147,6 +152,7 @@ export function formatModelName(id: string, fallbackName?: string): string {
 
 export function inferBrandKey(id: string): string {
   const s = id.trim().toLowerCase();
+  if (s === "mono" || s.includes("monosaas") || s === "mono-relay") return "mono";
   if (s.includes("azure")) return "azure";
   if (s.includes("bedrock")) return "bedrock";
   if (s.includes("openai") || /(^|\/)(gpt|o1|o3|o4|chatgpt)/.test(s)) return "openai";
@@ -234,6 +240,10 @@ export function ProviderLogo({
     setFailed(false);
   }, [brand]);
 
+  if (brand === "mono") {
+    return <BrandSymbol size={size} className={cn("shrink-0", className)} />;
+  }
+
   if (PROVIDER_SVG_IDS.has(brand) && !failed) {
     const isMono = MONOCHROME_SVG_IDS.has(brand);
     return (
@@ -275,7 +285,12 @@ export interface SelectOption {
   label: string;
   sublabel?: string;
   logoId?: string;
+  rightLogoId?: string;
+  rightLogoName?: string;
   badge?: string;
+  groupId?: string;
+  groupLabel?: string;
+  groupLogoId?: string;
 }
 
 function CustomBrandSelect({
@@ -284,6 +299,7 @@ function CustomBrandSelect({
   onChange,
   ariaLabel,
   placeholder,
+  emptyHint,
   compact,
   className,
   open: controlledOpen,
@@ -294,6 +310,7 @@ function CustomBrandSelect({
   onChange: (value: string) => void;
   ariaLabel: string;
   placeholder?: string;
+  emptyHint?: string;
   compact?: boolean;
   className?: string;
   open?: boolean;
@@ -322,6 +339,10 @@ function CustomBrandSelect({
     };
   }, [open]);
 
+  const triggerLogoId = active?.rightLogoId ?? active?.logoId;
+  const hasGroupHeaders = options.some((o) => Boolean(o.groupId));
+  let lastGroupId: string | undefined;
+
   return (
     <div ref={rootRef} className={cn("relative", className)}>
       <button
@@ -340,7 +361,7 @@ function CustomBrandSelect({
             : "h-9 rounded-lg px-2.5 text-sm",
         )}
       >
-        {active?.logoId ? <ProviderLogo id={active.logoId} name={active.label} size={compact ? 13 : 16} /> : null}
+        {triggerLogoId ? <ProviderLogo id={triggerLogoId} name={active?.rightLogoName ?? active?.label} size={compact ? 13 : 16} /> : null}
         <span className="min-w-0 truncate">{active?.label ?? placeholder ?? ariaLabel}</span>
         <ChevronDown className={cn("ml-auto shrink-0 text-mutedfg transition-transform duration-150", compact ? "size-3" : "size-4", open && "rotate-180")} aria-hidden="true" />
       </button>
@@ -351,14 +372,27 @@ function CustomBrandSelect({
           role="listbox"
           aria-label={ariaLabel}
           className={cn(
-            "mono-pop-in thin-scroll absolute left-0 z-50 max-h-60 overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-xl",
-            compact ? "bottom-full mb-1 w-max min-w-[240px] max-w-[min(320px,calc(100vw-2rem))]" : "top-full mt-1 w-full min-w-[220px]",
+            "mono-pop-in thin-scroll absolute left-0 z-50 max-h-72 overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-xl",
+            compact ? "bottom-full mb-1 w-max min-w-[260px] max-w-[min(340px,calc(100vw-2rem))]" : "top-full mt-1 w-full min-w-[240px]",
           )}
         >
           {options.map((opt) => {
             const selected = opt.value === value;
+            const showHeader = hasGroupHeaders && opt.groupId && opt.groupId !== lastGroupId;
+            if (opt.groupId) lastGroupId = opt.groupId;
             return (
-              <li key={opt.value} role="option" aria-selected={selected}>
+              <li key={`${opt.groupId ?? ""}:${opt.value}`} role="option" aria-selected={selected}>
+                {showHeader ? (
+                  <div
+                    role="presentation"
+                    data-testid={`model-folder-header-${opt.groupId}`}
+                    className="mt-1 flex items-center gap-1.5 px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-mutedfg first:mt-0"
+                  >
+                    <Folder className="size-3 shrink-0 text-mutedfg" aria-hidden="true" />
+                    <ProviderLogo id={opt.groupLogoId ?? opt.groupId!} name={opt.groupLabel} size={12} />
+                    <span className="truncate">{opt.groupLabel}</span>
+                  </div>
+                ) : null}
                 <button
                   type="button"
                   title={opt.sublabel ?? opt.label}
@@ -367,7 +401,7 @@ function CustomBrandSelect({
                     setOpen(false);
                   }}
                   className={cn(
-                    "flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left transition-colors hover:bg-surface2",
+                    "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-surface2",
                     selected && "bg-sidebar/70 font-medium",
                   )}
                 >
@@ -382,10 +416,23 @@ function CustomBrandSelect({
                     <span className="shrink-0 rounded-full border border-border bg-surface2 px-1.5 py-px text-[10px] text-mutedfg">{opt.badge}</span>
                   ) : null}
                   {selected ? <Check className="size-3.5 shrink-0 text-fg" aria-hidden="true" /> : null}
+                  {opt.rightLogoId ? (
+                    <ProviderLogo
+                      id={opt.rightLogoId}
+                      name={opt.rightLogoName ?? opt.label}
+                      size={15}
+                      className="ml-0.5 shrink-0"
+                    />
+                  ) : null}
                 </button>
               </li>
             );
           })}
+          {emptyHint && options.length <= 1 ? (
+            <li role="presentation" className="px-2.5 py-2 text-[11px] text-mutedfg">
+              {emptyHint}
+            </li>
+          ) : null}
         </ul>
       ) : null}
     </div>
@@ -400,7 +447,7 @@ export function ProviderSelect({
   configuredLabel,
   className,
 }: {
-  providers: { id: string; name: string; configured?: boolean }[];
+  providers: { id: string; name: string; display_name?: string; configured?: boolean }[];
   value: string;
   onChange: (id: string) => void;
   ariaLabel: string;
@@ -409,7 +456,7 @@ export function ProviderSelect({
 }) {
   const options: SelectOption[] = providers.map((p) => ({
     value: p.id,
-    label: formatProviderName(p.id, p.name),
+    label: formatProviderName(p.id, p.display_name ?? p.name),
     sublabel: p.id,
     logoId: p.id,
     badge: p.configured && configuredLabel ? configuredLabel : undefined,
@@ -425,12 +472,20 @@ export function ProviderSelect({
   );
 }
 
+export interface ModelGroupOption {
+  providerId: string;
+  providerLabel: string;
+  models: { id: string; name?: string }[];
+}
+
 export function ModelSelect({
   models,
+  groups,
   value,
   onChange,
   ariaLabel,
   emptyLabel,
+  emptyHint,
   inheritedModel,
   providerId,
   compact,
@@ -439,10 +494,12 @@ export function ModelSelect({
   onOpenChange,
 }: {
   models: { id: string; name?: string }[];
+  groups?: ModelGroupOption[];
   value: string;
   onChange: (id: string) => void;
   ariaLabel: string;
   emptyLabel: string;
+  emptyHint?: string;
   inheritedModel?: string;
   providerId?: string;
   compact?: boolean;
@@ -450,22 +507,59 @@ export function ModelSelect({
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }) {
-  const list = value && !models.some((m) => m.id === value) ? [{ id: value, name: value }, ...models] : models;
+  const resolveRightLogo = (mId: string, fallbackProviderId?: string) =>
+    mId.includes("/") ? mId : (inferBrandKey(mId) !== mId.toLowerCase() ? mId : fallbackProviderId ?? mId);
+
+  const groupedOptions: SelectOption[] = [];
+  if (groups && groups.length > 0) {
+    const seen = new Set<string>();
+    for (const g of groups) {
+      for (const m of g.models) {
+        if (seen.has(m.id)) continue;
+        seen.add(m.id);
+        groupedOptions.push({
+          value: m.id,
+          label: formatModelName(m.id, m.name),
+          sublabel: m.id,
+          rightLogoId: resolveRightLogo(m.id, g.providerId),
+          rightLogoName: g.providerLabel,
+          groupId: g.providerId,
+          groupLabel: g.providerLabel,
+          groupLogoId: g.providerId,
+        });
+      }
+    }
+    if (value && !seen.has(value)) {
+      groupedOptions.unshift({
+        value,
+        label: formatModelName(value, value),
+        sublabel: value,
+        rightLogoId: resolveRightLogo(value, providerId),
+      });
+    }
+  } else {
+    const list = value && !models.some((m) => m.id === value) ? [{ id: value, name: value }, ...models] : models;
+    for (const m of list) {
+      groupedOptions.push({
+        value: m.id,
+        label: formatModelName(m.id, m.name),
+        sublabel: m.id,
+        rightLogoId: resolveRightLogo(m.id, providerId),
+      });
+    }
+  }
+
+  const allModels = groups ? groups.flatMap((g) => g.models) : models;
   const options: SelectOption[] = [
     inheritedModel
       ? {
           value: "",
-          label: formatModelName(inheritedModel, models.find((m) => m.id === inheritedModel)?.name),
+          label: formatModelName(inheritedModel, allModels.find((m) => m.id === inheritedModel)?.name),
           sublabel: inheritedModel,
-          logoId: inheritedModel,
+          rightLogoId: resolveRightLogo(inheritedModel, providerId),
         }
       : { value: "", label: emptyLabel },
-    ...list.map((m) => ({
-      value: m.id,
-      label: formatModelName(m.id, m.name),
-      sublabel: m.id,
-      logoId: m.id.includes("/") ? m.id : (inferBrandKey(m.id) !== m.id.toLowerCase() ? m.id : providerId ?? m.id),
-    })),
+    ...groupedOptions,
   ];
   return (
     <CustomBrandSelect
@@ -474,6 +568,7 @@ export function ModelSelect({
       onChange={onChange}
       ariaLabel={inheritedModel ? `${ariaLabel}: ${options.find((option) => option.value === value)?.label ?? emptyLabel}` : ariaLabel}
       placeholder={emptyLabel}
+      emptyHint={emptyHint}
       compact={compact}
       className={className}
       open={open}

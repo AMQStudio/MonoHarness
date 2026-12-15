@@ -57,7 +57,7 @@ impl MessagesModelConfig {
             api_key,
             key_header: "x-api-key".to_owned(),
             extra_headers: Vec::new(),
-            default_timeout_ms: 30_000,
+            default_timeout_ms: 120_000,
             output_limits: OutputLimitProfile::default(),
             profile_name: None,
         }
@@ -281,10 +281,9 @@ impl MessagesModelProvider {
         let body = match stream {
             Some(sink) if status.is_success() && is_event_stream => {
                 let mut folder = match reasoning {
-                    Some(rsink) => crate::model::sse::MessagesStreamFolder::with_reasoning(
-                        sink,
-                        Some(rsink),
-                    ),
+                    Some(rsink) => {
+                        crate::model::sse::MessagesStreamFolder::with_reasoning(sink, Some(rsink))
+                    }
                     None => crate::model::sse::MessagesStreamFolder::new(sink),
                 };
                 let read = crate::model::sse::read_sse(resp, |d| folder.feed(d));

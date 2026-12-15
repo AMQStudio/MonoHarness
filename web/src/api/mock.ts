@@ -1,7 +1,7 @@
 import type {
   Approval, Artifact, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema,
-  Delegation, MarketplaceEntry, PluginContribution, PluginContributions, PluginInfo,
-  ProviderInfo, RbacState, Session, Soul, StatusResponse, UiMessage,
+  Delegation, MarketplaceEntry, ModelPreferencesMap, PluginContribution, PluginContributions, PluginInfo,
+  ProviderInfo, RbacState, Session, Soul, StatusResponse, UiMessage, WorkspaceFileEntry,
 } from "./types";
 
 /* -- local owner auth (mock) -------------------------------------------
@@ -209,17 +209,49 @@ export const mockProviders: ProviderInfo[] = [
   id: name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
   name,
   configured: i === 0,
+  enabled: i === 0,
   current: i === 0,
   current_model: i === 0 ? "meta/muse-ember-1.1:free" : undefined,
   models: [
-    { id: "meta/muse-ember-1.1:free", name: "Muse Ember 1.1 (free)", supports_reasoning: true, supported_efforts: ["minimal", "low", "medium", "high"] },
-    { id: "default", name: "Default", supports_reasoning: false },
+    { id: "meta/muse-ember-1.1:free", name: "Muse Ember 1.1 (free)", supports_reasoning: true, supported_efforts: ["minimal", "low", "medium", "high"], enabled_in_selector: true },
+    { id: "default", name: "Default", supports_reasoning: false, enabled_in_selector: true },
   ],
 }));
 
+export const mockModelPreferences: ModelPreferencesMap = {};
+
 export const mockPlugins: PluginInfo[] = [
-  { id: "plugin-workspace", name: "Workspace", status: "running", enabled: true, version: "0.1.0", config_toml: "# workspace\ndefault_quota_bytes = 524288000\n", needs: [], needs_pairing: false },
-  { id: "plugin-whatsapp", name: "WhatsApp", status: "stopped", enabled: true, version: "0.1.0", config_toml: "# whatsapp\n", needs: ["pairing"], needs_pairing: true },
+  {
+    id: "plugin-workspace",
+    name: "Workspace",
+    status: "running",
+    enabled: true,
+    version: "0.1.0",
+    assistant_scope: "all_assistants",
+    icon_svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-6l-2-2H5a2 2 0 0 0-2 2z"/></svg>',
+    config_toml: "# workspace\ndefault_quota_bytes = 524288000\n",
+    config_schema: [
+      { key: "default_quota_bytes", type: "number", label: { en: "Default quota (bytes)", id: "Kuota default (byte)" }, default: 524288000 },
+      { key: "run_enabled", type: "boolean", label: { en: "Enable sandbox execution", id: "Aktifkan eksekusi sandbox" }, default: false },
+    ],
+    needs: [],
+    needs_pairing: false,
+  },
+  {
+    id: "plugin-whatsapp",
+    name: "WhatsApp",
+    status: "stopped",
+    enabled: true,
+    version: "0.1.0",
+    assistant_scope: "per_assistant",
+    icon_svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>',
+    config_toml: "# whatsapp\n",
+    config_schema: [
+      { key: "allow_groups", type: "boolean", label: { en: "Allow group chats", id: "Izinkan obrolan grup" }, default: false },
+    ],
+    needs: ["pairing"],
+    needs_pairing: true,
+  },
 ];
 
 export const mockMarketplace: MarketplaceEntry[] = [
@@ -259,6 +291,18 @@ export const mockArtifacts: Artifact[] = [
     pinned: true,
     origin: "manual",
     updated_at_ms: 1700000002000,
+  },
+];
+
+export const mockWorkspaceFiles: { entry: WorkspaceFileEntry; contentBase64?: string }[] = [
+  { entry: { name: "docs", path: "docs", kind: "dir", modified_ms: 1700000000000 } },
+  {
+    entry: { name: "notes.md", path: "notes.md", kind: "file", size_bytes: 28, modified_ms: 1700000001000, mime: "text/markdown" },
+    contentBase64: typeof btoa === "function" ? btoa("# Workspace notes\n\nReady.\n") : "",
+  },
+  {
+    entry: { name: "readme.txt", path: "docs/readme.txt", kind: "file", size_bytes: 18, modified_ms: 1700000002000, mime: "text/plain" },
+    contentBase64: typeof btoa === "function" ? btoa("Docs folder file.\n") : "",
   },
 ];
 

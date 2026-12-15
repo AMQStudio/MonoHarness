@@ -19,6 +19,7 @@ pub mod plugin_ui;
 pub mod routes;
 pub mod server;
 pub mod sse;
+pub mod turn_registry;
 pub mod web_body;
 
 pub use auth::{AuthState, OwnerAuth};
@@ -45,6 +46,10 @@ pub struct AppState {
     pub attachments: Arc<Mutex<AttachmentStore>>,
     /// handle -> {filename, mime_type, size_bytes, kind} for web uploads.
     pub attachment_meta: Arc<Mutex<BTreeMap<String, Value>>>,
+    /// Backend-owned active turn registry for disconnect resilience and SSE re-attach.
+    pub turns: Arc<turn_registry::ActiveTurnRegistry>,
+    /// Tracks providers for which automatic initial model discovery has been attempted.
+    pub provider_discovery_attempted: Arc<Mutex<std::collections::BTreeSet<String>>>,
 }
 
 impl AppState {
@@ -73,10 +78,9 @@ impl AppState {
             let master = AttachmentMasterKey::generate_ephemeral().unwrap_or_else(|_| {
                 AttachmentMasterKey::from_secret_str("monoharness-web-ephemeral")
             });
-            Arc::new(Mutex::new(
-                AttachmentStore::open(&data_dir, master)
-                    .expect("attachment custody store must open under the gateway data dir"),
-            ))
+            Arc::new(Mutex::new(AttachmentStore::open(&data_dir, master).expect(
+                "attachment custody store must open under the gateway data dir",
+            )))
         });
         Self {
             owner,
@@ -89,6 +93,8 @@ impl AppState {
             plugin_ui_hidden: Arc::new(Mutex::new(plugin_ui::load_hidden_keys(&data_dir))),
             attachments: store,
             attachment_meta: Arc::new(Mutex::new(BTreeMap::new())),
+            turns: Arc::new(turn_registry::ActiveTurnRegistry::new()),
+            provider_discovery_attempted: Arc::new(Mutex::new(std::collections::BTreeSet::new())),
         }
     }
 }

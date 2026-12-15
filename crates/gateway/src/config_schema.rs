@@ -827,6 +827,36 @@ mod projection {
         /// Whether a custom local provider requires no API key.
         #[schemars(extend("x-section" = "providers", "x-subsection" = "Providers", "x-apply" = "live", "x-default" = false, "x-view" = "providers"))]
         keyless: bool,
+        /// # Custom Provider Enabled
+        /// Enable or disable this custom provider.
+        #[schemars(extend("x-section" = "providers", "x-subsection" = "Providers", "x-apply" = "live", "x-view" = "providers"))]
+        enabled: Option<bool>,
+        /// # Custom Provider Managed Lock
+        /// Managed lock preventing user edits or deletion.
+        #[schemars(extend("x-section" = "providers", "x-subsection" = "Providers", "x-apply" = "live", "x-default" = false, "x-view" = "providers"))]
+        managed: bool,
+        /// # Custom Provider Display Name
+        /// Display name shown in App Mono.
+        #[schemars(extend("x-section" = "providers", "x-subsection" = "Providers", "x-apply" = "live", "x-view" = "providers"))]
+        display_name: Option<String>,
+    }
+
+    #[derive(JsonSchema)]
+    struct ModelPrefEntrySchema {
+        /// # Show Model in Selector
+        /// Whether this model appears in the App Mono chat model selector.
+        #[schemars(extend("x-section" = "model", "x-subsection" = "Preferences", "x-apply" = "live", "x-default" = true, "x-view" = "model.preferences"))]
+        enabled_in_selector: bool,
+        /// # Model Default Thinking Effort
+        /// Default reasoning effort applied when this model is selected.
+        #[schemars(extend("x-section" = "model", "x-subsection" = "Preferences", "x-apply" = "live", "x-view" = "model.preferences"))]
+        default_effort: Option<String>,
+    }
+
+    #[derive(JsonSchema)]
+    struct ModelsSchemaRoot {
+        #[schemars(extend("x-map-key" = "<id>"))]
+        preferences: BTreeMap<String, ModelPrefEntrySchema>,
     }
 
     #[derive(JsonSchema)]
@@ -894,12 +924,21 @@ mod projection {
         /// state dir, network denied); spawn fails closed when unavailable.
         #[schemars(extend("x-section" = "plugins", "x-subsection" = "Configured & Catalog", "x-tier" = "primary", "x-apply" = "live", "x-default" = false, "x-view" = "plugins"))]
         sandbox: bool,
+        /// # Managed Plugin Lock
+        /// Locks lifecycle mutations (remove, uninstall, disable, stop, restart) while allowing config edits.
+        #[schemars(extend("x-section" = "plugins", "x-subsection" = "Configured & Catalog", "x-apply" = "live", "x-default" = false, "x-view" = "plugins"))]
+        managed: bool,
+        /// # Runtime-Managed Lifecycle
+        /// Indicates the plugin process lifecycle is managed externally by the runtime host.
+        #[schemars(extend("x-section" = "plugins", "x-subsection" = "Configured & Catalog", "x-apply" = "live", "x-default" = false, "x-view" = "plugins"))]
+        runtime_managed_lifecycle: bool,
     }
 
     #[derive(JsonSchema)]
     pub(super) struct GatewaySchemaRoot {
         soul: SoulConfig,
         model: ModelSchemaRoot,
+        models: ModelsSchemaRoot,
         valve: ValveSectionConfig,
         #[schemars(extend("x-map-key" = "<name>"))]
         roles: BTreeMap<String, RoleEntrySchema>,

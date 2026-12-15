@@ -191,7 +191,20 @@ export function RuntimeHub() {
       ? budget.used
       : purposes.reduce((acc, row) => acc + num(row.calls), 0);
 
-  const policies = (Array.isArray(policy.policies) ? policy.policies : []) as Record<string, unknown>[];
+  const policies = (
+    Array.isArray(policy.policies)
+      ? policy.policies
+      : Array.isArray(policy.rules)
+        ? policy.rules
+        : []
+  ) as Record<string, unknown>[];
+  const policyEngineLabel = str(
+    policy.engine,
+    policy.valve_mode ? `Cedar · ${str(policy.valve_mode)}` : "",
+  );
+  const policyRbac = policy.rbac && typeof policy.rbac === "object"
+    ? (policy.rbac as Record<string, unknown>)
+    : null;
   const currentVersion = str(updates.current_version, "0.1.0");
 
   return (
@@ -494,21 +507,33 @@ export function RuntimeHub() {
 
           {tab === "policy" ? (
             <div className="space-y-3">
-              {policy.engine ? (
+              {policyEngineLabel ? (
                 <div className="flex items-center justify-between rounded-xl border border-border bg-surface2/50 px-3 py-2 text-xs">
                   <span className="flex items-center gap-1.5 font-medium text-fg">
                     <ShieldCheck className="size-3.5 text-accent" aria-hidden="true" />
                     {t.policyEngine}
                   </span>
-                  <span className="font-medium uppercase tracking-wide text-fg2">{str(policy.engine)}</span>
+                  <span className="font-medium uppercase tracking-wide text-fg2">{policyEngineLabel}</span>
+                </div>
+              ) : null}
+              {policyRbac ? (
+                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2 text-xs text-fg2">
+                  {Array.isArray(policyRbac.roles) && policyRbac.roles.length > 0 ? (
+                    <span>Roles: {(policyRbac.roles as unknown[]).map((r) => str(r)).filter(Boolean).join(", ")}</span>
+                  ) : null}
+                  {policyRbac.fallback_role ? (
+                    <span className="ml-auto font-mono text-[11px] text-mutedfg">
+                      fallback: {str(policyRbac.fallback_role)}
+                    </span>
+                  ) : null}
                 </div>
               ) : null}
               {policies.length > 0 ? (
                 <ul className="space-y-2">
                   {policies.map((pol, i) => {
                     const id = str(pol.id, `policy-${i + 1}`);
-                    const effect = str(pol.effect).toLowerCase();
-                    const desc = str(pol.description);
+                    const effect = str(pol.effect ?? pol.kind).toLowerCase();
+                    const desc = str(pol.description ?? pol.source);
                     return (
                       <li key={`${id}-${i}`} className="rounded-xl border border-border bg-surface p-3">
                         <div className="flex items-center justify-between gap-2">
@@ -526,7 +551,7 @@ export function RuntimeHub() {
                             </span>
                           ) : null}
                         </div>
-                        {desc ? <p className="mt-1 text-xs text-fg2">{desc}</p> : null}
+                        {desc ? <p className="mt-1 whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-fg2">{desc}</p> : null}
                       </li>
                     );
                   })}

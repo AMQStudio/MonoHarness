@@ -240,14 +240,12 @@ impl DigestQueue {
         {
             return true;
         }
-        self.superseded_topics
-            .get(&item.place)
-            .is_some_and(|keys| {
-                keys.contains(item.action_id.as_str())
-                    || item
-                        .expectation_id
-                        .is_some_and(|eid| keys.contains(&eid.to_string()))
-            })
+        self.superseded_topics.get(&item.place).is_some_and(|keys| {
+            keys.contains(item.action_id.as_str())
+                || item
+                    .expectation_id
+                    .is_some_and(|eid| keys.contains(&eid.to_string()))
+        })
     }
 
     /// Marks queued items matching `(place, topic_or_expectation_id)` as superseded/cancelled
@@ -297,7 +295,8 @@ impl DigestQueue {
         for ev in events {
             match ev.kind {
                 EventKind::DoorVerdict => {
-                    if let Ok(rec) = serde_json::from_slice::<DigestLogRecord>(ev.payload.as_bytes())
+                    if let Ok(rec) =
+                        serde_json::from_slice::<DigestLogRecord>(ev.payload.as_bytes())
                     {
                         match rec {
                             DigestLogRecord::Queued { item } => {
@@ -392,7 +391,11 @@ impl DigestQueue {
 
     /// Pre-drain reconsider-before-send hook: evaluates `is_superseded(&item)` on every due item
     /// before dispatch, dropping stale/cancelled entries instead of delivering them.
-    pub fn drain_due_reconsidered<F>(&mut self, t_now: Time, mut is_superseded: F) -> Vec<DigestBatch>
+    pub fn drain_due_reconsidered<F>(
+        &mut self,
+        t_now: Time,
+        mut is_superseded: F,
+    ) -> Vec<DigestBatch>
     where
         F: FnMut(&DigestItem) -> bool,
     {

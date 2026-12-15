@@ -1,14 +1,18 @@
 import { AnimatePresence, motion } from "motion/react";
-import { Bookmark, Check, Copy, Download, FileText, FolderOpen, GripVertical, Pencil, Plus, Trash2, X } from "lucide-react";
+import {
+  Bookmark, Check, Copy, Download, FileCode2, FileText, FolderOpen,
+  GripVertical, Layers, Monitor, Pencil, Plus, Trash2, X,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { DICTS } from "../i18n";
-import type { Artifact } from "../api/types";
+import type { Artifact, ArtifactBundleFile } from "../api/types";
 import { useCopyToClipboard } from "../lib/useCopyToClipboard";
 import { useStore } from "../store";
 import { InlineDiagram } from "./InlineDiagram";
 import { useMonoApi } from "./MonoClientProvider";
+import { WorkspaceFilesPanel } from "./WorkspaceFilesPanel";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Textarea } from "./ui/textarea";
@@ -52,18 +56,52 @@ function isHtmlKind(kind: string, content: string): boolean {
   return kind === "html" || kind === "svg" || /^\s*<!doctype html|^\s*<html[\s>]/i.test(content) || /^\s*<svg[\s>]/i.test(content);
 }
 
+function normalizeBundleRelPath(raw: string): string {
+  return raw.replace(/^\.?\//, "").replace(/^\/+/, "");
+}
+
 /**
- * Claude-style artifact split pane. Live HTML/SVG preview is sandboxed
+ * Inlines bundled relative CSS and JS files into a project HTML entry document
+ * so multi-file web apps / 3D games execute inside `sandbox="allow-scripts"`.
+ */
+export function buildProjectSrcDoc(entryHtml: string, files: readonly ArtifactBundleFile[]): string {
+  if (!files.length) return entryHtml;
+  const byPath = new Map<string, ArtifactBundleFile>();
+  for (const f of files) {
+    byPath.set(normalizeBundleRelPath(f.path), f);
+  }
+  let html = entryHtml.replace(
+    /<link\b[^>]*rel=["']stylesheet["'][^>]*href=["']([^"']+)["'][^>]*>/gi,
+    (full, href: string) => {
+      const target = byPath.get(normalizeBundleRelPath(href));
+      if (!target || target.encoding === "base64") return full;
+      return `<style data-bundle-path="${target.path}">\n${target.content}\n</style>`;
+    },
+  );
+  html = html.replace(
+    /<script\b([^>]*)src=["']([^"']+)["']([^>]*)>\s*<\/script>/gi,
+    (full, before: string, src: string, after: string) => {
+      const target = byPath.get(normalizeBundleRelPath(src));
+      if (!target || target.encoding === "base64") return full;
+      const attrs = `${before} ${after}`.trim();
+      return `<script ${attrs} data-bundle-path="${target.path}">\n${target.content}\n</script>`;
+    },
+  );
+  return html;
+}
+
+/**
+ * Unified Workspace split pane with Artifacts (single + multi-file project
+ * bundles) and interactive Files tabs. Live HTML/SVG preview is sandboxed
  * (opaque origin: allow-scripts only, no-referrer) so artifact code can
- * never reach the parent session/cookies. Always opens when `artifactOpen`
- * is true — showing the saved artifacts library or a friendly empty state
- * with "+ New scratch artifact" when none is selected.
+ * never reach the parent session/cookies.
  */
 export function ArtifactSplitPane() {
   const t = useT();
   const api = useMonoApi();
   const artifact = useStore((s) => s.selectedArtifact);
   const artifacts = useStore((s) => s.artifacts);
+  const plugins = useStore((s) => s.plugins);
   const open = useStore((s) => s.artifactOpen && s.workspaceArtifactsEnabled !== false);
   const setOpen = useStore((s) => s.setArtifactOpen);
   const openArtifact = useStore((s) => s.openArtifact);
@@ -75,8 +113,11 @@ export function ArtifactSplitPane() {
   const toast = useStore((s) => s.toast);
   const { isCopied, copyToClipboard } = useCopyToClipboard();
 
+  const [workspaceTab, setWorkspaceTab] = useState<"artifacts" | "files">("artifacts");
   const [viewingVersion, setViewingVersion] = useState<number | null>(null);
   const [tab, setTab] = useState<"preview" | "code">("preview");
+  const [selectedBundlePath, setSelectedBundlePath] = useState<string | null>(null);
+  const [hydratedProjectFiles, setHydratedProjectFiles] = useState<Record<string, ArtifactBundleFile[]>>({});
   const [width, setWidth] = useState<number>(GOLDEN.artifactPanePx);
   const [reviseText, setReviseText] = useState("");
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -85,6 +126,15 @@ export function ArtifactSplitPane() {
 
   const [loading, setLoading] = useState(false);
   const [dragActive, setDragActive] = useState(false);
+
+  const workspacePluginId = useMemo(
+    () => plugins.find((p) => /^(plugin-|mono-)?workspace$/.test(p.id))?.id ?? "workspace",
+    [plugins],
+  );
+  const computerAvailable = useMemo(
+    () => plugins.some((p) => p.enabled && /computer|browser|sim|ros2/i.test(p.id)),
+    [plugins],
+  );
 
   function onLibraryDragOver(e: React.DragEvent) {
     const types = Array.from(e.dataTransfer?.types ?? []);
@@ -134,6 +184,7 @@ export function ArtifactSplitPane() {
       await createArtifactFromCode(text, kind, file.name, { open: true, origin: "manual" });
     }
   }
+
   useEffect(() => {
     if (open) {
       setLoading(true);
@@ -146,26 +197,99 @@ export function ArtifactSplitPane() {
   const autoArtifacts = useMemo(() => sortedArtifacts.filter((a) => !a.pinned), [sortedArtifacts]);
 
   const versions = useMemo(
-    () => artifact?.versions?.length ? artifact.versions : artifact ? [{ version: artifact.current_version, content: artifact.content }] : [],
+    () => (artifact?.versions?.length ? artifact.versions : artifact ? [{ version: artifact.current_version, content: artifact.content }] : []),
     [artifact],
   );
   const activeVersion = viewingVersion ?? artifact?.current_version ?? 1;
-  const content =
-    versions.find((v) => v.version === activeVersion)?.content ?? artifact?.content ?? "";
-  const html = artifact ? isHtmlKind(artifact.kind, content) : false;
+  const activeVersionObj = versions.find((v) => v.version === activeVersion);
+
+  const bundleFiles = useMemo(() => {
+    if (!artifact) return [];
+    const fromVersion = activeVersionObj?.files;
+    if (fromVersion?.length) return fromVersion;
+    if (artifact.files?.length && activeVersion === artifact.current_version) return artifact.files;
+    return hydratedProjectFiles[`${artifact.id}:v${activeVersion}`] ?? [];
+  }, [artifact, activeVersionObj, activeVersion, hydratedProjectFiles]);
+
+  const isProject = Boolean(
+    artifact && (artifact.bundle_kind === "project" || artifact.kind === "project" || bundleFiles.length > 0),
+  );
+  const entryFilePath =
+    activeVersionObj?.entry_file ??
+    artifact?.entry_file ??
+    artifact?.preview?.entry_file ??
+    bundleFiles.find((f) => /index\.html?$/i.test(f.path))?.path ??
+    bundleFiles[0]?.path;
+
+  const content = useMemo(() => {
+    if (!artifact) return "";
+    if (isProject && bundleFiles.length > 0) {
+      const targetPath = selectedBundlePath ?? entryFilePath;
+      const hit = bundleFiles.find((f) => f.path === targetPath) ?? bundleFiles[0];
+      if (hit) return hit.content;
+    }
+    return activeVersionObj?.content ?? artifact.content ?? "";
+  }, [artifact, isProject, bundleFiles, selectedBundlePath, entryFilePath, activeVersionObj]);
+
+  const entryHtmlContent = useMemo(() => {
+    if (!artifact) return "";
+    if (isProject && bundleFiles.length > 0) {
+      const entry = bundleFiles.find((f) => f.path === entryFilePath) ?? bundleFiles.find((f) => /\.html?$/i.test(f.path));
+      if (entry) return buildProjectSrcDoc(entry.content, bundleFiles);
+    }
+    return activeVersionObj?.content ?? artifact.content ?? "";
+  }, [artifact, isProject, bundleFiles, entryFilePath, activeVersionObj]);
+
+  const html = artifact
+    ? isHtmlKind(artifact.kind, entryHtmlContent) ||
+      Boolean(artifact.preview?.preview_kind === "html" || (isProject && entryFilePath && /\.(html?|svg)$/i.test(entryFilePath)))
+    : false;
   const isMermaid = artifact?.kind === "mermaid";
   const isMarkdown = artifact?.kind === "markdown" || artifact?.kind === "doc";
 
   const artifactIdRef = useRef<string | null>(null);
   useEffect(() => {
+    if (artifact) {
+      setWorkspaceTab("artifacts");
+    }
     if (artifact && artifactIdRef.current !== artifact.id) {
       artifactIdRef.current = artifact.id;
       setViewingVersion(artifact.current_version);
-      setTab(isHtmlKind(artifact.kind, artifact.content) || artifact.kind === "markdown" || artifact.kind === "doc" || artifact.kind === "mermaid" ? "preview" : "code");
+      setSelectedBundlePath(artifact.entry_file ?? artifact.files?.[0]?.path ?? null);
+      const defaultPreview =
+        isHtmlKind(artifact.kind, artifact.content) ||
+        artifact.bundle_kind === "project" ||
+        artifact.kind === "project" ||
+        artifact.kind === "markdown" ||
+        artifact.kind === "doc" ||
+        artifact.kind === "mermaid";
+      setTab(defaultPreview ? "preview" : "code");
       setReviseText("");
       setRenamingId(null);
     }
   }, [artifact]);
+
+  useEffect(() => {
+    if (!artifact || (artifact.bundle_kind !== "project" && artifact.kind !== "project")) return;
+    if (bundleFiles.length > 0) return;
+    let alive = true;
+    void api
+      .getArtifactPreviewInfo(artifact.id, activeVersion, undefined, workspacePluginId)
+      .then((info) => {
+        if (!alive || !info.files?.length) return;
+        setHydratedProjectFiles((prev) => ({
+          ...prev,
+          [`${artifact.id}:v${activeVersion}`]: info.files!,
+        }));
+        if (!selectedBundlePath && info.entry_file) {
+          setSelectedBundlePath(info.entry_file);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [artifact, activeVersion, bundleFiles.length, api, workspacePluginId, selectedBundlePath]);
 
   function download() {
     if (!artifact) return;
@@ -173,7 +297,11 @@ export function ArtifactSplitPane() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${artifact.title.replace(/[^\w-]+/g, "-") || "artifact"}.${extForKind(artifact.kind)}`;
+    if (isProject && selectedBundlePath) {
+      a.download = selectedBundlePath.split("/").pop() || "file.txt";
+    } else {
+      a.download = `${artifact.title.replace(/[^\w-]+/g, "-") || "artifact"}.${extForKind(artifact.kind)}`;
+    }
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -201,7 +329,7 @@ export function ArtifactSplitPane() {
   function onDragMove(e: React.PointerEvent) {
     if (!dragRef.current) return;
     const delta = dragRef.current.startX - e.clientX;
-    setWidth(Math.min(720, Math.max(300, dragRef.current.startW + delta)));
+    setWidth(Math.min(760, Math.max(320, dragRef.current.startW + delta)));
   }
   function onDragEnd() {
     dragRef.current = null;
@@ -211,7 +339,7 @@ export function ArtifactSplitPane() {
     <AnimatePresence initial={false}>
       {open ? (
         <motion.section
-          aria-label={t.artifactTitle}
+          aria-label={t.workspaceTitle}
           initial={{ x: 24, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 24, opacity: 0 }}
           transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
           style={{ width }}
@@ -220,35 +348,75 @@ export function ArtifactSplitPane() {
           <div
             role="separator"
             aria-orientation="vertical"
-            aria-label="Resize artifact pane"
+            aria-label="Resize workspace pane"
             onPointerDown={onDragStart}
             onPointerMove={onDragMove}
             onPointerUp={onDragEnd}
             className="absolute inset-y-0 -left-1 z-10 hidden w-2 cursor-col-resize touch-none sm:block hover:bg-silver/40"
           />
 
-          {!artifact ? (
+          <div className="flex items-center gap-2 border-b border-border px-3 py-2.5">
+            <span className="flex items-center gap-1.5 text-sm font-semibold text-fg">
+              <FolderOpen className="size-4 text-fg2" aria-hidden="true" />
+              {t.workspaceTitle}
+            </span>
+            <div className="ml-1 flex rounded-lg border border-border bg-surface2 p-0.5" role="tablist" aria-label={t.workspaceTitle}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={workspaceTab === "artifacts"}
+                onClick={() => setWorkspaceTab("artifacts")}
+                className={cn(
+                  "rounded-md px-2.5 py-0.5 text-xs font-medium transition-colors",
+                  focusRing,
+                  workspaceTab === "artifacts" ? "bg-surface text-fg shadow-xs" : "text-mutedfg hover:text-fg",
+                )}
+              >
+                {t.workspaceTabArtifacts}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={workspaceTab === "files"}
+                onClick={() => setWorkspaceTab("files")}
+                className={cn(
+                  "rounded-md px-2.5 py-0.5 text-xs font-medium transition-colors",
+                  focusRing,
+                  workspaceTab === "files" ? "bg-surface text-fg shadow-xs" : "text-mutedfg hover:text-fg",
+                )}
+              >
+                {t.workspaceTabFiles}
+              </button>
+            </div>
+            {computerAvailable ? (
+              <span className="inline-flex items-center gap-1 rounded-full border border-border bg-surface2 px-2 py-0.5 text-[10px] font-medium text-fg2">
+                <Monitor className="size-3" aria-hidden="true" />
+                {t.computerUse}
+              </span>
+            ) : null}
+            <Button variant="ghost" size="icon-sm" className="ml-auto" onClick={() => setOpen(false)} aria-label={t.close}>
+              <X className="size-4" />
+            </Button>
+          </div>
+
+          {workspaceTab === "files" ? (
+            <WorkspaceFilesPanel workspacePluginId={workspacePluginId} />
+          ) : !artifact ? (
             <>
-              <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
-                <span className="flex items-center gap-2 text-sm font-semibold text-fg">
-                  <FolderOpen className="size-4 text-fg2" aria-hidden="true" />
+              <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+                <span className="text-xs font-semibold uppercase tracking-wide text-mutedfg">
                   {t.savedArtifacts}
                 </span>
-                <div className="flex items-center gap-1">
-                  {artifacts.length > 0 ? (
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      onClick={() => void createArtifactFromCode(t.scratchArtifactContent, "markdown", t.scratchArtifactTitle)}
-                    >
-                      <Plus className="size-3" aria-hidden="true" />
-                      {t.newScratchArtifact.replace(/^\+\s*/, "")}
-                    </Button>
-                  ) : null}
-                  <Button variant="ghost" size="icon-sm" onClick={() => setOpen(false)} aria-label={t.close}>
-                    <X className="size-4" />
+                {artifacts.length > 0 ? (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => void createArtifactFromCode(t.scratchArtifactContent, "markdown", t.scratchArtifactTitle)}
+                  >
+                    <Plus className="size-3" aria-hidden="true" />
+                    {t.newScratchArtifact.replace(/^\+\s*/, "")}
                   </Button>
-                </div>
+                ) : null}
               </div>
               <div
                 data-testid="artifact-library-dropzone"
@@ -325,15 +493,27 @@ export function ArtifactSplitPane() {
                                     onClick={() => openArtifact(a)}
                                     className={cn("flex min-w-0 flex-1 items-center gap-2.5 text-left", focusRing)}
                                   >
-                                    <FileText className="size-4 shrink-0 text-fg2" aria-hidden="true" />
+                                    {a.bundle_kind === "project" || a.kind === "project" ? (
+                                      <Layers className="size-4 shrink-0 text-fg2" aria-hidden="true" />
+                                    ) : (
+                                      <FileText className="size-4 shrink-0 text-fg2" aria-hidden="true" />
+                                    )}
                                     <span className="min-w-0 flex-1">
                                       <span className="flex items-center gap-1.5">
                                         <span className="truncate text-sm font-medium text-fg">{a.title}</span>
+                                        {a.bundle_kind === "project" || a.kind === "project" ? (
+                                          <span className="shrink-0 rounded-full border border-accent/30 bg-accent/10 px-1.5 py-px text-[10px] font-medium text-fg">
+                                            {t.projectBundleBadge}
+                                          </span>
+                                        ) : null}
                                         <span className="shrink-0 rounded-full border border-border bg-surface px-1.5 py-px text-[10px] text-mutedfg">
                                           {a.pinned ? t.pinnedBadge : t.autoArchivedBadge}
                                         </span>
                                       </span>
-                                      <span className="block text-[11px] text-mutedfg">{a.kind} · v{a.current_version}</span>
+                                      <span className="block text-[11px] text-mutedfg">
+                                        {a.kind} · v{a.current_version}
+                                        {a.preview?.file_count ? ` · ${a.preview.file_count} files` : ""}
+                                      </span>
                                     </span>
                                   </button>
                                   <div className="flex shrink-0 items-center gap-0.5">
@@ -431,6 +611,11 @@ export function ArtifactSplitPane() {
                   >
                     <GripVertical className="size-3.5 shrink-0 text-mutedfg/70" aria-hidden="true" />
                     <span className="truncate">{artifact.title}</span>
+                    {isProject ? (
+                      <span className="shrink-0 rounded-full border border-border bg-surface2 px-1.5 py-px text-[10px] font-medium text-fg2">
+                        {t.projectBundleBadge}
+                      </span>
+                    ) : null}
                   </span>
                 )}
                 <Button
@@ -503,11 +688,45 @@ export function ArtifactSplitPane() {
                     <Download className="size-3.5" />
                     <span className="hidden sm:inline">{t.download}</span>
                   </Button>
-                  <Button variant="ghost" size="icon-sm" onClick={() => setOpen(false)} aria-label={t.close}>
-                    <X className="size-4" />
-                  </Button>
                 </div>
               </div>
+
+              {isProject && bundleFiles.length > 0 ? (
+                <div
+                  className="flex items-center gap-1.5 overflow-x-auto border-b border-border bg-surface2/40 px-3 py-1.5"
+                  data-testid="project-file-tree"
+                  aria-label={t.bundleFilesTitle}
+                >
+                  {bundleFiles.map((f) => {
+                    const isActive = (selectedBundlePath ?? entryFilePath) === f.path;
+                    const isEntry = f.path === entryFilePath;
+                    return (
+                      <button
+                        key={f.path}
+                        type="button"
+                        onClick={() => {
+                          setSelectedBundlePath(f.path);
+                          setTab("code");
+                        }}
+                        className={cn(
+                          "inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] transition-colors",
+                          isActive
+                            ? "border-accent bg-surface font-semibold text-fg"
+                            : "border-border bg-surface2/60 text-fg2 hover:bg-surface",
+                        )}
+                      >
+                        <FileCode2 className="size-3 text-mutedfg" aria-hidden="true" />
+                        <span>{f.path}</span>
+                        {isEntry ? (
+                          <span className="rounded bg-surface2 px-1 text-[9px] font-sans text-mutedfg">
+                            {t.entryFileLabel}
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
 
               <div className="thin-scroll min-h-0 flex-1 overflow-y-auto">
                 {tab === "code" ? (
@@ -517,7 +736,7 @@ export function ArtifactSplitPane() {
                     title={artifact.title}
                     sandbox="allow-scripts"
                     referrerPolicy="no-referrer"
-                    srcDoc={content}
+                    srcDoc={entryHtmlContent}
                     className="h-full min-h-[50vh] w-full bg-white"
                   />
                 ) : isMermaid ? (

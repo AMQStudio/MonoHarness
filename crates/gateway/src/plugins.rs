@@ -513,6 +513,219 @@ pub fn parse_plugin_ui_contributions(manifest_toml: &str) -> Result<PluginUiCont
     Ok(contributions)
 }
 
+/// Maximum allowed size (`16 KiB`) for an inline plugin `icon_svg`.
+pub const MAX_ICON_SVG_BYTES: usize = 16 * 1024;
+
+/// Metadata filename emitted by `mono-sdk` v2 plugins.
+pub const PLUGIN_METADATA_JSON_FILE: &str = "plugin-metadata.json";
+
+/// Scope determining whether a plugin applies across all assistants or per assistant.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AssistantScope {
+    /// Plugin is shared across all assistants (e.g. `workspace`, `web-search`).
+    #[default]
+    AllAssistants,
+    /// Plugin is configured/paired per assistant (e.g. `whatsapp`, `telegram`).
+    PerAssistant,
+}
+
+impl AssistantScope {
+    /// Canonical snake_case wire label (`"all_assistants"` or `"per_assistant"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AllAssistants => "all_assistants",
+            Self::PerAssistant => "per_assistant",
+        }
+    }
+}
+
+fn default_field_type() -> String {
+    "string".to_owned()
+}
+
+fn deserialize_localized_map<'de, D>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+    let val = serde_json::Value::deserialize(deserializer)?;
+    match val {
+        serde_json::Value::Null => Ok(BTreeMap::new()),
+        serde_json::Value::String(s) => {
+            let mut m = BTreeMap::new();
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                m.insert("en".to_owned(), trimmed.to_owned());
+            }
+            Ok(m)
+        }
+        serde_json::Value::Object(obj) => {
+            let mut m = BTreeMap::new();
+            for (k, v) in obj {
+                if let Some(s) = v.as_str() {
+                    m.insert(k, s.to_owned());
+                }
+            }
+            Ok(m)
+        }
+        _ => Err(serde::de::Error::custom(
+            "localized field must be an object map or string",
+        )),
+    }
+}
+
+/// Declarative descriptor for a single configurable field in a plugin's `config_schema`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PluginConfigField {
+    /// Canonical configuration key (TOML key, dotted section key, or env var name).
+    pub key: String,
+    /// Field input type (`"string"`, `"boolean"`, `"number"`, `"select"`, `"secret"`, `"string_list"`).
+    #[serde(rename = "type", default = "default_field_type")]
+    pub field_type: String,
+    /// Localized field labels keyed by BCP-47/locale code (e.g. `"en"`, `"id"`).
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "deserialize_localized_map"
+    )]
+    pub label: BTreeMap<String, String>,
+    /// Localized field descriptions keyed by locale code.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "deserialize_localized_map"
+    )]
+    pub description: BTreeMap<String, String>,
+    /// Optional default value for the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<serde_json::Value>,
+    /// Whether this field is required before the plugin can operate.
+    #[serde(default)]
+    pub required: bool,
+    /// Whether the field holds a secret (API key, bot token) that must be masked in UIs.
+    #[serde(default)]
+    pub secret: bool,
+    /// Allowed choices when `field_type == "select"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<String>>,
+}
+
+impl Default for PluginConfigField {
+    fn default() -> Self {
+        Self {
+            key: String::new(),
+            field_type: default_field_type(),
+            label: BTreeMap::new(),
+            description: BTreeMap::new(),
+            default: None,
+            required: false,
+            secret: false,
+            options: None,
+        }
+    }
+}
+
+/// Visual, scoping, and declarative configuration metadata for a plugin (`schema: 2`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PluginVisualMetadata {
+    /// Self-contained inline `<svg ...>...</svg>` icon (`<= 16 KiB`, no `<script>` or event handlers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_svg: Option<String>,
+    /// Assistant attachment scope (`"all_assistants"` or `"per_assistant"`).
+    #[serde(default)]
+    pub assistant_scope: AssistantScope,
+    /// Declarative typed config fields representing the plugin's real configuration.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub config_schema: Vec<PluginConfigField>,
+}
+
+/// Validates an inline `icon_svg` string for size, structure, and XSS safety.
+pub fn validate_icon_svg(svg: &str) -> Result<(), String> {
+    let trimmed = svg.trim();
+    if trimmed.is_empty() {
+        return Err("icon_svg must not be empty".to_owned());
+    }
+    if trimmed.len() > MAX_ICON_SVG_BYTES {
+        return Err(format!(
+            "icon_svg exceeds {MAX_ICON_SVG_BYTES} bytes (got {} bytes)",
+            trimmed.len()
+        ));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("<svg") || !lower.ends_with("</svg>") {
+        return Err("icon_svg must be a self-contained <svg ...>...</svg> element".to_owned());
+    }
+    if lower.contains("<script")
+        || lower.contains("<foreignobject")
+        || lower.contains("javascript:")
+    {
+        return Err("icon_svg contains forbidden active content".to_owned());
+    }
+    if has_inline_svg_event_handler(&lower) {
+        return Err("icon_svg must not contain inline on* event handlers".to_owned());
+    }
+    Ok(())
+}
+
+fn has_inline_svg_event_handler(lower_svg: &str) -> bool {
+    let bytes = lower_svg.as_bytes();
+    let mut i = 0;
+    while i + 3 < bytes.len() {
+        let prev_is_ws = i == 0 || bytes[i - 1].is_ascii_whitespace();
+        if prev_is_ws
+            && bytes[i] == b'o'
+            && bytes[i + 1] == b'n'
+            && bytes[i + 2].is_ascii_alphabetic()
+        {
+            let mut j = i + 2;
+            while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
+                j += 1;
+            }
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'=' {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Parses and validates visual metadata from a `plugin-metadata.json` document.
+pub fn parse_plugin_metadata_json(
+    raw_json: &str,
+) -> Result<(Option<String>, PluginVisualMetadata), String> {
+    let root: serde_json::Value =
+        serde_json::from_str(raw_json).map_err(|e| format!("invalid plugin-metadata.json: {e}"))?;
+    let display_name = root
+        .pointer("/locales/en/display_name")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| root.get("display_name").and_then(serde_json::Value::as_str))
+        .or_else(|| {
+            root.get("canonical_name")
+                .and_then(serde_json::Value::as_str)
+        })
+        .and_then(|s| validate_plugin_display_name(s).ok().flatten());
+    let mut visual: PluginVisualMetadata = serde_json::from_value(root)
+        .map_err(|e| format!("invalid plugin-metadata.json visual fields: {e}"))?;
+    if let Some(svg) = visual.icon_svg.take() {
+        let trimmed = svg.trim().to_owned();
+        if validate_icon_svg(&trimmed).is_ok() {
+            visual.icon_svg = Some(trimmed);
+        }
+    }
+    visual.config_schema.retain(|f| !f.key.trim().is_empty());
+    Ok((display_name, visual))
+}
+
 /// Manifest filenames tried, in order, inside a plugin directory.
 pub const PLUGIN_UI_MANIFEST_FILES: [&str; 4] = [
     "mono.plugin.toml",
@@ -522,13 +735,31 @@ pub const PLUGIN_UI_MANIFEST_FILES: [&str; 4] = [
 ];
 
 /// Top-level metadata declared in a plugin manifest (`mono.plugin.toml`,
-/// `plugin.toml`, `manifest.toml`, or `[package.metadata.mono]` in `Cargo.toml`).
+/// `plugin.toml`, `manifest.toml`, `[package.metadata.mono]` in `Cargo.toml`,
+/// and/or `plugin-metadata.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PluginManifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_svg: Option<String>,
+    #[serde(default)]
+    pub assistant_scope: AssistantScope,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub config_schema: Vec<PluginConfigField>,
+}
+
+impl PluginManifest {
+    fn has_any_metadata(&self) -> bool {
+        self.display_name.is_some()
+            || self.icon.is_some()
+            || self.icon_svg.is_some()
+            || self.assistant_scope != AssistantScope::AllAssistants
+            || !self.config_schema.is_empty()
+    }
 }
 
 /// Resolution outcome when locating a plugin's declared icon file on disk.
@@ -629,25 +860,74 @@ pub fn parse_plugin_manifest(manifest_toml: &str) -> Result<PluginManifest, Stri
         None => None,
     };
 
-    Ok(PluginManifest { display_name, icon })
+    let assistant_scope = match manifest_field(&doc, "assistant_scope") {
+        Some(item) => {
+            let s = item
+                .as_str()
+                .ok_or_else(|| "plugin manifest assistant_scope must be a string".to_owned())?;
+            match s.trim() {
+                "all_assistants" => AssistantScope::AllAssistants,
+                "per_assistant" => AssistantScope::PerAssistant,
+                other => {
+                    return Err(format!(
+                        "plugin manifest assistant_scope must be 'all_assistants' or 'per_assistant', got '{other}'"
+                    ));
+                }
+            }
+        }
+        None => AssistantScope::AllAssistants,
+    };
+
+    Ok(PluginManifest {
+        display_name,
+        icon,
+        icon_svg: None,
+        assistant_scope,
+        config_schema: Vec::new(),
+    })
 }
 
-/// Loads validated [`PluginManifest`] metadata (`display_name`, `icon`) from
-/// the first manifest file found in `plugin_dir`.
+/// Loads validated [`PluginManifest`] metadata (`display_name`, `icon`,
+/// `icon_svg`, `assistant_scope`, `config_schema`) from `plugin_dir`, merging
+/// any TOML manifest (`mono.plugin.toml`, `plugin.toml`, `manifest.toml`,
+/// `Cargo.toml`) with `plugin-metadata.json`.
 #[must_use]
 pub fn load_plugin_manifest(plugin_dir: &std::path::Path) -> Option<PluginManifest> {
+    let mut merged = PluginManifest::default();
     for name in PLUGIN_UI_MANIFEST_FILES {
         let path = plugin_dir.join(name);
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
         match parse_plugin_manifest(&text) {
-            Ok(m) if m.display_name.is_some() || m.icon.is_some() => return Some(m),
+            Ok(m) if m.has_any_metadata() => {
+                merged = m;
+                break;
+            }
             Ok(_) => continue,
             Err(_) => return None,
         }
     }
-    None
+
+    let meta_path = plugin_dir.join(PLUGIN_METADATA_JSON_FILE);
+    if let Ok(raw_json) = std::fs::read_to_string(&meta_path)
+        && let Ok((meta_display_name, visual)) = parse_plugin_metadata_json(&raw_json)
+    {
+        if merged.display_name.is_none() {
+            merged.display_name = meta_display_name;
+        }
+        if visual.icon_svg.is_some() {
+            merged.icon_svg = visual.icon_svg;
+        }
+        if visual.assistant_scope != AssistantScope::AllAssistants {
+            merged.assistant_scope = visual.assistant_scope;
+        }
+        if !visual.config_schema.is_empty() {
+            merged.config_schema = visual.config_schema;
+        }
+    }
+
+    merged.has_any_metadata().then_some(merged)
 }
 
 /// Resolves a relative `icon` path strictly inside `plugin_dir`.
@@ -792,6 +1072,201 @@ pub fn load_plugin_ui_contributions(plugin_dir: &std::path::Path) -> Option<Plug
         }
     }
     None
+}
+
+/// True when a plugin config key looks like a credential/secret that must never
+/// be stored or echoed in plaintext `plugins/<id>.toml`.
+#[must_use]
+pub fn is_secret_like_plugin_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower.contains("secret")
+        || lower.contains("token")
+        || lower.contains("password")
+        || lower.contains("api_key")
+        || lower.contains("private_key")
+        || lower.ends_with("_key")
+}
+
+fn toml_item_to_redacted_json(item: &toml_edit::Item) -> serde_json::Value {
+    match item {
+        toml_edit::Item::Value(v) => toml_val_to_redacted_json(v),
+        toml_edit::Item::Table(t) => {
+            let mut map = serde_json::Map::new();
+            for (k, v) in t.iter() {
+                if is_secret_like_plugin_key(k) {
+                    map.insert(k.to_owned(), serde_json::json!("[REDACTED]"));
+                } else {
+                    map.insert(k.to_owned(), toml_item_to_redacted_json(v));
+                }
+            }
+            serde_json::Value::Object(map)
+        }
+        toml_edit::Item::ArrayOfTables(arr) => serde_json::Value::Array(
+            arr.iter()
+                .map(|t| toml_item_to_redacted_json(&toml_edit::Item::Table(t.clone())))
+                .collect(),
+        ),
+        toml_edit::Item::None => serde_json::Value::Null,
+    }
+}
+
+fn toml_val_to_redacted_json(v: &toml_edit::Value) -> serde_json::Value {
+    match v {
+        toml_edit::Value::String(s) => serde_json::Value::String(s.value().clone()),
+        toml_edit::Value::Integer(i) => serde_json::json!(*i.value()),
+        toml_edit::Value::Float(f) => serde_json::json!(*f.value()),
+        toml_edit::Value::Boolean(b) => serde_json::Value::Bool(*b.value()),
+        toml_edit::Value::Datetime(d) => serde_json::Value::String(d.value().to_string()),
+        toml_edit::Value::Array(arr) => {
+            serde_json::Value::Array(arr.iter().map(toml_val_to_redacted_json).collect())
+        }
+        toml_edit::Value::InlineTable(t) => {
+            let mut map = serde_json::Map::new();
+            for (k, val) in t.iter() {
+                if is_secret_like_plugin_key(k) {
+                    map.insert(k.to_owned(), serde_json::json!("[REDACTED]"));
+                } else {
+                    map.insert(k.to_owned(), toml_val_to_redacted_json(val));
+                }
+            }
+            serde_json::Value::Object(map)
+        }
+    }
+}
+
+fn json_val_to_toml_item(v: &serde_json::Value) -> Option<toml_edit::Item> {
+    match v {
+        serde_json::Value::Null => None,
+        serde_json::Value::Bool(b) => Some(toml_edit::value(*b)),
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Some(toml_edit::value(i))
+            } else {
+                n.as_f64().map(toml_edit::value)
+            }
+        }
+        serde_json::Value::String(s) => Some(toml_edit::value(s.as_str())),
+        serde_json::Value::Array(arr) => {
+            let mut out = toml_edit::Array::new();
+            for elem in arr {
+                match elem {
+                    serde_json::Value::Bool(b) => out.push(*b),
+                    serde_json::Value::Number(n) => {
+                        if let Some(i) = n.as_i64() {
+                            out.push(i);
+                        } else if let Some(f) = n.as_f64() {
+                            out.push(f);
+                        }
+                    }
+                    serde_json::Value::String(s) => out.push(s.as_str()),
+                    _ => {}
+                }
+            }
+            Some(toml_edit::value(out))
+        }
+        serde_json::Value::Object(map) => {
+            let mut tbl = toml_edit::Table::new();
+            for (k, val) in map {
+                if let Some(item) = json_val_to_toml_item(val) {
+                    tbl.insert(k, item);
+                }
+            }
+            Some(toml_edit::Item::Table(tbl))
+        }
+    }
+}
+
+fn set_dotted_toml_key(tbl: &mut toml_edit::Table, key: &str, val: &serde_json::Value) {
+    let mut parts = key
+        .split('.')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .peekable();
+    let Some(first) = parts.next() else {
+        return;
+    };
+    if parts.peek().is_none() {
+        match json_val_to_toml_item(val) {
+            Some(item) => {
+                tbl[first] = item;
+            }
+            None => {
+                tbl.remove(first);
+            }
+        }
+        return;
+    }
+    let mut cur = tbl;
+    let mut seg = first;
+    for next in parts {
+        if !cur.get(seg).is_some_and(toml_edit::Item::is_table) {
+            if val.is_null() {
+                return;
+            }
+            cur[seg] = toml_edit::Item::Table(toml_edit::Table::new());
+        }
+        cur = cur[seg].as_table_mut().expect("ensured table");
+        seg = next;
+    }
+    match json_val_to_toml_item(val) {
+        Some(item) => {
+            cur[seg] = item;
+        }
+        None => {
+            cur.remove(seg);
+        }
+    }
+}
+
+/// Reads and redacts a plugin's `plugins/<id>.toml` file into a JSON map.
+#[must_use]
+pub fn read_plugin_toml_config(
+    cfg_file: &std::path::Path,
+) -> (bool, serde_json::Map<String, serde_json::Value>) {
+    let exists = cfg_file.exists();
+    let mut values = serde_json::Map::new();
+    if exists
+        && let Ok(raw) = std::fs::read_to_string(cfg_file)
+        && let Ok(doc) = raw.parse::<toml_edit::DocumentMut>()
+    {
+        for (k, item) in doc.iter() {
+            if is_secret_like_plugin_key(k) {
+                values.insert(k.to_owned(), serde_json::json!("[REDACTED]"));
+            } else {
+                values.insert(k.to_owned(), toml_item_to_redacted_json(item));
+            }
+        }
+    }
+    (exists, values)
+}
+
+/// Applies non-secret JSON keys (including dotted keys) to `plugins/<id>.toml` atomically with `.bak`.
+pub fn write_plugin_toml_config(
+    cfg_file: &std::path::Path,
+    patch: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Vec<String>, String> {
+    if let Some(parent) = cfg_file.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create plugins dir: {e}"))?;
+    }
+    let existing = std::fs::read_to_string(cfg_file).unwrap_or_default();
+    let mut doc = existing
+        .parse::<toml_edit::DocumentMut>()
+        .unwrap_or_else(|_| toml_edit::DocumentMut::new());
+    let mut applied_keys = Vec::new();
+    for (k, v) in patch {
+        set_dotted_toml_key(doc.as_table_mut(), k, v);
+        applied_keys.push(k.clone());
+    }
+    if cfg_file.exists() {
+        let bak = cfg_file.with_extension("toml.bak");
+        let _ = std::fs::copy(cfg_file, bak);
+    }
+    std::fs::write(cfg_file, doc.to_string())
+        .map_err(|e| format!("failed to write plugin config: {e}"))?;
+    Ok(applied_keys)
 }
 
 #[cfg(test)]
@@ -940,5 +1415,73 @@ icon = "lucide:bot"
             resolve_plugin_display_name("home-guard-prototype", None, None, &[]),
             "Home Guard Prototype"
         );
+    }
+
+    #[test]
+    fn metadata_v2_and_icon_svg_security_validation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("mono.plugin.toml"),
+            "display_name = \"WhatsApp Bridge\"\n",
+        )
+        .expect("write manifest");
+        std::fs::write(
+            dir.path().join("plugin-metadata.json"),
+            r#"{
+                "icon_svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"10\"/></svg>",
+                "assistant_scope": "per_assistant",
+                "config_schema": [
+                    {
+                        "key": "session_mode",
+                        "type": "select",
+                        "label": {"en": "Session Mode", "id": "Mode Sesi"},
+                        "description": "Per-assistant WhatsApp session",
+                        "default": "qr",
+                        "required": true,
+                        "secret": false,
+                        "options": ["qr", "pairing_code"]
+                    },
+                    {
+                        "key": "webhook_token",
+                        "type": "string",
+                        "label": "Webhook Token",
+                        "secret": true
+                    }
+                ]
+            }"#,
+        )
+        .expect("write plugin-metadata.json");
+
+        let manifest = load_plugin_manifest(dir.path()).expect("load manifest");
+        assert_eq!(manifest.display_name.as_deref(), Some("WhatsApp Bridge"));
+        assert_eq!(manifest.assistant_scope, AssistantScope::PerAssistant);
+        assert!(
+            manifest
+                .icon_svg
+                .as_deref()
+                .is_some_and(|s| s.contains("<circle"))
+        );
+        assert_eq!(manifest.config_schema.len(), 2);
+        assert_eq!(manifest.config_schema[0].key, "session_mode");
+        assert_eq!(manifest.config_schema[0].field_type, "select");
+        assert_eq!(
+            manifest.config_schema[0]
+                .label
+                .get("id")
+                .map(String::as_str),
+            Some("Mode Sesi")
+        );
+        assert_eq!(
+            manifest.config_schema[0].options,
+            Some(vec!["qr".to_owned(), "pairing_code".to_owned()])
+        );
+        assert!(manifest.config_schema[1].secret);
+
+        assert!(validate_icon_svg("<svg><script>alert(1)</script></svg>").is_err());
+        assert!(validate_icon_svg("<svg onclick=\"alert(1)\"></svg>").is_err());
+        assert!(validate_icon_svg("<svg><a href=\"javascript:void(0)\"/></svg>").is_err());
+        let oversized = format!("<svg>{}</svg>", "a".repeat(MAX_ICON_SVG_BYTES + 1));
+        assert!(validate_icon_svg(&oversized).is_err());
+        assert!(validate_icon_svg("<div>not svg</div>").is_err());
     }
 }

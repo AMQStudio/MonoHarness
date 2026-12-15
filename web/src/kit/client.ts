@@ -5,8 +5,8 @@ import { api as defaultApiClient } from "../api/client";
  * UI components must never hardcode endpoints/localhost; they receive a
  * client through MonoClientProvider (or useMonoApi). The MonoHarness app
  * shell injects the real same-origin client from src/api/client.ts;
- * MonoSaaS (or tests) can inject a different implementation of this
- * interface (e.g. backed by its own SaaS API) without touching kit UI.
+ * App Mono (or tests) can inject a different implementation of this
+ * interface without touching kit UI.
  */
 export type MonoApiClient = typeof defaultApiClient;
 

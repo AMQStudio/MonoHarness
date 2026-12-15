@@ -438,6 +438,7 @@ struct RouterState {
     body_soul: BTreeMap<BodyId, String>,
     body_display_names: BTreeMap<BodyId, String>,
     body_capability_labels: BTreeMap<BodyId, BTreeMap<String, String>>,
+    body_visual_metadata: BTreeMap<BodyId, crate::plugins::PluginVisualMetadata>,
     attested_oob_bodies: BTreeSet<BodyId>,
     /// Bodies asked to shut down on purpose: their disconnect is logged as a stop, not a crash.
     stopping: BTreeSet<BodyId>,
@@ -868,6 +869,16 @@ impl BodyRouter {
             .clone()
     }
 
+    /// Returns plugin-declared visual metadata (`_meta.icon_svg`, `_meta.assistant_scope`,
+    /// `_meta.config_schema` from `body/discover`) keyed by [`BodyId`].
+    #[must_use]
+    pub fn body_visual_metadata(&self) -> BTreeMap<BodyId, crate::plugins::PluginVisualMetadata> {
+        self.inner
+            .lock_unpoisoned("router lock")
+            .body_visual_metadata
+            .clone()
+    }
+
     /// Returns all currently registered [`CapabilityDescriptor`]s across live bodies,
     /// deduplicated by [`CapabilityId`].
     #[must_use]
@@ -1173,6 +1184,21 @@ impl BodyRouter {
                     .collect()
             })
             .unwrap_or_default();
+        let declared_visual_meta: Option<crate::plugins::PluginVisualMetadata> = discover_val
+            .get("_meta")
+            .and_then(|meta| {
+                serde_json::from_value::<crate::plugins::PluginVisualMetadata>(meta.clone()).ok()
+            })
+            .map(|mut visual| {
+                if let Some(svg) = visual.icon_svg.take() {
+                    let trimmed = svg.trim().to_owned();
+                    if crate::plugins::validate_icon_svg(&trimmed).is_ok() {
+                        visual.icon_svg = Some(trimmed);
+                    }
+                }
+                visual.config_schema.retain(|f| !f.key.trim().is_empty());
+                visual
+            });
 
         let conn = BodyConnection {
             body_id: body_id.clone(),
@@ -1210,6 +1236,15 @@ impl BodyRouter {
             } else {
                 st.body_capability_labels
                     .insert(body_id.clone(), declared_cap_labels);
+            }
+            if let Some(visual) = declared_visual_meta
+                && (visual.icon_svg.is_some()
+                    || visual.assistant_scope != crate::plugins::AssistantScope::AllAssistants
+                    || !visual.config_schema.is_empty())
+            {
+                st.body_visual_metadata.insert(body_id.clone(), visual);
+            } else {
+                st.body_visual_metadata.remove(&body_id);
             }
             st.bodies.insert(body_id.clone(), conn);
         }

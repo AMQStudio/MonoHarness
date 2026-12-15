@@ -371,4 +371,56 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
       content: "# Dropped",
     })));
   });
+
+  it("renders MessageToolbar strictly once per completed assistant message and hides while pending", () => {
+    useStore.setState({
+      messages: [
+        { id: "u1", role: "user", text: "Hi" },
+        { id: "a1", role: "assistant", text: "Done reply", pending: false },
+        { id: "a2", role: "assistant", text: "Streaming...", pending: true },
+      ],
+    });
+    wrap(<Chat />);
+    const toolbars = screen.getAllByTestId("message-toolbar");
+    expect(toolbars).toHaveLength(1);
+    expect(within(toolbars[0]).getAllByRole("button", { name: /Copy/i })).toHaveLength(1);
+  });
+
+  it("shows Global Pending Approval Banner for another soul/chat and resolves inline", async () => {
+    const resolveSpy = vi.spyOn(defaultApiClient, "resolveApproval").mockResolvedValue();
+    useStore.setState({
+      approvals: [
+        {
+          id: "ap-other-1",
+          soul_id: "sushi",
+          soul_name: "Sushi",
+          places: ["web:sushi:1"],
+          action: "workspace.write",
+          human_prompt: "May Sushi write menu.md?",
+          status: "pending",
+        },
+      ],
+    });
+    wrap(<Chat />);
+    const banner = await screen.findByTestId("global-approval-banner");
+    expect(banner).toHaveTextContent("Sushi");
+    expect(banner).toHaveTextContent("May Sushi write menu.md?");
+    fireEvent.click(within(banner).getByRole("button", { name: /Approve/i }));
+    await waitFor(() => expect(resolveSpy).toHaveBeenCalledWith("ap-other-1", "approved"));
+  });
+
+  it("RuntimeHub policy tab renders PolicyReport { valve_mode, rules, rbac } shape", async () => {
+    vi.spyOn(defaultApiClient, "getPolicy").mockResolvedValue({
+      valve_mode: "enforcing",
+      rules: [
+        { id: "default_cedar_rule_01_permit", kind: "permit", source: "permit(principal, action, resource);" },
+      ],
+      rbac: { roles: ["owner", "guest"], fallback_role: "guest" },
+    });
+    wrap(<RuntimeHub />);
+    fireEvent.click(screen.getByRole("tab", { name: /Safety rules/i }));
+    expect(await screen.findByText(/Cedar · enforcing/i)).toBeInTheDocument();
+    expect(screen.getByText("default_cedar_rule_01_permit")).toBeInTheDocument();
+    expect(screen.getByText(/owner, guest/i)).toBeInTheDocument();
+  });
 });

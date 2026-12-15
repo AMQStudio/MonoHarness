@@ -2,15 +2,15 @@ import { humanizePluginName } from "../kit/PluginIcon";
 import {
   mockActivity, mockApprovals, mockArtifacts, mockAuthState, mockConfig, mockConfigSchema,
   mockContributionsGrouped, mockDelegations, mockDoctor, mockHiddenPluginUi, mockLogin, mockLogout, mockMarketplace,
-  mockMessages, mockPeople, mockPlugins, mockPolicy, mockPromises, mockProviders, mockRbac, mockUsage,
-  mockSessions, mockSouls, mockStatus, mockStreamChat, mockUpload,
+  mockMessages, mockModelPreferences, mockPeople, mockPlugins, mockPolicy, mockPromises, mockProviders, mockRbac, mockUsage,
+  mockSessions, mockSouls, mockStatus, mockStreamChat, mockUpload, mockWorkspaceFiles,
   mockRegister as mockRegisterAuth,
 } from "./mock";
 import type {
-  Approval, Artifact, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema,
-  Delegation, GlobalEvent, MarketplaceEntry, PluginContributions, PluginInfo,
+  ActiveTurn, Approval, Artifact, ArtifactBundleFile, ArtifactPreviewInfo, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema,
+  Delegation, GlobalEvent, MarketplaceEntry, ModelPreference, ModelPreferencesMap, PluginConfigField, PluginContributions, PluginInfo,
   ProviderInfo, ProviderModel, RbacState, ResetMode, Session, SetupStatus,
-  Soul, StatusResponse, UiMessage,
+  Soul, StatusResponse, UiMessage, WorkspaceFileEntry,
 } from "./types";
 import { expandDottedPatch, flattenContributions } from "./types";
 
@@ -123,14 +123,37 @@ function kindFromMime(mime: unknown): string | undefined {
   return m ? "code" : undefined;
 }
 
+function normBundleFiles(raw: unknown): ArtifactBundleFile[] | undefined {
+  const items = arr<Raw>(raw);
+  if (!items.length) return undefined;
+  return items.map((f) => ({
+    path: str(f.path),
+    content: str(f.content),
+    mime: f.mime ? str(f.mime) : undefined,
+    encoding: f.encoding ? str(f.encoding) : undefined,
+  }));
+}
+
 export function normArtifact(r: Raw): Artifact {
   let nextVersion = 0;
   const versions = arr<Raw>(r.versions).map((v) => ({
     version: (nextVersion += 1, Number(v.version ?? nextVersion)),
     content: str(v.content),
     created_at: v.created_at ? str(v.created_at) : v.created_at_ms != null ? new Date(Number(v.created_at_ms)).toISOString() : undefined,
+    bundle_kind: v.bundle_kind === "project" || v.bundle_kind === "single" ? (v.bundle_kind as "project" | "single") : undefined,
+    entry_file: v.entry_file ? str(v.entry_file) : undefined,
+    files: normBundleFiles(v.files),
+    workspace_dir: v.workspace_dir ? str(v.workspace_dir) : undefined,
   }));
   const updatedAtMs = parseTimestampMs(r.updated_at_ms) ?? parseTimestampMs(r.updated_at) ?? parseTimestampMs(r.created_at_ms) ?? parseTimestampMs(r.created_at);
+  const files = normBundleFiles(r.files);
+  const previewRaw = r.preview && typeof r.preview === "object" ? (r.preview as Raw) : null;
+  const bundleKind =
+    r.bundle_kind === "project" || r.bundle_kind === "single"
+      ? (r.bundle_kind as "project" | "single")
+      : files?.length || r.kind === "project"
+        ? "project"
+        : undefined;
   return {
     id: str(r.id),
     title: str(r.title ?? "Artifact"),
@@ -138,6 +161,19 @@ export function normArtifact(r: Raw): Artifact {
     content: str(r.content),
     current_version: Number(r.current_version ?? versions.length ?? 1) || 1,
     versions: versions.length ? versions : undefined,
+    bundle_kind: bundleKind,
+    entry_file: r.entry_file ? str(r.entry_file) : undefined,
+    files,
+    workspace_dir: r.workspace_dir ? str(r.workspace_dir) : undefined,
+    preview: previewRaw
+      ? {
+          previewable: typeof previewRaw.previewable === "boolean" ? previewRaw.previewable : undefined,
+          preview_kind: previewRaw.preview_kind ? str(previewRaw.preview_kind) : undefined,
+          entry_file: previewRaw.entry_file ? str(previewRaw.entry_file) : undefined,
+          entry_mime: previewRaw.entry_mime ? str(previewRaw.entry_mime) : undefined,
+          file_count: previewRaw.file_count != null ? Number(previewRaw.file_count) : undefined,
+        }
+      : undefined,
     session_place: (r.session_place ?? r.place) ? str(r.session_place ?? r.place) : undefined,
     created_at: r.created_at ? str(r.created_at) : r.created_at_ms != null ? new Date(Number(r.created_at_ms)).toISOString() : undefined,
     updated_at: r.updated_at ? str(r.updated_at) : updatedAtMs !== undefined ? new Date(updatedAtMs).toISOString() : undefined,
@@ -150,18 +186,27 @@ function normModel(m: Raw): ProviderModel {
   return {
     id: str(m.id),
     name: m.name ? str(m.name) : undefined,
+    provider: m.provider ? str(m.provider) : undefined,
     supports_reasoning: typeof m.supports_reasoning === "boolean" ? m.supports_reasoning : undefined,
     supported_efforts: Array.isArray(m.supported_efforts)
       ? (m.supported_efforts as unknown[]).filter((v): v is string => typeof v === "string")
       : undefined,
+    enabled_in_selector: typeof m.enabled_in_selector === "boolean" ? m.enabled_in_selector : undefined,
+    default_effort: m.default_effort ? str(m.default_effort) : undefined,
   };
 }
 
 export function normProvider(r: Raw): ProviderInfo {
+  const configured = Boolean(r.configured ?? r.key_set ?? r.logged_in ?? r.has_secret ?? r.hasSecret);
+  const displayName = r.display_name ? str(r.display_name).trim() : undefined;
   return {
     id: str(r.id),
-    name: str(r.name ?? r.label ?? r.id),
-    configured: Boolean(r.configured ?? r.key_set ?? r.logged_in ?? r.has_secret ?? r.hasSecret),
+    name: str(displayName || r.name || r.label || r.id),
+    display_name: displayName || undefined,
+    configured,
+    enabled: r.enabled == null ? configured : Boolean(r.enabled),
+    managed: r.managed == null ? undefined : Boolean(r.managed),
+    custom: r.custom == null ? undefined : Boolean(r.custom),
     current: Boolean(r.current),
     model_count: Number(r.model_count ?? (Array.isArray(r.models) ? (r.models as unknown[]).length : 0)),
     keyless: r.keyless == null ? undefined : Boolean(r.keyless),
@@ -170,16 +215,55 @@ export function normProvider(r: Raw): ProviderInfo {
     docs_url: r.docs_url ? str(r.docs_url) : undefined,
   };
 }
+function normLocalizedMap(v: unknown): Record<string, string> | string | undefined {
+  if (typeof v === "string") return v;
+  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, val] of Object.entries(v as Raw)) {
+    if (typeof val === "string" && val.trim()) out[k] = val;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function normPluginConfigSchema(raw: unknown): PluginConfigField[] | undefined {
+  const items = arr<Raw>(raw);
+  if (!items.length) return undefined;
+  return items
+    .map((f): PluginConfigField | null => {
+      const key = str(f.key).trim();
+      if (!key) return null;
+      return {
+        key,
+        type: str(f.type ?? f.field_type ?? "string"),
+        label: normLocalizedMap(f.label),
+        description: normLocalizedMap(f.description),
+        default: f.default,
+        required: Boolean(f.required),
+        secret: Boolean(f.secret) || str(f.type ?? f.field_type) === "secret",
+        options: Array.isArray(f.options) ? (f.options as unknown[]).map((o) => str(o)).filter(Boolean) : undefined,
+      };
+    })
+    .filter((f): f is PluginConfigField => f !== null);
+}
+
 function normPlugin(r: Raw): PluginInfo {
   const id = str(r.id);
   const rawDisplay = r.display_name ? str(r.display_name).trim() : "";
   const rawName = r.name ? str(r.name).trim() : "";
   const displayName = humanizePluginName(rawDisplay || rawName || id) || id;
+  const scopeRaw = r.assistant_scope ? str(r.assistant_scope) : undefined;
+  const assistantScope =
+    scopeRaw === "per_assistant" || scopeRaw === "all_assistants" ? scopeRaw : undefined;
   return {
     id,
     name: displayName,
     display_name: rawDisplay ? humanizePluginName(rawDisplay) : displayName,
     icon_url: r.icon_url ? str(r.icon_url) : undefined,
+    icon_svg: typeof r.icon_svg === "string" && r.icon_svg.trim() ? r.icon_svg : undefined,
+    assistant_scope: assistantScope,
+    config_schema: normPluginConfigSchema(r.config_schema),
+    managed: r.managed == null ? undefined : Boolean(r.managed),
+    runtime_managed_lifecycle: r.runtime_managed_lifecycle == null ? undefined : Boolean(r.runtime_managed_lifecycle),
     version: r.version ? str(r.version) : undefined,
     description: r.description ? str(r.description) : undefined,
     status: str(r.status ?? r.state ?? "stopped"),
@@ -201,10 +285,12 @@ function normApproval(r: Raw): Approval {
   const payload = r.payload ?? (r.canonical_payload_utf8 ? normPayloadText(str(r.canonical_payload_utf8)) : undefined);
   const humanPrompt = typeof r.human_prompt === "string" && r.human_prompt.trim() ? r.human_prompt.trim() : undefined;
   const soulName = typeof r.soul_name === "string" && r.soul_name.trim() ? r.soul_name.trim() : undefined;
+  const places = arr<unknown>(r.places).map((p) => str(p)).filter(Boolean);
   return {
     id: str(r.id ?? r.action_id),
     soul_id: r.soul_id ? str(r.soul_id) : undefined,
     soul_name: soulName,
+    ...(places.length ? { places } : {}),
     action: r.action ? str(r.action) : r.capability_id ? str(r.capability_id) : undefined,
     summary: r.summary ? str(r.summary) : typeof r.payload === "string" ? r.payload : undefined,
     human_prompt: humanPrompt,
@@ -296,6 +382,15 @@ export function toChatEvent(r: Raw): ChatEvent | null {
   if (type === "session_title" && r.title) {
     return { type: "session_title", place: r.place ? str(r.place) : undefined, title: str(r.title) };
   }
+  if (type === "approval_requested") {
+    return {
+      type: "approval_requested",
+      action_id: r.action_id ? str(r.action_id) : undefined,
+      soul_id: r.soul_id ? str(r.soul_id) : undefined,
+      place: r.place ? str(r.place) : undefined,
+      verdict: r.verdict ? str(r.verdict) : undefined,
+    };
+  }
   if (type === "tool_call") {
     const t = rec(r.tool_call ?? r.toolCall ?? r);
     return { type: "tool_call", tool_call: { id: str(t.id ?? "tool"), name: str(t.name ?? t.tool_name ?? "tool"), args: t.args, result: t.result } };
@@ -320,6 +415,24 @@ export function toChatEvent(r: Raw): ChatEvent | null {
   }
   if (type === "done") return { type: "done" };
   return null;
+}
+
+async function* consumeChatSse(res: Response, signal?: AbortSignal): AsyncGenerator<ChatEvent> {
+  const queue: ChatEvent[] = [];
+  let failure: Error | null = null;
+  let finished = false;
+  void readSseStream(res, (r) => {
+    const ev = toChatEvent(r);
+    if (ev) queue.push(ev);
+  }).then(() => { finished = true; }, (e: unknown) => { failure = e instanceof Error ? e : new Error(String(e)); finished = true; });
+  for (;;) {
+    while (queue.length) yield queue.shift() as ChatEvent;
+    if (signal?.aborted) return;
+    if (finished) break;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  while (queue.length) yield queue.shift() as ChatEvent;
+  if (failure) throw failure;
 }
 
 export const api = {
@@ -485,21 +598,46 @@ export const api = {
       body: JSON.stringify(body), signal,
     });
     if (!res.ok) throw new Error(`Chat request failed (${res.status})`);
-    const queue: ChatEvent[] = [];
-    let failure: Error | null = null;
-    let finished = false;
-    void readSseStream(res, (r) => {
-      const ev = toChatEvent(r);
-      if (ev) queue.push(ev);
-    }).then(() => { finished = true; }, (e: unknown) => { failure = e instanceof Error ? e : new Error(String(e)); finished = true; });
-    for (;;) {
-      while (queue.length) yield queue.shift() as ChatEvent;
-      if (signal?.aborted) return;
-      if (finished) break;
-      await new Promise((r) => setTimeout(r, 10));
-    }
-    while (queue.length) yield queue.shift() as ChatEvent;
-    if (failure) throw failure;
+    yield* consumeChatSse(res, signal);
+  },
+
+  async getActiveTurns(): Promise<ActiveTurn[]> {
+    if (isMockApi()) return [];
+    const r = rec(await request<Raw>("/api/turns/active"));
+    return arr<Raw>(r.turns).map((t) => {
+      const ph = t.phase && typeof t.phase === "object" ? (t.phase as Raw) : null;
+      return {
+        turn_id: str(t.turn_id),
+        soul_id: str(t.soul_id),
+        place: str(t.place),
+        started_at_ms: Number(t.started_at_ms ?? 0),
+        phase: ph
+          ? {
+              phase: str(ph.phase, "waiting_model"),
+              ...(ph.tool_name ? { tool_name: str(ph.tool_name) } : {}),
+              ...(ph.attempt != null ? { attempt: Number(ph.attempt) } : {}),
+              ...(ph.detail ? { detail: str(ph.detail) } : {}),
+            }
+          : null,
+        thinking_chunks: arr<unknown>(t.thinking_chunks).map((c) => str(c)),
+        draft_text: str(t.draft_text),
+        status: str(t.status, "running"),
+        finished_at_ms: typeof t.finished_at_ms === "number" ? t.finished_at_ms : undefined,
+        is_tombstone: Boolean(t.is_tombstone),
+      };
+    });
+  },
+
+  async *streamTurn(turnId: string, signal?: AbortSignal): AsyncGenerator<ChatEvent> {
+    if (isMockApi()) return;
+    const headers = new Headers();
+    const csrf = readCsrf();
+    if (csrf) headers.set("X-Mono-CSRF", csrf);
+    const res = await fetch(`/api/turns/${encodeURIComponent(turnId)}/stream`, {
+      headers, credentials: "same-origin", signal,
+    });
+    if (!res.ok) throw new Error(`Turn stream failed (${res.status})`);
+    yield* consumeChatSse(res, signal);
   },
 
   async cancelChat(place: string): Promise<void> {
@@ -685,7 +823,27 @@ export const api = {
   async getPeople(): Promise<Record<string, unknown>[]> {
     if (isMockApi()) return mockPeople;
     const r = await request<Raw | Raw[]>("/api/people");
-    return arr<Raw>(Array.isArray(r) ? r : r.people) as Record<string, unknown>[];
+    if (Array.isArray(r)) return r as Record<string, unknown>[];
+    if (Array.isArray(r.people)) return r.people as Record<string, unknown>[];
+    const activeLinks = arr<Raw>(r.active_links);
+    return arr<Raw>(r.configured_persons).map((p) => {
+      const actorId = str(p.actor_id ?? p.id);
+      const accounts = arr<Raw>(p.accounts);
+      const linkedFromActive = activeLinks.filter(
+        (l) => str(l.from_actor) === actorId || str(l.to_actor) === actorId,
+      );
+      const places = [
+        ...accounts.map((a) => `${str(a.body_id)}:${str(a.account_id)}`.replace(/^:|:$/g, "")).filter(Boolean),
+        ...linkedFromActive.map((l) => `${str(l.body_id)}:${str(l.account_id)}`.replace(/^:|:$/g, "")).filter(Boolean),
+      ];
+      return {
+        ...p,
+        id: actorId,
+        name: str(p.name, actorId),
+        places: Array.from(new Set(places)),
+        linked: accounts.length > 0 || linkedFromActive.length > 0,
+      };
+    });
   },
   async getPromises(): Promise<Record<string, unknown>[]> {
     if (isMockApi()) return mockPromises;
@@ -739,9 +897,164 @@ export const api = {
     const r = rec(await request<Raw>("/api/plugins/ui-visibility", { method: "PUT", ...json({ hidden }) }));
     return arr<string>(r.hidden);
   },
-  async pluginUiInvoke(pluginId: string, capability: string, payload: unknown): Promise<unknown> {
+  async pluginUiInvoke(pluginId: string, capability: string, payload: unknown, soulId?: string): Promise<unknown> {
     if (isMockApi()) return { ok: true, capability, payload };
-    return request(`/api/plugins/${encodeURIComponent(pluginId)}/ui/invoke`, post({ capability, payload }));
+    return request(
+      `/api/plugins/${encodeURIComponent(pluginId)}/ui/invoke`,
+      post({ capability, payload, ...(soulId ? { soul_id: soulId } : {}) }),
+    );
+  },
+  async workspaceInvoke(capability: string, payload: unknown, soulId?: string, pluginId = "workspace"): Promise<Raw> {
+    const candidates = pluginId === "workspace" ? ["workspace", "plugin-workspace"] : [pluginId, "workspace"];
+    let lastErr: Error | null = null;
+    for (const pid of candidates) {
+      try {
+        const res = rec(await this.pluginUiInvoke(pid, capability, payload, soulId));
+        if (res.ok === false) {
+          throw new Error(str(res.detail ?? res.error ?? "Workspace operation failed"));
+        }
+        return rec(res.result ?? res);
+      } catch (e) {
+        lastErr = e instanceof Error ? e : new Error(String(e));
+        if (!lastErr.message.includes("plugin_not_found") && !lastErr.message.includes("404")) {
+          throw lastErr;
+        }
+      }
+    }
+    throw lastErr ?? new Error("Workspace plugin unavailable");
+  },
+  async workspaceListDir(path = "", soulId?: string, pluginId = "workspace"): Promise<{ path: string; entries: WorkspaceFileEntry[] }> {
+    if (isMockApi()) {
+      const norm = path.replace(/^\/+|\/+$/g, "");
+      const entries = mockWorkspaceFiles
+        .filter(({ entry }) => {
+          const parent = entry.path.includes("/") ? entry.path.slice(0, entry.path.lastIndexOf("/")) : "";
+          return parent === norm;
+        })
+        .map(({ entry }) => ({ ...entry }))
+        .sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "dir" ? -1 : 1));
+      return { path: norm, entries };
+    }
+    const r = await this.workspaceInvoke("workspace.list_dir", { path }, soulId, pluginId);
+    const entries = arr<Raw>(r.entries).map((e): WorkspaceFileEntry => ({
+      name: str(e.name),
+      path: str(e.path),
+      kind: e.kind === "dir" ? "dir" : "file",
+      size_bytes: e.size_bytes != null ? Number(e.size_bytes) : undefined,
+      modified_ms: e.modified_ms != null ? Number(e.modified_ms) : undefined,
+      mime: e.mime ? str(e.mime) : undefined,
+    }));
+    return { path: str(r.path ?? path), entries };
+  },
+  async workspaceMkdir(path: string, soulId?: string, pluginId = "workspace"): Promise<void> {
+    if (isMockApi()) {
+      const clean = path.replace(/^\/+|\/+$/g, "");
+      if (!clean) return;
+      if (!mockWorkspaceFiles.some((f) => f.entry.path === clean)) {
+        const name = clean.includes("/") ? clean.slice(clean.lastIndexOf("/") + 1) : clean;
+        mockWorkspaceFiles.push({ entry: { name, path: clean, kind: "dir", modified_ms: Date.now() } });
+      }
+      return;
+    }
+    await this.workspaceInvoke("workspace.mkdir", { path }, soulId, pluginId);
+  },
+  async workspaceRename(from: string, to: string, overwrite = false, soulId?: string, pluginId = "workspace"): Promise<void> {
+    if (isMockApi()) {
+      const cleanTo = to.replace(/^\/+|\/+$/g, "");
+      for (const item of mockWorkspaceFiles) {
+        if (item.entry.path === from) {
+          item.entry.path = cleanTo;
+          item.entry.name = cleanTo.includes("/") ? cleanTo.slice(cleanTo.lastIndexOf("/") + 1) : cleanTo;
+        } else if (item.entry.path.startsWith(`${from}/`)) {
+          item.entry.path = `${cleanTo}${item.entry.path.slice(from.length)}`;
+        }
+      }
+      return;
+    }
+    await this.workspaceInvoke("workspace.rename", { from, to, overwrite }, soulId, pluginId);
+  },
+  async workspaceDelete(path: string, recursive = true, soulId?: string, pluginId = "workspace"): Promise<void> {
+    if (isMockApi()) {
+      for (let i = mockWorkspaceFiles.length - 1; i >= 0; i -= 1) {
+        const p = mockWorkspaceFiles[i].entry.path;
+        if (p === path || p.startsWith(`${path}/`)) mockWorkspaceFiles.splice(i, 1);
+      }
+      return;
+    }
+    await this.workspaceInvoke("workspace.delete", { path, recursive }, soulId, pluginId);
+  },
+  async workspaceReadBinary(path: string, soulId?: string, pluginId = "workspace"): Promise<{ path: string; size_bytes: number; mime: string; content_base64: string }> {
+    if (isMockApi()) {
+      const hit = mockWorkspaceFiles.find((f) => f.entry.path === path);
+      if (!hit || hit.entry.kind === "dir") throw new Error("File not found");
+      return {
+        path: hit.entry.path,
+        size_bytes: hit.entry.size_bytes ?? 0,
+        mime: hit.entry.mime ?? "application/octet-stream",
+        content_base64: hit.contentBase64 ?? "",
+      };
+    }
+    const r = await this.workspaceInvoke("workspace.read_binary", { path }, soulId, pluginId);
+    return {
+      path: str(r.path ?? path),
+      size_bytes: Number(r.size_bytes ?? 0),
+      mime: str(r.mime ?? "application/octet-stream"),
+      content_base64: str(r.content_base64),
+    };
+  },
+  async workspaceWriteBinary(path: string, contentBase64: string, soulId?: string, pluginId = "workspace"): Promise<void> {
+    if (isMockApi()) {
+      const clean = path.replace(/^\/+|\/+$/g, "");
+      const name = clean.includes("/") ? clean.slice(clean.lastIndexOf("/") + 1) : clean;
+      const idx = mockWorkspaceFiles.findIndex((f) => f.entry.path === clean);
+      const entry: WorkspaceFileEntry = {
+        name,
+        path: clean,
+        kind: "file",
+        size_bytes: Math.floor((contentBase64.length * 3) / 4),
+        modified_ms: Date.now(),
+        mime: "application/octet-stream",
+      };
+      if (idx >= 0) mockWorkspaceFiles[idx] = { entry, contentBase64 };
+      else mockWorkspaceFiles.push({ entry, contentBase64 });
+      return;
+    }
+    await this.workspaceInvoke("workspace.write_binary", { path, content_base64: contentBase64 }, soulId, pluginId);
+  },
+  async getArtifactPreviewInfo(id: string, version?: number, soulId?: string, pluginId = "workspace"): Promise<ArtifactPreviewInfo> {
+    if (isMockApi()) {
+      const a = mockArtifacts.find((x) => x.id === id);
+      if (!a) throw new Error("Artifact not found");
+      return {
+        id: a.id,
+        title: a.title,
+        version: version ?? a.current_version,
+        bundle_kind: a.bundle_kind ?? "single",
+        previewable: a.kind === "html" || a.kind === "svg" || a.kind === "markdown",
+        preview_kind: a.kind,
+        entry_file: a.entry_file,
+        entry_content: a.content,
+        files: a.files,
+      };
+    }
+    const r = await this.workspaceInvoke(
+      "artifact.preview_info",
+      { id, ...(version != null ? { version } : {}) },
+      soulId,
+      pluginId,
+    );
+    return {
+      id: str(r.id ?? id),
+      title: r.title ? str(r.title) : undefined,
+      version: r.version != null ? Number(r.version) : undefined,
+      bundle_kind: r.bundle_kind === "project" || r.bundle_kind === "single" ? (r.bundle_kind as "project" | "single") : undefined,
+      previewable: typeof r.previewable === "boolean" ? r.previewable : undefined,
+      preview_kind: r.preview_kind ? str(r.preview_kind) : undefined,
+      entry_file: r.entry_file ? str(r.entry_file) : undefined,
+      entry_mime: r.entry_mime ? str(r.entry_mime) : undefined,
+      entry_content: typeof r.entry_content === "string" ? r.entry_content : undefined,
+      files: normBundleFiles(r.files),
+    };
   },
   async getConfig(soulId?: string): Promise<Record<string, unknown>> {
     if (isMockApi()) return { ...mockConfig };
@@ -780,8 +1093,24 @@ export const api = {
     });
   },
   async setProviderSecret(id: string, apiKey: string): Promise<void> {
-    if (isMockApi()) { const p = mockProviders.find((x) => x.id === id); if (p) p.configured = true; return; }
+    if (isMockApi()) { const p = mockProviders.find((x) => x.id === id); if (p) { p.configured = true; p.enabled = true; } return; }
     await request(`/api/providers/${encodeURIComponent(id)}/secret`, post({ api_key: apiKey }));
+  },
+  async toggleProvider(id: string, enabled?: boolean): Promise<void> {
+    if (isMockApi()) {
+      const p = mockProviders.find((x) => x.id === id);
+      if (p && !p.managed) p.enabled = enabled ?? !p.enabled;
+      return;
+    }
+    await request(`/api/providers/${encodeURIComponent(id)}/toggle`, post(enabled === undefined ? {} : { enabled }));
+  },
+  async deleteProvider(id: string): Promise<void> {
+    if (isMockApi()) {
+      const idx = mockProviders.findIndex((x) => x.id === id && !x.managed);
+      if (idx >= 0) mockProviders.splice(idx, 1);
+      return;
+    }
+    await request(`/api/providers/${encodeURIComponent(id)}`, { method: "DELETE" });
   },
   async testProvider(id: string): Promise<{ ok: boolean; message?: string; model_count?: number }> {
     if (isMockApi()) return { ok: true, message: "Connection OK (mock)", model_count: mockProviders.find((p) => p.id === id)?.models?.length ?? 0 };
@@ -794,10 +1123,35 @@ export const api = {
     const r = await request<Raw | Raw[]>(refresh ? `${path}?refresh=1` : path);
     return arr<Raw>(Array.isArray(r) ? r : r.models).map(normModel);
   },
+  async getModelPreferences(): Promise<ModelPreferencesMap> {
+    if (isMockApi()) return { ...mockModelPreferences };
+    const r = rec(await request<Raw>("/api/models/preferences"));
+    const rawPrefs = rec(r.preferences ?? r);
+    const out: ModelPreferencesMap = {};
+    for (const [key, val] of Object.entries(rawPrefs)) {
+      const entry = rec(val);
+      const pref: ModelPreference = {};
+      if (typeof entry.enabled_in_selector === "boolean") pref.enabled_in_selector = entry.enabled_in_selector;
+      if (typeof entry.default_effort === "string" && entry.default_effort.trim()) pref.default_effort = entry.default_effort;
+      out[key] = pref;
+    }
+    return out;
+  },
+  async saveModelPreferences(preferences: ModelPreferencesMap): Promise<ModelPreferencesMap> {
+    if (isMockApi()) {
+      for (const [k, v] of Object.entries(preferences)) {
+        mockModelPreferences[k] = { ...(mockModelPreferences[k] ?? {}), ...v };
+      }
+      return { ...mockModelPreferences };
+    }
+    const r = rec(await request<Raw>("/api/models/preferences", { method: "PUT", ...json({ preferences }) }));
+    return rec(r.preferences) as ModelPreferencesMap;
+  },
 
-  async listPlugins(): Promise<PluginInfo[]> {
+  async listPlugins(soulId?: string): Promise<PluginInfo[]> {
     if (isMockApi()) return [...mockPlugins];
-    const r = await request<Raw | Raw[]>("/api/plugins");
+    const q = soulId ? `?soul_id=${encodeURIComponent(soulId)}` : "";
+    const r = await request<Raw | Raw[]>(`/api/plugins${q}`);
     return arr<Raw>(Array.isArray(r) ? r : r.plugins).map(normPlugin);
   },
   async listMarketplace(): Promise<MarketplaceEntry[]> {
@@ -808,11 +1162,14 @@ export const api = {
       const rawDisplay = e.display_name ? str(e.display_name).trim() : "";
       const rawName = e.name ? str(e.name).trim() : "";
       const displayName = humanizePluginName(rawDisplay || rawName || id) || id;
+      const scopeRaw = e.assistant_scope ? str(e.assistant_scope) : undefined;
       return {
         id,
         name: displayName,
         display_name: rawDisplay ? humanizePluginName(rawDisplay) : displayName,
         icon_url: e.icon_url ? str(e.icon_url) : undefined,
+        icon_svg: typeof e.icon_svg === "string" && e.icon_svg.trim() ? e.icon_svg : undefined,
+        assistant_scope: scopeRaw === "per_assistant" || scopeRaw === "all_assistants" ? scopeRaw : undefined,
         description: e.description ? str(e.description) : undefined,
         repo: e.repo ? str(e.repo) : e.release_repo ? str(e.release_repo) : undefined,
         installed: Boolean(e.installed),
@@ -827,7 +1184,7 @@ export const api = {
     }
     await request("/api/plugins/install", post(body));
   },
-  async pluginAction(id: string, action: "start" | "stop" | "restart" | "enable" | "disable"): Promise<void> {
+  async pluginAction(id: string, action: "start" | "stop" | "restart" | "enable" | "disable", soulId?: string): Promise<void> {
     if (isMockApi()) {
       const p = mockPlugins.find((x) => x.id === id);
       if (p) {
@@ -838,7 +1195,30 @@ export const api = {
       }
       return;
     }
-    await request(`/api/plugins/${encodeURIComponent(id)}/${action}`, post({}));
+    const q = soulId ? `?soul_id=${encodeURIComponent(soulId)}` : "";
+    await request(`/api/plugins/${encodeURIComponent(id)}/${action}${q}`, post({}));
+  },
+  async getPluginConfig(id: string, soulId?: string): Promise<{ config: Record<string, unknown>; config_schema?: PluginConfigField[]; config_toml?: string }> {
+    if (isMockApi()) {
+      const p = mockPlugins.find((x) => x.id === id);
+      return { config: {}, config_schema: p?.config_schema, config_toml: p?.config_toml };
+    }
+    const q = soulId ? `?soul_id=${encodeURIComponent(soulId)}` : "";
+    const r = rec(await request<Raw>(`/api/plugins/${encodeURIComponent(id)}/config${q}`));
+    return {
+      config: rec(r.config),
+      config_schema: normPluginConfigSchema(r.config_schema),
+      config_toml: typeof r.config_toml === "string" ? r.config_toml : undefined,
+    };
+  },
+  async savePluginConfig(id: string, config: Record<string, unknown>, soulId?: string): Promise<void> {
+    if (isMockApi()) {
+      const p = mockPlugins.find((x) => x.id === id);
+      if (p) p.config_toml = Object.entries(config).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join("\n");
+      return;
+    }
+    const q = soulId ? `?soul_id=${encodeURIComponent(soulId)}` : "";
+    await request(`/api/plugins/${encodeURIComponent(id)}/config${q}`, { method: "PUT", ...json({ config }) });
   },
   async *streamPairing(id: string, signal?: AbortSignal): AsyncGenerator<GlobalEvent> {
     if (isMockApi()) {
@@ -869,13 +1249,18 @@ export const api = {
     return arr<Raw>(Array.isArray(r) ? r : r.approvals).map(normApproval);
   },
   async resolveApproval(id: string, decision: "approved" | "denied" | "approve" | "deny"): Promise<void> {
-    const normalized = decision === "approve" ? "approved" : decision === "deny" ? "denied" : decision;
+    const isApprove = decision === "approve" || decision === "approved";
+    const wireDecision = isApprove ? "approve" : "deny";
+    const normalized = isApprove ? "approved" : "denied";
     if (isMockApi()) {
       const a = mockApprovals.find((x) => x.id === id);
       if (a) a.status = normalized;
       return;
     }
-    await request(`/api/approvals/${encodeURIComponent(id)}/resolve`, post({ decision: normalized, status: normalized }));
+    await request(
+      `/api/approvals/${encodeURIComponent(id)}/resolve`,
+      post({ approved: isApprove, decision: wireDecision, status: normalized }),
+    );
   },
 
   async listDelegations(): Promise<Delegation[]> {
@@ -892,14 +1277,34 @@ export const api = {
     if (isMockApi()) return () => undefined;
     const controller = new AbortController();
     void (async () => {
-      try {
-        const headers = new Headers();
-        const csrf = readCsrf();
-        if (csrf) headers.set("X-Mono-CSRF", csrf);
-        const res = await fetch("/api/events/stream", { headers, credentials: "same-origin", signal: controller.signal });
-        if (!res.ok || !res.body) return;
-        await readSseStream(res, (r) => onEvent(r as GlobalEvent));
-      } catch { /* stream closed */ }
+      let attempt = 0;
+      while (!controller.signal.aborted) {
+        let sawEvent = false;
+        try {
+          const headers = new Headers();
+          const csrf = readCsrf();
+          if (csrf) headers.set("X-Mono-CSRF", csrf);
+          const res = await fetch("/api/events/stream", { headers, credentials: "same-origin", signal: controller.signal });
+          if (res.ok && res.body) {
+            await readSseStream(res, (r) => {
+              sawEvent = true;
+              attempt = 0;
+              onEvent(r as GlobalEvent);
+            });
+          }
+        } catch { /* reconnect below unless aborted */ }
+        if (controller.signal.aborted) break;
+        const delayMs = Math.min(30_000, 1_000 * 2 ** Math.min(attempt, 5));
+        if (!sawEvent) attempt += 1;
+        else attempt = 0;
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, delayMs);
+          controller.signal.addEventListener("abort", () => {
+            clearTimeout(timer);
+            resolve();
+          }, { once: true });
+        });
+      }
     })();
     return () => controller.abort();
   },

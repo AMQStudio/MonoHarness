@@ -13,7 +13,7 @@
 //! - `system.people_manage` (`identity_changing = true`)
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use monoharness_protocol::{
     ActionCancelResult, ActionExecuteParams, ActionExecuteResult, ActionId, ActorId,
@@ -53,6 +53,8 @@ pub const CAP_CONFIG_SET: &str = "system.config_set";
 
 /// Readiness-aware plugin lifecycle management capability (`identity_changing = true`).
 pub const CAP_PLUGIN_MANAGE: &str = "system.plugin_manage";
+/// Read-only installable plugin catalog discovery (`official-catalog.json` + online presets).
+pub const CAP_PLUGIN_CATALOG: &str = "system.plugin_catalog";
 /// Generic per-plugin `plugins/<id>.toml` inspector & editor (owner-only; `set` holds approval).
 pub const CAP_PLUGIN_CONFIG: &str = "system.plugin_config";
 /// Surface-agnostic interactive prompt (`secret_input`, `form`, `oauth_link`, `live_status`, `qr_or_code`).
@@ -63,6 +65,15 @@ pub const CAP_RBAC_MANAGE: &str = "system.rbac_manage";
 
 /// People, platform account mappings, and bilateral identity links (`identity_changing = true`).
 pub const CAP_PEOPLE_MANAGE: &str = "system.people_manage";
+
+/// Multi-assistant (soul) lifecycle management (`list`, `create`, `update`, `delete`).
+pub const CAP_SOUL_MANAGE: &str = "system.soul_manage";
+
+/// Timezone-aware recurring cron & one-shot schedule management (`list`, `create`, `pause`, `resume`, `delete`).
+pub const CAP_SCHEDULE_MANAGE: &str = "system.schedule_manage";
+
+/// Strictly read-only plan, usage, and quota explainer (never mutates billing/subscription).
+pub const CAP_SUBSCRIPTION_INFO: &str = "system.subscription_info";
 
 /// Built-in in-process Waist-2 capability body for Gateway configuration and diagnostics.
 pub struct ConciergeBody;
@@ -131,14 +142,20 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             150,
         ),
         make_descriptor(
+            CAP_PLUGIN_CATALOG,
+            "Browse available/installable plugins in the official Mono catalog (WhatsApp, Telegram, Workspace, Web Search, MCP Bridge, etc.) with installed/configured/scope status. JSON payload: {\"plugin_id\"?: \"<id>\", \"locale\"?: \"en|id\"}.",
+            false,
+            50,
+        ),
+        make_descriptor(
             CAP_PLUGIN_MANAGE,
-            "Discover, register/install, unregister/remove, run self-described setup steps, enable, disable, start, stop, restart, or inspect any plugin (built-in preset or custom binary). Sequencing: setup/enable/start on an unregistered built-in preset auto-registers it first; to install a preset in one shot use action=register or install. JSON payload: {\"action\": \"discover|list|status|register|install|unregister|remove|setup|enable|disable|start|stop|restart\", \"plugin_id\"?: \"<id>\", \"step_id\"?: \"<step>\", \"kind\"?: \"adapter|capability\", \"command\"?: \"<bin>\", \"args\"?: [...], \"params\"?: {...}}.",
+            "Discover, register/install, unregister/remove/uninstall, run self-described setup steps, enable, disable, start, stop, restart, or pair any plugin (respects managed locks and assistant_scope / soul_id). JSON payload: {\"action\": \"discover|list|status|register|install|unregister|remove|uninstall|setup|pair|enable|disable|start|stop|restart\", \"plugin_id\"?: \"<id>\", \"soul_id\"?: \"<soul_id>\", \"step_id\"?: \"<step>\", \"kind\"?: \"adapter|capability\", \"command\"?: \"<bin>\", \"args\"?: [...], \"params\"?: {...}}.",
             true,
             150,
         ),
         make_descriptor(
             CAP_PLUGIN_CONFIG,
-            "Inspect or update any plugin's plugins/<id>.toml configuration file (redacts secrets; never writes secret keys). JSON payload: {\"action\": \"inspect|set\", \"plugin_id\": \"<id>\", \"patch\"?: {\"key\": value}}.",
+            "Inspect or update any plugin's plugins/<id>.toml configuration file (redacts secrets; never writes secret keys). JSON payload: {\"action\": \"inspect|set\", \"plugin_id\": \"<id>\", \"soul_id\"?: \"<soul_id>\", \"patch\"?: {\"key\": value}}.",
             true,
             150,
         ),
@@ -160,6 +177,24 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             true,
             150,
         ),
+        make_descriptor(
+            CAP_SOUL_MANAGE,
+            "List, create, update, or delete assistants/bots (souls) with display_name, instructions, IANA timezone, language, model, and bio. JSON payload: {\"action\": \"list|create|update|delete\", \"soul_id\"?: \"<id>\", \"display_name\"?: \"...\", \"instructions\"?: \"...\", \"timezone\"?: \"Asia/Jakarta\", \"language\"?: \"en|id\", \"model\"?: \"...\"}.",
+            true,
+            150,
+        ),
+        make_descriptor(
+            CAP_SCHEDULE_MANAGE,
+            "List, create, pause, resume, or delete timezone-aware recurring cron or one-shot schedules with target place/channel routing. JSON payload: {\"action\": \"list|create|pause|resume|delete\", \"schedule_id\"?: \"<id>\", \"soul_id\"?: \"<id>\", \"place\"?: \"<place>\", \"cron\"?: \"0 8 * * *\", \"delay_secs\"?: 60, \"run_at\"?: \"2026-12-20T09:00:00Z\", \"timezone\"?: \"Asia/Jakarta\", \"prompt\"?: \"...\"}.",
+            true,
+            150,
+        ),
+        make_descriptor(
+            CAP_SUBSCRIPTION_INFO,
+            "Strictly read-only plan, usage, and quota info. Explains current token usage, daily budget, and active model setup, and directs the user to Account / Usage in App Mono for any subscription or billing changes. JSON payload: {}.",
+            false,
+            50,
+        ),
     ]
 }
 
@@ -178,6 +213,11 @@ pub(crate) fn spawn_concierge_body(
     let (body_read, mut body_write) = tokio::io::split(body_stream);
 
     let router = owner.handle().router().clone();
+    let sched_owner = owner.clone_without_guard();
+    let sched_shutdown = shutdown_rx.clone();
+    tokio::spawn(async move {
+        run_schedule_pump(sched_owner, sched_shutdown).await;
+    });
     let body_owner = owner;
 
     // 1. In-process Waist-2 NDJSON server loop for `builtin-concierge`.
@@ -349,11 +389,15 @@ pub async fn execute_concierge_action(
         CAP_CONFIG_INSPECT => handle_config_inspect(owner, payload),
         CAP_STATUS_DIAGNOSE => handle_status_diagnose(owner).await,
         CAP_CONFIG_SET => handle_config_set(owner, payload).await,
+        CAP_PLUGIN_CATALOG => handle_plugin_catalog(owner, payload),
         CAP_PLUGIN_MANAGE => handle_plugin_manage(owner, payload).await,
         CAP_PLUGIN_CONFIG => handle_plugin_config(owner, payload).await,
         CAP_INTERACTION_REQUEST => handle_interaction_request(owner, payload),
         CAP_RBAC_MANAGE => handle_rbac_manage(owner, payload).await,
         CAP_PEOPLE_MANAGE => handle_people_manage(owner, payload).await,
+        CAP_SOUL_MANAGE => handle_soul_manage(owner, payload),
+        CAP_SCHEDULE_MANAGE => handle_schedule_manage(owner, payload).await,
+        CAP_SUBSCRIPTION_INFO => handle_subscription_info(owner).await,
         other => refuse(
             "UNKNOWN_CAPABILITY",
             json!({
@@ -547,7 +591,9 @@ fn render_inspected_setting(
     obj.insert("label".to_owned(), json!(desc.label));
     obj.insert("description".to_owned(), json!(desc.description));
     obj.insert("section".to_owned(), json!(desc.section));
-    obj.insert("subsection".to_owned(), json!(desc.subsection));
+    if !desc.subsection.eq_ignore_ascii_case(&desc.section) {
+        obj.insert("subsection".to_owned(), json!(desc.subsection));
+    }
     obj.insert(
         "kind".to_owned(),
         serde_json::to_value(&desc.kind).unwrap_or(Value::Null),
@@ -1443,7 +1489,7 @@ async fn handle_plugin_manage(
                 ),
             }
         }
-        "unregister" | "remove" => {
+        "unregister" | "remove" | "uninstall" => {
             let Some(pid) = plugin_id else {
                 return refuse(
                     "MISSING_PLUGIN_ID",
@@ -1454,6 +1500,16 @@ async fn handle_plugin_manage(
                     }),
                 );
             };
+            if owner.is_plugin_managed(pid) {
+                return refuse(
+                    "PLUGIN_MANAGED",
+                    json!({
+                        "code": "PLUGIN_MANAGED",
+                        "plugin_id": pid,
+                        "message": format!("plugin '{pid}' is managed and cannot be removed or uninstalled"),
+                    }),
+                );
+            }
             let _ = owner.plugins_stop(pid).await;
             let patch = json!({ "plugins": { pid: Value::Null } });
             match owner.config_apply(&patch).await {
@@ -1721,6 +1777,39 @@ async fn handle_plugin_manage(
                 );
             };
 
+            if matches!(action, "disable" | "stop" | "restart") && owner.is_plugin_managed(pid) {
+                return refuse(
+                    "PLUGIN_MANAGED",
+                    json!({
+                        "code": "PLUGIN_MANAGED",
+                        "plugin_id": pid,
+                        "action": action,
+                        "message": format!("plugin '{pid}' is managed and cannot be {action}ped/disabled"),
+                    }),
+                );
+            }
+
+            let soul_id = args
+                .get("soul_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            if action == "enable"
+                && soul_id.is_none()
+                && owner.plugin_assistant_scope(pid, &[])
+                    == crate::plugins::AssistantScope::PerAssistant
+            {
+                return refuse(
+                    "PLUGIN_SCOPE_PER_ASSISTANT_ONLY",
+                    json!({
+                        "code": "PLUGIN_SCOPE_PER_ASSISTANT_ONLY",
+                        "plugin_id": pid,
+                        "message": format!("plugin '{pid}' is per_assistant only; specify 'soul_id' to enable it for a specific assistant"),
+                    }),
+                );
+            }
+
             // Enforce adapter-readiness before enabling, starting, or restarting.
             if matches!(action, "enable" | "start" | "restart")
                 && let Some(r) = owner.supervisor().readiness(pid).await
@@ -1749,52 +1838,92 @@ async fn handle_plugin_manage(
 
             match action {
                 "enable" => {
-                    let patch = json!({ "plugins": { pid: { "enabled": true } } });
-                    match owner.config_apply(&patch).await {
-                        Ok(report) => {
-                            let row =
-                                build_plugin_status_row(owner, pid, p.kind.as_str(), true).await;
-                            done(json!({
+                    if let Some(sid) = soul_id {
+                        match owner.plugin_set_enabled_soul(pid, true, Some(sid)).await {
+                            Ok(()) => done(json!({
                                 "ok": true,
                                 "action": "enable",
                                 "plugin_id": pid,
-                                "plugin": row,
-                                "reloaded": report,
-                            }))
+                                "soul_id": sid,
+                            })),
+                            Err(err) => refuse(
+                                "PLUGIN_ENABLE_FAILED",
+                                json!({
+                                    "code": "PLUGIN_ENABLE_FAILED",
+                                    "plugin_id": pid,
+                                    "message": err.message,
+                                }),
+                            ),
                         }
-                        Err(err) => refuse(
-                            "PLUGIN_ENABLE_FAILED",
-                            json!({
-                                "code": "PLUGIN_ENABLE_FAILED",
-                                "plugin_id": pid,
-                                "message": err.message,
-                            }),
-                        ),
+                    } else {
+                        let patch = json!({ "plugins": { pid: { "enabled": true } } });
+                        match owner.config_apply(&patch).await {
+                            Ok(report) => {
+                                let row =
+                                    build_plugin_status_row(owner, pid, p.kind.as_str(), true)
+                                        .await;
+                                done(json!({
+                                    "ok": true,
+                                    "action": "enable",
+                                    "plugin_id": pid,
+                                    "plugin": row,
+                                    "reloaded": report,
+                                }))
+                            }
+                            Err(err) => refuse(
+                                "PLUGIN_ENABLE_FAILED",
+                                json!({
+                                    "code": "PLUGIN_ENABLE_FAILED",
+                                    "plugin_id": pid,
+                                    "message": err.message,
+                                }),
+                            ),
+                        }
                     }
                 }
                 "disable" => {
-                    let patch = json!({ "plugins": { pid: { "enabled": false } } });
-                    match owner.config_apply(&patch).await {
-                        Ok(report) => {
-                            let _ = owner.plugins_stop(pid).await;
-                            let row =
-                                build_plugin_status_row(owner, pid, p.kind.as_str(), false).await;
-                            done(json!({
+                    if let Some(sid) = soul_id {
+                        match owner.plugin_set_enabled_soul(pid, false, Some(sid)).await {
+                            Ok(()) => done(json!({
                                 "ok": true,
                                 "action": "disable",
                                 "plugin_id": pid,
-                                "plugin": row,
-                                "reloaded": report,
-                            }))
+                                "soul_id": sid,
+                            })),
+                            Err(err) => refuse(
+                                "PLUGIN_DISABLE_FAILED",
+                                json!({
+                                    "code": "PLUGIN_DISABLE_FAILED",
+                                    "plugin_id": pid,
+                                    "message": err.message,
+                                }),
+                            ),
                         }
-                        Err(err) => refuse(
-                            "PLUGIN_DISABLE_FAILED",
-                            json!({
-                                "code": "PLUGIN_DISABLE_FAILED",
-                                "plugin_id": pid,
-                                "message": err.message,
-                            }),
-                        ),
+                    } else {
+                        let patch = json!({ "plugins": { pid: { "enabled": false } } });
+                        match owner.config_apply(&patch).await {
+                            Ok(report) => {
+                                let _ = owner.plugins_stop(pid).await;
+                                let row =
+                                    build_plugin_status_row(owner, pid, p.kind.as_str(), false)
+                                        .await;
+                                done(json!({
+                                    "ok": true,
+                                    "action": "disable",
+                                    "plugin_id": pid,
+                                    "plugin": row,
+                                    "reloaded": report,
+                                }))
+                            }
+                            Err(err) => refuse(
+                                "PLUGIN_DISABLE_FAILED",
+                                json!({
+                                    "code": "PLUGIN_DISABLE_FAILED",
+                                    "plugin_id": pid,
+                                    "message": err.message,
+                                }),
+                            ),
+                        }
                     }
                 }
                 "start" => match owner.plugins_start(pid).await {
@@ -3407,4 +3536,696 @@ fn req_non_empty_str<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a s
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
+}
+
+// ---------------------------------------------------------------------------
+// Plugin Catalog (`system.plugin_catalog`)
+// ---------------------------------------------------------------------------
+
+fn handle_plugin_catalog(
+    owner: &GatewayOwner,
+    payload: &[u8],
+) -> (ReceiptOutcome, Option<String>, Value) {
+    let args = match parse_optional_json_object(payload) {
+        Ok(m) => m,
+        Err(msg) => {
+            return refuse(
+                "INVALID_PARAMS",
+                json!({ "code": "INVALID_PARAMS", "message": msg }),
+            );
+        }
+    };
+    let locale = req_non_empty_str(&args, "locale");
+    if let Some(pid) =
+        req_non_empty_str(&args, "plugin_id").or_else(|| req_non_empty_str(&args, "id"))
+    {
+        return match owner.marketplace_info(pid, locale) {
+            Ok(mut v) => {
+                let visual = owner.plugin_visual_metadata(pid, &[]);
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert(
+                        "assistant_scope".to_owned(),
+                        json!(visual.assistant_scope.as_str()),
+                    );
+                    obj.insert("managed".to_owned(), json!(owner.is_plugin_managed(pid)));
+                }
+                done(v)
+            }
+            Err(e) => refuse(
+                "PLUGIN_CATALOG_FAILED",
+                json!({ "code": "PLUGIN_CATALOG_FAILED", "message": e.message }),
+            ),
+        };
+    }
+    match owner.marketplace_catalog() {
+        Ok(mut v) => {
+            for key in ["entries", "online_plugins"] {
+                if let Some(arr) = v.get_mut(key).and_then(Value::as_array_mut) {
+                    for row in arr {
+                        if let Some(obj) = row.as_object_mut()
+                            && let Some(id) =
+                                obj.get("id").and_then(Value::as_str).map(ToOwned::to_owned)
+                        {
+                            // Keep catalog list inline under receipt size limit; full details via `plugin_id`.
+                            obj.remove("localized_copy");
+                            obj.remove("artifact");
+                            obj.remove("waist2_compatibility");
+                            let visual = owner.plugin_visual_metadata(&id, &[]);
+                            obj.insert(
+                                "assistant_scope".to_owned(),
+                                json!(visual.assistant_scope.as_str()),
+                            );
+                            obj.insert("managed".to_owned(), json!(owner.is_plugin_managed(&id)));
+                        }
+                    }
+                }
+            }
+            done(v)
+        }
+        Err(e) => refuse(
+            "PLUGIN_CATALOG_FAILED",
+            json!({ "code": "PLUGIN_CATALOG_FAILED", "message": e.message }),
+        ),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Multi-Assistant Lifecycle (`system.soul_manage`)
+// ---------------------------------------------------------------------------
+
+fn resolve_soul_epoch(owner: &GatewayOwner, soul_id: &str) -> Result<u64, String> {
+    let listed = owner.souls_list().map_err(|e| e.message)?;
+    listed
+        .get("souls")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .find(|s| s.get("soul_id").and_then(Value::as_str) == Some(soul_id))
+                .and_then(|s| s.get("epoch").and_then(Value::as_u64))
+        })
+        .ok_or_else(|| format!("soul '{soul_id}' not found"))
+}
+
+fn handle_soul_manage(
+    owner: &GatewayOwner,
+    payload: &[u8],
+) -> (ReceiptOutcome, Option<String>, Value) {
+    let args = match parse_optional_json_object(payload) {
+        Ok(m) => m,
+        Err(msg) => {
+            return refuse(
+                "INVALID_PARAMS",
+                json!({ "code": "INVALID_PARAMS", "message": msg }),
+            );
+        }
+    };
+    let action = req_non_empty_str(&args, "action").unwrap_or("list");
+    match action {
+        "list" => match owner.souls_list() {
+            Ok(v) => done(
+                json!({ "ok": true, "action": "list", "souls": v.get("souls").cloned().unwrap_or(json!([])), "default_soul_id": v.get("default_soul_id").cloned().unwrap_or(json!("soul")) }),
+            ),
+            Err(e) => refuse(
+                "SOUL_LIST_FAILED",
+                json!({ "code": "SOUL_LIST_FAILED", "message": e.message }),
+            ),
+        },
+        "create" => {
+            let display_name = req_non_empty_str(&args, "display_name")
+                .or_else(|| req_non_empty_str(&args, "name"));
+            let soul_id = req_non_empty_str(&args, "soul_id")
+                .or_else(|| req_non_empty_str(&args, "id"))
+                .map(ToOwned::to_owned)
+                .or_else(|| {
+                    display_name.map(|n| {
+                        let slug: String = n
+                            .chars()
+                            .map(|c| {
+                                if c.is_ascii_alphanumeric() {
+                                    c.to_ascii_lowercase()
+                                } else {
+                                    '-'
+                                }
+                            })
+                            .collect();
+                        slug.trim_matches('-').to_owned()
+                    })
+                })
+                .filter(|s| !s.is_empty());
+            let Some(sid) = soul_id else {
+                return refuse(
+                    "MISSING_SOUL_ID",
+                    json!({ "code": "MISSING_SOUL_ID", "message": "create requires 'soul_id' or 'display_name'" }),
+                );
+            };
+            let mut create_params = Map::new();
+            create_params.insert("soul_id".to_owned(), json!(sid));
+            let idem_key = req_non_empty_str(&args, "idempotency_key")
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| {
+                    format!(
+                        "concierge-{sid}-{}",
+                        owner.handle().clock().now().as_millis()
+                    )
+                });
+            create_params.insert("idempotency_key".to_owned(), json!(idem_key));
+            if let Some(dn) = display_name {
+                create_params.insert("display_name".to_owned(), json!(dn));
+            }
+            for k in ["bio", "avatar_url"] {
+                if let Some(v) = args.get(k) {
+                    create_params.insert(k.to_owned(), v.clone());
+                }
+            }
+            let mut cfg_patch = args
+                .get("config_patch")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            let mut soul_sec = cfg_patch
+                .get("soul")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            for k in ["instructions", "timezone", "language"] {
+                if let Some(v) = args.get(k) {
+                    soul_sec.insert(k.to_owned(), v.clone());
+                }
+            }
+            if !soul_sec.is_empty() {
+                cfg_patch.insert("soul".to_owned(), Value::Object(soul_sec));
+            }
+            if let Some(model) = args.get("model") {
+                cfg_patch.insert("model".to_owned(), model.clone());
+            }
+            if !cfg_patch.is_empty() {
+                create_params.insert("config_patch".to_owned(), Value::Object(cfg_patch));
+            }
+            match owner.souls_create(&Value::Object(create_params)) {
+                Ok(soul) => done(json!({ "ok": true, "action": "create", "soul": soul })),
+                Err(e) => refuse(
+                    "SOUL_CREATE_FAILED",
+                    json!({ "code": "SOUL_CREATE_FAILED", "message": e.message }),
+                ),
+            }
+        }
+        "update" => {
+            let Some(sid) =
+                req_non_empty_str(&args, "soul_id").or_else(|| req_non_empty_str(&args, "id"))
+            else {
+                return refuse(
+                    "MISSING_SOUL_ID",
+                    json!({ "code": "MISSING_SOUL_ID", "message": "update requires 'soul_id'" }),
+                );
+            };
+            let epoch = match args.get("expected_epoch").and_then(Value::as_u64) {
+                Some(e) => e,
+                None => match resolve_soul_epoch(owner, sid) {
+                    Ok(e) => e,
+                    Err(msg) => {
+                        return refuse(
+                            "SOUL_NOT_FOUND",
+                            json!({ "code": "SOUL_NOT_FOUND", "message": msg }),
+                        );
+                    }
+                },
+            };
+            let mut update_params = Map::new();
+            update_params.insert("soul_id".to_owned(), json!(sid));
+            update_params.insert("expected_epoch".to_owned(), json!(epoch));
+            if let Some(dn) = req_non_empty_str(&args, "display_name")
+                .or_else(|| req_non_empty_str(&args, "name"))
+            {
+                update_params.insert("display_name".to_owned(), json!(dn));
+            }
+            for k in ["bio", "avatar_url"] {
+                if let Some(v) = args.get(k) {
+                    update_params.insert(k.to_owned(), v.clone());
+                }
+            }
+            let mut cfg_patch = args
+                .get("config_patch")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            let mut soul_sec = cfg_patch
+                .get("soul")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            for k in ["instructions", "timezone", "language"] {
+                if let Some(v) = args.get(k) {
+                    soul_sec.insert(k.to_owned(), v.clone());
+                }
+            }
+            if !soul_sec.is_empty() {
+                cfg_patch.insert("soul".to_owned(), Value::Object(soul_sec));
+            }
+            if let Some(model) = args.get("model") {
+                cfg_patch.insert("model".to_owned(), model.clone());
+            }
+            if !cfg_patch.is_empty() {
+                update_params.insert("config_patch".to_owned(), Value::Object(cfg_patch));
+            }
+            match owner.souls_update(&Value::Object(update_params)) {
+                Ok(soul) => done(json!({ "ok": true, "action": "update", "soul": soul })),
+                Err(e) => refuse(
+                    "SOUL_UPDATE_FAILED",
+                    json!({ "code": "SOUL_UPDATE_FAILED", "message": e.message }),
+                ),
+            }
+        }
+        "delete" => {
+            let Some(sid) =
+                req_non_empty_str(&args, "soul_id").or_else(|| req_non_empty_str(&args, "id"))
+            else {
+                return refuse(
+                    "MISSING_SOUL_ID",
+                    json!({ "code": "MISSING_SOUL_ID", "message": "delete requires 'soul_id'" }),
+                );
+            };
+            let epoch = match args.get("expected_epoch").and_then(Value::as_u64) {
+                Some(e) => e,
+                None => match resolve_soul_epoch(owner, sid) {
+                    Ok(e) => e,
+                    Err(msg) => {
+                        return refuse(
+                            "SOUL_NOT_FOUND",
+                            json!({ "code": "SOUL_NOT_FOUND", "message": msg }),
+                        );
+                    }
+                },
+            };
+            match owner.souls_delete(&json!({ "soul_id": sid, "expected_epoch": epoch })) {
+                Ok(v) => done(json!({ "ok": true, "action": "delete", "result": v })),
+                Err(e) => refuse(
+                    "SOUL_DELETE_FAILED",
+                    json!({ "code": "SOUL_DELETE_FAILED", "message": e.message }),
+                ),
+            }
+        }
+        other => refuse(
+            "INVALID_ACTION",
+            json!({
+                "code": "INVALID_ACTION",
+                "action": other,
+                "allowed": ["list", "create", "update", "delete"],
+                "message": format!("unknown soul_manage action '{other}'"),
+            }),
+        ),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Timezone-Aware Schedules (`system.schedule_manage`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PersistedSchedule {
+    pub id: String,
+    pub soul_id: String,
+    pub place: String,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cron: Option<String>,
+    pub timezone: String,
+    /// `"active"` | `"paused"` | `"completed"`
+    pub status: String,
+    pub next_due_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_ms: Option<u64>,
+    pub created_at_ms: u64,
+}
+
+fn schedules_file(data_dir: &Path) -> PathBuf {
+    data_dir.join("schedules.json")
+}
+
+fn load_schedules_sync(data_dir: &Path) -> Vec<PersistedSchedule> {
+    let path = schedules_file(data_dir);
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_schedules_sync(data_dir: &Path, items: &[PersistedSchedule]) -> Result<(), String> {
+    std::fs::create_dir_all(data_dir).map_err(|e| format!("mkdir failed: {e}"))?;
+    let path = schedules_file(data_dir);
+    let tmp = data_dir.join("schedules.json.tmp");
+    let json = serde_json::to_string_pretty(items).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, json).map_err(|e| format!("write schedules failed: {e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("rename schedules failed: {e}"))
+}
+
+/// Lists persisted concierge schedules (optionally filtered by `soul_id`).
+#[must_use]
+pub fn list_persisted_schedules(data_dir: &Path, soul_id: Option<&str>) -> Vec<Value> {
+    load_schedules_sync(data_dir)
+        .into_iter()
+        .filter(|s| soul_id.is_none_or(|sid| s.soul_id == sid))
+        .filter_map(|s| serde_json::to_value(s).ok())
+        .collect()
+}
+
+async fn run_schedule_pump(owner: GatewayOwner, mut shutdown_rx: watch::Receiver<bool>) {
+    loop {
+        tokio::select! {
+            biased;
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    break;
+                }
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
+        }
+        if *shutdown_rx.borrow() {
+            break;
+        }
+        let now = owner.handle().clock().now();
+        let now_ms = now.as_millis();
+        let data_dir = owner.data_dir().to_path_buf();
+        let mut items = tokio::task::spawn_blocking({
+            let dir = data_dir.clone();
+            move || load_schedules_sync(&dir)
+        })
+        .await
+        .unwrap_or_default();
+        let mut due_list: Vec<PersistedSchedule> = Vec::new();
+        let mut changed = false;
+        for item in &mut items {
+            if item.status != "active" || now_ms < item.next_due_ms {
+                continue;
+            }
+            due_list.push(item.clone());
+            item.last_run_ms = Some(now_ms);
+            if let Some(expr) = item.cron.as_deref() {
+                if let Ok(next) = monoharness_core::next_cron_due_ms_with_tz(
+                    expr,
+                    now,
+                    &item.timezone,
+                    Some(monoharness_core::LocalCronMapper(
+                        crate::runtime::jiff_cron_mapper,
+                    )),
+                ) {
+                    item.next_due_ms = next.as_millis();
+                } else {
+                    item.next_due_ms = now_ms.saturating_add(3_600_000);
+                }
+            } else {
+                item.status = "completed".to_owned();
+            }
+            changed = true;
+        }
+        if changed {
+            let dir = data_dir.clone();
+            let _ = tokio::task::spawn_blocking(move || save_schedules_sync(&dir, &items)).await;
+        }
+        for sched in due_list {
+            let msg = format!(
+                "[Scheduled: {}] {}",
+                sched.label.as_deref().unwrap_or(&sched.id),
+                sched.prompt
+            );
+            let _ = owner
+                .turn_submit_to_soul(&msg, None, Some(&sched.place), None, &sched.soul_id)
+                .await;
+        }
+    }
+}
+
+fn soul_default_timezone(owner: &GatewayOwner, soul_id: &str) -> String {
+    if soul_id != crate::souls::DEFAULT_SOUL_ID
+        && let Ok(v) = owner.config_get_soul(&json!({ "soul_id": soul_id }))
+        && let Some(tz) = v
+            .pointer("/soul_config/soul/timezone")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && jiff::tz::TimeZone::get(s).is_ok())
+    {
+        return tz.to_owned();
+    }
+    let tz = owner.config_snapshot().soul.timezone;
+    if jiff::tz::TimeZone::get(&tz).is_ok() {
+        tz
+    } else {
+        "UTC".to_owned()
+    }
+}
+
+async fn handle_schedule_manage(
+    owner: &GatewayOwner,
+    payload: &[u8],
+) -> (ReceiptOutcome, Option<String>, Value) {
+    let args = match parse_optional_json_object(payload) {
+        Ok(m) => m,
+        Err(msg) => {
+            return refuse(
+                "INVALID_PARAMS",
+                json!({ "code": "INVALID_PARAMS", "message": msg }),
+            );
+        }
+    };
+    let action = req_non_empty_str(&args, "action").unwrap_or("list");
+    let data_dir = owner.data_dir().to_path_buf();
+
+    match action {
+        "list" => {
+            let soul_filter = req_non_empty_str(&args, "soul_id").map(ToOwned::to_owned);
+            let dir = data_dir.clone();
+            let items = tokio::task::spawn_blocking(move || load_schedules_sync(&dir))
+                .await
+                .unwrap_or_default();
+            let filtered: Vec<PersistedSchedule> = items
+                .into_iter()
+                .filter(|s| soul_filter.as_deref().is_none_or(|sid| s.soul_id == sid))
+                .collect();
+            done(json!({ "ok": true, "action": "list", "schedules": filtered }))
+        }
+        "create" => {
+            let soul_id = req_non_empty_str(&args, "soul_id")
+                .unwrap_or(crate::souls::DEFAULT_SOUL_ID)
+                .to_owned();
+            if let Err(e) = owner.require_soul_known(Some(&soul_id)) {
+                return refuse(
+                    "SOUL_NOT_FOUND",
+                    json!({ "code": "SOUL_NOT_FOUND", "message": e.message }),
+                );
+            }
+            let Some(prompt) = req_non_empty_str(&args, "prompt")
+                .or_else(|| req_non_empty_str(&args, "message"))
+                .map(ToOwned::to_owned)
+            else {
+                return refuse(
+                    "MISSING_PROMPT",
+                    json!({ "code": "MISSING_PROMPT", "message": "create requires 'prompt' or 'message'" }),
+                );
+            };
+            let tz = match req_non_empty_str(&args, "timezone") {
+                Some(raw_tz) => {
+                    if jiff::tz::TimeZone::get(raw_tz).is_err() {
+                        return refuse(
+                            "INVALID_TIMEZONE",
+                            json!({ "code": "INVALID_TIMEZONE", "timezone": raw_tz, "message": format!("invalid IANA timezone '{raw_tz}'") }),
+                        );
+                    }
+                    raw_tz.to_owned()
+                }
+                None => soul_default_timezone(owner, &soul_id),
+            };
+            let place = req_non_empty_str(&args, "place")
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| format!("web:{soul_id}:schedule"));
+            let now = owner.handle().clock().now();
+            let now_ms = now.as_millis();
+            let cron = req_non_empty_str(&args, "cron").map(ToOwned::to_owned);
+            let next_due_ms = if let Some(ref expr) = cron {
+                if let Err(msg) = monoharness_core::validate_cron_expr(expr) {
+                    return refuse(
+                        "INVALID_CRON",
+                        json!({ "code": "INVALID_CRON", "cron": expr, "message": msg }),
+                    );
+                }
+                match monoharness_core::next_cron_due_ms_with_tz(
+                    expr,
+                    now,
+                    &tz,
+                    Some(monoharness_core::LocalCronMapper(
+                        crate::runtime::jiff_cron_mapper,
+                    )),
+                ) {
+                    Ok(t) => t.as_millis(),
+                    Err(msg) => {
+                        return refuse(
+                            "INVALID_CRON",
+                            json!({ "code": "INVALID_CRON", "cron": expr, "message": msg }),
+                        );
+                    }
+                }
+            } else if let Some(ms) = args.get("run_at_ms").and_then(Value::as_u64) {
+                ms
+            } else if let Some(iso) = req_non_empty_str(&args, "run_at") {
+                match iso.parse::<jiff::Timestamp>() {
+                    Ok(ts) => u64::try_from(ts.as_millisecond()).unwrap_or(now_ms),
+                    Err(e) => {
+                        return refuse(
+                            "INVALID_RUN_AT",
+                            json!({ "code": "INVALID_RUN_AT", "message": format!("invalid run_at ISO timestamp: {e}") }),
+                        );
+                    }
+                }
+            } else if let Some(delay_s) = args.get("delay_secs").and_then(Value::as_u64) {
+                now_ms.saturating_add(delay_s.saturating_mul(1_000))
+            } else {
+                return refuse(
+                    "MISSING_SCHEDULE_TIME",
+                    json!({ "code": "MISSING_SCHEDULE_TIME", "message": "provide 'cron', 'delay_secs', 'run_at', or 'run_at_ms'" }),
+                );
+            };
+            let label = req_non_empty_str(&args, "label").map(ToOwned::to_owned);
+            let mut items = tokio::task::spawn_blocking({
+                let dir = data_dir.clone();
+                move || load_schedules_sync(&dir)
+            })
+            .await
+            .unwrap_or_default();
+            let id = req_non_empty_str(&args, "schedule_id")
+                .or_else(|| req_non_empty_str(&args, "id"))
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| format!("sched-{}-{}", now_ms, items.len() + 1));
+            if items.iter().any(|s| s.id == id) {
+                return refuse(
+                    "DUPLICATE_SCHEDULE_ID",
+                    json!({ "code": "DUPLICATE_SCHEDULE_ID", "schedule_id": id }),
+                );
+            }
+            let sched = PersistedSchedule {
+                id,
+                soul_id,
+                place,
+                prompt,
+                label,
+                cron,
+                timezone: tz,
+                status: "active".to_owned(),
+                next_due_ms,
+                last_run_ms: None,
+                created_at_ms: now_ms,
+            };
+            items.push(sched.clone());
+            let dir = data_dir.clone();
+            match tokio::task::spawn_blocking(move || save_schedules_sync(&dir, &items)).await {
+                Ok(Ok(())) => done(json!({ "ok": true, "action": "create", "schedule": sched })),
+                Ok(Err(e)) => failed("IO_ERROR", e),
+                Err(e) => failed("IO_ERROR", e.to_string()),
+            }
+        }
+        "pause" | "resume" | "delete" => {
+            let Some(id) = req_non_empty_str(&args, "schedule_id")
+                .or_else(|| req_non_empty_str(&args, "id"))
+                .map(ToOwned::to_owned)
+            else {
+                return refuse(
+                    "MISSING_SCHEDULE_ID",
+                    json!({ "code": "MISSING_SCHEDULE_ID", "message": format!("{action} requires 'schedule_id'") }),
+                );
+            };
+            let now = owner.handle().clock().now();
+            let dir = data_dir.clone();
+            let mut items = tokio::task::spawn_blocking(move || load_schedules_sync(&dir))
+                .await
+                .unwrap_or_default();
+            let Some(pos) = items.iter().position(|s| s.id == id) else {
+                return refuse(
+                    "SCHEDULE_NOT_FOUND",
+                    json!({ "code": "SCHEDULE_NOT_FOUND", "schedule_id": id }),
+                );
+            };
+            let result_sched = if action == "delete" {
+                items.remove(pos)
+            } else {
+                let s = &mut items[pos];
+                if action == "pause" {
+                    s.status = "paused".to_owned();
+                } else {
+                    s.status = "active".to_owned();
+                    if let Some(expr) = s.cron.as_deref()
+                        && let Ok(next) = monoharness_core::next_cron_due_ms_with_tz(
+                            expr,
+                            now,
+                            &s.timezone,
+                            Some(monoharness_core::LocalCronMapper(
+                                crate::runtime::jiff_cron_mapper,
+                            )),
+                        )
+                    {
+                        s.next_due_ms = next.as_millis();
+                    }
+                }
+                s.clone()
+            };
+            let dir = data_dir.clone();
+            match tokio::task::spawn_blocking(move || save_schedules_sync(&dir, &items)).await {
+                Ok(Ok(())) => done(json!({
+                    "ok": true,
+                    "action": action,
+                    "schedule": result_sched,
+                })),
+                Ok(Err(e)) => failed("IO_ERROR", e),
+                Err(e) => failed("IO_ERROR", e.to_string()),
+            }
+        }
+        other => refuse(
+            "INVALID_ACTION",
+            json!({
+                "code": "INVALID_ACTION",
+                "action": other,
+                "allowed": ["list", "create", "pause", "resume", "delete"],
+                "message": format!("unknown schedule_manage action '{other}'"),
+            }),
+        ),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Read-Only Subscription & Quota Info (`system.subscription_info`)
+// ---------------------------------------------------------------------------
+
+async fn handle_subscription_info(owner: &GatewayOwner) -> (ReceiptOutcome, Option<String>, Value) {
+    let cfg = owner.config_snapshot();
+    let usage = owner.usage_get();
+    let active_provider = cfg
+        .model
+        .catalog_provider
+        .clone()
+        .unwrap_or_else(|| cfg.model.provider.as_str().to_owned());
+    let providers_summary = owner
+        .providers_list()
+        .ok()
+        .and_then(|v| v.get("providers").cloned())
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| p.get("enabled").and_then(Value::as_bool) == Some(true))
+        .filter_map(|p| {
+            Some(json!({
+                "id": p.get("id")?.clone(),
+                "display_name": p.get("display_name").cloned().unwrap_or(Value::Null),
+                "managed": p.get("managed").and_then(Value::as_bool).unwrap_or(false),
+            }))
+        })
+        .collect::<Vec<_>>();
+    done(json!({
+        "ok": true,
+        "read_only": true,
+        "subscription_mutations_allowed": false,
+        "active_provider": active_provider,
+        "active_model": cfg.model.model,
+        "daily_token_budget": cfg.model.daily_token_budget,
+        "enabled_providers": providers_summary,
+        "usage": usage,
+        "guidance": "Subscription, plan, quota, and billing settings are strictly read-only here. Please open Account / Usage in App Mono to view billing details, change plans, or manage top-ups.",
+    }))
 }

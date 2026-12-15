@@ -76,10 +76,11 @@ pub use event::{
 };
 pub use expectations::{
     ConditionVerdictRecord, ContentMissReport, DeferredDependentAct, EffectPredictionSpec,
-    ExpectationBook, ExpectationRecord, LatencySketch, MonitorState, PendingClassifyKind,
-    PlaceDistanceStats, PromiseConflict, ResponseLatencyTracker, ResponsePredictionSpec,
-    WakeGateCalibrator, advance_recurrence_schedule, is_fulfilled_state, is_positive_verdict_label,
-    is_terminal_state, map_resolve_outcome,
+    ExpectationBook, ExpectationRecord, LatencySketch, LocalCronFields, LocalCronMapper,
+    MonitorState, PendingClassifyKind, PlaceDistanceStats, PromiseConflict, ResponseLatencyTracker,
+    ResponsePredictionSpec, WakeGateCalibrator, advance_recurrence_schedule,
+    advance_recurrence_schedule_with_tz, is_fulfilled_state, is_positive_verdict_label,
+    is_terminal_state, map_resolve_outcome, next_cron_due_ms_with_tz, validate_cron_expr,
 };
 pub use gate::{
     BacklogEventInput, BacklogScheduleResult, CandidateMemory, CommitmentInputs, DecisionReason,
@@ -565,6 +566,18 @@ impl<S: Store> Core<S> {
     /// Configures the opaque [`ActorId`] representing the soul itself (default `"soul"`).
     pub fn set_soul_actor_id(&mut self, actor_id: ActorId) {
         self.state.soul_actor_id = actor_id;
+    }
+
+    /// Configures the soul's IANA timezone and optional host-provided timezone mapper
+    /// (`jiff::tz::TimeZone`) used for cron/recurrence schedule evaluation (default `"UTC"`).
+    pub fn set_soul_timezone(&mut self, timezone: &str, mapper: Option<LocalCronMapper>) {
+        let trimmed = timezone.trim();
+        self.state.soul_timezone = if trimmed.is_empty() {
+            "UTC".to_owned()
+        } else {
+            trimmed.to_owned()
+        };
+        self.state.local_cron_mapper = mapper;
     }
 
     /// Configures the frozen `A-14` logistic `dialogue_act_gap` head `(w_gap, b_gap)`.

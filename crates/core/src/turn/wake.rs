@@ -9,7 +9,7 @@ use crate::event::{
     DecisionOutcome, EventDetail, EventKind, EventRecord, ExpectationLifecycleState,
     NumericFeatures,
 };
-use crate::expectations::{ExpectationRecord, advance_recurrence_schedule};
+use crate::expectations::{ExpectationRecord, advance_recurrence_schedule_with_tz};
 use crate::ports::{Doors, Store};
 use crate::{Core, CoreError, Effect};
 
@@ -345,8 +345,13 @@ fn handle_due_expectations<S: Store>(
             }
             ExpectKind::Monitor => {
                 if let Some(rec_spec) = &exp.recurrence {
-                    let (next_due_ms, slots) =
-                        advance_recurrence_schedule(&rec_spec.schedule, exp.due_ms, now);
+                    let (next_due_ms, slots) = advance_recurrence_schedule_with_tz(
+                        &rec_spec.schedule,
+                        exp.due_ms,
+                        now,
+                        &core.state().soul_timezone,
+                        core.state().local_cron_mapper,
+                    );
                     if slots == 0 {
                         continue;
                     }

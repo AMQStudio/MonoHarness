@@ -14,10 +14,8 @@ import { cn } from "@/lib/utils";
 import { InlineDiagram } from "../InlineDiagram";
 
 /**
- * Ported (simplified) from MonoSaaS components/assistant-ui/elements/markdown-text.tsx:
- * same MarkdownTextPrimitive + memoized components + code header with copy.
- * The "Open as artifact" action lives with the message actions in Chat.tsx,
- * mirroring MonoSaaS MessageItem.
+ * MarkdownTextPrimitive + memoized components + code header with copy.
+ * The "Open as artifact" action lives with the message actions in ChatCanvas.tsx.
  */
 
 const CodeHeader: FC<CodeHeaderProps> = ({ language, code }) => {

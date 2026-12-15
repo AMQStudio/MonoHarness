@@ -441,7 +441,10 @@ async fn preview_subscribe_over_the_admin_socket_streams_drafts_and_unsubscribes
             other => panic!("unexpected preview event {other:?}"),
         }
     }
-    assert!(saw_phase, "expected at least one waiting_model phase preview event");
+    assert!(
+        saw_phase,
+        "expected at least one waiting_model phase preview event"
+    );
     assert_eq!(last, REPLY);
 
     // Unsubscribe from a second connection: the stream stops and the gateway has no listener.

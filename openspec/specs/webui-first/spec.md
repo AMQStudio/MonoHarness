@@ -147,3 +147,52 @@ The WebUI SHALL expose the TUI operator surface via `GatewayOwner`/`governance_c
 #### Scenario: Approval carries its human question
 - **WHEN** an approval is pending whose payload carries a `human_prompt`
 - **THEN** `GET /api/approvals` returns that prompt with the owning soul's display name so the panel can ask in natural language
+
+### Requirement: Persistent web auth sessions and unified readiness flags
+Authenticated register/login sessions SHALL persist to `<data_dir>/web_auth_sessions.json` (`0600`, atomic writes) with SHA-256 token hashes, bound CSRF tokens, 30-day TTL, and `MAX_PERSISTED_SESSIONS = 32`. `GET /api/status` and `GET /api/setup/status` SHALL compute `owner_registered`, `provider_configured`, and `needs_setup` via `readiness_status()`, and default `"soul"` reads SHALL merge `[soul]` and `[model]` defaults via `default_soul_config_merged`.
+
+#### Scenario: Authenticated session survives restart and readiness stays consistent
+- **WHEN** an owner logs in, the web server restarts, and the browser loads `GET /api/status` and `GET /api/setup/status`
+- **THEN** the persisted cookie remains valid and both endpoints report identical `owner_registered`, `provider_configured`, and `needs_setup` flags
+
+### Requirement: Attachment upload ceiling, custody ingest, and inline diagrams
+Web uploads SHALL accept up to `50 MiB` (`MAX_UPLOAD_ATTACHMENT_BYTES`) into `AttachmentCustodyStore`, promote handles to actor scope on owner turns, disclose `pdf.*` on `SensorBlob` triggers and `workspace.*` on staged `.uploads/` files, and render `mermaid`/`html` blocks inline via `InlineDiagram`. Chat deletion SHALL require confirmation via `DeleteChatModal`.
+
+#### Scenario: 50 MiB PDF upload and inline Mermaid rendering
+- **WHEN** an owner uploads a PDF attachment under `50 MiB` and triggers a turn, or receives a `mermaid` fenced code block in App Mono
+- **THEN** the attachment is ingested into custody with `pdf.*` capabilities disclosed to the turn and Mermaid diagrams render inline with preview/code toggle
+
+### Requirement: Backend-owned ActiveTurnRegistry and client reload restoration
+`ActiveTurnRegistry` (keyed by `(soul_id, place)`, `TOMBSTONE_TTL = 60s`) SHALL drive turns independently of HTTP/SSE disconnects via `GET /api/turns/active` and `GET /api/turns/{turn_id}/stream`, while `GET /api/events/stream` emits `turn.started`, `turn.completed`, `approval.created`, and `approval.resolved`. The SPA SHALL persist `activeSoulId`/`activePlace` (`localStorage`) and scroll (`sessionStorage`), re-attach turns on reload/switch, and reconnect with backoff.
+
+#### Scenario: Reload mid-turn re-attaches stream without losing progress
+- **WHEN** the browser reloads while a turn is running or switches sessions and returns
+- **THEN** the client restores the active place/scroll and re-attaches via `GET /api/turns/{turn_id}/stream`
+
+### Requirement: Cross-chat Global Pending Approval Banner and keyed-BLAKE3 OOB signing
+`GET /api/approvals` and `ChatCanvas` SHALL aggregate pending approvals across all souls and surface `global-approval-banner` when another chat or soul holds a pending action. `POST /api/approvals/{id}/resolve` SHALL accept `{ approved }`, `{ approve }`, or `{ decision }`, sign via `sign_approval_resolution` (`load_approval_secrets` + `resolve_approval_mac_key`), and pass `out_of_band_channel: true`.
+
+#### Scenario: Background soul approval resolves out-of-band from another chat
+- **WHEN** a background soul holds an action for approval while the owner is viewing another chat
+- **THEN** `global-approval-banner` appears and resolving it sends a keyed-BLAKE3 signed `approval/resolve`
+
+### Requirement: Single-emit SSE streaming, single toolbar, and streaming idle timeouts
+`action_text()` SHALL extract scalar, boolean, and JSON `chat.speak` payloads, `dedup_flush_deltas` SHALL suppress duplicate emissions across `PreviewEvent::End`, and `ChatCanvas` SHALL render `MessageToolbar` once per completed assistant bubble. Model requests SHALL default to `120_000 ms`, with OpenAI streaming enforcing `45_000 ms` `stream_idle_timeout_ms` via `DeadlineReader`.
+
+#### Scenario: Multi-chunk stream finishes with one bubble and one toolbar
+- **WHEN** a streaming turn delivers multiple chunks over 60 s (each under 45 s apart) followed by `PreviewEvent::End`
+- **THEN** the turn completes without timeout, emits the assistant reply once without duplicate `delta` text, and renders a single `MessageToolbar`
+
+### Requirement: App Mono naming, TimezonePicker, and grouped model selection
+User-facing UI surfaces SHALL name the workspace `"App Mono"` (avoiding `"WebUI"` or `"SaaS"`). `TimezonePicker` SHALL auto-detect the browser IANA timezone on first load with a live `Intl.DateTimeFormat` preview across Appearance, Soul settings, and New Bot modal. Chat `ModelSelect` and Model Settings SHALL group models under collapsible Provider Folders with right-aligned `ProviderLogo`, honoring `enabled_in_selector` and `default_effort`.
+
+#### Scenario: Timezone auto-detects and models group under provider folders
+- **WHEN** an owner opens Appearance/Soul settings or opens the chat `ModelSelect`
+- **THEN** `TimezonePicker` shows the live local preview and `ModelSelect` displays enabled models grouped under provider headers with `ProviderLogo`
+
+### Requirement: Unified Workspace pane for multi-file Artifacts and File Manager
+`ArtifactSplitPane` SHALL expose a unified `"Workspace"` pane with **Artifacts** and **Files** tabs. **Artifacts** SHALL support single and multi-file `project` bundles (file tree + `buildProjectSrcDoc` inside a sandboxed `<iframe>` via `artifact.preview_info`); **Files** (`WorkspaceFilesPanel`) SHALL browse, upload, drag-drop, create folders, rename, preview/download, and delete sandbox files via `workspace.{list_dir,mkdir,rename,delete,read_binary,write_binary}`.
+
+#### Scenario: Unified Workspace previews a multi-file project and browses sandbox files
+- **WHEN** the owner opens the Workspace pane on a `project` artifact bundle or switches to the Files tab
+- **THEN** the Artifacts tab renders the bundled entry HTML/CSS/JS inside a sandboxed iframe with file tree switching, and the Files tab lists, uploads, renames, and deletes workspace files safely

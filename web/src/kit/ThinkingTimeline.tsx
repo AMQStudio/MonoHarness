@@ -42,25 +42,35 @@ export function relativeTimeLabel(iso: string | undefined, t: Dictionary, nowMs 
   return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(ms));
 }
 
-/** Continuum 3-node organic loader — transform/opacity only, GPU-friendly. */
+/** Continuum 3-node organic orbital/pulse loader — transform/opacity only, GPU-friendly. */
 export function ContinuumLoader({ className }: { className?: string }) {
   const reduce = useReducedMotion();
   const dots = [
-    { color: "bg-fg/75", delay: "0s", motionDelay: 0 },
+    { color: "bg-fg/80", delay: "0s", motionDelay: 0 },
     { color: "bg-terra", delay: "0.18s", motionDelay: 0.18 },
     { color: "bg-mutedfg", delay: "0.36s", motionDelay: 0.36 },
   ];
   return (
-    <span className={cn("inline-flex items-center gap-1", className)} aria-hidden="true" data-testid="continuum-loader">
-      {dots.map((dot, i) => (
-        <motion.span
-          key={i}
-          className={cn("size-2 rounded-full", dot.color, !reduce && "mono-dot-pulse")}
-          style={!reduce ? { animationDelay: dot.delay } : undefined}
-          animate={reduce ? undefined : { scale: [1, 1.45, 1], opacity: [0.4, 1, 0.4] }}
-          transition={reduce ? undefined : { duration: 1.2, repeat: Infinity, delay: dot.motionDelay, ease: "easeInOut" }}
-        />
-      ))}
+    <span
+      className={cn("relative inline-flex items-center gap-1.5", className)}
+      aria-hidden="true"
+      data-testid="continuum-loader"
+    >
+      <span className={cn("relative inline-flex size-3.5 items-center justify-center", !reduce && "mono-orbit-spin")}>
+        <span className="size-1.5 rounded-full bg-terra/90" />
+        <span className="absolute -top-0.5 left-1/2 size-1 -translate-x-1/2 rounded-full bg-fg/75" />
+      </span>
+      <span className="inline-flex items-center gap-1">
+        {dots.map((dot, i) => (
+          <motion.span
+            key={i}
+            className={cn("size-1.5 rounded-full", dot.color, !reduce && "mono-dot-pulse")}
+            style={!reduce ? { animationDelay: dot.delay } : undefined}
+            animate={reduce ? undefined : { scale: [0.92, 1.38, 0.92], opacity: [0.42, 1, 0.42] }}
+            transition={reduce ? undefined : { duration: 1.25, repeat: Infinity, delay: dot.motionDelay, ease: "easeInOut" }}
+          />
+        ))}
+      </span>
     </span>
   );
 }
@@ -142,32 +152,56 @@ export const ThinkingTimeline = memo(function ThinkingTimeline({
         ? t.thoughtFor.replace("{n}", String(elapsedSec))
         : t.thought;
 
-  const phaseLabel = runningPhaseBase;
   const hasContent = Boolean(message.reasoning) || tools.length > 0 || Boolean(message.phase_detail);
   if (!running && !hasContent) return null;
 
   return (
-    <div data-testid="reasoning-block" className="mb-2">
+    <div data-testid="reasoning-block" className="mb-2.5">
       <button
         type="button"
         aria-expanded={open}
         onClick={() => { userToggled.current = true; setOpen((v) => !v); }}
-        className="btn-press flex items-center gap-2 rounded-md px-1 py-1 text-left text-[13px] text-mutedfg transition-colors hover:text-fg"
+        className={cn(
+          "btn-press inline-flex max-w-full items-center gap-2 text-left text-[13px] transition-all duration-150",
+          running
+            ? "rounded-full border border-border bg-surface2/80 px-3 py-1 text-fg shadow-2xs hover:border-borderstrong hover:bg-surface2"
+            : "rounded-md px-1.5 py-1 text-mutedfg hover:bg-surface2/50 hover:text-fg",
+        )}
       >
         {running ? <ContinuumLoader /> : null}
-        {phaseLabel ? <span className="sr-only" role="status">{phaseLabel}</span> : null}
-        <span className={cn("font-medium", running && "text-fg", running && !reduce && "mono-thinking-shimmer")}>{headline}</span>
-        <ChevronDown className={cn("size-3.5 transition-transform duration-150", open && "rotate-180")} aria-hidden="true" />
+        {running ? (
+          <>
+            <span className="sr-only" role="status">{headline}</span>
+            <span aria-hidden="true" className="inline-flex min-w-0 items-center gap-2" data-testid="thinking-pill-text">
+              <span className={cn("truncate font-medium", !reduce && "mono-thinking-shimmer")}>
+                {runningPhaseBase}
+              </span>
+              <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-mutedfg">
+                {elapsedSec ?? 0}s
+              </span>
+            </span>
+          </>
+        ) : (
+          <span className="font-medium">{headline}</span>
+        )}
+        <ChevronDown
+          className={cn(
+            "size-3.5 shrink-0 text-mutedfg transition-transform duration-200 ease-out",
+            open && "rotate-180",
+          )}
+          aria-hidden="true"
+        />
       </button>
       <AnimatePresence initial={false}>
         {open && hasContent ? (
           <motion.div
-            initial={{ opacity: 0, y: -4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
-            transition={{ duration: reduce ? 0 : 0.16, ease: [0.22, 1, 0.36, 1] }}
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: reduce ? 0 : 0.2, ease: [0.22, 1, 0.36, 1] }}
+            className="overflow-hidden"
           >
-            <div className="mt-1 space-y-2 rounded-xl border border-border bg-surface2/60 px-3 py-2.5 text-[13px] leading-relaxed text-fg2">
+            <div className="mt-1.5 space-y-2 rounded-xl border border-border bg-surface2/60 px-3 py-2.5 text-[13px] leading-relaxed text-fg2">
               {message.phase_detail ? (
                 <p className="font-mono text-xs text-mutedfg">{message.phase_detail}</p>
               ) : null}

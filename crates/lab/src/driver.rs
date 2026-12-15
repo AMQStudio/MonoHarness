@@ -754,16 +754,14 @@ pub fn run_ablation_compare_scenarios(
             })
             .collect();
         for &seed in seeds {
-            let out_a =
-                run_scenario(MemStore::new(), config_a.clone(), scenario, seed)?;
+            let out_a = run_scenario(MemStore::new(), config_a.clone(), scenario, seed)?;
             if let Some(dir) = out_dir {
                 let path = dir.join(format!("{safe_id}__side_a__seed-{seed}.postcard"));
                 fs::write(path, out_a.run_record.encode_postcard()?)?;
             }
             metrics_a.push(out_a.run_record.metrics);
 
-            let out_b =
-                run_scenario(MemStore::new(), config_b.clone(), scenario, seed)?;
+            let out_b = run_scenario(MemStore::new(), config_b.clone(), scenario, seed)?;
             if let Some(dir) = out_dir {
                 let path = dir.join(format!("{safe_id}__side_b__seed-{seed}.postcard"));
                 fs::write(path, out_b.run_record.encode_postcard()?)?;

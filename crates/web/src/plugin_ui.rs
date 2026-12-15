@@ -193,8 +193,8 @@ pub fn plugin_candidate_dirs(state: &AppState, plugin_id: &str) -> Vec<PathBuf> 
     dirs
 }
 
-/// Resolves declared manifest metadata (`display_name`, `icon`) for `plugin_id`
-/// across the state's configured plugin roots.
+/// Resolves declared manifest metadata (`display_name`, `icon`, `icon_svg`,
+/// `assistant_scope`, `config_schema`) for `plugin_id` across the state's configured plugin roots.
 #[must_use]
 pub fn resolve_plugin_manifest_in_state(
     state: &AppState,
@@ -203,6 +203,31 @@ pub fn resolve_plugin_manifest_in_state(
     plugin_candidate_dirs(state, plugin_id)
         .into_iter()
         .find_map(|dir| load_plugin_manifest(&dir))
+}
+
+/// Resolves merged [`monoharness_gateway::PluginVisualMetadata`] for `plugin_id`
+/// using live `body/discover` `_meta` plus `state.plugin_roots` manifests.
+#[must_use]
+pub fn resolve_plugin_visual_in_state(
+    state: &AppState,
+    plugin_id: &str,
+) -> monoharness_gateway::PluginVisualMetadata {
+    let extra_dirs = plugin_candidate_dirs(state, plugin_id);
+    let mut merged = state.owner.plugin_visual_metadata(plugin_id, &extra_dirs);
+    if let Some(manifest) = resolve_plugin_manifest_in_state(state, plugin_id) {
+        if merged.icon_svg.is_none() {
+            merged.icon_svg = manifest.icon_svg;
+        }
+        if merged.assistant_scope == monoharness_gateway::AssistantScope::AllAssistants
+            && manifest.assistant_scope != monoharness_gateway::AssistantScope::AllAssistants
+        {
+            merged.assistant_scope = manifest.assistant_scope;
+        }
+        if merged.config_schema.is_empty() && !manifest.config_schema.is_empty() {
+            merged.config_schema = manifest.config_schema;
+        }
+    }
+    merged
 }
 
 /// Resolves the validated canonical icon file for `plugin_id` across the
@@ -420,6 +445,23 @@ pub async fn plugin_icon_handler(
             return err_json(StatusCode::FORBIDDEN, "plugin_icon_traversal_rejected");
         }
         PluginIconResolution::NotFound => {
+            let visual = resolve_plugin_visual_in_state(&state, &plugin_id);
+            if let Some(svg) = visual.icon_svg
+                && monoharness_gateway::validate_icon_svg(&svg).is_ok()
+            {
+                let bytes = svg.into_bytes();
+                return Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "image/svg+xml")
+                    .header("x-content-type-options", "nosniff")
+                    .header(
+                        header::CONTENT_SECURITY_POLICY,
+                        "default-src 'none'; sandbox",
+                    )
+                    .header(header::CONTENT_LENGTH, bytes.len().to_string())
+                    .body(axum::body::Body::from(Bytes::from(bytes)))
+                    .unwrap_or_else(|_| err_json(StatusCode::INTERNAL_SERVER_ERROR, "internal"));
+            }
             return err_json(StatusCode::NOT_FOUND, "plugin_icon_not_found");
         }
     };

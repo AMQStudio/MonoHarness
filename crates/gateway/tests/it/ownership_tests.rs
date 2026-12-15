@@ -64,6 +64,8 @@ fn plugin(id: &str, deps: &[&str], args: &[&str]) -> PluginConfig {
         dependencies: deps.iter().map(|s| (*s).to_owned()).collect(),
         optional_dependencies: Vec::new(),
         sandbox: false,
+        managed: false,
+        runtime_managed_lifecycle: false,
     }
 }
 
@@ -1354,6 +1356,8 @@ async fn secret_named_by_arguments_gates_start_without_a_status_command() {
         dependencies: Vec::new(),
         optional_dependencies: Vec::new(),
         sandbox: false,
+        managed: false,
+        runtime_managed_lifecycle: false,
     };
     let sup = supervisor(
         &booted.handle,

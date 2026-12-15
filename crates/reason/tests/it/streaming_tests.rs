@@ -15,7 +15,13 @@ use crate::fake_http::{FakeServer, Reply};
 const OUTPUT: &str = r#"{"protocol_version":{"major":1,"minor":0},"acts":[]}"#;
 
 fn request() -> ModelRequest {
-    ModelRequest::text(EventId::new(7), ModelPurpose::Reason, "test-model", "sys", "hello")
+    ModelRequest::text(
+        EventId::new(7),
+        ModelPurpose::Reason,
+        "test-model",
+        "sys",
+        "hello",
+    )
 }
 
 fn sse(events: &[String]) -> Reply {
@@ -26,7 +32,8 @@ fn sse(events: &[String]) -> Reply {
         body.push_str("\n\n");
     }
     let mut r = Reply::json(200, &body);
-    r.headers.push(("Content-Type".to_owned(), "text/event-stream".to_owned()));
+    r.headers
+        .push(("Content-Type".to_owned(), "text/event-stream".to_owned()));
     r
 }
 
@@ -87,9 +94,11 @@ fn messages_server() -> FakeServer {
 #[test]
 fn openai_chat_streamed_call_equals_blocking_call() {
     let srv = chat_server();
-    let provider =
-        OpenAiModelProvider::new(OpenAiModelConfig::new(format!("{}/v1/chat/completions", srv.url()), None))
-            .expect("provider");
+    let provider = OpenAiModelProvider::new(OpenAiModelConfig::new(
+        format!("{}/v1/chat/completions", srv.url()),
+        None,
+    ))
+    .expect("provider");
     let blocking = provider.invoke(&request()).expect("blocking");
     let mut seen = String::new();
     let streamed = provider
@@ -99,14 +108,20 @@ fn openai_chat_streamed_call_equals_blocking_call() {
     assert_eq!(seen, OUTPUT, "deltas concatenate to the model output");
     assert_eq!(streamed.raw_text, blocking.raw_text);
     assert_eq!(streamed.output, blocking.output);
-    assert_eq!(streamed.record.usage, blocking.record.usage, "usage recorded as before");
+    assert_eq!(
+        streamed.record.usage, blocking.record.usage,
+        "usage recorded as before"
+    );
     assert_eq!(streamed.record.usage.expect("usage").total_tokens, 10);
 
     let reqs = srv.captured();
     assert_eq!(reqs.len(), 2);
     let b0: Value = serde_json::from_str(&reqs[0].body).unwrap();
     let b1: Value = serde_json::from_str(&reqs[1].body).unwrap();
-    assert!(b0.get("stream").is_none(), "blocking request carries no stream flag");
+    assert!(
+        b0.get("stream").is_none(),
+        "blocking request carries no stream flag"
+    );
     assert_eq!(b1["stream"], json!(true));
     assert_eq!(b1["stream_options"]["include_usage"], json!(true));
 }
@@ -114,9 +129,11 @@ fn openai_chat_streamed_call_equals_blocking_call() {
 #[test]
 fn messages_streamed_call_equals_blocking_call() {
     let srv = messages_server();
-    let provider =
-        MessagesModelProvider::new(MessagesModelConfig::new(format!("{}/v1/messages", srv.url()), None))
-            .expect("provider");
+    let provider = MessagesModelProvider::new(MessagesModelConfig::new(
+        format!("{}/v1/messages", srv.url()),
+        None,
+    ))
+    .expect("provider");
     let blocking = provider.invoke(&request()).expect("blocking");
     let mut seen = String::new();
     let streamed = provider
@@ -139,7 +156,9 @@ fn default_invoke_streaming_falls_back_to_blocking() {
     use monoharness_reason::{ScriptedModelProvider, ScriptedReply};
     let p = ScriptedModelProvider::from_replies([ScriptedReply::text(OUTPUT)]);
     let mut n = 0usize;
-    let out = p.invoke_streaming(&request(), &mut |_| n += 1).expect("call");
+    let out = p
+        .invoke_streaming(&request(), &mut |_| n += 1)
+        .expect("call");
     assert_eq!(out.raw_text, OUTPUT);
     assert!(n > 0, "the scripted provider streams its text in chunks");
     assert_eq!(p.streamed_calls(), 1);
@@ -156,11 +175,15 @@ fn a_server_that_ignores_stream_true_is_read_as_a_plain_body() {
             .to_string(),
         )
     });
-    let provider =
-        OpenAiModelProvider::new(OpenAiModelConfig::new(format!("{}/v1/chat/completions", srv.url()), None))
-            .expect("provider");
+    let provider = OpenAiModelProvider::new(OpenAiModelConfig::new(
+        format!("{}/v1/chat/completions", srv.url()),
+        None,
+    ))
+    .expect("provider");
     let mut seen = String::new();
-    let out = provider.invoke_streaming(&request(), &mut |t| seen.push_str(t)).expect("call");
+    let out = provider
+        .invoke_streaming(&request(), &mut |t| seen.push_str(t))
+        .expect("call");
     assert_eq!(out.raw_text, OUTPUT);
     assert!(seen.is_empty(), "no deltas without an event stream");
     assert_eq!(out.record.usage.expect("usage").total_tokens, 10);

@@ -1016,7 +1016,10 @@ fn approval_manager_restart_replay_and_partitioned_untrusted_flood_protection() 
         valve.approval_manager().untrusted_prompts_in_last_hour(now),
         MAX_UNTRUSTED_PROMPTS_PER_HOUR
     );
-    assert_eq!(valve.approval_manager().untrusted_flood_rejections_total(), 1);
+    assert_eq!(
+        valve.approval_manager().untrusted_flood_rejections_total(),
+        1
+    );
 
     // 2. Trusted owner-originated R2 action MUST still be admitted into reserved trusted slots!
     const { assert!(MIN_TRUSTED_SLOTS_PER_HOUR >= 2) };
@@ -1236,10 +1239,7 @@ fn self_guide_structural_provenance_and_verify_before_abstain() {
     let mut plan = ContextPlan {
         trigger_event_id: Some(EventId::new(5)),
         place: Some(PlaceId::new("room:main")),
-        visible_scope: Some(VisibleScope::new(
-            vis_aud,
-            Some(PlaceId::new("room:main")),
-        )),
+        visible_scope: Some(VisibleScope::new(vis_aud, Some(PlaceId::new("room:main")))),
         ..Default::default()
     };
     let trusted_seg = ContextSegment {
@@ -1306,9 +1306,7 @@ fn self_guide_structural_provenance_and_verify_before_abstain() {
 
 #[test]
 fn peer_loop_brake_derived_from_event_log_trips_on_flat_room_and_resets_on_human_turn() {
-    use monoharness_core::{
-        Core, CoreConfig, EventKind, Input, MemStore, NoopDoors, Store,
-    };
+    use monoharness_core::{Core, CoreConfig, EventKind, Input, MemStore, NoopDoors, Store};
     use monoharness_protocol::{ActorFacts, CURRENT_PROTOCOL_VERSION};
 
     let mut core = Core::open(MemStore::new(), CoreConfig::default()).expect("open core");
@@ -1317,7 +1315,12 @@ fn peer_loop_brake_derived_from_event_log_trips_on_flat_room_and_resets_on_human
     let bot_b = ActorId::new("bot_b");
     let human = ActorId::new("person:alice");
     let place = PlaceId::new("room:flat");
-    let aud = Audience::new([bot_a.clone(), bot_b.clone(), human.clone(), ActorId::new("soul")]);
+    let aud = Audience::new([
+        bot_a.clone(),
+        bot_b.clone(),
+        human.clone(),
+        ActorId::new("soul"),
+    ]);
 
     for (bot, ts) in [(&bot_a, 100), (&bot_b, 200)] {
         core.step(
@@ -1360,8 +1363,12 @@ fn peer_loop_brake_derived_from_event_log_trips_on_flat_room_and_resets_on_human
             OpaquePayload::from_bytes(b"bot ping".as_slice()),
         );
         p.reply_to = None;
-        core.step(Input::Percept(Box::new(p)), t_ms(1_000 + (idx as u64) * 100), &mut noop)
-            .expect("bot percept");
+        core.step(
+            Input::Percept(Box::new(p)),
+            t_ms(1_000 + (idx as u64) * 100),
+            &mut noop,
+        )
+        .expect("bot percept");
     }
 
     let events = core.store().read_in_order(None, 500).expect("read events");
@@ -1377,9 +1384,13 @@ fn peer_loop_brake_derived_from_event_log_trips_on_flat_room_and_resets_on_human
     assert!(snap.automated_actors.contains(&bot_a));
     assert!(snap.automated_actors.contains(&bot_b));
     assert!(!snap.automated_actors.contains(&human));
-    assert_eq!(snap.consecutive_automated_turns_by_place.get(&place), Some(&4));
+    assert_eq!(
+        snap.consecutive_automated_turns_by_place.get(&place),
+        Some(&4)
+    );
 
-    let mut valve = Valve::with_default_policies(ValveConfig::default(), snap.clone()).expect("valve");
+    let mut valve =
+        Valve::with_default_policies(ValveConfig::default(), snap.clone()).expect("valve");
     // 5th automated peer percept in flat room must trip PeerLoopBrake at Inbound door.
     let mut blocked_bot_percept = Percept::minimal(
         bot_a.clone(),
@@ -1434,13 +1445,24 @@ fn peer_loop_brake_derived_from_event_log_trips_on_flat_room_and_resets_on_human
         OpaquePayload::from_bytes(b"human stepping in".as_slice()),
     );
     assert_eq!(valve.inbound(&mut human_percept), DoorDecision::Allow);
-    core.step(Input::Percept(Box::new(human_percept)), t_ms(2_100), &mut noop)
-        .expect("human percept");
+    core.step(
+        Input::Percept(Box::new(human_percept)),
+        t_ms(2_100),
+        &mut noop,
+    )
+    .expect("human percept");
 
     let events_after_human = core.store().read_in_order(None, 500).expect("read events");
-    assert!(events_after_human.iter().any(|e| e.kind == EventKind::Percept && e.actor == human));
+    assert!(
+        events_after_human
+            .iter()
+            .any(|e| e.kind == EventKind::Percept && e.actor == human)
+    );
     snap.replay_peer_loop_from_events(&events_after_human, &ActorId::new("soul"));
-    assert_eq!(snap.consecutive_automated_turns_by_place.get(&place), Some(&0));
+    assert_eq!(
+        snap.consecutive_automated_turns_by_place.get(&place),
+        Some(&0)
+    );
 
     valve.update_snapshot(snap);
     assert_eq!(valve.inbound(&mut blocked_bot_percept), DoorDecision::Allow);

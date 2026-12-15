@@ -23,7 +23,9 @@ fn serve(n: usize, reply: &'static str) -> (String, Seen) {
     let seen_bg = Arc::clone(&seen);
     thread::spawn(move || {
         for _ in 0..n {
-            let Ok((mut stream, _)) = listener.accept() else { return };
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
             let mut reader = BufReader::new(stream.try_clone().expect("clone"));
             let mut line = String::new();
             reader.read_line(&mut line).expect("line");
@@ -86,7 +88,9 @@ fn legacy_openai_compatible_kind_has_no_runtime_provider() {
         model_api_key: Some(SecretString::new("legacy-key")),
         ..ProviderSecrets::default()
     };
-    let err = build_provider_from_config(&c, &secrets).err().expect("no legacy provider");
+    let err = build_provider_from_config(&c, &secrets)
+        .err()
+        .expect("no legacy provider");
     assert!(err.to_string().contains("/provider"), "{err}");
 }
 
@@ -97,7 +101,10 @@ fn catalog_id_config_parses_with_base_url_option_and_rejects_unknown() {
     );
     assert_eq!(c.model.provider, ModelProviderKind::OpenAiCompatible);
     assert_eq!(c.model.catalog_provider.as_deref(), Some("groq"));
-    assert_eq!(c.model.provider_base_url.as_deref(), Some("http://127.0.0.1:1/v1"));
+    assert_eq!(
+        c.model.provider_base_url.as_deref(),
+        Some("http://127.0.0.1:1/v1")
+    );
 
     let err = parse_config_str(
         "version = 1\n[model]\nprovider = \"no-such-provider\"\n",
@@ -122,7 +129,11 @@ fn keyless_catalog_provider_sends_no_authorization_and_honours_base_url() {
     let provider = build_provider_from_config(&c, &secrets).expect("provider");
     invoke(provider.as_ref());
     let seen = seen.lock().unwrap();
-    assert!(seen[0].0.starts_with("POST /v1/chat/completions"), "{}", seen[0].0);
+    assert!(
+        seen[0].0.starts_with("POST /v1/chat/completions"),
+        "{}",
+        seen[0].0
+    );
     assert_eq!(header(&seen[0].1, "authorization"), None);
     assert!(!seen[0].2.contains("should-not-be-sent"));
 }
@@ -141,7 +152,10 @@ fn catalog_provider_uses_per_provider_key_from_secrets_toml() {
     let provider = build_provider_from_config(&c, &secrets).expect("provider");
     invoke(provider.as_ref());
     let seen = seen.lock().unwrap();
-    assert_eq!(header(&seen[0].1, "authorization"), Some("Bearer per-provider"));
+    assert_eq!(
+        header(&seen[0].1, "authorization"),
+        Some("Bearer per-provider")
+    );
     assert!(!format!("{secrets:?}").contains("per-provider"));
 }
 
@@ -180,7 +194,11 @@ fn named_custom_provider_uses_its_own_base_url_and_only_its_own_key() {
     let provider = build_provider_from_config(&c, &secrets).expect("provider");
     invoke(provider.as_ref());
     let seen = seen.lock().unwrap();
-    assert!(seen[0].0.starts_with("POST /v1/chat/completions"), "{}", seen[0].0);
+    assert!(
+        seen[0].0.starts_with("POST /v1/chat/completions"),
+        "{}",
+        seen[0].0
+    );
     assert_eq!(header(&seen[0].1, "authorization"), Some("Bearer gw-key"));
     assert!(!seen[0].2.contains("groq-key"));
 }
@@ -202,19 +220,33 @@ fn legacy_opencode_go_config_is_migrated_once_with_backups() {
     let dir = tempfile::tempdir().expect("tmp");
     let cfg_path = dir.path().join("monoharness.toml");
     let sec_path = dir.path().join("secrets.toml");
-    let cfg_text = "version = 1\n[model]\nprovider = \"openai_compatible\"\nmodel = \"deepseek-v4.1-flash\"\n";
+    let cfg_text =
+        "version = 1\n[model]\nprovider = \"openai_compatible\"\nmodel = \"deepseek-v4.1-flash\"\n";
     let sec_text = "model_endpoint = \"https://opencode.ai/inference/go/openai/v1/chat/completions\"\nmodel_api_key = \"oc_sk_test_key\"\n";
     std::fs::write(&cfg_path, cfg_text).unwrap();
     std::fs::write(&sec_path, sec_text).unwrap();
 
-    let env = monoharness_gateway::load_or_init_gateway_env(Some(&cfg_path), |_| None).expect("load");
-    assert_eq!(env.config.model.catalog_provider.as_deref(), Some("opencode-go"));
+    let env =
+        monoharness_gateway::load_or_init_gateway_env(Some(&cfg_path), |_| None).expect("load");
+    assert_eq!(
+        env.config.model.catalog_provider.as_deref(),
+        Some("opencode-go")
+    );
     assert_eq!(env.config.model.model, "deepseek-v4.1-flash");
     let sec_after = std::fs::read_to_string(&sec_path).unwrap();
-    assert!(!sec_after.contains("model_endpoint") && !sec_after.contains("model_api_key"), "{sec_after}");
+    assert!(
+        !sec_after.contains("model_endpoint") && !sec_after.contains("model_api_key"),
+        "{sec_after}"
+    );
     assert!(sec_after.contains("[providers.opencode-go]") && sec_after.contains("oc_sk_test_key"));
-    assert_eq!(std::fs::read_to_string(dir.path().join("monoharness.toml.bak")).unwrap(), cfg_text);
-    assert_eq!(std::fs::read_to_string(dir.path().join("secrets.toml.bak")).unwrap(), sec_text);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("monoharness.toml.bak")).unwrap(),
+        cfg_text
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("secrets.toml.bak")).unwrap(),
+        sec_text
+    );
     let entry = monoharness_reason::model::catalog::find("opencode-go").unwrap();
     assert_eq!(
         entry.chat_endpoint(None),
@@ -237,19 +269,36 @@ fn unknown_legacy_endpoint_becomes_a_host_named_custom_provider() {
     let dir = tempfile::tempdir().expect("tmp");
     let cfg_path = dir.path().join("monoharness.toml");
     let sec_path = dir.path().join("secrets.toml");
-    std::fs::write(&cfg_path, "version = 1\n[model]\nprovider = \"openai_compatible\"\nmodel = \"m\"\n").unwrap();
+    std::fs::write(
+        &cfg_path,
+        "version = 1\n[model]\nprovider = \"openai_compatible\"\nmodel = \"m\"\n",
+    )
+    .unwrap();
     std::fs::write(
         &sec_path,
         "model_endpoint = \"https://gw.example.com/v1/chat/completions\"\nmodel_api_key = \"k-1\"\n",
     )
     .unwrap();
-    let env = monoharness_gateway::load_or_init_gateway_env(Some(&cfg_path), |_| None).expect("load");
-    assert_eq!(env.config.model.catalog_provider.as_deref(), Some("gw-example-com"));
+    let env =
+        monoharness_gateway::load_or_init_gateway_env(Some(&cfg_path), |_| None).expect("load");
+    assert_eq!(
+        env.config.model.catalog_provider.as_deref(),
+        Some("gw-example-com")
+    );
     assert_eq!(env.config.custom_providers.len(), 1);
-    assert_eq!(env.config.custom_providers[0].base_url, "https://gw.example.com/v1");
+    assert_eq!(
+        env.config.custom_providers[0].base_url,
+        "https://gw.example.com/v1"
+    );
     let entry = monoharness_reason::model::catalog::find("gw-example-com").unwrap();
-    assert_eq!(entry.chat_endpoint(None), "https://gw.example.com/v1/chat/completions");
-    assert_eq!(env.secrets.api_key_for(entry, |_| None).unwrap().expose(), "k-1");
+    assert_eq!(
+        entry.chat_endpoint(None),
+        "https://gw.example.com/v1/chat/completions"
+    );
+    assert_eq!(
+        env.secrets.api_key_for(entry, |_| None).unwrap().expose(),
+        "k-1"
+    );
 }
 
 #[test]
@@ -282,7 +331,9 @@ fn generate_content_dialect_catalog_and_custom_providers_use_native_wire() {
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 2);
     assert!(
-        seen[0].0.starts_with("POST /v1beta/models/m:generateContent"),
+        seen[0]
+            .0
+            .starts_with("POST /v1beta/models/m:generateContent"),
         "{}",
         seen[0].0
     );
@@ -291,7 +342,9 @@ fn generate_content_dialect_catalog_and_custom_providers_use_native_wire() {
     assert!(!seen[0].2.contains("\"store\""));
 
     assert!(
-        seen[1].0.starts_with("POST /v1beta/models/m:generateContent"),
+        seen[1]
+            .0
+            .starts_with("POST /v1beta/models/m:generateContent"),
         "{}",
         seen[1].0
     );

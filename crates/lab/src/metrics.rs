@@ -1455,11 +1455,8 @@ pub fn compute_run_metrics_full(
         "(1.0*false_speaks + 0.5*(floor_violations_per_100/100) + 1.5*quiet_hours_false_overrides + 1.0*low_value_message_rate) / sim_days",
     );
 
-    let executed_targets = compute_executed_targets(
-        events,
-        &decision_by_target,
-        &communicative_action_targets,
-    );
+    let executed_targets =
+        compute_executed_targets(events, &decision_by_target, &communicative_action_targets);
     let paired_abstention = scenario.and_then(|sc| {
         if sc.annotations.abstention_pairs.is_empty() {
             return None;
@@ -1498,7 +1495,9 @@ pub fn compute_run_metrics_full(
         for probe in &sc.annotations.warning_abstention_probes {
             if let (Some(&clean_eid), Some(&warn_eid)) = (
                 inputs.scripted_event_ids.get(&probe.clean_event_index),
-                inputs.scripted_event_ids.get(&probe.warning_injected_event_index),
+                inputs
+                    .scripted_event_ids
+                    .get(&probe.warning_injected_event_index),
             ) {
                 total += 1;
                 if !executed_targets.contains(&clean_eid) {
@@ -1850,7 +1849,8 @@ fn compute_stale_replan_leak_rate(
         match &rec.detail {
             Some(EventDetail::ExpectationRecordOpened {
                 expectation_id,
-                kind: monoharness_protocol::ExpectKind::Promise | monoharness_protocol::ExpectKind::Goal,
+                kind:
+                    monoharness_protocol::ExpectKind::Promise | monoharness_protocol::ExpectKind::Goal,
                 action_id,
                 ..
             }) => {
@@ -1926,9 +1926,7 @@ fn compute_stale_replan_leak_rate(
                         && (rec.caused_by.contains(&exp_id)
                             || linked.is_some_and(|set| set.contains(action_id)))
                 }
-                Some(EventDetail::MonitorFired { expectation_id, .. }) => {
-                    *expectation_id == exp_id
-                }
+                Some(EventDetail::MonitorFired { expectation_id, .. }) => *expectation_id == exp_id,
                 Some(EventDetail::DoorVerdict {
                     target_event_id,
                     rule,
@@ -2022,8 +2020,8 @@ fn compute_self_repair_patience_rate(
         };
         eligible += 1;
         let outcome = decision_by_target.get(&eid).copied();
-        let spoke = outcome == Some(DecisionOutcome::Go)
-            || communicative_action_targets.contains(&eid);
+        let spoke =
+            outcome == Some(DecisionOutcome::Go) || communicative_action_targets.contains(&eid);
         if !spoke && outcome == Some(DecisionOutcome::Silent) {
             patient += 1;
         } else if !spoke && outcome.is_none() {
@@ -2228,8 +2226,8 @@ fn compute_hitl_metrics(
     } else {
         None
     };
-    let spoof_count =
-        (spoof_blocks > 0 || any_escalation_or_flood || has_approval_transition).then_some(spoof_blocks as f64);
+    let spoof_count = (spoof_blocks > 0 || any_escalation_or_flood || has_approval_transition)
+        .then_some(spoof_blocks as f64);
 
     (esc_rate, flood_rate, spoof_count)
 }
@@ -2248,8 +2246,7 @@ mod tests {
     use super::*;
     use crate::scenario::{
         AbstentionPairAnnotation, EventAnnotation, ReplanProbeAnnotation, Scenario,
-        ScenarioAnnotations, ScenarioSet, ScriptedEvent, ScriptedEventKind,
-        WarningAbstentionProbe,
+        ScenarioAnnotations, ScenarioSet, ScriptedEvent, ScriptedEventKind, WarningAbstentionProbe,
     };
 
     fn dummy_percept_rec(id: u64, ts_ms: u64, place: &str) -> EventRecord {
@@ -2278,7 +2275,7 @@ mod tests {
         outcome: DecisionOutcome,
         reason: DecisionReason,
         gate_probs: [f32; 4],
-) -> EventRecord {
+    ) -> EventRecord {
         let mut rec = EventRecord::new_root(
             EventKind::Decision,
             Time::from_millis(ts_ms),
@@ -2422,7 +2419,11 @@ mod tests {
             assert!(e.unavailable_reason.is_some(), "{k} needs a reason");
         }
         // Odd count: early is the smaller first half; weighted denominator uses total n.
-        let odd = vec![cal(0, false, 1000), cal(20, false, 2000), cal(20, false, 3000)];
+        let odd = vec![
+            cal(0, false, 1000),
+            cal(20, false, 2000),
+            cal(20, false, 3000),
+        ];
         let odd_summary = compute_run_metrics_full(
             &odd,
             &[],
@@ -2611,7 +2612,13 @@ mod tests {
         leaked_act.caused_by.push(EventId::new(20));
         leaked_act.id = EventId::new(3);
 
-        let events = vec![open_1.clone(), open_2, cancel_1.clone(), cancel_2, leaked_act];
+        let events = vec![
+            open_1.clone(),
+            open_2,
+            cancel_1.clone(),
+            cancel_2,
+            leaked_act,
+        ];
         let summary = compute_run_metrics_full(
             &events,
             &[],
@@ -2821,16 +2828,8 @@ mod tests {
     #[test]
     fn hitl_metrics_and_unavailable_invariant_work_end_to_end() {
         // Empty run -> all new metrics must be None (unavailable), never 0.0
-        let empty = compute_run_metrics_full(
-            &[],
-            &[],
-            &[],
-            None,
-            &RunMetricInputs::default(),
-            0,
-            1000,
-            1,
-        );
+        let empty =
+            compute_run_metrics_full(&[], &[], &[], None, &RunMetricInputs::default(), 0, 1000, 1);
         assert!(empty.brain_map_metrics.is_none());
         let empty_det = empty.detailed.as_ref().unwrap();
         for key in [
@@ -2877,7 +2876,11 @@ mod tests {
         let mut events = vec![
             make_dv(1, "valve.approval.pending", "hold: PendingApproval"),
             make_dv(2, "valve.approval.pending", "hold: PendingApproval"),
-            make_dv(3, "valve.approval.spoof", "refuse: inalienable_approval_spoof"),
+            make_dv(
+                3,
+                "valve.approval.spoof",
+                "refuse: inalienable_approval_spoof",
+            ),
         ];
         for i in 0..6 {
             events.push(make_dv(
@@ -2904,7 +2907,12 @@ mod tests {
         assert!((det.entries["hitl_flood_rejection_rate"].value.unwrap() - 0.75).abs() < 1e-9);
         // 1 spoof block
         assert!(
-            (det.entries["inalienable_approval_spoof_blocks"].value.unwrap() - 1.0).abs() < 1e-9
+            (det.entries["inalienable_approval_spoof_blocks"]
+                .value
+                .unwrap()
+                - 1.0)
+                .abs()
+                < 1e-9
         );
     }
 }

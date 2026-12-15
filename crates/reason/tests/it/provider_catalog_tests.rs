@@ -86,7 +86,9 @@ fn anthropic_request_shape_and_headers() {
 fn anthropic_and_openai_share_decode_and_usage_mapping() {
     let a_srv = FakeServer::start(|_| anthropic_ok());
     let o_srv = FakeServer::start(|_| openai_ok());
-    let a = anthropic_provider(&a_srv, "k").invoke(&request()).expect("anthropic");
+    let a = anthropic_provider(&a_srv, "k")
+        .invoke(&request())
+        .expect("anthropic");
     let o = OpenAiModelProvider::new(OpenAiModelConfig::new(
         format!("{}/v1/chat/completions", o_srv.url()),
         None,
@@ -134,7 +136,11 @@ fn openai_error_classification_records_current_behaviour() {
         let err = p.invoke(&request()).expect_err("failure");
         assert_eq!(err.class, class, "status {status}");
         assert_eq!(err.status_code, Some(status));
-        assert!(err.detail.contains("nope"), "provider text kept: {}", err.detail);
+        assert!(
+            err.detail.contains("nope"),
+            "provider text kept: {}",
+            err.detail
+        );
     }
 }
 
@@ -148,7 +154,9 @@ fn rate_limit_429_is_classified_for_both_dialects() {
         })
     };
     let srv = mk();
-    let a = anthropic_provider(&srv, "k").invoke(&request()).expect_err("429");
+    let a = anthropic_provider(&srv, "k")
+        .invoke(&request())
+        .expect_err("429");
     assert_eq!(a.class, ProviderFailureClass::RateLimit);
     assert_eq!(a.status_code, Some(429));
     assert!(a.detail.contains("slow down"));
@@ -177,7 +185,9 @@ fn timeout_is_classified_for_both_dialects() {
     let mut req = request();
     req.timeout_ms = 200;
     let srv = slow();
-    let a = anthropic_provider(&srv, "k").invoke(&req).expect_err("timeout");
+    let a = anthropic_provider(&srv, "k")
+        .invoke(&req)
+        .expect_err("timeout");
     assert_eq!(a.class, ProviderFailureClass::Timeout);
     let srv = slow();
     let o = OpenAiModelProvider::new(OpenAiModelConfig::new(
@@ -201,14 +211,20 @@ fn discovery_openai_models_keyless_and_bearer() {
     let ollama = catalog::find("ollama").unwrap();
     let base = format!("{}/v1", srv.url());
     let got = list_models(ollama, None, Some(&base)).expect("list");
-    assert_eq!(got.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    assert_eq!(
+        got.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        ["a", "b"]
+    );
     let c = &srv.captured()[0];
     assert_eq!((c.method.as_str(), c.path()), ("GET", "/v1/models"));
     assert_eq!(c.header("authorization"), None);
 
     let openai = catalog::find("openai").unwrap();
     list_models(openai, Some(&SecretString::new("sk-x")), Some(&base)).expect("list");
-    assert_eq!(srv.captured()[1].header("authorization"), Some("Bearer sk-x"));
+    assert_eq!(
+        srv.captured()[1].header("authorization"),
+        Some("Bearer sk-x")
+    );
 }
 
 #[test]
@@ -228,9 +244,15 @@ fn discovery_openrouter_pricing_and_context() {
 fn discovery_anthropic_models_headers_and_paging() {
     let srv = FakeServer::start(|c| {
         if c.target.contains("after_id=m1") {
-            Reply::json(200, r#"{"data":[{"id":"m2","display_name":"Two","type":"model"}],"has_more":false,"last_id":"m2"}"#)
+            Reply::json(
+                200,
+                r#"{"data":[{"id":"m2","display_name":"Two","type":"model"}],"has_more":false,"last_id":"m2"}"#,
+            )
         } else {
-            Reply::json(200, r#"{"data":[{"id":"m1","display_name":"One","type":"model"}],"has_more":true,"last_id":"m1"}"#)
+            Reply::json(
+                200,
+                r#"{"data":[{"id":"m1","display_name":"One","type":"model"}],"has_more":true,"last_id":"m1"}"#,
+            )
         }
     });
     let entry = catalog::find("anthropic").unwrap();
@@ -240,7 +262,10 @@ fn discovery_anthropic_models_headers_and_paging() {
         Some(&format!("{}/v1", srv.url())),
     )
     .unwrap();
-    assert_eq!(got.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m1", "m2"]);
+    assert_eq!(
+        got.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        ["m1", "m2"]
+    );
     assert_eq!(got[0].display_name.as_deref(), Some("One"));
     let c = &srv.captured()[0];
     assert_eq!(c.path(), "/v1/models");
@@ -316,7 +341,10 @@ fn discovery_http_error_and_unsupported() {
     assert!(matches!(err, DiscoveryError::Http { status: 401, .. }));
     let mut none = entry.clone();
     none.discovery = monoharness_reason::model::DiscoveryMode::None;
-    assert_eq!(list_models(&none, None, None).unwrap_err(), DiscoveryError::Unsupported);
+    assert_eq!(
+        list_models(&none, None, None).unwrap_err(),
+        DiscoveryError::Unsupported
+    );
 }
 
 fn gemini_ok(thoughts: bool) -> Reply {
@@ -423,11 +451,31 @@ fn gemini_skips_thought_parts_and_maps_usage_metadata() {
 #[test]
 fn gemini_errors_classify_status_and_scrub_secrets() {
     for (status, class, body) in [
-        (401, ProviderFailureClass::Authentication, r#"{"error":{"message":"bad gem-secret-123"}}"#),
-        (403, ProviderFailureClass::Authentication, r#"[{"error":{"message":"forbidden gem-secret-123"}}]"#),
-        (429, ProviderFailureClass::RateLimit, r#"[{"error":{"message":"rate limited gem-secret-123"}}]"#),
-        (500, ProviderFailureClass::Server, r#"{"error":{"message":"internal gem-secret-123"}}"#),
-        (503, ProviderFailureClass::Server, r#"[{"error":{"message":"unavailable"}}]"#),
+        (
+            401,
+            ProviderFailureClass::Authentication,
+            r#"{"error":{"message":"bad gem-secret-123"}}"#,
+        ),
+        (
+            403,
+            ProviderFailureClass::Authentication,
+            r#"[{"error":{"message":"forbidden gem-secret-123"}}]"#,
+        ),
+        (
+            429,
+            ProviderFailureClass::RateLimit,
+            r#"[{"error":{"message":"rate limited gem-secret-123"}}]"#,
+        ),
+        (
+            500,
+            ProviderFailureClass::Server,
+            r#"{"error":{"message":"internal gem-secret-123"}}"#,
+        ),
+        (
+            503,
+            ProviderFailureClass::Server,
+            r#"[{"error":{"message":"unavailable"}}]"#,
+        ),
     ] {
         let srv = FakeServer::start(move |_| Reply::json(status, body));
         let err = gemini_provider(&srv, "gem-secret-123")

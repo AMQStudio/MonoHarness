@@ -57,3 +57,10 @@ checksums with `-32005 ERR_HASH_MISMATCH`.
 #### Scenario: Corrupted out-of-band blob upload fails checksum verification
 - **WHEN** `blob/put` receives payload bytes whose SHA-256 digest fails verification
 - **THEN** Waist 2 fails the transfer with `-32005 ERR_HASH_MISMATCH` before referencing the blob in any percept
+
+### Requirement: Plugin visual metadata in `body/discover` (`_meta`) and icon endpoint
+`monoharness-protocol` (`PluginVisualMetadata`, `AssistantScope`, `PluginConfigField`) SHALL allow plugins to emit `icon_svg`, `assistant_scope` (`all_assistants` | `per_assistant`), and `config_schema` inside `body/discover._meta` (with `#[serde(default)]` backward compatibility for `schema: 1` manifests), surfaced alongside `plugin-metadata.json` in `GET /api/plugins`, `GET /api/marketplace`, and `GET /api/plugins/{id}/icon` (`image/svg+xml`).
+
+#### Scenario: Plugin emits visual metadata in `body/discover`
+- **WHEN** a Waist-2 plugin returns `icon_svg`, `assistant_scope`, and `config_schema` in `body/discover._meta`
+- **THEN** Gateway validates `icon_svg` against active-content XSS rules and serves it via `GET /api/plugins/{id}/icon` and `GET /api/plugins` without breaking `schema: 1` bodies

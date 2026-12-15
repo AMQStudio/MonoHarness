@@ -88,4 +88,25 @@ Gateway SHALL manage surface-agnostic `InteractionSession` records supporting 5 
 
 #### Scenario: SecretInput card saves secret directly to secrets.toml without exposing bytes to LLM
 - **WHEN** the agent invokes `system.interaction_request` (or `system.plugin_manage` `setup`) producing a `SecretInput` interaction and the owner submits a secret via `interactions.submit`
-- **THEN** Gateway writes the secret to `secrets.toml` (`0600`), marks the interaction completed with a redacted summary, and never stores or returns the plaintext secret in `interactions.list` or receipts.
+- **THEN** Gateway writes the secret to `secrets.toml` (`0600`), marks the interaction completed with a redacted summary, and never stores or returns the plaintext secret in `interactions.list` or receipts
+
+### Requirement: Owner-chat concierge binding and App Mono self-awareness context
+Built-in concierge capabilities SHALL be disclosed on all authenticated owner places (including `web:*` App Mono chats). Reasoning context SHALL identify the active chat surface as `"App Mono"` (never `"WebUI"`) and include `available_catalog_plugins`, `local_time`, proactive self-management guidance, and `subscription_policy=strictly_read_only`.
+
+#### Scenario: App Mono owner chat receives concierge capabilities and surface context
+- **WHEN** an owner sends a message from a `web:*` place
+- **THEN** concierge capabilities are disclosed to the turn and the system prompt frames the active surface as `"App Mono"`
+
+### Requirement: Catalog, soul, and IANA-timezone schedule concierge tools
+Gateway SHALL expose `system.plugin_catalog` (read-only catalog with `assistant_scope`/`managed`), `system.soul_manage` (`list|create|update|delete` with `instructions` and IANA `timezone`), and `system.schedule_manage` (`list|create|pause|resume|delete` in `schedules.json` run by `run_schedule_pump`, evaluating cron via `LocalCronMapper`/`jiff::tz::TimeZone` with UTC fallback; `monoharness-core` stays `jiff`-free). Soul and schedule mutations SHALL hold for approval.
+
+#### Scenario: Owner creates a soul and an Asia/Jakarta cron schedule via concierge
+- **WHEN** an owner invokes `system.plugin_catalog`, creates a soul via `system.soul_manage`, and creates an `Asia/Jakarta` cron job via `system.schedule_manage`
+- **THEN** catalog reads directly, soul/schedule mutations hold for Owner Approval, and cron triggers evaluate in `Asia/Jakarta`
+
+### Requirement: Strictly read-only `system.subscription_info` safety rule
+Gateway SHALL expose `system.subscription_info` as a strictly read-only capability summarizing current plan, token usage, daily budget, and model setup while directing users to Account / Usage in App Mono for billing or plan changes. Gateway SHALL expose zero billing or subscription mutation tools.
+
+#### Scenario: Subscription queries remain strictly read-only
+- **WHEN** an owner asks about their plan, quota, or subscription changes
+- **THEN** `system.subscription_info` returns read-only usage/budget context and directs the user to Account / Usage in App Mono without mutating billing state

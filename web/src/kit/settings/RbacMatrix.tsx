@@ -127,7 +127,7 @@ export function RbacMatrix() {
                   <td className="px-3 py-2 text-xs text-fg">
                     {plugin && pluginLabel ? (
                       <div className="flex items-center gap-2">
-                        <PluginIcon id={plugin.id} name={plugin.name} displayName={plugin.display_name} iconUrl={plugin.icon_url} size={18} />
+                        <PluginIcon id={plugin.id} name={plugin.name} displayName={plugin.display_name} iconUrl={plugin.icon_url} iconSvg={plugin.icon_svg} size={18} />
                         <span className="font-medium text-fg">{pluginLabel}</span>
                         {pluginLabel.toLowerCase() !== plugin.id.toLowerCase() ? (
                           <span className="font-mono text-[11px] text-mutedfg">{plugin.id}</span>

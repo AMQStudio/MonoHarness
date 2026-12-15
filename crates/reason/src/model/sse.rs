@@ -147,7 +147,8 @@ impl<'a, 'b> ChatStreamFolder<'a, 'b> {
                     // Reasoning-capable streams may carry deltas in
                     // `reasoning_details[]` entries; forward plaintext text
                     // entries only (encrypted entries have no `text`).
-                    if let Some(details) = delta.get("reasoning_details").and_then(Value::as_array) {
+                    if let Some(details) = delta.get("reasoning_details").and_then(Value::as_array)
+                    {
                         for entry in details {
                             if let Some(t) = entry.get("text").and_then(Value::as_str)
                                 && !t.is_empty()
@@ -246,8 +247,7 @@ impl<'a, 'b> MessagesStreamFolder<'a, 'b> {
                     self.text.push_str(t);
                     self.emitted = true;
                     (self.on_text)(t);
-                } else if v.pointer("/delta/type").and_then(Value::as_str)
-                    == Some("thinking_delta")
+                } else if v.pointer("/delta/type").and_then(Value::as_str) == Some("thinking_delta")
                     && let Some(t) = v.pointer("/delta/thinking").and_then(Value::as_str)
                     && !t.is_empty()
                     && let Some(sink) = self.on_reasoning.as_deref_mut()
@@ -551,9 +551,9 @@ mod tests {
         assert!(f.feed(
             r#"{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"deep "}}"#
         ));
-        assert!(f.feed(
-            r#"{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi"}}"#
-        ));
+        assert!(
+            f.feed(r#"{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi"}}"#)
+        );
         let env = f.finish().envelope;
         assert_eq!(env["content"][0]["text"], "Hi");
         assert_eq!(seen, "Hi");

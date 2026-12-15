@@ -633,9 +633,21 @@ mod tests {
             ..JudgeExecutionConfig::default()
         };
         let st_meta = vec![
-            ("set_1".to_owned(), "belief0_dist".to_owned(), "conv_1".to_owned()),
-            ("set_1".to_owned(), "belief1_dist".to_owned(), "conv_1".to_owned()),
-            ("set_2".to_owned(), "belief0_dist".to_owned(), "conv_2".to_owned()),
+            (
+                "set_1".to_owned(),
+                "belief0_dist".to_owned(),
+                "conv_1".to_owned(),
+            ),
+            (
+                "set_1".to_owned(),
+                "belief1_dist".to_owned(),
+                "conv_1".to_owned(),
+            ),
+            (
+                "set_2".to_owned(),
+                "belief0_dist".to_owned(),
+                "conv_2".to_owned(),
+            ),
         ];
         let val = serde_json::json!({
             "results": [
@@ -654,7 +666,10 @@ mod tests {
         assert_eq!(guard.outcomes[0].item_id, "set_1");
         assert_eq!(guard.outcomes[0].probe_id, "belief0_dist");
         assert_eq!(guard.outcomes[0].cluster_id, "conv_1");
-        assert_eq!(guard.outcomes[0].category.as_deref(), Some("BeliefQ[Dist.]"));
+        assert_eq!(
+            guard.outcomes[0].category.as_deref(),
+            Some("BeliefQ[Dist.]")
+        );
         assert_eq!(guard.outcomes[0].metric_name, "fantom_all_star");
         assert_eq!(guard.outcomes[0].score, Some(1.0));
         assert_eq!(guard.outcomes[0].passed, Some(true));

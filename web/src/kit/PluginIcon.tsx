@@ -52,38 +52,65 @@ export interface PluginIconProps {
   name?: string;
   displayName?: string;
   iconUrl?: string;
+  iconSvg?: string;
   size?: number;
   className?: string;
 }
 
 /**
- * Renders a plugin's custom logo (`<img src={iconUrl} />` with `onError`
- * fallback) or a crisp rounded monogram/puzzle badge when absent or failed.
+ * Sanitizes an inline `<svg>...</svg>` string into a safe `image/svg+xml`
+ * data URI, rejecting scripts, event handlers, foreignObject, and unsafe URIs.
+ */
+export function sanitizeSvgToDataUri(rawSvg?: string): string | null {
+  if (!rawSvg) return null;
+  const trimmed = rawSvg.trim();
+  if (!trimmed || trimmed.length > 16384) return null;
+  if (!/^<svg[\s>]/i.test(trimmed) || !/<\/svg>\s*$/i.test(trimmed)) return null;
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.includes("<script") ||
+    lower.includes("<foreignobject") ||
+    lower.includes("javascript:") ||
+    lower.includes("data:text/html") ||
+    /\son[a-z]+\s*=/.test(lower)
+  ) {
+    return null;
+  }
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(trimmed)}`;
+}
+
+/**
+ * Renders a plugin's custom logo (inline sanitized `iconSvg`, or `<img src={iconUrl} />`
+ * with `onError` fallback) or a crisp rounded monogram/puzzle badge when absent or failed.
  */
 export function PluginIcon({
   id,
   name,
   displayName,
   iconUrl,
+  iconSvg,
   size = 16,
   className,
 }: PluginIconProps) {
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const [failedUrls, setFailedUrls] = useState<string[]>([]);
   const label = getPluginDisplayName({ id, name, display_name: displayName });
+  const svgDataUri = sanitizeSvgToDataUri(iconSvg);
   const trimmedUrl = iconUrl?.trim();
+  const candidates = [svgDataUri, trimmedUrl].filter((u): u is string => Boolean(u));
+  const activeUrl = candidates.find((u) => !failedUrls.includes(u));
 
-  if (trimmedUrl && failedUrl !== trimmedUrl) {
+  if (activeUrl) {
     return (
       <img
-        src={trimmedUrl}
+        src={activeUrl}
         alt=""
         width={size}
         height={size}
         aria-hidden="true"
         data-testid="plugin-icon-img"
-        onError={() => setFailedUrl(trimmedUrl)}
+        onError={() => setFailedUrls((prev) => (prev.includes(activeUrl) ? prev : [...prev, activeUrl]))}
         style={{ width: size, height: size }}
-        className={cn("shrink-0 rounded-[4px] object-contain", className)}
+        className={cn("shrink-0 rounded-[4px] object-contain dark:brightness-95", className)}
       />
     );
   }

@@ -60,8 +60,10 @@ pub use clock::{Clock, ClockTimeout, SystemClock, VirtualClock, run_with_clock_t
 pub use commands::{CommandOutcome, CommandRegistry, CommandSpec};
 pub use concierge::{
     CAP_CONFIG_INSPECT, CAP_CONFIG_SET, CAP_INTERACTION_REQUEST, CAP_PEOPLE_MANAGE,
-    CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE, CAP_STATUS_DIAGNOSE, CONCIERGE_BODY_ID,
+    CAP_PLUGIN_CATALOG, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE, CAP_SCHEDULE_MANAGE,
+    CAP_SOUL_MANAGE, CAP_STATUS_DIAGNOSE, CAP_SUBSCRIPTION_INFO, CONCIERGE_BODY_ID,
     CONCIERGE_PLACE_ID, ConciergeBody, concierge_capabilities, execute_concierge_action,
+    list_persisted_schedules,
 };
 pub use config::{
     BodyPluginConfig, BodyTransportConfig, CONFIG_FILENAME, CURRENT_CONFIG_VERSION, ConfigError,
@@ -122,13 +124,15 @@ pub use plugin_presets::{
     resolve_builtin_command,
 };
 pub use plugins::{
-    ENV_BODY_STATE_DIR, ENV_PLUGIN_CONFIG, ENV_PLUGIN_STATE_DIR, ENV_RBAC_ENABLED, PluginBootPlan,
-    PluginEnvContext, PluginIconResolution, PluginManifest, PluginStartupReport,
-    PluginUiContribution, PluginUiContributions, SkippedPlugin, build_plugin_env,
-    default_plugin_candidate_dirs, load_plugin_manifest, load_plugin_manifest_from_dirs,
-    load_plugin_ui_contributions, parse_plugin_manifest, parse_plugin_ui_contributions,
+    AssistantScope, ENV_BODY_STATE_DIR, ENV_PLUGIN_CONFIG, ENV_PLUGIN_STATE_DIR, ENV_RBAC_ENABLED,
+    MAX_ICON_SVG_BYTES, PluginBootPlan, PluginConfigField, PluginEnvContext, PluginIconResolution,
+    PluginManifest, PluginStartupReport, PluginUiContribution, PluginUiContributions,
+    PluginVisualMetadata, SkippedPlugin, build_plugin_env, default_plugin_candidate_dirs,
+    load_plugin_manifest, load_plugin_manifest_from_dirs, load_plugin_ui_contributions,
+    parse_plugin_manifest, parse_plugin_metadata_json, parse_plugin_ui_contributions,
     resolve_plugin_boot_order, resolve_plugin_display_name, resolve_plugin_icon_from_dirs,
-    resolve_plugin_icon_in_dir, resolve_plugin_icon_path, validate_plugin_icon_path,
+    resolve_plugin_icon_in_dir, resolve_plugin_icon_path, validate_icon_svg,
+    validate_plugin_icon_path,
 };
 pub use prequeue::{
     EmbedInitError, PreQueueEnrichReport, PreQueueService, ToolRagHit, ToolRagIndex,

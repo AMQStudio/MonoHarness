@@ -827,6 +827,8 @@ async fn capabilities_list_returns_core_connected_and_stopped_cached_plugins() {
             dependencies: Vec::new(),
             optional_dependencies: Vec::new(),
             sandbox: false,
+            managed: false,
+            runtime_managed_lifecycle: false,
         },
         PluginConfig {
             id: "telegram".to_owned(),
@@ -840,6 +842,8 @@ async fn capabilities_list_returns_core_connected_and_stopped_cached_plugins() {
             dependencies: Vec::new(),
             optional_dependencies: Vec::new(),
             sandbox: false,
+            managed: false,
+            runtime_managed_lifecycle: false,
         },
     ];
 
@@ -1695,6 +1699,8 @@ async fn owner_wake_gets_enriched_runtime_card_while_guest_wake_stays_isolated_a
         dependencies: Vec::new(),
         optional_dependencies: Vec::new(),
         sandbox: false,
+        managed: false,
+        runtime_managed_lifecycle: false,
     };
     cfg.plugins.push(plugin_cfg.clone());
 

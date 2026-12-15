@@ -127,6 +127,11 @@ pub struct PluginConfig {
     /// Run this out-of-process plugin inside a Landlock sandbox (mediated
     /// fs/network); spawn fails closed when sandboxing is unavailable.
     pub sandbox: bool,
+    /// When `true`, lifecycle mutations (`remove`, `uninstall`, `disable`, `stop`, `restart`)
+    /// are locked by platform management while configuration updates remain allowed.
+    pub managed: bool,
+    /// Indicates the plugin process lifecycle is managed externally by the runtime host.
+    pub runtime_managed_lifecycle: bool,
 }
 
 impl From<BodyPluginConfig> for PluginConfig {
@@ -140,6 +145,8 @@ impl From<BodyPluginConfig> for PluginConfig {
             dependencies: Vec::new(),
             optional_dependencies: Vec::new(),
             sandbox: false,
+            managed: false,
+            runtime_managed_lifecycle: false,
         }
     }
 }
@@ -155,6 +162,8 @@ impl From<&BodyPluginConfig> for PluginConfig {
             dependencies: Vec::new(),
             optional_dependencies: Vec::new(),
             sandbox: false,
+            managed: false,
+            runtime_managed_lifecycle: false,
         }
     }
 }
@@ -205,7 +214,7 @@ impl Default for RuntimeConfig {
         Self {
             hook_timeout_ms: 5_000,
             action_timeout_ms: 30_000,
-            model_timeout_ms: 30_000,
+            model_timeout_ms: 120_000,
             model_max_retries: 2,
             working_cue_ms: DEFAULT_WORKING_CUE_MS,
             progress_note_ms: DEFAULT_PROGRESS_NOTE_MS,
@@ -244,6 +253,46 @@ pub struct ModelConfig {
     pub prices: BTreeMap<String, ModelPrice>,
     /// Optional `[model.fallback]` multi-provider failover and circuit-breaker settings.
     pub fallback: ModelFallbackConfig,
+    /// Per-model selector & default-effort preferences (`[models.preferences."<provider>/<model>"]`).
+    pub preferences: BTreeMap<String, ModelPreference>,
+}
+
+/// Per-model UI selector & reasoning-effort preferences (`[models.preferences."<provider>/<model>"]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelPreference {
+    /// Whether this model is shown in the chat model selector (default `true`).
+    #[serde(default = "default_true_pref")]
+    pub enabled_in_selector: bool,
+    /// Optional default reasoning effort (`"auto"`, `"off"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
+}
+
+const fn default_true_pref() -> bool {
+    true
+}
+
+impl Default for ModelPreference {
+    fn default() -> Self {
+        Self {
+            enabled_in_selector: true,
+            default_effort: None,
+        }
+    }
+}
+
+/// Per-provider configuration overrides (`[providers.<id>]` or `[providers.custom.<id>]`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ProviderEntryConfig {
+    /// Explicit enable/disable override (`None` defaults to `true` when configured/custom/managed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Platform-managed lock (`true` rejects mutating/deleting this provider via API).
+    #[serde(default)]
+    pub managed: bool,
+    /// Optional human-friendly display name overriding the catalog label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 /// Multi-provider fallback and circuit-breaker configuration (`[model.fallback]`).
@@ -313,6 +362,7 @@ impl Default for ModelConfig {
             purposes: BTreeMap::new(),
             prices: BTreeMap::new(),
             fallback: ModelFallbackConfig::default(),
+            preferences: BTreeMap::new(),
         }
     }
 }
@@ -348,6 +398,10 @@ pub struct SoulConfig {
     /// Optional CoreConfig JSON file overriding built-in core parameters.
     #[schemars(extend("x-subsection" = "Soul Identity", "x-path" = "exists"))]
     pub core_config: Option<PathBuf>,
+    /// # Custom Instructions
+    /// Optional system instructions applied to the default soul's turns.
+    #[schemars(extend("x-subsection" = "Soul Identity", "x-tier" = "primary", "x-apply" = "live"))]
+    pub instructions: Option<String>,
 }
 
 impl Default for SoulConfig {
@@ -358,6 +412,7 @@ impl Default for SoulConfig {
             timezone: "UTC".to_owned(),
             seed: 1,
             core_config: None,
+            instructions: None,
         }
     }
 }
@@ -669,6 +724,8 @@ pub struct GatewayConfig {
     pub custom_providers: Vec<monoharness_reason::model::catalog::CatalogEntry>,
     /// `[providers] enabled = [..]`: local keyless providers the owner turned on in `/provider`.
     pub enabled_providers: Vec<String>,
+    /// `[providers.<id>]` and `[providers.custom.<id>]` overrides (`enabled`, `managed`, `display_name`).
+    pub provider_configs: BTreeMap<String, ProviderEntryConfig>,
 }
 
 impl Default for GatewayConfig {
@@ -689,6 +746,7 @@ impl Default for GatewayConfig {
             rbac: None,
             custom_providers: Vec::new(),
             enabled_providers: Vec::new(),
+            provider_configs: BTreeMap::new(),
         }
     }
 }
@@ -1348,6 +1406,10 @@ fn parse_config_document(doc: &DocumentMut) -> Result<GatewayConfig, ConfigError
                 });
             }
             cfg.soul.core_config = Some(PathBuf::from(cfg_str));
+        }
+        if let Some(instr) = get_opt_str(soul_tbl, "instructions", "soul.instructions")? {
+            let trimmed = instr.trim();
+            cfg.soul.instructions = (!trimmed.is_empty()).then_some(instr);
         }
     }
 

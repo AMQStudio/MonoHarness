@@ -1065,6 +1065,8 @@ async fn per_soul_plugin_instance_bound_and_dispatch_isolated() {
         dependencies: Vec::new(),
         optional_dependencies: Vec::new(),
         sandbox: false,
+        managed: false,
+        runtime_managed_lifecycle: false,
     };
     let (rt, owner) = boot_inner_full(
         dir.path(),
@@ -1193,6 +1195,8 @@ async fn sandbox_plugin_mediated_or_fail_closed() {
         dependencies: Vec::new(),
         optional_dependencies: Vec::new(),
         sandbox: true,
+        managed: false,
+        runtime_managed_lifecycle: false,
     };
     let (rt, owner) = boot_inner_full(
         dir.path(),
