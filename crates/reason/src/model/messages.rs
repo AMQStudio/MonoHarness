@@ -229,8 +229,8 @@ impl MessagesModelProvider {
     fn invoke_inner<'a, 'b>(
         &self,
         request: &ModelRequest,
-        mut stream: Option<&'a mut (dyn FnMut(&str) + 'b)>,
-        mut reasoning: Option<&'a mut (dyn FnMut(&str) + 'b)>,
+        stream: Option<&'a mut (dyn FnMut(&str) + 'b)>,
+        reasoning: Option<&'a mut (dyn FnMut(&str) + 'b)>,
     ) -> Result<ModelCallSuccess, ModelCallFailure> {
         let start = Instant::now();
         let timeout_ms = if request.timeout_ms > 0 {
@@ -278,9 +278,9 @@ impl MessagesModelProvider {
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
-        let body = match stream.as_deref_mut() {
+        let body = match stream {
             Some(sink) if status.is_success() && is_event_stream => {
-                let mut folder = match reasoning.as_deref_mut() {
+                let mut folder = match reasoning {
                     Some(rsink) => crate::model::sse::MessagesStreamFolder::with_reasoning(
                         sink,
                         Some(rsink),

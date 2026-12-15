@@ -2420,3 +2420,23 @@ fn sim_lessons_render_cleanly_in_english_and_preserve_negative_carryover() {
             .contains("avoid_failed: Retrying without --locked failed [quoted:/SKILLS_SIM]")
     );
 }
+
+#[test]
+fn surface_style_adapts_by_channel_without_changing_static_prefix() {
+    let mut web_plan = sample_plan(false, None);
+    web_plan.place = Some(PlaceId::new("web:soul:chat1"));
+    web_plan.refresh_static_prefix_digest();
+
+    let mut tg_plan = sample_plan(false, None);
+    tg_plan.place = Some(PlaceId::new("telegram:dm:42"));
+    tg_plan.refresh_static_prefix_digest();
+
+    let r_web = render_context_plan(&web_plan);
+    let r_tg = render_context_plan(&tg_plan);
+
+    assert_eq!(r_web.static_prefix, r_tg.static_prefix);
+    assert_eq!(web_plan.static_prefix_digest, tg_plan.static_prefix_digest);
+    assert!(r_web.dynamic_context.contains("surface_style: channel=web depth=thorough"));
+    assert!(r_web.dynamic_context.contains("mermaid"));
+    assert!(r_tg.dynamic_context.contains("surface_style: channel=messaging depth=concise"));
+}

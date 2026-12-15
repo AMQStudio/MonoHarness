@@ -380,6 +380,15 @@ impl GatewayOwner {
         ))
     }
 
+    pub async fn all_souls_memory_stats(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, crate::SoulMemoryStats>, AdminError> {
+        self.handle
+            .all_souls_memory_stats()
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))
+    }
+
     pub fn souls_list(&self) -> Result<Value, AdminError> {
         self.souls
             .lock_unpoisoned("souls registry lock")
@@ -897,7 +906,7 @@ impl GatewayOwner {
         mime_type: &str,
     ) -> Result<Value, AdminError> {
         self.require_soul_known(Some(soul_id))?;
-        let Some(slot) = crate::attachments::modality_slot_for_mime(mime_type) else {
+        let Some(slot) = crate::attachments::upload_modality_slot_for_mime(mime_type) else {
             return Err(AdminError::invalid_params(format!(
                 "unsupported attachment mime_type '{mime_type}'"
             )));
@@ -1601,6 +1610,24 @@ impl GatewayOwner {
         Ok(json!({ "current": { "provider": current, "model": model }, "providers": providers }))
     }
 
+    fn enrich_models_efforts(
+        mut models: Vec<discovery::ModelInfo>,
+    ) -> Vec<discovery::ModelInfo> {
+        for m in &mut models {
+            if m.supported_efforts.is_none() {
+                let efforts: Vec<String> = monoharness_reason::supported_efforts_for_model(
+                    m.supported_efforts.as_deref(),
+                    m.supports_reasoning,
+                )
+                .into_iter()
+                .map(|e| e.as_str().to_owned())
+                .collect();
+                m.supported_efforts = Some(efforts);
+            }
+        }
+        models
+    }
+
     /// `models.discover` `{provider, refresh}`: `{provider, models:[ModelInfo], fetched_at_ms,
     /// stale, cached, error}`. Without `refresh` only the cache is read (instant, no network);
     /// with `refresh` the provider is asked (10 s timeout) and the cache rewritten, falling
@@ -1616,7 +1643,7 @@ impl GatewayOwner {
             let list = discovery::read_cache(&cache_dir, &entry.id);
             return Ok(match list {
                 Some(l) => json!({
-                    "provider": entry.id, "models": l.models, "fetched_at_ms": l.fetched_at_ms,
+                    "provider": entry.id, "models": Self::enrich_models_efforts(l.models), "fetched_at_ms": l.fetched_at_ms,
                     "stale": false, "cached": true, "error": null,
                 }),
                 None => json!({
@@ -1632,7 +1659,7 @@ impl GatewayOwner {
             let cached = discovery::read_cache(&cache_dir, &entry.id);
             return Ok(json!({
                 "provider": entry.id,
-                "models": cached.as_ref().map_or_else(Vec::new, |l| l.models.clone()),
+                "models": cached.as_ref().map_or_else(Vec::new, |l| Self::enrich_models_efforts(l.models.clone())),
                 "fetched_at_ms": cached.as_ref().map_or(0, |l| l.fetched_at_ms),
                 "stale": cached.is_some(), "cached": true, "error": "not logged in",
             }));
@@ -1663,7 +1690,7 @@ impl GatewayOwner {
             }
         }
         Ok(json!({
-            "provider": entry.id, "models": list.models, "fetched_at_ms": list.fetched_at_ms,
+            "provider": entry.id, "models": Self::enrich_models_efforts(list.models), "fetched_at_ms": list.fetched_at_ms,
             "stale": list.stale, "cached": false, "error": error,
         }))
     }

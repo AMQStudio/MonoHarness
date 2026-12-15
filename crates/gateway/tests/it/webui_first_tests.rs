@@ -402,15 +402,23 @@ async fn attachment_staged_via_owner_reaches_provider_request() {
     let (_rt, owner) = boot(dir.path(), Arc::new(provider)).await;
 
     let rejected = owner
-        .chat_attachment_stage("soul", b"not an image", "text/plain")
-        .expect_err("unsupported mime must reject");
+        .chat_attachment_stage("soul", b"empty mime", "")
+        .expect_err("empty mime must reject");
     assert_eq!(rejected.code, -32602);
+
+    let clock: Arc<dyn monoharness_gateway::Clock> = Arc::new(SystemClock::new());
+    let _ = open_attachment_seam(dir.path(), None, clock.clone()).expect("re-register seam");
+    let pptx = owner
+        .chat_attachment_stage(
+            "soul",
+            b"fake pptx bytes",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        )
+        .expect("non-PDF office upload stages as sensor_blob");
+    assert_eq!(pptx["modality_slot"], "sensor_blob");
 
     let mut png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
     png.extend_from_slice(&[0u8; 64]);
-    // Registry is process-wide; refresh it for this test's data dir, then stage.
-    let clock: Arc<dyn monoharness_gateway::Clock> = Arc::new(SystemClock::new());
-    let _ = open_attachment_seam(dir.path(), None, clock).expect("re-register seam");
     let staged = owner
         .chat_attachment_stage("soul", &png, "image/png")
         .expect("stage png");

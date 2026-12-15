@@ -1571,6 +1571,10 @@ fn register_fake_workspace_body(owner: Arc<GatewayOwner>) {
             make_cap("artifact.get"),
             make_cap("artifact.write"),
             make_cap("artifact.version"),
+            make_cap("artifact.rename"),
+            make_cap("artifact.pin"),
+            make_cap("artifact.delete"),
+            make_cap("workspace.stage_blob"),
         ],
         places: vec![place],
     };
@@ -1730,6 +1734,69 @@ fn register_fake_workspace_body(owner: Arc<GatewayOwner>) {
                                 "not found".to_owned(),
                             )
                         }
+                    }
+                    "artifact.rename" => {
+                        let id = payload.get("id").and_then(Value::as_str).unwrap_or("");
+                        let title = payload.get("title").and_then(Value::as_str).unwrap_or("");
+                        let mut guard = store.lock().unwrap();
+                        if let Some(art) = guard
+                            .iter_mut()
+                            .find(|a| a.get("id").and_then(Value::as_str) == Some(id))
+                        {
+                            art["title"] = json!(title);
+                            (ReceiptOutcome::Done, None, json!({ "artifact": art.clone() }).to_string())
+                        } else {
+                            (
+                                ReceiptOutcome::Failed,
+                                Some("ERR_NOT_FOUND".to_owned()),
+                                "not found".to_owned(),
+                            )
+                        }
+                    }
+                    "artifact.pin" => {
+                        let id = payload.get("id").and_then(Value::as_str).unwrap_or("");
+                        let pinned = payload.get("pinned").and_then(Value::as_bool).unwrap_or(false);
+                        let mut guard = store.lock().unwrap();
+                        if let Some(art) = guard
+                            .iter_mut()
+                            .find(|a| a.get("id").and_then(Value::as_str) == Some(id))
+                        {
+                            art["pinned"] = json!(pinned);
+                            (ReceiptOutcome::Done, None, json!({ "artifact": art.clone() }).to_string())
+                        } else {
+                            (
+                                ReceiptOutcome::Failed,
+                                Some("ERR_NOT_FOUND".to_owned()),
+                                "not found".to_owned(),
+                            )
+                        }
+                    }
+                    "artifact.delete" => {
+                        let id = payload.get("id").and_then(Value::as_str).unwrap_or("");
+                        let mut guard = store.lock().unwrap();
+                        let before = guard.len();
+                        guard.retain(|a| a.get("id").and_then(Value::as_str) != Some(id));
+                        if guard.len() < before {
+                            (ReceiptOutcome::Done, None, json!({ "ok": true, "id": id }).to_string())
+                        } else {
+                            (
+                                ReceiptOutcome::Failed,
+                                Some("ERR_NOT_FOUND".to_owned()),
+                                "not found".to_owned(),
+                            )
+                        }
+                    }
+                    "workspace.stage_blob" => {
+                        let fname = payload
+                            .get("filename")
+                            .and_then(Value::as_str)
+                            .unwrap_or("upload");
+                        (
+                            ReceiptOutcome::Done,
+                            None,
+                            json!({ "ok": true, "staged_path": format!(".uploads/{fname}") })
+                                .to_string(),
+                        )
                     }
                     other => (
                         ReceiptOutcome::Refused,
@@ -1941,5 +2008,182 @@ async fn workspace_artifacts_fail_closed_and_waist2_proxy_roundtrip() {
         !legacy_path.exists(),
         "workspace proxy must never fall back to web_artifacts.json"
     );
+    drop(env.rt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn large_non_pdf_upload_workspace_staging_and_artifact_patch_delete_roundtrip() {
+    let env = boot().await;
+    let legacy_path = env.dir.path().join("web_artifacts.json");
+
+    // PATCH & DELETE artifacts fail closed when workspace body is offline.
+    let r = json_req(
+        "PATCH",
+        "/api/artifacts/art_1",
+        &json!({ "title": "Offline" }),
+        &env,
+        true,
+    );
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+
+    let r = json_req("DELETE", "/api/artifacts/art_1", &json!({}), &env, true);
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+
+    // 900 KiB PPTX upload (> 256 KiB inline cap, < 50 MiB upload limit) succeeds via staged blob.
+    let boundary = "XLARGEPPTX";
+    let mut payload = Vec::new();
+    payload.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"deck.pptx\"\r\nContent-Type: application/vnd.openxmlformats-officedocument.presentationml.presentation\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    let big_bytes = vec![b'P'; 900 * 1024];
+    payload.extend_from_slice(&big_bytes);
+    payload.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let r = axum::http::Request::builder()
+        .method("POST")
+        .uri("/api/attachments")
+        .header("host", "127.0.0.1:4173")
+        .header("cookie", &env.cookie)
+        .header("x-mono-csrf", &env.csrf)
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(payload))
+        .expect("request");
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let up: Value = serde_json::from_str(&body).expect("upload json");
+    let handle = up["handle"].as_str().expect("handle").to_owned();
+    assert_eq!(up["size_bytes"], json!(900 * 1024), "{body}");
+
+    // Connect Waist-2 fake workspace body with rename/pin/delete/stage_blob.
+    register_fake_workspace_body(Arc::clone(&env.state.owner));
+
+    // Create + PATCH (rename & pin) + DELETE artifact roundtrip.
+    let r = json_req(
+        "POST",
+        "/api/artifacts",
+        &json!({ "title": "Draft Doc", "content": "hello", "pinned": false, "origin": "manual" }),
+        &env,
+        true,
+    );
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let created: Value = serde_json::from_str(&body).expect("created json");
+    let aid = created["id"].as_str().expect("aid").to_owned();
+
+    let r = json_req(
+        "PATCH",
+        &format!("/api/artifacts/{aid}"),
+        &json!({ "title": "Pinned Final", "pinned": true }),
+        &env,
+        true,
+    );
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let patched: Value = serde_json::from_str(&body).expect("patched");
+    assert_eq!(patched["artifact"]["title"], json!("Pinned Final"), "{body}");
+    assert_eq!(patched["artifact"]["pinned"], json!(true), "{body}");
+
+    let r = json_req(
+        "DELETE",
+        &format!("/api/artifacts/{aid}"),
+        &json!({}),
+        &env,
+        true,
+    );
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Sending chat with non-PDF handle auto-titles session and stages file cleanly.
+    let r = json_req(
+        "POST",
+        "/api/sessions/web:soul:pptx1/chat",
+        &json!({ "text": "Analyze this deck", "attachments": [handle] }),
+        &env,
+        true,
+    );
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("event: session_title"), "{body}");
+    assert!(body.contains("Analyze this deck"), "{body}");
+    assert!(body.contains("event: done"), "{body}");
+
+    assert!(!legacy_path.exists());
+    drop(env.rt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn sessions_omit_forced_concierge_sort_recent_first_and_souls_expose_memory_stats() {
+    let env = boot().await;
+
+    // Default sessions omit forced Concierge (`system:gateway`) when unused and include `last_activity_ms`.
+    let r = json_req("GET", "/api/souls/soul/sessions", &json!({}), &env, false);
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("sessions json");
+    let list = v["sessions"].as_array().expect("sessions array");
+    assert!(
+        !list.iter().any(|s| s["place"] == json!("system:gateway")),
+        "Concierge must not be injected by default: {body}"
+    );
+    assert!(list[0].get("last_activity_ms").is_some(), "{body}");
+
+    // Souls list & config expose real memory stats fields.
+    let r = json_req("GET", "/api/souls", &json!({}), &env, false);
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sv: Value = serde_json::from_str(&body).expect("souls json");
+    let first_soul = &sv["souls"].as_array().unwrap()[0];
+    assert!(first_soul.get("memory_events").is_some(), "{body}");
+    assert!(first_soul.get("memory_facts").is_some(), "{body}");
+    assert!(first_soul.get("memory_embeddings").is_some(), "{body}");
+
+    let r = json_req("GET", "/api/config", &json!({}), &env, false);
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let cv: Value = serde_json::from_str(&body).expect("config json");
+    assert!(cv.get("memory_events").is_some(), "{body}");
+    assert!(cv.get("memory_facts").is_some(), "{body}");
+    assert!(cv.get("memory_embeddings").is_some(), "{body}");
+
+    // Touching session A earlier and session B later puts B at index 0 (recent-first).
+    let r = json_req(
+        "POST",
+        "/api/souls/soul/sessions",
+        &json!({ "place": "web:soul:older", "title": "Older" }),
+        &env,
+        true,
+    );
+    let (status, _, _) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK);
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let r = json_req(
+        "POST",
+        "/api/souls/soul/sessions",
+        &json!({ "place": "web:soul:newer", "title": "Newer" }),
+        &env,
+        true,
+    );
+    let (status, _, _) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let r = json_req("GET", "/api/souls/soul/sessions", &json!({}), &env, false);
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sv: Value = serde_json::from_str(&body).expect("sessions json");
+    let ordered: Vec<&str> = sv["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["place"].as_str())
+        .collect();
+    assert_eq!(ordered[0], "web:soul:newer", "{ordered:?}");
+
     drop(env.rt);
 }

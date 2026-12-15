@@ -244,7 +244,7 @@ impl ArtifactStore {
     }
 }
 
-/// Per-place session metadata: web-created sessions, titles, hidden places.
+/// Per-place session metadata: web-created sessions, titles, hidden places, activity timestamps.
 #[derive(Debug, Default)]
 pub struct SessionsMeta {
     path: Option<PathBuf>,
@@ -252,6 +252,8 @@ pub struct SessionsMeta {
     pub hidden: Vec<String>,
     /// place -> {soul_id, title, created_at_ms}
     pub extra: BTreeMap<String, Value>,
+    /// place -> last activity epoch ms
+    pub activity: BTreeMap<String, u64>,
 }
 
 impl SessionsMeta {
@@ -283,11 +285,21 @@ impl SessionsMeta {
             .and_then(Value::as_object)
             .map(|o| o.iter().map(|(k, val)| (k.clone(), val.clone())).collect())
             .unwrap_or_default();
+        let activity = v
+            .get("activity")
+            .and_then(Value::as_object)
+            .map(|o| {
+                o.iter()
+                    .filter_map(|(k, val)| val.as_u64().map(|ts| (k.clone(), ts)))
+                    .collect()
+            })
+            .unwrap_or_default();
         Self {
             path: Some(path),
             titles,
             hidden,
             extra,
+            activity,
         }
     }
 
@@ -295,7 +307,12 @@ impl SessionsMeta {
         let Some(path) = &self.path else { return };
         let _ = write_atomic_json(
             path,
-            &json!({ "titles": self.titles, "hidden": self.hidden, "extra": self.extra }),
+            &json!({
+                "titles": self.titles,
+                "hidden": self.hidden,
+                "extra": self.extra,
+                "activity": self.activity,
+            }),
         );
     }
 
@@ -307,6 +324,28 @@ impl SessionsMeta {
         self.save();
     }
 
+    pub fn touch(&mut self, place: &str, ts_ms: u64) {
+        let prev = self.activity.get(place).copied().unwrap_or(0);
+        if ts_ms >= prev {
+            self.activity.insert(place.to_owned(), ts_ms);
+            self.save();
+        }
+    }
+
+    #[must_use]
+    pub fn activity_for(&self, place: &str) -> u64 {
+        self.activity
+            .get(place)
+            .copied()
+            .or_else(|| {
+                self.extra
+                    .get(place)
+                    .and_then(|e| e.get("created_at_ms"))
+                    .and_then(Value::as_u64)
+            })
+            .unwrap_or(0)
+    }
+
     pub fn hide(&mut self, place: &str) {
         if !self.hidden.iter().any(|h| h == place) {
             self.hidden.push(place.to_owned());
@@ -316,11 +355,13 @@ impl SessionsMeta {
 
     pub fn add_session(&mut self, soul_id: &str, place: &str, title: Option<&str>) -> Value {
         self.hidden.retain(|h| h != place);
+        let ts = now_ms();
         let entry = json!({
             "place": place, "soul_id": soul_id,
-            "title": title.unwrap_or(place), "created_at_ms": now_ms(),
+            "title": title.unwrap_or(place), "created_at_ms": ts,
         });
         self.extra.insert(place.to_owned(), entry.clone());
+        self.activity.insert(place.to_owned(), ts);
         self.save();
         entry
     }
@@ -334,4 +375,37 @@ impl SessionsMeta {
     pub fn title_for(&self, place: &str) -> Option<&str> {
         self.titles.get(place).map(String::as_str)
     }
+}
+
+/// Derive a concise topic title from the user's first prompt, ignoring
+/// `[attachment:...]` and `[staged_workspace_file:...]` metadata lines.
+#[must_use]
+pub fn derive_session_title(raw_text: &str) -> Option<String> {
+    let cleaned_lines: Vec<String> = raw_text
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            !line.is_empty()
+                && !line.starts_with("[attachment:")
+                && !line.starts_with("[staged_workspace_file:")
+        })
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|line| !line.is_empty())
+        .collect();
+    let first = cleaned_lines.first()?.trim();
+    if first.is_empty() {
+        return None;
+    }
+    const MAX_CHARS: usize = 56;
+    if first.chars().count() <= MAX_CHARS {
+        return Some(first.to_owned());
+    }
+    let prefix: String = first.chars().take(MAX_CHARS).collect();
+    let trimmed = prefix
+        .rsplit_once(' ')
+        .map(|(head, _)| head)
+        .filter(|head| head.chars().count() >= 18)
+        .unwrap_or(prefix.as_str())
+        .trim_end();
+    Some(format!("{trimmed}…"))
 }

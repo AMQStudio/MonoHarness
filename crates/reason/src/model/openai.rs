@@ -694,7 +694,7 @@ impl OpenAiModelProvider {
             }
             if let Some(effort) = request.reasoning_effort.or(self.config.reasoning_effort) {
                 obj.insert("reasoning_effort".to_owned(), json!(effort.wire_str()));
-                // OpenRouter-style relays only return plaintext reasoning
+                // Some reasoning relays only return plaintext reasoning
                 // summaries for the nested `reasoning` object; strict
                 // OpenAI-compatible servers reject it and compat level 1
                 // removes both fields (see apply_compat_level).

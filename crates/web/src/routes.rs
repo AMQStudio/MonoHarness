@@ -2,14 +2,14 @@
 //! Every handler talks to `Arc<GatewayOwner>` directly; no secret material
 //! from `secrets.toml` is ever echoed (provider endpoints are write-only).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{Multipart, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -17,11 +17,18 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Router, extract::Request};
 use futures_util::StreamExt;
-use monoharness_gateway::{AdminError, ERR_CAPABILITY_UNAVAILABLE, GatewayOwner};
-use monoharness_protocol::{ModalitySlot, Receipt, ReceiptOutcome};
+use monoharness_gateway::{
+    AdminError, ERR_CAPABILITY_UNAVAILABLE, GatewayOwner, MAX_UPLOAD_ATTACHMENT_BYTES,
+    PreviewEvent, SoulMemoryStats, sha256_hex, upload_modality_slot_for_mime,
+};
+use monoharness_protocol::{
+    BlobPutParams, MAX_INLINE_ATTACHMENT_BYTES, ModalitySlot, OpaquePayload, Receipt,
+    ReceiptOutcome, Waist2Headers,
+};
 use serde_json::{Value, json};
 
 use crate::AppState;
+use crate::artifacts::derive_session_title;
 use crate::auth::{
     AuthError, CSRF_HEADER, ct_eq, is_allowed_origin, is_loopback_host, session_cookie,
 };
@@ -122,12 +129,31 @@ pub fn needs_setup(owner: &GatewayOwner) -> bool {
         .is_none_or(|list| needs_setup_from_providers_list(&list))
 }
 
-async fn all_events(owner: &GatewayOwner) -> Result<Vec<Value>, AdminError> {
-    let v = owner.events_since(0).await?;
+async fn all_events_for_soul(
+    owner: &GatewayOwner,
+    soul_id: &str,
+) -> Result<Vec<Value>, AdminError> {
+    let v = if soul_id.is_empty() || soul_id == DEFAULT_SOUL_ID {
+        owner.events_since(0).await?
+    } else {
+        owner.events_since_soul(0, Some(soul_id)).await?
+    };
     Ok(v.get("events")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default())
+}
+
+async fn all_events(owner: &GatewayOwner) -> Result<Vec<Value>, AdminError> {
+    all_events_for_soul(owner, DEFAULT_SOUL_ID).await
+}
+
+fn event_timestamp_ms(ev: &Value) -> u64 {
+    ev.get("timestamp_ms")
+        .or_else(|| ev.get("ts_ms"))
+        .or_else(|| ev.get("at_ms"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
 }
 
 fn soul_from_place(place: &str) -> String {
@@ -466,11 +492,43 @@ pub async fn setup_complete_handler(
 
 // ---------------------------------------------------------------- souls
 
+fn inject_memory_stats(obj: &mut serde_json::Map<String, Value>, stats: &SoulMemoryStats) {
+    obj.insert("memory_events".to_owned(), json!(stats.memory_events));
+    obj.insert("events_count".to_owned(), json!(stats.memory_events));
+    obj.insert("memory_facts".to_owned(), json!(stats.memory_facts));
+    obj.insert("facts_count".to_owned(), json!(stats.memory_facts));
+    obj.insert(
+        "memory_embeddings".to_owned(),
+        json!(stats.memory_embeddings),
+    );
+    obj.insert(
+        "embeddings_count".to_owned(),
+        json!(stats.memory_embeddings),
+    );
+}
+
 pub async fn souls_list_handler(State(s): State<AppState>) -> Response {
-    match s.owner.souls_list() {
-        Ok(v) => ok_json(v),
-        Err(e) => admin_err(&e),
+    let mut v = match s.owner.souls_list() {
+        Ok(v) => v,
+        Err(e) => return admin_err(&e),
+    };
+    if let Ok(stats_map) = s.owner.all_souls_memory_stats().await
+        && let Some(arr) = v.get_mut("souls").and_then(Value::as_array_mut)
+    {
+        for item in arr {
+            if let Some(obj) = item.as_object_mut()
+                && let Some(id) = obj
+                    .get("soul_id")
+                    .or_else(|| obj.get("id"))
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned)
+                && let Some(stats) = stats_map.get(&id)
+            {
+                inject_memory_stats(obj, stats);
+            }
+        }
     }
+    ok_json(v)
 }
 
 fn with_idempotency(mut params: Value) -> Value {
@@ -622,17 +680,28 @@ pub async fn souls_delete_handler(State(s): State<AppState>, Path(id): Path<Stri
 
 // ---------------------------------------------------------------- sessions / messages
 
-fn session_obj(meta: &crate::artifacts::SessionsMeta, place: &str, soul_id: &str) -> Value {
+fn session_obj(
+    meta: &crate::artifacts::SessionsMeta,
+    place: &str,
+    soul_id: &str,
+    last_activity_ms: u64,
+) -> Value {
     let title = if place == CONCIERGE_PLACE {
         meta.title_for(place).unwrap_or("Concierge")
     } else {
         meta.title_for(place).unwrap_or(place)
     };
-    json!({
+    let effective_activity = last_activity_ms.max(meta.activity_for(place));
+    let mut obj = json!({
         "place": place,
         "soul_id": soul_id,
         "title": title,
-    })
+        "last_activity_ms": effective_activity,
+    });
+    if effective_activity > 0 {
+        obj["updated_at"] = json!(effective_activity.to_string());
+    }
+    obj
 }
 
 pub async fn sessions_list_handler(
@@ -642,9 +711,12 @@ pub async fn sessions_list_handler(
     if !s.owner.soul_routable_known(&soul_id) {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     }
-    let events = all_events(&s.owner).await.unwrap_or_default();
+    let events = all_events_for_soul(&s.owner, &soul_id)
+        .await
+        .unwrap_or_default();
     let meta = s.sessions.lock().unwrap_or_else(|e| e.into_inner());
     let mut places: Vec<String> = Vec::new();
+    let mut latest_by_place: BTreeMap<String, u64> = BTreeMap::new();
     let push = |places: &mut Vec<String>, p: &str| {
         if !p.is_empty() && !meta.is_hidden(p) && !places.iter().any(|x| x == p) {
             places.push(p.to_owned());
@@ -652,9 +724,14 @@ pub async fn sessions_list_handler(
     };
     for ev in &events {
         let place = event_place(ev);
+        let ts = event_timestamp_ms(ev);
         if place.starts_with(&format!("web:{soul_id}"))
             || event_audience(ev).iter().any(|a| a == &soul_id)
         {
+            latest_by_place
+                .entry(place.clone())
+                .and_modify(|cur| *cur = (*cur).max(ts))
+                .or_insert(ts);
             push(&mut places, &place);
         }
     }
@@ -664,17 +741,24 @@ pub async fn sessions_list_handler(
         }
     }
     push(&mut places, &format!("web:{soul_id}"));
-    // The gateway concierge (`system:gateway`) is a soul-less system place;
-    // list it under the default soul (after the default chat place so it
-    // never hijacks first-selection) so the WebUI can offer it as the
-    // "configure MonoHarness by chat" assistant entry point.
-    if soul_id == DEFAULT_SOUL_ID && !meta.is_hidden(CONCIERGE_PLACE) {
-        push(&mut places, CONCIERGE_PLACE);
-    }
-    let sessions: Vec<Value> = places
+    let mut sessions: Vec<Value> = places
         .iter()
-        .map(|p| session_obj(&meta, p, &soul_id))
+        .map(|p| {
+            let ts = latest_by_place.get(p).copied().unwrap_or(0);
+            session_obj(&meta, p, &soul_id, ts)
+        })
         .collect();
+    sessions.sort_by(|a, b| {
+        let ta = a
+            .get("last_activity_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let tb = b
+            .get("last_activity_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        tb.cmp(&ta)
+    });
     ok_json(json!({ "soul_id": soul_id, "sessions": sessions }))
 }
 
@@ -726,16 +810,48 @@ pub async fn session_patch_handler(
 pub async fn session_delete_handler(
     State(s): State<AppState>,
     Path(place): Path<String>,
+    Query(q): Query<Value>,
+    body: Bytes,
 ) -> Response {
+    let delete_files_query = q.get("delete_files").is_some_and(|v| match v {
+        Value::Bool(b) => *b,
+        Value::String(s) => matches!(s.to_ascii_lowercase().as_str(), "1" | "true" | "yes"),
+        _ => false,
+    });
+    let delete_files_body = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| v.get("delete_files").and_then(Value::as_bool))
+        .unwrap_or(false);
+    let delete_files = delete_files_query || delete_files_body;
+    let soul = soul_from_place(&place);
+    if delete_files
+        && workspace_plugin_enabled(&s, Some(&soul))
+        && let Ok(res) = s
+            .owner
+            .invoke_body_capability("artifact.list", json!({ "place": place }), Some(&soul))
+            .await
+        && let Ok(val) = map_workspace_artifact_receipt(Ok(res))
+        && let Some(items) = val.get("artifacts").and_then(Value::as_array)
+    {
+        for item in items {
+            if let Some(id) = item.get("id").and_then(Value::as_str) {
+                let _ = s
+                    .owner
+                    .invoke_body_capability("artifact.delete", json!({ "id": id }), Some(&soul))
+                    .await;
+            }
+        }
+    }
     s.sessions
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .hide(&place);
-    ok_json(json!({ "ok": true, "place": place }))
+    ok_json(json!({ "ok": true, "place": place, "delete_files": delete_files }))
 }
 
 pub async fn messages_handler(State(s): State<AppState>, Path(place): Path<String>) -> Response {
-    let events = match all_events(&s.owner).await {
+    let soul_id = soul_from_place(&place);
+    let events = match all_events_for_soul(&s.owner, &soul_id).await {
         Ok(e) => e,
         Err(e) => return admin_err(&e),
     };
@@ -748,76 +864,84 @@ pub async fn messages_handler(State(s): State<AppState>, Path(place): Path<Strin
 
 struct ChatStream {
     owner: Arc<GatewayOwner>,
+    soul_id: String,
     place: String,
     preview: Option<monoharness_gateway::PreviewSubscription>,
     result_rx: Option<tokio::sync::oneshot::Receiver<Result<Value, TurnError>>>,
     last_draft: String,
     start_total: usize,
+    seen_window_events: usize,
     started_at: std::time::Instant,
+    flushing_started_at: Option<std::time::Instant>,
     finished: bool,
     pending: VecDeque<Event>,
 }
 
 impl ChatStream {
-    /// Queues final assistant texts from the event log (post-turn), or a
-    /// structured `error` event when no assistant output was produced,
-    /// followed by `done`. Speech is resolved strictly for this turn's
-    /// window (`turn_reply_texts_in_window`: the speak action's
-    /// `caused_by` chain must reach a percept/thought recorded inside the
-    /// window at this place), so a previous turn's late reply can never be
-    /// misattributed to this one. Failure/receipt/withheld records are
-    /// never speech.
-    async fn flush_final(&mut self) {
-        // Admission returns as soon as the turn is submitted; the model
-        // call itself runs asynchronously for seconds (3–10s+ on real
-        // providers). Poll the event log until this turn's reply or a
-        // terminal failure is recorded, up to CHAT_FLUSH_TIMEOUT — the
-        // SSE keep-alive comments hold the connection meanwhile. The old
-        // fixed 2s window gave up long before real replies landed.
-        let flush_started_at = std::time::Instant::now();
-        let mut events = all_events(&self.owner).await.unwrap_or_default();
-        loop {
-            let texts = turn_reply_texts_in_window(&events, self.start_total, &self.place);
-            let window = &events[self.start_total.min(events.len())..];
-            if !texts.is_empty() || extract_turn_error(window, &self.place).is_some() {
-                let had_error = texts.is_empty();
-                for text in &texts {
-                    if *text == self.last_draft {
-                        continue;
+    /// Checks the event log window once for newly executed tools (emitting
+    /// honest `phase` events) and checks whether this turn has produced
+    /// final assistant speech or a terminal error. Returns `true` when
+    /// terminal events (`delta`/`error` + `done`) have been queued.
+    async fn poll_flush_step(&mut self) -> bool {
+        let events = all_events_for_soul(&self.owner, &self.soul_id)
+            .await
+            .unwrap_or_default();
+        let texts = turn_reply_texts_in_window(&events, self.start_total, &self.place);
+        let window = &events[self.start_total.min(events.len())..];
+
+        if window.len() > self.seen_window_events {
+            for ev in &window[self.seen_window_events..] {
+                match event_kind(ev).to_ascii_lowercase().as_str() {
+                    "action" => {
+                        if let Some(cap_id) =
+                            detail_field(ev, "capability_id").and_then(Value::as_str)
+                            && cap_id != "chat.speak"
+                        {
+                            self.pending.push_back(sse_event(
+                                "phase",
+                                &json!({
+                                    "type": "phase",
+                                    "phase": "tool_call",
+                                    "tool_name": cap_id,
+                                }),
+                            ));
+                        }
                     }
-                    self.pending
-                        .push_back(sse_event("delta", &json!({ "text": text })));
+                    "receipt" => {
+                        self.pending.push_back(sse_event(
+                            "phase",
+                            &json!({
+                                "type": "phase",
+                                "phase": "waiting_model",
+                            }),
+                        ));
+                    }
+                    _ => {}
                 }
-                if had_error {
-                    let err = extract_turn_error(window, &self.place)
-                        .unwrap_or_else(|| TurnError::empty_reply(self.place.clone()));
-                    err.record(&self.owner, &self.place);
-                    self.pending.push_back(sse_event("error", &err.payload()));
+            }
+            self.seen_window_events = window.len();
+        }
+
+        if !texts.is_empty() || extract_turn_error(window, &self.place).is_some() {
+            let had_error = texts.is_empty();
+            for text in &texts {
+                if *text == self.last_draft {
+                    continue;
                 }
                 self.pending
-                    .push_back(sse_event("done", &json!({ "ok": !had_error })));
-                return;
+                    .push_back(sse_event("delta", &json!({ "text": text })));
             }
-            if flush_started_at.elapsed() >= CHAT_FLUSH_TIMEOUT {
-                let err = TurnError::new(
-                    "provider_timeout",
-                    "The assistant timed out before answering. Try again.",
-                    format!(
-                        "no reply recorded within {}s for this turn at {}",
-                        CHAT_FLUSH_TIMEOUT.as_secs(),
-                        self.place
-                    ),
-                    None,
-                );
+            if had_error {
+                let err = extract_turn_error(window, &self.place)
+                    .unwrap_or_else(|| TurnError::empty_reply(self.place.clone()));
                 err.record(&self.owner, &self.place);
                 self.pending.push_back(sse_event("error", &err.payload()));
-                self.pending
-                    .push_back(sse_event("done", &json!({ "ok": false })));
-                return;
             }
-            tokio::time::sleep(CHAT_FLUSH_POLL).await;
-            events = all_events(&self.owner).await.unwrap_or_default();
+            self.pending
+                .push_back(sse_event("done", &json!({ "ok": !had_error })));
+            return true;
         }
+        false
     }
 }
 
@@ -861,7 +985,9 @@ impl TurnError {
             "type": "error",
             "code": self.code,
             "message": self.message,
+            "user_message": self.message,
             "detail": self.detail,
+            "technical_detail": self.detail,
         });
         if let Some(status) = self.upstream_status {
             obj["upstream_status"] = json!(status);
@@ -1142,6 +1268,9 @@ fn extract_turn_error(events: &[Value], place: &str) -> Option<TurnError> {
                 let reason = detail_field(ev, "reason")
                     .and_then(Value::as_str)
                     .unwrap_or("withheld");
+                if reason == "premature_speak_with_pending_tool" {
+                    continue;
+                }
                 return Some(TurnError::new(
                     "reply_withheld",
                     "The assistant withheld its reply.",
@@ -1184,12 +1313,12 @@ async fn next_chat_event(st: &mut ChatStream) -> Option<Event> {
         if st.finished {
             return None;
         }
-        // Poll preview briefly while the turn runs.
-        if st.result_rx.is_some()
+        // Poll live preview stream during admission and multi-turn flushing.
+        if (st.result_rx.is_some() || st.flushing_started_at.is_some())
             && let Some(preview) = st.preview.as_mut()
         {
             match tokio::time::timeout(Duration::from_millis(30), preview.recv()).await {
-                Ok(Some(monoharness_gateway::PreviewEvent::Draft { text, .. })) => {
+                Ok(Some(PreviewEvent::Draft { text, .. })) => {
                     let suffix = text
                         .strip_prefix(&st.last_draft)
                         .unwrap_or(&text)
@@ -1200,14 +1329,34 @@ async fn next_chat_event(st: &mut ChatStream) -> Option<Event> {
                     }
                     continue;
                 }
-                Ok(Some(monoharness_gateway::PreviewEvent::Reasoning { text, .. })) => {
+                Ok(Some(PreviewEvent::Reasoning { text, .. })) => {
                     if !text.is_empty() {
                         return Some(sse_event("reasoning", &json!({ "text": text })));
                     }
                     continue;
                 }
-                Ok(Some(monoharness_gateway::PreviewEvent::End { .. })) => {
-                    st.preview = None;
+                Ok(Some(PreviewEvent::Phase {
+                    phase,
+                    tool_name,
+                    attempt,
+                    detail,
+                    ..
+                })) => {
+                    let mut obj = json!({ "type": "phase", "phase": phase });
+                    if let Some(t) = tool_name {
+                        obj["tool_name"] = json!(t);
+                    }
+                    if let Some(a) = attempt {
+                        obj["attempt"] = json!(a);
+                    }
+                    if let Some(d) = detail {
+                        obj["detail"] = json!(d);
+                    }
+                    return Some(sse_event("phase", &obj));
+                }
+                Ok(Some(PreviewEvent::End { .. })) => {
+                    // Keep subscription alive so subsequent tool-call turns continue streaming.
+                    st.last_draft.clear();
                 }
                 Ok(None) => st.preview = None,
                 Err(_) => {}
@@ -1217,16 +1366,53 @@ async fn next_chat_event(st: &mut ChatStream) -> Option<Event> {
             && let Ok(result) = rx.try_recv()
         {
             st.result_rx = None;
-            st.finished = true;
             match result {
-                Ok(_) => st.flush_final().await,
+                Ok(_) => {
+                    st.flushing_started_at = Some(std::time::Instant::now());
+                    if st.poll_flush_step().await {
+                        st.finished = true;
+                        st.flushing_started_at = None;
+                    }
+                }
                 Err(err) => {
+                    st.finished = true;
                     err.record(&st.owner, &st.place.clone());
                     st.pending.push_back(sse_event("error", &err.payload()));
                     st.pending
                         .push_back(sse_event("done", &json!({ "ok": false })));
                 }
             }
+            continue;
+        }
+        if let Some(flush_start) = st.flushing_started_at {
+            if st.poll_flush_step().await {
+                st.finished = true;
+                st.flushing_started_at = None;
+                continue;
+            }
+            if !st.pending.is_empty() {
+                continue;
+            }
+            if flush_start.elapsed() >= CHAT_FLUSH_TIMEOUT {
+                st.finished = true;
+                st.flushing_started_at = None;
+                let err = TurnError::new(
+                    "provider_timeout",
+                    "The assistant timed out before answering. Try again.",
+                    format!(
+                        "no reply recorded within {}s for this turn at {}",
+                        CHAT_FLUSH_TIMEOUT.as_secs(),
+                        st.place
+                    ),
+                    None,
+                );
+                err.record(&st.owner, &st.place);
+                st.pending.push_back(sse_event("error", &err.payload()));
+                st.pending
+                    .push_back(sse_event("done", &json!({ "ok": false })));
+                continue;
+            }
+            tokio::time::sleep(CHAT_FLUSH_POLL).await;
             continue;
         }
         // Watchdog: a submission that never returns admission must not hold
@@ -1260,6 +1446,7 @@ async fn chat_sse_response(
     place: String,
     soul_id: String,
     text: String,
+    auto_title: Option<String>,
 ) -> Response {
     if needs_setup(&state.owner) {
         let err = TurnError::new(
@@ -1280,7 +1467,9 @@ async fn chat_sse_response(
     let owner = Arc::clone(&state.owner);
     // Capture the pre-turn event count so the final flush only emits this
     // turn's assistant texts.
-    let start_total = all_events(&owner).await.map_or(0, |e| e.len());
+    let start_total = all_events_for_soul(&owner, &soul_id)
+        .await
+        .map_or(0, |e| e.len());
     let preview = owner.handle().preview().subscribe();
     let (tx, rx) = tokio::sync::oneshot::channel::<Result<Value, TurnError>>();
     let owner_t = Arc::clone(&owner);
@@ -1297,17 +1486,27 @@ async fn chat_sse_response(
         };
         let _ = tx.send(res.map_err(|e| turn_error_from_admin(&e)));
     });
+    let mut pending = VecDeque::new();
+    if let Some(title) = auto_title {
+        pending.push_back(sse_event(
+            "session_title",
+            &json!({ "type": "session_title", "place": place, "title": title }),
+        ));
+    }
     let stream = futures_util::stream::unfold(
         ChatStream {
             owner,
+            soul_id,
             place,
             preview: Some(preview),
             result_rx: Some(rx),
             last_draft: String::new(),
             start_total,
+            seen_window_events: 0,
             started_at: std::time::Instant::now(),
+            flushing_started_at: None,
             finished: false,
-            pending: VecDeque::new(),
+            pending,
         },
         |mut st| async move {
             let ev = next_chat_event(&mut st).await?;
@@ -1331,6 +1530,7 @@ fn headers_event_stream() -> HeaderMap {
     h.insert("x-accel-buffering", HeaderValue::from_static("no"));
     h
 }
+
 pub async fn chat_handler(
     State(s): State<AppState>,
     Path(place): Path<String>,
@@ -1342,13 +1542,9 @@ pub async fn chat_handler(
         .or_else(|| body.get("content"))
         .and_then(Value::as_str)
         .map(ToOwned::to_owned);
-    let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
+    let Some(raw_text) = text.filter(|t| !t.trim().is_empty()) else {
         return err_json(StatusCode::BAD_REQUEST, "missing_text");
     };
-    // The concierge place is soul-less (owned by `builtin-concierge`), so it
-    // is exempt from the routable-soul guard and always turns as the
-    // default soul's owner turn at `system:gateway`. Mutating concierge
-    // capabilities still pass the Valve door and surface as approvals.
     let is_concierge = place == CONCIERGE_PLACE;
     let soul_id = if is_concierge {
         DEFAULT_SOUL_ID.to_owned()
@@ -1360,20 +1556,106 @@ pub async fn chat_handler(
     if !is_concierge && !s.owner.soul_routable_known(&soul_id) {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     }
-    // Reference attachment handles in the turn text so custody handles travel
-    // with the percept instead of raw bytes.
-    let mut text = text;
+
+    let now_ms = s.owner.handle().clock().now().as_millis();
+    let auto_title = {
+        let mut meta = s.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        meta.touch(&place, now_ms);
+        let cur = meta.title_for(&place).map(str::trim);
+        let needs_auto = !is_concierge
+            && matches!(
+                cur,
+                None | Some("") | Some("Chat baru") | Some("New chat")
+            )
+            || cur == Some(place.as_str());
+        if needs_auto {
+            if let Some(derived) = derive_session_title(&raw_text) {
+                meta.rename(&place, &derived);
+                Some(derived)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+
+    // Reference attachment handles (or stage non-PDF files into workspace
+    // `.uploads/` via generic Waist-2 `workspace.stage_blob` when available).
+    let mut text = raw_text;
+    let can_stage_workspace = s
+        .owner
+        .has_live_capability("workspace.stage_blob", Some(&soul_id));
+    let actor_str = s.owner.owner_actor().as_str().to_owned();
     if let Some(handles) = body.get("attachments").and_then(Value::as_array) {
-        for h in handles {
-            if let Some(id) = h
-                .as_str()
-                .or_else(|| h.get("handle").and_then(Value::as_str))
+        let att_meta: Vec<(String, Option<(String, String)>)> = {
+            let meta_map = s
+                .attachment_meta
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            handles
+                .iter()
+                .filter_map(|h| {
+                    h.as_str()
+                        .or_else(|| h.get("handle").and_then(Value::as_str))
+                        .map(|id| {
+                            let info = meta_map.get(id).map(|m| {
+                                let fname = m
+                                    .get("filename")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("upload")
+                                    .to_owned();
+                                let mime = m
+                                    .get("mime_type")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("application/octet-stream")
+                                    .to_owned();
+                                (fname, mime)
+                            });
+                            (id.to_owned(), info)
+                        })
+                })
+                .collect()
+        };
+        for (id, info) in att_meta {
+            let staged_line = if let Some((ref filename, ref mime)) = info
+                && can_stage_workspace
+                && !mime.starts_with("image/")
+                && mime != "application/pdf"
+                && !filename.to_ascii_lowercase().ends_with(".pdf")
             {
+                let res = s
+                    .owner
+                    .invoke_body_capability(
+                        "workspace.stage_blob",
+                        json!({
+                            "blob_ref": id,
+                            "filename": filename,
+                            "actor": actor_str,
+                        }),
+                        Some(&soul_id),
+                    )
+                    .await;
+                if let Ok(val) = map_workspace_artifact_receipt(res)
+                    && let Some(staged_path) = val.get("staged_path").and_then(Value::as_str)
+                {
+                    Some(format!(
+                        "\n[staged_workspace_file: path=\"{staged_path}\" filename=\"{filename}\" mime=\"{mime}\"]"
+                    ))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(line) = staged_line {
+                text.push_str(&line);
+            } else {
                 text.push_str(&format!("\n[attachment:{id}]"));
             }
         }
     }
-    chat_sse_response(&s, place, soul_id, text).await
+    chat_sse_response(&s, place, soul_id, text, auto_title).await
 }
 
 pub async fn cancel_handler(State(s): State<AppState>, Path(place): Path<String>) -> Response {
@@ -1389,7 +1671,8 @@ pub async fn cancel_handler(State(s): State<AppState>, Path(place): Path<String>
 }
 
 pub async fn regenerate_handler(State(s): State<AppState>, Path(place): Path<String>) -> Response {
-    let events = match all_events(&s.owner).await {
+    let soul = soul_from_place(&place);
+    let events = match all_events_for_soul(&s.owner, &soul).await {
         Ok(e) => e,
         Err(e) => return admin_err(&e),
     };
@@ -1403,7 +1686,7 @@ pub async fn regenerate_handler(State(s): State<AppState>, Path(place): Path<Str
     else {
         return err_json(StatusCode::BAD_REQUEST, "no_user_message_to_regenerate");
     };
-    chat_sse_response(&s, place.clone(), soul_from_place(&place), last_user).await
+    chat_sse_response(&s, place, soul, last_user, None).await
 }
 
 // ---------------------------------------------------------------- attachments
@@ -1417,18 +1700,6 @@ fn attachment_kind(mime: &str) -> &'static str {
         "video"
     } else {
         "file"
-    }
-}
-
-fn modality_for(mime: &str) -> ModalitySlot {
-    if mime.starts_with("image/") {
-        ModalitySlot::Image
-    } else if mime.starts_with("audio/") {
-        ModalitySlot::AudioVoice
-    } else if mime.starts_with("video/") {
-        ModalitySlot::Video
-    } else {
-        ModalitySlot::SensorBlob
     }
 }
 
@@ -1449,12 +1720,40 @@ pub async fn attachment_post_handler(State(s): State<AppState>, mut mp: Multipar
             Ok(b) => b,
             Err(e) => return err_json(StatusCode::BAD_REQUEST, &format!("read_error:{e}")),
         };
+        if bytes.len() > MAX_UPLOAD_ATTACHMENT_BYTES {
+            return err_json(StatusCode::PAYLOAD_TOO_LARGE, "attachment_too_large");
+        }
         let now = s.owner.handle().clock().now();
         let actor = s.owner.owner_actor().clone();
         let size = bytes.len() as u64;
-        let result = {
+        let slot = upload_modality_slot_for_mime(&mime).unwrap_or(ModalitySlot::SensorBlob);
+        let result: Result<monoharness_protocol::AttachmentHandle, (StatusCode, String)> = {
             let mut store = s.attachments.lock().unwrap_or_else(|e| e.into_inner());
-            store.ingest_inline_bytes("web", &actor, None, modality_for(&mime), &bytes, now)
+            if bytes.len() <= MAX_INLINE_ATTACHMENT_BYTES {
+                store
+                    .ingest_inline_bytes("web", &actor, None, slot, &bytes, now)
+                    .map_err(|e| match e {
+                        monoharness_gateway::AttachmentCustodyError::InlineLimitExceeded { .. } => {
+                            (StatusCode::PAYLOAD_TOO_LARGE, "attachment_too_large".to_owned())
+                        }
+                        other => (StatusCode::INTERNAL_SERVER_ERROR, format!("custody_error:{other}")),
+                    })
+            } else {
+                let params = BlobPutParams {
+                    headers: Waist2Headers::new("web-upload"),
+                    sha256: sha256_hex(&bytes),
+                    byte_len: size,
+                    inline_bytes: Some(OpaquePayload::from_bytes(bytes.to_vec())),
+                };
+                match store.put_staged_blob(Some("web"), params, now) {
+                    Ok(staged) => store
+                        .promote_staged_blob(&staged.blob_ref, "web", &actor, None, slot, now)
+                        .map_err(|e| {
+                            (StatusCode::INTERNAL_SERVER_ERROR, format!("custody_error:{e}"))
+                        }),
+                    Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, format!("custody_error:{e}"))),
+                }
+            }
         };
         return match result {
             Ok(handle) => {
@@ -1475,13 +1774,7 @@ pub async fn attachment_post_handler(State(s): State<AppState>, mut mp: Multipar
                     "url": format!("/api/attachments/{}", handle.handle_id),
                 }))
             }
-            Err(monoharness_gateway::AttachmentCustodyError::InlineLimitExceeded { .. }) => {
-                err_json(StatusCode::PAYLOAD_TOO_LARGE, "attachment_too_large")
-            }
-            Err(e) => err_json(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("custody_error:{e}"),
-            ),
+            Err((status, msg)) => err_json(status, &msg),
         };
     }
     err_json(StatusCode::BAD_REQUEST, "missing_file_field")
@@ -1621,10 +1914,13 @@ pub async fn artifacts_create_handler(
 ) -> Response {
     let soul = body.get("soul_id").and_then(Value::as_str);
     let mut payload = serde_json::Map::new();
-    for key in ["id", "title", "content", "mime_type", "soul_id"] {
+    for key in ["id", "title", "content", "mime_type", "soul_id", "origin"] {
         if let Some(val) = body.get(key).and_then(Value::as_str) {
             payload.insert(key.to_owned(), json!(val));
         }
+    }
+    if let Some(pinned) = body.get("pinned").and_then(Value::as_bool) {
+        payload.insert("pinned".to_owned(), json!(pinned));
     }
     if let Some(kind) = body
         .get("kind")
@@ -1662,6 +1958,65 @@ pub async fn artifacts_get_handler(State(s): State<AppState>, Path(id): Path<Str
     let res = s
         .owner
         .invoke_body_capability("artifact.get", json!({ "id": id }), None)
+        .await;
+    match map_workspace_artifact_receipt(res) {
+        Ok(v) => ok_json(v),
+        Err((status, code)) => err_json(status, &code),
+    }
+}
+
+pub async fn artifacts_patch_handler(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let soul = body.get("soul_id").and_then(Value::as_str);
+    let title = body.get("title").and_then(Value::as_str);
+    let pinned = body.get("pinned").and_then(Value::as_bool);
+    if title.is_none() && pinned.is_none() {
+        return err_json(StatusCode::BAD_REQUEST, "missing_patch_fields");
+    }
+    let mut latest: Option<Value> = None;
+    if let Some(title) = title {
+        let res = s
+            .owner
+            .invoke_body_capability(
+                "artifact.rename",
+                json!({ "id": id, "title": title }),
+                soul,
+            )
+            .await;
+        match map_workspace_artifact_receipt(res) {
+            Ok(v) => latest = Some(v),
+            Err((status, code)) => return err_json(status, &code),
+        }
+    }
+    if let Some(pinned) = pinned {
+        let res = s
+            .owner
+            .invoke_body_capability(
+                "artifact.pin",
+                json!({ "id": id, "pinned": pinned }),
+                soul,
+            )
+            .await;
+        match map_workspace_artifact_receipt(res) {
+            Ok(v) => latest = Some(v),
+            Err((status, code)) => return err_json(status, &code),
+        }
+    }
+    ok_json(latest.unwrap_or_else(|| json!({ "ok": true })))
+}
+
+pub async fn artifacts_delete_handler(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<Value>,
+) -> Response {
+    let soul = q.get("soul_id").and_then(Value::as_str);
+    let res = s
+        .owner
+        .invoke_body_capability("artifact.delete", json!({ "id": id }), soul)
         .await;
     match map_workspace_artifact_receipt(res) {
         Ok(v) => ok_json(v),
@@ -1742,15 +2097,20 @@ fn valve_projection(owner: &GatewayOwner, soul_config: Option<&Value>) -> Value 
 
 pub async fn config_get_handler(State(s): State<AppState>, Query(q): Query<Value>) -> Response {
     let mut params = serde_json::Map::new();
+    let queried_soul = q.get("soul_id").and_then(Value::as_str).unwrap_or(DEFAULT_SOUL_ID);
     if let Some(sid) = q.get("soul_id").and_then(Value::as_str) {
         params.insert("soul_id".to_owned(), json!(sid));
     }
+    let stats_map = s.owner.all_souls_memory_stats().await.ok();
     match s.owner.config_get_soul(&Value::Object(params)) {
         Ok(mut v) => {
             let soul_config = v.get("soul_config").cloned();
             let valve = valve_projection(&s.owner, soul_config.as_ref());
             if let Some(obj) = v.as_object_mut() {
                 obj.insert("valve".to_owned(), valve);
+                if let Some(stats) = stats_map.as_ref().and_then(|m| m.get(queried_soul)) {
+                    inject_memory_stats(obj, stats);
+                }
             }
             ok_json(v)
         }
@@ -2373,53 +2733,140 @@ pub async fn delegations_handler(State(s): State<AppState>) -> Response {
 
 struct EventsStream {
     owner: Arc<GatewayOwner>,
-    cursor: usize,
+    cursors: BTreeMap<String, usize>,
     started: bool,
+    pending: VecDeque<Event>,
 }
 
 pub async fn events_stream_handler(State(s): State<AppState>) -> Response {
     let stream = futures_util::stream::unfold(
         EventsStream {
             owner: Arc::clone(&s.owner),
-            cursor: 0,
+            cursors: BTreeMap::new(),
             started: false,
+            pending: VecDeque::new(),
         },
         |mut st| async move {
+            if let Some(ev) = st.pending.pop_front() {
+                return Some((Ok::<Event, Infallible>(ev), st));
+            }
             tokio::time::sleep(Duration::from_millis(400)).await;
-            let v = st.owner.events_since(st.cursor).await.ok()?;
-            let total = v.get("total").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let mut soul_ids: Vec<String> = st
+                .owner
+                .souls_list()
+                .ok()
+                .and_then(|v| v.get("souls").and_then(Value::as_array).cloned())
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|item| {
+                    item.get("soul_id")
+                        .or_else(|| item.get("id"))
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned)
+                })
+                .collect();
+            if soul_ids.is_empty() {
+                soul_ids.push(DEFAULT_SOUL_ID.to_owned());
+            }
+            let mut grand_total = 0usize;
+            let mut batch: Vec<Value> = Vec::new();
+            let mut derived_events: Vec<Event> = Vec::new();
+            for sid in &soul_ids {
+                let cursor = st.cursors.get(sid).copied().unwrap_or(0);
+                let res = if sid == DEFAULT_SOUL_ID {
+                    st.owner.events_since(cursor).await
+                } else {
+                    st.owner.events_since_soul(cursor, Some(sid)).await
+                };
+                let Ok(v) = res else { continue };
+                let total = v.get("total").and_then(Value::as_u64).unwrap_or(0) as usize;
+                grand_total = grand_total.saturating_add(total);
+                st.cursors.insert(sid.clone(), total);
+                if st.started
+                    && let Some(events) = v.get("events").and_then(Value::as_array)
+                {
+                    let batch_has_promise = events.iter().any(|ev| {
+                        event_kind(ev).to_ascii_lowercase().contains("promise")
+                            || detail_field(ev, "capability_id")
+                                .and_then(Value::as_str)
+                                .is_some_and(|c| c.starts_with("promise."))
+                            || detail_field(ev, "trigger")
+                                .and_then(Value::as_str)
+                                .is_some_and(|t| t.contains("promise"))
+                    });
+                    for ev in events {
+                        let place = event_place(ev);
+                        let kind = event_kind(ev).to_ascii_lowercase();
+                        if kind == "percept" && !place.is_empty() {
+                            derived_events.push(sse_event(
+                                "turn.started",
+                                &json!({
+                                    "type": "turn.started",
+                                    "place": place,
+                                    "soul_id": sid,
+                                }),
+                            ));
+                        } else if kind == "action"
+                            && let Some(cap_id) =
+                                detail_field(ev, "capability_id").and_then(Value::as_str)
+                        {
+                            if cap_id == "chat.speak" && !place.is_empty() {
+                                let text =
+                                    value_text(ev.get("payload").unwrap_or(&Value::Null));
+                                if !text.is_empty() {
+                                    let ev_name =
+                                        if batch_has_promise { "promise" } else { "reply" };
+                                    derived_events.push(sse_event(
+                                        ev_name,
+                                        &json!({
+                                            "type": ev_name,
+                                            "place": place,
+                                            "soul_id": sid,
+                                            "text": text,
+                                        }),
+                                    ));
+                                }
+                            } else if cap_id.starts_with("promise.") && !place.is_empty() {
+                                derived_events.push(sse_event(
+                                    "promise",
+                                    &json!({
+                                        "type": "promise",
+                                        "place": place,
+                                        "soul_id": sid,
+                                    }),
+                                ));
+                            }
+                        }
+                        batch.push(ev.clone());
+                    }
+                }
+            }
             if !st.started {
                 st.started = true;
-                st.cursor = total;
                 return Some((
                     Ok::<Event, Infallible>(sse_event(
                         "ready",
-                        &json!({ "type": "ready", "total": total }),
+                        &json!({ "type": "ready", "total": grand_total }),
                     )),
                     st,
                 ));
             }
-            let events = v
-                .get("events")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            st.cursor = total;
-            if events.is_empty() {
+            if batch.is_empty() {
                 return Some((
                     Ok::<Event, Infallible>(sse_event(
                         "keep-alive",
-                        &json!({ "type": "keep-alive", "total": total }),
+                        &json!({ "type": "keep-alive", "total": grand_total }),
                     )),
                     st,
                 ));
             }
-            // Emit the batch head; remaining entries follow on later polls via
-            // `cursor` already advanced — batch as one event to stay lossless.
+            for ev in derived_events {
+                st.pending.push_back(ev);
+            }
             Some((
                 Ok::<Event, Infallible>(sse_event(
                     "event",
-                    &json!({ "type": "event", "events": events, "total": total }),
+                    &json!({ "type": "event", "events": batch, "total": grand_total }),
                 )),
                 st,
             ))
@@ -3166,13 +3613,22 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route("/sessions/{place}/chat", post(chat_handler))
         .route("/sessions/{place}/cancel", post(cancel_handler))
         .route("/sessions/{place}/regenerate", post(regenerate_handler))
-        .route("/attachments", post(attachment_post_handler))
+        .route(
+            "/attachments",
+            post(attachment_post_handler)
+                .layer(DefaultBodyLimit::max(MAX_UPLOAD_ATTACHMENT_BYTES + 1024 * 1024)),
+        )
         .route("/attachments/{handle}", get(attachment_get_handler))
         .route(
             "/artifacts",
             get(artifacts_list_handler).post(artifacts_create_handler),
         )
-        .route("/artifacts/{id}", get(artifacts_get_handler))
+        .route(
+            "/artifacts/{id}",
+            get(artifacts_get_handler)
+                .patch(artifacts_patch_handler)
+                .delete(artifacts_delete_handler),
+        )
         .route("/artifacts/{id}/versions", post(artifacts_version_handler))
         .route("/config/schema", get(config_schema_handler))
         .route(
@@ -3413,5 +3869,37 @@ mod tests {
             ]
         });
         assert!(needs_setup_from_providers_list(&current_unknown));
+    }
+
+    #[test]
+    fn extract_turn_error_ignores_premature_speak_with_pending_tool() {
+        let events = vec![
+            json!({"id": 1, "place": "web:soul", "kind": "percept"}),
+            json!({"id": 2, "place": "web:soul", "kind": "withheld",
+                   "detail": {"detail_kind": "withheld", "reason": "premature_speak_with_pending_tool"}}),
+        ];
+        assert!(extract_turn_error(&events, "web:soul").is_none());
+
+        let policy_events = vec![
+            json!({"id": 1, "place": "web:soul", "kind": "percept"}),
+            json!({"id": 2, "place": "web:soul", "kind": "withheld",
+                   "detail": {"detail_kind": "withheld", "reason": "policy_blocked"}}),
+        ];
+        let err = extract_turn_error(&policy_events, "web:soul").expect("non-pending withheld");
+        let payload = err.payload();
+        assert_eq!(payload["code"], json!("reply_withheld"));
+        assert_eq!(payload["user_message"], payload["message"]);
+        assert_eq!(payload["technical_detail"], payload["detail"]);
+    }
+
+    #[test]
+    fn derive_session_title_strips_attachment_lines_and_bounds_length() {
+        let raw = "[attachment:att_1]\n  Summarize Q3 financial slides  \nSecond line";
+        assert_eq!(
+            crate::artifacts::derive_session_title(raw).as_deref(),
+            Some("Summarize Q3 financial slides")
+        );
+        let att_only = "[attachment:att_1]\n[staged_workspace_file: path=\".uploads/a.pptx\"]";
+        assert_eq!(crate::artifacts::derive_session_title(att_only), None);
     }
 }
