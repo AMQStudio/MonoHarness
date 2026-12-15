@@ -209,6 +209,7 @@ async function streamAssistantTurn(
           artifacts: [ev.artifact, ...s.artifacts.filter((a) => a.id !== ev.artifact.id)],
           selectedArtifact: ev.artifact,
           artifactOpen: true,
+          drawer: null,
         }));
       } else if (ev.type === "error") {
         const msg = ev.message || "Chat request failed";
@@ -743,15 +744,20 @@ export const useStore = create<State>((set, get) => ({
     } catch { /* noop */ }
   },
   openArtifact: (artifact) =>
-    set((s) => (s.workspaceArtifactsEnabled === false ? s : { selectedArtifact: artifact, artifactOpen: true })),
+    set((s) => (s.workspaceArtifactsEnabled === false ? s : { selectedArtifact: artifact, artifactOpen: true, drawer: null })),
   openArtifactById: async (id) => {
     try { const artifact = await api.getArtifact(id); get().openArtifact(artifact); }
     catch (e) { get().toast("err", e instanceof Error ? e.message : "Artifact failed"); }
   },
   createArtifactFromCode: async (content, kind, title) => {
+    const existing = get().artifacts.find((a) => a.kind === kind && a.content === content);
+    if (existing) {
+      get().openArtifact(existing);
+      return existing;
+    }
     try {
       const artifact = await api.createArtifact({ title, kind, content, session_place: get().activePlace ?? undefined });
-      set((s) => ({ artifacts: [artifact, ...s.artifacts], selectedArtifact: artifact, artifactOpen: true }));
+      set((s) => ({ artifacts: [artifact, ...s.artifacts], selectedArtifact: artifact, artifactOpen: true, drawer: null }));
       return artifact;
     } catch (e) {
       get().toast("err", e instanceof Error ? e.message : "Artifact failed");
@@ -759,7 +765,9 @@ export const useStore = create<State>((set, get) => ({
     }
   },
   setArtifactOpen: (open) =>
-    set((s) => ({ artifactOpen: open && s.workspaceArtifactsEnabled !== false })),
+    set((s) => (open && s.workspaceArtifactsEnabled !== false
+      ? { artifactOpen: true, selectedArtifact: null, drawer: null }
+      : { artifactOpen: false })),
   setSettings: (open, scope, tab) =>
     set((s) => ({
       settingsOpen: open,
@@ -767,7 +775,7 @@ export const useStore = create<State>((set, get) => ({
       settingsTab: tab ?? s.settingsTab,
       settingsQuery: open ? s.settingsQuery : "",
     })),
-  setDrawer: (drawer) => set({ drawer }),
+  setDrawer: (drawer) => set((s) => ({ drawer, artifactOpen: drawer ? false : s.artifactOpen })),
   setQuickSearchOpen: (quickSearchOpen) => set({ quickSearchOpen }),
   setNewBotOpen: (newBotOpen) => set({ newBotOpen }),
   setComposerModel: (composerModel) => set({ composerModel }),

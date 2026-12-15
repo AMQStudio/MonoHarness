@@ -56,10 +56,10 @@ export function ArtifactSplitPane() {
   const dragRef = useRef<{ startX: number; startW: number } | null>(null);
 
   useEffect(() => {
-    if (open && !artifact) {
+    if (open) {
       void loadArtifacts();
     }
-  }, [open, artifact, loadArtifacts]);
+  }, [open, loadArtifacts]);
 
   const versions = useMemo(
     () => artifact?.versions?.length ? artifact.versions : artifact ? [{ version: artifact.current_version, content: artifact.content }] : [],
@@ -202,16 +202,14 @@ export function ArtifactSplitPane() {
           ) : (
             <>
               <div className="flex items-center gap-2 border-b border-border px-3 py-2">
-                {artifacts.length > 1 ? (
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => useStore.setState({ selectedArtifact: null })}
-                    aria-label={t.savedArtifacts}
-                  >
-                    ←
-                  </Button>
-                ) : null}
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => useStore.setState({ selectedArtifact: null })}
+                  aria-label={t.savedArtifacts}
+                >
+                  ←
+                </Button>
                 <span className="min-w-0 flex-1 truncate text-sm font-semibold text-fg" title={artifact.title}>{artifact.title}</span>
                 <select
                   aria-label={t.version}
