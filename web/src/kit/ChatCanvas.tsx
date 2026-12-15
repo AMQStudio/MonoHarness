@@ -1015,7 +1015,10 @@ export function Chat() {
                           ) : (
                             <FileText className="size-3.5" />
                           )}
-                          <span className="max-w-40 truncate">{a.file.name}</span>
+                          <span className="inline-flex min-w-0 flex-col">
+                            <span className="max-w-40 truncate">{a.file.name}</span>
+                            {a.error ? <span className="text-err">{a.error}</span> : null}
+                          </span>
                           <span className="text-mutedfg">{formatBytes(a.file.size)}</span>
                           <button type="button" aria-label={`${t.removeAttachment}: ${a.file.name}`} onClick={() => removePending(i)} className="text-mutedfg hover:text-fg">
                             <X className="size-3" />

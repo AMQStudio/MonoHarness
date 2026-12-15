@@ -39,6 +39,7 @@ export const id: Dictionary = {
   openAsArtifact: "Buka sebagai artefak",
   saveAsArtifact: "Simpan ke artefak",
   attach: "Lampirkan file",
+  uploadFailed: "Unggah gagal",
   dropHint: "Seret file ke sini, atau tempel gambar",
   placeholder: "Kirim pesan ke Mono…",
   emptySubtitle: "Asisten pribadimu. Privat, lokal, dan siap.",
