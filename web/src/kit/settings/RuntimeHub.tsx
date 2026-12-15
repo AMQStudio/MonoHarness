@@ -543,7 +543,7 @@ export function RuntimeHub() {
                 <div>
                   <p className="text-xs text-mutedfg">{t.currentVersion}</p>
                   <p className="mt-0.5 flex items-center gap-1.5 text-base font-semibold text-fg">
-                    <Sparkles className="size-4 text-accent" aria-hidden="true" />
+                    <Sparkles className="size-4 text-fg" aria-hidden="true" />
                     v{currentVersion}
                   </p>
                 </div>

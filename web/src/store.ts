@@ -16,6 +16,7 @@ import type {
 } from "./api/types";
 import { contributionVisibilityKey, type ContributionSurface } from "./api/types";
 import { detectLocale, DICTS } from "./i18n";
+import { MAX_ATTACHMENT_BYTES, sortArtifactsPinnedFirst, sortSessionsRecentFirst } from "./lib/utils";
 
 /** All contribution surfaces (hide/show toggler + client-side filter). */
 export const CONTRIBUTION_SURFACES: ContributionSurface[] = [
@@ -91,6 +92,8 @@ interface State {
   status: StatusResponse | null;
   needsSetup: boolean | null;
   bootReady: boolean;
+  initialLoading: boolean;
+  loadingSessionPlace: string | null;
   auth: AuthState | null;
   setupWizardOpen: boolean;
   contributions: PluginContributions | null;
@@ -106,6 +109,9 @@ interface State {
   activePlace: string | null;
   messages: UiMessage[];
   isStreaming: boolean;
+  processingPlaces: Record<string, boolean>;
+  unreadPlaces: Record<string, number>;
+  promiseAlertsByPlace: Record<string, boolean>;
   approvals: Approval[];
   delegations: Delegation[];
   providers: ProviderInfo[];
@@ -149,13 +155,15 @@ interface State {
   setSettingsQuery: (q: string) => void;
   updateSoul: (id: string, body: Partial<Soul>) => Promise<void>;
   deleteSoul: (id: string) => Promise<void>;
+  startDraftSession: (soulId?: string) => void;
   createSession: (soulId?: string) => Promise<Session | null>;
   renameSession: (place: string, title: string) => Promise<void>;
-  deleteSession: (place: string, soulId: string) => Promise<void>;
+  deleteSession: (place: string, soulId: string, options?: { deleteFiles?: boolean }) => Promise<void>;
   sendMessage: (text: string) => Promise<void>;
   cancelStream: () => Promise<void>;
   regenerate: () => Promise<void>;
   addPendingFiles: (files: File[]) => void;
+  retryPending: (index: number) => void;
   removePending: (index: number) => void;
   loadApprovals: () => Promise<void>;
   resolveApproval: (id: string, decision: "approved" | "denied") => Promise<void>;
@@ -166,7 +174,15 @@ interface State {
   loadArtifacts: () => Promise<void>;
   openArtifact: (artifact: Artifact) => void;
   openArtifactById: (id: string) => Promise<void>;
-  createArtifactFromCode: (content: string, kind: string, title: string) => Promise<Artifact | null>;
+  pinArtifact: (id: string, pinned: boolean) => Promise<void>;
+  renameArtifact: (id: string, title: string) => Promise<void>;
+  deleteArtifact: (id: string) => Promise<void>;
+  createArtifactFromCode: (
+    content: string,
+    kind: string,
+    title: string,
+    options?: { open?: boolean; origin?: "auto" | "manual" },
+  ) => Promise<Artifact | null>;
   setArtifactOpen: (open: boolean) => void;
   setSettings: (open: boolean, scope?: string, tab?: SettingsTab) => void;
   setDrawer: (d: DrawerKind) => void;
@@ -234,7 +250,28 @@ async function streamAssistantTurn(
     for await (const ev of api.streamChat(place, body, abortController.signal)) {
       if (ev.type === "delta") { sawContent = true; bufferText("text", ev.text); }
       else if (ev.type === "reasoning") { sawContent = true; bufferText("reasoning", ev.text); }
-      else if (ev.type === "tool_call") { sawContent = true; flushText(); patchAssistant((m) => ({ tool_calls: [...(m.tool_calls ?? []), ev.tool_call] })); }
+      else if (ev.type === "phase") {
+        flushText();
+        patchAssistant({
+          phase: ev.phase,
+          phase_tool: ev.tool_name,
+          phase_attempt: ev.attempt,
+          phase_detail: ev.detail,
+        });
+      }
+      else if (ev.type === "session_title") {
+        const targetPlace = ev.place || place;
+        set((s) => {
+          const sessionsBySoul = { ...s.sessionsBySoul };
+          for (const k of Object.keys(sessionsBySoul)) {
+            sessionsBySoul[k] = sessionsBySoul[k].map((x) =>
+              x.place === targetPlace ? { ...x, title: ev.title } : x,
+            );
+          }
+          return { sessionsBySoul };
+        });
+      }
+      else if (ev.type === "tool_call") { sawContent = true; flushText(); patchAssistant((m) => ({ phase: "tool_call", phase_tool: ev.tool_call.name, tool_calls: [...(m.tool_calls ?? []), ev.tool_call] })); }
       else if (ev.type === "tool_result") {
         sawContent = true;
         flushText();
@@ -247,24 +284,31 @@ async function streamAssistantTurn(
       else if (ev.type === "artifact") {
         sawContent = true;
         flushText();
-        set((s) => ({
-          artifacts: [ev.artifact, ...s.artifacts.filter((a) => a.id !== ev.artifact.id)],
-          selectedArtifact: ev.artifact,
-          artifactOpen: true,
-          drawer: null,
-        }));
+        set((s) => {
+          const deduped = s.artifacts.filter(
+            (a) => a.id !== ev.artifact.id && !(a.origin === "auto" && a.kind === ev.artifact.kind && a.content === ev.artifact.content),
+          );
+          const next = sortArtifactsPinnedFirst([ev.artifact, ...deduped]);
+          return {
+            artifacts: next,
+            ...(ev.artifact.origin === "manual"
+              ? { selectedArtifact: ev.artifact, artifactOpen: true, drawer: null }
+              : {}),
+          };
+        });
       } else if (ev.type === "error") {
         flushText();
-        const msg = ev.message || "Chat request failed";
-        receivedError = msg;
+        const isTimeout = ev.code === "provider_timeout" || /timed? ?out/i.test(ev.message);
+        const friendly = isTimeout ? DICTS[get().resolvedLocale].errorTimedOut : (ev.message || DICTS[get().resolvedLocale].errorGeneric);
+        receivedError = friendly;
         receivedErrorCode = [ev.code ?? "", ev.upstream_status !== undefined ? String(ev.upstream_status) : ""].join(" ");
         patchAssistant({
-          error: msg,
+          error: friendly,
           ...(ev.code ? { error_code: ev.code } : {}),
           ...(ev.upstream_status !== undefined ? { error_upstream_status: ev.upstream_status } : {}),
           ...(ev.detail ? { error_detail: ev.detail } : {}),
         });
-        get().toast("err", msg);
+        get().toast("err", friendly);
       } else if (ev.type === "done") {
         flushText();
         break;
@@ -272,10 +316,11 @@ async function streamAssistantTurn(
     }
   } catch (e) {
     if (!abortController.signal.aborted) {
-      const msg = e instanceof Error ? e.message : "Stream failed";
-      receivedError = msg;
-      patchAssistant({ error: msg });
-      get().toast("err", msg);
+      const raw = e instanceof Error ? e.message : "Stream failed";
+      const friendly = DICTS[get().resolvedLocale].errorGeneric;
+      receivedError = friendly;
+      patchAssistant({ error: friendly, error_detail: raw });
+      get().toast("err", friendly);
     }
   } finally {
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
@@ -283,17 +328,39 @@ async function streamAssistantTurn(
     const aborted = abortController?.signal.aborted ?? false;
     const msg = get().messages.find((m) => m.id === assistantId);
     if (!aborted && !receivedError && msg && !msg.text.trim() && !(msg.tool_calls?.length) && !msg.error) {
-      const fallback = "No response was received. Check Settings → AI Providers.";
-      patchAssistant({ error: fallback });
+      const fallback = DICTS[get().resolvedLocale].errorGeneric;
+      patchAssistant({ error: fallback, error_code: "empty_reply", error_detail: "No response was received from the provider or tool loop." });
       get().toast("err", fallback);
     }
     const finished = new Date();
+    const finishedMs = finished.getTime();
     patchAssistant({
       pending: false,
+      phase: undefined,
       finished_at: finished.toISOString(),
-      duration_ms: Math.max(0, finished.getTime() - startedMs),
+      duration_ms: Math.max(0, finishedMs - startedMs),
     });
-    set({ isStreaming: false });
+    set((s) => {
+      const sessionsBySoul = { ...s.sessionsBySoul };
+      for (const k of Object.keys(sessionsBySoul)) {
+        const list = sessionsBySoul[k];
+        if (list.some((x) => x.place === place)) {
+          sessionsBySoul[k] = sortSessionsRecentFirst(
+            list.map((x) => (x.place === place ? { ...x, last_activity_ms: finishedMs } : x)),
+          );
+        }
+      }
+      const nextProcessing = { ...s.processingPlaces };
+      delete nextProcessing[place];
+      return {
+        isStreaming: false,
+        processingPlaces: nextProcessing,
+        sessionsBySoul,
+        ...(s.activePlace !== place && !aborted
+          ? { unreadPlaces: { ...s.unreadPlaces, [place]: (s.unreadPlaces[place] ?? 0) + 1 } }
+          : {}),
+      };
+    });
     abortController = null;
   }
   return { sawContent, errorDetail: [receivedError ?? "", receivedErrorCode].filter(Boolean).join(" ") };
@@ -363,6 +430,8 @@ export const useStore = create<State>((set, get) => ({
   status: null,
   needsSetup: null,
   bootReady: false,
+  initialLoading: false,
+  loadingSessionPlace: null,
   auth: null,
   setupWizardOpen: false,
   contributions: null,
@@ -376,6 +445,9 @@ export const useStore = create<State>((set, get) => ({
   activePlace: null,
   messages: [],
   isStreaming: false,
+  processingPlaces: {},
+  unreadPlaces: {},
+  promiseAlertsByPlace: {},
   approvals: [],
   delegations: [],
   providers: [],
@@ -530,8 +602,9 @@ export const useStore = create<State>((set, get) => ({
       // Backend offline: keep UI usable; user can enable VITE_MOCK_API=1 for preview.
       set({ status: null, needsSetup: false });
     }
+    set({ bootReady: true, initialLoading: true });
     await get().loadSoulsAndSessions();
-    set({ bootReady: true });
+    set({ initialLoading: false });
     await Promise.allSettled([
       get().loadApprovals(),
       get().loadDelegations(),
@@ -541,9 +614,60 @@ export const useStore = create<State>((set, get) => ({
       get().loadContributions(),
     ]);
     const unsubscribe = api.subscribeEvents((ev) => {
-      if (typeof ev.type === "string" && (ev.type.includes("approval") || ev.type.includes("status"))) {
+      const evType = typeof ev.type === "string" ? ev.type : "";
+      if (evType.includes("approval") || evType.includes("status")) {
         void get().loadApprovals();
         void api.getStatus().then((s) => set({ status: s })).catch(() => undefined);
+      }
+      const evPlace = typeof ev.place === "string" ? ev.place : typeof ev.session_place === "string" ? ev.session_place : "";
+      if (evPlace) {
+        if (evType === "session_title" && typeof ev.title === "string" && ev.title) {
+          set((s) => {
+            const sessionsBySoul = { ...s.sessionsBySoul };
+            for (const k of Object.keys(sessionsBySoul)) {
+              sessionsBySoul[k] = sessionsBySoul[k].map((x) => (x.place === evPlace ? { ...x, title: String(ev.title) } : x));
+            }
+            return { sessionsBySoul };
+          });
+        }
+        const isTurnStart = evType === "turn.started" || evType === "turn_started" || evType === "chat.started";
+        const isTurnDone = evType === "turn.completed" || evType === "chat.completed" || evType === "reply" || evType === "action";
+        const isPromise = evType.includes("promise");
+        if (isTurnStart) {
+          set((s) => ({ processingPlaces: { ...s.processingPlaces, [evPlace]: true } }));
+        } else if (isTurnDone || isPromise) {
+          const nowMs = Date.now();
+          set((s) => {
+            const nextProc = { ...s.processingPlaces };
+            delete nextProc[evPlace];
+            const sessionsBySoul = { ...s.sessionsBySoul };
+            for (const k of Object.keys(sessionsBySoul)) {
+              if (sessionsBySoul[k].some((x) => x.place === evPlace)) {
+                sessionsBySoul[k] = sortSessionsRecentFirst(
+                  sessionsBySoul[k].map((x) => (x.place === evPlace ? { ...x, last_activity_ms: nowMs } : x)),
+                );
+              }
+            }
+            return {
+              processingPlaces: nextProc,
+              sessionsBySoul,
+              ...(s.activePlace !== evPlace
+                ? {
+                    unreadPlaces: { ...s.unreadPlaces, [evPlace]: (s.unreadPlaces[evPlace] ?? 0) + 1 },
+                    ...(isPromise ? { promiseAlertsByPlace: { ...s.promiseAlertsByPlace, [evPlace]: true } } : {}),
+                  }
+                : {}),
+            };
+          });
+          if (get().activePlace === evPlace && !get().isStreaming) {
+            void api.listMessages(evPlace).then((msgs) => {
+              if (get().activePlace === evPlace && !get().isStreaming) set({ messages: msgs });
+            }).catch(() => undefined);
+          }
+          if (isPromise && typeof ev.text === "string" && ev.text.trim()) {
+            get().toast("info", ev.text.slice(0, 120));
+          }
+        }
       }
     });
     // Keep subscription alive for app lifetime; intentionally not unsubscribed.
@@ -556,7 +680,7 @@ export const useStore = create<State>((set, get) => ({
       const sessionsBySoul: Record<string, Session[]> = {};
       await Promise.all(
         souls.map(async (soul) => {
-          try { sessionsBySoul[soul.id] = await api.listSessions(soul.id); }
+          try { sessionsBySoul[soul.id] = sortSessionsRecentFirst(await api.listSessions(soul.id)); }
           catch { sessionsBySoul[soul.id] = []; }
         }),
       );
@@ -578,19 +702,35 @@ export const useStore = create<State>((set, get) => ({
 
   selectSoul: async (soulId) => {
     set({ activeSoulId: soulId });
-    const sessions = get().sessionsBySoul[soulId] ?? [];
+    const sessions = sortSessionsRecentFirst(get().sessionsBySoul[soulId] ?? []);
     const first = sessions[0];
     if (first) await get().selectSession(first.place, soulId);
-    else set({ activePlace: null, messages: [] });
+    else set({ activePlace: null, loadingSessionPlace: null, messages: [], error: null });
   },
 
   selectSession: async (place, soulId) => {
-    set({ activePlace: place, activeSoulId: soulId ?? get().activeSoulId, messages: [], error: null });
+    set((s) => {
+      const nextUnread = { ...s.unreadPlaces };
+      delete nextUnread[place];
+      const nextPromises = { ...s.promiseAlertsByPlace };
+      delete nextPromises[place];
+      return {
+        activePlace: place,
+        activeSoulId: soulId ?? s.activeSoulId,
+        loadingSessionPlace: place,
+        messages: [],
+        error: null,
+        unreadPlaces: nextUnread,
+        promiseAlertsByPlace: nextPromises,
+      };
+    });
     try {
       const messages = await api.listMessages(place);
-      if (get().activePlace === place) set({ messages });
+      if (get().activePlace === place) set({ messages, loadingSessionPlace: null });
     } catch (e) {
-      set({ error: e instanceof Error ? e.message : "Failed to load messages" });
+      if (get().activePlace === place) {
+        set({ loadingSessionPlace: null, error: e instanceof Error ? e.message : "Failed to load messages" });
+      }
     }
   },
 
@@ -631,15 +771,30 @@ export const useStore = create<State>((set, get) => ({
     }
   },
 
+  startDraftSession: (soulId) => {
+    const target = soulId ?? get().activeSoulId;
+    if (!target) return;
+    set({
+      activeSoulId: target,
+      activePlace: null,
+      loadingSessionPlace: null,
+      messages: [],
+      error: null,
+      mobileSidebarOpen: false,
+    });
+  },
+
   createSession: async (soulId) => {
     const target = soulId ?? get().activeSoulId;
     if (!target) return null;
     try {
-      const session = await api.createSession(target);
+      const created = await api.createSession(target);
+      const session: Session = { ...created, last_activity_ms: created.last_activity_ms ?? Date.now() };
       set((s) => ({
-        sessionsBySoul: { ...s.sessionsBySoul, [target]: [session, ...(s.sessionsBySoul[target] ?? [])] },
+        sessionsBySoul: { ...s.sessionsBySoul, [target]: sortSessionsRecentFirst([session, ...(s.sessionsBySoul[target] ?? [])]) },
         activeSoulId: target,
         activePlace: session.place,
+        loadingSessionPlace: null,
         messages: [],
       }));
       return session;
@@ -662,32 +817,51 @@ export const useStore = create<State>((set, get) => ({
     } catch { /* toast below */ get().toast("err", "Rename failed"); }
   },
 
-  deleteSession: async (place, soulId) => {
+  deleteSession: async (place, soulId, options) => {
     try {
-      await api.deleteSession(place);
-      set((s) => ({
-        sessionsBySoul: { ...s.sessionsBySoul, [soulId]: (s.sessionsBySoul[soulId] ?? []).filter((x) => x.place !== place) },
-        activePlace: s.activePlace === place ? null : s.activePlace,
-        messages: s.activePlace === place ? [] : s.messages,
-      }));
+      await api.deleteSession(place, options);
+      set((s) => {
+        const nextUnread = { ...s.unreadPlaces };
+        delete nextUnread[place];
+        const nextProc = { ...s.processingPlaces };
+        delete nextProc[place];
+        const nextProm = { ...s.promiseAlertsByPlace };
+        delete nextProm[place];
+        return {
+          sessionsBySoul: { ...s.sessionsBySoul, [soulId]: (s.sessionsBySoul[soulId] ?? []).filter((x) => x.place !== place) },
+          activePlace: s.activePlace === place ? null : s.activePlace,
+          loadingSessionPlace: s.loadingSessionPlace === place ? null : s.loadingSessionPlace,
+          messages: s.activePlace === place ? [] : s.messages,
+          unreadPlaces: nextUnread,
+          processingPlaces: nextProc,
+          promiseAlertsByPlace: nextProm,
+        };
+      });
     } catch { get().toast("err", "Delete chat failed"); }
   },
 
   addPendingFiles: (files) => {
-    const items: PendingAttachment[] = files.map((file) => ({
-      file,
-      previewUrl: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
-      uploading: true,
-    }));
+    const t = DICTS[get().resolvedLocale];
+    const items: PendingAttachment[] = files.map((file) => {
+      const tooLarge = file.size > MAX_ATTACHMENT_BYTES;
+      return {
+        file,
+        previewUrl: !tooLarge && file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
+        uploading: !tooLarge,
+        ...(tooLarge ? { error: t.fileTooLarge } : {}),
+      };
+    });
     set((s) => ({ pendingAttachments: [...s.pendingAttachments, ...items] }));
-    // Upload immediately on add so send never blocks on the network and a
-    // failed upload surfaces on the chip while the user is still composing.
     for (const item of items) {
+      if (item.error) {
+        get().toast("err", item.error);
+        continue;
+      }
       void api.uploadAttachment(item.file).then(
         (info) => {
           set((s) => ({
             pendingAttachments: s.pendingAttachments.map((x) =>
-              x === item ? { ...x, handle: info.handle, attachment: info, uploading: false } : x,
+              x === item ? { ...x, handle: info.handle, attachment: info, uploading: false, error: undefined } : x,
             ),
           }));
         },
@@ -702,6 +876,39 @@ export const useStore = create<State>((set, get) => ({
         },
       );
     }
+  },
+  retryPending: (index) => {
+    const item = get().pendingAttachments[index];
+    if (!item || item.uploading) return;
+    if (item.file.size > MAX_ATTACHMENT_BYTES) {
+      const msg = DICTS[get().resolvedLocale].fileTooLarge;
+      set((s) => ({
+        pendingAttachments: s.pendingAttachments.map((x, i) => (i === index ? { ...x, error: msg, uploading: false } : x)),
+      }));
+      get().toast("err", msg);
+      return;
+    }
+    set((s) => ({
+      pendingAttachments: s.pendingAttachments.map((x, i) => (i === index ? { ...x, error: undefined, uploading: true } : x)),
+    }));
+    void api.uploadAttachment(item.file).then(
+      (info) => {
+        set((s) => ({
+          pendingAttachments: s.pendingAttachments.map((x) =>
+            x.file === item.file ? { ...x, handle: info.handle, attachment: info, uploading: false, error: undefined } : x,
+          ),
+        }));
+      },
+      () => {
+        const message = DICTS[get().resolvedLocale].uploadFailed;
+        set((s) => ({
+          pendingAttachments: s.pendingAttachments.map((x) =>
+            x.file === item.file ? { ...x, error: message, uploading: false } : x,
+          ),
+        }));
+        get().toast("err", message);
+      },
+    );
   },
   removePending: (index) =>
     set((s) => {
@@ -734,7 +941,12 @@ export const useStore = create<State>((set, get) => ({
     const assistantId = `assistant-${Date.now()}`;
     const userMsg: UiMessage = { id: userId, role: "user", text: trimmed, attachments: uploaded.length ? uploaded : undefined };
     const assistantMsg: UiMessage = { id: assistantId, role: "assistant", text: "", reasoning: "", tool_calls: [], pending: true, started_at: new Date().toISOString() };
-    set((s) => ({ messages: [...s.messages, userMsg, assistantMsg], isStreaming: true, error: null }));
+    set((s) => ({
+      messages: [...s.messages, userMsg, assistantMsg],
+      isStreaming: true,
+      processingPlaces: { ...s.processingPlaces, [place]: true },
+      error: null,
+    }));
 
     const turnBody = {
       text: trimmed,
@@ -832,7 +1044,7 @@ export const useStore = create<State>((set, get) => ({
     try {
       const { artifacts, workspacePluginEnabled } = await api.listArtifactsState();
       set((s) => ({
-        artifacts,
+        artifacts: sortArtifactsPinnedFirst(artifacts),
         workspaceArtifactsEnabled: workspacePluginEnabled,
         artifactOpen: workspacePluginEnabled ? s.artifactOpen : false,
         selectedArtifact: workspacePluginEnabled ? s.selectedArtifact : null,
@@ -845,18 +1057,59 @@ export const useStore = create<State>((set, get) => ({
     try { const artifact = await api.getArtifact(id); get().openArtifact(artifact); }
     catch (e) { get().toast("err", e instanceof Error ? e.message : "Artifact failed"); }
   },
-  createArtifactFromCode: async (content, kind, title) => {
+  pinArtifact: async (id, pinned) => {
+    try {
+      const updated = await api.patchArtifact(id, { pinned });
+      set((s) => ({
+        artifacts: sortArtifactsPinnedFirst(s.artifacts.map((a) => (a.id === id ? { ...a, ...updated, pinned } : a))),
+        selectedArtifact: s.selectedArtifact?.id === id ? { ...s.selectedArtifact, ...updated, pinned } : s.selectedArtifact,
+      }));
+    } catch (e) { get().toast("err", e instanceof Error ? e.message : "Update failed"); }
+  },
+  renameArtifact: async (id, title) => {
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    try {
+      const updated = await api.patchArtifact(id, { title: trimmed });
+      set((s) => ({
+        artifacts: sortArtifactsPinnedFirst(s.artifacts.map((a) => (a.id === id ? { ...a, ...updated, title: trimmed } : a))),
+        selectedArtifact: s.selectedArtifact?.id === id ? { ...s.selectedArtifact, ...updated, title: trimmed } : s.selectedArtifact,
+      }));
+      get().toast("ok", DICTS[get().resolvedLocale].saved);
+    } catch (e) { get().toast("err", e instanceof Error ? e.message : "Rename failed"); }
+  },
+  deleteArtifact: async (id) => {
+    try {
+      await api.deleteArtifact(id);
+      set((s) => ({
+        artifacts: s.artifacts.filter((a) => a.id !== id),
+        selectedArtifact: s.selectedArtifact?.id === id ? null : s.selectedArtifact,
+      }));
+    } catch (e) { get().toast("err", e instanceof Error ? e.message : "Delete failed"); }
+  },
+  createArtifactFromCode: async (content, kind, title, options) => {
     const existing = get().artifacts.find((a) => a.kind === kind && a.content === content);
     if (existing) {
-      get().openArtifact(existing);
+      if (options?.open !== false) get().openArtifact(existing);
       return existing;
     }
     try {
-      const artifact = await api.createArtifact({ title, kind, content, session_place: get().activePlace ?? undefined });
-      set((s) => ({ artifacts: [artifact, ...s.artifacts], selectedArtifact: artifact, artifactOpen: true, drawer: null }));
+      const artifact = await api.createArtifact({
+        title,
+        kind,
+        content,
+        session_place: get().activePlace ?? undefined,
+        origin: options?.origin ?? "manual",
+      });
+      set((s) => ({
+        artifacts: sortArtifactsPinnedFirst([artifact, ...s.artifacts.filter((a) => a.id !== artifact.id)]),
+        ...(options?.open === false ? {} : { selectedArtifact: artifact, artifactOpen: true, drawer: null }),
+      }));
       return artifact;
     } catch (e) {
-      get().toast("err", e instanceof Error ? e.message : "Artifact failed");
+      if (options?.open !== false) {
+        get().toast("err", e instanceof Error ? e.message : "Artifact failed");
+      }
       return null;
     }
   },

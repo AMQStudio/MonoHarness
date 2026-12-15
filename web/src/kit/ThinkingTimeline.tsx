@@ -45,15 +45,20 @@ export function relativeTimeLabel(iso: string | undefined, t: Dictionary, nowMs 
 /** Continuum 3-node organic loader — transform/opacity only, GPU-friendly. */
 export function ContinuumLoader({ className }: { className?: string }) {
   const reduce = useReducedMotion();
-  const dots = ["bg-graphite", "bg-terra", "bg-silver"];
+  const dots = [
+    { color: "bg-fg/75", delay: "0s", motionDelay: 0 },
+    { color: "bg-terra", delay: "0.18s", motionDelay: 0.18 },
+    { color: "bg-mutedfg", delay: "0.36s", motionDelay: 0.36 },
+  ];
   return (
     <span className={cn("inline-flex items-center gap-1", className)} aria-hidden="true" data-testid="continuum-loader">
-      {dots.map((color, i) => (
+      {dots.map((dot, i) => (
         <motion.span
-          key={color}
-          className={cn("size-2 rounded-full", color)}
-          animate={reduce ? undefined : { scale: [1, 1.5, 1], opacity: [0.35, 1, 0.35] }}
-          transition={reduce ? undefined : { duration: 1.2, repeat: Infinity, delay: i * 0.18, ease: "easeInOut" }}
+          key={i}
+          className={cn("size-2 rounded-full", dot.color, !reduce && "mono-dot-pulse")}
+          style={!reduce ? { animationDelay: dot.delay } : undefined}
+          animate={reduce ? undefined : { scale: [1, 1.45, 1], opacity: [0.4, 1, 0.4] }}
+          transition={reduce ? undefined : { duration: 1.2, repeat: Infinity, delay: dot.motionDelay, ease: "easeInOut" }}
         />
       ))}
     </span>
@@ -111,20 +116,34 @@ export const ThinkingTimeline = memo(function ThinkingTimeline({
   const tools = message.tool_calls ?? [];
   const lastTool = tools.at(-1);
   const isSearch = lastTool ? toolHeadline(lastTool.name) === "search" : false;
+  let runningPhaseBase: string | null = null;
+  if (running) {
+    if (message.phase === "retry") {
+      runningPhaseBase = t.phaseRetry.replace("{n}", String(message.phase_attempt ?? 1));
+    } else if (message.phase === "tool_call") {
+      runningPhaseBase = t.phaseToolCall.replace("{tool}", message.phase_tool ?? lastTool?.name ?? "tool");
+    } else if (message.phase === "waiting_model") {
+      runningPhaseBase = t.phaseWaitingModel;
+    } else if (message.phase === "reasoning") {
+      runningPhaseBase = t.phaseReasoning;
+    } else if (isSearch) {
+      runningPhaseBase = t.searchingWeb;
+    } else if (lastTool) {
+      runningPhaseBase = lastTool.name;
+    } else {
+      runningPhaseBase = t.thinkingLabel;
+    }
+  }
   const headline = running
-    ? isSearch
-      ? `${t.searchingWeb} ${elapsedSec ?? 0}s`
-      : lastTool
-        ? `${lastTool.name} ${elapsedSec ?? 0}s`
-        : `${t.thinkingLabel} ${elapsedSec ?? 0}s`
+    ? `${runningPhaseBase} ${elapsedSec ?? 0}s`
     : isSearch
       ? t.searchedWeb
       : elapsedSec != null
         ? t.thoughtFor.replace("{n}", String(elapsedSec))
         : t.thought;
 
-  const phaseLabel = running ? (isSearch ? t.searchingWeb : lastTool ? lastTool.name : t.thinkingLabel) : null;
-  const hasContent = Boolean(message.reasoning) || tools.length > 0;
+  const phaseLabel = runningPhaseBase;
+  const hasContent = Boolean(message.reasoning) || tools.length > 0 || Boolean(message.phase_detail);
   if (!running && !hasContent) return null;
 
   return (
@@ -137,7 +156,7 @@ export const ThinkingTimeline = memo(function ThinkingTimeline({
       >
         {running ? <ContinuumLoader /> : null}
         {phaseLabel ? <span className="sr-only" role="status">{phaseLabel}</span> : null}
-        <span className={cn("font-medium", running && "text-fg")}>{headline}</span>
+        <span className={cn("font-medium", running && "text-fg", running && !reduce && "mono-thinking-shimmer")}>{headline}</span>
         <ChevronDown className={cn("size-3.5 transition-transform duration-150", open && "rotate-180")} aria-hidden="true" />
       </button>
       <AnimatePresence initial={false}>
@@ -149,6 +168,9 @@ export const ThinkingTimeline = memo(function ThinkingTimeline({
             transition={{ duration: reduce ? 0 : 0.16, ease: [0.22, 1, 0.36, 1] }}
           >
             <div className="mt-1 space-y-2 rounded-xl border border-border bg-surface2/60 px-3 py-2.5 text-[13px] leading-relaxed text-fg2">
+              {message.phase_detail ? (
+                <p className="font-mono text-xs text-mutedfg">{message.phase_detail}</p>
+              ) : null}
               {message.reasoning ? <p className="whitespace-pre-wrap">{message.reasoning}</p> : null}
               {tools.map((tc) => (
                 <div key={tc.id} className="rounded-lg border border-border bg-surface px-2.5 py-2">

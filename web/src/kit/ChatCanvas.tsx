@@ -5,21 +5,22 @@ import {
 } from "@assistant-ui/react";
 import { AnimatePresence, motion } from "motion/react";
 import {
-  AlertCircle, ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, ClipboardPaste, Cpu, FileText, FolderOpen,
-  Gauge, HelpCircle, Image as ImageIcon, Loader2, Menu, MoreHorizontal, PanelRight, Paperclip, Plus, Puzzle, RotateCcw, Settings,
-  ShieldAlert, Square, Terminal, X,
+  AlertCircle, ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, ClipboardPaste, Cpu, FileText, Flame, FolderOpen,
+  Gauge, HelpCircle, Image as ImageIcon, Loader2, Lock, Menu, MoreHorizontal, PanelRight, Paperclip, Plus, Puzzle, RotateCcw, Settings,
+  ShieldAlert, Sparkles, Square, Terminal, Trash2, X,
 } from "lucide-react";
 import {
   createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type FC,
 } from "react";
 import { DICTS } from "../i18n";
 import { bucketForHour, greetingForDate } from "../lib/greetings";
-import { cn, displaySessionTitle, effortOptionsForModel, focusRing, formatBytes, modShiftHintCombo } from "../lib/utils";
+import { cn, displaySessionTitle, effortOptionsForModel, extractDiagramTitle, focusRing, formatBytes, modShiftHintCombo } from "../lib/utils";
 import { useStore, workspaceSurfaceAvailable } from "../store";
 import type { AttachmentInfo, UiMessage } from "../api/types";
 import { MarkdownText } from "./assistant-ui/markdown-text";
 import { BrandSymbol } from "./Brand";
 import { BotAvatar } from "./BotAvatar";
+import { DeleteChatModal } from "./DeleteChatModal";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { MessageToolbar, SourcePills, ThinkingTimeline } from "./ThinkingTimeline";
 import { ModelSelect } from "./ProviderBrand";
@@ -27,18 +28,27 @@ import { useMonoApi } from "./MonoClientProvider";
 import { APPROVAL_PRESETS, detectPreset, type ApprovalPreset } from "./approvalMode";
 import { useConfig } from "./useConfig";
 import { Button } from "./ui/button";
+import { Skeleton } from "./ui/skeleton";
 
 function useT() {
   return DICTS[useStore((s) => s.resolvedLocale)];
 }
 
-/** Composer approval-mode dropdown: the three non-strict presets, same save path as Settings cards. Strict stays Settings-only. */
-function ApprovalModeSelect({ soulId }: { soulId?: string }) {
+type ComposerPopoverKind = null | "add" | "model" | "effort" | "approval";
+
+/** Composer approval-mode dropdown: the three non-strict presets with distinct icons + short descriptions. */
+function ApprovalModeSelect({
+  soulId,
+  open,
+  onOpenChange,
+}: {
+  soulId?: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
   const t = useT();
   const toast = useStore((s) => s.toast);
   const { config, save, setConfig } = useConfig(soulId);
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
   const detected = detectPreset(config);
   const labels: Record<ApprovalPreset, string> = {
     request: t.approvalRequestLabel,
@@ -46,23 +56,19 @@ function ApprovalModeSelect({ soulId }: { soulId?: string }) {
     yolo: t.approvalYoloLabel,
     strict: t.approvalStrictLabel,
   };
+  const descriptions: Record<Exclude<ApprovalPreset, "strict">, string> = {
+    request: t.approvalRequestShort,
+    auto: t.approvalAutoShort,
+    yolo: t.approvalYoloShort,
+  };
+  const icons: Record<ApprovalPreset, React.ReactNode> = {
+    request: <Lock className="size-3.5 shrink-0 text-fg2" aria-hidden="true" />,
+    auto: <Sparkles className="size-3.5 shrink-0 text-ok" aria-hidden="true" />,
+    yolo: <Flame className="size-3.5 shrink-0 text-warn" aria-hidden="true" />,
+    strict: <ShieldAlert className="size-3.5 shrink-0 text-err" aria-hidden="true" />,
+  };
   const visible = ["request", "auto", "yolo"] as const;
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
+  const activePreset = detected ?? "request";
 
   function selectPreset(preset: Exclude<ApprovalPreset, "strict">) {
     const next = APPROVAL_PRESETS[preset];
@@ -70,49 +76,141 @@ function ApprovalModeSelect({ soulId }: { soulId?: string }) {
       ...c,
       valve: { ...(typeof c.valve === "object" && c.valve ? (c.valve as Record<string, unknown>) : {}), ...next },
     }));
-    setOpen(false);
+    onOpenChange(false);
     void save({ valve: { ...next } }).catch((e) => {
       toast("err", e instanceof Error ? e.message : t.errorGeneric);
     });
   }
 
   return (
-    <div ref={rootRef} className="relative inline-flex items-center gap-1.5 text-[11px] text-mutedfg">
+    <div className="relative inline-flex items-center gap-1.5 text-[11px] text-mutedfg">
       <span className="hidden lg:inline">{t.approvalModeTitle}</span>
       <button
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={t.approvalModeTitle}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => onOpenChange(!open)}
         className={cn(focusRing, "inline-flex h-6 items-center gap-1 rounded-full border border-border bg-surface2 px-2 text-[11px] text-fg")}
       >
-        <ShieldAlert className="size-3.5 shrink-0" aria-hidden="true" />
-        <span>{labels[detected ?? "request"]}</span>
+        {icons[activePreset]}
+        <span>{labels[activePreset]}</span>
         <ChevronDown className={cn("size-3 shrink-0 text-mutedfg transition-transform duration-150", open && "rotate-180")} aria-hidden="true" />
       </button>
       {open ? (
         <div
           role="menu"
           aria-label={t.approvalModeTitle}
-          className="mono-pop-in absolute bottom-full left-0 z-50 mb-1 w-48 rounded-xl border border-border bg-surface p-1 shadow-xl"
+          className="mono-pop-in absolute bottom-full left-0 z-50 mb-1 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-surface p-1 shadow-xl"
         >
           {visible.map((id) => (
             <button
               key={id}
               type="button"
               role="menuitemradio"
-              aria-checked={detected === id}
+              aria-checked={activePreset === id}
               onClick={() => selectPreset(id)}
               className={cn(
-                "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] text-fg hover:bg-surface2",
-                detected === id && "bg-surface2 font-medium",
+                "flex w-full items-start gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-surface2",
+                activePreset === id && "bg-surface2 font-medium",
               )}
             >
-              <span>{labels[id]}</span>
-              {detected === id ? <Check className="size-3.5 shrink-0 text-accent" aria-hidden="true" /> : null}
+              <span className="mt-0.5 shrink-0">{icons[id]}</span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-xs font-medium text-fg">{labels[id]}</span>
+                <span className="block text-[11px] leading-snug text-mutedfg">{descriptions[id]}</span>
+              </span>
+              {activePreset === id ? <Check className="mt-0.5 size-3.5 shrink-0 text-accent" aria-hidden="true" /> : null}
             </button>
           ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** Composer thinking-effort dropdown with concise descriptions (no icons needed), dynamically filtered per model. */
+function EffortSelect({
+  values,
+  value,
+  onChange,
+  open,
+  onOpenChange,
+}: {
+  values: string[];
+  value: string;
+  onChange: (effort: string) => void;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const t = useT();
+  const labels: Record<string, string> = {
+    off: t.effortOff,
+    minimal: t.effortMinimal,
+    low: t.effortLow,
+    medium: t.effortMedium,
+    high: t.effortHigh,
+    xhigh: t.effortXHigh,
+    max: t.effortMax,
+  };
+  const descriptions: Record<string, string> = {
+    off: t.effortOffDesc,
+    minimal: t.effortMinimalDesc,
+    low: t.effortLowDesc,
+    medium: t.effortMediumDesc,
+    high: t.effortHighDesc,
+    xhigh: t.effortXHighDesc,
+    max: t.effortMaxDesc,
+  };
+  const currentLabel = labels[value] ?? value;
+
+  return (
+    <div className="relative inline-flex items-center gap-1.5 text-[11px] text-mutedfg">
+      <span>{t.effort}</span>
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={t.effort}
+        onClick={() => onOpenChange(!open)}
+        className={cn(focusRing, "inline-flex h-6 items-center gap-1 rounded-full border border-border bg-surface2 px-2 text-[11px] text-fg")}
+      >
+        <span>{currentLabel}</span>
+        <ChevronDown className={cn("size-3 shrink-0 text-mutedfg transition-transform duration-150", open && "rotate-180")} aria-hidden="true" />
+      </button>
+      {open ? (
+        <div
+          role="menu"
+          aria-label={t.effort}
+          className="mono-pop-in thin-scroll absolute bottom-full left-0 z-50 mb-1 max-h-72 w-64 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-xl"
+        >
+          {values.map((v) => {
+            const selected = v === value;
+            return (
+              <button
+                key={v}
+                type="button"
+                role="menuitemradio"
+                aria-checked={selected}
+                onClick={() => {
+                  onChange(v);
+                  onOpenChange(false);
+                }}
+                className={cn(
+                  "flex w-full items-start justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-surface2",
+                  selected && "bg-surface2 font-medium",
+                )}
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block text-xs font-medium text-fg">{labels[v] ?? v}</span>
+                  {descriptions[v] ? (
+                    <span className="block text-[11px] leading-snug text-mutedfg">{descriptions[v]}</span>
+                  ) : null}
+                </span>
+                {selected ? <Check className="mt-0.5 size-3.5 shrink-0 text-accent" aria-hidden="true" /> : null}
+              </button>
+            );
+          })}
         </div>
       ) : null}
     </div>
@@ -198,6 +296,21 @@ const MessageItem: FC = memo(function MessageItem() {
 
   const raw = actions.messageById[String(message.id)];
   const isLast = actions.isLastAssistant(String(message.id));
+  const createArtifactFromCode = useStore((s) => s.createArtifactFromCode);
+  const autoArchivedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!workspaceAvailable || !raw || raw.pending || blocks.length === 0) return;
+    for (const b of blocks) {
+      const lang = b.lang.toLowerCase();
+      if (lang !== "mermaid" && lang !== "html" && lang !== "htm") continue;
+      const sig = `${raw.id}:${lang}:${b.code.slice(0, 64)}:${b.code.length}`;
+      if (autoArchivedRef.current.has(sig)) continue;
+      autoArchivedRef.current.add(sig);
+      const kind = lang === "mermaid" ? "mermaid" : "html";
+      const title = extractDiagramTitle(b.code, kind, kind === "mermaid" ? "Diagram" : "HTML Preview");
+      void createArtifactFromCode(b.code, kind, title, { open: false, origin: "auto" });
+    }
+  }, [workspaceAvailable, raw, blocks, createArtifactFromCode]);
   return (
     <motion.div
       initial={{ opacity: 0, y: 6 }}
@@ -332,14 +445,14 @@ function ComposerInputArea({
   openPopover,
   setOpenPopover,
   pluginsNeedAttention,
-  attachmentsUploading,
+  attachmentsBlocked,
 }: {
   fileInputRef: React.RefObject<HTMLInputElement | null>;
   isStreaming: boolean;
-  openPopover: null | "add" | "model";
-  setOpenPopover: React.Dispatch<React.SetStateAction<null | "add" | "model">>;
+  openPopover: ComposerPopoverKind;
+  setOpenPopover: React.Dispatch<React.SetStateAction<ComposerPopoverKind>>;
   pluginsNeedAttention: boolean;
-  attachmentsUploading: boolean;
+  attachmentsBlocked: boolean;
 }) {
   const plusOpen = openPopover === "add";
   const t = useT();
@@ -358,7 +471,7 @@ function ComposerInputArea({
   const composerModel = useStore((s) => s.composerModel);
   const composerEffort = useStore((s) => s.composerEffort);
   const setComposerEffort = useStore((s) => s.setComposerEffort);
-  const createSession = useStore((s) => s.createSession);
+  const startDraftSession = useStore((s) => s.startDraftSession);
   const setSettings = useStore((s) => s.setSettings);
   const setDrawer = useStore((s) => s.setDrawer);
   const setArtifactOpen = useStore((s) => s.setArtifactOpen);
@@ -427,7 +540,7 @@ function ComposerInputArea({
           label: "/new",
           description: t.newChat,
           icon: <Plus className="size-4" aria-hidden="true" />,
-          onSelect: (replace) => { replace(""); void createSession(activeSoulId ?? undefined); },
+          onSelect: (replace) => { replace(""); startDraftSession(activeSoulId ?? undefined); },
         },
         {
           id: "cmd-settings",
@@ -536,7 +649,7 @@ function ComposerInputArea({
   }, [
     open, trigger, t, composerModel, composerEffort, activeSoulId, contributions,
     souls, plugins, artifacts, workspaceAvailable, fileInputRef, setSettings, setComposerEffort, toast,
-    createSession, setDrawer, setArtifactOpen, setSetupWizardOpen, setActivePluginPanel,
+    startDraftSession, setDrawer, setArtifactOpen, setSetupWizardOpen, setActivePluginPanel,
   ]);
 
   const safeIdx = items.length > 0 ? Math.min(activeIdx, items.length - 1) : 0;
@@ -699,7 +812,12 @@ function ComposerInputArea({
             setDismissedKey(triggerKey);
             return;
           }
-          if (!open || items.length === 0) return;
+          if (!open || items.length === 0) {
+            if (e.key === "Enter" && !e.shiftKey && attachmentsBlocked) {
+              e.preventDefault();
+            }
+            return;
+          }
           if (e.key === "ArrowDown") {
             e.preventDefault();
             setActiveIdx((i) => (i + 1) % items.length);
@@ -722,7 +840,7 @@ function ComposerInputArea({
         </ComposerPrimitive.Cancel>
       ) : (
         <ComposerPrimitive.Send asChild>
-          <Button type="submit" size="icon" disabled={attachmentsUploading} aria-label={t.send} title={t.send} className="rounded-full transition-transform active:scale-90">
+          <Button type="submit" size="icon" disabled={attachmentsBlocked} aria-label={t.send} title={t.send} className="rounded-full transition-transform active:scale-90">
             <ArrowUp className="size-4" />
           </Button>
         </ComposerPrimitive.Send>
@@ -746,6 +864,7 @@ export function Chat() {
   const resolvedLocale = useStore((s) => s.resolvedLocale);
   const pendingAttachments = useStore((s) => s.pendingAttachments);
   const addPendingFiles = useStore((s) => s.addPendingFiles);
+  const retryPending = useStore((s) => s.retryPending);
   const removePending = useStore((s) => s.removePending);
   const providers = useStore((s) => s.providers);
   const composerModel = useStore((s) => s.composerModel);
@@ -753,6 +872,8 @@ export function Chat() {
   const composerEffort = useStore((s) => s.composerEffort);
   const setComposerEffort = useStore((s) => s.setComposerEffort);
   const error = useStore((s) => s.error);
+  const initialLoading = useStore((s) => s.initialLoading);
+  const loadingSessionPlace = useStore((s) => s.loadingSessionPlace);
   const setMobileSidebarOpen = useStore((s) => s.setMobileSidebarOpen);
   const gatewayOnline = useStore((s) => s.status?.gateway_online);
   const plugins = useStore((s) => s.plugins);
@@ -764,12 +885,12 @@ export function Chat() {
   const setActivePluginPanel = useStore((s) => s.setActivePluginPanel);
   const activePlace = useStore((s) => s.activePlace);
   const sessionsBySoul = useStore((s) => s.sessionsBySoul);
-  const createSession = useStore((s) => s.createSession);
+  const startDraftSession = useStore((s) => s.startDraftSession);
   const deleteSession = useStore((s) => s.deleteSession);
   const [titleMenuOpen, setTitleMenuOpen] = useState(false);
   const [panelMenuOpen, setPanelMenuOpen] = useState(false);
-  const [confirmDeleteChat, setConfirmDeleteChat] = useState(false);
-  const [openPopover, setOpenPopover] = useState<null | "add" | "model">(null);
+  const [deleteChatModalOpen, setDeleteChatModalOpen] = useState(false);
+  const [openPopover, setOpenPopover] = useState<ComposerPopoverKind>(null);
   const composerRootRef = useRef<HTMLDivElement | null>(null);
   const setProviderModels = useStore((s) => s.setProviderModels);
   const api = useMonoApi();
@@ -869,8 +990,17 @@ export function Chat() {
     isLastAssistant: (id) => id === lastAssistantId,
     onRegenerate: () => void regenerate(),
     onOpenCodeArtifact: (code, lang) => {
-      const kind = lang === "html" || /^\s*<!doctype html|^\s*<html/i.test(code) ? "html" : lang === "markdown" || lang === "md" ? "markdown" : "code";
-      void createArtifactFromCode(code, kind, activeSoul ? `${activeSoul.name} — ${lang || "code"}` : "Artifact");
+      const normalized = lang.toLowerCase();
+      const kind =
+        normalized === "mermaid"
+          ? "mermaid"
+          : normalized === "html" || normalized === "htm" || /^\s*<!doctype html|^\s*<html/i.test(code)
+            ? "html"
+            : normalized === "markdown" || normalized === "md"
+              ? "markdown"
+              : "code";
+      const fallback = activeSoul ? `${activeSoul.name} — ${lang || "code"}` : "Artifact";
+      void createArtifactFromCode(code, kind, extractDiagramTitle(code, kind, fallback), { open: true, origin: "manual" });
     },
     running: isStreaming,
   };
@@ -917,6 +1047,19 @@ export function Chat() {
     () => effortOptionsForModel(selectedModelEntry, composerEffort),
     [selectedModelEntry, composerEffort],
   );
+  useEffect(() => {
+    if (!selectedModelEntry?.supported_efforts?.length) return;
+    const supported = effortOptionsForModel(selectedModelEntry, "");
+    if (composerEffort && !supported.includes(composerEffort)) {
+      setComposerEffort(supported.includes("medium") ? "medium" : (supported[1] ?? supported[0] ?? "medium"));
+    }
+  }, [selectedModelEntry, composerEffort, setComposerEffort]);
+
+  const showChatSkeleton =
+    Boolean(loadingSessionPlace && loadingSessionPlace === activePlace) ||
+    Boolean(initialLoading && messages.length === 0);
+  const hasFailedUpload = pendingAttachments.some((a) => Boolean(a.error));
+  const attachmentsBlocked = pendingAttachments.some((a) => a.uploading || Boolean(a.error));
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
@@ -945,19 +1088,22 @@ export function Chat() {
               </Button>
               {titleMenuOpen ? (
                 <div role="menu" className="absolute left-0 top-full z-30 mt-1 w-48 rounded-xl border border-border bg-surface p-1 shadow-xl">
-                  <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg" onClick={() => { setTitleMenuOpen(false); void createSession(activeSoulId ?? undefined); }}>
+                  <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg" onClick={() => { setTitleMenuOpen(false); startDraftSession(activeSoulId ?? undefined); }}>
                     <Plus className="size-3.5" aria-hidden="true" /> {t.newChat}
                   </button>
                   {activePlace ? (
-                    confirmDeleteChat ? (
-                      <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg bg-err/10 px-2.5 py-2 text-left text-sm font-medium text-err" aria-label={t.deleteSession} onClick={() => { setTitleMenuOpen(false); setConfirmDeleteChat(false); if (activeSoulId) void deleteSession(activePlace, activeSoulId); }}>
-                        <Check className="size-3.5" aria-hidden="true" /> {t.deleteConfirm}
-                      </button>
-                    ) : (
-                      <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-err hover:bg-err/10" onClick={() => setConfirmDeleteChat(true)}>
-                        {t.deleteSession}
-                      </button>
-                    )
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-err hover:bg-err/10"
+                      onClick={() => {
+                        setTitleMenuOpen(false);
+                        setDeleteChatModalOpen(true);
+                      }}
+                    >
+                      <Trash2 className="size-3.5" aria-hidden="true" />
+                      {t.deleteSession}
+                    </button>
                   ) : null}
                 </div>
               ) : null}
@@ -1048,7 +1194,16 @@ export function Chat() {
                 }}
                 className="thin-scroll min-h-0 flex-1 overflow-y-auto"
               >
-                {messages.length === 0 ? (
+                {showChatSkeleton ? (
+                  <div className="mx-auto w-full max-w-3xl space-y-4 px-4 py-8" data-testid="chat-loading-skeleton" aria-label={t.loadingChats}>
+                    <div className="ml-auto w-2/3"><Skeleton className="h-12 rounded-2xl" /></div>
+                    <div className="w-4/5 space-y-2">
+                      <Skeleton className="h-4 w-3/4 rounded-md" />
+                      <Skeleton className="h-4 w-full rounded-md" />
+                      <Skeleton className="h-4 w-5/6 rounded-md" />
+                    </div>
+                  </div>
+                ) : messages.length === 0 ? (
                   <div className="mx-auto flex max-w-xl flex-col items-center px-4 pt-[55px] text-center sm:pt-[89px]">
                     <motion.div
                       initial={{ opacity: 0, y: 10, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -1117,7 +1272,13 @@ export function Chat() {
                   {pendingAttachments.length > 0 ? (
                     <div className="mb-2 flex flex-wrap gap-1.5" data-testid="pending-attachments">
                       {pendingAttachments.map((a, i) => (
-                        <span key={i} className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface py-0.5 pl-1 pr-2 text-xs text-fg2">
+                        <span
+                          key={i}
+                          className={cn(
+                            "inline-flex items-center gap-1.5 rounded-full border py-0.5 pl-1 pr-2 text-xs text-fg2",
+                            a.error ? "border-err/50 bg-err/10" : "border-border bg-surface",
+                          )}
+                        >
                           {a.handle && a.previewUrl ? (
                             <img src={a.previewUrl} alt="" className="size-6 rounded-full object-cover" />
                           ) : (
@@ -1129,12 +1290,25 @@ export function Chat() {
                             {a.error ? <span className="text-err">{a.error}</span> : null}
                           </span>
                           <span className="text-mutedfg">{formatBytes(a.file.size)}</span>
+                          {a.error ? (
+                            <button
+                              type="button"
+                              onClick={() => retryPending(i)}
+                              className="inline-flex items-center gap-1 rounded-full border border-err/40 bg-surface px-1.5 py-0.5 text-[11px] font-medium text-fg hover:bg-surface2"
+                            >
+                              <RotateCcw className="size-3" aria-hidden="true" />
+                              {t.retryUpload}
+                            </button>
+                          ) : null}
                           <button type="button" aria-label={`${t.removeAttachment}: ${a.file.name}`} onClick={() => removePending(i)} className="text-mutedfg hover:text-fg">
                             <X className="size-3" />
                           </button>
                         </span>
                       ))}
                     </div>
+                  ) : null}
+                  {hasFailedUpload ? (
+                    <p className="mb-1.5 px-2 text-xs text-err" role="status">{t.uploadBlockedHint}</p>
                   ) : null}
 
                   <ComposerPrimitive.Root className="relative flex flex-col gap-1 rounded-[28px] border border-border bg-surface p-2 shadow-[0_2px_16px_rgba(17,17,17,0.06)] dark:shadow-none focus-within:border-borderstrong">
@@ -1152,7 +1326,7 @@ export function Chat() {
                       openPopover={openPopover}
                       setOpenPopover={setOpenPopover}
                       pluginsNeedAttention={pluginsNeedAttention}
-                      attachmentsUploading={pendingAttachments.some((a) => a.uploading)}
+                      attachmentsBlocked={attachmentsBlocked}
                     />
                     <div className="flex flex-wrap items-center gap-2 px-2 pb-0.5">
                       <div className="inline-flex items-center gap-1.5 text-[11px] text-mutedfg">
@@ -1165,30 +1339,23 @@ export function Chat() {
                           ariaLabel={t.model}
                           emptyLabel={t.auto}
                           inheritedModel={inheritedModel}
-                          className="w-44"
+                          className="w-auto"
                           open={openPopover === "model"}
                           onOpenChange={(o) => setOpenPopover(o ? "model" : null)}
                         />
                       </div>
-                      <label className="inline-flex items-center gap-1.5 text-[11px] text-mutedfg">
-                        <span>{t.effort}</span>
-                        <span className="relative inline-flex items-center">
-                          <select
-                            value={composerEffort}
-                            onChange={(e) => setComposerEffort(e.target.value)}
-                            aria-label={t.effort}
-                            className="h-6 appearance-none rounded-full border border-border bg-surface2 py-0 pl-2 pr-6 text-[11px] text-fg outline-none"
-                          >
-                            {effortValues.map((v) => (
-                              <option key={v} value={v}>
-                                {({ off: t.effortOff, minimal: t.effortMinimal, low: t.effortLow, medium: t.effortMedium, high: t.effortHigh, xhigh: t.effortXHigh, max: t.effortMax } as Record<string, string>)[v] ?? v}
-                              </option>
-                            ))}
-                          </select>
-                          <ChevronDown className="pointer-events-none absolute right-1.5 size-3 text-mutedfg" aria-hidden="true" />
-                        </span>
-                      </label>
-                      <ApprovalModeSelect soulId={activeSoulId ?? undefined} />
+                      <EffortSelect
+                        values={effortValues}
+                        value={composerEffort}
+                        onChange={setComposerEffort}
+                        open={openPopover === "effort"}
+                        onOpenChange={(o) => setOpenPopover(o ? "effort" : null)}
+                      />
+                      <ApprovalModeSelect
+                        soulId={activeSoulId ?? undefined}
+                        open={openPopover === "approval"}
+                        onOpenChange={(o) => setOpenPopover(o ? "approval" : null)}
+                      />
                       <span className="ml-auto hidden items-center gap-1 text-xs text-mutedfg sm:inline-flex">
                         <ClipboardPaste className="size-3" /> {t.dropHint}
                       </span>
@@ -1206,6 +1373,16 @@ export function Chat() {
               </div>
             </ThreadPrimitive.Root>
           </div>
+          <DeleteChatModal
+            open={deleteChatModalOpen}
+            sessionTitle={activeSessionTitle ?? undefined}
+            onClose={() => setDeleteChatModalOpen(false)}
+            onConfirm={async (deleteFiles) => {
+              if (activePlace && activeSoulId) {
+                await deleteSession(activePlace, activeSoulId, { deleteFiles });
+              }
+            }}
+          />
         </main>
       </ActionsCtx.Provider>
     </AssistantRuntimeProvider>

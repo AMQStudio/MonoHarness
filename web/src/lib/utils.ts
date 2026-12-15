@@ -82,3 +82,54 @@ export function displaySessionTitle(
   }
   return raw;
 }
+
+export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+
+export function sortSessionsRecentFirst<T extends { last_activity_ms?: number; updated_at?: string; created_at?: string }>(
+  sessions: readonly T[],
+): T[] {
+  const ts = (s: T) => {
+    if (typeof s.last_activity_ms === "number" && Number.isFinite(s.last_activity_ms)) return s.last_activity_ms;
+    const u = s.updated_at ? Date.parse(s.updated_at) : Number.NaN;
+    if (Number.isFinite(u)) return u;
+    const c = s.created_at ? Date.parse(s.created_at) : Number.NaN;
+    return Number.isFinite(c) ? c : 0;
+  };
+  return [...sessions].sort((a, b) => ts(b) - ts(a));
+}
+
+export function sortArtifactsPinnedFirst<
+  T extends { pinned?: boolean; updated_at_ms?: number; updated_at?: string; created_at?: string },
+>(artifacts: readonly T[]): T[] {
+  const ts = (a: T) => {
+    if (typeof a.updated_at_ms === "number" && Number.isFinite(a.updated_at_ms)) return a.updated_at_ms;
+    const u = a.updated_at ? Date.parse(a.updated_at) : Number.NaN;
+    if (Number.isFinite(u)) return u;
+    const c = a.created_at ? Date.parse(a.created_at) : Number.NaN;
+    return Number.isFinite(c) ? c : 0;
+  };
+  return [...artifacts].sort((a, b) => {
+    const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+    if (pinDiff !== 0) return pinDiff;
+    return ts(b) - ts(a);
+  });
+}
+
+export function extractDiagramTitle(code: string, kind: string, fallback: string): string {
+  const trimmed = code.trim();
+  if (!trimmed) return fallback;
+  if (kind === "html" || /^\s*<!doctype|^\s*<html/i.test(trimmed)) {
+    const titleMatch = trimmed.match(/<title[^>]*>([^<]+)<\/title>/i) ?? trimmed.match(/<h[1-3][^>]*>([^<]+)<\/h[1-3]>/i);
+    if (titleMatch?.[1]?.trim()) return titleMatch[1].trim().slice(0, 72);
+    return fallback;
+  }
+  if (kind === "mermaid") {
+    const accTitle = trimmed.match(/accTitle\s*:\s*(.+)/i) ?? trimmed.match(/^\s*title\s+(.+)/im);
+    if (accTitle?.[1]?.trim()) return accTitle[1].trim().slice(0, 72);
+    const firstLine = trimmed.split("\n")[0]?.trim() ?? "";
+    if (firstLine) return `Diagram — ${firstLine.slice(0, 48)}`;
+  }
+  const mdHeading = trimmed.match(/^#{1,3}\s+(.+)/m);
+  if (mdHeading?.[1]?.trim()) return mdHeading[1].trim().slice(0, 72);
+  return fallback;
+}

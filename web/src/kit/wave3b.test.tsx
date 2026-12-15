@@ -609,15 +609,12 @@ describe("PluginIcon, humanization, and SetupWizard carousel", () => {
   });
 });
 
-describe("waiting status, concierge tooltip, inherited model", () => {
-  it("concierge footer button shows its long hint as a tooltip bubble", async () => {
+describe("waiting status, per-bot new chat, inherited model", () => {
+  it("hides removed Concierge menu and renders per-bot + new-chat buttons", () => {
     wrap(<Sidebar />);
-    const button = screen.getByRole("button", { name: /Concierge\. Set up Mono in chat/i });
-    fireEvent.mouseEnter(button);
-    const tip = await screen.findByRole("tooltip");
-    expect(tip).toHaveTextContent(/Mono confirms with you before making changes/);
-    fireEvent.mouseLeave(button);
-    await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: /Concierge/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /New chat with this assistant: Mono/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /New chat with this assistant: Sushi/i })).toBeInTheDocument();
   });
 
   it("shortcut hint stays a kbd chip without a tooltip bubble", () => {

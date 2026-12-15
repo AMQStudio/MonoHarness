@@ -60,15 +60,28 @@ function normSoul(r: Raw): Soul {
     timezone: r.timezone ? str(r.timezone) : cfgSoul.timezone ? str(cfgSoul.timezone) : undefined,
     created_at: r.created_at ? str(r.created_at) : undefined,
     epoch: typeof r.epoch === "number" ? r.epoch : undefined,
+    memory_events: typeof (r.memory_events ?? r.events_count) === "number" ? Number(r.memory_events ?? r.events_count) : undefined,
+    memory_facts: typeof (r.memory_facts ?? r.facts_count) === "number" ? Number(r.memory_facts ?? r.facts_count) : undefined,
+    memory_embeddings: typeof (r.memory_embeddings ?? r.embeddings_count) === "number" ? Number(r.memory_embeddings ?? r.embeddings_count) : undefined,
   };
 }
+function parseTimestampMs(v: unknown): number | undefined {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string" && v.trim()) {
+    const ms = Date.parse(v);
+    if (Number.isFinite(ms)) return ms;
+  }
+  return undefined;
+}
 function normSession(r: Raw): Session {
+  const lastActivity = parseTimestampMs(r.last_activity_ms) ?? parseTimestampMs(r.updated_at) ?? parseTimestampMs(r.created_at);
   return {
     place: str(r.place ?? r.id),
     soul_id: str(r.soul_id ?? r.soulId ?? r.bot_id),
     title: str(r.title ?? r.place ?? "New chat"),
     created_at: r.created_at ? str(r.created_at) : undefined,
     updated_at: r.updated_at ? str(r.updated_at) : undefined,
+    ...(lastActivity !== undefined ? { last_activity_ms: lastActivity } : {}),
   };
 }
 function normMessage(r: Raw): UiMessage {
@@ -117,6 +130,7 @@ export function normArtifact(r: Raw): Artifact {
     content: str(v.content),
     created_at: v.created_at ? str(v.created_at) : v.created_at_ms != null ? new Date(Number(v.created_at_ms)).toISOString() : undefined,
   }));
+  const updatedAtMs = parseTimestampMs(r.updated_at_ms) ?? parseTimestampMs(r.updated_at) ?? parseTimestampMs(r.created_at_ms) ?? parseTimestampMs(r.created_at);
   return {
     id: str(r.id),
     title: str(r.title ?? "Artifact"),
@@ -126,6 +140,10 @@ export function normArtifact(r: Raw): Artifact {
     versions: versions.length ? versions : undefined,
     session_place: (r.session_place ?? r.place) ? str(r.session_place ?? r.place) : undefined,
     created_at: r.created_at ? str(r.created_at) : r.created_at_ms != null ? new Date(Number(r.created_at_ms)).toISOString() : undefined,
+    updated_at: r.updated_at ? str(r.updated_at) : updatedAtMs !== undefined ? new Date(updatedAtMs).toISOString() : undefined,
+    ...(updatedAtMs !== undefined ? { updated_at_ms: updatedAtMs } : {}),
+    pinned: Boolean(r.pinned),
+    origin: r.origin === "manual" || r.origin === "auto" ? r.origin : undefined,
   };
 }
 function normModel(m: Raw): ProviderModel {
@@ -262,6 +280,22 @@ export function toChatEvent(r: Raw): ChatEvent | null {
   const type = str(r.type);
   if (type === "delta" || type === "draft") return { type: "delta", text: str(r.text ?? r.delta) };
   if (type === "reasoning") return { type: "reasoning", text: str(r.text) };
+  if (type === "phase") {
+    const phase = str(r.phase ?? r.stage ?? "reasoning");
+    const toolName = r.tool_name ?? r.toolName ?? r.tool;
+    const attempt = r.attempt != null && Number.isFinite(Number(r.attempt)) ? Number(r.attempt) : undefined;
+    const detail = r.detail != null && str(r.detail) ? str(r.detail) : undefined;
+    return {
+      type: "phase",
+      phase,
+      ...(toolName ? { tool_name: str(toolName) } : {}),
+      ...(attempt !== undefined ? { attempt } : {}),
+      ...(detail ? { detail } : {}),
+    };
+  }
+  if (type === "session_title" && r.title) {
+    return { type: "session_title", place: r.place ? str(r.place) : undefined, title: str(r.title) };
+  }
   if (type === "tool_call") {
     const t = rec(r.tool_call ?? r.toolCall ?? r);
     return { type: "tool_call", tool_call: { id: str(t.id ?? "tool"), name: str(t.name ?? t.tool_name ?? "tool"), args: t.args, result: t.result } };
@@ -274,10 +308,11 @@ export function toChatEvent(r: Raw): ChatEvent | null {
   if (type === "error") {
     const code = r.code != null && str(r.code) ? str(r.code) : undefined;
     const upstream = r.upstream_status != null && Number.isFinite(Number(r.upstream_status)) ? Number(r.upstream_status) : undefined;
-    const detail = r.detail != null && str(r.detail) ? str(r.detail) : undefined;
+    const rawDetail = r.technical_detail ?? r.detail;
+    const detail = rawDetail != null && str(rawDetail) ? str(rawDetail) : undefined;
     return {
       type: "error",
-      message: str(r.message ?? (typeof r.error === "string" ? r.error : undefined) ?? "Stream error"),
+      message: str(r.user_message ?? r.message ?? (typeof r.error === "string" ? r.error : undefined) ?? "Stream error"),
       ...(code ? { code } : {}),
       ...(upstream !== undefined ? { upstream_status: upstream } : {}),
       ...(detail ? { detail } : {}),
@@ -413,14 +448,18 @@ export const api = {
     if (isMockApi()) { const s = mockSessions.find((x) => x.place === place); if (s) s.title = title; return; }
     await request(`/api/sessions/${encodeURIComponent(place)}`, { method: "PATCH", ...json({ title }) });
   },
-  async deleteSession(place: string): Promise<void> {
+  async deleteSession(place: string, options?: { deleteFiles?: boolean }): Promise<void> {
     if (isMockApi()) {
       const i = mockSessions.findIndex((x) => x.place === place);
       if (i >= 0) mockSessions.splice(i, 1);
       delete mockMessages[place];
       return;
     }
-    await request(`/api/sessions/${encodeURIComponent(place)}`, { method: "DELETE" });
+    const q = options?.deleteFiles ? "?delete_files=1" : "";
+    const init: RequestInit = options?.deleteFiles
+      ? { method: "DELETE", ...json({ delete_files: true }) }
+      : { method: "DELETE" };
+    await request(`/api/sessions/${encodeURIComponent(place)}${q}`, init);
   },
 
   async listMessages(place: string): Promise<UiMessage[]> {
@@ -502,12 +541,47 @@ export const api = {
   async listArtifacts(): Promise<Artifact[]> {
     return (await this.listArtifactsState()).artifacts;
   },
-  async createArtifact(body: { title: string; kind: string; content: string; session_place?: string }): Promise<Artifact> {
+  async createArtifact(body: { title: string; kind: string; content: string; session_place?: string; pinned?: boolean; origin?: "auto" | "manual" }): Promise<Artifact> {
     if (isMockApi()) {
-      const a: Artifact = { id: `art-${Date.now()}`, title: body.title, kind: body.kind, content: body.content, current_version: 1, versions: [{ version: 1, content: body.content }] };
-      mockArtifacts.push(a); return a;
+      const now = Date.now();
+      const a: Artifact = {
+        id: `art-${now}`,
+        title: body.title,
+        kind: body.kind,
+        content: body.content,
+        current_version: 1,
+        versions: [{ version: 1, content: body.content }],
+        pinned: Boolean(body.pinned),
+        origin: body.origin ?? "manual",
+        updated_at: new Date(now).toISOString(),
+        updated_at_ms: now,
+      };
+      mockArtifacts.push(a);
+      return a;
     }
     return normArtifact(rec(await request("/api/artifacts", post(body))));
+  },
+  async patchArtifact(id: string, patch: { title?: string; pinned?: boolean }): Promise<Artifact> {
+    if (isMockApi()) {
+      const a = mockArtifacts.find((x) => x.id === id);
+      if (!a) throw new Error("Artifact not found");
+      if (patch.title !== undefined) a.title = patch.title;
+      if (patch.pinned !== undefined) a.pinned = patch.pinned;
+      const now = Date.now();
+      a.updated_at_ms = now;
+      a.updated_at = new Date(now).toISOString();
+      return { ...a };
+    }
+    const r = rec(await request<Raw>(`/api/artifacts/${encodeURIComponent(id)}`, { method: "PATCH", ...json(patch) }));
+    return normArtifact(rec(r.artifact ?? r));
+  },
+  async deleteArtifact(id: string): Promise<void> {
+    if (isMockApi()) {
+      const i = mockArtifacts.findIndex((x) => x.id === id);
+      if (i >= 0) mockArtifacts.splice(i, 1);
+      return;
+    }
+    await request(`/api/artifacts/${encodeURIComponent(id)}`, { method: "DELETE" });
   },
   async getArtifact(id: string): Promise<Artifact> {
     if (isMockApi()) {

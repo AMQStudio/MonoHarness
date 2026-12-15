@@ -336,13 +336,13 @@ function CustomBrandSelect({
           "flex w-full items-center gap-2 border border-border bg-surface text-left text-fg transition-colors hover:border-borderstrong focus-visible:border-ring",
           focusRing,
           compact
-            ? "h-6 rounded-full bg-surface2 px-2 text-[11px]"
+            ? "h-6 max-w-[260px] rounded-full bg-surface2 px-2 text-[11px]"
             : "h-9 rounded-lg px-2.5 text-sm",
         )}
       >
         {active?.logoId ? <ProviderLogo id={active.logoId} name={active.label} size={compact ? 13 : 16} /> : null}
-        <span className="min-w-0 flex-1 truncate">{active?.label ?? placeholder ?? ariaLabel}</span>
-        <ChevronDown className={cn("shrink-0 text-mutedfg transition-transform duration-150", compact ? "size-3" : "size-4", open && "rotate-180")} aria-hidden="true" />
+        <span className="min-w-0 truncate">{active?.label ?? placeholder ?? ariaLabel}</span>
+        <ChevronDown className={cn("ml-auto shrink-0 text-mutedfg transition-transform duration-150", compact ? "size-3" : "size-4", open && "rotate-180")} aria-hidden="true" />
       </button>
 
       {open ? (
@@ -351,8 +351,8 @@ function CustomBrandSelect({
           role="listbox"
           aria-label={ariaLabel}
           className={cn(
-            "mono-pop-in thin-scroll absolute left-0 z-50 max-h-60 w-full min-w-[210px] overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-xl",
-            compact ? "bottom-full mb-1" : "top-full mt-1",
+            "mono-pop-in thin-scroll absolute left-0 z-50 max-h-60 overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-xl",
+            compact ? "bottom-full mb-1 w-max min-w-[240px] max-w-[min(320px,calc(100vw-2rem))]" : "top-full mt-1 w-full min-w-[220px]",
           )}
         >
           {options.map((opt) => {
@@ -367,15 +367,15 @@ function CustomBrandSelect({
                     setOpen(false);
                   }}
                   className={cn(
-                    "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-surface2",
+                    "flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left transition-colors hover:bg-surface2",
                     selected && "bg-sidebar/70 font-medium",
                   )}
                 >
-                  {opt.logoId ? <ProviderLogo id={opt.logoId} name={opt.label} size={16} /> : null}
+                  {opt.logoId ? <ProviderLogo id={opt.logoId} name={opt.label} size={15} /> : null}
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm text-fg">{opt.label}</span>
+                    <span className="block truncate text-[13px] leading-snug text-fg">{opt.label}</span>
                     {opt.sublabel && opt.sublabel !== opt.label ? (
-                      <span className="block truncate font-mono text-[11px] text-mutedfg">{opt.sublabel}</span>
+                      <span className="block truncate font-mono text-[10px] leading-tight text-mutedfg">{opt.sublabel}</span>
                     ) : null}
                   </span>
                   {opt.badge ? (

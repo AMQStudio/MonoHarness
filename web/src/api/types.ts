@@ -24,6 +24,9 @@ export interface Soul {
   created_at?: string;
   /** Registry optimistic-concurrency epoch (`souls.update` token). */
   epoch?: number;
+  memory_events?: number;
+  memory_facts?: number;
+  memory_embeddings?: number;
 }
 
 /** Built-in local owner auth (`GET /api/auth/state`). */
@@ -47,6 +50,7 @@ export interface Session {
   title: string;
   created_at?: string;
   updated_at?: string;
+  last_activity_ms?: number;
 }
 
 export interface ToolCallInfo {
@@ -67,11 +71,17 @@ export interface AttachmentInfo {
   url?: string;
 }
 
+export type PhaseKind = "reasoning" | "tool_call" | "retry" | "waiting_model" | (string & {});
+
 export interface UiMessage {
   id: string;
   role: "user" | "assistant";
   text: string;
   reasoning?: string;
+  phase?: PhaseKind;
+  phase_tool?: string;
+  phase_attempt?: number;
+  phase_detail?: string;
   tool_calls?: ToolCallInfo[];
   attachments?: AttachmentInfo[];
   artifact_ids?: string[];
@@ -246,6 +256,10 @@ export interface Artifact {
   versions?: ArtifactVersion[];
   session_place?: string;
   created_at?: string;
+  updated_at?: string;
+  updated_at_ms?: number;
+  pinned?: boolean;
+  origin?: "auto" | "manual";
 }
 
 export interface ProviderInfo {
@@ -321,9 +335,11 @@ export interface Delegation {
 export type ChatEvent =
   | { type: "delta"; text: string }
   | { type: "reasoning"; text: string }
+  | { type: "phase"; phase: PhaseKind; tool_name?: string; attempt?: number; detail?: string }
   | { type: "tool_call"; tool_call: ToolCallInfo }
   | { type: "tool_result"; tool_call: ToolCallInfo }
   | { type: "artifact"; artifact: Artifact }
+  | { type: "session_title"; place?: string; title: string }
   | { type: "done" }
   | { type: "error"; message: string; code?: string; upstream_status?: number; detail?: string };
 

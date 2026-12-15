@@ -22,7 +22,7 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Separator } from "./ui/separator";
 import { Textarea } from "./ui/textarea";
-import { cn } from "@/lib/utils";
+import { cn, effortOptionsForModel } from "@/lib/utils";
 
 function useT() {
   return DICTS[useStore((s) => s.resolvedLocale)];
@@ -187,7 +187,7 @@ export function ScopedSettings({
         {tab === "appearance" ? (
           <>
             <AppearanceTab />
-            <div className="mt-5"><SchemaForm sections={["appearance"]} config={{}} excludeKeys={["appearance.theme"]} /></div>
+            <GlobalSchemaExtra sections={["appearance"]} excludeKeys={["appearance.theme"]} />
           </>
         ) : null}
         {tab === "soul" ? <SoulTab soulId={soulId} soulName={scopedSoul?.name} /> : null}
@@ -214,7 +214,7 @@ export function ScopedSettings({
         {tab === "runtime" ? (
           <>
             <RuntimeHub />
-            <div className="mt-5"><SchemaForm sections={["runtime", "identity"]} config={{}} /></div>
+            <GlobalSchemaExtra sections={["runtime", "identity"]} />
           </>
         ) : null}
           </motion.div>
@@ -241,11 +241,33 @@ function ScopePill({ active, label, onClick }: { active: boolean; label: string;
   );
 }
 
+function GlobalSchemaExtra({ sections, excludeKeys }: { sections: string[]; excludeKeys?: string[] }) {
+  const { config } = useConfig(undefined);
+  return (
+    <div className="mt-5">
+      <SchemaForm sections={sections} config={config} excludeKeys={excludeKeys} />
+    </div>
+  );
+}
+
 function ModelSchemaExtra({ soulId }: { soulId?: string }) {
   const { config } = useConfig(soulId);
   return (
     <div className="mt-5">
-      <SchemaForm sections={["model"]} soulId={soulId} config={config} excludeKeys={["model.provider", "model.reasoning_effort", "model.fallback_targets"]} />
+      <SchemaForm
+        sections={["model"]}
+        soulId={soulId}
+        config={config}
+        excludeKeys={[
+          "model.provider",
+          "model.model",
+          "model.reasoning_effort",
+          "model.fallback_targets",
+          "model.fallback.targets",
+          "model.fallback.failure_threshold",
+          "model.fallback.cooldown_secs",
+        ]}
+      />
     </div>
   );
 }
@@ -315,9 +337,13 @@ function SoulTab({ soulId, soulName }: { soulId?: string; soulName?: string }) {
 
   async function onSave() {
     if (soul) await updateSoul(soul.id, { name, instructions, timezone });
-    await save({ timezone });
+    await save({ soul: { timezone } });
     toast("ok", t.saved);
   }
+
+  const eventsCount = soul?.memory_events ?? Number(config.memory_events ?? 0);
+  const factsCount = soul?.memory_facts ?? Number(config.memory_facts ?? 0);
+  const embeddingsCount = soul?.memory_embeddings ?? Number(config.memory_embeddings ?? 0);
 
   return (
     <div className="space-y-4">
@@ -333,10 +359,10 @@ function SoulTab({ soulId, soulName }: { soulId?: string; soulName?: string }) {
       <Field label={t.timezone}>
         <Input value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="Asia/Jakarta" className="font-mono text-xs" />
       </Field>
-      <div className="rounded-xl border border-border bg-surface2/60 p-3 text-sm text-fg2">
+      <div className="rounded-xl border border-border bg-surface2/60 p-3 text-sm text-fg2" data-testid="soul-memory-stats">
         <span className="font-medium text-fg">{t.memoryStats}</span>
         {": "}
-        {Number(config.memory_events ?? 0)} {t.memoryEvents} · {Number(config.memory_facts ?? 0)} {t.memoryFacts}
+        {eventsCount.toLocaleString()} {t.memoryEvents} · {factsCount.toLocaleString()} {t.memoryFacts} · {embeddingsCount.toLocaleString()} {t.memoryEmbeddings}
         {soulName ? <> · {soulName}</> : null}
       </div>
       <div className="flex flex-wrap items-center gap-2">
@@ -387,6 +413,7 @@ function ModelTab({ soulId }: { soulId?: string }) {
     const hydrateKey = soulId ?? "global";
     if (!loaded || hydratedFor.current === hydrateKey) return;
     const cfgModel = config.model && typeof config.model === "object" ? (config.model as Record<string, unknown>) : {};
+    const cfgFallback = cfgModel.fallback && typeof cfgModel.fallback === "object" ? (cfgModel.fallback as Record<string, unknown>) : {};
     const prov = (typeof cfgModel.provider === "string" ? cfgModel.provider : "") || (typeof config.provider === "string" ? config.provider : "") || (typeof config["model.provider"] === "string" ? (config["model.provider"] as string) : "");
     if (providers.length === 0 && !prov) return;
     const currentProvider = providers.find((p) => p.current);
@@ -394,11 +421,39 @@ function ModelTab({ soulId }: { soulId?: string }) {
     const directModel = (typeof cfgModel.model === "string" ? cfgModel.model : "") || (typeof config.model === "string" ? config.model : "") || (typeof config["model.model"] === "string" ? (config["model.model"] as string) : "");
     setProviderId(resolvedProvider);
     setModel(directModel || providers.find((p) => p.id === resolvedProvider)?.default_model || "");
-    setEffort(typeof config.effort === "string" ? config.effort : typeof cfgModel.effort === "string" ? (cfgModel.effort as string) : "medium");
-    setRouting((() => { const r = config.purpose_routing; if (r && typeof r === "object") return r as Record<string, string>; if (typeof r === "string" && r) return { chat: r }; return {}; })());
-    setFallbacks(Array.isArray(config.fallback_targets) ? (config.fallback_targets as unknown[]).join("\n") : "");
-    setBreaker(String(config.circuit_breaker_threshold ?? "5"));
-    setCooldown(String(config.circuit_breaker_cooldown_s ?? "60"));
+    const rawEffort =
+      typeof cfgModel.reasoning_effort === "string" ? cfgModel.reasoning_effort
+      : typeof config.effort === "string" ? config.effort
+      : typeof cfgModel.effort === "string" ? cfgModel.effort
+      : "medium";
+    setEffort(rawEffort === "none" ? "off" : rawEffort === "auto" ? "medium" : rawEffort);
+    setRouting((() => {
+      const rawPurposes = cfgModel.purposes && typeof cfgModel.purposes === "object"
+        ? (cfgModel.purposes as Record<string, unknown>)
+        : config.purpose_routing && typeof config.purpose_routing === "object"
+          ? (config.purpose_routing as Record<string, unknown>)
+          : null;
+      if (!rawPurposes) return {};
+      const mapped: Record<string, string> = {};
+      for (const [purpose, entry] of Object.entries(rawPurposes)) {
+        if (typeof entry === "string" && entry.trim()) mapped[purpose] = entry;
+        else if (entry && typeof entry === "object") {
+          const obj = entry as Record<string, unknown>;
+          const m = typeof obj.model === "string" ? obj.model.trim() : "";
+          const p = typeof obj.provider === "string" ? obj.provider.trim() : "";
+          if (m) mapped[purpose] = p ? `${p}/${m}` : m;
+        }
+      }
+      return mapped;
+    })());
+    const rawTargets = Array.isArray(cfgFallback.targets)
+      ? (cfgFallback.targets as unknown[])
+      : Array.isArray(config.fallback_targets)
+        ? (config.fallback_targets as unknown[])
+        : [];
+    setFallbacks(rawTargets.map((x) => String(x)).join("\n"));
+    setBreaker(String(cfgFallback.failure_threshold ?? config.circuit_breaker_threshold ?? "5"));
+    setCooldown(String(cfgFallback.cooldown_secs ?? config.circuit_breaker_cooldown_s ?? "60"));
     hydratedFor.current = hydrateKey;
   }, [config, providers, loaded, soulId]);
 
@@ -412,18 +467,47 @@ function ModelTab({ soulId }: { soulId?: string }) {
 
   const provider = providers.find((p) => p.id === providerId);
   const models = provider?.models ?? [];
+  const selectedModelMeta = models.find((m) => m.id === model);
+  const effortOptions = useMemo(() => effortOptionsForModel(selectedModelMeta, effort), [selectedModelMeta, effort]);
+  const effortLabels: Record<string, string> = {
+    off: t.effortOff, minimal: t.effortMinimal, low: t.effortLow, medium: t.effortMedium,
+    high: t.effortHigh, xhigh: t.effortXHigh, max: t.effortMax,
+  };
+  const effortDescriptions: Record<string, string> = {
+    off: t.effortOffDesc, minimal: t.effortMinimalDesc, low: t.effortLowDesc, medium: t.effortMediumDesc,
+    high: t.effortHighDesc, xhigh: t.effortXHighDesc, max: t.effortMaxDesc,
+  };
 
   async function onSave() {
-    await save({
-      provider: providerId,
-      model,
-      effort,
-      purpose_routing: Object.fromEntries(Object.entries(routing).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v)),
-      fallback_targets: fallbacks.split("\n").map((x) => x.trim()).filter(Boolean),
-      circuit_breaker_threshold: Number(breaker) || 5,
-      circuit_breaker_cooldown_s: Number(cooldown) || 60,
-    });
-    toast("ok", t.saved);
+    const purposesPayload: Record<string, { provider?: string; model: string }> = {};
+    for (const [k, rawVal] of Object.entries(routing)) {
+      const trimmed = rawVal.trim();
+      if (!trimmed) continue;
+      const slashIdx = trimmed.indexOf("/");
+      if (slashIdx > 0 && !trimmed.includes(":")) {
+        purposesPayload[k] = { provider: trimmed.slice(0, slashIdx), model: trimmed.slice(slashIdx + 1) };
+      } else {
+        purposesPayload[k] = { model: trimmed };
+      }
+    }
+    try {
+      await save({
+        model: {
+          provider: providerId,
+          model,
+          reasoning_effort: effort === "off" ? "none" : effort,
+          purposes: purposesPayload,
+          fallback: {
+            targets: fallbacks.split("\n").map((x) => x.trim()).filter(Boolean),
+            failure_threshold: Number(breaker) || 5,
+            cooldown_secs: Number(cooldown) || 60,
+          },
+        },
+      });
+      toast("ok", t.saved);
+    } catch (e) {
+      toast("err", e instanceof Error ? e.message : t.errorGeneric);
+    }
   }
 
   return (
@@ -450,11 +534,11 @@ function ModelTab({ soulId }: { soulId?: string }) {
             providerId={providerId}
           />
         </div>
-        <Field label={t.effort}>
+        <Field label={t.effort} hint={effortDescriptions[effort]}>
           <select value={effort} onChange={(e) => setEffort(e.target.value)} className={selectCls} aria-label={t.effort}>
-            <option value="low">{t.effortLow}</option>
-            <option value="medium">{t.effortMedium}</option>
-            <option value="high">{t.effortHigh}</option>
+            {effortOptions.map((opt) => (
+              <option key={opt} value={opt}>{effortLabels[opt] ?? opt}</option>
+            ))}
           </select>
         </Field>
       </div>
@@ -478,9 +562,9 @@ function ModelTab({ soulId }: { soulId?: string }) {
               <Input type="number" min={0} value={cooldown} onChange={(e) => setCooldown(e.target.value)} />
             </Field>
           </div>
-      <Field label={t.purposeRouting} hint="provider/model">
+      <Field label={t.purposeRouting} hint="model or provider/model">
         <div className="space-y-2">
-          {["chat", "reasoning", "vision", "embedding"].map((purpose) => (
+          {["reason", "classify", "consolidate"].map((purpose) => (
             <div key={purpose} className="flex items-center gap-2">
               <span className="w-24 shrink-0 font-mono text-xs text-fg2">{purpose}</span>
               <Input
