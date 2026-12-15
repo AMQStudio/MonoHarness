@@ -128,6 +128,7 @@ interface State {
   quickSearchOpen: boolean;
   newBotOpen: boolean;
   pendingAttachments: PendingAttachment[];
+  pendingArtifactRefs: Pick<Artifact, "id" | "title" | "kind">[];
   composerModel: string;
   composerEffort: string;
   toasts: Toast[];
@@ -165,6 +166,8 @@ interface State {
   addPendingFiles: (files: File[]) => void;
   retryPending: (index: number) => void;
   removePending: (index: number) => void;
+  addPendingArtifactRef: (artifact: Pick<Artifact, "id" | "title" | "kind">) => void;
+  removePendingArtifactRef: (id: string) => void;
   loadApprovals: () => Promise<void>;
   resolveApproval: (id: string, decision: "approved" | "denied") => Promise<void>;
   loadDelegations: () => Promise<void>;
@@ -464,6 +467,7 @@ export const useStore = create<State>((set, get) => ({
   quickSearchOpen: false,
   newBotOpen: false,
   pendingAttachments: [],
+  pendingArtifactRefs: [],
   composerModel: "",
   composerEffort: "medium",
   toasts: [],
@@ -916,6 +920,15 @@ export const useStore = create<State>((set, get) => ({
       if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
       return { pendingAttachments: s.pendingAttachments.filter((_, i) => i !== index) };
     }),
+  addPendingArtifactRef: (artifact) =>
+    set((s) => {
+      if (s.pendingArtifactRefs.some((a) => a.id === artifact.id)) return s;
+      return { pendingArtifactRefs: [...s.pendingArtifactRefs, { id: artifact.id, title: artifact.title, kind: artifact.kind }] };
+    }),
+  removePendingArtifactRef: (id) =>
+    set((s) => ({
+      pendingArtifactRefs: s.pendingArtifactRefs.filter((a) => a.id !== id),
+    })),
 
   sendMessage: async (text) => {
     const trimmed = text.trim();
@@ -936,10 +949,17 @@ export const useStore = create<State>((set, get) => ({
       place = session.place;
     }
     const uploaded = pending.flatMap((p) => (p.attachment ? [p.attachment] : []));
-    set({ pendingAttachments: [] });
+    const artifactRefs = get().pendingArtifactRefs;
+    set({ pendingAttachments: [], pendingArtifactRefs: [] });
     const userId = `user-${Date.now()}`;
     const assistantId = `assistant-${Date.now()}`;
-    const userMsg: UiMessage = { id: userId, role: "user", text: trimmed, attachments: uploaded.length ? uploaded : undefined };
+    const userMsg: UiMessage = {
+      id: userId,
+      role: "user",
+      text: trimmed,
+      attachments: uploaded.length ? uploaded : undefined,
+      artifact_ids: artifactRefs.length ? artifactRefs.map((r) => r.id) : undefined,
+    };
     const assistantMsg: UiMessage = { id: assistantId, role: "assistant", text: "", reasoning: "", tool_calls: [], pending: true, started_at: new Date().toISOString() };
     set((s) => ({
       messages: [...s.messages, userMsg, assistantMsg],
@@ -948,8 +968,11 @@ export const useStore = create<State>((set, get) => ({
       error: null,
     }));
 
+    const turnText = artifactRefs.length
+      ? `${trimmed}\n${artifactRefs.map((r) => `[artifact:${r.id} (${r.title})]`).join("\n")}`
+      : trimmed;
     const turnBody = {
-      text: trimmed,
+      text: turnText,
       attachments: uploaded.map((a) => a.handle),
       model: get().composerModel || undefined,
       effort: get().composerEffort || undefined,
