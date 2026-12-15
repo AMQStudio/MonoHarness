@@ -430,6 +430,7 @@ export function ModelSelect({
   onChange,
   ariaLabel,
   emptyLabel,
+  inheritedModel,
   providerId,
   compact,
   className,
@@ -441,6 +442,7 @@ export function ModelSelect({
   onChange: (id: string) => void;
   ariaLabel: string;
   emptyLabel: string;
+  inheritedModel?: string;
   providerId?: string;
   compact?: boolean;
   className?: string;
@@ -449,7 +451,14 @@ export function ModelSelect({
 }) {
   const list = value && !models.some((m) => m.id === value) ? [{ id: value, name: value }, ...models] : models;
   const options: SelectOption[] = [
-    { value: "", label: emptyLabel },
+    inheritedModel
+      ? {
+          value: "",
+          label: formatModelName(inheritedModel, models.find((m) => m.id === inheritedModel)?.name),
+          sublabel: inheritedModel,
+          logoId: inheritedModel,
+        }
+      : { value: "", label: emptyLabel },
     ...list.map((m) => ({
       value: m.id,
       label: formatModelName(m.id, m.name),
@@ -462,7 +471,7 @@ export function ModelSelect({
       value={value}
       options={options}
       onChange={onChange}
-      ariaLabel={ariaLabel}
+      ariaLabel={inheritedModel ? `${ariaLabel}: ${options.find((option) => option.value === value)?.label ?? emptyLabel}` : ariaLabel}
       placeholder={emptyLabel}
       compact={compact}
       className={className}

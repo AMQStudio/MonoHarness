@@ -253,6 +253,7 @@ export interface ProviderInfo {
   name: string;
   configured: boolean;
   current?: boolean;
+  current_model?: string;
   model_count?: number;
   keyless?: boolean;
   default_model?: string;

@@ -210,6 +210,8 @@ export const mockProviders: ProviderInfo[] = [
   id: name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
   name,
   configured: i === 0,
+  current: i === 0,
+  current_model: i === 0 ? "meta/muse-ember-1.1:free" : undefined,
   models: [{ id: "meta/muse-ember-1.1:free", name: "Muse Ember 1.1 (free)" }, { id: "default", name: "Default" }],
 }));
 

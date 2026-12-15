@@ -683,10 +683,7 @@ export const useStore = create<State>((set, get) => ({
   loadProviders: async () => {
     try {
       const providers = await api.listProviders();
-      set((s) => ({
-        providers,
-        composerModel: s.composerModel || providers.find((p) => p.current)?.models?.[0]?.id || providers[0]?.models?.[0]?.id || "",
-      }));
+      set({ providers });
     } catch { /* noop */ }
   },
   setProviderModels: (id, models) =>

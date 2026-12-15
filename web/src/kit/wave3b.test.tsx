@@ -9,7 +9,7 @@ import { MonoClientProvider } from "./MonoClientProvider";
 import { NewBotModal, Sidebar } from "./MultiBotSidebar";
 import { PluginIcon, humanizePluginName } from "./PluginIcon";
 import { PluginWebviewHost } from "./PluginWebviewHost";
-import { ProviderLogo, formatModelName, formatProviderName } from "./ProviderBrand";
+import { ModelSelect, ProviderLogo, formatModelName, formatProviderName } from "./ProviderBrand";
 import { QuickSearch } from "./QuickSearch";
 import { ScopedSettings } from "./ScopedSettings";
 import { SetupWizard } from "./SetupWizard";
@@ -114,6 +114,10 @@ describe("ThinkingTimeline", () => {
     wrap(<ThinkingTimeline message={{ ...baseMsg, pending: true, started_at: started, duration_ms: undefined }} running />);
     expect(screen.getByTestId("continuum-loader")).toBeInTheDocument();
     expect(screen.getByText(/Thinking 1\d?s/)).toBeInTheDocument();
+  });
+  it("live: reasoning auto-opens while running without a click", async () => {
+    wrap(<ThinkingTimeline message={{ ...baseMsg, pending: true, reasoning: "live reasoning trace" }} running />);
+    expect(await screen.findByText(/live reasoning trace/)).toBeInTheDocument();
   });
 
   it("completed: collapses to Thought for 7s, expands to the reasoning stream", async () => {
@@ -602,5 +606,39 @@ describe("PluginIcon, humanization, and SetupWizard carousel", () => {
     fireEvent.click(tabs[3]);
     expect(tabs[3]).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByText(/Plugins & artifacts/i)).toBeInTheDocument();
+  });
+});
+
+describe("waiting status, concierge tooltip, inherited model", () => {
+  it("concierge footer button shows its long hint as a tooltip bubble", async () => {
+    wrap(<Sidebar />);
+    const button = screen.getByRole("button", { name: /Concierge\. Set up Mono in chat/i });
+    fireEvent.mouseEnter(button);
+    const tip = await screen.findByRole("tooltip");
+    expect(tip).toHaveTextContent(/Mono confirms with you before making changes/);
+    fireEvent.mouseLeave(button);
+    await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
+  });
+
+  it("shortcut hint stays a kbd chip without a tooltip bubble", () => {
+    wrap(<Sidebar />);
+    const search = screen.getByRole("button", { name: "Search" });
+    expect(search).toHaveTextContent(/Ctrl\+K/);
+    fireEvent.mouseEnter(search);
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+
+  it("ModelSelect labels the inherit option with the inherited model", () => {
+    wrap(<ModelSelect models={[]} value="" onChange={() => undefined} ariaLabel="Model" emptyLabel="Auto" inheritedModel="meta/muse-ember-1.1:free" />);
+    const trigger = screen.getByLabelText(/Model:/);
+    expect(trigger).toHaveTextContent(/Muse Ember/);
+    expect(trigger).not.toHaveTextContent(/^Auto$/);
+  });
+
+  it("loadProviders does not auto-pick a composer model override", async () => {
+    useStore.setState({ composerModel: "" });
+    await useStore.getState().loadProviders();
+    expect(useStore.getState().composerModel).toBe("");
+    expect(useStore.getState().providers.find((p) => p.current)?.current_model).toBe("meta/muse-ember-1.1:free");
   });
 });

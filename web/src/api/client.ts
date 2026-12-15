@@ -685,7 +685,14 @@ export const api = {
   async listProviders(): Promise<ProviderInfo[]> {
     if (isMockApi()) return [...mockProviders];
     const r = await request<Raw | Raw[]>("/api/providers");
-    return arr<Raw>(Array.isArray(r) ? r : r.providers).map(normProvider);
+    const current = Array.isArray(r) ? {} : rec(r.current);
+    return arr<Raw>(Array.isArray(r) ? r : r.providers).map((row) => {
+      const provider = normProvider(row);
+      if (provider.id === current.provider && typeof current.model === "string") {
+        provider.current_model = current.model;
+      }
+      return provider;
+    });
   },
   async setProviderSecret(id: string, apiKey: string): Promise<void> {
     if (isMockApi()) { const p = mockProviders.find((x) => x.id === id); if (p) p.configured = true; return; }

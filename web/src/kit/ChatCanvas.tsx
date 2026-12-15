@@ -710,6 +710,7 @@ export function Chat() {
   const [dragOver, setDragOver] = useState(false);
 
   const activeSoul = souls.find((s) => s.id === activeSoulId) ?? null;
+  const inheritedModel = activeSoul?.model || providers.find((p) => p.current)?.current_model;
   const greeting = useMemo(
     () => greetingForDate(resolvedLocale, bucketForHour(new Date().getHours()), new Date()),
     [resolvedLocale],
@@ -1050,6 +1051,7 @@ export function Chat() {
                           onChange={setComposerModel}
                           ariaLabel={t.model}
                           emptyLabel={t.auto}
+                          inheritedModel={inheritedModel}
                           className="w-44"
                           open={openPopover === "model"}
                           onOpenChange={(o) => setOpenPopover(o ? "model" : null)}

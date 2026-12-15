@@ -51,8 +51,8 @@ export function ContinuumLoader({ className }: { className?: string }) {
       {dots.map((color, i) => (
         <motion.span
           key={color}
-          className={cn("size-1.5 rounded-full", color)}
-          animate={reduce ? undefined : { scale: [1, 1.45, 1], opacity: [0.55, 1, 0.55] }}
+          className={cn("size-2 rounded-full", color)}
+          animate={reduce ? undefined : { scale: [1, 1.5, 1], opacity: [0.35, 1, 0.35] }}
           transition={reduce ? undefined : { duration: 1.2, repeat: Infinity, delay: i * 0.18, ease: "easeInOut" }}
         />
       ))}
@@ -76,6 +76,7 @@ export const ThinkingTimeline = memo(function ThinkingTimeline({
   running: boolean;
 }) {
   const t = useT();
+  const reduce = useReducedMotion();
   const [open, setOpen] = useState(false);
   const userToggled = useRef(false);
   const mountStart = useRef<number>(Date.now());
@@ -92,6 +93,12 @@ export const ThinkingTimeline = memo(function ThinkingTimeline({
   useEffect(() => {
     if (!running && !userToggled.current) setOpen(false);
   }, [running]);
+
+  // Live reasoning on the existing channel opens while running so the
+  // process is visible; a reader toggle is respected for the rest of the turn.
+  useEffect(() => {
+    if (running && message.reasoning && !userToggled.current) setOpen(true);
+  }, [running, message.reasoning]);
 
   const parsedStart = message.started_at ? Date.parse(message.started_at) : Number.NaN;
   const startMs = Number.isFinite(parsedStart) ? parsedStart : mountStart.current;
@@ -116,6 +123,7 @@ export const ThinkingTimeline = memo(function ThinkingTimeline({
         ? t.thoughtFor.replace("{n}", String(elapsedSec))
         : t.thought;
 
+  const phaseLabel = running ? (isSearch ? t.searchingWeb : lastTool ? lastTool.name : t.thinkingLabel) : null;
   const hasContent = Boolean(message.reasoning) || tools.length > 0;
   if (!running && !hasContent) return null;
 
@@ -128,7 +136,8 @@ export const ThinkingTimeline = memo(function ThinkingTimeline({
         className="btn-press flex items-center gap-2 rounded-md px-1 py-1 text-left text-[13px] text-mutedfg transition-colors hover:text-fg"
       >
         {running ? <ContinuumLoader /> : null}
-        <span className="font-medium">{headline}</span>
+        {phaseLabel ? <span className="sr-only" role="status">{phaseLabel}</span> : null}
+        <span className={cn("font-medium", running && "text-fg")}>{headline}</span>
         <ChevronDown className={cn("size-3.5 transition-transform duration-150", open && "rotate-180")} aria-hidden="true" />
       </button>
       <AnimatePresence initial={false}>
@@ -137,7 +146,7 @@ export const ThinkingTimeline = memo(function ThinkingTimeline({
             initial={{ opacity: 0, y: -4 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -4 }}
-            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            transition={{ duration: reduce ? 0 : 0.16, ease: [0.22, 1, 0.36, 1] }}
           >
             <div className="mt-1 space-y-2 rounded-xl border border-border bg-surface2/60 px-3 py-2.5 text-[13px] leading-relaxed text-fg2">
               {message.reasoning ? <p className="whitespace-pre-wrap">{message.reasoning}</p> : null}
