@@ -128,6 +128,17 @@ export function normArtifact(r: Raw): Artifact {
     created_at: r.created_at ? str(r.created_at) : r.created_at_ms != null ? new Date(Number(r.created_at_ms)).toISOString() : undefined,
   };
 }
+function normModel(m: Raw): ProviderModel {
+  return {
+    id: str(m.id),
+    name: m.name ? str(m.name) : undefined,
+    supports_reasoning: typeof m.supports_reasoning === "boolean" ? m.supports_reasoning : undefined,
+    supported_efforts: Array.isArray(m.supported_efforts)
+      ? (m.supported_efforts as unknown[]).filter((v): v is string => typeof v === "string")
+      : undefined,
+  };
+}
+
 export function normProvider(r: Raw): ProviderInfo {
   return {
     id: str(r.id),
@@ -137,7 +148,7 @@ export function normProvider(r: Raw): ProviderInfo {
     model_count: Number(r.model_count ?? (Array.isArray(r.models) ? (r.models as unknown[]).length : 0)),
     keyless: r.keyless == null ? undefined : Boolean(r.keyless),
     default_model: r.default_model ? str(r.default_model) : undefined,
-    models: arr<Raw>(r.models).map((m) => ({ id: str(m.id), name: m.name ? str(m.name) : undefined })),
+    models: arr<Raw>(r.models).map(normModel),
     docs_url: r.docs_url ? str(r.docs_url) : undefined,
   };
 }
@@ -707,7 +718,7 @@ export const api = {
     if (isMockApi()) return mockProviders.find((p) => p.id === id)?.models ?? [];
     const path = `/api/providers/${encodeURIComponent(id)}/models`;
     const r = await request<Raw | Raw[]>(refresh ? `${path}?refresh=1` : path);
-    return arr<Raw>(Array.isArray(r) ? r : r.models).map((m) => ({ id: str(m.id), name: m.name ? str(m.name) : undefined }));
+    return arr<Raw>(Array.isArray(r) ? r : r.models).map(normModel);
   },
 
   async listPlugins(): Promise<PluginInfo[]> {

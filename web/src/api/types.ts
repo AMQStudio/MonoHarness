@@ -264,6 +264,8 @@ export interface ProviderInfo {
 export interface ProviderModel {
   id: string;
   name?: string;
+  supports_reasoning?: boolean;
+  supported_efforts?: string[];
 }
 
 export interface PluginInfo {

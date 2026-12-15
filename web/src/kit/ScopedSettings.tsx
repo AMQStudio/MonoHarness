@@ -15,6 +15,8 @@ import { ModelSelect, ProviderLogo, ProviderSelect, formatProviderName } from ".
 import type { LocaleSetting, MarketplaceEntry, SettingDescriptor, ThemeSetting } from "../api/types";
 import { contributionVisibilityKey } from "../api/types";
 import { Modal } from "./Modal";
+import { APPROVAL_PRESETS, detectPreset, valveValue, type ApprovalPreset } from "./approvalMode";
+import { useConfig } from "./useConfig";
 import { useMonoApi } from "./MonoClientProvider";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -237,24 +239,6 @@ function ScopePill({ active, label, onClick }: { active: boolean; label: string;
       <span className="relative">{label}</span>
     </button>
   );
-}
-
-function useConfig(soulId?: string) {
-  const api = useMonoApi();
-  const [config, setConfig] = useState<Record<string, unknown>>({});
-  const [loaded, setLoaded] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    setLoaded(false);
-    void api.getConfig(soulId).then((c) => { if (alive) { setConfig(c); setLoaded(true); } }).catch(() => { if (alive) setLoaded(true); });
-    return () => { alive = false; };
-  }, [api, soulId]);
-  async function save(patch: Record<string, unknown>) {
-    const next = await api.patchConfig(patch, soulId);
-    setConfig((c) => ({ ...c, ...next }));
-    return next;
-  }
-  return { config, setConfig, loaded, save };
 }
 
 function ModelSchemaExtra({ soulId }: { soulId?: string }) {
@@ -522,45 +506,6 @@ function ModelTab({ soulId }: { soulId?: string }) {
   );
 }
 
-type ApprovalPreset = "yolo" | "auto" | "request" | "strict";
-type ValvePresetPatch = { mode: string; pending_approval: boolean; chain_brake: boolean };
-
-/**
- * The four UI presets compiled to the server's real `[valve]` section
- * keys (`valve.mode` ∈ enforcing|partial|off, `valve.pending_approval`,
- * `valve.chain_brake`). The previous flat `approval_mode`/`hitl_r*` keys
- * do not exist server-side and every save 400'd. Sent nested via
- * `patchConfig` (dotted keys expand the same way for schema saves).
- */
-const APPROVAL_PRESETS: Record<ApprovalPreset, ValvePresetPatch> = {
-  yolo: { mode: "off", pending_approval: false, chain_brake: false },
-  auto: { mode: "partial", pending_approval: false, chain_brake: false },
-  request: { mode: "enforcing", pending_approval: true, chain_brake: false },
-  strict: { mode: "enforcing", pending_approval: true, chain_brake: true },
-};
-
-/** Reads one valve value from live config (nested `valve{}` or flat dotted). */
-function valveValue(config: Record<string, unknown>, key: string): unknown {
-  const nested = config.valve;
-  if (nested && typeof nested === "object") {
-    const v = (nested as Record<string, unknown>)[key];
-    if (v !== undefined) return v;
-  }
-  return config[`valve.${key}`];
-}
-
-function detectPreset(config: Record<string, unknown>): ApprovalPreset | null {
-  const mode = valveValue(config, "mode");
-  const pending = valveValue(config, "pending_approval");
-  const chain = valveValue(config, "chain_brake");
-  if (typeof mode !== "string") return null;
-  for (const id of ["yolo", "auto", "request", "strict"] as const) {
-    const p = APPROVAL_PRESETS[id];
-    if (mode === p.mode && pending === p.pending_approval && chain === p.chain_brake) return id;
-  }
-  return null;
-}
-
 function ValveTab({ soulId }: { soulId?: string }) {
   const t = useT();
   const toast = useStore((s) => s.toast);
@@ -644,12 +589,13 @@ function ValveTab({ soulId }: { soulId?: string }) {
                 className={cn(
                   "btn-press flex flex-col items-start gap-1 rounded-xl border p-3 text-left transition-colors",
                   selected
-                    ? "border-accent bg-sidebar/80 ring-1 ring-accent"
+                    ? "border-accent bg-accent/10 ring-2 ring-accent"
                     : "border-border bg-surface hover:border-borderstrong hover:bg-surface2/60",
                 )}
               >
                 <div className="flex w-full items-center justify-between gap-2">
                   <span className="text-sm font-semibold text-fg">{p.label}</span>
+                  {selected ? <Check className="size-4 text-accent" aria-hidden="true" /> : null}
                   {p.badge ? (
                     <span className="rounded-full border border-border bg-surface2 px-2 py-0.5 text-[10px] font-medium text-fg2">
                       {p.badge}
