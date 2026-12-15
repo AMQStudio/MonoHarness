@@ -23,7 +23,7 @@ refactors.
 
 - One test: `cargo test -p monoharness-core <test_name>`
 - Lint: `cargo clippy --workspace -- -D warnings`
-- Local CI (before every push): `bash scripts/ci-local.sh` (`--fast` for quick pre-commit, `--all` to include Desloppify)
+- Local CI (before every `git commit` or `git push`): `bash scripts/ci-local.sh --full` (`--fast` for mid-iteration checks only, `--all` to include Desloppify)
 
 ## Code Intelligence Policy
 
@@ -47,7 +47,7 @@ refactors.
     - `typescript:S8786`: avoid super-linear/backtracking regexes (prefer linear-time regexes or string helpers like `trimSlashes`).
     - Keep `new_duplicated_lines_density < 3.0%` (extract shared helpers in Rust/TS rather than duplicating blocks across handlers or test files).
     - Zero JS/TS reliability bugs: no `new Promise(async ...)`, no floating/unhandled promises, and no comparator-less `.sort()` on non-string/numeric arrays.
-- **Run Local CI Before Push**: Always run `bash scripts/ci-local.sh` locally (or `--fast` for doc/small edits, `--all` to include Desloppify, plus optional `--sonar` / `--codeql`) and verify it passes **before** running `git push` so issues are caught locally instead of causing GitHub Actions churn.
+- **Run Local CI Before Commit & Push**: **NEVER `git commit` or `git push` until `bash scripts/ci-local.sh --full` passes 100%** (use `--fast` only for mid-iteration checks, `--all` to include Desloppify, plus optional `--sonar` / `--codeql`) so issues are caught locally instead of causing GitHub Actions churn.
 - **GitHub Actions CI 100% Green**: All CI jobs (`Clippy, Tests & Conformance`, `Web SPA`, `Security`, `Architecture & Abstraction Guard`, `Code Quality`, `CodeQL`, `Install & CLI E2E`) must pass before considering work complete.
 - **Wait for All CI Workflows Before Fixing**: Never patch or push fixes while CI workflows are still running; wait until all active workflows complete so fixing one job does not introduce regressions or churn in another.
 - **Fair & Full Benchmark Adapters (Scientific Integrity — No Cheating / No Assumptions)**: Every competitor and baseline adapter in `lab/adapters/` (`OpenClaw`, `Moltis`, `Hermes Agent`, `Letta`, `Mem0`, `LangGraph/LangMem`, `Zep/Graphiti`, `Stateless ReAct`, etc.) **MUST** be a complete, authentic integration configured strictly per its official documentation (verified via `context7` or official repo docs) — NEVER stub, cripple, misconfigure, or make assumptions about a competitor or about MonoHarness. Use identical model versions, comparable tool surfaces, and fair budgets across all evaluated systems.
