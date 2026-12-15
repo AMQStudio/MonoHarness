@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change tui-governance-observability. Update Purpose after archive.
+Defines the read-only policy inspector displaying effective Valve/RBAC rules and source locations in parity with the CLI inspector.
 
 ## Requirements
 

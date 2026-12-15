@@ -1,7 +1,7 @@
 # v3-synaptic-active-inference Specification
 
 ## Purpose
-TBD - created by archiving change v3-synaptic-active-inference. Update Purpose after archive.
+Defines v3 schema perception (`36d`), `A-14` `InfoGapClassifier` wiring, three-factor synaptic fast-weight plasticity (`W_fast`), and world-model training calibration.
 
 ## Requirements
 

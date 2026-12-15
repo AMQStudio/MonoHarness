@@ -93,7 +93,7 @@ impl AppState {
             plugin_ui_hidden: Arc::new(Mutex::new(plugin_ui::load_hidden_keys(&data_dir))),
             attachments: store,
             attachment_meta: Arc::new(Mutex::new(BTreeMap::new())),
-            turns: Arc::new(turn_registry::ActiveTurnRegistry::new()),
+            turns: Arc::new(turn_registry::ActiveTurnRegistry::with_data_dir(&data_dir)),
             provider_discovery_attempted: Arc::new(Mutex::new(std::collections::BTreeSet::new())),
         }
     }

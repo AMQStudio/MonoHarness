@@ -42,35 +42,46 @@ export function relativeTimeLabel(iso: string | undefined, t: Dictionary, nowMs 
   return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(ms));
 }
 
-/** Continuum 3-node organic orbital/pulse loader — transform/opacity only, GPU-friendly. */
+/**
+ * Signature Mono Brandkit thinking emblem: the official Mono Continuum infinity
+ * ribbon (`Mono_Brand_Kit/02_Logo/SVG/mono-symbol-flat-on-light.svg`) subtly
+ * breathing with GPU-composited transform/opacity and a warm terracotta aura.
+ */
 export function ContinuumLoader({ className }: { className?: string }) {
   const reduce = useReducedMotion();
-  const dots = [
-    { color: "bg-fg/80", delay: "0s", motionDelay: 0 },
-    { color: "bg-terra", delay: "0.18s", motionDelay: 0.18 },
-    { color: "bg-mutedfg", delay: "0.36s", motionDelay: 0.36 },
-  ];
   return (
     <span
-      className={cn("relative inline-flex items-center gap-1.5", className)}
+      className={cn(
+        "relative inline-flex h-4 w-7 shrink-0 items-center justify-center text-fg",
+        !reduce && "mono-continuum-breathe",
+        className,
+      )}
       aria-hidden="true"
       data-testid="continuum-loader"
     >
-      <span className={cn("relative inline-flex size-3.5 items-center justify-center", !reduce && "mono-orbit-spin")}>
-        <span className="size-1.5 rounded-full bg-terra/90" />
-        <span className="absolute -top-0.5 left-1/2 size-1 -translate-x-1/2 rounded-full bg-fg/75" />
-      </span>
-      <span className="inline-flex items-center gap-1">
-        {dots.map((dot, i) => (
-          <motion.span
-            key={i}
-            className={cn("size-1.5 rounded-full", dot.color, !reduce && "mono-dot-pulse")}
-            style={!reduce ? { animationDelay: dot.delay } : undefined}
-            animate={reduce ? undefined : { scale: [0.92, 1.38, 0.92], opacity: [0.42, 1, 0.42] }}
-            transition={reduce ? undefined : { duration: 1.25, repeat: Infinity, delay: dot.motionDelay, ease: "easeInOut" }}
-          />
-        ))}
-      </span>
+      <svg
+        viewBox="-2 -2 178.88 96.88"
+        className="h-3.5 w-6 overflow-visible"
+        fill="none"
+        aria-hidden="true"
+      >
+        <path
+          d="M97.25 24.81C106.03 16.67 114.30 7.62 125.60 2.91C142.26 -4.03 158.39 2.09 167.26 17.55C179.67 39.16 178.08 76.99 153.09 89.15C144.81 93.18 135.74 93.54 126.98 90.83C111.53 86.07 99.50 73.02 88.86 61.45C85.21 57.48 81.98 53.40 77.50 50.31C74.79 53.47 71.96 56.52 69.25 59.69C56.82 74.27 35.45 99.62 13.91 87.40C8.50 84.33 4.39 79.44 2.16 73.65C-7.02 49.88 15.33 16.20 36.11 5.18C46.12 -0.13 58.60 -1.43 69.20 2.74C80.47 7.17 87.97 16.43 96.68 24.36Z"
+          fill="currentColor"
+          fillOpacity={0.14}
+          stroke="currentColor"
+          strokeWidth={11}
+          strokeLinejoin="round"
+        />
+        <path
+          d="M97.25 24.81C106.03 16.67 114.30 7.62 125.60 2.91C142.26 -4.03 158.39 2.09 167.26 17.55C179.67 39.16 178.08 76.99 153.09 89.15C144.81 93.18 135.74 93.54 126.98 90.83C111.53 86.07 99.50 73.02 88.86 61.45C85.21 57.48 81.98 53.40 77.50 50.31C74.79 53.47 71.96 56.52 69.25 59.69C56.82 74.27 35.45 99.62 13.91 87.40C8.50 84.33 4.39 79.44 2.16 73.65C-7.02 49.88 15.33 16.20 36.11 5.18C46.12 -0.13 58.60 -1.43 69.20 2.74C80.47 7.17 87.97 16.43 96.68 24.36Z"
+          stroke="var(--terra)"
+          strokeWidth={10}
+          strokeLinecap="round"
+          strokeDasharray="110 380"
+          className={cn(!reduce && "mono-continuum-flow")}
+        />
+      </svg>
     </span>
   );
 }
@@ -152,27 +163,30 @@ export const ThinkingTimeline = memo(function ThinkingTimeline({
         ? t.thoughtFor.replace("{n}", String(elapsedSec))
         : t.thought;
 
-  const hasContent = Boolean(message.reasoning) || tools.length > 0 || Boolean(message.phase_detail);
-  if (!running && !hasContent) return null;
+  const hasTraceContent = Boolean(message.reasoning) || tools.length > 0;
+  if (!running && !hasTraceContent) return null;
 
   return (
-    <div data-testid="reasoning-block" className="mb-2.5">
+    <div data-testid="reasoning-block" className="mb-2">
       <button
         type="button"
-        aria-expanded={open}
-        onClick={() => { userToggled.current = true; setOpen((v) => !v); }}
+        aria-expanded={hasTraceContent ? open : undefined}
+        onClick={() => {
+          if (!hasTraceContent) return;
+          userToggled.current = true;
+          setOpen((v) => !v);
+        }}
         className={cn(
-          "btn-press inline-flex max-w-full items-center gap-2 text-left text-[13px] transition-all duration-150",
-          running
-            ? "rounded-full border border-border bg-surface2/80 px-3 py-1 text-fg shadow-2xs hover:border-borderstrong hover:bg-surface2"
-            : "rounded-md px-1.5 py-1 text-mutedfg hover:bg-surface2/50 hover:text-fg",
+          "inline-flex max-w-full items-center gap-2 rounded-md px-1 py-0.5 text-left text-[13px] transition-colors duration-150",
+          running ? "text-fg" : "text-mutedfg hover:bg-surface2/50 hover:text-fg",
+          !hasTraceContent && "cursor-default",
         )}
       >
         {running ? <ContinuumLoader /> : null}
         {running ? (
           <>
             <span className="sr-only" role="status">{headline}</span>
-            <span aria-hidden="true" className="inline-flex min-w-0 items-center gap-2" data-testid="thinking-pill-text">
+            <span aria-hidden="true" className="inline-flex min-w-0 items-center gap-1.5" data-testid="thinking-pill-text">
               <span className={cn("truncate font-medium", !reduce && "mono-thinking-shimmer")}>
                 {runningPhaseBase}
               </span>
@@ -184,16 +198,18 @@ export const ThinkingTimeline = memo(function ThinkingTimeline({
         ) : (
           <span className="font-medium">{headline}</span>
         )}
-        <ChevronDown
-          className={cn(
-            "size-3.5 shrink-0 text-mutedfg transition-transform duration-200 ease-out",
-            open && "rotate-180",
-          )}
-          aria-hidden="true"
-        />
+        {hasTraceContent ? (
+          <ChevronDown
+            className={cn(
+              "size-3.5 shrink-0 text-mutedfg transition-transform duration-200 ease-out",
+              open && "rotate-180",
+            )}
+            aria-hidden="true"
+          />
+        ) : null}
       </button>
       <AnimatePresence initial={false}>
-        {open && hasContent ? (
+        {open && hasTraceContent ? (
           <motion.div
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: "auto", opacity: 1 }}
@@ -201,23 +217,20 @@ export const ThinkingTimeline = memo(function ThinkingTimeline({
             transition={{ duration: reduce ? 0 : 0.2, ease: [0.22, 1, 0.36, 1] }}
             className="overflow-hidden"
           >
-            <div className="mt-1.5 space-y-2 rounded-xl border border-border bg-surface2/60 px-3 py-2.5 text-[13px] leading-relaxed text-fg2">
-              {message.phase_detail ? (
-                <p className="font-mono text-xs text-mutedfg">{message.phase_detail}</p>
-              ) : null}
+            <div className="mt-1.5 space-y-2 border-l-2 border-border/70 pl-3 text-xs leading-relaxed text-mutedfg">
               {message.reasoning ? <p className="whitespace-pre-wrap">{message.reasoning}</p> : null}
               {tools.map((tc) => (
-                <div key={tc.id} className="rounded-lg border border-border bg-surface px-2.5 py-2">
-                  <p className="flex items-center gap-1.5 font-medium text-fg">
-                    <Wrench className="size-3.5 text-mutedfg" aria-hidden="true" />
-                    <span className="font-mono text-xs">{tc.name}</span>
-                    {tc.is_error ? <TriangleAlert className="size-3.5 text-err" aria-hidden="true" /> : null}
+                <div key={tc.id} className="space-y-0.5">
+                  <p className="flex items-center gap-1.5 font-medium text-fg2">
+                    <Wrench className="size-3 text-mutedfg" aria-hidden="true" />
+                    <span className="font-mono text-[11px]">{tc.name}</span>
+                    {tc.is_error ? <TriangleAlert className="size-3 text-err" aria-hidden="true" /> : null}
                   </p>
                   {tc.args != null && tc.args !== "" ? (
-                    <pre className="mt-1 overflow-x-auto font-mono text-xs text-fg2">{typeof tc.args === "string" ? tc.args : JSON.stringify(tc.args, null, 2)}</pre>
+                    <pre className="overflow-x-auto font-mono text-[11px] text-mutedfg">{typeof tc.args === "string" ? tc.args : JSON.stringify(tc.args, null, 2)}</pre>
                   ) : null}
                   {tc.result != null && tc.result !== "" ? (
-                    <pre className="mt-1 overflow-x-auto whitespace-pre-wrap font-mono text-xs text-fg2">{typeof tc.result === "string" ? tc.result : JSON.stringify(tc.result, null, 2)}</pre>
+                    <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-[11px] text-mutedfg">{typeof tc.result === "string" ? tc.result : JSON.stringify(tc.result, null, 2)}</pre>
                   ) : null}
                 </div>
               ))}

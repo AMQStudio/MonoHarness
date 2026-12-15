@@ -18,6 +18,7 @@ monoharness-reason = { workspace = true }
 monoharness-store = { workspace = true }
 monoharness-web = { workspace = true }
 monoharness-valve = { path = "../../crates/valve" }
+reqwest = { version = "0.13", features = ["blocking", "json"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "io-util", "sync", "time", "signal"] }

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change adapter-and-provider-hotfixes. Update Purpose after archive.
+Defines readiness checks and fail-closed startup guards so unconfigured or unready adapter plugins report missing setup prerequisites instead of starting.
 
 ## Requirements
 

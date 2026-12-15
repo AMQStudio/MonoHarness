@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change guest-access-and-people-editor. Update Purpose after archive.
+Defines guest admission, RBAC authorization for guest turns, model-free command handling, and concise refusal notices.
 
 ## Requirements
 

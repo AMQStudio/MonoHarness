@@ -1,7 +1,7 @@
 # proactive-group-embed-s1 Specification
 
 ## Purpose
-TBD - created by archiving change proactive-group-embed-s1. Update Purpose after archive.
+Defines calibrated System 1 proactive helping on unanswered group questions using semantic retrieval and relevance gating.
 
 ## Requirements
 

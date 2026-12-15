@@ -1,7 +1,8 @@
 //! `mono update` / `monoharness update` / `monoharness update` self-updater.
 
 use std::io::Write;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -67,7 +68,7 @@ pub fn is_newer_version(latest_tag: &str, current: &str) -> bool {
 }
 
 /// Single-quotes `value` for a POSIX shell pipeline (`bash -c "... | bash"`).
-#[cfg(any(not(windows), test))]
+#[cfg(test)]
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
@@ -93,31 +94,57 @@ fn installer_failure_message(from_source: bool, code: i32) -> String {
     }
 }
 
+fn build_update_http_client(timeout: Duration) -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(timeout)
+        .build()
+        .map_err(|e| format!("failed to build HTTP client for updates: {e}"))
+}
+
+fn fetch_latest_release_from_url(url: &str) -> Result<Option<ReleaseInfo>, String> {
+    let client = build_update_http_client(Duration::from_secs(15))?;
+    let resp = client
+        .get(url)
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", "MonoHarness-CLI")
+        .send()
+        .map_err(|e| format!("update check failed: {e}"))?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !resp.status().is_success() {
+        return Err(format!("update check failed: HTTP {}", resp.status()));
+    }
+    let body = resp
+        .text()
+        .map_err(|e| format!("failed to read update check response: {e}"))?;
+    parse_latest_release_json(&body).map(Some)
+}
+
 fn fetch_latest_release(repo: &str) -> Result<Option<ReleaseInfo>, String> {
     let url = std::env::var("MONO_UPDATE_CHECK_URL")
         .unwrap_or_else(|_| format!("https://api.github.com/repos/{repo}/releases/latest"));
-    let output = Command::new("curl")
-        .args([
-            "-fsSL",
-            "--max-time",
-            "10",
-            "-H",
-            "Accept: application/vnd.github+json",
-            "-H",
-            "User-Agent: MonoHarness-CLI",
-            &url,
-        ])
-        .output()
-        .map_err(|e| format!("failed to run curl to check updates: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("404") {
-            return Ok(None);
-        }
-        return Err(format!("update check failed: {}", stderr.trim()));
+    fetch_latest_release_from_url(&url)
+}
+
+#[cfg(not(windows))]
+fn download_installer_script(url: &str) -> Result<Vec<u8>, String> {
+    let client = build_update_http_client(Duration::from_secs(30))?;
+    let resp = client
+        .get(url)
+        .header("User-Agent", "MonoHarness-CLI")
+        .send()
+        .map_err(|e| format!("failed to download installer '{url}': {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "failed to download installer '{url}': HTTP {}",
+            resp.status()
+        ));
     }
-    let body = String::from_utf8_lossy(&output.stdout);
-    parse_latest_release_json(&body).map(Some)
+    resp.bytes()
+        .map(|b| b.to_vec())
+        .map_err(|e| format!("failed to read installer script '{url}': {e}"))
 }
 
 /// Executes `monoharness update` (`mono update` / `monoharness update`).
@@ -225,22 +252,27 @@ pub fn cmd_update(
 
     #[cfg(not(windows))]
     let status = {
-        let mut script_args = String::new();
+        let script_bytes = download_installer_script(&installer_url)?;
+        let mut cmd = Command::new("bash");
+        cmd.args(["-s", "--"]);
         if args.from_source {
-            script_args.push_str(" --from-source");
+            cmd.arg("--from-source");
         }
         if let Some(ver) = &args.version {
-            script_args.push_str(" --version ");
-            script_args.push_str(&shell_quote(ver));
+            cmd.args(["--version", ver]);
         }
-        let pipeline = format!(
-            "curl -fsSL {} | bash -s --{script_args}",
-            shell_quote(&installer_url)
-        );
-        Command::new("bash")
-            .args(["-c", &pipeline])
-            .status()
-            .map_err(|e| format!("failed to run installer update: {e}"))?
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("failed to run installer update: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(&script_bytes)
+                .map_err(|e| format!("failed to feed installer script to bash: {e}"))?;
+        }
+        child
+            .wait()
+            .map_err(|e| format!("failed to wait for installer update: {e}"))?
     };
 
     if !status.success() {
@@ -312,5 +344,47 @@ mod tests {
         let info = parse_latest_release_json(raw).expect("parse");
         assert_eq!(info.tag_name, "v0.1.0");
         assert!(info.has_assets);
+    }
+
+    #[test]
+    fn fetch_latest_release_uses_native_http_without_curl() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let srv = std::thread::spawn(move || {
+            for idx in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 2048];
+                    let _ = stream.read(&mut buf);
+                    if idx == 0 {
+                        let body = br#"{"tag_name":"v0.2.0","html_url":"https://example.invalid/r","assets":[{"name":"monoharness.tar.gz"}]}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.write_all(body);
+                    } else {
+                        let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                    let _ = stream.flush();
+                }
+            }
+        });
+
+        let ok = fetch_latest_release_from_url(&format!("http://{addr}/latest"))
+            .expect("native http release check")
+            .expect("Some(ReleaseInfo)");
+        assert_eq!(ok.tag_name, "v0.2.0");
+        assert!(ok.has_assets);
+
+        let missing = fetch_latest_release_from_url(&format!("http://{addr}/missing"))
+            .expect("404 maps to None");
+        assert!(missing.is_none());
+
+        let _ = srv.join();
     }
 }

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change tui-conversation. Update Purpose after archive.
+Defines historical TUI conversation ergonomics: composer history search, external editor, draft recall, what-happened blocks, and message actions.
 
 ## Requirements
 

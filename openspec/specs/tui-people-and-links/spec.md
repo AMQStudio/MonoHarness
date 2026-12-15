@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change tui-governance-observability. Update Purpose after archive.
+Defines historical TUI people management, owner-only identity linking/unlinking with confirmation, and live identity re-resolution.
 
 ## Requirements
 

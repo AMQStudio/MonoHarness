@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change tui-conversation. Update Purpose after archive.
+Defines live streaming draft previews scoped to the submitting UI without mutating finalized event history or `chat.speak`.
 
 ## Requirements
 

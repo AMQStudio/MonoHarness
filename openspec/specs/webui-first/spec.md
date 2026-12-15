@@ -24,8 +24,8 @@ Authentication SHALL use a one-time, short-lived boot token printed once at proc
 - **WHEN** a mutating request arrives with a non-loopback `Origin` or missing CSRF token
 - **THEN** the request is refused before reaching `GatewayOwner`
 
-### Requirement: Write-only secrets and sandboxed artifact preview
-HTTP responses SHALL never echo secret values (secret writes return success flags only). HTML/JS/SVG artifacts SHALL render in a sandboxed frame without same-origin script access to the authenticated session.
+### Requirement: Write-only secrets and hardened sandboxed artifact/diagram preview
+HTTP responses SHALL never echo secret values (secret writes return success flags only). HTML/JS/SVG artifacts SHALL render via `SandboxedHtmlPreview` (`allow-scripts` without `allow-same-origin`, verifying `event.origin` and `event.source` on `message` resize events). Markdown rendering SHALL use `MarkdownErrorBoundary` and `isSafeHref`, and `InlineDiagram` SHALL reject bomb-sized Mermaid SVGs.
 
 #### Scenario: Secret write returns no secret material
 - **WHEN** a client sets a provider secret through the WebUI API
@@ -177,11 +177,39 @@ Web uploads SHALL accept up to `50 MiB` (`MAX_UPLOAD_ATTACHMENT_BYTES`) into `At
 - **THEN** `global-approval-banner` appears and resolving it sends a keyed-BLAKE3 signed `approval/resolve`
 
 ### Requirement: Single-emit SSE streaming, single toolbar, and streaming idle timeouts
-`action_text()` SHALL extract scalar, boolean, and JSON `chat.speak` payloads, `dedup_flush_deltas` SHALL suppress duplicate emissions across `PreviewEvent::End`, and `ChatCanvas` SHALL render `MessageToolbar` once per completed assistant bubble. Model requests SHALL default to `120_000 ms`, with OpenAI streaming enforcing `45_000 ms` `stream_idle_timeout_ms` via `DeadlineReader`.
+`action_text()` SHALL extract scalar, boolean, and JSON `chat.speak` payloads, `dedup_flush_deltas` SHALL suppress duplicate emissions across `PreviewEvent::End`, and `ChatCanvas` SHALL render `MessageToolbar` once per completed assistant bubble. Model requests SHALL default to `120_000 ms`, while OpenAI streaming SHALL apply `stream_idle_timeout_ms` (`45_000 ms` default) as the per-read timeout with `DeadlineReader` enforcing `MAX_STREAM_TOTAL_CAP_MS` so steady multi-minute streams succeed.
 
 #### Scenario: Multi-chunk stream finishes with one bubble and one toolbar
-- **WHEN** a streaming turn delivers multiple chunks over 60 s (each under 45 s apart) followed by `PreviewEvent::End`
-- **THEN** the turn completes without timeout, emits the assistant reply once without duplicate `delta` text, and renders a single `MessageToolbar`
+- **WHEN** a streaming turn delivers multiple chunks longer than `2 * stream_idle_timeout_ms` total (each under the idle threshold) followed by `PreviewEvent::End`
+- **THEN** the stream completes without total-request timeout, emits the assistant reply once without duplicate `delta` text, and renders a single `MessageToolbar`
+
+### Requirement: Persistent web turn traces, duplicate assistant dedup, and retry cancel
+`TurnDriver` SHALL persist turn traces (`turn_id`, `user_text`, `reasoning`, `tool_calls`, timestamps, terminal error metadata) atomically to `<data_dir>/web_turn_traces.json`. `messages_handler` SHALL merge traces onto matching assistant turns, synthesize error cards for failed turns without `chat.speak`, and deduplicate consecutive identical assistant echoes alongside `reattachActiveTurn`. `regenerate` SHALL cancel any active turn on that place before retrying.
+
+#### Scenario: Reload restores thinking/errors without duplicates and retry cancels stale turns
+- **WHEN** a turn completes with reasoning or fails without `chat.speak` and the browser reloads, or the user triggers `regenerate`
+- **THEN** persisted thinking/tool calls or synthesized error cards restore without consecutive duplicate assistant bubbles, and retrying cancels any lingering active turn first
+
+### Requirement: Strict web:<soul_id> session scoping and draft-first bot switching
+`sessions_list_handler`, `events_stream_handler` (`turns.is_running`), and `placeBelongsToSoul` SHALL enforce strict `web:<soul_id>` place ownership across `:` and `-` separators without leaking another soul's sessions or stale `turn.started` banners. Clicking a bot row in `MultiBotSidebar` SHALL always call `startDraftSession`, expand the bot's sessions, and close mobile drawers; `WorkspaceFilesPanel` SHALL reset directory/preview state on `activeSoulId` changes.
+
+#### Scenario: Switching bots opens a clean draft and isolates sessions/files per soul
+- **WHEN** the owner clicks a bot row that already has sessions or switches `activeSoulId`
+- **THEN** `MultiBotSidebar` starts a clean draft session without cross-soul session/status bleed and `WorkspaceFilesPanel` resets its current path and preview state
+
+### Requirement: Mono Continuum Thinking UI, non-JSON/abort safety, and ephemeral artifact fallback
+`ThinkingTimeline` SHALL render the animated Mono Continuum infinity SVG (`mono-continuum-breathe`, `mono-continuum-flow`), linear `.mono-thinking-shimmer`, and a quiet left-bordered trace without pill borders or raw `phase_detail` model slugs, omitting message entrance delays. `PluginIcon` SHALL use CSS `maskImage` (`bg-current`); `request()` SHALL handle non-JSON errors; `403 artifact_writes_disabled` SHALL open an in-memory `ephemeral-*` preview (`artifactPreviewOnly` toast).
+
+#### Scenario: Continuum Thinking UI, dark-mode plugin icons, abort safety, and ephemeral artifact preview
+- **WHEN** a turn streams Thinking, `PluginIcon` renders in Dark Mode, an active stream uses `AbortController` / closes `+` menu on focus, or `Open as artifact` hits `403 artifact_writes_disabled`
+- **THEN** Thinking shows the Continuum SVG and quiet trace without model slugs, `PluginIcon` adapts to `text-fg`, aborted streams never drop silently, and the artifact opens in an ephemeral in-memory Workspace preview
+
+### Requirement: Managed provider distinction and AI Model tab/selector cleanup
+`ProvidersTab` SHALL pin `managed` providers at the top with a `Managed` badge, zero Disable/Update key/Delete controls, `1 Model` vs `{n} Models` pluralization, and auto-discovery on empty cache. `ModelTab` SHALL remove the top `Provider / Model / Thinking depth` dropdowns in favor of `Models by provider` (`enabled_in_selector`, `default_effort` `off`..`max`) and `Show advanced`; `ModelSelect` SHALL deduplicate IDs and omit duplicate `inheritedModel` rows.
+
+#### Scenario: Managed providers stay locked and ModelTab/ModelSelect avoid duplicates
+- **WHEN** an owner opens Providers or AI Model settings, or opens the chat `ModelSelect`
+- **THEN** managed providers display locked styling with discovered models, `ModelTab` shows `Models by provider` + `Show advanced`, and `ModelSelect` shows each model once
 
 ### Requirement: App Mono naming, TimezonePicker, and grouped model selection
 User-facing UI surfaces SHALL name the workspace `"App Mono"` (avoiding `"WebUI"` or `"SaaS"`). `TimezonePicker` SHALL auto-detect the browser IANA timezone on first load with a live `Intl.DateTimeFormat` preview across Appearance, Soul settings, and New Bot modal. Chat `ModelSelect` and Model Settings SHALL group models under collapsible Provider Folders with right-aligned `ProviderLogo`, honoring `enabled_in_selector` and `default_effort`.

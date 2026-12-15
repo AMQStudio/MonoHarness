@@ -248,7 +248,11 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
     expect(stats).toHaveTextContent("96 embeddings");
 
     fireEvent.click(screen.getByRole("tab", { name: /AI Model/i }));
-    await screen.findByRole("button", { name: /^Provider$/i });
+    await waitFor(() => expect(screen.queryByTestId("soul-memory-stats")).not.toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: /^Provider$/i })).not.toBeInTheDocument();
+    const showAdvCheckboxes = await screen.findAllByRole("checkbox", { name: /Show advanced/i });
+    fireEvent.click(showAdvCheckboxes[0]);
+    await screen.findByLabelText(/Task routing: reason/i);
     fireEvent.click(await screen.findByRole("button", { name: /^Save$/i }));
     await waitFor(() => expect(saveSpy).toHaveBeenCalled());
     expect(saveSpy.mock.calls[0]?.[0]).toHaveProperty("model");

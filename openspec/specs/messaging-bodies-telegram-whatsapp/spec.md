@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change messaging-bodies-telegram-whatsapp. Update Purpose after archive.
+Defines the Telegram and WhatsApp Waist-2 bodies (`body-telegram`, `body-whatsapp`), guest pseudonymization, typing cues, read receipts, and text envelope alignment.
 
 ## Requirements
 

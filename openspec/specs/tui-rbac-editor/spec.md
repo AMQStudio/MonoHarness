@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change tui-settings-complete. Update Purpose after archive.
+Defines RBAC role creation/editing, capability allow/deny pickers, deletion guards for referenced roles, fallback roles, and per-place rules.
 
 ## Requirements
 

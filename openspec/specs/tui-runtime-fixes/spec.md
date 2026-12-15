@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change guest-access-and-people-editor. Update Purpose after archive.
+Defines runtime startup and migration reliability fixes: body readiness before first turn, single terminal receipts, configured title headers, and one-time migration notice.
 
 ## Requirements
 

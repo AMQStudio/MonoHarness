@@ -201,7 +201,19 @@ interface State {
   setNeedsSetup: (v: boolean) => void;
 }
 
-let abortController: AbortController | null = null;
+function placeBelongsToSoul(place: string, soulId: string, explicitSoulId?: string): boolean {
+  if (explicitSoulId && explicitSoulId !== soulId) return false;
+  if (!place.startsWith("web:")) return true;
+  return (
+    place === `web:${soulId}` ||
+    place.startsWith(`web:${soulId}:`) ||
+    place.startsWith(`web:${soulId}-`)
+  );
+}
+
+let activeAbortController: AbortController | null = null;
+let userCancelledStream = false;
+const recentlyFinishedStreamAt = new Map<string, number>();
 
 async function consumeChatStream(
   place: string,
@@ -211,7 +223,9 @@ async function consumeChatStream(
   get: () => State,
   startedMs = Date.now(),
 ) {
-  abortController = new AbortController();
+  const controller = new AbortController();
+  activeAbortController = controller;
+  userCancelledStream = false;
   const patchAssistant = (patch: Partial<UiMessage> | ((m: UiMessage) => Partial<UiMessage>)) =>
     set((s) => ({
       messages: s.messages.map((m) => (m.id === assistantId ? { ...m, ...(typeof patch === "function" ? patch(m) : patch) } : m)),
@@ -219,6 +233,7 @@ async function consumeChatStream(
   let receivedError: string | null = null;
   let receivedErrorCode = "";
   let sawContent = false;
+  let sawSoulMutation = false;
   // Token pacer: coalesce bursty SSE delta/reasoning chunks into patches at
   // most every 50ms so long answers stream smoothly instead of in bursts.
   let bufferedText = "";
@@ -253,7 +268,7 @@ async function consumeChatStream(
     }
   };
   try {
-    for await (const ev of streamFactory(abortController.signal)) {
+    for await (const ev of streamFactory(controller.signal)) {
       if (ev.type === "delta") { sawContent = true; bufferText("text", ev.text); }
       else if (ev.type === "reasoning") { sawContent = true; bufferText("reasoning", ev.text); }
       else if (ev.type === "phase") {
@@ -285,6 +300,10 @@ async function consumeChatStream(
       else if (ev.type === "tool_result") {
         sawContent = true;
         flushText();
+        if (!ev.tool_call.is_error && ev.tool_call.name.includes("soul_manage")) {
+          sawSoulMutation = true;
+          void get().loadSoulsAndSessions();
+        }
         patchAssistant((m) => ({
           tool_calls: (m.tool_calls ?? []).some((t) => t.id === ev.tool_call.id)
             ? (m.tool_calls ?? []).map((t) => (t.id === ev.tool_call.id ? { ...t, ...ev.tool_call } : t))
@@ -325,7 +344,7 @@ async function consumeChatStream(
       }
     }
   } catch (e) {
-    if (!abortController.signal.aborted) {
+    if (!controller.signal.aborted || !userCancelledStream) {
       const raw = e instanceof Error ? e.message : "Stream failed";
       const friendly = DICTS[get().resolvedLocale].errorGeneric;
       receivedError = friendly;
@@ -334,16 +353,19 @@ async function consumeChatStream(
     }
   } finally {
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
-    if (!(abortController?.signal.aborted ?? false)) flushText();
-    const aborted = abortController?.signal.aborted ?? false;
+    const cancelledByUser = controller.signal.aborted && userCancelledStream;
+    if (!cancelledByUser) flushText();
     const msg = get().messages.find((m) => m.id === assistantId);
-    if (!aborted && !receivedError && msg && !msg.text.trim() && !(msg.tool_calls?.length) && !msg.error) {
+    if (!cancelledByUser && !receivedError && msg && !msg.text.trim() && !(msg.tool_calls?.length) && !msg.error) {
       const fallback = DICTS[get().resolvedLocale].errorGeneric;
       patchAssistant({ error: fallback, error_code: "empty_reply", error_detail: "No response was received from the provider or tool loop." });
       get().toast("err", fallback);
+    } else if (cancelledByUser && !receivedError && msg && !msg.text.trim() && !(msg.tool_calls?.length) && !msg.error) {
+      patchAssistant({ error: DICTS[get().resolvedLocale].errorGeneric, error_code: "cancelled", error_detail: "Request was cancelled before a reply arrived." });
     }
     const finished = new Date();
     const finishedMs = finished.getTime();
+    recentlyFinishedStreamAt.set(place, finishedMs);
     patchAssistant({
       pending: false,
       phase: undefined,
@@ -353,6 +375,7 @@ async function consumeChatStream(
     set((s) => {
       const sessionsBySoul = { ...s.sessionsBySoul };
       for (const k of Object.keys(sessionsBySoul)) {
+        if (!placeBelongsToSoul(place, k)) continue;
         const list = sessionsBySoul[k];
         if (list.some((x) => x.place === place)) {
           sessionsBySoul[k] = sortSessionsRecentFirst(
@@ -366,12 +389,18 @@ async function consumeChatStream(
         isStreaming: false,
         processingPlaces: nextProcessing,
         sessionsBySoul,
-        ...(s.activePlace !== place && !aborted
+        ...(s.activePlace !== place && !cancelledByUser
           ? { unreadPlaces: { ...s.unreadPlaces, [place]: (s.unreadPlaces[place] ?? 0) + 1 } }
           : {}),
       };
     });
-    abortController = null;
+    if (activeAbortController === controller) {
+      activeAbortController = null;
+      userCancelledStream = false;
+    }
+    if (!cancelledByUser && sawSoulMutation) {
+      void get().loadSoulsAndSessions();
+    }
   }
   return { sawContent, errorDetail: [receivedError ?? "", receivedErrorCode].filter(Boolean).join(" ") };
 }
@@ -401,6 +430,16 @@ async function reattachActiveTurn(
   const assistantId = `turn-${turn.turn_id}`;
   set((s) => {
     if (s.activePlace !== turn.place) return {};
+    let lastUserIdx = -1;
+    let lastAssistantIdx = -1;
+    for (let i = 0; i < s.messages.length; i += 1) {
+      if (s.messages[i].role === "user") lastUserIdx = i;
+      else if (s.messages[i].role === "assistant") lastAssistantIdx = i;
+    }
+    const tailAssistant = lastAssistantIdx > lastUserIdx ? s.messages[lastAssistantIdx] : null;
+    if (tailAssistant && !tailAssistant.pending && (tailAssistant.text.trim() || tailAssistant.error)) {
+      return {};
+    }
     const filtered = s.messages.filter((m) => m.id !== assistantId && !m.pending);
     return {
       messages: [
@@ -737,6 +776,7 @@ export const useStore = create<State>((set, get) => ({
           set((s) => {
             const sessionsBySoul = { ...s.sessionsBySoul };
             for (const k of Object.keys(sessionsBySoul)) {
+              if (!placeBelongsToSoul(evPlace, k)) continue;
               sessionsBySoul[k] = sessionsBySoul[k].map((x) => (x.place === evPlace ? { ...x, title: String(ev.title) } : x));
             }
             return { sessionsBySoul };
@@ -746,7 +786,10 @@ export const useStore = create<State>((set, get) => ({
         const isTurnDone = evType === "turn.completed" || evType === "chat.completed" || evType === "reply" || evType === "action";
         const isPromise = evType.includes("promise");
         if (isTurnStart) {
-          set((s) => ({ processingPlaces: { ...s.processingPlaces, [evPlace]: true } }));
+          const lastFinished = recentlyFinishedStreamAt.get(evPlace) ?? 0;
+          if (Date.now() - lastFinished > 2000) {
+            set((s) => ({ processingPlaces: { ...s.processingPlaces, [evPlace]: true } }));
+          }
         } else if (isTurnDone || isPromise) {
           const nowMs = Date.now();
           set((s) => {
@@ -754,6 +797,7 @@ export const useStore = create<State>((set, get) => ({
             delete nextProc[evPlace];
             const sessionsBySoul = { ...s.sessionsBySoul };
             for (const k of Object.keys(sessionsBySoul)) {
+              if (!placeBelongsToSoul(evPlace, k)) continue;
               if (sessionsBySoul[k].some((x) => x.place === evPlace)) {
                 sessionsBySoul[k] = sortSessionsRecentFirst(
                   sessionsBySoul[k].map((x) => (x.place === evPlace ? { ...x, last_activity_ms: nowMs } : x)),
@@ -771,7 +815,8 @@ export const useStore = create<State>((set, get) => ({
                 : {}),
             };
           });
-          if (get().activePlace === evPlace && !get().isStreaming) {
+          const lastFinished = recentlyFinishedStreamAt.get(evPlace) ?? 0;
+          if (get().activePlace === evPlace && !get().isStreaming && nowMs - lastFinished > 2000) {
             void api.listMessages(evPlace).then((msgs) => {
               if (get().activePlace === evPlace && !get().isStreaming) set({ messages: msgs });
             }).catch(() => undefined);
@@ -792,8 +837,12 @@ export const useStore = create<State>((set, get) => ({
       const sessionsBySoul: Record<string, Session[]> = {};
       await Promise.all(
         souls.map(async (soul) => {
-          try { sessionsBySoul[soul.id] = sortSessionsRecentFirst(await api.listSessions(soul.id)); }
-          catch { sessionsBySoul[soul.id] = []; }
+          try {
+            const list = await api.listSessions(soul.id);
+            sessionsBySoul[soul.id] = sortSessionsRecentFirst(
+              list.filter((s) => placeBelongsToSoul(s.place, soul.id, s.soul_id)),
+            );
+          } catch { sessionsBySoul[soul.id] = []; }
         }),
       );
       const prevSoulId = get().activeSoulId;
@@ -854,7 +903,16 @@ export const useStore = create<State>((set, get) => ({
         if (get().processingPlaces[place] && !get().isStreaming && typeof api.getActiveTurns === "function") {
           void api.getActiveTurns().then((turns) => {
             const running = turns.find((t) => t.status === "running" && t.place === place);
-            if (running && get().activePlace === place && !get().isStreaming) {
+            if (!running) {
+              set((s) => {
+                if (!s.processingPlaces[place]) return {};
+                const nextProc = { ...s.processingPlaces };
+                delete nextProc[place];
+                return { processingPlaces: nextProc };
+              });
+              return;
+            }
+            if (get().activePlace === place && !get().isStreaming) {
               void reattachActiveTurn(running, set, get);
             }
           }).catch(() => undefined);
@@ -1077,9 +1135,13 @@ export const useStore = create<State>((set, get) => ({
       }
       return;
     }
+    const targetSoulId = get().activeSoulId;
     let place = get().activePlace;
+    if (place && targetSoulId && !placeBelongsToSoul(place, targetSoulId)) {
+      place = null;
+    }
     if (!place) {
-      const session = await get().createSession(get().activeSoulId ?? undefined);
+      const session = await get().createSession(targetSoulId ?? undefined);
       if (!session) return;
       place = session.place;
     }
@@ -1137,10 +1199,15 @@ export const useStore = create<State>((set, get) => ({
   },
 
   cancelStream: async () => {
-    abortController?.abort();
+    userCancelledStream = true;
+    activeAbortController?.abort();
     const place = get().activePlace;
-    if (place) await api.cancelChat(place);
-    set({ isStreaming: false });
+    if (place) await api.cancelChat(place).catch(() => undefined);
+    set((s) => {
+      const nextProc = { ...s.processingPlaces };
+      if (place) delete nextProc[place];
+      return { isStreaming: false, processingPlaces: nextProc };
+    });
   },
 
   regenerate: async () => {
@@ -1156,6 +1223,7 @@ export const useStore = create<State>((set, get) => ({
     });
     const place = get().activePlace;
     if (!place) return;
+    await api.cancelChat(place).catch(() => undefined);
     const assistantId = `assistant-${Date.now()}`;
     set((s) => ({
       messages: [...s.messages, { id: assistantId, role: "assistant", text: "", reasoning: "", tool_calls: [], pending: true, started_at: new Date().toISOString() }],
@@ -1262,6 +1330,7 @@ export const useStore = create<State>((set, get) => ({
     catch (e) { get().toast("err", e instanceof Error ? e.message : "Artifact failed"); }
   },
   pinArtifact: async (id, pinned) => {
+    if (id.startsWith("ephemeral-")) return;
     try {
       const updated = await api.patchArtifact(id, { pinned });
       set((s) => ({
@@ -1271,6 +1340,7 @@ export const useStore = create<State>((set, get) => ({
     } catch (e) { get().toast("err", e instanceof Error ? e.message : "Update failed"); }
   },
   renameArtifact: async (id, title) => {
+    if (id.startsWith("ephemeral-")) return;
     const trimmed = title.trim();
     if (!trimmed) return;
     try {
@@ -1283,6 +1353,12 @@ export const useStore = create<State>((set, get) => ({
     } catch (e) { get().toast("err", e instanceof Error ? e.message : "Rename failed"); }
   },
   deleteArtifact: async (id) => {
+    if (id.startsWith("ephemeral-")) {
+      set((s) => ({
+        selectedArtifact: s.selectedArtifact?.id === id ? null : s.selectedArtifact,
+      }));
+      return;
+    }
     try {
       await api.deleteArtifact(id);
       set((s) => ({
@@ -1312,6 +1388,32 @@ export const useStore = create<State>((set, get) => ({
       return artifact;
     } catch (e) {
       if (options?.open !== false) {
+        const status = (e as { status?: unknown } | null)?.status;
+        const code = (e as { code?: unknown } | null)?.code;
+        const msg = e instanceof Error ? e.message : "";
+        const writesDisabled =
+          status === 403 ||
+          code === "artifact_writes_disabled" ||
+          /artifact_writes_disabled|403/i.test(msg);
+        if (writesDisabled) {
+          const nowIso = new Date().toISOString();
+          const ephemeral: Artifact = {
+            id: `ephemeral-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            title,
+            kind,
+            content,
+            current_version: 1,
+            versions: [{ version: 1, content, created_at: nowIso }],
+            session_place: get().activePlace ?? undefined,
+            created_at: nowIso,
+            updated_at: nowIso,
+            updated_at_ms: Date.now(),
+            origin: options?.origin ?? "manual",
+          };
+          set({ selectedArtifact: ephemeral, artifactOpen: true, drawer: null });
+          get().toast("info", DICTS[get().resolvedLocale].artifactPreviewOnly);
+          return ephemeral;
+        }
         get().toast("err", e instanceof Error ? e.message : "Artifact failed");
       }
       return null;

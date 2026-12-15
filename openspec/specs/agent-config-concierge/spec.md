@@ -98,11 +98,11 @@ Built-in concierge capabilities SHALL be disclosed on all authenticated owner pl
 - **THEN** concierge capabilities are disclosed to the turn and the system prompt frames the active surface as `"App Mono"`
 
 ### Requirement: Catalog, soul, and IANA-timezone schedule concierge tools
-Gateway SHALL expose `system.plugin_catalog` (read-only catalog with `assistant_scope`/`managed`), `system.soul_manage` (`list|create|update|delete` with `instructions` and IANA `timezone`), and `system.schedule_manage` (`list|create|pause|resume|delete` in `schedules.json` run by `run_schedule_pump`, evaluating cron via `LocalCronMapper`/`jiff::tz::TimeZone` with UTC fallback; `monoharness-core` stays `jiff`-free). Soul and schedule mutations SHALL hold for approval.
+Gateway SHALL expose `system.plugin_catalog`, `system.soul_manage` (`list|create|update|delete` with `instructions` and IANA `timezone`), and `system.schedule_manage` (`list|create|pause|resume|delete` in `schedules.json`, evaluating cron via `jiff::tz::TimeZone`). `system.soul_manage` `create` and `POST /api/souls` SHALL immediately activate new souls (`souls_activate` -> `state: "active"`, `routable: true`), while direct `souls_create` preserves `registered`.
 
 #### Scenario: Owner creates a soul and an Asia/Jakarta cron schedule via concierge
-- **WHEN** an owner invokes `system.plugin_catalog`, creates a soul via `system.soul_manage`, and creates an `Asia/Jakarta` cron job via `system.schedule_manage`
-- **THEN** catalog reads directly, soul/schedule mutations hold for Owner Approval, and cron triggers evaluate in `Asia/Jakarta`
+- **WHEN** an owner invokes `system.plugin_catalog`, creates a soul via `system.soul_manage` (or `POST /api/souls`), and creates an `Asia/Jakarta` cron job via `system.schedule_manage`
+- **THEN** catalog reads directly, soul/schedule mutations hold for Owner Approval, the created soul activates immediately (`state: "active", routable: true`) and refreshes App Mono's sidebar, and cron triggers evaluate in `Asia/Jakarta`
 
 ### Requirement: Strictly read-only `system.subscription_info` safety rule
 Gateway SHALL expose `system.subscription_info` as a strictly read-only capability summarizing current plan, token usage, daily budget, and model setup while directing users to Account / Usage in App Mono for billing or plan changes. Gateway SHALL expose zero billing or subscription mutation tools.

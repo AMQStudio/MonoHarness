@@ -514,14 +514,22 @@ export function ModelSelect({
 }) {
   const resolveRightLogo = (mId: string, fallbackProviderId?: string) =>
     mId.includes("/") ? mId : (inferBrandKey(mId) !== mId.toLowerCase() ? mId : fallbackProviderId ?? mId);
+  const normalizeModelId = (id: string) => {
+    const trimmed = id.trim();
+    const slash = trimmed.indexOf("/");
+    return slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
+  };
 
   const groupedOptions: SelectOption[] = [];
   if (groups && groups.length > 0) {
-    const seen = new Set<string>();
+    const seenIds = new Set<string>();
+    const seenNormalized = new Set<string>();
     for (const g of groups) {
       for (const m of g.models) {
-        if (seen.has(m.id)) continue;
-        seen.add(m.id);
+        const norm = normalizeModelId(m.id);
+        if (seenIds.has(m.id) || (norm && seenNormalized.has(norm))) continue;
+        seenIds.add(m.id);
+        if (norm) seenNormalized.add(norm);
         groupedOptions.push({
           value: m.id,
           label: formatModelName(m.id, m.name),
@@ -534,7 +542,7 @@ export function ModelSelect({
         });
       }
     }
-    if (value && !seen.has(value)) {
+    if (value && !seenIds.has(value) && !seenNormalized.has(normalizeModelId(value))) {
       groupedOptions.unshift({
         value,
         label: formatModelName(value, value),
@@ -543,8 +551,11 @@ export function ModelSelect({
       });
     }
   } else {
+    const seenIds = new Set<string>();
     const list = value && !models.some((m) => m.id === value) ? [{ id: value, name: value }, ...models] : models;
     for (const m of list) {
+      if (seenIds.has(m.id)) continue;
+      seenIds.add(m.id);
       groupedOptions.push({
         value: m.id,
         label: formatModelName(m.id, m.name),
@@ -555,23 +566,41 @@ export function ModelSelect({
   }
 
   const allModels = groups ? groups.flatMap((g) => g.models) : models;
-  const options: SelectOption[] = [
-    inheritedModel
-      ? {
-          value: "",
-          label: formatModelName(inheritedModel, allModels.find((m) => m.id === inheritedModel)?.name),
-          sublabel: inheritedModel,
-          rightLogoId: resolveRightLogo(inheritedModel, providerId),
-        }
-      : { value: "", label: emptyLabel },
-    ...groupedOptions,
-  ];
+  const inheritedNorm = inheritedModel ? normalizeModelId(inheritedModel) : "";
+  const inheritedAlreadyGrouped = Boolean(
+    inheritedModel &&
+      groupedOptions.some(
+        (opt) => opt.value === inheritedModel || normalizeModelId(opt.value) === inheritedNorm,
+      ),
+  );
+  const options: SelectOption[] = inheritedAlreadyGrouped
+    ? groupedOptions
+    : [
+        inheritedModel
+          ? {
+              value: "",
+              label: formatModelName(inheritedModel, allModels.find((m) => m.id === inheritedModel)?.name),
+              sublabel: inheritedModel,
+              rightLogoId: resolveRightLogo(inheritedModel, providerId),
+            }
+          : { value: "", label: emptyLabel },
+        ...groupedOptions,
+      ];
+  const effectiveValue =
+    !value && inheritedAlreadyGrouped
+      ? (groupedOptions.find(
+          (opt) => opt.value === inheritedModel || normalizeModelId(opt.value) === inheritedNorm,
+        )?.value ?? "")
+      : value;
+  const triggerLabel =
+    options.find((option) => option.value === effectiveValue)?.label ??
+    (inheritedModel ? formatModelName(inheritedModel, allModels.find((m) => m.id === inheritedModel)?.name) : emptyLabel);
   return (
     <CustomBrandSelect
-      value={value}
+      value={effectiveValue}
       options={options}
       onChange={onChange}
-      ariaLabel={inheritedModel ? `${ariaLabel}: ${options.find((option) => option.value === value)?.label ?? emptyLabel}` : ariaLabel}
+      ariaLabel={inheritedModel ? `${ariaLabel}: ${triggerLabel}` : ariaLabel}
       placeholder={emptyLabel}
       emptyHint={emptyHint}
       compact={compact}

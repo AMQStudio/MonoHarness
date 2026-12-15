@@ -81,7 +81,7 @@ Every rendered context segment in `[RECALLED]`, `[WORKING_SET]`, `[PLACE_TAIL]`,
 - **THEN** the rendered `[RECALLED]` segment header includes `place=wa:dm:123` (and any configured/plugin-declared display label for that place's body) rather than omitting `place`
 
 ### Requirement: Chat Text Envelopes Are Unwrapped Before Full-Text and Vector Indexing
-Chat JSON envelopes SHALL be unwrapped before FTS5 indexing, querying, and document embedding; non-empty indexed events SHALL carry `[YYYY-MM-DD] {actor}: {text}` in FTS5 and Lab document embeddings; `build_fts5_match_query_str` SHALL remain 100% language-agnostic (zero hardcoded stopword wordlists, relying on FTS5 `bm25()` IDF + RRF); and `candidates_by_query_text` SHALL return ranked `(EventId, f64)` BM25 hits. Opening an existing store SHALL backfill legacy JSON-wrapped FTS5 rows idempotently.
+Chat JSON envelopes SHALL be unwrapped before FTS5 indexing, querying, and document embedding; non-empty indexed events SHALL carry `[YYYY-MM-DD] {actor}: {text}` in FTS5 and Lab embeddings. `build_fts5_match_query_str` SHALL remain 100% language-agnostic (zero stopword wordlists, relying on FTS5 `bm25()` IDF + RRF), `candidates_by_query_text` SHALL return ranked `(EventId, f64)` BM25 hits, and store open SHALL backfill legacy wrapped rows idempotently.
 
 #### Scenario: JSON-wrapped messaging query retrieves plain-text terminal memory cleanly
 - **WHEN** a plain-text fact is stored from `cli:terminal` and a later JSON-envelope chat message queries that topic

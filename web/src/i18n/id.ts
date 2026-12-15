@@ -132,6 +132,7 @@ export const id: Dictionary = {
   enterApiKey: "Masukkan kunci API",
   updateKey: "Perbarui kunci",
   testConnection: "Uji koneksi",
+  modelSingular: "Model",
   models: "Model",
   installedPlugins: "Plugin terpasang",
   officialCatalog: "Katalog resmi",
@@ -479,4 +480,6 @@ export const id: Dictionary = {
   workspacePluginDisconnected: "Hubungkan plugin Workspace di Pengaturan → Plugin untuk mengelola file.",
   openPluginSettings: "Buka Plugin",
   previewNotSupported: "Pratinjau file biner tidak tersedia. Klik Unduh untuk menyimpannya.",
+  artifactPreviewOnly: "Dibuka sebagai pratinjau sementara (penyimpanan artefak dinonaktifkan).",
+  previewOnlyBadge: "Pratinjau",
 } as const;

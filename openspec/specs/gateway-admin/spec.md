@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change gateway-command-parity. Update Purpose after archive.
+Defines Gateway admin RPC methods (`/promises`, souls administration, parity fallbacks, and additive per-soul routing).
 
 ## Requirements
 

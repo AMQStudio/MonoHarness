@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change tui-settings-complete. Update Purpose after archive.
+Defines in-surface typed configuration editors routed through `config.apply`, Valve toggle explanations, and primary/advanced settings tiers.
 
 ## Requirements
 

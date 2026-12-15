@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change tui-settings-complete. Update Purpose after archive.
+Defines historical TUI plugin detail views, missing secret warnings, typed plugin config editors, pairing flows, and confirmed removal.
 
 ## Requirements
 

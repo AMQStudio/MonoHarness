@@ -383,6 +383,14 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
             // action above carries the visible reply exactly once.
             continue;
         };
+        if role == "assistant"
+            && out.last().is_some_and(|prev: &Value| {
+                prev.get("role").and_then(Value::as_str) == Some("assistant")
+                    && prev.get("text").and_then(Value::as_str).map(str::trim) == Some(text.trim())
+            })
+        {
+            continue;
+        }
         out.push(json!({
             "id": ev.get("seq").cloned().unwrap_or(Value::Null),
             "role": role,
@@ -542,5 +550,19 @@ mod tests {
             assert_eq!(assistant.len(), 1, "history dropped for payload: {reply}");
             assert_eq!(assistant[0]["text"], reply);
         }
+    }
+
+    #[test]
+    fn duplicate_identical_speak_events_coalesce_to_single_assistant_message() {
+        let p = json!({"id": 1, "seq": 1, "place": "web:soul", "kind": "percept", "actor": "per_owner", "payload": "hi"});
+        let t =
+            json!({"id": 2, "seq": 2, "place": "web:soul", "kind": "thought", "caused_by": [1]});
+        let a1 = json!({"id": 3, "seq": 3, "place": "web:soul", "kind": "action", "actor": "soul", "caused_by": [2], "detail": {"detail_kind": "action", "capability_id": "chat.speak"}, "payload": "Identical reply"});
+        let a2 = json!({"id": 4, "seq": 4, "place": "web:soul", "kind": "action", "actor": "soul", "caused_by": [2], "detail": {"detail_kind": "action", "capability_id": "chat.speak"}, "payload": "Identical reply\n"});
+        let msgs = messages_from_events(&[p, t, a1, a2], "web:soul", "per_owner");
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0]["role"], "user");
+        assert_eq!(msgs[1]["role"], "assistant");
+        assert_eq!(msgs[1]["text"], "Identical reply");
     }
 }

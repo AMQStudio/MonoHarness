@@ -9,6 +9,8 @@ import { DICTS } from "../i18n";
 import type { WorkspaceFileEntry } from "../api/types";
 import { useStore } from "../store";
 import { useMonoApi } from "./MonoClientProvider";
+import { SandboxedHtmlPreview } from "./InlineDiagram";
+import { MarkdownErrorBoundary, sharedMarkdownElements } from "./assistant-ui/markdown-text";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { cn, focusRing, formatBytes, MAX_ATTACHMENT_BYTES, trimSlashes } from "@/lib/utils";
@@ -75,18 +77,35 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
   const [renameDraft, setRenameDraft] = useState("");
   const [dragActive, setDragActive] = useState(false);
   const [previewFile, setPreviewFile] = useState<{ path: string; name: string; mime: string; contentBase64: string } | null>(null);
+  const [busyPath, setBusyPath] = useState<string | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
+  const loadSeqRef = useRef(0);
+  const previewSeqRef = useRef(0);
+
+  useEffect(() => {
+    setCurrentDir("");
+    setPreviewFile(null);
+    setRenamingPath(null);
+    setCreatingFolder(false);
+    setFolderDraft("");
+  }, [activeSoulId]);
 
   const loadDir = useCallback(
     async (dirPath: string) => {
+      const seq = ++loadSeqRef.current;
       setLoading(true);
       setUnavailable(false);
       try {
         const res = await api.workspaceListDir(dirPath, activeSoulId ?? undefined, workspacePluginId);
+        if (seq !== loadSeqRef.current) return;
         setEntries(res.entries);
-        setCurrentDir(res.path);
+        const normPath = trimSlashes(res.path || "");
+        if (normPath !== trimSlashes(dirPath)) {
+          setCurrentDir(normPath);
+        }
       } catch (e) {
+        if (seq !== loadSeqRef.current) return;
         const msg = e instanceof Error ? e.message : String(e);
         if (/unavailable|not_found|not_routed|404|503/i.test(msg)) {
           setUnavailable(true);
@@ -95,7 +114,9 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
           toast("err", msg);
         }
       } finally {
-        setLoading(false);
+        if (seq === loadSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
     [api, activeSoulId, workspacePluginId, toast],
@@ -109,6 +130,7 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
     if (!files) return;
     const list = Array.from(files);
     if (list.length === 0) return;
+    let uploadedCount = 0;
     for (const file of list) {
       if (file.size > MAX_ATTACHMENT_BYTES) {
         toast("err", t.fileTooLarge);
@@ -118,12 +140,15 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
         const b64 = await fileToBase64(file);
         const dest = currentDir ? `${currentDir}/${file.name}` : file.name;
         await api.workspaceWriteBinary(dest, b64, activeSoulId ?? undefined, workspacePluginId);
+        uploadedCount += 1;
       } catch (e) {
         toast("err", e instanceof Error ? e.message : t.uploadFailed);
       }
     }
-    toast("ok", t.saved);
-    await loadDir(currentDir);
+    if (uploadedCount > 0) {
+      toast("ok", t.saved);
+      await loadDir(currentDir);
+    }
   }
 
   async function handleCreateFolder() {
@@ -142,13 +167,16 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
 
   async function handleRename(oldPath: string) {
     const nextName = renameDraft.trim();
-    if (!nextName) return;
+    if (!nextName || nextName === "." || nextName === ".." || nextName.includes("/") || nextName.includes("\\")) {
+      return;
+    }
     const parent = oldPath.includes("/") ? oldPath.slice(0, oldPath.lastIndexOf("/")) : "";
     const toPath = parent ? `${parent}/${nextName}` : nextName;
     if (toPath === oldPath) {
       setRenamingPath(null);
       return;
     }
+    setBusyPath(oldPath);
     try {
       await api.workspaceRename(oldPath, toPath, false, activeSoulId ?? undefined, workspacePluginId);
       setRenamingPath(null);
@@ -156,20 +184,28 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
       await loadDir(currentDir);
     } catch (e) {
       toast("err", e instanceof Error ? e.message : t.errorGeneric);
+    } finally {
+      setBusyPath((cur) => (cur === oldPath ? null : cur));
     }
   }
 
   async function handleDelete(entry: WorkspaceFileEntry) {
+    if (busyPath === entry.path) return;
+    setBusyPath(entry.path);
     try {
       await api.workspaceDelete(entry.path, true, activeSoulId ?? undefined, workspacePluginId);
       if (previewFile?.path === entry.path) setPreviewFile(null);
       await loadDir(currentDir);
     } catch (e) {
       toast("err", e instanceof Error ? e.message : t.errorGeneric);
+    } finally {
+      setBusyPath((cur) => (cur === entry.path ? null : cur));
     }
   }
 
   async function handleDownload(entry: WorkspaceFileEntry) {
+    if (busyPath === entry.path) return;
+    setBusyPath(entry.path);
     try {
       const data = await api.workspaceReadBinary(entry.path, activeSoulId ?? undefined, workspacePluginId);
       const bytes = base64ToUint8Array(data.content_base64);
@@ -182,12 +218,18 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
       URL.revokeObjectURL(url);
     } catch (e) {
       toast("err", e instanceof Error ? e.message : t.errorGeneric);
+    } finally {
+      setBusyPath((cur) => (cur === entry.path ? null : cur));
     }
   }
 
   async function handlePreview(entry: WorkspaceFileEntry) {
+    if (busyPath === entry.path) return;
+    const seq = ++previewSeqRef.current;
+    setBusyPath(entry.path);
     try {
       const data = await api.workspaceReadBinary(entry.path, activeSoulId ?? undefined, workspacePluginId);
+      if (seq !== previewSeqRef.current) return;
       setPreviewFile({
         path: entry.path,
         name: entry.name,
@@ -195,7 +237,10 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
         contentBase64: data.content_base64,
       });
     } catch (e) {
+      if (seq !== previewSeqRef.current) return;
       toast("err", e instanceof Error ? e.message : t.errorGeneric);
+    } finally {
+      setBusyPath((cur) => (cur === entry.path ? null : cur));
     }
   }
 
@@ -248,16 +293,19 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
         </div>
         <div className="thin-scroll min-h-0 flex-1 overflow-y-auto">
           {isHtml || isSvg ? (
-            <iframe
+            <SandboxedHtmlPreview
               title={previewFile.name}
-              sandbox="allow-scripts"
-              referrerPolicy="no-referrer"
-              srcDoc={textContent}
-              className="h-full min-h-[50vh] w-full bg-white"
+              code={textContent}
+              testId="workspace-html-iframe"
+              className="h-full min-h-[50vh] bg-canvas"
             />
           ) : isMd ? (
             <div className="md artifact-md mx-auto w-full max-w-[720px] px-5 py-4">
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>{textContent}</ReactMarkdown>
+              <MarkdownErrorBoundary fallback={textContent}>
+                <ReactMarkdown remarkPlugins={[remarkGfm]} components={sharedMarkdownElements}>
+                  {textContent}
+                </ReactMarkdown>
+              </MarkdownErrorBoundary>
             </div>
           ) : isImg ? (
             <div className="flex items-center justify-center p-4">
@@ -415,6 +463,7 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
                 {renamingPath === entry.path ? (
                   <form
                     className="flex items-center gap-1 rounded-xl border border-border bg-surface2/50 px-2.5 py-1.5"
+                    onClick={(e) => e.stopPropagation()}
                     onSubmit={(e) => {
                       e.preventDefault();
                       void handleRename(entry.path);
@@ -424,19 +473,31 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
                       autoFocus
                       value={renameDraft}
                       onChange={(e) => setRenameDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") {
+                          e.stopPropagation();
+                          setRenamingPath(null);
+                        }
+                      }}
                       className="h-7 flex-1 font-mono text-xs"
                       aria-label={t.renameFile}
                     />
-                    <Button type="submit" size="icon-sm" variant="ghost" aria-label={t.save}><Check className="size-3.5" /></Button>
-                    <Button type="button" size="icon-sm" variant="ghost" aria-label={t.cancel} onClick={() => setRenamingPath(null)}><X className="size-3.5" /></Button>
+                    <Button type="submit" size="icon-sm" variant="ghost" aria-label={t.save} disabled={busyPath === entry.path}><Check className="size-3.5" /></Button>
+                    <Button type="button" size="icon-sm" variant="ghost" aria-label={t.cancel} onClick={(e) => { e.stopPropagation(); setRenamingPath(null); }}><X className="size-3.5" /></Button>
                   </form>
                 ) : (
                   <div className="flex items-center gap-2 rounded-xl border border-border bg-surface2/35 px-2.5 py-2 transition-colors hover:border-borderstrong hover:bg-surface2">
                     <button
                       type="button"
+                      disabled={busyPath === entry.path}
                       onClick={() => {
-                        if (entry.kind === "dir") setCurrentDir(entry.path);
-                        else void handlePreview(entry);
+                        if (entry.kind === "dir") {
+                          setPreviewFile(null);
+                          setRenamingPath(null);
+                          setCurrentDir(trimSlashes(entry.path));
+                        } else {
+                          void handlePreview(entry);
+                        }
                       }}
                       className={cn("flex min-w-0 flex-1 items-center gap-2 text-left", focusRing)}
                     >
@@ -463,7 +524,8 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
                             variant="ghost"
                             aria-label={`${t.preview}: ${entry.name}`}
                             title={t.preview}
-                            onClick={() => void handlePreview(entry)}
+                            disabled={busyPath === entry.path}
+                            onClick={(e) => { e.stopPropagation(); void handlePreview(entry); }}
                           >
                             <Eye className="size-3.5 text-mutedfg" />
                           </Button>
@@ -473,7 +535,8 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
                             variant="ghost"
                             aria-label={`${t.download}: ${entry.name}`}
                             title={t.download}
-                            onClick={() => void handleDownload(entry)}
+                            disabled={busyPath === entry.path}
+                            onClick={(e) => { e.stopPropagation(); void handleDownload(entry); }}
                           >
                             <Download className="size-3.5 text-mutedfg" />
                           </Button>
@@ -485,7 +548,9 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
                         variant="ghost"
                         aria-label={`${t.renameFile}: ${entry.name}`}
                         title={t.renameFile}
-                        onClick={() => {
+                        disabled={busyPath === entry.path}
+                        onClick={(e) => {
+                          e.stopPropagation();
                           setRenamingPath(entry.path);
                           setRenameDraft(entry.name);
                         }}
@@ -498,7 +563,8 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
                         variant="ghost"
                         aria-label={`${t.deleteFile}: ${entry.name}`}
                         title={t.deleteFile}
-                        onClick={() => void handleDelete(entry)}
+                        disabled={busyPath === entry.path}
+                        onClick={(e) => { e.stopPropagation(); void handleDelete(entry); }}
                       >
                         <Trash2 className="size-3.5 text-mutedfg hover:text-err" />
                       </Button>

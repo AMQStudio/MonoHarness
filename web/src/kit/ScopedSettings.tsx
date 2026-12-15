@@ -11,7 +11,7 @@ import { RuntimeHub } from "./settings/RuntimeHub";
 import { ResetModal } from "./settings/ResetModal";
 import { PluginWebviewHost } from "./PluginWebviewHost";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
-import { ModelSelect, ProviderLogo, ProviderSelect, formatModelName, formatProviderName } from "./ProviderBrand";
+import { ProviderLogo, formatModelName, formatProviderName } from "./ProviderBrand";
 import { TimezonePicker } from "./TimezonePicker";
 import type { LocaleSetting, MarketplaceEntry, PluginConfigField, PluginInfo, SettingDescriptor, ThemeSetting } from "../api/types";
 import { contributionVisibilityKey } from "../api/types";
@@ -438,9 +438,6 @@ function ModelTab({ soulId }: { soulId?: string }) {
   const updateModelPreference = useStore((s) => s.updateModelPreference);
   const setProviderModels = useStore((s) => s.setProviderModels);
   const { config, save, loaded } = useConfig(soulId);
-  const [providerId, setProviderId] = useState("");
-  const [model, setModel] = useState("");
-  const [effort, setEffort] = useState("medium");
   const [routing, setRouting] = useState<Record<string, string>>({});
   const [fallbacks, setFallbacks] = useState("");
   const [breaker, setBreaker] = useState("5");
@@ -449,29 +446,39 @@ function ModelTab({ soulId }: { soulId?: string }) {
   const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
   const [loadingFolderId, setLoadingFolderId] = useState<string | null>(null);
   const hydratedFor = useRef<string | null>(null);
+  const autoFetchedModelFolders = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     void loadProviders();
     void loadModelPreferences();
   }, [loadProviders, loadModelPreferences]);
+
+  useEffect(() => {
+    let alive = true;
+    for (const p of providers) {
+      if (p.enabled === false) continue;
+      if (!p.managed && !p.current) continue;
+      if ((p.models?.length ?? 0) > 0) continue;
+      if (autoFetchedModelFolders.current.has(p.id)) continue;
+      autoFetchedModelFolders.current.add(p.id);
+      void api
+        .listProviderModels(p.id)
+        .then((ms) => {
+          if (alive && ms.length) setProviderModels(p.id, ms);
+        })
+        .catch(() => {
+          autoFetchedModelFolders.current.delete(p.id);
+        });
+    }
+    return () => {
+      alive = false;
+    };
+  }, [providers, api, setProviderModels]);
   useEffect(() => {
     const hydrateKey = soulId ?? "global";
     if (!loaded || hydratedFor.current === hydrateKey) return;
     const cfgModel = config.model && typeof config.model === "object" ? (config.model as Record<string, unknown>) : {};
     const cfgFallback = cfgModel.fallback && typeof cfgModel.fallback === "object" ? (cfgModel.fallback as Record<string, unknown>) : {};
-    const prov = (typeof cfgModel.provider === "string" ? cfgModel.provider : "") || (typeof config.provider === "string" ? config.provider : "") || (typeof config["model.provider"] === "string" ? (config["model.provider"] as string) : "");
-    if (providers.length === 0 && !prov) return;
-    const currentProvider = providers.find((p) => p.current);
-    const resolvedProvider = prov || currentProvider?.id || providers[0]?.id || "";
-    const directModel = (typeof cfgModel.model === "string" ? cfgModel.model : "") || (typeof config.model === "string" ? config.model : "") || (typeof config["model.model"] === "string" ? (config["model.model"] as string) : "");
-    setProviderId(resolvedProvider);
-    setModel(directModel || providers.find((p) => p.id === resolvedProvider)?.default_model || "");
-    const rawEffort =
-      typeof cfgModel.reasoning_effort === "string" ? cfgModel.reasoning_effort
-      : typeof config.effort === "string" ? config.effort
-      : typeof cfgModel.effort === "string" ? cfgModel.effort
-      : "medium";
-    setEffort(rawEffort === "none" ? "off" : rawEffort === "auto" ? "medium" : rawEffort);
     setRouting((() => {
       const rawPurposes = cfgModel.purposes && typeof cfgModel.purposes === "object"
         ? (cfgModel.purposes as Record<string, unknown>)
@@ -500,28 +507,7 @@ function ModelTab({ soulId }: { soulId?: string }) {
     setBreaker(String(cfgFallback.failure_threshold ?? config.circuit_breaker_threshold ?? "5"));
     setCooldown(String(cfgFallback.cooldown_secs ?? config.circuit_breaker_cooldown_s ?? "60"));
     hydratedFor.current = hydrateKey;
-  }, [config, providers, loaded, soulId]);
-
-  useEffect(() => {
-    if (!providerId) return;
-    if (useStore.getState().providers.find((p) => p.id === providerId)?.models?.length) return;
-    let alive = true;
-    void api.listProviderModels(providerId).then((ms) => { if (alive && ms.length) setProviderModels(providerId, ms); }).catch(() => undefined);
-    return () => { alive = false; };
-  }, [providerId, api, setProviderModels]);
-
-  const provider = providers.find((p) => p.id === providerId);
-  const models = provider?.models ?? [];
-  const selectedModelMeta = models.find((m) => m.id === model);
-  const effortOptions = useMemo(() => effortOptionsForModel(selectedModelMeta, effort), [selectedModelMeta, effort]);
-  const effortLabels: Record<string, string> = {
-    off: t.effortOff, minimal: t.effortMinimal, low: t.effortLow, medium: t.effortMedium,
-    high: t.effortHigh, xhigh: t.effortXHigh, max: t.effortMax,
-  };
-  const effortDescriptions: Record<string, string> = {
-    off: t.effortOffDesc, minimal: t.effortMinimalDesc, low: t.effortLowDesc, medium: t.effortMediumDesc,
-    high: t.effortHighDesc, xhigh: t.effortXHighDesc, max: t.effortMaxDesc,
-  };
+  }, [config, loaded, soulId]);
 
   async function onSave() {
     const purposesPayload: Record<string, { provider?: string; model: string }> = {};
@@ -538,9 +524,6 @@ function ModelTab({ soulId }: { soulId?: string }) {
     try {
       await save({
         model: {
-          provider: providerId,
-          model,
-          reasoning_effort: effort === "off" ? "none" : effort,
           purposes: purposesPayload,
           fallback: {
             targets: fallbacks.split("\n").map((x) => x.trim()).filter(Boolean),
@@ -555,85 +538,18 @@ function ModelTab({ soulId }: { soulId?: string }) {
     }
   }
 
+  const effortLabels: Record<string, string> = {
+    off: t.effortOff,
+    minimal: t.effortMinimal,
+    low: t.effortLow,
+    medium: t.effortMedium,
+    high: t.effortHigh,
+    xhigh: t.effortXHigh,
+    max: t.effortMax,
+  };
+
   return (
     <div className="space-y-4">
-      <div className="grid gap-3 sm:grid-cols-2">
-        <div className="space-y-1.5">
-          <span className="block text-sm font-medium text-fg">{t.provider}</span>
-          <ProviderSelect
-            providers={providers}
-            value={providerId}
-            onChange={setProviderId}
-            ariaLabel={t.provider}
-            configuredLabel={t.configured}
-          />
-        </div>
-        <div className="space-y-1.5">
-          <span className="block text-sm font-medium text-fg">{t.model}</span>
-          <ModelSelect
-            models={models}
-            value={model}
-            onChange={setModel}
-            ariaLabel={t.model}
-            emptyLabel={t.model}
-            providerId={providerId}
-          />
-        </div>
-        <Field label={t.effort} hint={effortDescriptions[effort]}>
-          <select value={effort} onChange={(e) => setEffort(e.target.value)} className={selectCls} aria-label={t.effort}>
-            {effortOptions.map((opt) => (
-              <option key={opt} value={opt}>{effortLabels[opt] ?? opt}</option>
-            ))}
-          </select>
-        </Field>
-      </div>
-      <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] font-medium text-fg2 hover:text-fg">
-        <input
-          type="checkbox"
-          checked={showAdvanced}
-          onChange={(e) => setShowAdvanced(e.target.checked)}
-          className="size-4 accent-carbon"
-          aria-label={t.showAdvanced}
-        />
-        {t.showAdvanced}
-      </label>
-      {showAdvanced ? (
-        <>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label={t.circuitBreaker}>
-              <Input type="number" min={1} value={breaker} onChange={(e) => setBreaker(e.target.value)} />
-            </Field>
-            <Field label={t.circuitBreakerCooldown}>
-              <Input type="number" min={0} value={cooldown} onChange={(e) => setCooldown(e.target.value)} />
-            </Field>
-          </div>
-      <Field label={t.purposeRouting} hint="model or provider/model">
-        <div className="space-y-2">
-          {["reason", "classify", "consolidate"].map((purpose) => (
-            <div key={purpose} className="flex items-center gap-2">
-              <span className="w-24 shrink-0 font-mono text-xs text-fg2">{purpose}</span>
-              <Input
-                value={routing[purpose] ?? ""}
-                onChange={(e) => setRouting((prev) => ({ ...prev, [purpose]: e.target.value }))}
-                placeholder="provider/model"
-                className="font-mono text-xs"
-                aria-label={`${t.purposeRouting}: ${purpose}`}
-              />
-            </div>
-          ))}
-        </div>
-      </Field>
-      <Field label={t.fallbackTargets}>
-        <Textarea value={fallbacks} onChange={(e) => setFallbacks(e.target.value)} rows={3} className="font-mono text-xs" placeholder={"provider/model\nprovider/model"} />
-      </Field>
-        </>
-      ) : null}
-      <div className="flex gap-2">
-        <Button size="sm" onClick={() => void onSave()}>{t.save}</Button>
-      </div>
-
-      <Separator />
-
       <div className="space-y-2.5">
         <p className="text-sm font-semibold text-fg">{t.modelCatalogTitle}</p>
         {providers
@@ -671,7 +587,7 @@ function ModelTab({ soulId }: { soulId?: string }) {
                   <ProviderLogo id={p.id} name={pLabel} size={16} />
                   <span className="min-w-0 flex-1 truncate text-sm font-semibold text-fg">{pLabel}</span>
                   <span className="shrink-0 rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] text-mutedfg">
-                    {count} {t.models}
+                    {`${count} ${count === 1 ? t.modelSingular : t.models}`}
                   </span>
                 </button>
                 {isOpen ? (
@@ -731,9 +647,9 @@ function ModelTab({ soulId }: { soulId?: string }) {
                                 className="h-7 rounded-md border border-border bg-surface px-1.5 text-xs text-fg outline-none focus-visible:border-ring"
                               >
                                 <option value="">{t.auto}</option>
-                                <option value="low">{t.effortLow}</option>
-                                <option value="medium">{t.effortMedium}</option>
-                                <option value="high">{t.effortHigh}</option>
+                                {effortOptionsForModel(m, defaultEff).map((opt) => (
+                                  <option key={opt} value={opt}>{effortLabels[opt] ?? opt}</option>
+                                ))}
                               </select>
                             </label>
                             <ProviderLogo id={logoId} name={pLabel} size={18} className="shrink-0" />
@@ -747,6 +663,53 @@ function ModelTab({ soulId }: { soulId?: string }) {
             );
           })}
       </div>
+
+      <Separator />
+
+      <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] font-medium text-fg2 hover:text-fg">
+        <input
+          type="checkbox"
+          checked={showAdvanced}
+          onChange={(e) => setShowAdvanced(e.target.checked)}
+          className="size-4 accent-carbon"
+          aria-label={t.showAdvanced}
+        />
+        {t.showAdvanced}
+      </label>
+      {showAdvanced ? (
+        <div className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label={t.circuitBreaker}>
+              <Input type="number" min={1} value={breaker} onChange={(e) => setBreaker(e.target.value)} />
+            </Field>
+            <Field label={t.circuitBreakerCooldown}>
+              <Input type="number" min={0} value={cooldown} onChange={(e) => setCooldown(e.target.value)} />
+            </Field>
+          </div>
+          <Field label={t.purposeRouting} hint="model or provider/model">
+            <div className="space-y-2">
+              {["reason", "classify", "consolidate"].map((purpose) => (
+                <div key={purpose} className="flex items-center gap-2">
+                  <span className="w-24 shrink-0 font-mono text-xs text-fg2">{purpose}</span>
+                  <Input
+                    value={routing[purpose] ?? ""}
+                    onChange={(e) => setRouting((prev) => ({ ...prev, [purpose]: e.target.value }))}
+                    placeholder="provider/model"
+                    className="font-mono text-xs"
+                    aria-label={`${t.purposeRouting}: ${purpose}`}
+                  />
+                </div>
+              ))}
+            </div>
+          </Field>
+          <Field label={t.fallbackTargets}>
+            <Textarea value={fallbacks} onChange={(e) => setFallbacks(e.target.value)} rows={3} className="font-mono text-xs" placeholder={"provider/model\nprovider/model"} />
+          </Field>
+          <div className="flex gap-2">
+            <Button size="sm" onClick={() => void onSave()}>{t.save}</Button>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -909,8 +872,33 @@ function ProvidersTab() {
   const [showCustom, setShowCustom] = useState(false);
   const setComposerModel = useStore((s) => s.setComposerModel);
   const setProviderModels = useStore((s) => s.setProviderModels);
+  const autoFetchedProviders = useRef<Set<string>>(new Set());
 
   useEffect(() => { void loadProviders(); }, [loadProviders]);
+
+  useEffect(() => {
+    let alive = true;
+    for (const p of providers) {
+      if (!p.managed && !p.current) continue;
+      if ((p.models?.length ?? 0) > 0) continue;
+      if (autoFetchedProviders.current.has(p.id)) continue;
+      autoFetchedProviders.current.add(p.id);
+      void api
+        .listProviderModels(p.id)
+        .then((models) => {
+          if (!alive || models.length === 0) return;
+          setFetchedModels((prev) => ({ ...prev, [p.id]: models.map((m) => m.id) }));
+          setModelCounts((prev) => ({ ...prev, [p.id]: models.length }));
+          setProviderModels(p.id, models);
+        })
+        .catch(() => {
+          autoFetchedProviders.current.delete(p.id);
+        });
+    }
+    return () => {
+      alive = false;
+    };
+  }, [providers, api, setProviderModels]);
 
   async function refreshModels(id: string) {
     try {
@@ -1018,19 +1006,19 @@ function ProvidersTab() {
             <div
               key={p.id}
               data-testid={`managed-provider-card-${p.id}`}
-              className="rounded-xl border border-borderstrong bg-surface2/40 p-3"
+              className="rounded-xl border border-accent/40 bg-accent/5 p-3 shadow-2xs"
             >
               <div className="flex flex-wrap items-center gap-2">
                 <ProviderLogo id={p.id} name={displayName} size={18} />
                 <span className="text-sm font-semibold text-fg">{displayName}</span>
-                <span className="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-fg2">
+                <span className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent">
                   <Lock className="size-2.5" aria-hidden="true" />
                   {t.managedProviderBadge}
                 </span>
                 {p.current ? (
                   <span className="rounded-full border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent">{t.currentBadge}</span>
                 ) : null}
-                <span className="text-xs text-mutedfg">{count} {t.models}</span>
+                <span className="text-xs text-mutedfg">{`${count} ${count === 1 ? t.modelSingular : t.models}`}</span>
                 <Button size="xs" variant="outline" className="ml-auto" onClick={() => void refreshModels(p.id)}>
                   {t.refreshModels}
                 </Button>

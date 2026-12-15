@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change adapter-and-provider-hotfixes. Update Purpose after archive.
+Enforces provider-scoped secret isolation so API keys are sent only to their owning provider and discovery runs only on demand for configured providers.
 
 ## Requirements
 

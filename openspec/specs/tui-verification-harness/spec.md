@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change tui-foundation. Update Purpose after archive.
+Defines historical TUI verification harnesses: tmux smoke scripts, Rust PTY test drivers, multi-size snapshot tests, and fake plugin/provider servers.
 
 ## Requirements
 

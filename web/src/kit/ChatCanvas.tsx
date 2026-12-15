@@ -5,7 +5,7 @@ import {
 } from "@assistant-ui/react";
 import { AnimatePresence, motion } from "motion/react";
 import {
-  AlertCircle, ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, ClipboardPaste, Cpu, FileText, Flame, FolderOpen,
+  AlertCircle, ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, Cpu, FileText, Flame, FolderOpen,
   Gauge, HelpCircle, Image as ImageIcon, Loader2, Lock, Menu, MoreHorizontal, PanelRight, Paperclip, Plus, Puzzle, RotateCcw, Settings,
   ShieldAlert, Sparkles, Square, Terminal, Trash2, X,
 } from "lucide-react";
@@ -306,12 +306,7 @@ const MessageItem: FC = memo(function MessageItem() {
     const rawUser = actions.messageById[String(message.id)];
     const artifactIds = rawUser?.artifact_ids ?? [];
     return (
-      <motion.div
-        initial={{ opacity: 0, y: 6 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.26, ease: "easeOut" }}
-        className="flex w-full justify-end px-4 py-2"
-      >
+      <div className="flex w-full justify-end px-4 py-2">
         <div className="max-w-[85%] sm:max-w-[75%]">
           <div className="inline-block rounded-3xl border border-border bg-surface2 px-4 py-2.5 text-[15px] leading-relaxed text-fg">
             <MessagePrimitive.Parts components={{ Text: UserText }} />
@@ -333,7 +328,7 @@ const MessageItem: FC = memo(function MessageItem() {
             </div>
           ) : null}
         </div>
-      </motion.div>
+      </div>
     );
   }
 
@@ -355,12 +350,7 @@ const MessageItem: FC = memo(function MessageItem() {
     }
   }, [workspaceAvailable, raw, blocks, createArtifactFromCode]);
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 6 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.26, ease: "easeOut" }}
-      className="w-full px-4 py-2"
-    >
+    <div className="w-full px-4 py-2">
       {raw ? <ThinkingTimeline message={raw} running={raw.pending ?? false} /> : null}
       {text ? (
         <div className="text-[15px] leading-relaxed text-fg">
@@ -429,7 +419,7 @@ const MessageItem: FC = memo(function MessageItem() {
           onRegenerate={isLast ? () => actions.onRegenerate() : undefined}
         />
       ) : null}
-    </motion.div>
+    </div>
   );
 });
 
@@ -839,6 +829,8 @@ function ComposerInputArea({
         ref={inputRef}
         placeholder={t.placeholder}
         aria-label={t.placeholder}
+        onFocus={() => { if (plusOpen) setOpenPopover(null); }}
+        onMouseDown={() => { if (plusOpen) setOpenPopover(null); }}
         onChange={(e) => setCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
         onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
         onKeyDown={(e) => {
@@ -1655,9 +1647,6 @@ export function Chat() {
                         open={openPopover === "approval"}
                         onOpenChange={(o) => setOpenPopover(o ? "approval" : null)}
                       />
-                      <span className="ml-auto hidden items-center gap-1 text-xs text-mutedfg sm:inline-flex">
-                        <ClipboardPaste className="size-3" /> {t.dropHint}
-                      </span>
                       {pendingAttachments.length > 0 ? (
                         <span className="text-[11px] text-mutedfg">{t.attachNote}</span>
                       ) : null}

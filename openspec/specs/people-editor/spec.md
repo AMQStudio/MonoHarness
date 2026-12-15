@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change guest-access-and-people-editor. Update Purpose after archive.
+Defines operator editing of people and platform accounts along with optional display names and role context inside `VisibleScope`.
 
 ## Requirements
 

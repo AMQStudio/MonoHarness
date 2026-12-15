@@ -42,7 +42,7 @@ Single-owner Gateway runtime, multi-soul isolation & privacy erasure, multi-body
 - [`release-integrity`](release-integrity/spec.md)
 
 ## 4. `providers-and-embedders` (6)
-Model provider catalog, multi-dialect wire adapters, per-provider secrets, managed/enabled providers & per-model selector/effort preferences, model picker/login, purpose-based routing & usage tracking, and multi-provider fallback circuit breakers + Lab SIM/Pareto telemetry.
+Model provider catalog, multi-dialect wire adapters, per-provider secrets, managed/enabled providers, `off..max` (`XHigh`/`Max`) effort discovery & per-model selector preferences, model picker/login, purpose-based routing & usage tracking, and multi-provider fallback circuit breakers + Lab SIM/Pareto telemetry.
 
 - [`model-picker-login`](model-picker-login/spec.md)
 - [`model-provider-catalog`](model-provider-catalog/spec.md)
@@ -63,7 +63,7 @@ Capability plugin ports, standalone plugin repositories, official & online plugi
 - [`standalone-plugin-repositories`](standalone-plugin-repositories/spec.md)
 
 ## 6. `cli-and-tui` (28)
-App Mono / WebUI-first localhost server & embedded SPA (`webui-first`, including persistent web sessions, `ActiveTurnRegistry`, Unified Workspace, and `TimezonePicker`), interactive CLI, plugin lifecycle UX, split Backend/WebUI OS background service management (`mono service`), and historical TUI specifications.
+App Mono / WebUI-first localhost server & embedded SPA (`webui-first`, including persistent web sessions, `web_turn_traces.json` reload restore, `ActiveTurnRegistry`, Mono Continuum Thinking UI, Unified Workspace with ephemeral preview fallback, and `TimezonePicker`), interactive CLI, plugin lifecycle UX, split Backend/WebUI OS background service management (`mono service`), and historical TUI specifications.
 
 - [`webui-first`](webui-first/spec.md)
 - [`cli`](cli/spec.md)

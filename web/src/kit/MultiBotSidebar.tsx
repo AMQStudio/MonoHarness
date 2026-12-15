@@ -304,7 +304,6 @@ export function Sidebar({
   const processingPlaces = useStore((s) => s.processingPlaces);
   const unreadPlaces = useStore((s) => s.unreadPlaces);
   const promiseAlertsByPlace = useStore((s) => s.promiseAlertsByPlace);
-  const selectSoul = useStore((s) => s.selectSoul);
   const selectSession = useStore((s) => s.selectSession);
   const startDraftSession = useStore((s) => s.startDraftSession);
   const renameSession = useStore((s) => s.renameSession);
@@ -423,13 +422,17 @@ export function Sidebar({
   }
   const isExpanded = (id: string) => expanded.has(id);
 
-  // All souls start expanded; toggling affects only the clicked soul.
-  const expandedInitRef = useRef(false);
+  // All souls start expanded (including newly created Concierge souls); toggling affects only the clicked soul.
+  const seenSoulsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (!expandedInitRef.current && souls.length > 0) {
-      expandedInitRef.current = true;
-      setExpanded(new Set(souls.map((s) => s.id)));
-    }
+    const newlyAdded = souls.filter((s) => !seenSoulsRef.current.has(s.id));
+    if (newlyAdded.length === 0) return;
+    for (const s of newlyAdded) seenSoulsRef.current.add(s.id);
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      for (const s of newlyAdded) next.add(s.id);
+      return next;
+    });
   }, [souls]);
 
 
@@ -526,11 +529,7 @@ export function Sidebar({
                   <button
                     type="button"
                     onClick={() => {
-                      if (sessions.length === 0) {
-                        startDraftSession(soul.id);
-                      } else {
-                        void selectSoul(soul.id);
-                      }
+                      startDraftSession(soul.id);
                       setExpanded((prev) => (prev.has(soul.id) ? prev : new Set(prev).add(soul.id)));
                       setMobileOpen(false);
                     }}

@@ -96,19 +96,44 @@ export function PluginIcon({
   const label = getPluginDisplayName({ id, name, display_name: displayName });
   const svgDataUri = sanitizeSvgToDataUri(iconSvg);
   const trimmedUrl = iconUrl?.trim();
-  const candidates = [svgDataUri, trimmedUrl].filter((u): u is string => Boolean(u));
-  const activeUrl = candidates.find((u) => !failedUrls.includes(u));
+  const fallbackUrl = trimmedUrl && !failedUrls.includes(trimmedUrl) ? trimmedUrl : null;
 
-  if (activeUrl) {
+  if (svgDataUri) {
+    // Render inline SVG icons via CSS mask + bg-current so stroke="currentColor"
+    // inherits theme foreground contrast in both Light and Dark modes.
+    return (
+      <span
+        role="img"
+        aria-hidden="true"
+        data-testid="plugin-icon-img"
+        data-icon-src={svgDataUri}
+        style={{
+          width: size,
+          height: size,
+          WebkitMaskImage: `url("${svgDataUri}")`,
+          maskImage: `url("${svgDataUri}")`,
+          WebkitMaskRepeat: "no-repeat",
+          maskRepeat: "no-repeat",
+          WebkitMaskPosition: "center",
+          maskPosition: "center",
+          WebkitMaskSize: "contain",
+          maskSize: "contain",
+        }}
+        className={cn("inline-block shrink-0 bg-current text-fg", className)}
+      />
+    );
+  }
+
+  if (fallbackUrl) {
     return (
       <img
-        src={activeUrl}
+        src={fallbackUrl}
         alt=""
         width={size}
         height={size}
         aria-hidden="true"
         data-testid="plugin-icon-img"
-        onError={() => setFailedUrls((prev) => (prev.includes(activeUrl) ? prev : [...prev, activeUrl]))}
+        onError={() => setFailedUrls((prev) => (prev.includes(fallbackUrl) ? prev : [...prev, fallbackUrl]))}
         style={{ width: size, height: size }}
         className={cn("shrink-0 rounded-[4px] object-contain dark:brightness-95", className)}
       />

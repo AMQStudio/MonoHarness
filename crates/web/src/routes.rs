@@ -37,7 +37,7 @@ use crate::sse::{
     detail_field, event_audience, event_caused_by, event_id_value, event_kind, event_place,
     messages_from_events, sse_event, turn_reply_texts_in_window, value_text,
 };
-use crate::turn_registry::{ActiveTurnRegistry, TurnEvent};
+use crate::turn_registry::{ActiveTurnRegistry, TurnEvent, TurnToolCall, TurnTrace};
 
 const DEFAULT_SOUL_ID: &str = "soul";
 
@@ -629,7 +629,14 @@ pub async fn souls_create_handler(State(s): State<AppState>, Json(body): Json<Va
         .owner
         .souls_create(&with_idempotency(Value::Object(params)))
     {
-        Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
+        Ok(v) => {
+            let activated = v
+                .get("soul_id")
+                .and_then(Value::as_str)
+                .and_then(|id| s.owner.souls_activate(id).ok())
+                .unwrap_or(v);
+            (StatusCode::CREATED, Json(activated)).into_response()
+        }
         Err(e) => admin_err(&e),
     }
 }
@@ -730,9 +737,10 @@ pub async fn sessions_list_handler(
     for ev in &events {
         let place = event_place(ev);
         let ts = event_timestamp_ms(ev);
-        if place.starts_with(&format!("web:{soul_id}"))
-            || event_audience(ev).iter().any(|a| a == &soul_id)
-        {
+        let owns_place = place == format!("web:{soul_id}")
+            || place.starts_with(&format!("web:{soul_id}:"))
+            || (!place.starts_with("web:") && event_audience(ev).iter().any(|a| a == &soul_id));
+        if owns_place {
             latest_by_place
                 .entry(place.clone())
                 .and_modify(|cur| *cur = (*cur).max(ts))
@@ -741,7 +749,9 @@ pub async fn sessions_list_handler(
         }
     }
     for (place, entry) in &meta.extra {
-        if entry.get("soul_id").and_then(Value::as_str) == Some(soul_id.as_str()) {
+        let owns_extra = (!place.starts_with("web:") || soul_from_place(place) == soul_id)
+            && entry.get("soul_id").and_then(Value::as_str) == Some(soul_id.as_str());
+        if owns_extra {
             push(&mut places, place);
         }
     }
@@ -854,6 +864,175 @@ pub async fn session_delete_handler(
     ok_json(json!({ "ok": true, "place": place, "delete_files": delete_files }))
 }
 
+fn apply_trace_to_assistant_msg(msg: &mut Value, trace: &TurnTrace) {
+    let Some(obj) = msg.as_object_mut() else {
+        return;
+    };
+    if !trace.reasoning.is_empty() {
+        obj.insert("reasoning".to_owned(), json!(trace.reasoning));
+    }
+    if !trace.tool_calls.is_empty() {
+        obj.insert("tool_calls".to_owned(), json!(trace.tool_calls));
+    }
+    obj.insert("duration_ms".to_owned(), json!(trace.duration_ms));
+    obj.insert(
+        "started_at".to_owned(),
+        json!(iso_from_ms(trace.started_at)),
+    );
+    obj.insert(
+        "finished_at".to_owned(),
+        json!(iso_from_ms(trace.finished_at)),
+    );
+    if let Some(ref err) = trace.error {
+        obj.insert("error".to_owned(), json!(err));
+    }
+    if let Some(ref code) = trace.error_code {
+        obj.insert("error_code".to_owned(), json!(code));
+    }
+    if let Some(status) = trace.error_upstream_status {
+        obj.insert("error_upstream_status".to_owned(), json!(status));
+    }
+    if let Some(ref detail) = trace.error_detail {
+        obj.insert("error_detail".to_owned(), json!(detail));
+    }
+}
+
+fn synthesized_error_message(trace: &TurnTrace, place: &str) -> Value {
+    let mut msg = json!({
+        "id": format!("trace-{}", trace.turn_id),
+        "role": "assistant",
+        "text": trace.assistant_text,
+        "content": trace.assistant_text,
+        "kind": "trace_error",
+        "place": place,
+        "timestamp_ms": trace.finished_at,
+        "started_at": iso_from_ms(trace.started_at),
+        "finished_at": iso_from_ms(trace.finished_at),
+        "duration_ms": trace.duration_ms,
+    });
+    apply_trace_to_assistant_msg(&mut msg, trace);
+    msg
+}
+
+/// Merges persisted per-place turn traces onto `messages_from_events` output
+/// and synthesizes assistant error entries for failed turns that emitted no
+/// `chat.speak` event, so page reload/relog restores thinking & error cards.
+pub(crate) fn merge_traces_into_messages(
+    messages: Vec<Value>,
+    traces: &[TurnTrace],
+    place: &str,
+) -> Vec<Value> {
+    if traces.is_empty() {
+        return messages;
+    }
+    let mut used = vec![false; traces.len()];
+    let mut out = Vec::with_capacity(messages.len() + traces.len());
+    let mut i = 0usize;
+    while i < messages.len() {
+        let role = messages[i]
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if role != "user" {
+            out.push(messages[i].clone());
+            i += 1;
+            continue;
+        }
+        let user_msg = messages[i].clone();
+        let u_text = messages[i]
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let next_is_assistant = messages
+            .get(i + 1)
+            .and_then(|m| m.get("role"))
+            .and_then(Value::as_str)
+            == Some("assistant");
+        if next_is_assistant {
+            let mut assistant_msg = messages[i + 1].clone();
+            let a_text = assistant_msg
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let matched = traces
+                .iter()
+                .enumerate()
+                .find(|(idx, tr)| {
+                    !used[*idx]
+                        && tr.error.is_none()
+                        && (tr.user_text == u_text || tr.assistant_text == a_text)
+                })
+                .or_else(|| {
+                    traces
+                        .iter()
+                        .enumerate()
+                        .find(|(idx, tr)| !used[*idx] && tr.user_text == u_text)
+                });
+            if let Some((idx, tr)) = matched {
+                used[idx] = true;
+                apply_trace_to_assistant_msg(&mut assistant_msg, tr);
+            }
+            out.push(user_msg);
+            out.push(assistant_msg);
+            // Skip consecutive identical assistant echoes from the same turn.
+            let mut advance = 2usize;
+            while messages.get(i + advance).is_some_and(|m| {
+                m.get("role").and_then(Value::as_str) == Some("assistant")
+                    && m.get("text").and_then(Value::as_str).map(str::trim) == Some(a_text.trim())
+            }) {
+                advance += 1;
+            }
+            i += advance;
+        } else {
+            out.push(user_msg);
+            let matched = traces
+                .iter()
+                .enumerate()
+                .find(|(idx, tr)| {
+                    !used[*idx]
+                        && tr.error.is_some()
+                        && (tr.user_text == u_text || tr.user_text.is_empty())
+                })
+                .or_else(|| {
+                    traces.iter().enumerate().find(|(idx, tr)| {
+                        !used[*idx]
+                            && tr.user_text == u_text
+                            && (!tr.assistant_text.trim().is_empty()
+                                || !tr.reasoning.trim().is_empty()
+                                || !tr.tool_calls.is_empty())
+                    })
+                });
+            if let Some((idx, tr)) = matched {
+                used[idx] = true;
+                out.push(synthesized_error_message(tr, place));
+            }
+            i += 1;
+        }
+    }
+    // Any failed trace recorded before a percept was persisted (e.g. early
+    // admin error) is still surfaced in chronological order at the end.
+    for (idx, tr) in traces.iter().enumerate() {
+        if !used[idx] && tr.error.is_some() {
+            if !tr.user_text.is_empty() {
+                out.push(json!({
+                    "id": format!("trace-user-{}", tr.turn_id),
+                    "role": "user",
+                    "text": tr.user_text,
+                    "content": tr.user_text,
+                    "kind": "percept",
+                    "place": place,
+                    "timestamp_ms": tr.started_at,
+                    "created_at": iso_from_ms(tr.started_at),
+                }));
+            }
+            out.push(synthesized_error_message(tr, place));
+        }
+    }
+    out
+}
+
 pub async fn messages_handler(State(s): State<AppState>, Path(place): Path<String>) -> Response {
     let soul_id = soul_from_place(&place);
     let events = match all_events_for_soul(&s.owner, &soul_id).await {
@@ -862,6 +1041,8 @@ pub async fn messages_handler(State(s): State<AppState>, Path(place): Path<Strin
     };
     let owner_actor = s.owner.owner_actor().as_str().to_owned();
     let messages = messages_from_events(&events, &place, &owner_actor);
+    let traces = s.turns.traces_for_place(&place);
+    let messages = merge_traces_into_messages(messages, &traces, &place);
     ok_json(json!({ "place": place, "messages": messages }))
 }
 
@@ -878,10 +1059,15 @@ fn dedup_flush_deltas(
 ) -> Vec<String> {
     let mut out = Vec::new();
     for text in texts {
+        let trimmed = text.trim();
         if *text == current_draft
             || *text == last_emitted_draft
             || *text == emitted_text
-            || (!text.is_empty() && emitted_text.ends_with(text.as_str()))
+            || (!trimmed.is_empty()
+                && (trimmed == current_draft.trim()
+                    || trimmed == last_emitted_draft.trim()
+                    || trimmed == emitted_text.trim()
+                    || emitted_text.trim_end().ends_with(trimmed)))
         {
             continue;
         }
@@ -920,6 +1106,7 @@ struct TurnDriver {
     start_total: usize,
     seen_window_events: usize,
     started_at: std::time::Instant,
+    last_activity_at: std::time::Instant,
     flushing_started_at: Option<std::time::Instant>,
     finished: bool,
 }
@@ -941,6 +1128,7 @@ impl TurnDriver {
         let window = &events[self.start_total.min(events.len())..];
 
         if window.len() > self.seen_window_events {
+            self.last_activity_at = std::time::Instant::now();
             for ev in &window[self.seen_window_events..] {
                 match event_kind(ev).to_ascii_lowercase().as_str() {
                     "action" => {
@@ -948,6 +1136,22 @@ impl TurnDriver {
                             detail_field(ev, "capability_id").and_then(Value::as_str)
                             && cap_id != "chat.speak"
                         {
+                            let action_id = detail_field(ev, "action_id")
+                                .and_then(Value::as_str)
+                                .map(ToOwned::to_owned)
+                                .unwrap_or_else(|| format!("act-{}", event_id_value(ev)));
+                            let args = ev.get("payload").cloned().filter(|v| !v.is_null());
+                            self.turns.record_tool_call(
+                                &self.turn_id,
+                                TurnToolCall {
+                                    id: action_id,
+                                    name: cap_id.to_owned(),
+                                    args,
+                                    result: None,
+                                    is_error: false,
+                                    status: Some("running".to_owned()),
+                                },
+                            );
                             self.publish(TurnEvent::Phase {
                                 phase: "tool_call".to_owned(),
                                 tool_name: Some(cap_id.to_owned()),
@@ -957,6 +1161,16 @@ impl TurnDriver {
                         }
                     }
                     "receipt" => {
+                        let action_id = detail_field(ev, "action_id").and_then(Value::as_str);
+                        let outcome = detail_field(ev, "outcome")
+                            .and_then(Value::as_str)
+                            .unwrap_or("ok");
+                        let res_val = detail_field(ev, "detail")
+                            .cloned()
+                            .or_else(|| ev.get("payload").cloned())
+                            .filter(|v| !v.is_null());
+                        self.turns
+                            .update_tool_receipt(&self.turn_id, action_id, outcome, res_val);
                         self.publish(TurnEvent::Phase {
                             phase: "waiting_model".to_owned(),
                             tool_name: None,
@@ -1395,6 +1609,7 @@ async fn run_turn_driver(mut drv: TurnDriver) {
                         drv.emitted_text.push_str(&suffix);
                         drv.publish(TurnEvent::Delta { text: suffix });
                     }
+                    drv.last_activity_at = std::time::Instant::now();
                     if drv.flushing_started_at.is_some() {
                         drv.flushing_started_at = Some(std::time::Instant::now());
                     }
@@ -1404,6 +1619,7 @@ async fn run_turn_driver(mut drv: TurnDriver) {
                     if !text.is_empty() {
                         drv.publish(TurnEvent::Thinking { text });
                     }
+                    drv.last_activity_at = std::time::Instant::now();
                     if drv.flushing_started_at.is_some() {
                         drv.flushing_started_at = Some(std::time::Instant::now());
                     }
@@ -1422,6 +1638,7 @@ async fn run_turn_driver(mut drv: TurnDriver) {
                         attempt: attempt.map(u64::from),
                         detail,
                     });
+                    drv.last_activity_at = std::time::Instant::now();
                     if drv.flushing_started_at.is_some() {
                         drv.flushing_started_at = Some(std::time::Instant::now());
                     }
@@ -1500,7 +1717,10 @@ async fn run_turn_driver(mut drv: TurnDriver) {
             continue;
         }
 
-        if drv.result_rx.is_some() && drv.started_at.elapsed() >= CHAT_TURN_WATCHDOG {
+        let stream_cap_elapsed = drv.started_at.elapsed() >= Duration::from_secs(600);
+        if drv.result_rx.is_some()
+            && (drv.last_activity_at.elapsed() >= CHAT_TURN_WATCHDOG || stream_cap_elapsed)
+        {
             drv.result_rx = None;
             drv.finished = true;
             let err = TurnError::new(
@@ -1608,10 +1828,13 @@ async fn chat_sse_response(
     }
     let owner = Arc::clone(&state.owner);
     let started_ms = now_ms(&owner);
-    let (turn_id, rx) =
-        state
-            .turns
-            .start_turn(soul_id.clone(), place.clone(), started_ms, auto_title);
+    let (turn_id, rx) = state.turns.start_turn_with_prompt(
+        soul_id.clone(),
+        place.clone(),
+        started_ms,
+        auto_title,
+        text.clone(),
+    );
     // Capture the pre-turn event count so the final flush only emits this
     // turn's assistant texts.
     let start_total = all_events_for_soul(&owner, &soul_id)
@@ -1633,6 +1856,7 @@ async fn chat_sse_response(
         };
         let _ = tx.send(res.map_err(|e| turn_error_from_admin(&e)));
     });
+    let now_inst = std::time::Instant::now();
     let driver = TurnDriver {
         turns: Arc::clone(&state.turns),
         turn_id,
@@ -1646,7 +1870,8 @@ async fn chat_sse_response(
         emitted_text: String::new(),
         start_total,
         seen_window_events: 0,
-        started_at: std::time::Instant::now(),
+        started_at: now_inst,
+        last_activity_at: now_inst,
         flushing_started_at: None,
         finished: false,
     };
@@ -1810,18 +2035,45 @@ pub async fn cancel_handler(State(s): State<AppState>, Path(place): Path<String>
 
 pub async fn regenerate_handler(State(s): State<AppState>, Path(place): Path<String>) -> Response {
     let soul = soul_from_place(&place);
+    // Cleanly cancel any lingering active turn on this soul/place before
+    // submitting a retry so prior timeouts/stalls never contend for the turn lock.
+    let cancelled_reg = s.turns.cancel_active_for_place(&soul, &place);
+    let cancelled_owner = if s.owner.soul_routable_known(&soul) {
+        s.owner
+            .turn_cancel_soul(Some(&soul))
+            .ok()
+            .and_then(|v| v.get("cancelled").and_then(Value::as_bool))
+            .unwrap_or(false)
+    } else {
+        s.owner
+            .turn_cancel()
+            .get("cancelled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    if cancelled_reg || cancelled_owner {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let events = match all_events_for_soul(&s.owner, &soul).await {
         Ok(e) => e,
         Err(e) => return admin_err(&e),
     };
     let owner_actor = s.owner.owner_actor().as_str().to_owned();
     let messages = messages_from_events(&events, &place, &owner_actor);
-    let Some(last_user) = messages
+    let traces = s.turns.traces_for_place(&place);
+    let last_user = messages
         .iter()
         .rev()
         .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
         .and_then(|m| m.get("text").and_then(Value::as_str).map(ToOwned::to_owned))
-    else {
+        .or_else(|| {
+            traces
+                .iter()
+                .rev()
+                .find(|tr| !tr.user_text.trim().is_empty())
+                .map(|tr| tr.user_text.clone())
+        });
+    let Some(last_user) = last_user else {
         return err_json(StatusCode::BAD_REQUEST, "no_user_message_to_regenerate");
     };
     chat_sse_response(&s, place, soul, last_user, None).await
@@ -2329,7 +2581,7 @@ pub async fn providers_list_handler(State(s): State<AppState>) -> Response {
                 .and_then(|c| c.get("provider"))
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
-            let mut to_discover: Vec<(usize, String)> = Vec::new();
+            let mut to_discover: Vec<(usize, String, bool)> = Vec::new();
             if let Some(rows) = v.get_mut("providers").and_then(Value::as_array_mut) {
                 for (idx, row) in rows.iter_mut().enumerate() {
                     let Some(obj) = row.as_object_mut() else {
@@ -2341,6 +2593,7 @@ pub async fn providers_list_handler(State(s): State<AppState>) -> Response {
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
                     let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+                    let managed = obj.get("managed").and_then(Value::as_bool).unwrap_or(false);
                     let configured = key_set || logged_in;
                     obj.insert("key_set".to_owned(), json!(key_set));
                     obj.insert("logged_in".to_owned(), json!(logged_in));
@@ -2349,30 +2602,35 @@ pub async fn providers_list_handler(State(s): State<AppState>) -> Response {
                         let is_current = current_provider.as_deref() == Some(id.as_str());
                         obj.insert("current".to_owned(), json!(is_current));
                         let cached = s.owner.models_discover(&id, false).await.ok();
-                        let model_count = cached
+                        let models_vec = cached
                             .as_ref()
                             .and_then(|c| c.get("models"))
                             .and_then(Value::as_array)
-                            .map_or(0, Vec::len);
+                            .cloned()
+                            .unwrap_or_default();
+                        let model_count = models_vec.len();
                         let fetched_at_ms = cached
                             .as_ref()
                             .and_then(|c| c.get("fetched_at_ms"))
                             .and_then(Value::as_u64)
                             .unwrap_or(0);
                         obj.insert("model_count".to_owned(), json!(model_count));
+                        if !models_vec.is_empty() || managed {
+                            obj.insert("models".to_owned(), json!(models_vec));
+                        }
                         if model_count == 0
                             && fetched_at_ms == 0
-                            && (configured || is_current)
-                            && enabled
+                            && (configured || is_current || managed)
+                            && (enabled || managed)
                             && should_attempt_auto_discovery(&s, &id)
                         {
-                            to_discover.push((idx, id));
+                            to_discover.push((idx, id, managed));
                         }
                     }
                 }
                 if !to_discover.is_empty() {
-                    let results =
-                        futures_util::future::join_all(to_discover.into_iter().map(|(idx, id)| {
+                    let results = futures_util::future::join_all(to_discover.into_iter().map(
+                        |(idx, id, managed)| {
                             let state = s.clone();
                             async move {
                                 let res = tokio::time::timeout(
@@ -2382,27 +2640,43 @@ pub async fn providers_list_handler(State(s): State<AppState>) -> Response {
                                 .await;
                                 match res {
                                     Ok(Ok(fresh)) => {
-                                        let cnt = fresh
+                                        let models = fresh
                                             .get("models")
                                             .and_then(Value::as_array)
-                                            .map_or(0, Vec::len);
-                                        Some((idx, cnt))
+                                            .cloned()
+                                            .unwrap_or_default();
+                                        if models.is_empty() && managed {
+                                            // Managed relays can still be warming up on first boot;
+                                            // allow the next settings load to retry discovery.
+                                            mark_provider_discovery_needed(&state, &id);
+                                        }
+                                        Some((idx, models))
                                     }
                                     Err(_) => {
+                                        if managed {
+                                            mark_provider_discovery_needed(&state, &id);
+                                        }
                                         let bg_owner = Arc::clone(&state.owner);
                                         tokio::spawn(async move {
                                             let _ = bg_owner.models_discover(&id, true).await;
                                         });
                                         None
                                     }
-                                    Ok(Err(_)) => None,
+                                    Ok(Err(_)) => {
+                                        if managed {
+                                            mark_provider_discovery_needed(&state, &id);
+                                        }
+                                        None
+                                    }
                                 }
                             }
-                        }))
-                        .await;
-                    for item in results.into_iter().flatten() {
-                        if let Some(obj) = rows.get_mut(item.0).and_then(Value::as_object_mut) {
-                            obj.insert("model_count".to_owned(), json!(item.1));
+                        },
+                    ))
+                    .await;
+                    for (idx, models) in results.into_iter().flatten() {
+                        if let Some(obj) = rows.get_mut(idx).and_then(Value::as_object_mut) {
+                            obj.insert("model_count".to_owned(), json!(models.len()));
+                            obj.insert("models".to_owned(), json!(models));
                         }
                     }
                 }
@@ -2869,8 +3143,35 @@ pub async fn plugins_install_handler(
         .await
     {
         Ok(v) => ok_json(v),
-        Err(e) => admin_err(&e),
+        Err(e) => plugin_install_err(&e),
     }
+}
+
+fn plugin_install_err(e: &AdminError) -> Response {
+    if e.code == -32602 {
+        return admin_err(e);
+    }
+    let msg = e.message.as_str();
+    let lower = msg.to_ascii_lowercase();
+    let status = if e.code == -32601
+        || msg.contains("HTTP 404")
+        || msg.contains("no release asset")
+        || lower.contains("no prebuilt release")
+        || lower.contains("not found")
+    {
+        StatusCode::NOT_FOUND
+    } else if msg.contains("download failed for")
+        || msg.contains("failed to read response body")
+        || msg.contains("invalid GitHub release JSON")
+        || msg.contains("git clone")
+        || msg.contains("HTTP 4")
+        || msg.contains("HTTP 5")
+    {
+        StatusCode::BAD_GATEWAY
+    } else {
+        return admin_err(e);
+    };
+    (status, Json(json!({ "error": e.message, "code": e.code }))).into_response()
 }
 
 async fn plugin_action(s: &AppState, id: &str, action: &str, soul_id: Option<&str>) -> Response {
@@ -3385,7 +3686,10 @@ pub async fn events_stream_handler(State(s): State<AppState>) -> Response {
                     for ev in events {
                         let place = event_place(ev);
                         let kind = event_kind(ev).to_ascii_lowercase();
-                        if kind == "percept" && !place.is_empty() {
+                        if kind == "percept"
+                            && !place.is_empty()
+                            && (!place.starts_with("web:") || st.turns.is_running(sid, &place))
+                        {
                             derived_events.push(sse_event(
                                 "turn.started",
                                 &json!({
@@ -4614,5 +4918,111 @@ mod tests {
             Ok(false)
         );
         assert!(parse_approval_decision(&json!({ "decision": "maybe" })).is_err());
+    }
+
+    #[test]
+    fn merge_traces_restores_thinking_and_synthesizes_failed_turn_error() {
+        let msgs = vec![
+            json!({ "id": "1", "role": "user", "text": "hello", "timestamp_ms": 1000 }),
+            json!({ "id": "2", "role": "assistant", "text": "hi!", "timestamp_ms": 1500 }),
+            json!({ "id": "3", "role": "user", "text": "build 3d game", "timestamp_ms": 2000 }),
+        ];
+        let traces = vec![
+            TurnTrace {
+                turn_id: "t1".to_owned(),
+                user_text: "hello".to_owned(),
+                assistant_text: "hi!".to_owned(),
+                reasoning: "greeting plan".to_owned(),
+                tool_calls: vec![TurnToolCall {
+                    id: "tc1".to_owned(),
+                    name: "web.search".to_owned(),
+                    args: None,
+                    result: Some(json!("ok")),
+                    is_error: false,
+                    status: Some("ok".to_owned()),
+                }],
+                started_at: 1000,
+                finished_at: 1500,
+                duration_ms: 500,
+                error: None,
+                error_code: None,
+                error_upstream_status: None,
+                error_detail: None,
+            },
+            TurnTrace {
+                turn_id: "t2".to_owned(),
+                user_text: "build 3d game".to_owned(),
+                assistant_text: String::new(),
+                reasoning: "designing scene".to_owned(),
+                tool_calls: Vec::new(),
+                started_at: 2000,
+                finished_at: 47000,
+                duration_ms: 45000,
+                error: Some("The AI provider timed out before answering.".to_owned()),
+                error_code: Some("provider_timeout".to_owned()),
+                error_upstream_status: Some(504),
+                error_detail: Some("idle timeout".to_owned()),
+            },
+        ];
+        let merged = merge_traces_into_messages(msgs, &traces, "web:s1");
+        assert_eq!(merged.len(), 4);
+        assert_eq!(merged[1]["reasoning"], json!("greeting plan"));
+        assert_eq!(merged[1]["duration_ms"], json!(500));
+        assert_eq!(merged[1]["tool_calls"][0]["name"], json!("web.search"));
+        assert_eq!(merged[3]["role"], json!("assistant"));
+        assert_eq!(merged[3]["reasoning"], json!("designing scene"));
+        assert_eq!(merged[3]["error_code"], json!("provider_timeout"));
+        assert_eq!(merged[3]["error_upstream_status"], json!(504));
+        assert_eq!(merged[3]["duration_ms"], json!(45000));
+    }
+
+    #[test]
+    fn plugin_install_err_maps_upstream_404_and_download_failures() {
+        let not_found = plugin_install_err(&AdminError::server(
+            "download failed for 'https://api.github.com/repos/a/b/releases/latest': HTTP 404 Not Found"
+                .to_owned(),
+        ));
+        assert_eq!(not_found.status(), StatusCode::NOT_FOUND);
+
+        let bad_gateway = plugin_install_err(&AdminError::server(
+            "download failed for 'https://api.github.com/repos/a/b/releases/latest': connection refused"
+                .to_owned(),
+        ));
+        assert_eq!(bad_gateway.status(), StatusCode::BAD_GATEWAY);
+
+        let invalid = plugin_install_err(&AdminError::invalid_params("invalid repo".to_owned()));
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+
+        let no_release = plugin_install_err(&AdminError::server(
+            "No prebuilt release published yet for AMQStudio/mono-whatsapp".to_owned(),
+        ));
+        assert_eq!(no_release.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn merge_traces_coalesces_duplicate_assistant_echoes() {
+        let msgs = vec![
+            json!({ "id": "1", "role": "user", "text": "halo", "timestamp_ms": 1000 }),
+            json!({ "id": "2", "role": "assistant", "text": "Hai!", "timestamp_ms": 1200 }),
+            json!({ "id": "3", "role": "assistant", "text": "Hai!", "timestamp_ms": 1201 }),
+        ];
+        let traces = vec![TurnTrace {
+            turn_id: "t1".to_owned(),
+            user_text: "halo".to_owned(),
+            assistant_text: "Hai!".to_owned(),
+            reasoning: "greeting".to_owned(),
+            tool_calls: Vec::new(),
+            started_at: 1000,
+            finished_at: 1200,
+            duration_ms: 200,
+            error: None,
+            error_code: None,
+            error_upstream_status: None,
+            error_detail: None,
+        }];
+        let merged = merge_traces_into_messages(msgs, &traces, "web:soul");
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[1]["reasoning"], json!("greeting"));
+        assert_eq!(merged[1]["duration_ms"], json!(200));
     }
 }

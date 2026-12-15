@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change unified-plugins-rbac-approvals. Update Purpose after archive.
+Defines unified `[plugins.<id>]` configuration, RBAC narrowing in Valve, command registry filtering, adapter-rendered approval prompts, Plugin Metadata v2 (`icon_svg`, `config_schema`), and managed/per-assistant plugin locks.
 
 ## Requirements
 

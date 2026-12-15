@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change model-provider-catalog. Update Purpose after archive.
+Defines the embedded 27-provider model catalog, per-provider key resolution, OpenAI/Anthropic/Gemini wire dialects, bounded model discovery caching, full reasoning effort metadata, and per-model UI preferences.
 
 ## Requirements
 
@@ -89,8 +89,8 @@ Providers SHALL expose `enabled`, `managed`, and `display_name` plus `POST /api/
 - **THEN** the managed mutation returns `403 provider_managed` and `GET /api/providers` performs bounded auto-discovery instead of returning stale `0` models
 
 ### Requirement: Per-model selector visibility and default reasoning effort preferences
-`[models.preferences."<provider>/<model_id>"]` SHALL persist `enabled_in_selector` and `default_effort` via `GET` and `PUT /api/models/preferences`, and Gateway SHALL merge those preferences onto entries returned by `GET /api/models`.
+`[models.preferences."<provider>/<model_id>"]` SHALL persist `enabled_in_selector` and `default_effort` via `GET` and `PUT /api/models/preferences`, and Gateway SHALL merge those preferences onto entries returned by `GET /api/models`. `enrich_models_efforts` (`crates/gateway/src/owner.rs`) SHALL preserve full `off`..`max` (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) efforts when reasoning is supported without clamping unadvertised reasoning models.
 
-#### Scenario: Model preferences persist and enrich model listings
-- **WHEN** a client updates `PUT /api/models/preferences` for `"ollama/alpha"` (`enabled_in_selector: false`, `default_effort: "high"`)
-- **THEN** `GET /api/models/preferences` and `GET /api/models` return the persisted visibility and default effort fields
+#### Scenario: Model preferences persist and effort dropdown exposes full reasoning depths
+- **WHEN** a client updates `PUT /api/models/preferences` for `"ollama/alpha"` (`enabled_in_selector: false`, `default_effort: "xhigh"`) or queries a reasoning model whose upstream catalog omitted explicit effort levels
+- **THEN** `GET /api/models/preferences` and `GET /api/models` return the persisted visibility/effort fields and expose full `off`..`max` reasoning options without clamping `xhigh`/`max`

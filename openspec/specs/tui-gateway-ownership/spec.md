@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change tui-foundation. Update Purpose after archive.
+Defines single-gateway-per-data-directory ownership, owner-only admin IPC, live `config.apply` reload, and daemon detach behavior.
 
 ## Requirements
 

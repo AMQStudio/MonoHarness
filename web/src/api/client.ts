@@ -94,6 +94,12 @@ function normMessage(r: Raw): UiMessage {
     is_error: Boolean(t.is_error ?? t.isError),
     status: t.status ? str(t.status) : undefined,
   }));
+  const tsMs = parseTimestampMs(r.timestamp_ms);
+  const createdAt = r.created_at
+    ? str(r.created_at)
+    : tsMs !== undefined
+      ? new Date(tsMs).toISOString()
+      : undefined;
   return {
     id: str(r.id ?? crypto.randomUUID?.() ?? "msg"),
     role: r.role === "assistant" ? "assistant" : "user",
@@ -101,7 +107,16 @@ function normMessage(r: Raw): UiMessage {
     reasoning: r.reasoning ? str(r.reasoning) : undefined,
     tool_calls: toolCalls.length ? toolCalls : undefined,
     attachments: arr<Raw>(r.attachments).map((a) => normAttachment(a)),
-    created_at: r.created_at ? str(r.created_at) : undefined,
+    created_at: createdAt,
+    ...(r.started_at ? { started_at: str(r.started_at) } : {}),
+    ...(r.finished_at ? { finished_at: str(r.finished_at) } : {}),
+    ...(typeof r.duration_ms === "number" && Number.isFinite(r.duration_ms) ? { duration_ms: r.duration_ms } : {}),
+    ...(r.error ? { error: str(r.error) } : {}),
+    ...(r.error_code ? { error_code: str(r.error_code) } : {}),
+    ...(typeof r.error_upstream_status === "number" && Number.isFinite(r.error_upstream_status)
+      ? { error_upstream_status: r.error_upstream_status }
+      : {}),
+    ...(r.error_detail ? { error_detail: str(r.error_detail) } : {}),
   };
 }
 function normAttachment(r: Raw): AttachmentInfo {
@@ -303,6 +318,17 @@ function normApproval(r: Raw): Approval {
   };
 }
 
+export class ApiRequestError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = "ApiRequestError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
   const headers = new Headers(init.headers);
@@ -312,16 +338,56 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     if (csrf) headers.set("X-Mono-CSRF", csrf);
   }
   const res = await fetch(path, { ...init, headers, credentials: "same-origin" });
+  const contentType = res.headers?.get?.("content-type")?.toLowerCase() ?? "";
+  if (res.status === 204) {
+    if (!res.ok) throw new ApiRequestError(`Request failed (${res.status})`, res.status);
+    return undefined as T;
+  }
+  if (typeof res.text !== "function") {
+    if (!res.ok) {
+      let msg = `Request failed (${res.status})`;
+      let code: string | undefined;
+      try {
+        const data = (await res.json()) as Raw;
+        msg = str(data.error ?? data.message, msg);
+        if (typeof data.code === "string" && data.code) code = data.code;
+      } catch { /* keep status message */ }
+      throw new ApiRequestError(msg, res.status, code);
+    }
+    return (await res.json()) as T;
+  }
+  const rawText = await res.text();
+  const trimmed = rawText.trim();
+  const parseJsonSafe = (): unknown => {
+    if (!trimmed) return undefined;
+    try {
+      return JSON.parse(trimmed) as unknown;
+    } catch {
+      return null;
+    }
+  };
   if (!res.ok) {
     let msg = `Request failed (${res.status})`;
-    try {
-      const data = (await res.json()) as Raw;
+    let code: string | undefined;
+    const parsed = parseJsonSafe();
+    if (parsed && typeof parsed === "object") {
+      const data = parsed as Raw;
       msg = str(data.error ?? data.message, msg);
-    } catch { /* keep status message */ }
-    throw new Error(msg);
+      if (typeof data.code === "string" && data.code) code = data.code;
+    } else if (trimmed && !trimmed.startsWith("<")) {
+      msg = `${msg}: ${trimmed.slice(0, 160)}`;
+    }
+    throw new ApiRequestError(msg, res.status, code);
   }
-  if (res.status === 204) return undefined as T;
-  return (await res.json()) as T;
+  if (!trimmed) return {} as T;
+  if (!contentType.includes("json") && trimmed.startsWith("<")) {
+    throw new Error(`Unexpected non-JSON response (${res.status})`);
+  }
+  const parsed = parseJsonSafe();
+  if (parsed === null) {
+    throw new Error(`Unexpected non-JSON response (${res.status})`);
+  }
+  return parsed as T;
 }
 
 const json = (body: unknown): RequestInit => ({ headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
