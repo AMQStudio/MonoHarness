@@ -57,6 +57,24 @@ export function ArtifactSplitPane() {
   const dragRef = useRef<{ startX: number; startW: number } | null>(null);
 
   const [loading, setLoading] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
+
+  async function onLibraryDrop(e: React.DragEvent) {
+    e.preventDefault();
+    setDragActive(false);
+    for (const file of Array.from(e.dataTransfer.files)) {
+      const text = await file.text().catch(() => "");
+      if (!text) continue;
+      const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+      const kind =
+        ext === "html" || ext === "htm" ? "html"
+        : ext === "md" || ext === "markdown" ? "markdown"
+        : ext === "svg" ? "svg"
+        : ext === "txt" ? "doc"
+        : "code";
+      await createArtifactFromCode(text, kind, file.name);
+    }
+  }
   useEffect(() => {
     if (open) {
       setLoading(true);
@@ -167,7 +185,12 @@ export function ArtifactSplitPane() {
                   </Button>
                 </div>
               </div>
-              <div className="thin-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
+              <div
+                className={cn("thin-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4", dragActive && "ring-2 ring-accent")}
+                onDragOver={(e) => { e.preventDefault(); setDragActive(true); }}
+                onDragLeave={() => setDragActive(false)}
+                onDrop={(e) => void onLibraryDrop(e)}
+              >
                 {loading && artifacts.length === 0 ? (
                   <div className="space-y-2" aria-hidden="true">
                     {[0, 1, 2, 3].map((i) => (
@@ -180,6 +203,8 @@ export function ArtifactSplitPane() {
                       <li key={a.id}>
                         <button
                           type="button"
+                          draggable
+                          onDragStart={(e) => { e.dataTransfer.setData("text/plain", a.id); e.dataTransfer.effectAllowed = "move"; }}
                           onClick={() => openArtifact(a)}
                           className={cn("flex w-full items-center gap-2.5 rounded-xl border border-border bg-surface2/50 px-3 py-2.5 text-left transition-colors hover:border-borderstrong hover:bg-surface2", focusRing)}
                         >

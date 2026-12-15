@@ -6,7 +6,7 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import {
   AlertCircle, ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, ClipboardPaste, Cpu, FileText, FolderOpen,
-  Gauge, HelpCircle, Image as ImageIcon, Menu, MoreHorizontal, PanelRight, Paperclip, Plus, Puzzle, RotateCcw, Settings,
+  Gauge, HelpCircle, Image as ImageIcon, Loader2, Menu, MoreHorizontal, PanelRight, Paperclip, Plus, Puzzle, RotateCcw, Settings,
   ShieldAlert, Square, Terminal, X,
 } from "lucide-react";
 import {
@@ -332,12 +332,14 @@ function ComposerInputArea({
   openPopover,
   setOpenPopover,
   pluginsNeedAttention,
+  attachmentsUploading,
 }: {
   fileInputRef: React.RefObject<HTMLInputElement | null>;
   isStreaming: boolean;
   openPopover: null | "add" | "model";
   setOpenPopover: React.Dispatch<React.SetStateAction<null | "add" | "model">>;
   pluginsNeedAttention: boolean;
+  attachmentsUploading: boolean;
 }) {
   const plusOpen = openPopover === "add";
   const t = useT();
@@ -720,7 +722,7 @@ function ComposerInputArea({
         </ComposerPrimitive.Cancel>
       ) : (
         <ComposerPrimitive.Send asChild>
-          <Button type="submit" size="icon" aria-label={t.send} title={t.send} className="rounded-full transition-transform active:scale-90">
+          <Button type="submit" size="icon" disabled={attachmentsUploading} aria-label={t.send} title={t.send} className="rounded-full transition-transform active:scale-90">
             <ArrowUp className="size-4" />
           </Button>
         </ComposerPrimitive.Send>
@@ -737,6 +739,8 @@ export function Chat() {
   const cancelStream = useStore((s) => s.cancelStream);
   const regenerate = useStore((s) => s.regenerate);
   const createArtifactFromCode = useStore((s) => s.createArtifactFromCode);
+  const artifacts = useStore((s) => s.artifacts);
+  const openArtifactById = useStore((s) => s.openArtifactById);
   const activeSoulId = useStore((s) => s.activeSoulId);
   const souls = useStore((s) => s.souls);
   const resolvedLocale = useStore((s) => s.resolvedLocale);
@@ -1034,6 +1038,14 @@ export function Chat() {
               <ThreadPrimitive.Viewport
                 ref={viewportRef as never}
                 onScroll={onViewportScroll}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  const id = e.dataTransfer.getData("text/plain");
+                  if (id && artifacts.some((a) => a.id === id)) {
+                    e.preventDefault();
+                    void openArtifactById(id);
+                  }
+                }}
                 className="thin-scroll min-h-0 flex-1 overflow-y-auto"
               >
                 {messages.length === 0 ? (
@@ -1106,11 +1118,12 @@ export function Chat() {
                     <div className="mb-2 flex flex-wrap gap-1.5" data-testid="pending-attachments">
                       {pendingAttachments.map((a, i) => (
                         <span key={i} className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface py-0.5 pl-1 pr-2 text-xs text-fg2">
-                          {a.previewUrl ? (
+                          {a.handle && a.previewUrl ? (
                             <img src={a.previewUrl} alt="" className="size-6 rounded-full object-cover" />
                           ) : (
-                            <FileText className="size-3.5" />
+                            <FileText className="size-3.5 shrink-0" />
                           )}
+                          {a.uploading ? <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" /> : null}
                           <span className="inline-flex min-w-0 flex-col">
                             <span className="max-w-40 truncate">{a.file.name}</span>
                             {a.error ? <span className="text-err">{a.error}</span> : null}
@@ -1139,6 +1152,7 @@ export function Chat() {
                       openPopover={openPopover}
                       setOpenPopover={setOpenPopover}
                       pluginsNeedAttention={pluginsNeedAttention}
+                      attachmentsUploading={pendingAttachments.some((a) => a.uploading)}
                     />
                     <div className="flex flex-wrap items-center gap-2 px-2 pb-0.5">
                       <div className="inline-flex items-center gap-1.5 text-[11px] text-mutedfg">

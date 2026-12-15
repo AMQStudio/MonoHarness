@@ -70,6 +70,7 @@ export interface PendingAttachment {
   file: File;
   previewUrl?: string;
   handle?: string;
+  attachment?: AttachmentInfo;
   uploading?: boolean;
   error?: string;
 }
@@ -194,17 +195,58 @@ async function streamAssistantTurn(
     }));
   const startedMs = Date.now();
   let receivedError: string | null = null;
+  let receivedErrorCode = "";
+  let sawContent = false;
+  // Token pacer: coalesce bursty SSE delta/reasoning chunks into patches at
+  // most every 50ms so long answers stream smoothly instead of in bursts.
+  let bufferedText = "";
+  let bufferedReasoning = "";
+  let lastFlushMs = startedMs;
+  let flushTimer: ReturnType<typeof setTimeout> | null = null;
+  const flushText = () => {
+    if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+    if (!bufferedText && !bufferedReasoning) return;
+    const textPart = bufferedText;
+    const reasoningPart = bufferedReasoning;
+    bufferedText = "";
+    bufferedReasoning = "";
+    patchAssistant((m) => ({
+      ...(textPart ? { text: m.text + textPart } : {}),
+      ...(reasoningPart ? { reasoning: (m.reasoning ?? "") + reasoningPart } : {}),
+    }));
+  };
+  const bufferText = (kind: "text" | "reasoning", value: string) => {
+    if (kind === "text") bufferedText += value;
+    else bufferedReasoning += value;
+    const now = Date.now();
+    if (now - lastFlushMs >= 50) {
+      lastFlushMs = now;
+      flushText();
+    } else if (!flushTimer) {
+      flushTimer = setTimeout(() => {
+        flushTimer = null;
+        lastFlushMs = Date.now();
+        flushText();
+      }, Math.max(0, 50 - (now - lastFlushMs)));
+    }
+  };
   try {
     for await (const ev of api.streamChat(place, body, abortController.signal)) {
-      if (ev.type === "delta") patchAssistant((m) => ({ text: m.text + ev.text }));
-      else if (ev.type === "reasoning") patchAssistant((m) => ({ reasoning: (m.reasoning ?? "") + ev.text }));
-      else if (ev.type === "tool_call") patchAssistant((m) => ({ tool_calls: [...(m.tool_calls ?? []), ev.tool_call] }));
-      else if (ev.type === "tool_result") patchAssistant((m) => ({
-        tool_calls: (m.tool_calls ?? []).some((t) => t.id === ev.tool_call.id)
-          ? (m.tool_calls ?? []).map((t) => (t.id === ev.tool_call.id ? { ...t, ...ev.tool_call } : t))
-          : [...(m.tool_calls ?? []), ev.tool_call],
-      }));
+      if (ev.type === "delta") { sawContent = true; bufferText("text", ev.text); }
+      else if (ev.type === "reasoning") { sawContent = true; bufferText("reasoning", ev.text); }
+      else if (ev.type === "tool_call") { sawContent = true; flushText(); patchAssistant((m) => ({ tool_calls: [...(m.tool_calls ?? []), ev.tool_call] })); }
+      else if (ev.type === "tool_result") {
+        sawContent = true;
+        flushText();
+        patchAssistant((m) => ({
+          tool_calls: (m.tool_calls ?? []).some((t) => t.id === ev.tool_call.id)
+            ? (m.tool_calls ?? []).map((t) => (t.id === ev.tool_call.id ? { ...t, ...ev.tool_call } : t))
+            : [...(m.tool_calls ?? []), ev.tool_call],
+        }));
+      }
       else if (ev.type === "artifact") {
+        sawContent = true;
+        flushText();
         set((s) => ({
           artifacts: [ev.artifact, ...s.artifacts.filter((a) => a.id !== ev.artifact.id)],
           selectedArtifact: ev.artifact,
@@ -212,8 +254,10 @@ async function streamAssistantTurn(
           drawer: null,
         }));
       } else if (ev.type === "error") {
+        flushText();
         const msg = ev.message || "Chat request failed";
         receivedError = msg;
+        receivedErrorCode = [ev.code ?? "", ev.upstream_status !== undefined ? String(ev.upstream_status) : ""].join(" ");
         patchAssistant({
           error: msg,
           ...(ev.code ? { error_code: ev.code } : {}),
@@ -222,6 +266,7 @@ async function streamAssistantTurn(
         });
         get().toast("err", msg);
       } else if (ev.type === "done") {
+        flushText();
         break;
       }
     }
@@ -233,6 +278,8 @@ async function streamAssistantTurn(
       get().toast("err", msg);
     }
   } finally {
+    if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+    if (!(abortController?.signal.aborted ?? false)) flushText();
     const aborted = abortController?.signal.aborted ?? false;
     const msg = get().messages.find((m) => m.id === assistantId);
     if (!aborted && !receivedError && msg && !msg.text.trim() && !(msg.tool_calls?.length) && !msg.error) {
@@ -249,6 +296,7 @@ async function streamAssistantTurn(
     set({ isStreaming: false });
     abortController = null;
   }
+  return { sawContent, errorDetail: [receivedError ?? "", receivedErrorCode].filter(Boolean).join(" ") };
 }
 let toastCounter = 0;
 
@@ -629,8 +677,31 @@ export const useStore = create<State>((set, get) => ({
     const items: PendingAttachment[] = files.map((file) => ({
       file,
       previewUrl: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
+      uploading: true,
     }));
     set((s) => ({ pendingAttachments: [...s.pendingAttachments, ...items] }));
+    // Upload immediately on add so send never blocks on the network and a
+    // failed upload surfaces on the chip while the user is still composing.
+    for (const item of items) {
+      void api.uploadAttachment(item.file).then(
+        (info) => {
+          set((s) => ({
+            pendingAttachments: s.pendingAttachments.map((x) =>
+              x === item ? { ...x, handle: info.handle, attachment: info, uploading: false } : x,
+            ),
+          }));
+        },
+        () => {
+          const message = DICTS[get().resolvedLocale].uploadFailed;
+          set((s) => ({
+            pendingAttachments: s.pendingAttachments.map((x) =>
+              x === item ? { ...x, error: message, uploading: false } : x,
+            ),
+          }));
+          get().toast("err", message);
+        },
+      );
+    }
   },
   removePending: (index) =>
     set((s) => {
@@ -642,26 +713,22 @@ export const useStore = create<State>((set, get) => ({
   sendMessage: async (text) => {
     const trimmed = text.trim();
     if (!trimmed || get().isStreaming) return;
+    // Attachments upload on add; never send while one is still uploading,
+    // failed, or missing its handle (chips stay visible for retry/removal).
+    const pending = get().pendingAttachments;
+    if (pending.some((p) => p.uploading || p.error || !p.handle)) {
+      if (pending.some((p) => p.error)) {
+        get().toast("err", DICTS[get().resolvedLocale].uploadFailed);
+      }
+      return;
+    }
     let place = get().activePlace;
     if (!place) {
       const session = await get().createSession(get().activeSoulId ?? undefined);
       if (!session) return;
       place = session.place;
     }
-    // Upload pending attachments first.
-    const pending = get().pendingAttachments;
-    const uploaded: AttachmentInfo[] = [];
-    for (const [index, p] of pending.entries()) {
-      try { uploaded.push(await api.uploadAttachment(p.file)); }
-      catch {
-        const message = DICTS[get().resolvedLocale].uploadFailed;
-        set((s) => ({
-          pendingAttachments: s.pendingAttachments.map((x, i) => (i === index ? { ...x, error: message, uploading: false } : x)),
-        }));
-        get().toast("err", message);
-        return;
-      }
-    }
+    const uploaded = pending.flatMap((p) => (p.attachment ? [p.attachment] : []));
     set({ pendingAttachments: [] });
     const userId = `user-${Date.now()}`;
     const assistantId = `assistant-${Date.now()}`;
@@ -669,12 +736,34 @@ export const useStore = create<State>((set, get) => ({
     const assistantMsg: UiMessage = { id: assistantId, role: "assistant", text: "", reasoning: "", tool_calls: [], pending: true, started_at: new Date().toISOString() };
     set((s) => ({ messages: [...s.messages, userMsg, assistantMsg], isStreaming: true, error: null }));
 
-    await streamAssistantTurn(place, assistantId, {
+    const turnBody = {
       text: trimmed,
       attachments: uploaded.map((a) => a.handle),
       model: get().composerModel || undefined,
       effort: get().composerEffort || undefined,
-    }, set, get);
+    };
+    const turnResult = await streamAssistantTurn(place, assistantId, turnBody, set, get);
+    // Transient 401 right after (re)start: before any content arrived, one
+    // automatic retry after the runtime had a moment to finish booting.
+    // Never after content (duplicate answers) and never for delivery_refused.
+    if (
+      !turnResult.sawContent &&
+      turnResult.errorDetail.includes("401") &&
+      !turnResult.errorDetail.includes("delivery_refused")
+    ) {
+      set((s) => ({
+        messages: s.messages.map((m) =>
+          m.id === assistantId
+            ? { ...m, text: "", reasoning: "", tool_calls: [], error: undefined, error_code: undefined, error_upstream_status: undefined, error_detail: undefined, pending: true }
+            : m,
+        ),
+        isStreaming: true,
+      }));
+      const { promise: retryDelay, resolve: resolveRetryDelay } = Promise.withResolvers<void>();
+      setTimeout(resolveRetryDelay, 1500);
+      await retryDelay;
+      await streamAssistantTurn(place, assistantId, turnBody, set, get);
+    }
   },
 
   cancelStream: async () => {

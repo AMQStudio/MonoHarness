@@ -251,12 +251,12 @@ type PortalMenuState = PortalMenuTarget & { x: number; y: number };
 const MENU_W = 176;
 const MENU_H = 140;
 
-function clampMenuCoords(rawX: number, rawY: number): { x: number; y: number } {
+export function clampMenuCoords(rawX: number, rawY: number, menuW = MENU_W, menuH = MENU_H): { x: number; y: number } {
   const vw = typeof window !== "undefined" ? window.innerWidth : 1024;
   const vh = typeof window !== "undefined" ? window.innerHeight : 768;
   return {
-    x: Math.max(8, Math.min(rawX, vw - MENU_W - 8)),
-    y: Math.max(8, Math.min(rawY, vh - MENU_H - 8)),
+    x: Math.max(8, Math.min(rawX, vw - menuW - 8)),
+    y: Math.max(8, Math.min(rawY, vh - menuH - 8)),
   };
 }
 
@@ -392,6 +392,17 @@ export function Sidebar({
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("resize", onResize);
     };
+  }, [portalMenu]);
+
+  // Re-clamp with the measured menu size once rendered (confirm-delete grows
+  // taller than the estimate); converges because an in-bounds rect is a no-op.
+  useEffect(() => {
+    if (!portalMenu || !menuRef.current) return;
+    const rect = menuRef.current.getBoundingClientRect();
+    const pos = clampMenuCoords(portalMenu.x, portalMenu.y, rect.width || 224, rect.height || 160);
+    if (pos.x !== portalMenu.x || pos.y !== portalMenu.y) {
+      setPortalMenu((prev) => (prev ? { ...prev, ...pos } : prev));
+    }
   }, [portalMenu]);
 
   const orderedSouls = useMemo(
@@ -792,7 +803,7 @@ export function Sidebar({
                       onClick={() => { const id = portalMenu.soul.id; closePortalMenu(); void deleteSoul(id); }}
                     >
                       <Check className="size-3.5 shrink-0" aria-hidden="true" />
-                      <span className="truncate">{t.deleteConfirm}</span>
+                      <span className="whitespace-normal">{t.deleteConfirm}</span>
                     </button>
                   ) : (
                     <button
