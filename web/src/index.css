@@ -105,6 +105,7 @@
 @layer base {
   * { @apply border-border; }
   html, body, #root { height: 100%; }
+  h1, h2, h3 { text-wrap: balance; }
   body { @apply bg-canvas text-fg font-sans text-sm antialiased; line-height: 20px; font-optical-sizing: auto; }
   /* WCAG 2.2 AA focus visibility: every keyboard-focusable control gets a
      clear 2px ring offset (components may add richer rings on top). */
@@ -134,6 +135,33 @@
 .md pre code { @apply bg-transparent border-0 p-0 text-inherit; }
 .md hr { @apply my-4 border-border; }
 .md img { @apply rounded-lg max-w-full; }
+/* Long-form reading measure for artifact previews (chat keeps .md leading). */
+.artifact-md { line-height: 1.75; }
+
+/* Skeleton loading shimmer (surface -> surface-2 sweep, Mono tokens only). */
+@keyframes mono-skeleton-sweep {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+.mono-skeleton {
+  background: linear-gradient(90deg, var(--surface-2) 25%, var(--surface) 50%, var(--surface-2) 75%);
+  background-size: 200% 100%;
+  animation: mono-skeleton-sweep 1.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mono-skeleton { animation: none; }
+}
+
+/* Concierge tooltip bubble: .18s dropdown rise from the button side. */
+@keyframes mono-tip-in {
+  from { opacity: 0; transform: translateY(calc(-50% + 6px)); }
+  to { opacity: 1; transform: translateY(-50%); }
+}
+.concierge-tip {
+  transform: translateY(-50%);
+  transform-origin: left center;
+  animation: mono-tip-in 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
 
 .thin-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
 .thin-scroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }

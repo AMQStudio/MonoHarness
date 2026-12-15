@@ -1,6 +1,6 @@
 import { Check, ChevronDown } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
-import { cn } from "@/lib/utils";
+import { cn, focusRing } from "@/lib/utils";
 
 const PROVIDER_NAMES: Record<string, string> = {
   openai: "OpenAI",
@@ -333,7 +333,8 @@ function CustomBrandSelect({
         title={active?.sublabel ?? active?.label ?? placeholder}
         onClick={() => setOpen(!open)}
         className={cn(
-          "flex w-full items-center gap-2 border border-border bg-surface text-left text-fg outline-none transition-colors hover:border-borderstrong focus-visible:border-ring",
+          "flex w-full items-center gap-2 border border-border bg-surface text-left text-fg transition-colors hover:border-borderstrong focus-visible:border-ring",
+          focusRing,
           compact
             ? "h-6 rounded-full bg-surface2 px-2 text-[11px]"
             : "h-9 rounded-lg px-2.5 text-sm",
