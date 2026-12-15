@@ -33,6 +33,85 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 PLUGIN_SCRIPT = REPO_ROOT / "lab" / "scripts" / "container_workspace_plugin.py"
 DEFAULT_MONO_BIN = REPO_ROOT / "target" / "debug" / "monoharness"
 
+ALLOWED_ROOTS: tuple[Path, ...] = (
+    Path(os.path.realpath(REPO_ROOT)),
+    Path(os.path.realpath(Path.home())),
+    Path(os.path.realpath(tempfile.gettempdir())),
+)
+ALLOWED_BIN_ROOTS: tuple[Path, ...] = (
+    *ALLOWED_ROOTS,
+    Path(os.path.realpath("/usr/bin")),
+    Path(os.path.realpath("/usr/local/bin")),
+    Path(os.path.realpath("/bin")),
+)
+ALLOWED_DOCKER_BINS: dict[str, str] = {"docker": "docker", "podman": "podman"}
+ALLOWED_DOCKER_SUBCOMMANDS: frozenset[str] = frozenset({"build", "run", "exec", "cp", "rm"})
+ALLOWED_DOCKER_FLAGS: frozenset[str] = frozenset({"-t", "-d", "--rm", "-v", "-p", "-f"})
+ALLOWED_MONO_BIN_NAMES: frozenset[str] = frozenset({"monoharness"})
+
+_SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_SAFE_VALUE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$")
+_SHELL_META_RE = re.compile(r"[;&|`$<>()\n\r\x00]")
+
+
+def _resolve_safe_path(
+    raw_path: Path,
+    *,
+    label: str,
+    allowed_roots: tuple[Path, ...] = ALLOWED_ROOTS,
+) -> Path:
+    raw_str = str(raw_path)
+    if not raw_str or raw_str.startswith("-") or _SHELL_META_RE.search(raw_str):
+        raise ValueError(f"invalid {label} path: {raw_path!r}")
+    resolved = Path(os.path.realpath(raw_str))
+    if not any(resolved.is_relative_to(root) for root in allowed_roots):
+        raise ValueError(f"{label} path escapes allowed directories: {resolved}")
+    return resolved
+
+
+def _validate_safe_segment(value: str, *, label: str) -> str:
+    if not _SAFE_SEGMENT_RE.fullmatch(value):
+        raise ValueError(f"unsafe {label}: {value!r}")
+    return value
+
+
+def _validate_safe_arg(arg: str, *, allow_flag: bool = False) -> str:
+    if not isinstance(arg, str) or not arg or _SHELL_META_RE.search(arg):
+        raise ValueError(f"unsafe command argument: {arg!r}")
+    if arg.startswith("-"):
+        if not allow_flag or arg not in ALLOWED_DOCKER_FLAGS:
+            raise ValueError(f"disallowed flag argument: {arg!r}")
+    return arg
+
+
+def _resolve_docker_bin(raw_bin: str) -> str:
+    cleaned = raw_bin.strip()
+    if not cleaned or cleaned.startswith("-") or _SHELL_META_RE.search(cleaned):
+        raise ValueError(f"invalid container binary: {raw_bin!r}")
+    name = Path(cleaned).name
+    canonical_name = ALLOWED_DOCKER_BINS.get(name)
+    if canonical_name is None:
+        raise ValueError(f"unsupported container binary {name!r}; allowed: {sorted(ALLOWED_DOCKER_BINS)}")
+    if "/" in cleaned or "\\" in cleaned:
+        resolved = _resolve_safe_path(Path(cleaned), label="docker_bin", allowed_roots=ALLOWED_BIN_ROOTS)
+        if not (resolved.is_file() and os.access(resolved, os.X_OK)):
+            raise ValueError(f"container binary is not executable: {resolved}")
+        return str(resolved)
+    located = shutil.which(canonical_name)
+    if not located:
+        raise ValueError(f"container binary not found in PATH: {canonical_name}")
+    resolved_located = _resolve_safe_path(Path(located), label="docker_bin", allowed_roots=ALLOWED_BIN_ROOTS)
+    return str(resolved_located)
+
+
+def _resolve_mono_bin(raw_bin: Path) -> Path:
+    resolved = _resolve_safe_path(raw_bin, label="mono_bin", allowed_roots=ALLOWED_BIN_ROOTS)
+    if resolved.name not in ALLOWED_MONO_BIN_NAMES:
+        raise ValueError(f"unsupported mono binary name: {resolved.name!r}")
+    if not (resolved.is_file() and os.access(resolved, os.X_OK)):
+        raise ValueError(f"mono binary is not executable: {resolved}")
+    return resolved
+
 
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -41,12 +120,20 @@ def _free_port() -> int:
 
 
 def _run(cmd: list[str], *, check: bool = True, timeout: int = 300) -> subprocess.CompletedProcess[str]:
+    if len(cmd) < 2:
+        raise ValueError(f"invalid command: {cmd!r}")
+    exe = _resolve_docker_bin(cmd[0])
+    subcmd = cmd[1]
+    if subcmd not in ALLOWED_DOCKER_SUBCOMMANDS:
+        raise ValueError(f"unsupported container subcommand: {subcmd!r}")
+    safe_cmd = [exe, subcmd, *(_validate_safe_arg(arg, allow_flag=True) for arg in cmd[2:])]
     return subprocess.run(
-        cmd,
+        safe_cmd,
         capture_output=True,
         text=True,
         timeout=timeout,
         check=check,
+        shell=False,
     )
 
 
@@ -150,6 +237,10 @@ def _write_mono_config(
     approval_mode: str,
 ) -> None:
     _ = (api_key_env, approval_mode)
+    if not _SAFE_VALUE_RE.fullmatch(model):
+        raise ValueError(f"invalid model identifier: {model!r}")
+    safe_cid = _validate_safe_segment(container_id, label="container_id")
+    safe_docker = _resolve_docker_bin(docker_bin)
     cfg = f"""version = 1
 data_dir = "{state_dir}"
 
@@ -174,20 +265,39 @@ enabled = true
 kind = "adapter"
 transport = "stdio"
 command = "{sys.executable}"
-args = ["{PLUGIN_SCRIPT}", "--container", "{container_id}", "--docker-bin", "{docker_bin}", "--workdir", "/root", "--place-id", "workspace:container"]
+args = ["{PLUGIN_SCRIPT}", "--container", "{safe_cid}", "--docker-bin", "{safe_docker}", "--workdir", "/root", "--place-id", "workspace:container"]
 """
     cfg_path.write_text(cfg, encoding="utf-8")
 
 
 def _start_mono_web(mono_bin: Path, cfg_path: Path, port: int, log_path: Path) -> tuple[subprocess.Popen[str], str]:
+    resolved_bin = _resolve_mono_bin(mono_bin)
+    resolved_cfg = _resolve_safe_path(cfg_path, label="cfg_path")
+    resolved_log = _resolve_safe_path(log_path, label="log_path")
+    port_num = int(port)
+    if not (1 <= port_num <= 65535):
+        raise ValueError(f"invalid port: {port}")
+    cmd = [
+        str(resolved_bin),
+        "--config",
+        str(resolved_cfg),
+        "web",
+        "--no-open",
+        "--port",
+        str(port_num),
+    ]
+    if any(_SHELL_META_RE.search(part) for part in cmd):
+        raise ValueError("unsafe character in monoharness command")
+
     env = os.environ.copy()
-    log_file = log_path.open("w", encoding="utf-8")
+    log_file = resolved_log.open("w", encoding="utf-8")
     proc = subprocess.Popen(
-        [str(mono_bin), "--config", str(cfg_path), "web", "--no-open", "--port", str(port)],
+        cmd,
         stdout=subprocess.PIPE,
         stderr=log_file,
         text=True,
         env=env,
+        shell=False,
     )
     boot_url = ""
     deadline = time.time() + 30.0
@@ -258,30 +368,35 @@ def run_single_task(
     max_turns: int,
 ) -> dict[str, Any]:
     t0 = time.time()
-    tag = f"harbor-{dataset}-{instance_id}".lower().replace("_", "-")
-    task_out = out_dir / instance_id
+    safe_instance = _validate_safe_segment(instance_id, label="instance_id")
+    safe_family = _validate_safe_segment(family, label="family")
+    tag = _validate_safe_segment(f"harbor-{dataset}-{safe_instance}".lower().replace("_", "-"), label="image_tag")
+    task_out = _resolve_safe_path(out_dir / safe_instance, label="task_out", allowed_roots=(out_dir,))
     logs_dir = task_out / "verifier_logs"
     state_dir = task_out / "mono_state"
     logs_dir.mkdir(parents=True, exist_ok=True)
     state_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"[{instance_id}] Building Harbor image {tag}...", flush=True)
+    print(f"[{safe_instance}] Building Harbor image {tag}...", flush=True)
     _build_harbor_image(docker_bin, task_dir, tag, skills_dir=None)
 
-    cid = _run(
-        [
-            docker_bin,
-            "run",
-            "-d",
-            "--rm",
-            "-v",
-            f"{logs_dir.resolve()}:/logs/verifier:Z",
-            tag,
-            "sleep",
-            "infinity",
-        ]
-    ).stdout.strip()
-    print(f"[{instance_id}] Started container {cid[:12]}", flush=True)
+    cid = _validate_safe_segment(
+        _run(
+            [
+                docker_bin,
+                "run",
+                "-d",
+                "--rm",
+                "-v",
+                f"{logs_dir.resolve()}:/logs/verifier:Z",
+                tag,
+                "sleep",
+                "infinity",
+            ]
+        ).stdout.strip(),
+        label="container_id",
+    )
+    print(f"[{safe_instance}] Started container {cid[:12]}", flush=True)
 
     mono_proc: subprocess.Popen[str] | None = None
     try:
@@ -339,13 +454,13 @@ def run_single_task(
             if status == 200 and '"ok":true' in body and turn == 0:
                 break
 
-        print(f"[{instance_id}] Agent finished; running official /tests/test.sh verifier...", flush=True)
+        print(f"[{safe_instance}] Agent finished; running official /tests/test.sh verifier...", flush=True)
         passed, verifier = _run_verifier(docker_bin, cid, task_dir, logs_dir)
         elapsed_s = round(time.time() - t0, 2)
         result = {
             "dataset": dataset,
-            "family": family,
-            "item_id": instance_id,
+            "family": safe_family,
+            "item_id": safe_instance,
             "passed": passed,
             "reward": verifier["reward"],
             "elapsed_s": elapsed_s,
@@ -356,7 +471,7 @@ def run_single_task(
         }
         (task_out / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
         print(
-            f"[{instance_id}] DONE: passed={passed} reward={verifier['reward']} ({elapsed_s}s)",
+            f"[{safe_instance}] DONE: passed={passed} reward={verifier['reward']} ({elapsed_s}s)",
             flush=True,
         )
         return result
@@ -385,27 +500,33 @@ def main() -> int:
     ap.add_argument("--out-dir", type=Path, required=True)
     args = ap.parse_args()
 
-    dataset_dir = args.dataset_dir or (REPO_ROOT / "lab" / "datasets" / args.dataset)
+    dataset_dir_raw = args.dataset_dir if args.dataset_dir is not None else (REPO_ROOT / "lab" / "datasets" / args.dataset)
+    dataset_dir = _resolve_safe_path(dataset_dir_raw, label="dataset_dir")
+    mono_bin = _resolve_mono_bin(args.mono_bin)
+    docker_bin = _resolve_docker_bin(args.docker_bin)
+    out_dir = _resolve_safe_path(args.out_dir, label="out_dir")
+
     tasks = _discover_tasks(args.dataset, dataset_dir, args.task)[: args.max_tasks]
     if not tasks:
         print(f"No Harbor tasks matched in {dataset_dir} (filter={args.task})", file=sys.stderr)
         return 1
 
-    args.out_dir.mkdir(parents=True, exist_ok=True)
-    outcomes_path = args.out_dir / "outcomes.jsonl"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    outcomes_path = out_dir / "outcomes.jsonl"
     results = []
     for family, instance_id, task_dir in tasks:
+        safe_task_dir = _resolve_safe_path(task_dir, label="task_dir", allowed_roots=(dataset_dir,))
         res = run_single_task(
             dataset=args.dataset,
             family=family,
             instance_id=instance_id,
-            task_dir=task_dir,
-            mono_bin=args.mono_bin,
-            docker_bin=args.docker_bin,
+            task_dir=safe_task_dir,
+            mono_bin=mono_bin,
+            docker_bin=docker_bin,
             model=args.model,
             api_key_env=args.api_key_env,
             approval_mode=args.approval_mode,
-            out_dir=args.out_dir,
+            out_dir=out_dir,
             max_turns=args.max_turns,
         )
         results.append(res)
@@ -431,7 +552,7 @@ def main() -> int:
         "pass_rate": passed_n / len(results),
         "results": [{k: r[k] for k in ("family", "item_id", "passed", "reward", "elapsed_s")} for r in results],
     }
-    (args.out_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    (out_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(json.dumps(summary, indent=2))
     return 0
 

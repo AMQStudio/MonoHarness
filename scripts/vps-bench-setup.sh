@@ -28,7 +28,7 @@ fi
 
 echo "=== [2/6] Install uv (userspace Python package manager) ==="
 if ! command -v uv >/dev/null 2>&1; then
-  curl -LsSf https://astral.sh/uv/install.sh | sh
+  curl --proto '=https' --tlsv1.2 -LsSf https://astral.sh/uv/install.sh | sh
 fi
 uv --version
 
@@ -41,7 +41,7 @@ if [[ ! -x "$HOME/.local/node24/bin/node" ]] || [[ "$("$HOME/.local/node24/bin/n
     *) echo "Unsupported arch: $ARCH" >&2; exit 1 ;;
   esac
   TMP_TAR="$(mktemp -t node24.XXXXXX.tar.xz)"
-  curl -fLsS "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz" -o "$TMP_TAR"
+  curl --proto '=https' --tlsv1.2 -fLsS "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz" -o "$TMP_TAR"
   rm -rf "$HOME/.local/node24"
   mkdir -p "$HOME/.local/node24"
   tar -xJf "$TMP_TAR" -C "$HOME/.local/node24" --strip-components=1
@@ -69,7 +69,7 @@ else
 fi
 
 echo "=== [5/6] Sync lab/adapters Python venv ==="
-(cd "$REPO_DIR/lab/adapters" && uv sync)
+(cd "$REPO_DIR/lab/adapters" && uv sync --no-build)
 
 echo "=== [6/6] Install Hermes Agent ${HERMES_TAG} (isolated editable venv) ==="
 HERMES_DIR="$HOME/.local/share/hermes-agent"

@@ -221,7 +221,7 @@ def _send(obj: dict[str, Any]) -> None:
     sys.stdout.flush()
 
 
-def main() -> int:
+def main() -> None:
     global BODY_ID, CONTAINER_ID, DOCKER_BIN, DEFAULT_WORKDIR, PLACE_ID
     ap = argparse.ArgumentParser(description="Waist-2 container workspace plugin")
     ap.add_argument("--body-id", default=BODY_ID)
@@ -272,7 +272,7 @@ def main() -> int:
         elif method == "body/shutdown":
             if req_id is not None:
                 _send({"jsonrpc": "2.0", "id": req_id, "result": {}})
-            return 0
+            break
         elif method == "action/execute":
             action_id = params.get("action_id", "act-0")
             cap_id = params.get("capability_id", "")
@@ -305,8 +305,7 @@ def main() -> int:
                     "error": {"code": -32601, "message": f"method not found: {method}"},
                 }
             )
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()
