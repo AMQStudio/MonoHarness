@@ -658,6 +658,21 @@ impl SoulRecord {
             .unwrap_or(Value::Null)
     }
 
+    fn summary_config(&self) -> Value {
+        let mut out = serde_json::Map::new();
+        for section in ["soul", "model"] {
+            if let Some(val) = self.config_redacted.get(section) {
+                out.insert(section.to_owned(), val.clone());
+            }
+        }
+        if !out.contains_key("soul")
+            && let Some(instr) = self.instructions()
+        {
+            out.insert("soul".to_owned(), json!({ "instructions": instr }));
+        }
+        Value::Object(out)
+    }
+
     pub fn summary(&self) -> Value {
         json!({
             "soul_id": self.soul_id,
@@ -670,6 +685,7 @@ impl SoulRecord {
             "epoch": self.epoch,
             "created_by": self.created_by,
             "has_instructions": self.instructions().is_some_and(|s| !s.is_empty()),
+            "config": self.summary_config(),
         })
     }
     /// Free-text `soul.instructions` (nested wins over top-level alias); `None` when unset.

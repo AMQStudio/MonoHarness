@@ -278,9 +278,83 @@ impl GatewayOwner {
             .is_some_and(|r| r.state == "registered" || r.state == "active")
     }
 
+    fn default_soul_config_merged(&self, rec_cfg: Option<&Value>) -> Value {
+        let cfg = self.config_snapshot();
+        let mut out = serde_json::Map::new();
+        let mut soul_map = serde_json::Map::new();
+        if !cfg.soul.timezone.trim().is_empty() {
+            soul_map.insert("timezone".to_owned(), json!(cfg.soul.timezone));
+        }
+        if !cfg.soul.language.trim().is_empty() {
+            soul_map.insert("language".to_owned(), json!(cfg.soul.language));
+        }
+        if !cfg.soul.name.trim().is_empty() {
+            soul_map.insert("name".to_owned(), json!(cfg.soul.name));
+        }
+        if let Some(src_soul) = rec_cfg.and_then(|c| c.get("soul")).and_then(Value::as_object) {
+            for (k, v) in src_soul {
+                soul_map.insert(k.clone(), v.clone());
+            }
+        } else if let Some(instr) = rec_cfg.and_then(|c| c.get("instructions")) {
+            soul_map.insert("instructions".to_owned(), instr.clone());
+        }
+        if !soul_map.is_empty() {
+            out.insert("soul".to_owned(), Value::Object(soul_map));
+        }
+
+        let mut model_map = serde_json::Map::new();
+        if !cfg.model.model.trim().is_empty() {
+            model_map.insert("model".to_owned(), json!(cfg.model.model));
+        }
+        if let Some(effort) = cfg.model.reasoning_effort {
+            model_map.insert("reasoning_effort".to_owned(), json!(effort.as_str()));
+        }
+        if let Some(src_model) = rec_cfg
+            .and_then(|c| c.get("model"))
+            .and_then(Value::as_object)
+        {
+            for (k, v) in src_model {
+                model_map.insert(k.clone(), v.clone());
+            }
+        }
+        if !model_map.is_empty() {
+            out.insert("model".to_owned(), Value::Object(model_map));
+        }
+
+        if let Some(rec_obj) = rec_cfg.and_then(Value::as_object) {
+            for (k, v) in rec_obj {
+                if k != "soul" && k != "model" && k != "instructions" {
+                    out.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        Value::Object(out)
+    }
+
     pub fn config_get_soul(&self, params: &Value) -> Result<Value, AdminError> {
         match params.get("soul_id").and_then(Value::as_str) {
-            None | Some(crate::souls::DEFAULT_SOUL_ID) => self.config_get(),
+            None | Some(crate::souls::DEFAULT_SOUL_ID) => {
+                let rec = {
+                    let reg = self.souls.lock_unpoisoned("souls registry lock");
+                    reg.ensure_healthy()?;
+                    reg.soul_record(crate::souls::DEFAULT_SOUL_ID)
+                };
+                let mut base = self.config_get()?;
+                if let Some(obj) = base.as_object_mut() {
+                    obj.insert(
+                        "soul_id".to_owned(),
+                        Value::String(crate::souls::DEFAULT_SOUL_ID.to_owned()),
+                    );
+                    if let Some(ref r) = rec {
+                        obj.insert("epoch".to_owned(), json!(r.epoch));
+                    }
+                    obj.insert(
+                        "soul_config".to_owned(),
+                        self.default_soul_config_merged(rec.as_ref().map(|r| &r.config_redacted)),
+                    );
+                }
+                Ok(base)
+            }
             Some(sid) => {
                 let rec = {
                     let reg = self.souls.lock_unpoisoned("souls registry lock");
@@ -390,9 +464,24 @@ impl GatewayOwner {
     }
 
     pub fn souls_list(&self) -> Result<Value, AdminError> {
-        self.souls
+        let mut out = self
+            .souls
             .lock_unpoisoned("souls registry lock")
-            .list_value()
+            .list_value()?;
+        if let Some(arr) = out.get_mut("souls").and_then(Value::as_array_mut) {
+            for item in arr {
+                if let Some(obj) = item.as_object_mut()
+                    && obj.get("is_default").and_then(Value::as_bool) == Some(true)
+                {
+                    let existing = obj.get("config").cloned();
+                    obj.insert(
+                        "config".to_owned(),
+                        self.default_soul_config_merged(existing.as_ref()),
+                    );
+                }
+            }
+        }
+        Ok(out)
     }
 
     pub fn souls_get(&self, params: &Value) -> Result<Value, AdminError> {
@@ -2426,7 +2515,10 @@ impl GatewayOwner {
             ..ReloadReport::default()
         };
 
-        if old.model != new_cfg.model || secrets_changed {
+        if (old.model != new_cfg.model || secrets_changed)
+            && !(new_cfg.model.provider == crate::config::ModelProviderKind::OpenAiCompatible
+                && new_cfg.model.catalog_provider.is_none())
+        {
             report.provider = true;
             if new_cfg.model.provider != crate::config::ModelProviderKind::Scripted {
                 // Scripted providers are injected by the embedder and cannot be rebuilt
