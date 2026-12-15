@@ -27,13 +27,14 @@ refactors.
 
 ## Code Intelligence Policy
 
-- Prefer Serena (LSP) for semantic navigation, symbol lookup, references, and dependency analysis.
-- Prefer ast-grep (AST) for structural searches, code pattern detection, and structural refactoring.
-- Use DebugMCP (DAP) for runtime bugs, crashes, hangs, and state inspection when applicable.
+- Prefer local CLI tools over redundant MCP servers (works identically across main agents, subagents, and swarm workers):
+  - **`ast-grep` / `sg` CLI** for structural AST searches, code pattern detection, and structural refactoring.
+  - **`rust-analyzer` CLI** and **`tsc` / `vitest`** for semantic symbol lookup, type checking, diagnostics, and fast test verification.
+  - **`debugmcp` CLI** (DAP) for runtime bugs, crashes, hangs, and state inspection when applicable.
 - Use Context7 for up-to-date library and API documentation.
 - Use Engram to persist architectural decisions, discovered bugs, and verified findings.
 - Prefer targeted semantic and structural queries over indiscriminate file reading.
-- Fall back to grep and direct file inspection when specialized tools are unavailable or unsuitable.
+- Fall back to `rg` and direct file inspection when specialized tools are unavailable or unsuitable.
 - Validate every code modification through compilation, relevant tests, and static analysis.
 - Never claim a bug is fixed without reproducible evidence.
 
