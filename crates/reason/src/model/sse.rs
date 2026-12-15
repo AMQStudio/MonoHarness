@@ -66,19 +66,27 @@ pub(crate) struct Folded {
 }
 
 /// Folds `chat.completion.chunk` payloads into a `chat.completion` envelope.
-pub(crate) struct ChatStreamFolder<'a> {
+pub(crate) struct ChatStreamFolder<'a, 'b> {
     content: String,
     refusal: String,
     finish_reason: Option<String>,
     model: Option<String>,
     usage: Option<Value>,
     emitted: bool,
-    on_text: &'a mut dyn FnMut(&str),
+    on_text: &'a mut (dyn FnMut(&str) + 'b),
+    on_reasoning: Option<&'a mut (dyn FnMut(&str) + 'b)>,
     done: bool,
 }
 
-impl<'a> ChatStreamFolder<'a> {
-    pub(crate) fn new(on_text: &'a mut dyn FnMut(&str)) -> Self {
+impl<'a, 'b> ChatStreamFolder<'a, 'b> {
+    pub(crate) fn new(on_text: &'a mut (dyn FnMut(&str) + 'b)) -> Self {
+        Self::with_reasoning(on_text, None)
+    }
+
+    pub(crate) fn with_reasoning(
+        on_text: &'a mut (dyn FnMut(&str) + 'b),
+        on_reasoning: Option<&'a mut (dyn FnMut(&str) + 'b)>,
+    ) -> Self {
         Self {
             content: String::new(),
             refusal: String::new(),
@@ -87,6 +95,7 @@ impl<'a> ChatStreamFolder<'a> {
             usage: None,
             emitted: false,
             on_text,
+            on_reasoning,
             done: false,
         }
     }
@@ -127,6 +136,15 @@ impl<'a> ChatStreamFolder<'a> {
                 if let Some(r) = delta.get("refusal").and_then(Value::as_str) {
                     self.refusal.push_str(r);
                 }
+                if let Some(sink) = self.on_reasoning.as_deref_mut() {
+                    for field in ["reasoning", "reasoning_content"] {
+                        if let Some(t) = delta.get(field).and_then(Value::as_str)
+                            && !t.is_empty()
+                        {
+                            sink(t);
+                        }
+                    }
+                }
             }
             if let Some(f) = choice.get("finish_reason").and_then(Value::as_str) {
                 self.finish_reason = Some(f.to_owned());
@@ -158,7 +176,7 @@ impl<'a> ChatStreamFolder<'a> {
 }
 
 /// Folds Messages-API streaming events into a non-stream `message` envelope.
-pub(crate) struct MessagesStreamFolder<'a> {
+pub(crate) struct MessagesStreamFolder<'a, 'b> {
     text: String,
     model: Option<String>,
     stop_reason: Option<String>,
@@ -167,11 +185,19 @@ pub(crate) struct MessagesStreamFolder<'a> {
     cache_read: Option<u64>,
     saw_usage: bool,
     emitted: bool,
-    on_text: &'a mut dyn FnMut(&str),
+    on_text: &'a mut (dyn FnMut(&str) + 'b),
+    on_reasoning: Option<&'a mut (dyn FnMut(&str) + 'b)>,
 }
 
-impl<'a> MessagesStreamFolder<'a> {
-    pub(crate) fn new(on_text: &'a mut dyn FnMut(&str)) -> Self {
+impl<'a, 'b> MessagesStreamFolder<'a, 'b> {
+    pub(crate) fn new(on_text: &'a mut (dyn FnMut(&str) + 'b)) -> Self {
+        Self::with_reasoning(on_text, None)
+    }
+
+    pub(crate) fn with_reasoning(
+        on_text: &'a mut (dyn FnMut(&str) + 'b),
+        on_reasoning: Option<&'a mut (dyn FnMut(&str) + 'b)>,
+    ) -> Self {
         Self {
             text: String::new(),
             model: None,
@@ -182,6 +208,7 @@ impl<'a> MessagesStreamFolder<'a> {
             saw_usage: false,
             emitted: false,
             on_text,
+            on_reasoning,
         }
     }
 
@@ -207,6 +234,13 @@ impl<'a> MessagesStreamFolder<'a> {
                     self.text.push_str(t);
                     self.emitted = true;
                     (self.on_text)(t);
+                } else if v.pointer("/delta/type").and_then(Value::as_str)
+                    == Some("thinking_delta")
+                    && let Some(t) = v.pointer("/delta/thinking").and_then(Value::as_str)
+                    && !t.is_empty()
+                    && let Some(sink) = self.on_reasoning.as_deref_mut()
+                {
+                    sink(t);
                 }
             }
             Some("message_delta") => {
@@ -262,17 +296,25 @@ impl<'a> MessagesStreamFolder<'a> {
 }
 
 /// Folds `:streamGenerateContent?alt=sse` chunks into a `generateContent` response envelope.
-pub(crate) struct GenerateContentStreamFolder<'a> {
+pub(crate) struct GenerateContentStreamFolder<'a, 'b> {
     text: String,
     model_version: Option<String>,
     finish_reason: Option<String>,
     usage_metadata: Option<Value>,
     emitted: bool,
-    on_text: &'a mut dyn FnMut(&str),
+    on_text: &'a mut (dyn FnMut(&str) + 'b),
+    on_reasoning: Option<&'a mut (dyn FnMut(&str) + 'b)>,
 }
 
-impl<'a> GenerateContentStreamFolder<'a> {
-    pub(crate) fn new(on_text: &'a mut dyn FnMut(&str)) -> Self {
+impl<'a, 'b> GenerateContentStreamFolder<'a, 'b> {
+    pub(crate) fn new(on_text: &'a mut (dyn FnMut(&str) + 'b)) -> Self {
+        Self::with_reasoning(on_text, None)
+    }
+
+    pub(crate) fn with_reasoning(
+        on_text: &'a mut (dyn FnMut(&str) + 'b),
+        on_reasoning: Option<&'a mut (dyn FnMut(&str) + 'b)>,
+    ) -> Self {
         Self {
             text: String::new(),
             model_version: None,
@@ -280,6 +322,7 @@ impl<'a> GenerateContentStreamFolder<'a> {
             usage_metadata: None,
             emitted: false,
             on_text,
+            on_reasoning,
         }
     }
 
@@ -314,6 +357,12 @@ impl<'a> GenerateContentStreamFolder<'a> {
             {
                 for part in parts {
                     if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                        if let Some(t) = part.get("text").and_then(Value::as_str)
+                            && !t.is_empty()
+                            && let Some(sink) = self.on_reasoning.as_deref_mut()
+                        {
+                            sink(t);
+                        }
                         continue;
                     }
                     if let Some(t) = part.get("text").and_then(Value::as_str)
@@ -442,5 +491,60 @@ mod tests {
         assert_eq!(env["candidates"][0]["finishReason"], "STOP");
         assert_eq!(env["usageMetadata"]["totalTokenCount"], 12);
         assert_eq!(seen, "Hello");
+    }
+
+    #[test]
+    fn chat_reasoning_reaches_only_reasoning_sink() {
+        let mut seen = String::new();
+        let mut thought = String::new();
+        let mut sink = |t: &str| seen.push_str(t);
+        let mut rsink = |t: &str| thought.push_str(t);
+        let mut f = ChatStreamFolder::with_reasoning(&mut sink, Some(&mut rsink));
+        for d in [
+            r#"{"choices":[{"delta":{"reasoning":"think ","content":"He"}}]}"#,
+            r#"{"choices":[{"delta":{"reasoning_content":"more","content":"llo"},"finish_reason":"stop"}]}"#,
+        ] {
+            assert!(f.feed(d));
+        }
+        assert!(!f.feed("[DONE]"));
+        let env = f.finish().envelope;
+        assert_eq!(env["choices"][0]["message"]["content"], "Hello");
+        assert_eq!(seen, "Hello");
+        assert_eq!(thought, "think more");
+    }
+
+    #[test]
+    fn messages_thinking_delta_reaches_reasoning_sink_only() {
+        let mut seen = String::new();
+        let mut thought = String::new();
+        let mut sink = |t: &str| seen.push_str(t);
+        let mut rsink = |t: &str| thought.push_str(t);
+        let mut f = MessagesStreamFolder::with_reasoning(&mut sink, Some(&mut rsink));
+        assert!(f.feed(
+            r#"{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"deep "}}"#
+        ));
+        assert!(f.feed(
+            r#"{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi"}}"#
+        ));
+        let env = f.finish().envelope;
+        assert_eq!(env["content"][0]["text"], "Hi");
+        assert_eq!(seen, "Hi");
+        assert_eq!(thought, "deep ");
+    }
+
+    #[test]
+    fn generate_content_thought_part_reaches_reasoning_sink_only() {
+        let mut seen = String::new();
+        let mut thought = String::new();
+        let mut sink = |t: &str| seen.push_str(t);
+        let mut rsink = |t: &str| thought.push_str(t);
+        let mut f = GenerateContentStreamFolder::with_reasoning(&mut sink, Some(&mut rsink));
+        assert!(f.feed(
+            r#"{"candidates":[{"content":{"parts":[{"text":"thinking","thought":true},{"text":"He"}]}}]}"#
+        ));
+        let env = f.finish().envelope;
+        assert_eq!(env["candidates"][0]["content"]["parts"][0]["text"], "He");
+        assert_eq!(seen, "He");
+        assert_eq!(thought, "thinking");
     }
 }

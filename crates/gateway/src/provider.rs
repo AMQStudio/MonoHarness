@@ -986,6 +986,19 @@ impl ModelProvider for MeteredModelProvider {
         self.record_outcome(request, &res);
         res
     }
+
+    fn invoke_streaming_with_reasoning(
+        &self,
+        request: &monoharness_reason::ModelRequest,
+        on_delta: &mut dyn FnMut(&str),
+        on_reasoning: &mut dyn FnMut(&str),
+    ) -> Result<ModelCallSuccess, ModelCallFailure> {
+        let res = self
+            .inner
+            .invoke_streaming_with_reasoning(request, on_delta, on_reasoning);
+        self.record_outcome(request, &res);
+        res
+    }
 }
 
 /// Reason code recorded in `Input::ModelFailure` when the owner cancels an in-flight turn.
@@ -1321,6 +1334,52 @@ pub(crate) fn lookup_cached_model_context_window(
         .iter()
         .find(|m| m.id == model_id)
         .and_then(|m| m.context_length)
+}
+
+/// Whether cached discovery explicitly says `(provider_label, model_id)` supports reasoning.
+/// True only on an explicit `supports_reasoning == true` in the per-provider cache or in the
+/// models.dev effort registry; any miss or error is false (never publish raw reasoning
+/// for an unknown model).
+pub(crate) fn cached_model_supports_reasoning(
+    cache_dir: Option<&Path>,
+    provider_label: &str,
+    model_id: &str,
+) -> bool {
+    let Some(dir) = cache_dir else {
+        return false;
+    };
+    if let Some(list) = monoharness_reason::model::discovery::read_cache(dir, provider_label)
+        && let Some(info) = list.models.iter().find(|m| m.id == model_id)
+    {
+        return info.supports_reasoning == Some(true);
+    }
+    if let Some(registry) =
+        monoharness_reason::model::discovery::read_effort_registry_cache(dir)
+    {
+        if let Some(meta) =
+            monoharness_reason::model::discovery::lookup_in_registry(
+                &registry,
+                Some(provider_label),
+                model_id,
+            )
+        {
+            return meta.supports_reasoning;
+        }
+        // `lookup_in_registry` skips a provider entry that is reasoning-only with no
+        // efforts; check the exact maps directly so an explicit true is not lost.
+        let bare = model_id.trim().to_ascii_lowercase();
+        let pid = provider_label.trim().to_ascii_lowercase();
+        if let Some(meta) = registry
+            .by_provider_model
+            .get(&format!("{pid}/{bare}"))
+        {
+            return meta.supports_reasoning;
+        }
+        if let Some(meta) = registry.by_model.get(&bare) {
+            return meta.supports_reasoning;
+        }
+    }
+    false
 }
 
 fn encode_hex_bytes(bytes: &[u8]) -> String {
@@ -2187,16 +2246,23 @@ impl GatewayModelExecutor {
             }
             map.insert(request_id.as_u64(), place.clone());
         }
-        // A draft preview is only ever offered for a reasoning call triggered at the TUI's own
-        // place while a TUI listens; nothing else is allowed to stream.
+        // A draft preview is only ever offered for a reasoning call triggered at the preview
+        // hub's own place or a `web:` place while a listener is present, and only when cached
+        // discovery explicitly says this model supports reasoning; nothing else streams.
         if purpose == ModelPurpose::Reason
             && self.preview.is_active()
-            && plan
-                .place
-                .as_ref()
-                .is_some_and(|p| p.as_str() == self.preview.place())
+            && plan.place.as_ref().is_some_and(|p| {
+                p.as_str() == self.preview.place() || p.as_str().starts_with("web:")
+            })
+            && cached_model_supports_reasoning(
+                rcfg.model_cache_dir.as_deref(),
+                route.label.as_str(),
+                route.model.as_str(),
+            )
+            && let Some(place) = plan.place.as_ref()
         {
-            self.preview.mark_eligible(request_id.as_u64());
+            self.preview
+                .mark_eligible(request_id.as_u64(), place.as_str());
         }
         req
     }
@@ -2325,10 +2391,13 @@ impl GatewayModelExecutor {
         let circuit_breakers = self.circuit_breakers.clone();
         // The blocking HTTP call cannot be interrupted; on cancel/timeout it is abandoned and
         // finishes on its own thread, where losing the claim means its result is dropped.
-        let preview = (purpose == ModelPurpose::Reason
-            && self.preview.take_eligible(request_id.as_u64())
-            && self.preview.is_active())
-        .then(|| self.preview.clone());
+        let preview_place = if purpose == ModelPurpose::Reason {
+            self.preview.take_eligible(request_id.as_u64())
+        } else {
+            None
+        };
+        let preview = (preview_place.is_some() && self.preview.is_active())
+            .then(|| self.preview.clone());
         let soul_id_for_worker = soul_id.clone();
         let model_for_worker = model.clone();
         let _detached = tokio::task::spawn_blocking(move || {
@@ -2355,6 +2424,7 @@ impl GatewayModelExecutor {
                     &provider,
                     &req,
                     preview.as_ref(),
+                    preview_place.as_deref().unwrap_or(""),
                     &call_for_worker,
                     wall_start,
                     timeout_ms,
@@ -2380,6 +2450,7 @@ impl GatewayModelExecutor {
                     &circuit_breakers,
                     &req,
                     preview.as_ref(),
+                    preview_place.as_deref().unwrap_or(""),
                     &call_for_worker,
                     wall_start,
                     timeout_ms,
@@ -2694,6 +2765,7 @@ fn invoke_target_with_repair(
     provider: &Arc<dyn ModelProvider>,
     req: &monoharness_reason::ModelRequest,
     preview: Option<&crate::preview::PreviewHub>,
+    preview_place: &str,
     call_for_worker: &Arc<InFlightCall>,
     wall_start: std::time::Instant,
     timeout_ms: u64,
@@ -2704,7 +2776,12 @@ fn invoke_target_with_repair(
     let attempt1 = match preview {
         Some(hub) => {
             let id = call_for_worker.request_id.as_u64();
-            let mut extractor = crate::preview::DraftExtractor::new(hub.place());
+            let draft_place = if preview_place.is_empty() {
+                hub.place()
+            } else {
+                preview_place
+            };
+            let mut extractor = crate::preview::DraftExtractor::new(draft_place);
             let call = Arc::clone(call_for_worker);
             let mut sink = |delta: &str| {
                 // A call the owner already cancelled (or that timed out) shows nothing more.
@@ -2718,7 +2795,17 @@ fn invoke_target_with_repair(
                     });
                 }
             };
-            provider.invoke_streaming(req, &mut sink)
+            let reasoning_call = Arc::clone(call_for_worker);
+            let mut reasoning_sink = |chunk: &str| {
+                if reasoning_call.is_claimed() {
+                    return;
+                }
+                hub.publish(&crate::preview::PreviewEvent::Reasoning {
+                    request_id: id,
+                    text: chunk.to_owned(),
+                });
+            };
+            provider.invoke_streaming_with_reasoning(req, &mut sink, &mut reasoning_sink)
         }
         None => provider.invoke(req),
     };
@@ -2776,6 +2863,7 @@ fn execute_with_failover(
     circuit_breakers: &CircuitBreakerRegistry,
     req: &monoharness_reason::ModelRequest,
     preview: Option<&crate::preview::PreviewHub>,
+    preview_place: &str,
     call_for_worker: &Arc<InFlightCall>,
     wall_start: std::time::Instant,
     timeout_ms: u64,
@@ -2861,6 +2949,7 @@ fn execute_with_failover(
                 &provider,
                 &cand_req,
                 use_preview,
+                preview_place,
                 call_for_worker,
                 wall_start,
                 timeout_ms,
@@ -3074,6 +3163,50 @@ mod tests {
         let mut cfg = GatewayConfig::default();
         cfg.model.model = model.to_owned();
         ModelRoutes::single(Arc::new(ScriptedModelProvider::new()), &cfg)
+    }
+
+    #[test]
+    fn cached_model_supports_reasoning_requires_explicit_true() {
+        let dir = std::env::temp_dir().join(format!(
+            "monoharness-reasoning-gate-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp cache dir");
+        std::fs::write(
+            dir.join("openrouter.json"),
+            r#"{"models":[{"id":"meta/muse-ember-1.1:free","supports_reasoning":true},{"id":"plain/model","supports_reasoning":false},{"id":"unknown/model"}],"fetched_at_ms":1}"#,
+        )
+        .expect("write model list fixture");
+        assert!(cached_model_supports_reasoning(
+            Some(&dir),
+            "openrouter",
+            "meta/muse-ember-1.1:free"
+        ));
+        assert!(!cached_model_supports_reasoning(
+            Some(&dir),
+            "openrouter",
+            "plain/model"
+        ));
+        assert!(!cached_model_supports_reasoning(
+            Some(&dir),
+            "openrouter",
+            "unknown/model"
+        ));
+        assert!(!cached_model_supports_reasoning(
+            Some(&dir),
+            "missing-provider",
+            "meta/muse-ember-1.1:free"
+        ));
+        assert!(!cached_model_supports_reasoning(
+            None,
+            "openrouter",
+            "meta/muse-ember-1.1:free"
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -39,6 +39,18 @@ fn scripted_output(place: &str, text: &str) -> String {
     .to_string()
 }
 
+/// Preview eligibility is discovery-gated: seed a cache entry saying the scripted `mock`
+/// model supports reasoning so draft previews stream in these tests.
+fn write_reasoning_discovery_cache(data_dir: &std::path::Path) {
+    let dir = data_dir.join("cache").join("models");
+    std::fs::create_dir_all(&dir).expect("models cache dir");
+    std::fs::write(
+        dir.join("scripted.json"),
+        r#"{"models":[{"id":"mock","supports_reasoning":true}],"fetched_at_ms":1}"#,
+    )
+    .expect("models cache fixture");
+}
+
 fn percept(place: &str, text: &str, ts: u64) -> Percept {
     let mut p = Percept::minimal(
         ActorId::new("per_owner"),
@@ -69,6 +81,12 @@ async fn run_turn(subscribe: bool, trigger_place: &str) -> Run {
     let mut cfg = GatewayConfig::default();
     cfg.model.provider = ModelProviderKind::Scripted;
     cfg.model.model = "mock".to_owned();
+    let data_dir = tempfile::Builder::new()
+        .prefix("pv-run-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .expect("tempdir");
+    write_reasoning_discovery_cache(data_dir.path());
+    cfg.data_dir = Some(data_dir.path().to_path_buf());
     cfg.runtime.action_timeout_ms = 500;
     cfg.runtime.hook_timeout_ms = 500;
     cfg.runtime.model_timeout_ms = 20_000;
@@ -148,6 +166,7 @@ async fn run_turn(subscribe: bool, trigger_place: &str) -> Run {
         {
             match ev {
                 PreviewEvent::Draft { text, .. } => drafts.push(text),
+                PreviewEvent::Reasoning { .. } => {}
                 PreviewEvent::End { outcome, .. } => ends.push(outcome),
             }
         }
@@ -305,6 +324,8 @@ async fn stack(provider: Arc<ScriptedModelProvider>) -> Stack {
     let mut cfg = GatewayConfig::default();
     cfg.model.provider = ModelProviderKind::Scripted;
     cfg.model.model = "mock".to_owned();
+    write_reasoning_discovery_cache(dir.path());
+    cfg.data_dir = Some(dir.path().to_path_buf());
     cfg.runtime.model_timeout_ms = 20_000;
     cfg.runtime.burst_debounce_ms = 0;
     let rt = GatewayRuntime::start(

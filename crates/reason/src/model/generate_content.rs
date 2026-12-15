@@ -291,7 +291,7 @@ impl ModelProvider for GenerateContentModelProvider {
     }
 
     fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
-        self.invoke_inner(request, None)
+        self.invoke_inner(request, None, None)
     }
 
     fn invoke_streaming(
@@ -299,16 +299,26 @@ impl ModelProvider for GenerateContentModelProvider {
         request: &ModelRequest,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<ModelCallSuccess, ModelCallFailure> {
-        self.invoke_inner(request, Some(on_text))
+        self.invoke_inner(request, Some(on_text), None)
+    }
+
+    fn invoke_streaming_with_reasoning(
+        &self,
+        request: &ModelRequest,
+        on_text: &mut dyn FnMut(&str),
+        on_reasoning: &mut dyn FnMut(&str),
+    ) -> Result<ModelCallSuccess, ModelCallFailure> {
+        self.invoke_inner(request, Some(on_text), Some(on_reasoning))
     }
 }
 
 impl GenerateContentModelProvider {
     #[allow(clippy::too_many_lines)]
-    fn invoke_inner(
+    fn invoke_inner<'a, 'b>(
         &self,
         request: &ModelRequest,
-        mut stream: Option<&mut dyn FnMut(&str)>,
+        mut stream: Option<&'a mut (dyn FnMut(&str) + 'b)>,
+        mut reasoning: Option<&'a mut (dyn FnMut(&str) + 'b)>,
     ) -> Result<ModelCallSuccess, ModelCallFailure> {
         let start = Instant::now();
         let timeout_ms = if request.timeout_ms > 0 {
@@ -392,8 +402,17 @@ impl GenerateContentModelProvider {
                     let mut emitted_text = false;
                     let body_result: Result<String, (bool, String)> = match stream.as_deref_mut() {
                         Some(sink) if status.is_success() && is_event_stream => {
-                            let mut folder =
-                                crate::model::sse::GenerateContentStreamFolder::new(sink);
+                            let mut folder = match reasoning.as_deref_mut() {
+                                Some(rsink) => {
+                                    crate::model::sse::GenerateContentStreamFolder::with_reasoning(
+                                        sink,
+                                        Some(rsink),
+                                    )
+                                }
+                                None => {
+                                    crate::model::sse::GenerateContentStreamFolder::new(sink)
+                                }
+                            };
                             let read = crate::model::sse::read_sse(resp, |d| folder.feed(d));
                             let folded = folder.finish();
                             emitted_text = folded.emitted_text;

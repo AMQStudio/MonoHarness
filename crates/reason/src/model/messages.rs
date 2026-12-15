@@ -202,7 +202,7 @@ impl ModelProvider for MessagesModelProvider {
     }
 
     fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
-        self.invoke_inner(request, None)
+        self.invoke_inner(request, None, None)
     }
 
     fn invoke_streaming(
@@ -210,17 +210,27 @@ impl ModelProvider for MessagesModelProvider {
         request: &ModelRequest,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<ModelCallSuccess, ModelCallFailure> {
-        self.invoke_inner(request, Some(on_text))
+        self.invoke_inner(request, Some(on_text), None)
+    }
+
+    fn invoke_streaming_with_reasoning(
+        &self,
+        request: &ModelRequest,
+        on_text: &mut dyn FnMut(&str),
+        on_reasoning: &mut dyn FnMut(&str),
+    ) -> Result<ModelCallSuccess, ModelCallFailure> {
+        self.invoke_inner(request, Some(on_text), Some(on_reasoning))
     }
 }
 
 impl MessagesModelProvider {
     /// Shared body of `invoke` and `invoke_streaming` (see the openai dialect): with a sink the
     /// request asks for streaming events, which are folded back into the blocking envelope.
-    fn invoke_inner(
+    fn invoke_inner<'a, 'b>(
         &self,
         request: &ModelRequest,
-        stream: Option<&mut dyn FnMut(&str)>,
+        mut stream: Option<&'a mut (dyn FnMut(&str) + 'b)>,
+        mut reasoning: Option<&'a mut (dyn FnMut(&str) + 'b)>,
     ) -> Result<ModelCallSuccess, ModelCallFailure> {
         let start = Instant::now();
         let timeout_ms = if request.timeout_ms > 0 {
@@ -268,9 +278,15 @@ impl MessagesModelProvider {
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
-        let body = match stream {
+        let body = match stream.as_deref_mut() {
             Some(sink) if status.is_success() && is_event_stream => {
-                let mut folder = crate::model::sse::MessagesStreamFolder::new(sink);
+                let mut folder = match reasoning.as_deref_mut() {
+                    Some(rsink) => crate::model::sse::MessagesStreamFolder::with_reasoning(
+                        sink,
+                        Some(rsink),
+                    ),
+                    None => crate::model::sse::MessagesStreamFolder::new(sink),
+                };
                 let read = crate::model::sse::read_sse(resp, |d| folder.feed(d));
                 let folded = folder.finish();
                 read.map_err(|err| {

@@ -342,6 +342,21 @@ pub trait ModelProvider: Send + Sync {
         let _ = on_text;
         self.invoke(request)
     }
+
+    /// Like [`ModelProvider::invoke_streaming`], plus a sink for provider reasoning deltas
+    /// (provider `reasoning` / thinking chunks, forwarded verbatim). The default ignores
+    /// `on_reasoning` and delegates to `invoke_streaming`; only dialects that surface
+    /// reasoning chunks override it. Reasoning is an observer-only side channel: it never
+    /// enters the returned envelope.
+    fn invoke_streaming_with_reasoning(
+        &self,
+        request: &ModelRequest,
+        on_text: &mut dyn FnMut(&str),
+        on_reasoning: &mut dyn FnMut(&str),
+    ) -> Result<ModelCallSuccess, ModelCallFailure> {
+        let _ = on_reasoning;
+        self.invoke_streaming(request, on_text)
+    }
 }
 
 /// Maps a non-success HTTP status code to a [`ProviderFailureClass`] (shared by HTTP dialects).

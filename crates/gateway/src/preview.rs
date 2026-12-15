@@ -15,7 +15,7 @@
 use crate::sync_util::{
     BoundedSendOutcome, DEFAULT_BOUNDED_QUEUE_CAP, UnpoisonedMutexExt, try_send_bounded,
 };
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -375,6 +375,9 @@ pub enum PreviewEnd {
 pub enum PreviewEvent {
     /// The full draft text so far for `request_id`.
     Draft { request_id: u64, text: String },
+    /// One provider reasoning chunk for `request_id`. Provider reasoning deltas only —
+    /// never `think` acts from structured output (those are never previewed).
+    Reasoning { request_id: u64, text: String },
     /// The streamed call for `request_id` is over.
     End {
         request_id: u64,
@@ -386,7 +389,7 @@ struct HubInner {
     place: String,
     next: AtomicU64,
     subs: Mutex<Vec<(u64, mpsc::Sender<PreviewEvent>)>>,
-    eligible: Mutex<HashSet<u64>>,
+    eligible: Mutex<HashMap<u64, String>>,
 }
 
 /// Subscriptions and eligibility of draft previews (cheap to clone, shared).
@@ -446,7 +449,7 @@ impl PreviewHub {
                 place: place.to_owned(),
                 next: AtomicU64::new(1),
                 subs: Mutex::new(Vec::new()),
-                eligible: Mutex::new(HashSet::new()),
+                eligible: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -493,18 +496,19 @@ impl PreviewHub {
             .retain(|(sid, _)| *sid != id);
     }
 
-    /// Marks a model request as allowed to stream (called when it is prepared for the TUI place).
-    pub fn mark_eligible(&self, request_id: u64) {
-        let mut set = self.inner.eligible.lock_unpoisoned("preview eligible lock");
-        if set.len() > 256 {
-            set.clear();
+    /// Marks a model request as allowed to stream at `place` (called when it is prepared
+    /// for the preview hub place or a `web:` place).
+    pub fn mark_eligible(&self, request_id: u64, place: &str) {
+        let mut map = self.inner.eligible.lock_unpoisoned("preview eligible lock");
+        if map.len() > 256 {
+            map.clear();
         }
-        set.insert(request_id);
+        map.insert(request_id, place.to_owned());
     }
 
-    /// Consumes the eligibility of `request_id`.
+    /// Consumes the eligibility of `request_id`, returning its stored place.
     #[must_use]
-    pub fn take_eligible(&self, request_id: u64) -> bool {
+    pub fn take_eligible(&self, request_id: u64) -> Option<String> {
         self.inner
             .eligible
             .lock_unpoisoned("preview eligible lock")
@@ -643,9 +647,23 @@ mod tests {
                 text: "x".into()
             })
         );
-        hub.mark_eligible(5);
-        assert!(hub.take_eligible(5));
-        assert!(!hub.take_eligible(5));
+        hub.mark_eligible(5, PLACE);
+        assert_eq!(hub.take_eligible(5).as_deref(), Some(PLACE));
+        assert_eq!(hub.take_eligible(5), None);
+        hub.publish(&PreviewEvent::Reasoning {
+            request_id: 2,
+            text: "deep".into(),
+        });
+        let got_reasoning = tokio::time::timeout(std::time::Duration::from_secs(10), sub.recv())
+            .await
+            .expect("no hang");
+        assert_eq!(
+            got_reasoning,
+            Some(PreviewEvent::Reasoning {
+                request_id: 2,
+                text: "deep".into()
+            })
+        );
         drop(sub);
         assert!(!hub.is_active());
     }
