@@ -17,6 +17,7 @@ export const id: Dictionary = {
   auto: "Otomatis",
   collapseSidebar: "Ciutkan sidebar",
   expandSidebar: "Bentangkan sidebar",
+  resizeSidebar: "Ubah ukuran sidebar",
   rename: "Ganti nama",
   delete: "Hapus",
   cancel: "Batal",

@@ -85,6 +85,7 @@ interface State {
   localeSetting: LocaleSetting;
   resolvedLocale: "en" | "id";
   sidebarCollapsed: boolean;
+  sidebarWidth: number;
   mobileSidebarOpen: boolean;
   status: StatusResponse | null;
   needsSetup: boolean | null;
@@ -129,6 +130,7 @@ interface State {
   setTheme: (t: ThemeSetting) => void;
   setLocale: (l: LocaleSetting) => void;
   toggleSidebar: () => void;
+  setSidebarWidth: (width: number) => void;
   setMobileSidebarOpen: (open: boolean) => void;
   loadSoulsAndSessions: () => Promise<void>;
   selectSoul: (soulId: string) => Promise<void>;
@@ -264,6 +266,28 @@ function storedLocale(): LocaleSetting {
   return "auto";
 }
 
+// Sidebar width bounds/default are literals here (288 mirrors GOLDEN.sidebarWidthPx in
+// kit/tokens.ts): the kit imports this store, so importing tokens back would cycle.
+const SIDEBAR_MIN_WIDTH = 220;
+const SIDEBAR_MAX_WIDTH = 420;
+const SIDEBAR_DEFAULT_WIDTH = 288;
+
+function storedSidebarWidth(): number {
+  try {
+    const v = Number.parseInt(localStorage.getItem("mono_sidebar_width") ?? "", 10);
+    if (Number.isFinite(v)) return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, v));
+  } catch { /* noop */ }
+  return SIDEBAR_DEFAULT_WIDTH;
+}
+
+function storedSidebarCollapsed(): boolean {
+  try {
+    return localStorage.getItem("mono_sidebar_collapsed") === "1";
+  } catch {
+    return false;
+  }
+}
+
 function isSetupSkipped(): boolean {
   try {
     return localStorage.getItem("mono_setup_skipped") === "1";
@@ -284,7 +308,8 @@ export const useStore = create<State>((set, get) => ({
   theme: storedTheme(),
   localeSetting: storedLocale(),
   resolvedLocale: detectLocale(storedLocale()),
-  sidebarCollapsed: false,
+  sidebarCollapsed: storedSidebarCollapsed(),
+  sidebarWidth: storedSidebarWidth(),
   mobileSidebarOpen: false,
   status: null,
   needsSetup: null,
@@ -339,7 +364,16 @@ export const useStore = create<State>((set, get) => ({
     try { localStorage.setItem("mono_locale", localeSetting); } catch { /* noop */ }
     set({ localeSetting, resolvedLocale: detectLocale(localeSetting) });
   },
-  toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
+  toggleSidebar: () => set((s) => {
+    const next = !s.sidebarCollapsed;
+    try { localStorage.setItem("mono_sidebar_collapsed", next ? "1" : "0"); } catch { /* noop */ }
+    return { sidebarCollapsed: next };
+  }),
+  setSidebarWidth: (width) => {
+    const clamped = Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, width));
+    try { localStorage.setItem("mono_sidebar_width", String(clamped)); } catch { /* noop */ }
+    set({ sidebarWidth: clamped });
+  },
   setMobileSidebarOpen: (open) => set({ mobileSidebarOpen: open }),
   setNeedsSetup: (v) => set({ needsSetup: v }),
 
