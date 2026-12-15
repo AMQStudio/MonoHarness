@@ -282,15 +282,25 @@ describe("Wave 3-5 WebUI features", () => {
 
   it("#12, #22, #31, #32: TimezonePicker searches, shows live time, auto-detects, and cleans branding", async () => {
     const onChange = vi.fn();
-    const { unmount } = wrap(<TimezonePicker value="UTC" onChange={onChange} autoDetect />);
-    expect(onChange).toHaveBeenCalled();
-    fireEvent.click(screen.getByTestId("timezone-picker-trigger"));
-    const search = await screen.findByTestId("timezone-search");
-    fireEvent.change(search, { target: { value: "Jakarta" } });
-    expect(screen.getByText("Asia/Jakarta")).toBeInTheDocument();
-    fireEvent.click(screen.getByText("Asia/Jakarta"));
-    expect(onChange).toHaveBeenCalledWith("Asia/Jakarta");
-    unmount();
+    const realResolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions;
+    const tzSpy = vi
+      .spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions")
+      .mockImplementation(function (this: Intl.DateTimeFormat) {
+        return { ...realResolvedOptions.call(this), timeZone: "Asia/Jakarta" };
+      });
+    try {
+      const { unmount } = wrap(<TimezonePicker value="UTC" onChange={onChange} autoDetect />);
+      expect(onChange).toHaveBeenCalledWith("Asia/Jakarta");
+      fireEvent.click(screen.getByTestId("timezone-picker-trigger"));
+      const search = await screen.findByTestId("timezone-search");
+      fireEvent.change(search, { target: { value: "Jakarta" } });
+      expect(screen.getByText("Asia/Jakarta")).toBeInTheDocument();
+      fireEvent.click(screen.getByText("Asia/Jakarta"));
+      expect(onChange).toHaveBeenCalledWith("Asia/Jakarta");
+      unmount();
+    } finally {
+      tzSpy.mockRestore();
+    }
 
     // Mounted in NewBotModal & AppearanceTab
     const { unmount: unmountBot } = wrap(<NewBotModal open onClose={() => undefined} />);

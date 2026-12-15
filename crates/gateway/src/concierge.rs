@@ -438,6 +438,124 @@ fn parse_optional_json_object(payload: &[u8]) -> Result<Map<String, Value>, Stri
     }
 }
 
+type ConciergeOutcome = (ReceiptOutcome, Option<String>, Value);
+
+fn parse_concierge_args(payload: &[u8]) -> Result<Map<String, Value>, ConciergeOutcome> {
+    parse_optional_json_object(payload).map_err(|msg| {
+        refuse(
+            "INVALID_PARAMS",
+            json!({ "code": "INVALID_PARAMS", "message": msg }),
+        )
+    })
+}
+
+fn extract_action_str(args: &Map<String, Value>) -> Option<&str> {
+    args.get("action")
+        .or_else(|| args.get("op"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+}
+
+fn extract_plugin_id_arg(args: &Map<String, Value>) -> Option<&str> {
+    args.get("plugin_id")
+        .or_else(|| args.get("id"))
+        .or_else(|| args.get("plugin"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+async fn apply_config_patch_result(
+    owner: &GatewayOwner,
+    action: &str,
+    patch: &Value,
+    extra: Value,
+    err_code: &str,
+) -> ConciergeOutcome {
+    match owner.config_apply(patch).await {
+        Ok(report) => done(json!({
+            "ok": true,
+            "action": action,
+            "result": extra,
+            "reloaded": {
+                "valve": report.valve,
+                "provider": report.provider,
+                "plugins": report.plugins,
+            },
+            "restart_required": report.restart_required,
+        })),
+        Err(err) => refuse(
+            err_code,
+            json!({
+                "code": err_code,
+                "action": action,
+                "message": err.message,
+            }),
+        ),
+    }
+}
+
+fn parse_account_triple(args: &Map<String, Value>) -> Result<(&str, &str, &str), ConciergeOutcome> {
+    let Some(actor_id) = req_non_empty_str(args, "actor_id") else {
+        return Err(refuse(
+            "MISSING_ACTOR_ID",
+            json!({ "code": "MISSING_ACTOR_ID", "message": "non-empty 'actor_id' is required" }),
+        ));
+    };
+    let Some(body_id) = req_non_empty_str(args, "body_id") else {
+        return Err(refuse(
+            "MISSING_BODY_ID",
+            json!({ "code": "MISSING_BODY_ID", "message": "non-empty 'body_id' is required" }),
+        ));
+    };
+    let Some(account_id) = req_non_empty_str(args, "account_id") else {
+        return Err(refuse(
+            "MISSING_ACCOUNT_ID",
+            json!({ "code": "MISSING_ACCOUNT_ID", "message": "non-empty 'account_id' is required" }),
+        ));
+    };
+    Ok((actor_id, body_id, account_id))
+}
+
+fn populate_soul_mutation_params(
+    args: &Map<String, Value>,
+    params: &mut Map<String, Value>,
+    display_name: Option<&str>,
+) {
+    if let Some(dn) = display_name {
+        params.insert("display_name".to_owned(), json!(dn));
+    }
+    for k in ["bio", "avatar_url"] {
+        if let Some(v) = args.get(k) {
+            params.insert(k.to_owned(), v.clone());
+        }
+    }
+    let mut cfg_patch = args
+        .get("config_patch")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut soul_sec = cfg_patch
+        .get("soul")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for k in ["instructions", "timezone", "language"] {
+        if let Some(v) = args.get(k) {
+            soul_sec.insert(k.to_owned(), v.clone());
+        }
+    }
+    if !soul_sec.is_empty() {
+        cfg_patch.insert("soul".to_owned(), Value::Object(soul_sec));
+    }
+    if let Some(model) = args.get("model") {
+        cfg_patch.insert("model".to_owned(), model.clone());
+    }
+    if !cfg_patch.is_empty() {
+        params.insert("config_patch".to_owned(), Value::Object(cfg_patch));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Task 3.2: system.config_inspect & system.status_diagnose
 // ---------------------------------------------------------------------------
@@ -1291,30 +1409,13 @@ async fn handle_plugin_manage(
     owner: &GatewayOwner,
     payload: &[u8],
 ) -> (ReceiptOutcome, Option<String>, Value) {
-    let args = match parse_optional_json_object(payload) {
+    let args = match parse_concierge_args(payload) {
         Ok(m) => m,
-        Err(msg) => {
-            return refuse(
-                "INVALID_PARAMS",
-                json!({ "code": "INVALID_PARAMS", "message": msg }),
-            );
-        }
+        Err(r) => return r,
     };
 
-    let action = args
-        .get("action")
-        .or_else(|| args.get("op"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("list");
-
-    let plugin_id = args
-        .get("plugin_id")
-        .or_else(|| args.get("id"))
-        .or_else(|| args.get("plugin"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let action = extract_action_str(&args).unwrap_or("list");
+    let plugin_id = extract_plugin_id_arg(&args);
 
     let cfg = owner.config_snapshot();
     let configured = cfg.effective_plugins();
@@ -2010,29 +2111,12 @@ async fn handle_plugin_config(
     owner: &GatewayOwner,
     payload: &[u8],
 ) -> (ReceiptOutcome, Option<String>, Value) {
-    let args = match parse_optional_json_object(payload) {
+    let args = match parse_concierge_args(payload) {
         Ok(m) => m,
-        Err(msg) => {
-            return refuse(
-                "INVALID_PARAMS",
-                json!({ "code": "INVALID_PARAMS", "message": msg }),
-            );
-        }
+        Err(r) => return r,
     };
-    let action = args
-        .get("action")
-        .or_else(|| args.get("op"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("inspect");
-    let Some(pid) = args
-        .get("plugin_id")
-        .or_else(|| args.get("id"))
-        .or_else(|| args.get("plugin"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
+    let action = extract_action_str(&args).unwrap_or("inspect");
+    let Some(pid) = extract_plugin_id_arg(&args) else {
         return refuse(
             "MISSING_PLUGIN_ID",
             json!({ "code": "MISSING_PLUGIN_ID", "message": "plugin_id is required" }),
@@ -2527,23 +2611,12 @@ async fn handle_rbac_manage(
     owner: &GatewayOwner,
     payload: &[u8],
 ) -> (ReceiptOutcome, Option<String>, Value) {
-    let args = match parse_optional_json_object(payload) {
+    let args = match parse_concierge_args(payload) {
         Ok(m) => m,
-        Err(msg) => {
-            return refuse(
-                "INVALID_PARAMS",
-                json!({ "code": "INVALID_PARAMS", "message": msg }),
-            );
-        }
+        Err(r) => return r,
     };
 
-    let Some(action) = args
-        .get("action")
-        .or_else(|| args.get("op"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
+    let Some(action) = extract_action_str(&args).filter(|s| !s.is_empty()) else {
         return refuse(
             "MISSING_ACTION",
             json!({
@@ -2924,28 +2997,8 @@ async fn apply_rbac_patch(
     action: &str,
     patch: &Value,
     extra: Value,
-) -> (ReceiptOutcome, Option<String>, Value) {
-    match owner.config_apply(patch).await {
-        Ok(report) => done(json!({
-            "ok": true,
-            "action": action,
-            "result": extra,
-            "reloaded": {
-                "valve": report.valve,
-                "provider": report.provider,
-                "plugins": report.plugins,
-            },
-            "restart_required": report.restart_required,
-        })),
-        Err(err) => refuse(
-            "RBAC_APPLY_FAILED",
-            json!({
-                "code": "RBAC_APPLY_FAILED",
-                "action": action,
-                "message": err.message,
-            }),
-        ),
-    }
+) -> ConciergeOutcome {
+    apply_config_patch_result(owner, action, patch, extra, "RBAC_APPLY_FAILED").await
 }
 
 // ---------------------------------------------------------------------------
@@ -2956,23 +3009,12 @@ async fn handle_people_manage(
     owner: &GatewayOwner,
     payload: &[u8],
 ) -> (ReceiptOutcome, Option<String>, Value) {
-    let args = match parse_optional_json_object(payload) {
+    let args = match parse_concierge_args(payload) {
         Ok(m) => m,
-        Err(msg) => {
-            return refuse(
-                "INVALID_PARAMS",
-                json!({ "code": "INVALID_PARAMS", "message": msg }),
-            );
-        }
+        Err(r) => return r,
     };
 
-    let Some(action) = args
-        .get("action")
-        .or_else(|| args.get("op"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
+    let Some(action) = extract_action_str(&args).filter(|s| !s.is_empty()) else {
         return refuse(
             "MISSING_ACTION",
             json!({
@@ -3148,23 +3190,9 @@ async fn handle_people_manage(
             .await
         }
         "add_account" => {
-            let Some(actor_id) = req_non_empty_str(&args, "actor_id") else {
-                return refuse(
-                    "MISSING_ACTOR_ID",
-                    json!({ "code": "MISSING_ACTOR_ID", "message": "non-empty 'actor_id' is required" }),
-                );
-            };
-            let Some(body_id) = req_non_empty_str(&args, "body_id") else {
-                return refuse(
-                    "MISSING_BODY_ID",
-                    json!({ "code": "MISSING_BODY_ID", "message": "non-empty 'body_id' is required" }),
-                );
-            };
-            let Some(account_id) = req_non_empty_str(&args, "account_id") else {
-                return refuse(
-                    "MISSING_ACCOUNT_ID",
-                    json!({ "code": "MISSING_ACCOUNT_ID", "message": "non-empty 'account_id' is required" }),
-                );
+            let (actor_id, body_id, account_id) = match parse_account_triple(&args) {
+                Ok(t) => t,
+                Err(r) => return r,
             };
             let mut persons = cfg.persons.clone();
             if let Some(conflict) = persons.iter().find(|p| {
@@ -3213,23 +3241,9 @@ async fn handle_people_manage(
             .await
         }
         "remove_account" => {
-            let Some(actor_id) = req_non_empty_str(&args, "actor_id") else {
-                return refuse(
-                    "MISSING_ACTOR_ID",
-                    json!({ "code": "MISSING_ACTOR_ID", "message": "non-empty 'actor_id' is required" }),
-                );
-            };
-            let Some(body_id) = req_non_empty_str(&args, "body_id") else {
-                return refuse(
-                    "MISSING_BODY_ID",
-                    json!({ "code": "MISSING_BODY_ID", "message": "non-empty 'body_id' is required" }),
-                );
-            };
-            let Some(account_id) = req_non_empty_str(&args, "account_id") else {
-                return refuse(
-                    "MISSING_ACCOUNT_ID",
-                    json!({ "code": "MISSING_ACCOUNT_ID", "message": "non-empty 'account_id' is required" }),
-                );
+            let (actor_id, body_id, account_id) = match parse_account_triple(&args) {
+                Ok(t) => t,
+                Err(r) => return r,
             };
             let mut persons = cfg.persons.clone();
             let Some(person) = persons.iter_mut().find(|p| p.actor_id.as_str() == actor_id) else {
@@ -3398,28 +3412,8 @@ async fn apply_people_patch(
     action: &str,
     patch: &Value,
     extra: Value,
-) -> (ReceiptOutcome, Option<String>, Value) {
-    match owner.config_apply(patch).await {
-        Ok(report) => done(json!({
-            "ok": true,
-            "action": action,
-            "result": extra,
-            "reloaded": {
-                "valve": report.valve,
-                "provider": report.provider,
-                "plugins": report.plugins,
-            },
-            "restart_required": report.restart_required,
-        })),
-        Err(err) => refuse(
-            "PEOPLE_APPLY_FAILED",
-            json!({
-                "code": "PEOPLE_APPLY_FAILED",
-                "action": action,
-                "message": err.message,
-            }),
-        ),
-    }
+) -> ConciergeOutcome {
+    apply_config_patch_result(owner, action, patch, extra, "PEOPLE_APPLY_FAILED").await
 }
 
 fn with_live_resolver<T>(
@@ -3689,38 +3683,7 @@ fn handle_soul_manage(
                     )
                 });
             create_params.insert("idempotency_key".to_owned(), json!(idem_key));
-            if let Some(dn) = display_name {
-                create_params.insert("display_name".to_owned(), json!(dn));
-            }
-            for k in ["bio", "avatar_url"] {
-                if let Some(v) = args.get(k) {
-                    create_params.insert(k.to_owned(), v.clone());
-                }
-            }
-            let mut cfg_patch = args
-                .get("config_patch")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
-            let mut soul_sec = cfg_patch
-                .get("soul")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
-            for k in ["instructions", "timezone", "language"] {
-                if let Some(v) = args.get(k) {
-                    soul_sec.insert(k.to_owned(), v.clone());
-                }
-            }
-            if !soul_sec.is_empty() {
-                cfg_patch.insert("soul".to_owned(), Value::Object(soul_sec));
-            }
-            if let Some(model) = args.get("model") {
-                cfg_patch.insert("model".to_owned(), model.clone());
-            }
-            if !cfg_patch.is_empty() {
-                create_params.insert("config_patch".to_owned(), Value::Object(cfg_patch));
-            }
+            populate_soul_mutation_params(&args, &mut create_params, display_name);
             match owner.souls_create(&Value::Object(create_params)) {
                 Ok(soul) => done(json!({ "ok": true, "action": "create", "soul": soul })),
                 Err(e) => refuse(
@@ -3753,40 +3716,9 @@ fn handle_soul_manage(
             let mut update_params = Map::new();
             update_params.insert("soul_id".to_owned(), json!(sid));
             update_params.insert("expected_epoch".to_owned(), json!(epoch));
-            if let Some(dn) = req_non_empty_str(&args, "display_name")
-                .or_else(|| req_non_empty_str(&args, "name"))
-            {
-                update_params.insert("display_name".to_owned(), json!(dn));
-            }
-            for k in ["bio", "avatar_url"] {
-                if let Some(v) = args.get(k) {
-                    update_params.insert(k.to_owned(), v.clone());
-                }
-            }
-            let mut cfg_patch = args
-                .get("config_patch")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
-            let mut soul_sec = cfg_patch
-                .get("soul")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
-            for k in ["instructions", "timezone", "language"] {
-                if let Some(v) = args.get(k) {
-                    soul_sec.insert(k.to_owned(), v.clone());
-                }
-            }
-            if !soul_sec.is_empty() {
-                cfg_patch.insert("soul".to_owned(), Value::Object(soul_sec));
-            }
-            if let Some(model) = args.get("model") {
-                cfg_patch.insert("model".to_owned(), model.clone());
-            }
-            if !cfg_patch.is_empty() {
-                update_params.insert("config_patch".to_owned(), Value::Object(cfg_patch));
-            }
+            let display_name = req_non_empty_str(&args, "display_name")
+                .or_else(|| req_non_empty_str(&args, "name"));
+            populate_soul_mutation_params(&args, &mut update_params, display_name);
             match owner.souls_update(&Value::Object(update_params)) {
                 Ok(soul) => done(json!({ "ok": true, "action": "update", "soul": soul })),
                 Err(e) => refuse(

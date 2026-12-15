@@ -140,6 +140,71 @@ async fn boot_inner(
     boot_inner_full(dir, provider, Vec::new(), None).await
 }
 
+async fn start_owner_with_doors<D: monoharness_gateway::DoorController + 'static>(
+    dir: &std::path::Path,
+    cfg: GatewayConfig,
+    clock: Arc<dyn monoharness_gateway::Clock>,
+    provider: Arc<dyn ModelProvider>,
+    doors: D,
+    secrets_path: Option<std::path::PathBuf>,
+) -> (GatewayRuntime, Arc<GatewayOwner>) {
+    let secrets = ProviderSecrets::default();
+    let core_cfg = CoreConfig {
+        sleep_idle_ms: 10,
+        ..CoreConfig::default()
+    };
+    let rt = GatewayRuntime::start(
+        cfg.clone(),
+        &secrets,
+        || Ok(MemStore::new()),
+        core_cfg,
+        doors,
+        GatewayOptions {
+            clock: Arc::clone(&clock),
+            provider: Some(provider),
+            diagnostics: DiagnosticSink::new(&secrets),
+            cues: CueRecorder::new(),
+            seams: GatewaySeams::default(),
+            plugin_secrets_path: secrets_path,
+            plugin_config_dir: None,
+        },
+    )
+    .await
+    .expect("start gateway");
+    let handle = rt.handle();
+    let log = RunLog::new(
+        Arc::clone(handle.clock()),
+        handle.diagnostics().clone(),
+        None,
+    );
+    log.attach_diagnostics(handle.diagnostics());
+    let sup = PluginSupervisor::new(
+        handle.clone(),
+        PluginEnvContext {
+            config_dir: None,
+            data_dir: Some(dir.to_path_buf()),
+            rbac_enabled: false,
+            plugin_env: Default::default(),
+        },
+        clock,
+        log.clone(),
+        RestartPolicy::default(),
+        vec![],
+    );
+    let owner = Arc::new(GatewayOwner::new(OwnerParams {
+        handle,
+        supervisor: sup,
+        runlog: log,
+        mode: OwnerMode::Serve,
+        config: cfg,
+        config_path: dir.join("monoharness.toml"),
+        secrets_path: dir.join("secrets.toml"),
+        data_dir: dir.to_path_buf(),
+        owner_actor: ActorId::new("per_owner"),
+    }));
+    (rt, owner)
+}
+
 async fn boot_inner_full(
     dir: &std::path::Path,
     provider: Arc<dyn ModelProvider>,
@@ -175,61 +240,15 @@ async fn boot_inner_full(
             roles: vec![],
         },
     ];
-    let secrets = ProviderSecrets::default();
-    let core_cfg = CoreConfig {
-        sleep_idle_ms: 10,
-        ..CoreConfig::default()
-    };
-    let rt = GatewayRuntime::start(
-        cfg.clone(),
-        &secrets,
-        || Ok(MemStore::new()),
-        core_cfg,
+    start_owner_with_doors(
+        dir,
+        cfg,
+        Arc::new(SystemClock::new()),
+        provider,
         NoopDoors,
-        GatewayOptions {
-            clock: Arc::new(SystemClock::new()),
-            provider: Some(provider),
-            diagnostics: DiagnosticSink::new(&secrets),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: secrets_path,
-            plugin_config_dir: None,
-        },
+        secrets_path,
     )
     .await
-    .expect("start gateway");
-    let handle = rt.handle();
-    let log = RunLog::new(
-        Arc::clone(handle.clock()),
-        handle.diagnostics().clone(),
-        None,
-    );
-    log.attach_diagnostics(handle.diagnostics());
-    let sup = PluginSupervisor::new(
-        handle.clone(),
-        PluginEnvContext {
-            config_dir: None,
-            data_dir: Some(dir.to_path_buf()),
-            rbac_enabled: false,
-            plugin_env: Default::default(),
-        },
-        Arc::new(SystemClock::new()),
-        log.clone(),
-        RestartPolicy::default(),
-        vec![],
-    );
-    let owner = Arc::new(GatewayOwner::new(OwnerParams {
-        handle,
-        supervisor: sup,
-        runlog: log,
-        mode: OwnerMode::Serve,
-        config: cfg,
-        config_path: dir.join("monoharness.toml"),
-        secrets_path: dir.join("secrets.toml"),
-        data_dir: dir.to_path_buf(),
-        owner_actor: ActorId::new("per_owner"),
-    }));
-    (rt, owner)
 }
 
 /// Boots with REAL Valve doors (not `NoopDoors`), matching the shipped
@@ -252,7 +271,6 @@ async fn boot_live_valve(
         accounts: vec![],
         roles: vec![],
     }];
-    let secrets = ProviderSecrets::default();
     let clock = Arc::new(SystemClock::new());
     let mut snap = build_valve_snapshot(&cfg, &ActorId::new("per_owner"), clock.now());
     snap.known_actors.insert(ActorId::new("soul"));
@@ -263,60 +281,15 @@ async fn boot_live_valve(
     .await
     .expect("valve build task")
     .expect("valve policies build");
-    let core_cfg = CoreConfig {
-        sleep_idle_ms: 10,
-        ..CoreConfig::default()
-    };
-    let rt = GatewayRuntime::start(
-        cfg.clone(),
-        &secrets,
-        || Ok(MemStore::new()),
-        core_cfg,
+    start_owner_with_doors(
+        dir,
+        cfg,
+        clock,
+        provider,
         monoharness_gateway::ValveDoorController::new(valve),
-        GatewayOptions {
-            clock,
-            provider: Some(provider),
-            diagnostics: DiagnosticSink::new(&secrets),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        None,
     )
     .await
-    .expect("start gateway with live valve doors");
-    let handle = rt.handle();
-    let log = RunLog::new(
-        Arc::clone(handle.clock()),
-        handle.diagnostics().clone(),
-        None,
-    );
-    log.attach_diagnostics(handle.diagnostics());
-    let sup = PluginSupervisor::new(
-        handle.clone(),
-        PluginEnvContext {
-            config_dir: None,
-            data_dir: Some(dir.to_path_buf()),
-            rbac_enabled: false,
-            plugin_env: Default::default(),
-        },
-        Arc::new(SystemClock::new()),
-        log.clone(),
-        RestartPolicy::default(),
-        vec![],
-    );
-    let owner = Arc::new(GatewayOwner::new(OwnerParams {
-        handle,
-        supervisor: sup,
-        runlog: log,
-        mode: OwnerMode::Serve,
-        config: cfg,
-        config_path: dir.join("monoharness.toml"),
-        secrets_path: dir.join("secrets.toml"),
-        data_dir: dir.to_path_buf(),
-        owner_actor: ActorId::new("per_owner"),
-    }));
-    (rt, owner)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

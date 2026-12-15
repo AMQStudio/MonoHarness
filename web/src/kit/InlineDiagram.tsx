@@ -102,7 +102,8 @@ export const InlineDiagram = memo(function InlineDiagram({
   useEffect(() => {
     if (kind !== "html" || mode !== "preview") return;
     const onMsg = (ev: MessageEvent) => {
-      if (iframeRef.current?.contentWindow && ev.source !== iframeRef.current.contentWindow) return;
+      if (ev.origin !== "null" && ev.origin !== window.location.origin) return;
+      if (!iframeRef.current?.contentWindow || ev.source !== iframeRef.current.contentWindow) return;
       const d = ev.data as { type?: string; id?: string; height?: number } | null;
       if (d?.type === "mono:diagram_height" && d.id === frameId && typeof d.height === "number" && Number.isFinite(d.height)) {
         setFrameHeight(Math.min(840, Math.max(160, Math.ceil(d.height) + 12)));

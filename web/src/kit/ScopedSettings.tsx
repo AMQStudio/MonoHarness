@@ -1786,48 +1786,18 @@ function PluginsTab({
                         <SettingsIcon className="size-3" aria-hidden="true" />
                         {t.pluginSettingsBtn}
                       </Button>
-                    ) : isRuntimeManaged ? (
-                      <>
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          disabled={isPerAssistantInGlobal}
-                          title={isPerAssistantInGlobal ? t.configurePerAssistantHint : undefined}
-                          onClick={() => void act(p.id, p.enabled ? "disable" : "enable")}
-                        >
-                          {p.enabled ? t.disable : t.enable}
-                        </Button>
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          aria-expanded={!!configOpen[p.id]}
-                          onClick={() => void openPluginConfig(p)}
-                        >
-                          <SettingsIcon className="size-3" aria-hidden="true" />
-                          {t.pluginSettingsBtn}
-                        </Button>
-                        <Button
-                          size="xs"
-                          variant="destructive"
-                          onClick={async () => {
-                            try { await api.removePlugin(p.id); await loadPlugins(soulId); onSaved(); }
-                            catch (e) { onError(e instanceof Error ? e.message : t.errorGeneric); }
-                          }}
-                        >
-                          {t.removePlugin}
-                        </Button>
-                        {p.needs_pairing || p.needs?.includes("pairing") ? (
-                          <Button size="xs" disabled={isPerAssistantInGlobal} onClick={() => void pair(p.id)}>{t.pairPlugin}</Button>
-                        ) : null}
-                      </>
                     ) : (
                       <>
-                        {p.status === "running" ? (
-                          <Button size="xs" variant="outline" onClick={() => void act(p.id, "stop")}>{t.stopPlugin}</Button>
-                        ) : (
-                          <Button size="xs" variant="outline" onClick={() => void act(p.id, "start")}>{t.start}</Button>
-                        )}
-                        <Button size="xs" variant="outline" disabled={p.status === "stopped"} onClick={() => void act(p.id, "restart")}>{t.restart}</Button>
+                        {!isRuntimeManaged ? (
+                          <>
+                            {p.status === "running" ? (
+                              <Button size="xs" variant="outline" onClick={() => void act(p.id, "stop")}>{t.stopPlugin}</Button>
+                            ) : (
+                              <Button size="xs" variant="outline" onClick={() => void act(p.id, "start")}>{t.start}</Button>
+                            )}
+                            <Button size="xs" variant="outline" disabled={p.status === "stopped"} onClick={() => void act(p.id, "restart")}>{t.restart}</Button>
+                          </>
+                        ) : null}
                         <Button
                           size="xs"
                           variant="outline"
