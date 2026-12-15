@@ -6,7 +6,7 @@ import { fuzzyScore } from "./settings/SchemaForm";
 import { Modal } from "./Modal";
 import { useMonoApi } from "./MonoClientProvider";
 import { Input } from "./ui/input";
-import { cn, displaySessionTitle, modShiftHintCombo } from "@/lib/utils";
+import { cn, displaySessionTitle, modShiftHintCombo, sortSessionsRecentFirst } from "@/lib/utils";
 
 interface PaletteEntry {
   section: "chats" | "assistants" | "settings" | "commands" | "plugins";
@@ -45,7 +45,7 @@ export function QuickSearch() {
   const setSettings = useStore((s) => s.setSettings);
   const setSettingsQuery = useStore((s) => s.setSettingsQuery);
   const setDrawer = useStore((s) => s.setDrawer);
-  const createSession = useStore((s) => s.createSession);
+  const startDraftSession = useStore((s) => s.startDraftSession);
   const activeSoulId = useStore((s) => s.activeSoulId);
   const contributions = useStore((s) => s.contributions);
   const setActivePluginPanel = useStore((s) => s.setActivePluginPanel);
@@ -78,7 +78,7 @@ export function QuickSearch() {
 
     for (const soul of souls) {
       push({ section: "assistants", label: soul.name, sub: t.botName, run: () => { void selectSoul(soul.id); close(); } });
-      for (const s of sessionsBySoul[soul.id] ?? []) {
+      for (const s of sortSessionsRecentFirst(sessionsBySoul[soul.id] ?? [])) {
         push({ section: "chats", label: displaySessionTitle(s, t.newChat), sub: soul.name, run: () => { void selectSession(s.place, soul.id); close(); } });
       }
     }
@@ -105,7 +105,7 @@ export function QuickSearch() {
 
     const cycleTheme = () => setTheme(theme === "light" ? "dark" : theme === "dark" ? "system" : "light");
     const builtins: PaletteEntry[] = [
-      { section: "commands", label: t.newChat, sub: t.paletteCommands, run: () => { void createSession(activeSoulId ?? undefined); close(); } },
+      { section: "commands", label: t.newChat, sub: t.paletteCommands, run: () => { startDraftSession(activeSoulId ?? undefined); close(); } },
       { section: "commands", label: t.settings, sub: `${t.paletteCommands} · ${modShiftHintCombo()}`, run: () => { setSettings(true, "global", "appearance"); close(); } },
       { section: "commands", label: t.theme, sub: t.paletteCommands, run: () => { cycleTheme(); close(); } },
       { section: "commands", label: t.approvals, sub: t.paletteCommands, run: () => { setDrawer("approvals"); close(); } },
@@ -133,7 +133,7 @@ export function QuickSearch() {
       .sort((a, b) => order[a.section] - order[b.section] || (((b as PaletteEntry & { score?: number }).score ?? 0) - ((a as PaletteEntry & { score?: number }).score ?? 0)))
       .slice(0, 40);
   }, [query, souls, sessionsBySoul, schemaRows, contributions, t, activeSoulId, theme,
-    selectSoul, selectSession, setSettings, setSettingsQuery, setDrawer, createSession,
+    selectSoul, selectSession, setSettings, setSettingsQuery, setDrawer, startDraftSession,
     setTheme, setSetupWizardOpen, logout, setActivePluginPanel, setOpen, api, toast]);
 
   const sectionLabel: Record<PaletteEntry["section"], string> = {

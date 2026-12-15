@@ -20,6 +20,7 @@
     "@assistant-ui/react-markdown": "0.14.27",
     "class-variance-authority": "^0.7.1",
     "lucide-react": "^0.525.0",
+    "mermaid": "^12.4.1",
     "motion": "^12.23.0",
     "qrcode": "^1.5.4",
     "react": "^19.1.0",

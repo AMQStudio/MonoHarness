@@ -1,0 +1,215 @@
+import { Check, Code2, Copy, Eye, FolderOpen } from "lucide-react";
+import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
+import { DICTS } from "../i18n";
+import { useCopyToClipboard } from "../lib/useCopyToClipboard";
+import { cn, extractDiagramTitle } from "../lib/utils";
+import { useStore, workspaceSurfaceAvailable } from "../store";
+import { useIsDark } from "./Brand";
+
+const INLINE_HTML_CSP =
+  `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:;">`;
+
+function buildSandboxedHtmlDoc(rawCode: string, frameId: string, dark: boolean): string {
+  const resizeScript = `<script>
+(function(){
+  var id = ${JSON.stringify(frameId)};
+  function postHeight(){
+    try {
+      var h = Math.max(document.documentElement ? document.documentElement.scrollHeight : 0, document.body ? document.body.scrollHeight : 0);
+      if (h > 0) window.parent.postMessage({ type: "mono:diagram_height", id: id, height: h }, "*");
+    } catch (e) {}
+  }
+  window.addEventListener("load", postHeight);
+  if (typeof ResizeObserver !== "undefined") {
+    try { new ResizeObserver(postHeight).observe(document.documentElement); } catch (e) {}
+  }
+  setTimeout(postHeight, 60);
+  setTimeout(postHeight, 250);
+})();
+</script>`;
+  const baseStyle = `<style>html,body{margin:0;padding:12px;font-family:system-ui,-apple-system,sans-serif;background:${dark ? "#141413" : "#ffffff"};color:${dark ? "#faf9f6" : "#111111"};}</style>`;
+  if (/<head[^>]*>/i.test(rawCode)) {
+    let doc = rawCode.replace(/<head([^>]*)>/i, `<head$1>${INLINE_HTML_CSP}`);
+    if (/<\/body>/i.test(doc)) {
+      doc = doc.replace(/<\/body>/i, `${resizeScript}</body>`);
+    } else {
+      doc += resizeScript;
+    }
+    return doc;
+  }
+  if (/^\s*<!doctype|^\s*<html/i.test(rawCode)) {
+    return `${INLINE_HTML_CSP}${rawCode}${resizeScript}`;
+  }
+  return `<!doctype html><html><head>${INLINE_HTML_CSP}${baseStyle}</head><body>${rawCode}${resizeScript}</body></html>`;
+}
+
+export const InlineDiagram = memo(function InlineDiagram({
+  kind,
+  code,
+  compactHeader = false,
+}: {
+  kind: "mermaid" | "html";
+  code: string;
+  compactHeader?: boolean;
+}) {
+  const t = DICTS[useStore((s) => s.resolvedLocale)];
+  const dark = useIsDark();
+  const { isCopied, copyToClipboard } = useCopyToClipboard();
+  const createArtifactFromCode = useStore((s) => s.createArtifactFromCode);
+  const workspaceAvailable = useStore((s) =>
+    workspaceSurfaceAvailable(s.plugins, s.contributions, s.workspaceArtifactsEnabled),
+  );
+  const [mode, setMode] = useState<"preview" | "code">("preview");
+  const [svg, setSvg] = useState<string | null>(null);
+  const [mermaidErr, setMermaidErr] = useState<string | null>(null);
+  const [frameHeight, setFrameHeight] = useState(260);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const reactId = useId();
+  const safeId = useMemo(() => `mono-mmd-${reactId.replace(/[^a-zA-Z0-9_-]/g, "")}`, [reactId]);
+  const frameId = useMemo(() => `mono-html-${reactId.replace(/[^a-zA-Z0-9_-]/g, "")}`, [reactId]);
+
+  useEffect(() => {
+    if (kind !== "mermaid" || mode !== "preview") return;
+    let alive = true;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const mod = await import("mermaid");
+          const mermaid = mod.default;
+          mermaid.initialize({
+            startOnLoad: false,
+            theme: dark ? "dark" : "neutral",
+            securityLevel: "strict",
+          });
+          const rendered = await mermaid.render(safeId, code);
+          if (alive) {
+            setSvg(rendered.svg);
+            setMermaidErr(null);
+          }
+        } catch (err) {
+          if (alive) {
+            setMermaidErr(err instanceof Error ? err.message : t.diagramRenderError);
+          }
+        }
+      })();
+    }, 120);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [kind, mode, code, dark, safeId, t.diagramRenderError]);
+
+  useEffect(() => {
+    if (kind !== "html" || mode !== "preview") return;
+    const onMsg = (ev: MessageEvent) => {
+      if (iframeRef.current?.contentWindow && ev.source !== iframeRef.current.contentWindow) return;
+      const d = ev.data as { type?: string; id?: string; height?: number } | null;
+      if (d?.type === "mono:diagram_height" && d.id === frameId && typeof d.height === "number" && Number.isFinite(d.height)) {
+        setFrameHeight(Math.min(840, Math.max(160, Math.ceil(d.height) + 12)));
+      }
+    };
+    window.addEventListener("message", onMsg);
+    return () => window.removeEventListener("message", onMsg);
+  }, [kind, mode, frameId]);
+
+  const srcDoc = useMemo(() => (kind === "html" ? buildSandboxedHtmlDoc(code, frameId, dark) : ""), [kind, code, frameId, dark]);
+  const title = useMemo(() => extractDiagramTitle(code, kind, kind === "mermaid" ? "Diagram" : "HTML Preview"), [code, kind]);
+
+  return (
+    <div
+      data-testid={`inline-diagram-${kind}`}
+      className="my-3 overflow-hidden rounded-xl border border-border bg-surface shadow-xs"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface2/60 px-3 py-1.5 text-xs">
+        <div className="flex items-center gap-1" role="tablist" aria-label={title}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "preview"}
+            onClick={() => setMode("preview")}
+            className={cn(
+              "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium transition-colors",
+              mode === "preview" ? "bg-surface text-fg shadow-xs" : "text-mutedfg hover:text-fg",
+            )}
+          >
+            <Eye className="size-3" aria-hidden="true" />
+            {t.diagramPreview}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "code"}
+            onClick={() => setMode("code")}
+            className={cn(
+              "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium transition-colors",
+              mode === "code" ? "bg-surface text-fg shadow-xs" : "text-mutedfg hover:text-fg",
+            )}
+          >
+            <Code2 className="size-3" aria-hidden="true" />
+            {t.diagramCode}
+          </button>
+          {!compactHeader ? (
+            <span className="ml-1.5 hidden truncate font-mono text-[11px] text-mutedfg sm:inline">{kind}</span>
+          ) : null}
+        </div>
+        <div className="flex items-center gap-1">
+          {workspaceAvailable && !compactHeader ? (
+            <button
+              type="button"
+              onClick={() => void createArtifactFromCode(code, kind === "mermaid" ? "markdown" : "html", title, { open: true, origin: "manual" })}
+              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-fg2 transition-colors hover:bg-surface hover:text-fg"
+              aria-label={t.openAsArtifact}
+              title={t.openAsArtifact}
+            >
+              <FolderOpen className="size-3" aria-hidden="true" />
+              <span className="hidden sm:inline">{t.artifacts}</span>
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => copyToClipboard(code)}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-fg2 transition-colors hover:bg-surface hover:text-fg"
+            aria-label={isCopied ? t.copied : t.copy}
+          >
+            {isCopied ? <Check className="size-3 text-ok" aria-hidden="true" /> : <Copy className="size-3" aria-hidden="true" />}
+            <span>{isCopied ? t.copied : t.copy}</span>
+          </button>
+        </div>
+      </div>
+
+      {mode === "code" ? (
+        <pre className="m-0 overflow-x-auto bg-carbon p-4 font-mono text-[13px] leading-relaxed text-paper">
+          <code>{code}</code>
+        </pre>
+      ) : kind === "mermaid" ? (
+        <div className="overflow-x-auto bg-surface p-4">
+          {svg && !mermaidErr ? (
+            <div
+              data-testid="mermaid-svg-container"
+              className="flex justify-center [&_svg]:max-w-full"
+              dangerouslySetInnerHTML={{ __html: svg }}
+            />
+          ) : (
+            <div className="space-y-2">
+              {mermaidErr ? <p className="text-xs text-mutedfg">{t.diagramRenderError}</p> : null}
+              <pre className="m-0 overflow-x-auto rounded-lg bg-carbon p-3 font-mono text-[12px] leading-relaxed text-paper">
+                <code>{code}</code>
+              </pre>
+            </div>
+          )}
+        </div>
+      ) : (
+        <iframe
+          ref={iframeRef}
+          title={title}
+          data-testid="inline-html-iframe"
+          sandbox="allow-scripts"
+          referrerPolicy="no-referrer"
+          srcDoc={srcDoc}
+          style={{ height: frameHeight }}
+          className="block w-full border-0 bg-canvas"
+        />
+      )}
+    </div>
+  );
+});

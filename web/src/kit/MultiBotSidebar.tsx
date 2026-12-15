@@ -1,15 +1,16 @@
 import {
-  Camera, Check, ChevronDown, FolderOpen, History, LogOut, Moon, MoreHorizontal,
+  Camera, Check, ChevronDown, FolderOpen, History, Loader2, LogOut, Moon, MoreHorizontal,
   Pencil, Plus, Puzzle, Search, Settings as SettingsIcon, Settings2, ShieldAlert, Sparkles, Sun, Trash2, X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, useId, type FormEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { DICTS } from "../i18n";
 import { useStore, workspaceSurfaceAvailable } from "../store";
 import type { Soul } from "../api/types";
-import { cn, displaySessionTitle, focusRing, modHintCombo, modShiftHintCombo } from "@/lib/utils";
+import { cn, displaySessionTitle, effortOptionsForModel, focusRing, modHintCombo, modShiftHintCombo, sortSessionsRecentFirst } from "@/lib/utils";
 import { BrandLockup, BrandSymbol } from "./Brand";
 import { BotAvatar, resizeAvatar } from "./BotAvatar";
+import { DeleteChatModal } from "./DeleteChatModal";
 import { useMonoApi } from "./MonoClientProvider";
 import { GOLDEN } from "./tokens";
 import { Modal } from "./Modal";
@@ -59,14 +60,17 @@ export function NewBotModal({
     setAvatarUrl(editing?.avatar_url);
   }
 
-  const modelOptions = useMemo(() => {
+  const modelEntries = useMemo(() => {
     const seen = new Set<string>();
-    const out: string[] = [];
+    const out: { id: string; supports_reasoning?: boolean; supported_efforts?: string[] }[] = [];
     for (const p of providers) for (const m of p.models ?? []) {
-      if (!seen.has(m.id)) { seen.add(m.id); out.push(m.id); }
+      if (!seen.has(m.id)) { seen.add(m.id); out.push(m); }
     }
     return out;
   }, [providers]);
+  const modelOptions = useMemo(() => modelEntries.map((m) => m.id), [modelEntries]);
+  const selectedModelMeta = useMemo(() => modelEntries.find((m) => m.id === model), [modelEntries, model]);
+  const effortOptions = useMemo(() => effortOptionsForModel(selectedModelMeta, effort), [selectedModelMeta, effort]);
 
   async function onPhoto(file: File | undefined) {
     if (!file) return;
@@ -172,9 +176,11 @@ export function NewBotModal({
             <span className="text-sm font-medium">{t.effortOverride}</span>
             <select value={effort} onChange={(e) => setEffort(e.target.value)} className="h-8 w-full rounded-lg border border-border bg-surface px-2 text-sm outline-none focus-visible:border-ring">
               <option value="">{t.auto}</option>
-              <option value="low">{t.effortLow}</option>
-              <option value="medium">{t.effortMedium}</option>
-              <option value="high">{t.effortHigh}</option>
+              {effortOptions.map((opt) => (
+                <option key={opt} value={opt}>
+                  {({ off: t.effortOff, minimal: t.effortMinimal, low: t.effortLow, medium: t.effortMedium, high: t.effortHigh, xhigh: t.effortXHigh, max: t.effortMax } as Record<string, string>)[opt] ?? opt}
+                </option>
+              ))}
             </select>
           </label>
         </div>
@@ -290,12 +296,16 @@ export function Sidebar({
     setSidebarDragging(false);
   }
   const souls = useStore((s) => s.souls);
+  const initialLoading = useStore((s) => s.initialLoading);
   const sessionsBySoul = useStore((s) => s.sessionsBySoul);
   const activeSoulId = useStore((s) => s.activeSoulId);
   const activePlace = useStore((s) => s.activePlace);
+  const processingPlaces = useStore((s) => s.processingPlaces);
+  const unreadPlaces = useStore((s) => s.unreadPlaces);
+  const promiseAlertsByPlace = useStore((s) => s.promiseAlertsByPlace);
   const selectSoul = useStore((s) => s.selectSoul);
   const selectSession = useStore((s) => s.selectSession);
-  const createSession = useStore((s) => s.createSession);
+  const startDraftSession = useStore((s) => s.startDraftSession);
   const renameSession = useStore((s) => s.renameSession);
   const deleteSession = useStore((s) => s.deleteSession);
   const deleteSoul = useStore((s) => s.deleteSoul);
@@ -317,11 +327,6 @@ export function Sidebar({
   // Artifacts are a workspace-plugin surface, not core chrome: the entry
   // point shows only when the workspace plugin provides it.
   const workspaceAvailable = workspaceSurfaceAvailable(plugins, contributions, workspaceArtifactsEnabled);
-  const defaultSoulId = souls.find((s) => s.is_default)?.id ?? status?.default_soul_id ?? "soul";
-  async function openConcierge() {
-    await selectSession("system:gateway", defaultSoulId);
-    setMobileOpen(false);
-  }
   const setActivePluginPanel = useStore((s) => s.setActivePluginPanel);
   const authUsername = useStore((s) => s.auth?.username);
   const logout = useStore((s) => s.logout);
@@ -334,7 +339,7 @@ export function Sidebar({
   const [editingSoul, setEditingSoul] = useState<Soul | null>(null);
   const [renamingPlace, setRenamingPlace] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
-  const [confirmDeletePlace, setConfirmDeletePlace] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ place: string; soulId: string; title: string } | null>(null);
   const [confirmDeleteSoul, setConfirmDeleteSoul] = useState<string | null>(null);
 
   const menuKey = portalMenu
@@ -343,7 +348,6 @@ export function Sidebar({
 
   function closePortalMenu() {
     setPortalMenu(null);
-    setConfirmDeletePlace(null);
     setConfirmDeleteSoul(null);
   }
 
@@ -358,7 +362,6 @@ export function Sidebar({
     const rawX = rect.right >= MENU_W + 8 ? rect.right - MENU_W : rect.left;
     const rawY = rect.bottom + 4 + MENU_H > vh - 8 ? rect.top - MENU_H - 4 : rect.bottom + 4;
     const pos = clampMenuCoords(rawX, rawY);
-    setConfirmDeletePlace(null);
     setConfirmDeleteSoul(null);
     setPortalMenu({ ...target, ...pos });
   }
@@ -367,7 +370,6 @@ export function Sidebar({
     e.preventDefault();
     e.stopPropagation();
     const pos = clampMenuCoords(e.clientX, e.clientY);
-    setConfirmDeletePlace(null);
     setConfirmDeleteSoul(null);
     setPortalMenu({ ...target, ...pos });
   }
@@ -471,21 +473,15 @@ export function Sidebar({
           <Button variant="ghost" size="icon-sm" onClick={toggleSidebar} aria-label={collapsed ? t.expandSidebar : t.collapseSidebar} aria-expanded={!collapsed}>
             {collapsed ? <ChevronDoubleRight /> : <ChevronDoubleLeft />}
           </Button>
-          {headerActionsSlot}
+          {!collapsed ? headerActionsSlot : null}
         </div>
       </div>
 
       {!collapsed ? (
         <nav className="thin-scroll min-h-0 flex-1 overflow-y-auto px-[13px] pb-[13px]" aria-label={t.searchHint}>
           <div className="space-y-0.5 pb-[13px]" aria-label={t.settings}>
-            <FooterButton label={t.newChat} onClick={() => void createSession(activeSoulId ?? undefined)}>
-              <Plus className="size-4" />
-            </FooterButton>
             <FooterButton label={t.searchShort} hint={modHintCombo()} onClick={() => setQuickSearchOpen(true)}>
               <Search className="size-4" />
-            </FooterButton>
-            <FooterButton label={t.concierge} hint={t.conciergeHint} onClick={() => void openConcierge()}>
-              <Sparkles className="size-4" />
             </FooterButton>
             {workspaceAvailable ? (
               <FooterButton label={t.workspaceArtifacts} onClick={() => setArtifactOpen(true)}>
@@ -507,8 +503,15 @@ export function Sidebar({
               <History className="size-4" />
             </FooterButton>
           </div>
+          {initialLoading && orderedSouls.length === 0 ? (
+            <div className="space-y-2 py-2" data-testid="sidebar-skeleton" aria-label={t.loadingChats}>
+              {[0, 1, 2, 3, 4].map((idx) => (
+                <div key={idx} className="mono-skeleton h-8 rounded-lg" />
+              ))}
+            </div>
+          ) : null}
           {orderedSouls.map((soul) => {
-            const sessions = sessionsBySoul[soul.id] ?? [];
+            const sessions = sortSessionsRecentFirst(sessionsBySoul[soul.id] ?? []);
             const open = isExpanded(soul.id);
             const active = activeSoulId === soul.id;
             return (
@@ -521,19 +524,40 @@ export function Sidebar({
                 >
                   <button
                     type="button"
-                    onClick={() => { void selectSoul(soul.id); setExpanded((prev) => (prev.has(soul.id) ? prev : new Set(prev).add(soul.id))); setMobileOpen(false); }}
-                    className="flex min-w-0 items-center gap-2.5 rounded-md text-left"
+                    onClick={() => {
+                      if (sessions.length === 0) {
+                        startDraftSession(soul.id);
+                      } else {
+                        void selectSoul(soul.id);
+                      }
+                      setExpanded((prev) => (prev.has(soul.id) ? prev : new Set(prev).add(soul.id)));
+                      setMobileOpen(false);
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md text-left"
                   >
                     <BotAvatar soul={soul} size={32} />
-                    <span className={cn("min-w-0 max-w-36 truncate text-sm", active ? "font-semibold text-fg" : "font-medium text-fg2")}>{soul.name}</span>
+                    <span className={cn("min-w-0 truncate text-sm", active ? "font-semibold text-fg" : "font-medium text-fg2")}>{soul.name}</span>
                     {soul.is_default ? (
                       <span className="shrink-0 rounded-full border border-border px-1.5 py-px text-[11px] text-fg2">{t.soulDefaultBadge}</span>
                     ) : null}
                   </button>
-                  <Button variant="ghost" size="icon-sm" className="ml-auto shrink-0" onClick={() => toggleExpanded(soul.id)} aria-expanded={open} aria-label={`${t.toggleSessions}: ${soul.name}`} title={t.toggleSessions}>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    className="shrink-0"
+                    onClick={() => {
+                      startDraftSession(soul.id);
+                      setExpanded((prev) => (prev.has(soul.id) ? prev : new Set(prev).add(soul.id)));
+                    }}
+                    aria-label={`${t.newChatForBot}: ${soul.name}`}
+                    title={`${t.newChatForBot}: ${soul.name}`}
+                  >
+                    <Plus className="size-3.5 text-mutedfg hover:text-fg" />
+                  </Button>
+                  <Button variant="ghost" size="icon-sm" className="shrink-0" onClick={() => toggleExpanded(soul.id)} aria-expanded={open} aria-label={`${t.toggleSessions}: ${soul.name}`} title={t.toggleSessions}>
                     <ChevronDown className={cn("size-4 text-mutedfg transition-transform", !open && "-rotate-90")} />
                   </Button>
-                  <div className="relative ml-auto shrink-0">
+                  <div className="relative shrink-0">
                     <Button
                       variant="ghost"
                       size="icon-sm"
@@ -557,6 +581,9 @@ export function Sidebar({
                         ) : (
                           sessions.map((session) => {
                             const isActive = activePlace === session.place;
+                            const isProcessing = Boolean(processingPlaces[session.place]);
+                            const hasPromiseAlert = Boolean(promiseAlertsByPlace[session.place]);
+                            const unreadCount = unreadPlaces[session.place] ?? 0;
                             const sessionTitle = displaySessionTitle(session, t.newChat);
                             if (renamingPlace === session.place) {
                               return (
@@ -581,9 +608,16 @@ export function Sidebar({
                                   type="button"
                                   onClick={() => { void selectSession(session.place, soul.id); setMobileOpen(false); }}
                                   aria-current={isActive ? "true" : undefined}
-                                  className="min-w-0 flex-1 truncate px-2 py-2.5 text-left text-sm text-fg2 hover:text-fg"
+                                  className="flex min-w-0 flex-1 items-center gap-1.5 px-2 py-2.5 text-left text-sm text-fg2 hover:text-fg"
                                 >
-                                  {sessionTitle}
+                                  {isProcessing ? (
+                                    <Loader2 className="size-3.5 shrink-0 animate-spin text-mutedfg" aria-label={t.chatProcessing} />
+                                  ) : hasPromiseAlert ? (
+                                    <span className="size-2 shrink-0 rounded-full bg-ok" title={t.promiseUpdate} aria-label={t.promiseUpdate} />
+                                  ) : unreadCount > 0 ? (
+                                    <span className="size-2 shrink-0 rounded-full bg-accent" title={t.unreadReply} aria-label={t.unreadReply} />
+                                  ) : null}
+                                  <span className="min-w-0 flex-1 truncate">{sessionTitle}</span>
                                 </button>
                                 <div className="relative shrink-0">
                                   <Button
@@ -603,7 +637,7 @@ export function Sidebar({
                             );
                           })
                         )}
-                        <button type="button" onClick={() => void createSession(soul.id)} className="flex items-center gap-1.5 rounded-md px-2 py-2.5 text-[13px] text-fg2 hover:bg-surface2 hover:text-fg w-full text-left">
+                        <button type="button" onClick={() => startDraftSession(soul.id)} className="flex items-center gap-1.5 rounded-md px-2 py-2.5 text-[13px] text-fg2 hover:bg-surface2 hover:text-fg w-full text-left">
                           <Plus className="size-3.5" /> {t.newChat}
                         </button>
                       </div>
@@ -621,146 +655,140 @@ export function Sidebar({
           </button>
         </nav>
       ) : (
-        <div className="flex flex-col items-center gap-1 px-2 py-2">
-          {orderedSouls.map((soul) => (
-            <Button key={soul.id} variant="ghost" size="icon" aria-label={soul.name} title={soul.name} onClick={() => void selectSoul(soul.id)} className={cn(activeSoulId === soul.id && "bg-surface2")}>
-              <BotAvatar soul={soul} size={28} />
-            </Button>
-          ))}
-          <Button variant="ghost" size="icon" aria-label={t.newBot} title={t.newBot} onClick={() => { setEditingSoul(null); setNewBotOpen(true); }}>
-            <Plus className="size-4" />
-          </Button>
-        </div>
+        <div className="flex-1" />
       )}
 
-      <div className={cn("border-t border-border p-[13px]", collapsed && "flex flex-col items-center")}>
-        {footerSlot}
-        {(contributions?.status_bar ?? []).length > 0 ? (
-          <div className="mb-2 flex flex-wrap gap-1">
-            {(contributions?.status_bar ?? []).map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                onClick={() => setActivePluginPanel(c)}
-                className="rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] text-fg2 hover:text-fg"
-                aria-label={c.title}
-              >
-                {c.title}
-              </button>
-            ))}
-          </div>
-        ) : null}
-        <div className="relative">
-          <button
-            type="button"
-            aria-haspopup="menu"
-            aria-expanded={ownerOpen}
-            aria-label={t.profileMenu}
-            title={t.profileMenu}
-            onClick={() => setOwnerOpen((v) => !v)}
-            className={cn(
-              "btn-press flex items-center gap-2.5 rounded-xl px-2 py-2 text-left transition-colors hover:bg-surface2",
-              collapsed ? "justify-center px-1" : "w-full",
-            )}
-          >
-            <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-graphite text-[13px] font-semibold text-paper dark:bg-paper dark:text-carbon" aria-hidden="true">
-              {(authUsername ?? t.owner).slice(0, 1).toUpperCase()}
-            </span>
-            {!collapsed ? (
-              <>
-                <span className="min-w-0 flex-1 truncate text-sm font-medium text-fg">{authUsername ?? t.owner}</span>
-                <ChevronDown className={cn("size-3.5 shrink-0 text-mutedfg transition-transform", ownerOpen && "rotate-180")} aria-hidden="true" />
-              </>
-            ) : null}
-          </button>
-          {ownerOpen ? (
-            <div role="menu" data-testid="owner-popover" className="mono-pop-in absolute bottom-full left-0 z-40 mb-2 w-64 rounded-2xl border border-border bg-surface p-2 shadow-2xl" style={collapsed ? { left: 44 } : undefined}>
-              <p className="px-2.5 pb-1.5 pt-1 text-sm font-semibold text-fg">{authUsername ?? t.owner}</p>
-              <p className="-mt-1 px-2.5 pb-2 text-xs text-mutedfg">{t.profileMenu}</p>
-              <button
-                type="button"
-                role="menuitem"
-                aria-label={t.settings}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
-                onClick={() => { setOwnerOpen(false); setSettings(true, "global", "appearance"); }}
-              >
-                <SettingsIcon className="size-4" aria-hidden="true" />
-                <span className="flex-1">{t.settings}</span>
-                <kbd aria-hidden="true" className="rounded border border-border bg-surface2 px-1 font-mono text-[10px] text-mutedfg">{modShiftHintCombo()}</kbd>
-              </button>
-              <div className="px-2.5 py-2">
-                <p className="mb-1.5 text-xs font-medium text-mutedfg">{t.language}</p>
-                <div className="flex gap-1.5" role="radiogroup" aria-label={t.language}>
-                  {(["auto", "en", "id"] as const).map((v) => (
-                    <button
-                      key={v}
-                      type="button"
-                      role="radio"
-                      aria-checked={localeSetting === v}
-                      aria-label={v === "auto" ? t.auto : v.toUpperCase()}
-                      onClick={() => setLocale(v)}
-                      className={cn(
-                        "rounded-full border px-2.5 py-1 text-[13px] font-medium",
-                        localeSetting === v ? "border-accent bg-accent text-accentfg" : "border-border bg-surface2 text-fg2 hover:text-fg",
-                      )}
-                    >
-                      {v === "auto" ? t.auto : v.toUpperCase()}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="px-2.5 py-2">
-                <p className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-mutedfg">
-                  {theme === "dark" ? <Moon className="size-3.5" aria-hidden="true" /> : <Sun className="size-3.5" aria-hidden="true" />} {t.theme}
-                </p>
-                <div className="flex gap-1.5" role="radiogroup" aria-label={t.theme}>
-                  {(["light", "dark", "system"] as const).map((v) => (
-                    <button
-                      key={v}
-                      type="button"
-                      role="radio"
-                      aria-checked={theme === v}
-                      aria-label={v === "light" ? t.light : v === "dark" ? t.dark : t.system}
-                      onClick={() => setTheme(v)}
-                      className={cn(
-                        "rounded-full border px-2.5 py-1 text-[13px] font-medium",
-                        theme === v ? "border-accent bg-accent text-accentfg" : "border-border bg-surface2 text-fg2 hover:text-fg",
-                      )}
-                    >
-                      {v === "light" ? t.light : v === "dark" ? t.dark : t.system}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <button
-                type="button"
-                role="menuitem"
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
-                onClick={() => { setOwnerOpen(false); setSetupWizardOpen(true); }}
-              >
-                <Sparkles className="size-4" aria-hidden="true" /> {t.gettingStarted}
-              </button>
-              <div className="mx-2.5 my-1.5 border-t border-border" role="separator" />
-              <button
-                type="button"
-                role="menuitem"
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-err hover:bg-err/10"
-                onClick={() => { setOwnerOpen(false); void logout(); }}
-              >
-                <LogOut className="size-4" aria-hidden="true" /> {t.logOut}
-              </button>
+      {!collapsed ? (
+        <div className="border-t border-border p-[13px]">
+          {footerSlot}
+          {(contributions?.status_bar ?? []).length > 0 ? (
+            <div className="mb-2 flex flex-wrap gap-1">
+              {(contributions?.status_bar ?? []).map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setActivePluginPanel(c)}
+                  className="rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] text-fg2 hover:text-fg"
+                  aria-label={c.title}
+                >
+                  {c.title}
+                </button>
+              ))}
             </div>
           ) : null}
+          <div className="relative">
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={ownerOpen}
+              aria-label={t.profileMenu}
+              title={t.profileMenu}
+              onClick={() => setOwnerOpen((v) => !v)}
+              className="btn-press flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition-colors hover:bg-surface2"
+            >
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-graphite text-[13px] font-semibold text-paper dark:bg-paper dark:text-carbon" aria-hidden="true">
+                {(authUsername ?? t.owner).slice(0, 1).toUpperCase()}
+              </span>
+              <span className="min-w-0 flex-1 truncate text-sm font-medium text-fg">{authUsername ?? t.owner}</span>
+              <ChevronDown className={cn("size-3.5 shrink-0 text-mutedfg transition-transform", ownerOpen && "rotate-180")} aria-hidden="true" />
+            </button>
+            {ownerOpen ? (
+              <div role="menu" data-testid="owner-popover" className="mono-pop-in absolute bottom-full left-0 z-40 mb-2 w-64 rounded-2xl border border-border bg-surface p-2 shadow-2xl">
+                <p className="px-2.5 pb-1.5 pt-1 text-sm font-semibold text-fg">{authUsername ?? t.owner}</p>
+                <p className="-mt-1 px-2.5 pb-2 text-xs text-mutedfg">{t.profileMenu}</p>
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-label={t.settings}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
+                  onClick={() => { setOwnerOpen(false); setSettings(true, "global", "appearance"); }}
+                >
+                  <SettingsIcon className="size-4" aria-hidden="true" />
+                  <span className="flex-1">{t.settings}</span>
+                  <kbd aria-hidden="true" className="rounded border border-border bg-surface2 px-1 font-mono text-[10px] text-mutedfg">{modShiftHintCombo()}</kbd>
+                </button>
+                <div className="px-2.5 py-2">
+                  <p className="mb-1.5 text-xs font-medium text-mutedfg">{t.language}</p>
+                  <div className="flex gap-1.5" role="radiogroup" aria-label={t.language}>
+                    {(["auto", "en", "id"] as const).map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        role="radio"
+                        aria-checked={localeSetting === v}
+                        aria-label={v === "auto" ? t.auto : v.toUpperCase()}
+                        onClick={() => setLocale(v)}
+                        className={cn(
+                          "rounded-full border px-2.5 py-1 text-[13px] font-medium",
+                          localeSetting === v ? "border-accent bg-accent text-accentfg" : "border-border bg-surface2 text-fg2 hover:text-fg",
+                        )}
+                      >
+                        {v === "auto" ? t.auto : v.toUpperCase()}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="px-2.5 py-2">
+                  <p className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-mutedfg">
+                    {theme === "dark" ? <Moon className="size-3.5" aria-hidden="true" /> : <Sun className="size-3.5" aria-hidden="true" />} {t.theme}
+                  </p>
+                  <div className="flex gap-1.5" role="radiogroup" aria-label={t.theme}>
+                    {(["light", "dark", "system"] as const).map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        role="radio"
+                        aria-checked={theme === v}
+                        aria-label={v === "light" ? t.light : v === "dark" ? t.dark : t.system}
+                        onClick={() => setTheme(v)}
+                        className={cn(
+                          "rounded-full border px-2.5 py-1 text-[13px] font-medium",
+                          theme === v ? "border-accent bg-accent text-accentfg" : "border-border bg-surface2 text-fg2 hover:text-fg",
+                        )}
+                      >
+                        {v === "light" ? t.light : v === "dark" ? t.dark : t.system}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
+                  onClick={() => { setOwnerOpen(false); setSetupWizardOpen(true); }}
+                >
+                  <Sparkles className="size-4" aria-hidden="true" /> {t.gettingStarted}
+                </button>
+                <div className="mx-2.5 my-1.5 border-t border-border" role="separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-err hover:bg-err/10"
+                  onClick={() => { setOwnerOpen(false); void logout(); }}
+                >
+                  <LogOut className="size-4" aria-hidden="true" /> {t.logOut}
+                </button>
+              </div>
+            ) : null}
+          </div>
+          {status ? (
+            <p className="flex items-center gap-1.5 px-2 pt-1.5 text-xs text-fg2">
+              <span className={cn("size-1.5 rounded-full", status.gateway_online ? "bg-ok" : "bg-err")} />
+              {status.gateway_online ? t.gatewayOnline : t.gatewayOffline} · v{status.version}
+            </p>
+          ) : null}
         </div>
-        {!collapsed && status ? (
-          <p className="flex items-center gap-1.5 px-2 pt-1.5 text-xs text-fg2">
-            <span className={cn("size-1.5 rounded-full", status.gateway_online ? "bg-ok" : "bg-err")} />
-            {status.gateway_online ? t.gatewayOnline : t.gatewayOffline} · v{status.version}
-          </p>
-        ) : null}
-      </div>
+      ) : null}
 
       <NewBotModal open={newBotOpen} editing={editingSoul} onClose={() => { setNewBotOpen(false); setEditingSoul(null); }} />
+      <DeleteChatModal
+        open={deleteTarget !== null}
+        sessionTitle={deleteTarget?.title}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={async (deleteFiles) => {
+          if (deleteTarget) await deleteSession(deleteTarget.place, deleteTarget.soulId, { deleteFiles });
+        }}
+      />
     </aside>
     {portalMenu && typeof document !== "undefined"
       ? createPortal(
@@ -778,7 +806,7 @@ export function Sidebar({
                   role="menuitem"
                   className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] text-fg2 transition-colors hover:bg-surface2 hover:text-fg"
                   aria-label={`${t.newChatForBot}: ${portalMenu.soul.name}`}
-                  onClick={() => { const id = portalMenu.soul.id; closePortalMenu(); void createSession(id); }}
+                  onClick={() => { const id = portalMenu.soul.id; closePortalMenu(); startDraftSession(id); setExpanded((prev) => (prev.has(id) ? prev : new Set(prev).add(id))); }}
                 >
                   <Plus className="size-3.5 shrink-0" aria-hidden="true" />
                   <span className="truncate">{t.newChat}</span>
@@ -838,33 +866,20 @@ export function Sidebar({
                   <Pencil className="size-3.5 shrink-0" aria-hidden="true" />
                   <span className="truncate">{t.renameSession}</span>
                 </button>
-                {confirmDeletePlace === portalMenu.sessionPlace ? (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="flex w-full items-center gap-2 rounded-md bg-err/10 px-2.5 py-1.5 text-left text-[13px] font-medium text-err"
-                    aria-label={`${t.deleteSession}: ${portalMenu.sessionTitle}`}
-                    onClick={() => {
-                      const { sessionPlace, soul } = portalMenu;
-                      closePortalMenu();
-                      void deleteSession(sessionPlace, soul.id);
-                    }}
-                  >
-                    <Check className="size-3.5 shrink-0" aria-hidden="true" />
-                    <span className="truncate">{t.deleteConfirm}</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] text-err transition-colors hover:bg-err/10"
-                    aria-label={`${t.deleteSession}: ${portalMenu.sessionTitle}`}
-                    onClick={() => setConfirmDeletePlace(portalMenu.sessionPlace)}
-                  >
-                    <Trash2 className="size-3.5 shrink-0" aria-hidden="true" />
-                    <span className="truncate">{t.deleteSession}</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] text-err transition-colors hover:bg-err/10"
+                  aria-label={`${t.deleteSession}: ${portalMenu.sessionTitle}`}
+                  onClick={() => {
+                    const { sessionPlace, soul, sessionTitle } = portalMenu;
+                    closePortalMenu();
+                    setDeleteTarget({ place: sessionPlace, soulId: soul.id, title: sessionTitle });
+                  }}
+                >
+                  <Trash2 className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{t.deleteSession}</span>
+                </button>
               </>
             )}
           </div>,
@@ -886,77 +901,29 @@ function FooterButton({
   onClick: () => void;
   children: React.ReactNode;
 }) {
-  // Short hints are keyboard shortcuts and stay compact chips; longer hints
-  // are prose and get a readable tooltip bubble instead of a squeezed kbd.
-  // The bubble portals to the body: the sidebar clips absolutely-positioned
-  // descendants, so a plain positioned span would be cut off at its edge.
-  const longHint = hint != null && hint.length > 12;
-  const buttonRef = useRef<HTMLButtonElement | null>(null);
-  const hintId = useId();
-  const [tipPos, setTipPos] = useState<{ left: number; top: number } | null>(null);
-  const showTip = () => {
-    const rect = buttonRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    setTipPos({
-      left: Math.min(rect.right + 8, window.innerWidth - 232),
-      top: rect.top + rect.height / 2,
-    });
-  };
-  const hideTip = () => setTipPos(null);
-  useEffect(() => {
-    if (!tipPos) return;
-    const hide = () => setTipPos(null);
-    window.addEventListener("resize", hide);
-    window.addEventListener("scroll", hide, true);
-    return () => {
-      window.removeEventListener("resize", hide);
-      window.removeEventListener("scroll", hide, true);
-    };
-  }, [tipPos]);
   return (
-    <>
-      <button
-        ref={buttonRef}
-        type="button"
-        onClick={onClick}
-        onMouseEnter={longHint ? showTip : undefined}
-        onMouseLeave={longHint ? hideTip : undefined}
-        onFocus={longHint ? showTip : undefined}
-        onBlur={longHint ? hideTip : undefined}
-        aria-label={longHint ? `${label}. ${hint}` : label}
-        aria-describedby={longHint ? hintId : undefined}
-        title={longHint ? undefined : label}
-        className={cn(
-          "relative flex items-center gap-2 rounded-lg px-2.5 py-2.5 text-sm text-fg2 transition-colors hover:bg-surface2 hover:text-fg",
-          focusRing,
-          collapsed ? "justify-center px-0" : "w-full text-left",
-        )}
-      >
-        {children}
-        {!collapsed ? <span className="min-w-0 flex-1 truncate">{visibleLabel ?? label}</span> : null}
-        {!collapsed && hint && !longHint ? (
-          <kbd aria-hidden="true" className="rounded border border-border bg-surface px-1 font-mono text-[10px] text-mutedfg">{hint}</kbd>
-        ) : null}
-        {badge != null && badge > 0 ? (
-          <span className="absolute right-1.5 top-1 flex min-w-5 items-center justify-center rounded-full bg-err px-1 text-[10px] font-semibold leading-4 text-white" aria-label={`${badge} pending`}>
-            {badge}
-          </span>
-        ) : null}
-      </button>
-      {longHint && tipPos
-        ? createPortal(
-            <span
-              id={hintId}
-              role="tooltip"
-              style={{ left: tipPos.left, top: tipPos.top }}
-              className="concierge-tip pointer-events-none fixed z-[60] w-56 rounded-lg border border-border bg-surface px-3 py-2 text-left text-xs leading-relaxed text-fg shadow-xl"
-            >
-              {hint}
-            </span>,
-            document.body,
-          )
-        : null}
-    </>
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      className={cn(
+        "relative flex items-center gap-2 rounded-lg px-2.5 py-2.5 text-sm text-fg2 transition-colors hover:bg-surface2 hover:text-fg",
+        focusRing,
+        collapsed ? "justify-center px-0" : "w-full text-left",
+      )}
+    >
+      {children}
+      {!collapsed ? <span className="min-w-0 flex-1 truncate">{visibleLabel ?? label}</span> : null}
+      {!collapsed && hint ? (
+        <kbd aria-hidden="true" className="rounded border border-border bg-surface px-1 font-mono text-[10px] text-mutedfg">{hint}</kbd>
+      ) : null}
+      {badge != null && badge > 0 ? (
+        <span className="absolute right-1.5 top-1 flex min-w-5 items-center justify-center rounded-full bg-err px-1 text-[10px] font-semibold leading-4 text-white" aria-label={`${badge} pending`}>
+          {badge}
+        </span>
+      ) : null}
+    </button>
   );
 }
 function ChevronDoubleLeft() {

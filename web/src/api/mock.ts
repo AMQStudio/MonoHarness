@@ -182,14 +182,13 @@ let counter = 100;
 const nextId = (p: string) => `${p}-${++counter}`;
 
 export const mockSouls: Soul[] = [
-  { id: "soul", name: "Mono", instructions: "You are Mono, the default soul.", is_default: true, model: "meta/muse-ember-1.1:free", effort: "medium" },
-  { id: "sushi", name: "Sushi", instructions: "Thoughtful food companion.", is_default: false },
+  { id: "soul", name: "Mono", instructions: "You are Mono, the default soul.", is_default: true, model: "meta/muse-ember-1.1:free", effort: "medium", memory_events: 128, memory_facts: 42, memory_embeddings: 128 },
+  { id: "sushi", name: "Sushi", instructions: "Thoughtful food companion.", is_default: false, memory_events: 16, memory_facts: 5, memory_embeddings: 16 },
 ];
 
 export const mockSessions: Session[] = [
-  { place: "cli:terminal", soul_id: "soul", title: "Welcome" },
-  { place: "system:gateway", soul_id: "soul", title: "Concierge" },
-  { place: "web:sushi-1", soul_id: "sushi", title: "Dinner ideas" },
+  { place: "cli:terminal", soul_id: "soul", title: "Welcome", last_activity_ms: 1700000002000 },
+  { place: "web:sushi-1", soul_id: "sushi", title: "Dinner ideas", last_activity_ms: 1700000001000 },
 ];
 
 export const mockMessages: Record<string, UiMessage[]> = {
@@ -212,7 +211,10 @@ export const mockProviders: ProviderInfo[] = [
   configured: i === 0,
   current: i === 0,
   current_model: i === 0 ? "meta/muse-ember-1.1:free" : undefined,
-  models: [{ id: "meta/muse-ember-1.1:free", name: "Muse Ember 1.1 (free)" }, { id: "default", name: "Default" }],
+  models: [
+    { id: "meta/muse-ember-1.1:free", name: "Muse Ember 1.1 (free)", supports_reasoning: true, supported_efforts: ["minimal", "low", "medium", "high"] },
+    { id: "default", name: "Default", supports_reasoning: false },
+  ],
 }));
 
 export const mockPlugins: PluginInfo[] = [
@@ -247,7 +249,17 @@ export const mockDelegations: Delegation[] = [
 ];
 
 export const mockArtifacts: Artifact[] = [
-  { id: "art-1", title: "Welcome page", kind: "html", content: "<!doctype html><html><body style=\"font-family:sans-serif;padding:24px\"><h1>Hello</h1><p>Artifact preview</p></body></html>", current_version: 1, versions: [{ version: 1, content: "<!doctype html><html><body style=\"font-family:sans-serif;padding:24px\"><h1>Hello</h1><p>Artifact preview</p></body></html>" }] },
+  {
+    id: "art-1",
+    title: "Welcome page",
+    kind: "html",
+    content: "<!doctype html><html><body style=\"font-family:sans-serif;padding:24px\"><h1>Hello</h1><p>Artifact preview</p></body></html>",
+    current_version: 1,
+    versions: [{ version: 1, content: "<!doctype html><html><body style=\"font-family:sans-serif;padding:24px\"><h1>Hello</h1><p>Artifact preview</p></body></html>" }],
+    pinned: true,
+    origin: "manual",
+    updated_at_ms: 1700000002000,
+  },
 ];
 
 export const mockConfig: Record<string, unknown> = {
@@ -259,7 +271,7 @@ export const mockConfig: Record<string, unknown> = {
     max_chain_wakes: 8, guest_access: true, cedar_abac: true, line2_scope: true,
     taint_blocking: true, budget_guard: true, proactive_cap: true,
   },
-  memory_events: 128, memory_facts: 42,
+  memory_events: 128, memory_facts: 42, memory_embeddings: 128,
 };
 
 export function mockStatus(): StatusResponse {
@@ -275,9 +287,11 @@ export async function* mockStreamChat(text: string, signal?: AbortSignal): Async
   const tick = () => new Promise<void>((r) => setTimeout(r, 5));
   const wantsHtml = /html|artifact|page/i.test(text);
   const wantsTool = /tool|receipt|run/i.test(text);
+  yield { type: "phase", phase: "reasoning" };
   yield { type: "reasoning", text: "Thinking through the request step by step." };
   await tick(); if (signal?.aborted) return;
   if (wantsTool) {
+    yield { type: "phase", phase: "tool_call", tool_name: "workspace.read" };
     yield { type: "tool_call", tool_call: { id: nextId("tc"), name: "workspace.read", args: { path: "notes.md" } } };
     await tick(); if (signal?.aborted) return;
     yield { type: "tool_result", tool_call: { id: "tc-last", name: "workspace.read", args: { path: "notes.md" }, result: "Read 3 lines from notes.md", status: "ok" } };

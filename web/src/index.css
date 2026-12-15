@@ -152,15 +152,23 @@
   .mono-skeleton { animation: none; }
 }
 
-/* Concierge tooltip bubble: .26s dropdown rise from the button side. */
-@keyframes mono-tip-in {
-  from { opacity: 0; transform: translateY(calc(-50% + 6px)); }
-  to { opacity: 1; transform: translateY(-50%); }
+/* Thinking dots & headline shimmer fallback (works in both light & dark themes). */
+@keyframes mono-dot-pulse {
+  0%, 100% { transform: scale(1); opacity: 0.4; }
+  50% { transform: scale(1.45); opacity: 1; }
 }
-.concierge-tip {
-  transform: translateY(-50%);
-  transform-origin: left center;
-  animation: mono-tip-in 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+.mono-dot-pulse {
+  animation: mono-dot-pulse 1.2s ease-in-out infinite;
+}
+@keyframes mono-thinking-shimmer {
+  0%, 100% { opacity: 0.95; }
+  50% { opacity: 0.58; }
+}
+.mono-thinking-shimmer {
+  animation: mono-thinking-shimmer 1.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mono-dot-pulse, .mono-thinking-shimmer { animation: none; }
 }
 
 /* Pop-in entrance for menus/popovers/dialogs: fade + rise + settle scale. */

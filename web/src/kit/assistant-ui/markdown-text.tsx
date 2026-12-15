@@ -11,6 +11,7 @@ import type { TextMessagePartProps } from "@assistant-ui/react";
 import remarkGfm from "remark-gfm";
 import { useCopyToClipboard } from "@/lib/useCopyToClipboard";
 import { cn } from "@/lib/utils";
+import { InlineDiagram } from "../InlineDiagram";
 
 /**
  * Ported (simplified) from MonoSaaS components/assistant-ui/elements/markdown-text.tsx:
@@ -57,6 +58,21 @@ const defaultComponents = memoizeMarkdownComponents({
   },
 });
 
+const componentsByLanguage = {
+  mermaid: {
+    CodeHeader: () => null,
+    SyntaxHighlighter: ({ code }: { code: string }) => <InlineDiagram kind="mermaid" code={code} />,
+  },
+  html: {
+    CodeHeader: () => null,
+    SyntaxHighlighter: ({ code }: { code: string }) => <InlineDiagram kind="html" code={code} />,
+  },
+  htm: {
+    CodeHeader: () => null,
+    SyntaxHighlighter: ({ code }: { code: string }) => <InlineDiagram kind="html" code={code} />,
+  },
+};
+
 type MarkdownTextProps = Partial<TextMessagePartProps>;
 
 const MarkdownTextImpl: FC<MarkdownTextProps> = (props) => {
@@ -65,6 +81,7 @@ const MarkdownTextImpl: FC<MarkdownTextProps> = (props) => {
       <MarkdownTextPrimitive
         remarkPlugins={[remarkGfm]}
         components={defaultComponents}
+        componentsByLanguage={componentsByLanguage}
         {...props}
       />
     </div>

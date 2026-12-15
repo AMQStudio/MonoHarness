@@ -1,15 +1,17 @@
 import { AnimatePresence, motion } from "motion/react";
-import { Check, Copy, Download, FileText, FolderOpen, Plus, X } from "lucide-react";
+import { Bookmark, Check, Copy, Download, FileText, FolderOpen, Pencil, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { DICTS } from "../i18n";
 import { useCopyToClipboard } from "../lib/useCopyToClipboard";
 import { useStore } from "../store";
+import { InlineDiagram } from "./InlineDiagram";
 import { useMonoApi } from "./MonoClientProvider";
 import { Button } from "./ui/button";
+import { Input } from "./ui/input";
 import { Textarea } from "./ui/textarea";
-import { cn, focusRing } from "@/lib/utils";
+import { cn, focusRing, sortArtifactsPinnedFirst } from "@/lib/utils";
 import { GOLDEN } from "./tokens";
 
 function useT() {
@@ -47,6 +49,9 @@ export function ArtifactSplitPane() {
   const openArtifact = useStore((s) => s.openArtifact);
   const loadArtifacts = useStore((s) => s.loadArtifacts);
   const createArtifactFromCode = useStore((s) => s.createArtifactFromCode);
+  const pinArtifact = useStore((s) => s.pinArtifact);
+  const renameArtifact = useStore((s) => s.renameArtifact);
+  const deleteArtifact = useStore((s) => s.deleteArtifact);
   const toast = useStore((s) => s.toast);
   const { isCopied, copyToClipboard } = useCopyToClipboard();
 
@@ -54,6 +59,8 @@ export function ArtifactSplitPane() {
   const [tab, setTab] = useState<"preview" | "code">("preview");
   const [width, setWidth] = useState<number>(GOLDEN.artifactPanePx);
   const [reviseText, setReviseText] = useState("");
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
   const dragRef = useRef<{ startX: number; startW: number } | null>(null);
 
   const [loading, setLoading] = useState(false);
@@ -82,6 +89,10 @@ export function ArtifactSplitPane() {
     }
   }, [open, loadArtifacts]);
 
+  const sortedArtifacts = useMemo(() => sortArtifactsPinnedFirst(artifacts), [artifacts]);
+  const pinnedArtifacts = useMemo(() => sortedArtifacts.filter((a) => a.pinned), [sortedArtifacts]);
+  const autoArtifacts = useMemo(() => sortedArtifacts.filter((a) => !a.pinned), [sortedArtifacts]);
+
   const versions = useMemo(
     () => artifact?.versions?.length ? artifact.versions : artifact ? [{ version: artifact.current_version, content: artifact.content }] : [],
     [artifact],
@@ -90,6 +101,7 @@ export function ArtifactSplitPane() {
   const content =
     versions.find((v) => v.version === activeVersion)?.content ?? artifact?.content ?? "";
   const html = artifact ? isHtmlKind(artifact.kind, content) : false;
+  const isMermaid = artifact?.kind === "mermaid";
   const isMarkdown = artifact?.kind === "markdown" || artifact?.kind === "doc";
 
   const artifactIdRef = useRef<string | null>(null);
@@ -97,8 +109,9 @@ export function ArtifactSplitPane() {
     if (artifact && artifactIdRef.current !== artifact.id) {
       artifactIdRef.current = artifact.id;
       setViewingVersion(artifact.current_version);
-      setTab(isHtmlKind(artifact.kind, artifact.content) || artifact.kind === "markdown" || artifact.kind === "doc" ? "preview" : "code");
+      setTab(isHtmlKind(artifact.kind, artifact.content) || artifact.kind === "markdown" || artifact.kind === "doc" || artifact.kind === "mermaid" ? "preview" : "code");
       setReviseText("");
+      setRenamingId(null);
     }
   }, [artifact]);
 
@@ -197,26 +210,109 @@ export function ArtifactSplitPane() {
                       <div key={i} className="mono-skeleton h-[52px] rounded-xl" />
                     ))}
                   </div>
-                ) : artifacts.length > 0 ? (
-                  <ul className="space-y-2">
-                    {artifacts.map((a) => (
-                      <li key={a.id}>
-                        <button
-                          type="button"
-                          draggable
-                          onDragStart={(e) => { e.dataTransfer.setData("text/plain", a.id); e.dataTransfer.effectAllowed = "move"; }}
-                          onClick={() => openArtifact(a)}
-                          className={cn("flex w-full items-center gap-2.5 rounded-xl border border-border bg-surface2/50 px-3 py-2.5 text-left transition-colors hover:border-borderstrong hover:bg-surface2", focusRing)}
-                        >
-                          <FileText className="size-4 shrink-0 text-fg2" aria-hidden="true" />
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate text-sm font-medium text-fg">{a.title}</span>
-                            <span className="block text-[11px] text-mutedfg">{a.kind} · v{a.current_version}</span>
-                          </span>
-                        </button>
-                      </li>
+                ) : sortedArtifacts.length > 0 ? (
+                  <div className="space-y-4">
+                    {[
+                      ...(pinnedArtifacts.length > 0
+                        ? [{ key: "pinned", label: t.pinnedSection, items: pinnedArtifacts }]
+                        : []),
+                      ...(autoArtifacts.length > 0
+                        ? [{ key: "auto", label: pinnedArtifacts.length > 0 ? t.autoSavedSection : null, items: autoArtifacts }]
+                        : []),
+                    ].map((group) => (
+                      <div key={group.key} className="space-y-2">
+                        {group.label ? (
+                          <p className="px-1 text-[11px] font-semibold uppercase tracking-wide text-mutedfg">
+                            {group.label}
+                          </p>
+                        ) : null}
+                        <ul className="space-y-2">
+                          {group.items.map((a) => (
+                            <li key={a.id} className="group/art">
+                              {renamingId === a.id ? (
+                                <form
+                                  className="flex items-center gap-1 rounded-xl border border-border bg-surface2/50 px-2.5 py-2"
+                                  onSubmit={(e) => {
+                                    e.preventDefault();
+                                    void renameArtifact(a.id, renameDraft);
+                                    setRenamingId(null);
+                                  }}
+                                >
+                                  <Input
+                                    autoFocus
+                                    value={renameDraft}
+                                    onChange={(e) => setRenameDraft(e.target.value)}
+                                    className="h-7 flex-1 text-xs"
+                                    aria-label={t.renameArtifact}
+                                  />
+                                  <Button type="submit" size="icon-sm" variant="ghost" aria-label={t.save}><Check className="size-3.5" /></Button>
+                                  <Button type="button" size="icon-sm" variant="ghost" aria-label={t.cancel} onClick={() => setRenamingId(null)}><X className="size-3.5" /></Button>
+                                </form>
+                              ) : (
+                                <div
+                                  className={cn(
+                                    "flex items-center gap-1.5 rounded-xl border px-3 py-2.5 transition-colors hover:border-borderstrong hover:bg-surface2",
+                                    a.pinned ? "border-borderstrong bg-surface2/80" : "border-border bg-surface2/40",
+                                  )}
+                                >
+                                  <button
+                                    type="button"
+                                    draggable
+                                    onDragStart={(e) => { e.dataTransfer.setData("text/plain", a.id); e.dataTransfer.effectAllowed = "move"; }}
+                                    onClick={() => openArtifact(a)}
+                                    className={cn("flex min-w-0 flex-1 items-center gap-2.5 text-left", focusRing)}
+                                  >
+                                    <FileText className="size-4 shrink-0 text-fg2" aria-hidden="true" />
+                                    <span className="min-w-0 flex-1">
+                                      <span className="flex items-center gap-1.5">
+                                        <span className="truncate text-sm font-medium text-fg">{a.title}</span>
+                                        <span className="shrink-0 rounded-full border border-border bg-surface px-1.5 py-px text-[10px] text-mutedfg">
+                                          {a.pinned ? t.pinnedBadge : t.autoArchivedBadge}
+                                        </span>
+                                      </span>
+                                      <span className="block text-[11px] text-mutedfg">{a.kind} · v{a.current_version}</span>
+                                    </span>
+                                  </button>
+                                  <div className="flex shrink-0 items-center gap-0.5">
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="icon-sm"
+                                      aria-label={a.pinned ? t.unpinArtifact : t.pinArtifact}
+                                      title={a.pinned ? t.unpinArtifact : t.pinArtifact}
+                                      onClick={() => void pinArtifact(a.id, !a.pinned)}
+                                    >
+                                      <Bookmark className={cn("size-3.5", a.pinned ? "fill-current text-fg" : "text-mutedfg")} />
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="icon-sm"
+                                      aria-label={`${t.renameArtifact}: ${a.title}`}
+                                      title={t.renameArtifact}
+                                      onClick={() => { setRenamingId(a.id); setRenameDraft(a.title); }}
+                                    >
+                                      <Pencil className="size-3.5 text-mutedfg" />
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="icon-sm"
+                                      aria-label={`${t.deleteArtifact}: ${a.title}`}
+                                      title={t.deleteArtifact}
+                                      onClick={() => void deleteArtifact(a.id)}
+                                    >
+                                      <Trash2 className="size-3.5 text-mutedfg hover:text-err" />
+                                    </Button>
+                                  </div>
+                                </div>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
                     ))}
-                  </ul>
+                  </div>
                 ) : (
                   <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-borderstrong bg-surface2/40 p-6 text-center">
                     <FolderOpen className="size-7 text-mutedfg" aria-hidden="true" />
@@ -244,7 +340,58 @@ export function ArtifactSplitPane() {
                 >
                   ←
                 </Button>
-                <span className="min-w-0 flex-1 truncate text-sm font-semibold text-fg" title={artifact.title}>{artifact.title}</span>
+                {renamingId === artifact.id ? (
+                  <form
+                    className="flex min-w-0 flex-1 items-center gap-1"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void renameArtifact(artifact.id, renameDraft);
+                      setRenamingId(null);
+                    }}
+                  >
+                    <Input
+                      autoFocus
+                      value={renameDraft}
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      className="h-7 min-w-0 flex-1 text-xs"
+                      aria-label={t.renameArtifact}
+                    />
+                    <Button type="submit" size="icon-sm" variant="ghost" aria-label={t.save}><Check className="size-3.5" /></Button>
+                    <Button type="button" size="icon-sm" variant="ghost" aria-label={t.cancel} onClick={() => setRenamingId(null)}><X className="size-3.5" /></Button>
+                  </form>
+                ) : (
+                  <span className="min-w-0 flex-1 truncate text-sm font-semibold text-fg" title={artifact.title}>{artifact.title}</span>
+                )}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={artifact.pinned ? t.unpinArtifact : t.pinArtifact}
+                  title={artifact.pinned ? t.unpinArtifact : t.pinArtifact}
+                  onClick={() => void pinArtifact(artifact.id, !artifact.pinned)}
+                >
+                  <Bookmark className={cn("size-3.5", artifact.pinned ? "fill-current text-fg" : "text-mutedfg")} />
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={`${t.renameArtifact}: ${artifact.title}`}
+                  title={t.renameArtifact}
+                  onClick={() => { setRenamingId(artifact.id); setRenameDraft(artifact.title); }}
+                >
+                  <Pencil className="size-3.5 text-mutedfg" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={`${t.deleteArtifact}: ${artifact.title}`}
+                  title={t.deleteArtifact}
+                  onClick={() => void deleteArtifact(artifact.id)}
+                >
+                  <Trash2 className="size-3.5 text-mutedfg hover:text-err" />
+                </Button>
                 <select
                   aria-label={t.version}
                   value={activeVersion}
@@ -302,6 +449,10 @@ export function ArtifactSplitPane() {
                     srcDoc={content}
                     className="h-full min-h-[50vh] w-full bg-white"
                   />
+                ) : isMermaid ? (
+                  <div className="p-4">
+                    <InlineDiagram kind="mermaid" code={content} compactHeader />
+                  </div>
                 ) : isMarkdown ? (
                   <div className="md artifact-md mx-auto w-full max-w-[720px] px-5 py-4">
                     <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
