@@ -144,6 +144,18 @@ impl<'a, 'b> ChatStreamFolder<'a, 'b> {
                             sink(t);
                         }
                     }
+                    // OpenRouter-style streams carry reasoning as
+                    // `reasoning_details[]` entries; forward plaintext text
+                    // entries only (encrypted entries have no `text`).
+                    if let Some(details) = delta.get("reasoning_details").and_then(Value::as_array) {
+                        for entry in details {
+                            if let Some(t) = entry.get("text").and_then(Value::as_str)
+                                && !t.is_empty()
+                            {
+                                sink(t);
+                            }
+                        }
+                    }
                 }
             }
             if let Some(f) = choice.get("finish_reason").and_then(Value::as_str) {
@@ -511,6 +523,22 @@ mod tests {
         assert_eq!(env["choices"][0]["message"]["content"], "Hello");
         assert_eq!(seen, "Hello");
         assert_eq!(thought, "think more");
+    }
+
+    #[test]
+    fn chat_reasoning_details_text_forwarded_encrypted_skipped() {
+        let mut seen = String::new();
+        let mut thought = String::new();
+        let mut sink = |t: &str| seen.push_str(t);
+        let mut rsink = |t: &str| thought.push_str(t);
+        let mut f = ChatStreamFolder::with_reasoning(&mut sink, Some(&mut rsink));
+        assert!(f.feed(
+            r#"{"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.text","text":"plain "},{"type":"reasoning.encrypted","data":"AAAA"}],"content":"Hi"}}]}"#
+        ));
+        let env = f.finish().envelope;
+        assert_eq!(env["choices"][0]["message"]["content"], "Hi");
+        assert_eq!(seen, "Hi");
+        assert_eq!(thought, "plain ");
     }
 
     #[test]

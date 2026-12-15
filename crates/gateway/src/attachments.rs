@@ -1547,7 +1547,27 @@ impl AttachmentCustodySeam for GatewayAttachmentBridge {
                 if let Ok(handle) = guard.handle_for_scope_id(marker_scope, &marker_id)
                     && now <= handle.expires_at_ms
                 {
-                    percept.attachments.push(handle);
+                    if marker_scope == scope_id {
+                        percept.attachments.push(handle);
+                    } else if let Ok(bytes) =
+                        guard.fetch_scoped_bytes(marker_scope, &marker_id, now)
+                    {
+                        // Tools (e.g. `pdf.index`) resolve blobs in the percept
+                        // actor's scope, so re-persist web-uploaded blobs there
+                        // (same promotion staged blobs get) and attach the
+                        // actor-scoped handle.
+                        if let Ok(promoted) = guard.persist_scoped_blob(
+                            &scope_id,
+                            &percept.actor,
+                            None,
+                            handle.modality_slot,
+                            &bytes,
+                            now,
+                            handle.expires_at_ms,
+                        ) {
+                            percept.attachments.push(promoted);
+                        }
+                    }
                 }
             }
         }
@@ -2038,7 +2058,22 @@ mod tests {
             .ingest_percept_attachments(&BodyId::new("mod-test"), &mut percept)
             .expect("seam ingest");
         assert_eq!(percept.attachments.len(), 1);
-        assert_eq!(percept.attachments[0].handle_id, handle.handle_id);
+        // Web-scope blob is promoted into the percept actor's scope so tools
+        // resolving by actor scope (e.g. `pdf.index`) can fetch it.
+        let promoted = &percept.attachments[0];
+        assert_ne!(promoted.handle_id, handle.handle_id);
+        assert!(
+            promoted.handle_id.starts_with("att:per_owner:"),
+            "promoted handle: {}",
+            promoted.handle_id
+        );
+        {
+            let mut guard = store.lock_unpoisoned("attachment store lock");
+            let bytes = guard
+                .fetch_scoped_bytes("per_owner", &promoted.handle_id, now)
+                .expect("promoted blob fetchable in actor scope");
+            assert_eq!(bytes, b"%PDF-1.7 fake bytes");
+        }
         let payload = String::from_utf8(percept.payload.as_bytes().to_vec()).expect("utf8");
         assert!(
             payload.contains(unknown),
