@@ -14,7 +14,7 @@ import {
 } from "react";
 import { DICTS } from "../i18n";
 import { bucketForHour, greetingForDate } from "../lib/greetings";
-import { cn, displaySessionTitle, formatBytes, modShiftHintCombo } from "../lib/utils";
+import { cn, displaySessionTitle, effortOptionsForModel, focusRing, formatBytes, modShiftHintCombo } from "../lib/utils";
 import { useStore, workspaceSurfaceAvailable } from "../store";
 import type { AttachmentInfo, UiMessage } from "../api/types";
 import { MarkdownText } from "./assistant-ui/markdown-text";
@@ -24,10 +24,99 @@ import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { MessageToolbar, SourcePills, ThinkingTimeline } from "./ThinkingTimeline";
 import { ModelSelect } from "./ProviderBrand";
 import { useMonoApi } from "./MonoClientProvider";
+import { APPROVAL_PRESETS, detectPreset, type ApprovalPreset } from "./approvalMode";
+import { useConfig } from "./useConfig";
 import { Button } from "./ui/button";
 
 function useT() {
   return DICTS[useStore((s) => s.resolvedLocale)];
+}
+
+/** Composer approval-mode dropdown: the three non-strict presets, same save path as Settings cards. Strict stays Settings-only. */
+function ApprovalModeSelect({ soulId }: { soulId?: string }) {
+  const t = useT();
+  const toast = useStore((s) => s.toast);
+  const { config, save, setConfig } = useConfig(soulId);
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const detected = detectPreset(config);
+  const labels: Record<ApprovalPreset, string> = {
+    request: t.approvalRequestLabel,
+    auto: t.approvalAutoLabel,
+    yolo: t.approvalYoloLabel,
+    strict: t.approvalStrictLabel,
+  };
+  const visible = ["request", "auto", "yolo"] as const;
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  function selectPreset(preset: Exclude<ApprovalPreset, "strict">) {
+    const next = APPROVAL_PRESETS[preset];
+    setConfig((c) => ({
+      ...c,
+      valve: { ...(typeof c.valve === "object" && c.valve ? (c.valve as Record<string, unknown>) : {}), ...next },
+    }));
+    setOpen(false);
+    void save({ valve: { ...next } }).catch((e) => {
+      toast("err", e instanceof Error ? e.message : t.errorGeneric);
+    });
+  }
+
+  return (
+    <div ref={rootRef} className="relative inline-flex items-center gap-1.5 text-[11px] text-mutedfg">
+      <span className="hidden lg:inline">{t.approvalModeTitle}</span>
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={t.approvalModeTitle}
+        onClick={() => setOpen((v) => !v)}
+        className={cn(focusRing, "inline-flex h-6 items-center gap-1 rounded-full border border-border bg-surface2 px-2 text-[11px] text-fg")}
+      >
+        <ShieldAlert className="size-3.5 shrink-0" aria-hidden="true" />
+        <span>{labels[detected ?? "request"]}</span>
+        <ChevronDown className={cn("size-3 shrink-0 text-mutedfg transition-transform duration-150", open && "rotate-180")} aria-hidden="true" />
+      </button>
+      {open ? (
+        <div
+          role="menu"
+          aria-label={t.approvalModeTitle}
+          className="mono-pop-in absolute bottom-full left-0 z-50 mb-1 w-48 rounded-xl border border-border bg-surface p-1 shadow-xl"
+        >
+          {visible.map((id) => (
+            <button
+              key={id}
+              type="button"
+              role="menuitemradio"
+              aria-checked={detected === id}
+              onClick={() => selectPreset(id)}
+              className={cn(
+                "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] text-fg hover:bg-surface2",
+                detected === id && "bg-surface2 font-medium",
+              )}
+            >
+              <span>{labels[id]}</span>
+              {detected === id ? <Check className="size-3.5 shrink-0 text-accent" aria-hidden="true" /> : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 interface Actions {
@@ -818,6 +907,13 @@ export function Chat() {
     return out;
   }, [providers]);
 
+  const selectedModelId = composerModel || inheritedModel;
+  const selectedModelEntry = providers.flatMap((p) => p.models ?? []).find((m) => m.id === selectedModelId);
+  const effortValues = useMemo(
+    () => effortOptionsForModel(selectedModelEntry, composerEffort),
+    [selectedModelEntry, composerEffort],
+  );
+
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <ActionsCtx.Provider value={actions}>
@@ -1069,13 +1165,16 @@ export function Chat() {
                             aria-label={t.effort}
                             className="h-6 appearance-none rounded-full border border-border bg-surface2 py-0 pl-2 pr-6 text-[11px] text-fg outline-none"
                           >
-                            <option value="low">{t.effortLow}</option>
-                            <option value="medium">{t.effortMedium}</option>
-                            <option value="high">{t.effortHigh}</option>
+                            {effortValues.map((v) => (
+                              <option key={v} value={v}>
+                                {({ off: t.effortOff, minimal: t.effortMinimal, low: t.effortLow, medium: t.effortMedium, high: t.effortHigh, xhigh: t.effortXHigh, max: t.effortMax } as Record<string, string>)[v] ?? v}
+                              </option>
+                            ))}
                           </select>
                           <ChevronDown className="pointer-events-none absolute right-1.5 size-3 text-mutedfg" aria-hidden="true" />
                         </span>
                       </label>
+                      <ApprovalModeSelect soulId={activeSoulId ?? undefined} />
                       <span className="ml-auto hidden items-center gap-1 text-xs text-mutedfg sm:inline-flex">
                         <ClipboardPaste className="size-3" /> {t.dropHint}
                       </span>

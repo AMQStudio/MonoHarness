@@ -33,6 +33,44 @@ export function modShiftHintCombo(platform?: string): string {
   return /Mac|iPhone|iPad/.test(p) ? "⌘⇧," : "Ctrl+Shift+,";
 }
 
+const FULL_EFFORT_SCALE = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const LEGACY_EFFORT_SCALE = ["low", "medium", "high"];
+
+/** Canonical wire value for a provider-reported reasoning effort label. */
+function canonicalEffort(raw: string): string {
+  const v = raw.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (v === "extra_high" || v === "extrahigh" || v === "x_high") return "xhigh";
+  if (v === "none" || v === "no" || v === "disabled") return "off";
+  return v;
+}
+
+/**
+ * Reasoning-effort options for the selected model: the model's advertised
+ * `supported_efforts` (plus `off`) when present, the legacy low/medium/high
+ * when the model reports no reasoning support, else the full scale. The
+ * current stored value is preserved as a leading option when unlisted.
+ */
+export function effortOptionsForModel(
+  model: { supports_reasoning?: boolean; supported_efforts?: string[] } | null | undefined,
+  current: string,
+): string[] {
+  let options: string[];
+  const advertised = (model?.supported_efforts ?? [])
+    .map(canonicalEffort)
+    .filter((v) => v.length > 0 && v !== "off");
+  if (advertised.length > 0) {
+    options = ["off", ...new Set(advertised)];
+  } else if (model?.supports_reasoning === false) {
+    options = [...LEGACY_EFFORT_SCALE];
+  } else {
+    options = [...FULL_EFFORT_SCALE];
+  }
+  if (current && !options.includes(current)) {
+    options = [current, ...options];
+  }
+  return options;
+}
+
 export function displaySessionTitle(
   session: { title?: string | null; place?: string | null } | null | undefined,
   fallback: string,
