@@ -1200,6 +1200,12 @@ async fn next_chat_event(st: &mut ChatStream) -> Option<Event> {
                     }
                     continue;
                 }
+                Ok(Some(monoharness_gateway::PreviewEvent::Reasoning { text, .. })) => {
+                    if !text.is_empty() {
+                        return Some(sse_event("reasoning", &json!({ "text": text })));
+                    }
+                    continue;
+                }
                 Ok(Some(monoharness_gateway::PreviewEvent::End { .. })) => {
                     st.preview = None;
                 }
