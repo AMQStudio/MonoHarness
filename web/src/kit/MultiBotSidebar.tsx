@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import { DICTS } from "../i18n";
 import { useStore, workspaceSurfaceAvailable } from "../store";
 import type { Soul } from "../api/types";
-import { cn, displaySessionTitle } from "@/lib/utils";
+import { cn, displaySessionTitle, focusRing } from "@/lib/utils";
 import { BrandLockup, BrandSymbol } from "./Brand";
 import { BotAvatar, resizeAvatar } from "./BotAvatar";
 import { useMonoApi } from "./MonoClientProvider";
@@ -426,7 +426,7 @@ export function Sidebar({
       ) : null}
     <aside
       data-testid="sidebar"
-      style={{ width: collapsed ? 64 : sidebarWidth }}
+      style={{ width: collapsed ? GOLDEN.sidebarCollapsedPx : sidebarWidth }}
       className={cn("fixed inset-y-0 left-0 z-40 flex h-full shrink-0 flex-col overflow-hidden border-r border-border bg-sidebar text-fg sm:relative sm:z-20 sm:translate-x-0", sidebarDragging ? "transition-none" : "transition-[width,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none", !mobileOpen && "-translate-x-full sm:translate-x-0")}
     >
       {!collapsed ? (
@@ -447,7 +447,7 @@ export function Sidebar({
             if (e.key === "ArrowLeft") setSidebarWidth(sidebarWidth - 16);
             else if (e.key === "ArrowRight") setSidebarWidth(sidebarWidth + 16);
           }}
-          className="absolute inset-y-0 right-0 z-10 hidden w-2 cursor-col-resize touch-none sm:block hover:bg-silver/40"
+          className={cn("absolute inset-y-0 right-0 z-10 hidden w-2 cursor-col-resize touch-none sm:block hover:bg-silver/40", focusRing)}
         />
       ) : null}
       <div className={cn("flex items-center gap-2 px-[13px] pt-[21px] pb-[13px]", collapsed && "flex-col px-2")}>
@@ -516,7 +516,7 @@ export function Sidebar({
                     <BotAvatar soul={soul} size={32} />
                     <span className={cn("min-w-0 max-w-36 truncate text-sm", active ? "font-semibold text-fg" : "font-medium text-fg2")}>{soul.name}</span>
                     {soul.is_default ? (
-                      <span className="shrink-0 rounded-full border border-border px-1.5 py-px text-[10px] text-mutedfg">{t.soulDefaultBadge}</span>
+                      <span className="shrink-0 rounded-full border border-border px-1.5 py-px text-[11px] text-fg2">{t.soulDefaultBadge}</span>
                     ) : null}
                   </button>
                   <Button variant="ghost" size="icon-sm" className="ml-auto shrink-0" onClick={() => toggleExpanded(soul.id)} aria-expanded={open} aria-label={`${t.toggleSessions}: ${soul.name}`} title={t.toggleSessions}>
@@ -542,7 +542,7 @@ export function Sidebar({
                 <SoulSessionList open={open}>
                       <div className="ml-[23px] border-l border-border pl-[26px] py-1 space-y-0.5">
                         {sessions.length === 0 ? (
-                          <p className="px-2 py-1 text-xs text-mutedfg">{t.noSessions}</p>
+                          <p className="px-2 py-1 text-xs text-fg2">{t.noSessions}</p>
                         ) : (
                           sessions.map((session) => {
                             const isActive = activePlace === session.place;
@@ -592,7 +592,7 @@ export function Sidebar({
                             );
                           })
                         )}
-                        <button type="button" onClick={() => void createSession(soul.id)} className="flex items-center gap-1.5 rounded-md px-2 py-2.5 text-[13px] text-mutedfg hover:bg-surface2 hover:text-fg w-full text-left">
+                        <button type="button" onClick={() => void createSession(soul.id)} className="flex items-center gap-1.5 rounded-md px-2 py-2.5 text-[13px] text-fg2 hover:bg-surface2 hover:text-fg w-full text-left">
                           <Plus className="size-3.5" /> {t.newChat}
                         </button>
                       </div>
@@ -742,7 +742,7 @@ export function Sidebar({
           ) : null}
         </div>
         {!collapsed && status ? (
-          <p className="flex items-center gap-1.5 px-2 pt-1.5 text-[11px] text-mutedfg">
+          <p className="flex items-center gap-1.5 px-2 pt-1.5 text-xs text-fg2">
             <span className={cn("size-1.5 rounded-full", status.gateway_online ? "bg-ok" : "bg-err")} />
             {status.gateway_online ? t.gatewayOnline : t.gatewayOffline} · v{status.version}
           </p>
@@ -917,6 +917,7 @@ function FooterButton({
         title={longHint ? undefined : label}
         className={cn(
           "relative flex items-center gap-2 rounded-lg px-2.5 py-2.5 text-sm text-fg2 transition-colors hover:bg-surface2 hover:text-fg",
+          focusRing,
           collapsed ? "justify-center px-0" : "w-full text-left",
         )}
       >
@@ -936,8 +937,8 @@ function FooterButton({
             <span
               id={hintId}
               role="tooltip"
-              style={{ left: tipPos.left, top: tipPos.top, transform: "translateY(-50%)" }}
-              className="pointer-events-none fixed z-[60] w-56 rounded-lg border border-border bg-surface px-3 py-2 text-left text-xs leading-relaxed text-fg shadow-xl"
+              style={{ left: tipPos.left, top: tipPos.top }}
+              className="concierge-tip pointer-events-none fixed z-[60] w-56 rounded-lg border border-border bg-surface px-3 py-2 text-left text-xs leading-relaxed text-fg shadow-xl"
             >
               {hint}
             </span>,

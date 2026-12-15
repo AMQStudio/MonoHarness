@@ -45,6 +45,7 @@ export const GOLDEN = {
   spacing: [4, 8, 13, 21, 34, 55],
   contentColumnPx: 768,
   sidebarWidthPx: 288,
+  sidebarCollapsedPx: 64,
   artifactPanePx: 475,
   readingLineHeight: 1.618,
 } as const;

@@ -1,5 +1,5 @@
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { Check, ChevronDown, Copy, Globe, RotateCcw, Wrench } from "lucide-react";
+import { Check, ChevronDown, Copy, Globe, RotateCcw, TriangleAlert, Wrench } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
 import { DICTS, type Dictionary } from "../i18n";
 import { useCopyToClipboard } from "../lib/useCopyToClipboard";
@@ -155,7 +155,7 @@ export const ThinkingTimeline = memo(function ThinkingTimeline({
                   <p className="flex items-center gap-1.5 font-medium text-fg">
                     <Wrench className="size-3.5 text-mutedfg" aria-hidden="true" />
                     <span className="font-mono text-xs">{tc.name}</span>
-                    {tc.is_error ? <span className="text-err">⚠️</span> : null}
+                    {tc.is_error ? <TriangleAlert className="size-3.5 text-err" aria-hidden="true" /> : null}
                   </p>
                   {tc.args != null && tc.args !== "" ? (
                     <pre className="mt-1 overflow-x-auto font-mono text-xs text-fg2">{typeof tc.args === "string" ? tc.args : JSON.stringify(tc.args, null, 2)}</pre>

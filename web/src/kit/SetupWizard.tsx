@@ -242,7 +242,7 @@ function AssistantsScene({ t, reduce }: { t: Dictionary; reduce: boolean }) {
   );
 }
 
-/** Scene 3: Human-First Permission — permission card springs in, cursor clicks Approve -> Approved ✓ -> Saved ✓. */
+/** Scene 3: Human-First Permission — permission card springs in, cursor clicks Approve, then Approved, then Saved. */
 function PermissionScene({ t, reduce }: { t: Dictionary; reduce: boolean }) {
   const duration = 4.2;
   const times = [0, 0.16, 0.36, 0.46, 0.68, 1];
@@ -268,7 +268,7 @@ function PermissionScene({ t, reduce }: { t: Dictionary; reduce: boolean }) {
           <span className="rounded-full border border-border bg-surface2 px-2.5 py-1 text-[10px] font-medium text-fg2">
             {t.cancel}
           </span>
-          {/* Morphing Carbon -> Approved ✓ -> Saved ✓ pill */}
+          {/* Morphing Carbon -> Approved -> Saved pill */}
           <motion.div
             className="relative flex h-6 min-w-[78px] items-center justify-center overflow-hidden rounded-full bg-accent px-2.5 text-[10px] font-semibold text-accentfg"
             animate={reduce ? undefined : { scale: [1, 1, 0.92, 1.04, 1, 1] }}
@@ -291,7 +291,7 @@ function PermissionScene({ t, reduce }: { t: Dictionary; reduce: boolean }) {
             >
               {t.approve}
             </motion.span>
-            {/* Label 2: Approved ✓ */}
+            {/* Label 2: Approved */}
             <motion.span
               className="absolute inset-0 z-10 flex items-center justify-center gap-1 text-paper"
               animate={reduce ? { opacity: 0, y: -14 } : {
@@ -302,7 +302,7 @@ function PermissionScene({ t, reduce }: { t: Dictionary; reduce: boolean }) {
             >
               {t.tourScene3Approved} <Check className="size-3" />
             </motion.span>
-            {/* Label 3: Saved ✓ */}
+            {/* Label 3: Saved */}
             <motion.span
               className="absolute inset-0 z-10 flex items-center justify-center gap-1 text-paper"
               animate={reduce ? { opacity: 1, y: 0 } : {

@@ -6,7 +6,7 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import {
   AlertCircle, ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, ClipboardPaste, Cpu, FileText, FolderOpen,
-  Gauge, HelpCircle, Menu, MoreHorizontal, PanelRight, Paperclip, Plus, Puzzle, RotateCcw, Settings,
+  Gauge, HelpCircle, Image as ImageIcon, Menu, MoreHorizontal, PanelRight, Paperclip, Plus, Puzzle, RotateCcw, Settings,
   ShieldAlert, Square, Terminal, X,
 } from "lucide-react";
 import {
@@ -96,7 +96,7 @@ const MessageItem: FC = memo(function MessageItem() {
             <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">
               {atts.map((a) => (
                 <span key={a.handle} className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-2 py-0.5 text-xs text-mutedfg">
-                  {a.kind === "image" ? <span aria-hidden="true">🖼</span> : <FileText className="size-3" />}
+                  {a.kind === "image" ? <ImageIcon className="size-3" aria-hidden="true" /> : <FileText className="size-3" />}
                   {a.filename}
                 </span>
               ))}
@@ -1076,7 +1076,7 @@ export function Chat() {
                           <ChevronDown className="pointer-events-none absolute right-1.5 size-3 text-mutedfg" aria-hidden="true" />
                         </span>
                       </label>
-                      <span className="ml-auto hidden items-center gap-1 text-[11px] text-mutedfg sm:inline-flex">
+                      <span className="ml-auto hidden items-center gap-1 text-xs text-mutedfg sm:inline-flex">
                         <ClipboardPaste className="size-3" /> {t.dropHint}
                       </span>
                       {pendingAttachments.length > 0 ? (

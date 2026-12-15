@@ -9,7 +9,8 @@ import { useStore } from "../store";
 import { useMonoApi } from "./MonoClientProvider";
 import { Button } from "./ui/button";
 import { Textarea } from "./ui/textarea";
-import { cn } from "@/lib/utils";
+import { cn, focusRing } from "@/lib/utils";
+import { GOLDEN } from "./tokens";
 
 function useT() {
   return DICTS[useStore((s) => s.resolvedLocale)];
@@ -51,13 +52,15 @@ export function ArtifactSplitPane() {
 
   const [viewingVersion, setViewingVersion] = useState<number | null>(null);
   const [tab, setTab] = useState<"preview" | "code">("preview");
-  const [width, setWidth] = useState(475);
+  const [width, setWidth] = useState<number>(GOLDEN.artifactPanePx);
   const [reviseText, setReviseText] = useState("");
   const dragRef = useRef<{ startX: number; startW: number } | null>(null);
 
+  const [loading, setLoading] = useState(false);
   useEffect(() => {
     if (open) {
-      void loadArtifacts();
+      setLoading(true);
+      void loadArtifacts().finally(() => setLoading(false));
     }
   }, [open, loadArtifacts]);
 
@@ -126,8 +129,8 @@ export function ArtifactSplitPane() {
       {open ? (
         <motion.section
           aria-label={t.artifactTitle}
-          initial={{ x: 48, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 48, opacity: 0 }}
-          transition={{ type: "spring", stiffness: 320, damping: 34 }}
+          initial={{ x: 24, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 24, opacity: 0 }}
+          transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
           style={{ width }}
           className="fixed inset-y-0 right-0 z-40 flex w-full max-w-[100vw] flex-col border-l border-border bg-surface shadow-xl sm:static sm:max-w-none sm:shadow-none"
         >
@@ -165,14 +168,20 @@ export function ArtifactSplitPane() {
                 </div>
               </div>
               <div className="thin-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
-                {artifacts.length > 0 ? (
+                {loading && artifacts.length === 0 ? (
+                  <div className="space-y-2" aria-hidden="true">
+                    {[0, 1, 2, 3].map((i) => (
+                      <div key={i} className="mono-skeleton h-[52px] rounded-xl" />
+                    ))}
+                  </div>
+                ) : artifacts.length > 0 ? (
                   <ul className="space-y-2">
                     {artifacts.map((a) => (
                       <li key={a.id}>
                         <button
                           type="button"
                           onClick={() => openArtifact(a)}
-                          className="flex w-full items-center gap-2.5 rounded-xl border border-border bg-surface2/50 px-3 py-2.5 text-left transition-colors hover:border-borderstrong hover:bg-surface2"
+                          className={cn("flex w-full items-center gap-2.5 rounded-xl border border-border bg-surface2/50 px-3 py-2.5 text-left transition-colors hover:border-borderstrong hover:bg-surface2", focusRing)}
                         >
                           <FileText className="size-4 shrink-0 text-fg2" aria-hidden="true" />
                           <span className="min-w-0 flex-1">
@@ -234,6 +243,7 @@ export function ArtifactSplitPane() {
                       onClick={() => setTab(mode)}
                       className={cn(
                         "rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                        focusRing,
                         tab === mode ? "bg-surface text-fg shadow-sm" : "text-mutedfg hover:text-fg",
                       )}
                     >
@@ -268,7 +278,7 @@ export function ArtifactSplitPane() {
                     className="h-full min-h-[50vh] w-full bg-white"
                   />
                 ) : isMarkdown ? (
-                  <div className="md px-5 py-4">
+                  <div className="md artifact-md mx-auto w-full max-w-[720px] px-5 py-4">
                     <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
                   </div>
                 ) : (
