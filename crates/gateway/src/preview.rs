@@ -378,6 +378,17 @@ pub enum PreviewEvent {
     /// One provider reasoning chunk for `request_id`. Provider reasoning deltas only —
     /// never `think` acts from structured output (those are never previewed).
     Reasoning { request_id: u64, text: String },
+    /// Structured honest turn-execution phase update (`waiting_model`, `retry`, `tool_call`, ...).
+    Phase {
+        request_id: u64,
+        phase: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attempt: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
     /// The streamed call for `request_id` is over.
     End {
         request_id: u64,

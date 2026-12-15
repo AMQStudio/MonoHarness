@@ -155,7 +155,7 @@ fn assemble_full_context_plan<S: Store>(
     ensure_memory_recall_in_static_core(&mut selected_tools.static_core);
     maybe_disclose_working_memory_update(&catalog, &mut selected_tools);
     maybe_disclose_artifact_read(core.state(), &scope, now, &mut selected_tools.dynamic_caps);
-    maybe_disclose_attachment_pdf_caps(&catalog, trigger, &mut selected_tools.dynamic_caps);
+    maybe_disclose_attachment_caps(&catalog, trigger, &mut selected_tools.dynamic_caps);
 
     // 2. Anchor-check cadence & optional [SELF_GUIDE] CoreSelfSnapshot.
     let interval = ANCHOR_CHECK_INTERVAL_WAKES;
@@ -683,29 +683,66 @@ fn maybe_disclose_working_memory_update(
     }
 }
 
-/// A percept carrying a `SensorBlob` attachment (e.g. an uploaded PDF) must
-/// always disclose the attachment-reading `pdf.*` capabilities: the model's
-/// next action is driven by the attachment itself, not by query keywords, so
-/// BM25 top-K selection alone would nondeterministically leave `pdf.index`
-/// undisclosed and the door would refuse the model's attachment action.
-fn maybe_disclose_attachment_pdf_caps(
+/// Discloses attachment-handling capabilities whenever a `SensorBlob`
+/// attachment or staged workspace file arrives on the trigger percept:
+/// - PDF attachments disclose `pdf.*` (avoiding nondeterministic BM25 misses).
+/// - Staged/non-PDF attachments (`.pptx`, `.docx`, `.xlsx`, `.csv`, `.zip`, etc.)
+///   disclose `workspace.*` (`workspace.run`, `workspace.read`, `workspace.glob`,
+///   `workspace.grep`, `workspace.stage_blob`) so the agent inspects them in
+///   the isolated workspace via Python/scripts rather than failing in `pdf.index`.
+fn maybe_disclose_attachment_caps(
     catalog: &[CapabilityCatalogEntry],
     trigger: &EventRecord,
     dynamic_caps: &mut Vec<CapabilityDescriptor>,
 ) {
-    if !trigger
+    let raw_text = String::from_utf8_lossy(trigger.payload.as_bytes());
+    let lower = raw_text.to_ascii_lowercase();
+    let has_staged_ws = lower.contains("[staged_workspace_file:");
+    let has_non_pdf_ext = [
+        ".pptx", ".ppt", ".docx", ".doc", ".xlsx", ".xls", ".csv", ".tsv", ".zip", ".tar", ".gz",
+        ".json", ".xml", ".md", ".txt", ".py", ".js", ".ts", ".rs", ".html", ".yaml", ".yml",
+    ]
+    .iter()
+    .any(|ext| lower.contains(ext));
+    let has_sensor_blob = trigger
         .attachments
         .iter()
-        .any(|a| a.modality_slot == ModalitySlot::SensorBlob)
-    {
+        .any(|a| a.modality_slot == ModalitySlot::SensorBlob);
+    if !has_sensor_blob && !has_staged_ws {
         return;
     }
-    for cap in catalog {
-        if cap.active
-            && cap.descriptor.id.as_str().starts_with("pdf.")
-            && !dynamic_caps.iter().any(|c| c.id == cap.descriptor.id)
-        {
-            dynamic_caps.push(cap.descriptor.clone());
+
+    let mentions_pdf = lower.contains(".pdf") || lower.contains("application/pdf");
+    let disclose_pdf = has_sensor_blob && (mentions_pdf || (!has_staged_ws && !has_non_pdf_ext));
+    let disclose_workspace = has_staged_ws || has_non_pdf_ext;
+
+    let mut push_if_missing = |desc: &CapabilityDescriptor| {
+        if !dynamic_caps.iter().any(|c| c.id == desc.id) {
+            dynamic_caps.push(desc.clone());
+        }
+    };
+
+    if disclose_pdf {
+        for cap in catalog {
+            if cap.active && cap.descriptor.id.as_str().starts_with("pdf.") {
+                push_if_missing(&cap.descriptor);
+            }
+        }
+    }
+    if disclose_workspace {
+        for cap in catalog {
+            if cap.active
+                && matches!(
+                    cap.descriptor.id.as_str(),
+                    "workspace.run"
+                        | "workspace.read"
+                        | "workspace.glob"
+                        | "workspace.grep"
+                        | "workspace.stage_blob"
+                )
+            {
+                push_if_missing(&cap.descriptor);
+            }
         }
     }
 }
@@ -2708,10 +2745,8 @@ mod tests {
     use crate::consolidation::EpisodeAdmitParams;
     use monoharness_protocol::EmbeddingTag;
 
-    #[test]
-    fn attachment_pdf_caps_disclosed_for_sensor_blob_trigger_only() {
-        use monoharness_protocol::AttachmentHandle;
-        let entry = |id: &str| CapabilityCatalogEntry {
+    fn test_cap_entry(id: &str) -> CapabilityCatalogEntry {
+        CapabilityCatalogEntry {
             descriptor: CapabilityDescriptor {
                 id: CapabilityId::new(id),
                 description: String::new(),
@@ -2726,13 +2761,22 @@ mod tests {
             active: true,
             audience: Audience::empty(),
             embedding: None,
-        };
-        let catalog = vec![entry("pdf.index"), entry("pdf.search"), entry("workspace.read")];
+        }
+    }
+
+    #[test]
+    fn attachment_pdf_caps_disclosed_for_sensor_blob_trigger_only() {
+        use monoharness_protocol::AttachmentHandle;
+        let catalog = vec![
+            test_cap_entry("pdf.index"),
+            test_cap_entry("pdf.search"),
+            test_cap_entry("workspace.read"),
+        ];
 
         // No attachment: nothing pinned.
         let plain = dummy_rec(1, 1000, "alice");
         let mut caps: Vec<CapabilityDescriptor> = Vec::new();
-        maybe_disclose_attachment_pdf_caps(&catalog, &plain, &mut caps);
+        maybe_disclose_attachment_caps(&catalog, &plain, &mut caps);
         assert!(caps.is_empty());
 
         // SensorBlob attachment: pdf.* pinned, other caps untouched.
@@ -2744,13 +2788,58 @@ mod tests {
             expires_at_ms: Time::from_millis(9_999_999),
             embed_model_ver: "test".to_owned(),
         });
-        maybe_disclose_attachment_pdf_caps(&catalog, &with_pdf, &mut caps);
+        maybe_disclose_attachment_caps(&catalog, &with_pdf, &mut caps);
         let ids: Vec<&str> = caps.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, vec!["pdf.index", "pdf.search"]);
 
         // Idempotent: a second pass does not duplicate.
-        maybe_disclose_attachment_pdf_caps(&catalog, &with_pdf, &mut caps);
+        maybe_disclose_attachment_caps(&catalog, &with_pdf, &mut caps);
         assert_eq!(caps.len(), 2);
+    }
+
+    #[test]
+    fn non_pdf_staged_attachment_discloses_workspace_tools_instead_of_pdf() {
+        use monoharness_protocol::AttachmentHandle;
+        let catalog = vec![
+            test_cap_entry("pdf.index"),
+            test_cap_entry("pdf.search"),
+            test_cap_entry("workspace.read"),
+            test_cap_entry("workspace.run"),
+            test_cap_entry("workspace.glob"),
+        ];
+        let mut pptx_trigger = EventRecord::new_root(
+            EventKind::Percept,
+            Time::from_millis(120),
+            ActorId::new("per_owner"),
+            PlaceId::new("web:soul"),
+            Audience::new([ActorId::new("per_owner"), ActorId::new("soul")]),
+            OriginActor::new(ActorId::new("per_owner")),
+            Taint::Trusted,
+            NumericFeatures::default(),
+            OpaquePayload::from_bytes(
+                b"Tolong bacakan\n[staged_workspace_file: path=\".uploads/deck.pptx\" filename=\"deck.pptx\"]",
+            ),
+            vec![AttachmentHandle {
+                handle_id: "att:soul:pptx1".to_owned(),
+                modality_slot: ModalitySlot::SensorBlob,
+                byte_len: 1024,
+                expires_at_ms: Time::from_millis(99_999),
+                embed_model_ver: "test".to_owned(),
+            }],
+            None,
+        );
+        let mut dyn_caps = Vec::new();
+        maybe_disclose_attachment_caps(&catalog, &pptx_trigger, &mut dyn_caps);
+        let ids: Vec<&str> = dyn_caps.iter().map(|c| c.id.as_str()).collect();
+        assert!(ids.contains(&"workspace.run"));
+        assert!(ids.contains(&"workspace.read"));
+        assert!(ids.contains(&"workspace.glob"));
+        assert!(!ids.contains(&"pdf.index"));
+
+        pptx_trigger.attachments.clear();
+        dyn_caps.clear();
+        maybe_disclose_attachment_caps(&catalog, &pptx_trigger, &mut dyn_caps);
+        assert!(dyn_caps.iter().any(|c| c.id.as_str() == "workspace.run"));
     }
 
     fn dummy_rec(id: u64, ts_ms: u64, actor: &str) -> EventRecord {

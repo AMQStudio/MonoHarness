@@ -663,6 +663,8 @@ async fn web_chat_failure_emits_structured_error_and_runlog() {
     assert!(body.contains("event: error"), "{body}");
     assert!(body.contains("\"code\":\"rate_limited\""), "{body}");
     assert!(body.contains("\"upstream_status\":429"), "{body}");
+    assert!(body.contains("\"user_message\""), "{body}");
+    assert!(body.contains("\"technical_detail\""), "{body}");
     assert!(body.contains("429"), "{body}");
     assert!(body.contains("event: done"), "{body}");
 

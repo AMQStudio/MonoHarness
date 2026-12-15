@@ -834,7 +834,7 @@ fn render_capability_discipline(
     out.push_str("[CAPABILITY_DISCIPLINE]\n");
     if has_workspace_or_shell {
         out.push_str(
-            "workspace_discipline: read relevant files before editing; make minimal scoped changes; verify with tests/lints and never fabricate command outputs; keep [WORKING_MEMORY] accurate via working_memory.update as plans, touched files, verification results, and decisions change.\n",
+            "workspace_discipline: read relevant files before editing; make minimal scoped changes; verify with tests/lints and never fabricate command outputs; for staged non-PDF files under .uploads/ (e.g. .pptx, .docx, .xlsx, .csv, .zip), inspect them inside the isolated workspace using workspace.run (python3 with python-pptx/openpyxl/python-docx) instead of pdf.*; keep [WORKING_MEMORY] accurate via working_memory.update as plans, touched files, verification results, and decisions change.\n",
         );
     }
     if has_web_or_mcp {
@@ -1457,6 +1457,32 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
             }
         }
         lines.push(line);
+    }
+
+    let active_place = plan
+        .place
+        .as_ref()
+        .or_else(|| {
+            sections
+                .self_guide_snapshot
+                .as_ref()
+                .and_then(|g| g.visible_scope_summary.target_place.as_ref())
+        })
+        .map(|p| p.as_str());
+    if sections.task.is_none()
+        && let Some(place) = active_place
+    {
+        if place == "web" || place.starts_with("web:") {
+            lines.push(
+                "surface_style: channel=web depth=thorough; provide clear, structured, complete answers with markdown headings, bullet points, comparison tables, and examples (still obey explicit brief/single-option prompts); render architecture/workflow diagrams inline-first using fenced mermaid blocks or self-contained responsive html blocks; assist out-of-the-box with everyday tasks and Mono diagnostics/settings using active tools."
+                    .to_owned(),
+            );
+        } else if place.starts_with("telegram:") || place.starts_with("wa:") || place.starts_with("whatsapp:") {
+            lines.push(
+                "surface_style: channel=messaging depth=concise; keep replies crisp, scannable, and mobile-friendly without oversized HTML blocks."
+                    .to_owned(),
+            );
+        }
     }
 
     // 2. Volatile Valve runtime flags (moved from static [SELF_GUIDE]; gated on self_guide_snapshot

@@ -1863,7 +1863,11 @@ impl GatewayModelExecutor {
                         break;
                     }
                     let Some(mime) = crate::attachments::sniff_attachment_mime(&bytes) else {
-                        reason = Some("unsupported type");
+                        if handle.modality_slot == monoharness_protocol::ModalitySlot::SensorBlob {
+                            reason = Some("non_pdf_file; inspect via staged workspace file or workspace tools");
+                        } else {
+                            reason = Some("unsupported type");
+                        }
                         break;
                     };
                     let Some(slot) = crate::attachments::modality_slot_for_mime(mime) else {
@@ -1903,10 +1907,12 @@ impl GatewayModelExecutor {
                 }
                 None => {
                     let why = reason.unwrap_or("unavailable");
-                    req.messages[user_idx].parts.push(MessagePart::Text(format!(
-                        "[attachment:{} unavailable: {}]",
-                        handle.handle_id, why
-                    )));
+                    let note = if why.starts_with("non_pdf_file") {
+                        format!("[attachment:{} {}]", handle.handle_id, why)
+                    } else {
+                        format!("[attachment:{} unavailable: {}]", handle.handle_id, why)
+                    };
+                    req.messages[user_idx].parts.push(MessagePart::Text(note));
                 }
             }
         }
@@ -2220,10 +2226,27 @@ impl GatewayModelExecutor {
             self.attach_resolved_attachments(&mut req, plan, store, soul_id);
         }
         req.timeout_ms = self.timeout_ms;
+        let place_str = plan
+            .place
+            .as_ref()
+            .or_else(|| {
+                plan.visible_scope
+                    .as_ref()
+                    .and_then(|s| s.target_place.as_ref())
+            })
+            .map(PlaceId::as_str);
+        let is_messaging_channel = place_str.is_some_and(|p| {
+            p.starts_with("telegram:") || p.starts_with("wa:") || p.starts_with("whatsapp:")
+        });
+        let default_limit = if purpose == ModelPurpose::Reason && is_messaging_channel {
+            rcfg.output_limits.for_purpose(purpose).min(4_096)
+        } else {
+            rcfg.output_limits.for_purpose(purpose)
+        };
         req.max_output_tokens = Some(
             rcfg.max_output_tokens
                 .or(self.max_output_tokens)
-                .unwrap_or_else(|| rcfg.output_limits.for_purpose(purpose)),
+                .unwrap_or(default_limit),
         );
         req.conversation_id = plan
             .place
@@ -2376,7 +2399,7 @@ impl GatewayModelExecutor {
             Arc::clone(&self.clock),
             self.cues.clone(),
             format!("model:{request_id}"),
-            wait_place,
+            wait_place.clone(),
             self.working_cue_ms,
             self.progress_note_ms,
         );
@@ -2398,6 +2421,22 @@ impl GatewayModelExecutor {
         };
         let preview = (preview_place.is_some() && self.preview.is_active())
             .then(|| self.preview.clone());
+        let phase_hub = (purpose == ModelPurpose::Reason
+            && self.preview.is_active()
+            && (preview_place.is_some()
+                || wait_place.as_ref().is_some_and(|p| {
+                    p.as_str() == self.preview.place() || p.as_str().starts_with("web:")
+                })))
+        .then(|| self.preview.clone());
+        if let Some(hub) = &phase_hub {
+            hub.publish(&crate::preview::PreviewEvent::Phase {
+                request_id: request_id.as_u64(),
+                phase: "waiting_model".to_owned(),
+                tool_name: None,
+                attempt: None,
+                detail: Some(model.clone()),
+            });
+        }
         let soul_id_for_worker = soul_id.clone();
         let model_for_worker = model.clone();
         let _detached = tokio::task::spawn_blocking(move || {
@@ -2424,6 +2463,7 @@ impl GatewayModelExecutor {
                     &provider,
                     &req,
                     preview.as_ref(),
+                    phase_hub.as_ref(),
                     preview_place.as_deref().unwrap_or(""),
                     &call_for_worker,
                     wall_start,
@@ -2450,6 +2490,7 @@ impl GatewayModelExecutor {
                     &circuit_breakers,
                     &req,
                     preview.as_ref(),
+                    phase_hub.as_ref(),
                     preview_place.as_deref().unwrap_or(""),
                     &call_for_worker,
                     wall_start,
@@ -2765,6 +2806,7 @@ fn invoke_target_with_repair(
     provider: &Arc<dyn ModelProvider>,
     req: &monoharness_reason::ModelRequest,
     preview: Option<&crate::preview::PreviewHub>,
+    phase_hub: Option<&crate::preview::PreviewHub>,
     preview_place: &str,
     call_for_worker: &Arc<InFlightCall>,
     wall_start: std::time::Instant,
@@ -2823,6 +2865,15 @@ fn invoke_target_with_repair(
             if remaining_ms > 500
                 && let Some(fw) = first_err.failed_wake.as_deref()
             {
+                if let Some(hub) = phase_hub {
+                    hub.publish(&crate::preview::PreviewEvent::Phase {
+                        request_id: call_for_worker.request_id.as_u64(),
+                        phase: "retry".to_owned(),
+                        tool_name: None,
+                        attempt: Some(2),
+                        detail: Some("repairing structured output".to_owned()),
+                    });
+                }
                 let redacted_reason =
                     meter_failed_repair_attempt(meter, route_label, model, &first_err);
                 let repair_req = build_repair_request(req, &first_err, fw, remaining_ms);
@@ -2843,6 +2894,15 @@ fn invoke_target_with_repair(
             if remaining_ms > 500
                 && let Some(fw) = first_err.failed_wake.as_deref()
             {
+                if let Some(hub) = phase_hub {
+                    hub.publish(&crate::preview::PreviewEvent::Phase {
+                        request_id: call_for_worker.request_id.as_u64(),
+                        phase: "retry".to_owned(),
+                        tool_name: None,
+                        attempt: Some(2),
+                        detail: Some("retrying structured output format".to_owned()),
+                    });
+                }
                 let redacted_reason =
                     meter_failed_repair_attempt(meter, route_label, model, &first_err);
                 let repair_req = build_repair_request(req, &first_err, fw, remaining_ms);
@@ -2863,6 +2923,7 @@ fn execute_with_failover(
     circuit_breakers: &CircuitBreakerRegistry,
     req: &monoharness_reason::ModelRequest,
     preview: Option<&crate::preview::PreviewHub>,
+    phase_hub: Option<&crate::preview::PreviewHub>,
     preview_place: &str,
     call_for_worker: &Arc<InFlightCall>,
     wall_start: std::time::Instant,
@@ -2944,11 +3005,23 @@ fn execute_with_failover(
             } else {
                 None
             };
+            if (attempt > 0 || !is_primary)
+                && let Some(hub) = phase_hub
+            {
+                hub.publish(&crate::preview::PreviewEvent::Phase {
+                    request_id: call_for_worker.request_id.as_u64(),
+                    phase: "retry".to_owned(),
+                    tool_name: None,
+                    attempt: Some(attempt + 1),
+                    detail: Some(format!("{} / {}", cand_route.label, cand_route.model)),
+                });
+            }
 
             let (repair_reason, outcome) = invoke_target_with_repair(
                 &provider,
                 &cand_req,
                 use_preview,
+                phase_hub,
                 preview_place,
                 call_for_worker,
                 wall_start,
@@ -3177,23 +3250,23 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).expect("temp cache dir");
         std::fs::write(
-            dir.join("openrouter.json"),
+            dir.join("custom-relay.json"),
             r#"{"models":[{"id":"meta/muse-ember-1.1:free","supports_reasoning":true},{"id":"plain/model","supports_reasoning":false},{"id":"unknown/model"}],"fetched_at_ms":1}"#,
         )
         .expect("write model list fixture");
         assert!(cached_model_supports_reasoning(
             Some(&dir),
-            "openrouter",
+            "custom-relay",
             "meta/muse-ember-1.1:free"
         ));
         assert!(!cached_model_supports_reasoning(
             Some(&dir),
-            "openrouter",
+            "custom-relay",
             "plain/model"
         ));
         assert!(!cached_model_supports_reasoning(
             Some(&dir),
-            "openrouter",
+            "custom-relay",
             "unknown/model"
         ));
         assert!(!cached_model_supports_reasoning(
@@ -3203,7 +3276,7 @@ mod tests {
         ));
         assert!(!cached_model_supports_reasoning(
             None,
-            "openrouter",
+            "custom-relay",
             "meta/muse-ember-1.1:free"
         ));
         let _ = std::fs::remove_dir_all(&dir);

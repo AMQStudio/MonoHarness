@@ -327,6 +327,14 @@ pub fn promise_list_items(book: &ExpectationBook, now_ms: u64) -> Vec<PromiseLis
     items
 }
 
+/// Real per-soul memory counters read from the soul's live `CoreState` / store.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SoulMemoryStats {
+    pub memory_events: usize,
+    pub memory_facts: usize,
+    pub memory_embeddings: usize,
+}
+
 pub(crate) enum ControlCommand {
     ReadEvents {
         reply: oneshot::Sender<Result<Vec<EventRecord>, GatewayError>>,
@@ -354,6 +362,9 @@ pub(crate) enum ControlCommand {
     MemoryInventory {
         actors: Option<Vec<ActorId>>,
         reply: oneshot::Sender<Result<u64, GatewayError>>,
+    },
+    AllSoulsMemoryStats {
+        reply: oneshot::Sender<std::collections::BTreeMap<String, SoulMemoryStats>>,
     },
     ListStoreActors {
         reply: oneshot::Sender<Result<Vec<ActorId>, GatewayError>>,
@@ -747,6 +758,18 @@ impl GatewayHandle {
             .await
             .map_err(|_| GatewayError::OwnerExited)?;
         rx.await.map_err(|_| GatewayError::OwnerExited)?
+    }
+
+    /// Real per-soul memory statistics (`memory_events`, `memory_facts`, `memory_embeddings`).
+    pub async fn all_souls_memory_stats(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, SoulMemoryStats>, GatewayError> {
+        let (tx, rx) = oneshot::channel();
+        self.control_tx
+            .send(ControlCommand::AllSoulsMemoryStats { reply: tx })
+            .await
+            .map_err(|_| GatewayError::OwnerExited)?;
+        rx.await.map_err(|_| GatewayError::OwnerExited)
     }
 
     /// Distinct actors present in the store via the owner task.
@@ -3434,6 +3457,11 @@ async fn handle_control_routed<S: Store, D: DoorController>(
             let _ = reply.send(res);
             false
         }
+        ControlCommand::AllSoulsMemoryStats { reply } => {
+            let res = collect_all_souls_memory_stats(bundles, ctx);
+            let _ = reply.send(res);
+            false
+        }
         ControlCommand::ListStoreActors { reply } => {
             let res = list_all_store_actors(bundles, ctx);
             let _ = reply.send(res);
@@ -3512,6 +3540,61 @@ fn list_all_store_actors<S: Store, D: DoorController>(
         }
     }
     Ok(set.into_iter().collect())
+}
+
+fn core_memory_stats<S: Store>(core: &Core<S>) -> SoulMemoryStats {
+    let st = core.state();
+    let memory_events = st.memory_entries.values().filter(|m| !m.erased).count();
+    let belief_facts = st
+        .belief_book
+        .beliefs
+        .values()
+        .filter(|b| !b.erased)
+        .count();
+    let gist_facts = st
+        .memory_entries
+        .values()
+        .filter(|m| !m.erased && m.is_gist)
+        .count();
+    let memory_embeddings = st
+        .memory_entries
+        .values()
+        .filter(|m| !m.erased && !m.embeddings.is_empty())
+        .count();
+    SoulMemoryStats {
+        memory_events,
+        memory_facts: belief_facts.saturating_add(gist_facts),
+        memory_embeddings,
+    }
+}
+
+fn collect_all_souls_memory_stats<S: Store, D: DoorController>(
+    bundles: &std::collections::BTreeMap<String, SoulBundle<S>>,
+    ctx: &OwnerTaskContext<D>,
+) -> std::collections::BTreeMap<String, SoulMemoryStats> {
+    let mut out = std::collections::BTreeMap::new();
+    for (sid, bundle) in bundles {
+        let stats = match bundle {
+            SoulBundle::Default(c) => core_memory_stats(c),
+            SoulBundle::Extra(c, _, _) => core_memory_stats(c),
+        };
+        out.insert(sid.clone(), stats);
+    }
+    for (sid, dir) in cold_soul_store_dirs(&ctx.soul_data_root, bundles) {
+        if let Ok(store) = SegmentedStore::open(StoreConfig::new(dir))
+            && let Ok(events) = store.inventory_events(None)
+        {
+            out.insert(
+                sid,
+                SoulMemoryStats {
+                    memory_events: usize::try_from(events).unwrap_or(usize::MAX),
+                    memory_facts: 0,
+                    memory_embeddings: 0,
+                },
+            );
+        }
+    }
+    out
 }
 
 fn inventory_all_stores<S: Store, D: DoorController>(
@@ -3865,6 +3948,15 @@ fn handle_control_command<S: Store, D: DoorController>(
                 .inventory_events(actors.as_deref())
                 .map_err(GatewayError::from);
             let _ = reply.send(res);
+            false
+        }
+        ControlCommand::AllSoulsMemoryStats { reply } => {
+            let mut out = std::collections::BTreeMap::new();
+            out.insert(
+                core.state().soul_actor_id.as_str().to_owned(),
+                core_memory_stats(core),
+            );
+            let _ = reply.send(out);
             false
         }
         ControlCommand::ListStoreActors { reply } => {

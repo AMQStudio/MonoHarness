@@ -166,7 +166,7 @@ async fn run_turn(subscribe: bool, trigger_place: &str) -> Run {
         {
             match ev {
                 PreviewEvent::Draft { text, .. } => drafts.push(text),
-                PreviewEvent::Reasoning { .. } => {}
+                PreviewEvent::Reasoning { .. } | PreviewEvent::Phase { .. } => {}
                 PreviewEvent::End { outcome, .. } => ends.push(outcome),
             }
         }
@@ -424,6 +424,7 @@ async fn preview_subscribe_over_the_admin_socket_streams_drafts_and_unsubscribes
 
     mpsc_tx_handle::BodyControl::send_percept(&tui_tx, 1, percept(TUI_PLACE, "hallo", 3_000_000));
     let mut last = String::new();
+    let mut saw_phase = false;
     loop {
         let n = tokio::time::timeout(Duration::from_secs(10), client.next_notification())
             .await
@@ -432,6 +433,7 @@ async fn preview_subscribe_over_the_admin_socket_streams_drafts_and_unsubscribes
         assert_eq!(n["method"], "preview.event");
         match n["params"]["kind"].as_str() {
             Some("draft") => last = n["params"]["text"].as_str().unwrap_or_default().to_owned(),
+            Some("phase") => saw_phase = true,
             Some("end") => {
                 assert_eq!(n["params"]["outcome"], "completed");
                 break;
@@ -439,6 +441,7 @@ async fn preview_subscribe_over_the_admin_socket_streams_drafts_and_unsubscribes
             other => panic!("unexpected preview event {other:?}"),
         }
     }
+    assert!(saw_phase, "expected at least one waiting_model phase preview event");
     assert_eq!(last, REPLY);
 
     // Unsubscribe from a second connection: the stream stops and the gateway has no listener.

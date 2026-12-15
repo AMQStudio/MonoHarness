@@ -31,8 +31,8 @@ pub const STAGING_TTL_MS: u64 = 60_000;
 /// Default persisted attachment handle expiry (`365` days if not specified).
 pub const DEFAULT_CUSTODY_TTL_MS: u64 = 365 * 24 * 3600 * 1_000;
 
-/// Maximum accepted owner-staged upload size (WebUI-first chat attachments).
-pub const MAX_UPLOAD_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
+/// Maximum accepted owner-staged upload size (WebUI-first chat attachments: 50 MiB).
+pub const MAX_UPLOAD_ATTACHMENT_BYTES: usize = 50 * 1024 * 1024;
 
 /// MIME types eligible for multimodal provider pass-through.
 pub const PASSTHROUGH_IMAGE_MIME_TYPES: [&str; 4] =
@@ -1379,6 +1379,29 @@ pub fn modality_slot_for_mime(mime: &str) -> Option<ModalitySlot> {
         Some(ModalitySlot::SensorBlob)
     } else {
         None
+    }
+}
+
+/// Modality slot for owner-uploaded chat attachments (up to [`MAX_UPLOAD_ATTACHMENT_BYTES`]).
+///
+/// Images map to [`ModalitySlot::Image`], audio/video to their native slots, and
+/// documents/office/archives/text (PDF, PPTX, DOCX, XLSX, CSV, ZIP, JSON, etc.)
+/// map to [`ModalitySlot::SensorBlob`] so non-PDF files can be staged into an
+/// isolated workspace rather than rejected at upload time.
+#[must_use]
+pub fn upload_modality_slot_for_mime(mime: &str) -> Option<ModalitySlot> {
+    let trimmed = mime.trim().to_ascii_lowercase();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    if PASSTHROUGH_IMAGE_MIME_TYPES.contains(&trimmed.as_str()) {
+        Some(ModalitySlot::Image)
+    } else if trimmed.starts_with("audio/") {
+        Some(ModalitySlot::AudioVoice)
+    } else if trimmed.starts_with("video/") {
+        Some(ModalitySlot::Video)
+    } else {
+        Some(ModalitySlot::SensorBlob)
     }
 }
 

@@ -48,8 +48,9 @@ pub use admin::{
 };
 pub use attachments::{
     AttachmentCustodyError, AttachmentMasterKey, AttachmentStore, DEFAULT_CUSTODY_TTL_MS,
-    GatewayAttachmentBridge, HardForgetAttachmentReport, STAGING_TTL_MS,
-    ScopedAttachmentBlobReader, attachment_store_for_root, open_attachment_seam, sha256_hex,
+    GatewayAttachmentBridge, HardForgetAttachmentReport, MAX_UPLOAD_ATTACHMENT_BYTES,
+    STAGING_TTL_MS, ScopedAttachmentBlobReader, attachment_store_for_root, open_attachment_seam,
+    sha256_hex, upload_modality_slot_for_mime,
 };
 pub use capabilities::{
     CAPABILITY_CACHE_FILENAME, CapabilityCache, friendly_capability_label,
@@ -150,7 +151,8 @@ pub use readiness::{
 pub use runlog::{LogBuffer, LogEntry, LogLevel as RunLogLevel, RotatingLogFile, RunLog};
 pub use runtime::{
     BodyConnectOutcome, GatewayError, GatewayHandle, GatewayOptions, GatewayRuntime, IngressQueue,
-    OwnershipStats, PromiseListItem, TurnOutcome, apply_soul_config_overlay, promise_list_items,
+    OwnershipStats, PromiseListItem, SoulMemoryStats, TurnOutcome, apply_soul_config_overlay,
+    promise_list_items,
 };
 pub use seams::{
     AsyncGatewayHook, AttachmentCustodySeam, DoorController, DoorsAdapter, GatewaySeams,

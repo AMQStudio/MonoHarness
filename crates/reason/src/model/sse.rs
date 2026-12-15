@@ -144,7 +144,7 @@ impl<'a, 'b> ChatStreamFolder<'a, 'b> {
                             sink(t);
                         }
                     }
-                    // OpenRouter-style streams carry reasoning as
+                    // Reasoning-capable streams may carry deltas in
                     // `reasoning_details[]` entries; forward plaintext text
                     // entries only (encrypted entries have no `text`).
                     if let Some(details) = delta.get("reasoning_details").and_then(Value::as_array) {
