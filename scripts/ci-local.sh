@@ -352,7 +352,7 @@ run_release() {
   if command -v openspec >/dev/null 2>&1; then
     openspec validate --specs --strict
   else
-    npm exec --yes --package=@fission-ai/openspec@2.2.0 -- openspec validate --specs --strict --no-interactive
+    npm exec --yes --ignore-scripts --package=@fission-ai/openspec@2.2.0 -- openspec validate --specs --strict --no-interactive
   fi
   local saas_dir="$ROOT_DIR/../MonoSaaS"
   if [[ -f "$saas_dir/scripts/ci-local.sh" ]]; then
