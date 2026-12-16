@@ -1,11 +1,47 @@
 //! Sans-IO cognitive loop turn dispatcher delegating to `inbound`, `receipts`, `actions`, and `wake`.
 
 use monoharness_protocol::Time;
+use serde::{Deserialize, Serialize};
 
 use crate::ports::{Doors, Store};
 use crate::{Core, CoreError, Effect, Input};
 
 use super::context_emit::handle_classify_result;
+
+/// Structured outcome describing why a reasoning turn or multi-step loop terminated.
+///
+/// Adapted from OpenCode's step/finish classifications (`packages/core/src/session/runner/step.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnExitReason {
+    Stop,
+    ToolCalls,
+    AwaitingApproval,
+    DoomLoop,
+    MaxSteps,
+    Abort,
+    Timeout,
+    Budget,
+    Error,
+}
+
+impl TurnExitReason {
+    /// Canonical lowercase wire identifier emitted over SSE and stored on traces.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stop => "stop",
+            Self::ToolCalls => "tool_calls",
+            Self::AwaitingApproval => "awaiting_approval",
+            Self::DoomLoop => "doom_loop",
+            Self::MaxSteps => "max_steps",
+            Self::Abort => "abort",
+            Self::Timeout => "timeout",
+            Self::Budget => "budget",
+            Self::Error => "error",
+        }
+    }
+}
 
 pub(crate) fn execute_turn<S: Store>(
     core: &mut Core<S>,

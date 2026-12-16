@@ -268,6 +268,13 @@ pub fn discover_builtin_binary(preset: &PluginPreset) -> Option<PathBuf> {
     let file_name = exe_filename(&preset.binary);
     let mut candidates = Vec::new();
 
+    let installed_path = crate::marketplace::installed_plugin_binary_path(
+        &crate::marketplace::plugin_install_root(),
+        &preset.id,
+        &preset.binary,
+    );
+    candidates.push(installed_path);
+
     if let Ok(current_exe) = std::env::current_exe()
         && let Some(exe_dir) = current_exe.parent()
     {
@@ -294,8 +301,62 @@ pub fn discover_builtin_binary(preset: &PluginPreset) -> Option<PathBuf> {
             candidates.push(dir.join(&file_name));
         }
     }
+    candidates.push(PathBuf::from("/usr/local/bin").join(&file_name));
+    candidates.push(PathBuf::from("/usr/bin").join(&file_name));
 
     candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Discovers an executable binary on disk for any plugin `id` (built-in preset, installed
+/// marketplace binary, or `plugin-<id>` / `body-<id>` / `mono-<id>` on `PATH` or `/usr/local/bin`),
+/// returning `(binary_path, kind, default_args)`.
+#[must_use]
+pub fn discover_plugin_command_on_disk(id: &str) -> Option<(PathBuf, PluginKind, Vec<String>)> {
+    if let Some(preset) = find_plugin_preset(id) {
+        if let Some(path) = discover_builtin_binary(&preset) {
+            return Some((path, preset.kind, preset.default_args));
+        }
+        return None;
+    }
+    let clean = id.trim();
+    if clean.is_empty()
+        || !clean
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return None;
+    }
+    let candidate_names = [
+        exe_filename(&format!("plugin-{clean}")),
+        exe_filename(&format!("body-{clean}")),
+        exe_filename(&format!("mono-{clean}")),
+    ];
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    dirs.push(crate::marketplace::plugin_install_root().join(clean));
+    if let Ok(current_exe) = std::env::current_exe()
+        && let Some(exe_dir) = current_exe.parent()
+    {
+        dirs.push(exe_dir.to_path_buf());
+        if exe_dir.file_name().is_some_and(|n| n == "deps")
+            && let Some(parent_dir) = exe_dir.parent()
+        {
+            dirs.push(parent_dir.to_path_buf());
+        }
+    }
+    if let Some(path_env) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path_env));
+    }
+    dirs.push(PathBuf::from("/usr/local/bin"));
+    dirs.push(PathBuf::from("/usr/bin"));
+    for dir in dirs {
+        for name in &candidate_names {
+            let p = dir.join(name);
+            if p.is_file() {
+                return Some((p, PluginKind::Capability, Vec::new()));
+            }
+        }
+    }
+    None
 }
 
 /// Discovers the binary for a built-in preset by `id`.

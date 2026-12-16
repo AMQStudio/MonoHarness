@@ -237,6 +237,7 @@ pub(super) fn handle_model_result_input<S: Store>(
                     let resolved_domain = domain
                         .clone()
                         .unwrap_or_else(|| DomainId::new(DEFAULT_DOMAIN_ID));
+                    let belief_bytes = clip_utf8_prefix(&thought, 4096).into_bytes();
                     let mut belief_rec = EventRecord::derived_from(
                         &stored_thought,
                         EventKind::BeliefChanged,
@@ -246,13 +247,13 @@ pub(super) fn handle_model_result_input<S: Store>(
                         stored_thought.audience.clone(),
                         None,
                         NumericFeatures::default(),
-                        OpaquePayload::default(),
+                        OpaquePayload::from_bytes(belief_bytes),
                         Vec::new(),
                         Some(EventDetail::BeliefChanged {
                             belief_id: stored_thought.id,
                             claim_key: format!("thought:{}", stored_thought.id.as_u64()),
                             requested_basis,
-                            basis: MemoryBasis::Inferred,
+                            basis: verified_basis,
                             basis_downgraded,
                             source_actor: if verified_basis == MemoryBasis::Told {
                                 Some(stored_thought.origin_actor.actor_id().clone())
@@ -1395,18 +1396,36 @@ pub(super) fn handle_model_result_input<S: Store>(
                 let loop_place = wake_snapshot
                     .as_ref()
                     .map_or_else(|| stored_thought.place.clone(), |s| s.wake_place.clone());
+                let tool_target = extract_tool_target_key(payload.as_bytes());
                 let tool_fp = is_non_comm_tool.then(|| crate::state::ToolCallFingerprint {
                     capability_id: capability_id.clone(),
                     args_hash: crate::blake3::hash(payload.as_bytes()),
                 });
+                let error_loop_code = is_non_comm_tool
+                    .then(|| {
+                        core.state()
+                            .would_trip_error_doom_loop(&loop_place, &capability_id, &tool_target)
+                            .map(str::to_owned)
+                    })
+                    .flatten();
                 if let Some(fp) = tool_fp.as_ref()
-                    && core.state().would_trip_tool_loop(&loop_place, fp)
+                    && (core.state().would_trip_tool_loop(&loop_place, fp)
+                        || error_loop_code.is_some())
                 {
-                    let recovery_cue = format!(
-                        "tool_loop_brake: blocked repeated or ping-pong call to '{}' in place '{}'; inspect prior tool receipts, change arguments or strategy, or ask the user for guidance.",
-                        capability_id.as_str(),
-                        loop_place.as_str()
-                    );
+                    let recovery_cue = match error_loop_code.as_deref() {
+                        Some(err_code) => format!(
+                            "tool_loop_brake: [doom_loop] stopped '{}' after >= 3 repeated '{}' failures on target '{}' in place '{}'; re-read target or change approach instead of repeating failing edits.",
+                            capability_id.as_str(),
+                            err_code,
+                            tool_target,
+                            loop_place.as_str()
+                        ),
+                        None => format!(
+                            "tool_loop_brake: blocked repeated or ping-pong call to '{}' in place '{}'; inspect prior tool receipts, change arguments or strategy, or ask the user for guidance.",
+                            capability_id.as_str(),
+                            loop_place.as_str()
+                        ),
+                    };
                     record_act_refused_with_reason(
                         core,
                         &stored_thought,
@@ -1432,11 +1451,16 @@ pub(super) fn handle_model_result_input<S: Store>(
                     now,
                     doors,
                 )?;
+                let is_held_pending_approval =
+                    core.state().pending_approvals.contains_key(&action_id);
                 if let Some(fp) = tool_fp
-                    && !core.state().pending_approvals.contains_key(&action_id)
+                    && !is_held_pending_approval
                 {
                     core.state_mut().record_tool_fingerprint(&loop_place, fp);
                 }
+                // Only withhold trailing `chat.speak` when a non-communicative tool was actually
+                // dispatched and awaits an async receipt. When held for owner approval, allow the
+                // LLM's natural awaiting-approval explanation and close the turn cleanly.
                 if is_non_comm_tool && !dispatched.is_empty() {
                     batch_dispatched_tool_act = true;
                 }
@@ -1594,4 +1618,60 @@ fn centroid_from_about_ids(
         tag,
         values: sum.into_iter().map(|v| (v * inv) as f32).collect(),
     })
+}
+
+fn clip_utf8_prefix(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_owned();
+    }
+    let mut end = max_bytes;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_owned()
+}
+
+pub(crate) fn extract_tool_target_key(payload: &[u8]) -> String {
+    let Ok(raw) = std::str::from_utf8(payload) else {
+        return String::new();
+    };
+    for key in ["path", "file", "job_id", "id", "command", "url"] {
+        if let Some(val) = find_json_str_field(raw, key) {
+            let norm = val.trim().to_ascii_lowercase();
+            if !norm.is_empty() {
+                return format!("{key}:{norm}");
+            }
+        }
+    }
+    String::new()
+}
+
+fn find_json_str_field(json: &str, field: &str) -> Option<String> {
+    let needle = format!("\"{field}\"");
+    let mut offset = 0usize;
+    while let Some(pos) = json[offset..].find(&needle) {
+        let after_key = &json[offset + pos + needle.len()..];
+        let trimmed = after_key.trim_start();
+        if let Some(rest) = trimmed.strip_prefix(':') {
+            let rest = rest.trim_start();
+            if let Some(inner) = rest.strip_prefix('"') {
+                let mut out = String::new();
+                let mut escaped = false;
+                for ch in inner.chars() {
+                    if escaped {
+                        out.push(ch);
+                        escaped = false;
+                    } else if ch == '\\' {
+                        escaped = true;
+                    } else if ch == '"' {
+                        return Some(out);
+                    } else {
+                        out.push(ch);
+                    }
+                }
+            }
+        }
+        offset += pos + needle.len();
+    }
+    None
 }

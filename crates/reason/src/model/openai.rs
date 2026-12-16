@@ -579,6 +579,10 @@ impl ModelProvider for OpenAiModelProvider {
         "openai_compatible"
     }
 
+    fn is_live_remote(&self) -> bool {
+        true
+    }
+
     fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
         self.invoke_inner(request, None, None)
     }

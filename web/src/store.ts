@@ -10,9 +10,9 @@ const api: MonoApiClient = new Proxy({} as MonoApiClient, {
   get: (_target, prop) => Reflect.get(getMonoApiClient(), prop),
 });
 import type {
-  ActiveTurn, Approval, Artifact, AttachmentInfo, AuthState, ChatEvent, Delegation, LocaleSetting,
-  MarketplaceEntry, ModelPreference, ModelPreferencesMap, PluginContributions, PluginContribution, PluginInfo, ProviderInfo, Session, Soul,
-  StatusResponse, ThemeSetting, UiMessage,
+  ActiveTurn, Approval, Artifact, AttachmentInfo, AuthState, BgTaskInfo, ChatEvent, Delegation, LocaleSetting,
+  MarketplaceEntry, MediaDeliveryItem, ModelPreference, ModelPreferencesMap, PluginContributions, PluginContribution, PluginInfo, ProviderInfo, ScheduleJob, Session, Soul,
+  StatusResponse, ThemeSetting, TurnQuestionItem, TurnTaskInfo, UiMessage,
 } from "./api/types";
 import { contributionVisibilityKey, type ContributionSurface } from "./api/types";
 import { detectLocale, DICTS } from "./i18n";
@@ -117,6 +117,7 @@ interface State {
   promiseAlertsByPlace: Record<string, boolean>;
   approvals: Approval[];
   delegations: Delegation[];
+  jobs: ScheduleJob[];
   providers: ProviderInfo[];
   modelPreferences: ModelPreferencesMap;
   plugins: PluginInfo[];
@@ -129,6 +130,10 @@ interface State {
   settingsOpen: boolean;
   settingsScope: string; // "global" | soul id
   settingsTab: SettingsTab;
+  pluginsDirectoryOpen: boolean;
+  pinnedPlaces: Record<string, string[]>;
+  notificationsEnabled: boolean;
+  shareTarget: { messageId?: string; place?: string } | null;
   drawer: DrawerKind;
   quickSearchOpen: boolean;
   newBotOpen: boolean;
@@ -136,6 +141,8 @@ interface State {
   pendingArtifactRefs: Pick<Artifact, "id" | "title" | "kind">[];
   composerModel: string;
   composerEffort: string;
+  composerEffortTouched: boolean;
+  workspaceMutationSeq: number;
   toasts: Toast[];
   error: string | null;
 
@@ -164,7 +171,9 @@ interface State {
   deleteSoul: (id: string) => Promise<void>;
   startDraftSession: (soulId?: string) => void;
   createSession: (soulId?: string) => Promise<Session | null>;
-  renameSession: (place: string, title: string) => Promise<void>;
+  renameSession: (place: string, title: string, soulId?: string) => Promise<void>;
+  forkSession: (place: string, options?: { up_to_message_id?: string; title?: string; soul_id?: string }) => Promise<Session | null>;
+  togglePinSession: (place: string, soulId: string) => void;
   deleteSession: (place: string, soulId: string, options?: { deleteFiles?: boolean }) => Promise<void>;
   sendMessage: (text: string, opts?: { attachments?: AttachmentInfo[] }) => Promise<void>;
   cancelStream: () => Promise<void>;
@@ -176,7 +185,10 @@ interface State {
   removePendingArtifactRef: (id: string) => void;
   loadApprovals: () => Promise<void>;
   resolveApproval: (id: string, decision: "approved" | "denied") => Promise<void>;
+  replyQuestion: (messageId: string, questionId: string, answers: string[]) => Promise<void>;
+  dismissQuestion: (messageId: string, questionId: string) => Promise<void>;
   loadDelegations: () => Promise<void>;
+  loadJobs: () => Promise<void>;
   loadProviders: () => Promise<void>;
   loadModelPreferences: () => Promise<void>;
   updateModelPreference: (providerId: string, modelId: string, patch: ModelPreference) => Promise<void>;
@@ -187,22 +199,28 @@ interface State {
   openArtifactById: (id: string) => Promise<void>;
   pinArtifact: (id: string, pinned: boolean) => Promise<void>;
   renameArtifact: (id: string, title: string) => Promise<void>;
+  updateArtifact: (id: string, patch: { title?: string; content?: string; kind?: string; pinned?: boolean; origin?: "auto" | "manual" | "saved" }) => Promise<Artifact | null>;
+  promoteArtifactSaved: (id: string) => Promise<void>;
   deleteArtifact: (id: string) => Promise<void>;
   createArtifactFromCode: (
     content: string,
     kind: string,
     title: string,
-    options?: { open?: boolean; origin?: "auto" | "manual" },
+    options?: { open?: boolean; origin?: "auto" | "manual" | "saved" },
   ) => Promise<Artifact | null>;
   setArtifactOpen: (open: boolean) => void;
   openWorkspaceFilePreview: (file: { path: string; name?: string; mime?: string }) => void;
   clearWorkspaceFilePreview: () => void;
   setSettings: (open: boolean, scope?: string, tab?: SettingsTab) => void;
+  setPluginsDirectoryOpen: (open: boolean) => void;
+  setNotificationsEnabled: (enabled: boolean) => void;
+  setShareTarget: (target: { messageId?: string; place?: string } | null) => void;
   setDrawer: (d: DrawerKind) => void;
   setQuickSearchOpen: (open: boolean) => void;
   setNewBotOpen: (open: boolean) => void;
   setComposerModel: (m: string) => void;
   setComposerEffort: (e: string) => void;
+  syncComposerEffort: (e: string) => void;
   toast: (kind: Toast["kind"], text: string) => void;
   dismissToast: (id: string) => void;
   setNeedsSetup: (v: boolean) => void;
@@ -221,6 +239,52 @@ function placeBelongsToSoul(place: string, soulId: string, explicitSoulId?: stri
 let activeAbortController: AbortController | null = null;
 let userCancelledStream = false;
 const recentlyFinishedStreamAt = new Map<string, number>();
+const notifiedEventKeys = new Set<string>();
+let artifactsMutationSeq = 0;
+
+function storedNotificationsEnabled(): boolean {
+  try {
+    return localStorage.getItem("mono_notifications_enabled") !== "0";
+  } catch {
+    return true;
+  }
+}
+
+function maybeNotifyBrowser(opts: {
+  title: string;
+  body: string;
+  place: string;
+  soulId?: string;
+  tag: string;
+  dedupKey: string;
+  get: () => State;
+}): void {
+  if (typeof window === "undefined" || typeof Notification === "undefined") return;
+  if (Notification.permission !== "granted" || !opts.get().notificationsEnabled) return;
+  if (notifiedEventKeys.has(opts.dedupKey)) return;
+  notifiedEventKeys.add(opts.dedupKey);
+  if (notifiedEventKeys.size > 200) {
+    const first = notifiedEventKeys.values().next().value;
+    if (first) notifiedEventKeys.delete(first);
+  }
+  try {
+    const n = new Notification(opts.title, { body: opts.body, tag: opts.tag });
+    n.onclick = () => {
+      window.focus?.();
+      void opts.get().selectSession(opts.place, opts.soulId);
+      n.close?.();
+    };
+  } catch { /* ignore notification errors in restricted contexts */ }
+}
+
+function appendTurnText(prev: string, next: string, separate: boolean): string {
+  if (!prev) return next;
+  if (!next) return prev;
+  if (!separate) return prev + next;
+  if (prev.endsWith("\n\n") || next.startsWith("\n")) return prev + next;
+  if (prev.endsWith("\n")) return `${prev}\n${next}`;
+  return `${prev}\n\n${next}`;
+}
 
 async function consumeChatStream(
   place: string,
@@ -240,6 +304,8 @@ async function consumeChatStream(
   let receivedError: string | null = null;
   let receivedErrorCode = "";
   let sawContent = false;
+  let sawText = false;
+  let needsSegmentSeparator = false;
   let sawSoulMutation = false;
   // Token pacer: coalesce bursty SSE delta/reasoning chunks into patches at
   // most every 50ms so long answers stream smoothly instead of in bursts.
@@ -252,10 +318,15 @@ async function consumeChatStream(
     if (!bufferedText && !bufferedReasoning) return;
     const textPart = bufferedText;
     const reasoningPart = bufferedReasoning;
+    const shouldSeparate = needsSegmentSeparator && Boolean(textPart);
+    if (textPart) {
+      sawText = true;
+      needsSegmentSeparator = false;
+    }
     bufferedText = "";
     bufferedReasoning = "";
     patchAssistant((m) => ({
-      ...(textPart ? { text: m.text + textPart } : {}),
+      ...(textPart ? { text: appendTurnText(m.text, textPart, shouldSeparate) } : {}),
       ...(reasoningPart ? { reasoning: appendReasoningChunk(m.reasoning ?? "", reasoningPart) } : {}),
     }));
   };
@@ -280,6 +351,7 @@ async function consumeChatStream(
       else if (ev.type === "reasoning") { sawContent = true; bufferText("reasoning", ev.text); }
       else if (ev.type === "phase") {
         flushText();
+        if (sawText) needsSegmentSeparator = true;
         patchAssistant({
           phase: ev.phase,
           phase_tool: ev.tool_name,
@@ -297,29 +369,190 @@ async function consumeChatStream(
           const sessionsBySoul = { ...s.sessionsBySoul };
           for (const k of Object.keys(sessionsBySoul)) {
             sessionsBySoul[k] = sessionsBySoul[k].map((x) =>
-              x.place === targetPlace ? { ...x, title: ev.title } : x,
+              x.place === targetPlace && !x.manual_title ? { ...x, title: ev.title } : x,
             );
           }
           return { sessionsBySoul };
         });
       }
-      else if (ev.type === "tool_call") { sawContent = true; flushText(); patchAssistant((m) => ({ phase: "tool_call", phase_tool: ev.tool_call.name, tool_calls: [...(m.tool_calls ?? []), ev.tool_call] })); }
+      else if (ev.type === "tool_call") {
+        sawContent = true;
+        flushText();
+        if (sawText) needsSegmentSeparator = true;
+        patchAssistant((m) => ({ phase: "tool_call", phase_tool: ev.tool_call.name, tool_calls: [...(m.tool_calls ?? []), ev.tool_call] }));
+      }
       else if (ev.type === "tool_result") {
         sawContent = true;
         flushText();
-        if (!ev.tool_call.is_error && ev.tool_call.name.includes("soul_manage")) {
-          sawSoulMutation = true;
-          void get().loadSoulsAndSessions();
+        if (sawText) needsSegmentSeparator = true;
+        const lowerName = ev.tool_call.name.toLowerCase();
+        if (!ev.tool_call.is_error) {
+          if (lowerName.includes("soul_manage") || lowerName.includes("soul.") || lowerName.includes("agent.create")) {
+            sawSoulMutation = true;
+            void get().loadSoulsAndSessions();
+          }
+          if (lowerName.includes("workspace.") || lowerName === "chat.send_media") {
+            set((s) => ({ workspaceMutationSeq: s.workspaceMutationSeq + 1 }));
+          }
+          if (lowerName.includes("schedule") || lowerName.includes("promise") || lowerName.includes("reminder")) {
+            void get().loadJobs();
+          }
         }
+        const sentMedia = !ev.tool_call.is_error && lowerName === "chat.send_media"
+          ? extractMediaFromToolPayload(ev.tool_call.result ?? ev.tool_call.args)
+          : [];
         patchAssistant((m) => ({
+          ...(sentMedia.length > 0 ? { media: mergeMediaItems(m.media, sentMedia) } : {}),
           tool_calls: (m.tool_calls ?? []).some((t) => t.id === ev.tool_call.id)
             ? (m.tool_calls ?? []).map((t) => (t.id === ev.tool_call.id ? { ...t, ...ev.tool_call } : t))
             : [...(m.tool_calls ?? []), ev.tool_call],
         }));
       }
+      else if (ev.type === "bg_started") {
+        sawContent = true;
+        flushText();
+        if (sawText) needsSegmentSeparator = true;
+        patchAssistant((m) => {
+          const existing = m.bg_tasks ?? [];
+          const nextTask: BgTaskInfo = {
+            id: ev.job_id,
+            command: ev.command,
+            status: ev.status ?? "running",
+          };
+          return {
+            bg_tasks: existing.some((b) => b.id === ev.job_id)
+              ? existing.map((b) => (b.id === ev.job_id ? { ...b, ...nextTask } : b))
+              : [...existing, nextTask],
+          };
+        });
+      }
+      else if (ev.type === "bg_update") {
+        sawContent = true;
+        flushText();
+        if (sawText) needsSegmentSeparator = true;
+        patchAssistant((m) => ({
+          bg_tasks: (m.bg_tasks ?? []).map((b) =>
+            b.id === ev.job_id
+              ? {
+                  ...b,
+                  ...(ev.status ? { status: ev.status } : {}),
+                  ...(ev.output_preview !== undefined ? { output_preview: ev.output_preview } : {}),
+                }
+              : b,
+          ),
+        }));
+      }
+      else if (ev.type === "bg_exited") {
+        sawContent = true;
+        flushText();
+        if (sawText) needsSegmentSeparator = true;
+        patchAssistant((m) => {
+          const existing = m.bg_tasks ?? [];
+          const patch = {
+            status: ev.status ?? "exited",
+            ...(ev.exit_code !== undefined ? { exit_code: ev.exit_code } : {}),
+            ...(ev.output_preview !== undefined ? { output_preview: ev.output_preview } : {}),
+          };
+          return {
+            bg_tasks: existing.some((b) => b.id === ev.job_id)
+              ? existing.map((b) => (b.id === ev.job_id ? { ...b, ...patch } : b))
+              : [...existing, { id: ev.job_id, ...patch }],
+          };
+        });
+      }
+      else if (ev.type === "task_update") {
+        sawContent = true;
+        flushText();
+        if (sawText) needsSegmentSeparator = true;
+        patchAssistant((m) => {
+          if (ev.tasks) {
+            return { tasks: ev.tasks };
+          }
+          if (!ev.task) return {};
+          const existing: TurnTaskInfo[] = m.tasks ?? [];
+          const nextTask = ev.task;
+          return {
+            tasks: existing.some((t) => t.id === nextTask.id)
+              ? existing.map((t) => (t.id === nextTask.id ? { ...t, ...nextTask } : t))
+              : [...existing, nextTask],
+          };
+        });
+      }
+      else if (ev.type === "question_asked") {
+        sawContent = true;
+        flushText();
+        if (sawText) needsSegmentSeparator = true;
+        patchAssistant((m) => {
+          const existing: TurnQuestionItem[] = m.questions ?? [];
+          const nextQ = ev.question;
+          return {
+            phase: "waiting_for_question",
+            questions: existing.some((q) => q.id === nextQ.id)
+              ? existing.map((q) => (q.id === nextQ.id ? { ...q, ...nextQ } : q))
+              : [...existing, nextQ],
+          };
+        });
+      }
+      else if (ev.type === "question_answered") {
+        flushText();
+        patchAssistant((m) => ({
+          ...(m.phase === "waiting_for_question" ? { phase: "waiting_model" } : {}),
+          questions: (m.questions ?? []).map((q) =>
+            q.id === ev.question_id
+              ? {
+                  ...q,
+                  answered: !ev.dismissed,
+                  dismissed: Boolean(ev.dismissed),
+                  ...(ev.answers ? { answers: ev.answers } : {}),
+                }
+              : q,
+          ),
+        }));
+      }
+      else if (ev.type === "media") {
+        sawContent = true;
+        flushText();
+        if (sawText) needsSegmentSeparator = true;
+        patchAssistant((m) => ({ media: mergeMediaItems(m.media, ev.items) }));
+        set((s) => ({ workspaceMutationSeq: s.workspaceMutationSeq + 1 }));
+        if (typeof window !== "undefined" && !window.matchMedia?.("(max-width: 1023px)").matches) {
+          const dedicated = ev.items.find((it) => it.presentation === "dedicated" && (it.path || it.content));
+          if (dedicated) {
+            if (dedicated.path) {
+              get().openWorkspaceFilePreview({
+                path: dedicated.path,
+                name: dedicated.filename || dedicated.title || dedicated.path.split("/").pop(),
+                mime: dedicated.mime_type,
+              });
+            } else if (dedicated.content) {
+              const kind =
+                dedicated.kind === "mermaid"
+                  ? "mermaid"
+                  : dedicated.kind === "svg"
+                    ? "svg"
+                    : "html";
+              void get().createArtifactFromCode(
+                dedicated.content,
+                kind,
+                dedicated.title || dedicated.filename || "Deliverable",
+                { open: true, origin: "auto" },
+              );
+            }
+          }
+        }
+      }
+      else if (ev.type === "turn_exit") {
+        flushText();
+        patchAssistant({ exit_reason: ev.exit_reason, pending: false, phase: undefined });
+        set({ isStreaming: false });
+        if (ev.exit_reason === "awaiting_approval") {
+          void get().loadApprovals();
+        }
+      }
       else if (ev.type === "artifact") {
         sawContent = true;
         flushText();
+        artifactsMutationSeq += 1;
         set((s) => {
           const deduped = s.artifacts.filter(
             (a) => a.id !== ev.artifact.id && !(a.origin === "auto" && a.kind === ev.artifact.kind && a.content === ev.artifact.content),
@@ -347,6 +580,8 @@ async function consumeChatStream(
         get().toast("err", friendly);
       } else if (ev.type === "done") {
         flushText();
+        patchAssistant({ pending: false, phase: undefined });
+        set({ isStreaming: false });
         break;
       }
     }
@@ -361,14 +596,32 @@ async function consumeChatStream(
   } finally {
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
     const cancelledByUser = controller.signal.aborted && userCancelledStream;
-    if (!cancelledByUser) flushText();
+    flushText();
     const msg = get().messages.find((m) => m.id === assistantId);
-    if (!cancelledByUser && !receivedError && msg && !msg.text.trim() && !(msg.tool_calls?.length) && !msg.error) {
+    if (
+      !cancelledByUser &&
+      !receivedError &&
+      msg &&
+      !msg.text.trim() &&
+      !(msg.tool_calls?.length) &&
+      !(msg.media?.length) &&
+      !(msg.attachments?.length) &&
+      msg.exit_reason !== "awaiting_approval" &&
+      !msg.error
+    ) {
       const fallback = DICTS[get().resolvedLocale].errorGeneric;
       patchAssistant({ error: fallback, error_code: "empty_reply", error_detail: "No response was received from the provider or tool loop." });
       get().toast("err", fallback);
-    } else if (cancelledByUser && !receivedError && msg && !msg.text.trim() && !(msg.tool_calls?.length) && !msg.error) {
-      patchAssistant({ error: DICTS[get().resolvedLocale].errorGeneric, error_code: "cancelled", error_detail: "Request was cancelled before a reply arrived." });
+    } else if (cancelledByUser && msg) {
+      const hasAnyProgress = Boolean(
+        msg.text.trim() || msg.reasoning?.trim() || msg.tool_calls?.length || msg.bg_tasks?.length || msg.tasks?.length,
+      );
+      patchAssistant({
+        exit_reason: msg.exit_reason ?? "stopped",
+        ...(!hasAnyProgress && !receivedError && !msg.error
+          ? { error: DICTS[get().resolvedLocale].errorGeneric, error_code: "cancelled", error_detail: "Request was cancelled before a reply arrived." }
+          : {}),
+      });
     }
     const finished = new Date();
     const finishedMs = finished.getTime();
@@ -408,6 +661,24 @@ async function consumeChatStream(
     if (!cancelledByUser && sawSoulMutation) {
       void get().loadSoulsAndSessions();
     }
+    if (
+      !cancelledByUser &&
+      !receivedError &&
+      msg?.text.trim() &&
+      typeof document !== "undefined" &&
+      document.hidden
+    ) {
+      const ownerSoul = get().souls.find((s) => placeBelongsToSoul(place, s.id));
+      maybeNotifyBrowser({
+        title: ownerSoul?.name ?? "Mono",
+        body: msg.text.trim().slice(0, 140),
+        place,
+        soulId: ownerSoul?.id,
+        tag: `mono-reply-${place}`,
+        dedupKey: `${place}:reply:${finishedMs}`,
+        get,
+      });
+    }
   }
   return { sawContent, errorDetail: [receivedError ?? "", receivedErrorCode].filter(Boolean).join(" ") };
 }
@@ -428,6 +699,76 @@ async function streamAssistantTurn(
   );
 }
 
+async function hydrateEffortFromConfig(
+  soulId: string | null | undefined,
+  get: () => State,
+): Promise<void> {
+  if (get().composerEffortTouched || typeof api.getConfig !== "function") return;
+  const pickEff = (cfg: Record<string, unknown> | undefined): string => {
+    const model = cfg?.model && typeof cfg.model === "object" ? (cfg.model as Record<string, unknown>) : undefined;
+    const raw = typeof model?.reasoning_effort === "string"
+      ? model.reasoning_effort
+      : typeof cfg?.reasoning_effort === "string"
+        ? cfg.reasoning_effort
+        : "";
+    return raw.trim();
+  };
+  try {
+    if (soulId) {
+      const soulCfg = await api.getConfig(soulId);
+      const soulEff = pickEff(soulCfg);
+      if (soulEff && !get().composerEffortTouched) {
+        get().syncComposerEffort(soulEff);
+        return;
+      }
+    }
+    const globalCfg = await api.getConfig(undefined);
+    const globalEff = pickEff(globalCfg);
+    if (globalEff && !get().composerEffortTouched) {
+      get().syncComposerEffort(globalEff);
+    }
+  } catch { /* noop */ }
+}
+
+function mediaItemKey(m: MediaDeliveryItem): string {
+  return m.id || m.path || m.handle || m.blob_ref || m.url || `${m.kind}:${m.title ?? m.filename ?? ""}`;
+}
+
+function mergeMediaItems(existing: readonly MediaDeliveryItem[] | undefined, incoming: readonly MediaDeliveryItem[]): MediaDeliveryItem[] {
+  const out = [...(existing ?? [])];
+  const seen = new Set(out.map(mediaItemKey));
+  for (const item of incoming) {
+    const k = mediaItemKey(item);
+    if (k && seen.has(k)) continue;
+    if (k) seen.add(k);
+    out.push(item);
+  }
+  return out;
+}
+
+function extractMediaFromToolPayload(payload: unknown): MediaDeliveryItem[] {
+  if (!payload || typeof payload !== "object") return [];
+  const obj = payload as Record<string, unknown>;
+  const rawList = Array.isArray(obj.attachments) ? obj.attachments : Array.isArray(obj.media) ? obj.media : [];
+  return rawList
+    .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
+    .map((x) => ({
+      ...(typeof x.id === "string" ? { id: x.id } : {}),
+      kind: typeof x.kind === "string" ? x.kind : "document",
+      ...(typeof x.path === "string" ? { path: x.path } : {}),
+      ...(typeof x.blob_ref === "string" ? { blob_ref: x.blob_ref } : {}),
+      ...(typeof x.handle === "string" ? { handle: x.handle } : {}),
+      ...(typeof x.url === "string" ? { url: x.url } : {}),
+      ...(typeof x.content === "string" ? { content: x.content } : {}),
+      ...(typeof x.filename === "string" ? { filename: x.filename } : {}),
+      ...(typeof x.mime_type === "string" ? { mime_type: x.mime_type } : typeof x.mime === "string" ? { mime_type: x.mime } : {}),
+      ...(typeof x.size_bytes === "number" ? { size_bytes: x.size_bytes } : {}),
+      ...(typeof x.caption === "string" ? { caption: x.caption } : {}),
+      ...(typeof x.title === "string" ? { title: x.title } : {}),
+      ...(x.presentation === "inline" || x.presentation === "dedicated" ? { presentation: x.presentation } : {}),
+    }));
+}
+
 async function reattachActiveTurn(
   turn: ActiveTurn,
   set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void,
@@ -435,8 +776,12 @@ async function reattachActiveTurn(
 ) {
   if (typeof api.streamTurn !== "function" || get().isStreaming) return;
   const assistantId = `turn-${turn.turn_id}`;
+  let skipped = false;
   set((s) => {
-    if (s.activePlace !== turn.place) return {};
+    if (s.activePlace !== turn.place) {
+      skipped = true;
+      return {};
+    }
     let lastUserIdx = -1;
     let lastAssistantIdx = -1;
     for (let i = 0; i < s.messages.length; i += 1) {
@@ -444,7 +789,13 @@ async function reattachActiveTurn(
       else if (s.messages[i].role === "assistant") lastAssistantIdx = i;
     }
     const tailAssistant = lastAssistantIdx > lastUserIdx ? s.messages[lastAssistantIdx] : null;
-    if (tailAssistant && !tailAssistant.pending && (tailAssistant.text.trim() || tailAssistant.error)) {
+    if (
+      tailAssistant &&
+      !tailAssistant.pending &&
+      tailAssistant.exit_reason !== "awaiting_approval" &&
+      (tailAssistant.text.trim() || tailAssistant.error)
+    ) {
+      skipped = true;
       return {};
     }
     const filtered = s.messages.filter((m) => m.id !== assistantId && !m.pending);
@@ -469,6 +820,7 @@ async function reattachActiveTurn(
       processingPlaces: { ...s.processingPlaces, [turn.place]: true },
     };
   });
+  if (skipped) return;
   await consumeChatStream(
     turn.place,
     assistantId,
@@ -525,30 +877,65 @@ function isSetupSkipped(): boolean {
   }
 }
 
+function urlSelectionParam(name: "soul" | "place"): string | null {
+  try {
+    if (typeof window === "undefined") return null;
+    const params = new URLSearchParams(window.location.search);
+    const v = params.get(name);
+    return v && v.trim() ? v.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 function storedActiveSoulId(): string | null {
+  const fromUrl = urlSelectionParam("soul");
+  if (fromUrl) return fromUrl;
   try {
-    const v = localStorage.getItem("mono_active_soul_id");
+    const v = sessionStorage.getItem("mono_active_soul_id");
     return v && v.trim() ? v : null;
   } catch {
     return null;
   }
 }
 
-function storedActivePlace(): string | null {
+function storedActivePlace(soulId?: string | null): string | null {
+  const fromUrl = urlSelectionParam("place");
+  if (fromUrl) return fromUrl;
   try {
-    const v = localStorage.getItem("mono_active_place");
+    if (soulId) {
+      if (sessionStorage.getItem(`mono_active_draft:${soulId}`) === "1") return null;
+      const bySoul = sessionStorage.getItem(`mono_active_place:${soulId}`);
+      if (bySoul && bySoul.trim()) return bySoul;
+    }
+    const v = sessionStorage.getItem("mono_active_place");
     return v && v.trim() ? v : null;
   } catch {
     return null;
   }
 }
 
-function persistActiveSelection(soulId: string | null, place: string | null): void {
+function persistActiveSelection(soulId: string | null, place: string | null, isDraft = false): void {
   try {
-    if (soulId) localStorage.setItem("mono_active_soul_id", soulId);
-    else localStorage.removeItem("mono_active_soul_id");
-    if (place) localStorage.setItem("mono_active_place", place);
-    else localStorage.removeItem("mono_active_place");
+    // Active chat/soul selection is strictly per-tab (sessionStorage), never shared across tabs.
+    localStorage.removeItem("mono_active_soul_id");
+    localStorage.removeItem("mono_active_place");
+    if (soulId) sessionStorage.setItem("mono_active_soul_id", soulId);
+    else sessionStorage.removeItem("mono_active_soul_id");
+    if (place) {
+      sessionStorage.setItem("mono_active_place", place);
+      if (soulId) {
+        sessionStorage.setItem(`mono_active_place:${soulId}`, place);
+        sessionStorage.removeItem(`mono_active_draft:${soulId}`);
+      }
+    } else {
+      sessionStorage.removeItem("mono_active_place");
+      if (soulId) {
+        sessionStorage.removeItem(`mono_active_place:${soulId}`);
+        if (isDraft) sessionStorage.setItem(`mono_active_draft:${soulId}`, "1");
+        else sessionStorage.removeItem(`mono_active_draft:${soulId}`);
+      }
+    }
   } catch { /* noop */ }
 }
 
@@ -558,6 +945,28 @@ export function applyTheme(theme: ThemeSetting): void {
     typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches;
   const dark = theme === "dark" || (theme === "system" && prefersDark);
   document.documentElement.classList.toggle("dark", dark);
+}
+
+function storedPinnedPlaces(): Record<string, string[]> {
+  try {
+    const raw = localStorage.getItem("mono_pinned_places");
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (Array.isArray(v)) out[k] = v.filter((x): x is string => typeof x === "string");
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function persistPinnedPlaces(pinned: Record<string, string[]>): void {
+  try {
+    localStorage.setItem("mono_pinned_places", JSON.stringify(pinned));
+  } catch { /* noop */ }
 }
 
 export const useStore = create<State>((set, get) => ({
@@ -592,6 +1001,7 @@ export const useStore = create<State>((set, get) => ({
   promiseAlertsByPlace: {},
   approvals: [],
   delegations: [],
+  jobs: [],
   providers: [],
   modelPreferences: {},
   plugins: [],
@@ -604,6 +1014,10 @@ export const useStore = create<State>((set, get) => ({
   settingsOpen: false,
   settingsScope: "global",
   settingsTab: "appearance",
+  pluginsDirectoryOpen: false,
+  pinnedPlaces: storedPinnedPlaces(),
+  notificationsEnabled: storedNotificationsEnabled(),
+  shareTarget: null,
   drawer: null,
   quickSearchOpen: false,
   newBotOpen: false,
@@ -611,6 +1025,8 @@ export const useStore = create<State>((set, get) => ({
   pendingArtifactRefs: [],
   composerModel: "",
   composerEffort: "medium",
+  composerEffortTouched: false,
+  workspaceMutationSeq: 0,
   toasts: [],
   error: null,
 
@@ -751,9 +1167,10 @@ export const useStore = create<State>((set, get) => ({
     set({ bootReady: true, initialLoading: true });
     await get().loadSoulsAndSessions();
     set({ initialLoading: false });
-    const [, , , , , , , activeTurnsRes] = await Promise.allSettled([
+    const [, , , , , , , , activeTurnsRes] = await Promise.allSettled([
       get().loadApprovals(),
       get().loadDelegations(),
+      get().loadJobs(),
       get().loadProviders(),
       get().loadModelPreferences(),
       get().loadPlugins(),
@@ -777,8 +1194,12 @@ export const useStore = create<State>((set, get) => ({
     }
     const unsubscribe = api.subscribeEvents((ev) => {
       const evType = typeof ev.type === "string" ? ev.type : "";
-      if (evType.includes("approval") || evType.includes("status")) {
+      if (evType.includes("soul") || evType.includes("agent_created") || evType.includes("agent_deleted")) {
+        void get().loadSoulsAndSessions();
+      }
+      if (evType.includes("approval") || evType.includes("status") || evType.includes("schedule") || evType.includes("promise") || evType.includes("reminder")) {
         void get().loadApprovals();
+        void get().loadJobs();
         void api.getStatus().then((s) => set({ status: s })).catch(() => undefined);
       }
       const evPlace = typeof ev.place === "string" ? ev.place : typeof ev.session_place === "string" ? ev.session_place : "";
@@ -788,18 +1209,28 @@ export const useStore = create<State>((set, get) => ({
             const sessionsBySoul = { ...s.sessionsBySoul };
             for (const k of Object.keys(sessionsBySoul)) {
               if (!placeBelongsToSoul(evPlace, k)) continue;
-              sessionsBySoul[k] = sessionsBySoul[k].map((x) => (x.place === evPlace ? { ...x, title: String(ev.title) } : x));
+              sessionsBySoul[k] = sessionsBySoul[k].map((x) => (
+                x.place === evPlace && !x.manual_title ? { ...x, title: String(ev.title) } : x
+              ));
             }
             return { sessionsBySoul };
           });
         }
         const isTurnStart = evType === "turn.started" || evType === "turn_started" || evType === "chat.started";
         const isTurnDone = evType === "turn.completed" || evType === "chat.completed" || evType === "reply" || evType === "action";
-        const isPromise = evType.includes("promise");
+        const isPromise = evType.includes("promise") || evType.includes("schedule") || evType.includes("reminder");
         if (isTurnStart) {
           const lastFinished = recentlyFinishedStreamAt.get(evPlace) ?? 0;
           if (Date.now() - lastFinished > 2000) {
             set((s) => ({ processingPlaces: { ...s.processingPlaces, [evPlace]: true } }));
+            if (get().activePlace === evPlace && !get().isStreaming && typeof api.getActiveTurns === "function") {
+              void api.getActiveTurns().then((turns) => {
+                const running = turns.find((t) => t.status === "running" && t.place === evPlace);
+                if (running && get().activePlace === evPlace && !get().isStreaming) {
+                  void reattachActiveTurn(running, set, get);
+                }
+              }).catch(() => undefined);
+            }
           }
         } else if (isTurnDone || isPromise) {
           const nowMs = Date.now();
@@ -811,19 +1242,22 @@ export const useStore = create<State>((set, get) => ({
               if (!placeBelongsToSoul(evPlace, k)) continue;
               if (sessionsBySoul[k].some((x) => x.place === evPlace)) {
                 sessionsBySoul[k] = sortSessionsRecentFirst(
-                  sessionsBySoul[k].map((x) => (x.place === evPlace ? { ...x, last_activity_ms: nowMs } : x)),
+                  sessionsBySoul[k].map((x) => (
+                    x.place === evPlace
+                      ? { ...x, last_activity_ms: nowMs, ...(isPromise ? { has_promise_alert: true } : {}) }
+                      : x
+                  )),
                 );
               }
             }
             return {
               processingPlaces: nextProc,
               sessionsBySoul,
-              ...(s.activePlace !== evPlace
-                ? {
-                    unreadPlaces: { ...s.unreadPlaces, [evPlace]: (s.unreadPlaces[evPlace] ?? 0) + 1 },
-                    ...(isPromise ? { promiseAlertsByPlace: { ...s.promiseAlertsByPlace, [evPlace]: true } } : {}),
-                  }
-                : {}),
+              ...(isPromise
+                ? { promiseAlertsByPlace: { ...s.promiseAlertsByPlace, [evPlace]: true } }
+                : s.activePlace !== evPlace
+                  ? { unreadPlaces: { ...s.unreadPlaces, [evPlace]: (s.unreadPlaces[evPlace] ?? 0) + 1 } }
+                  : {}),
             };
           });
           const lastFinished = recentlyFinishedStreamAt.get(evPlace) ?? 0;
@@ -834,6 +1268,31 @@ export const useStore = create<State>((set, get) => ({
           }
           if (isPromise && typeof ev.text === "string" && ev.text.trim()) {
             get().toast("info", ev.text.slice(0, 120));
+          }
+          const hidden = typeof document !== "undefined" && Boolean(document.hidden);
+          const ownerSoul = get().souls.find((s) => placeBelongsToSoul(evPlace, s.id));
+          const evSess = ownerSoul ? (get().sessionsBySoul[ownerSoul.id] ?? []).find((x) => x.place === evPlace) : undefined;
+          const evTs = typeof ev.updated_at_ms === "number" ? ev.updated_at_ms : Math.floor(nowMs / 1000);
+          if (isPromise && (hidden || get().activePlace !== evPlace)) {
+            maybeNotifyBrowser({
+              title: evSess?.title || ownerSoul?.name || "Mono",
+              body: (typeof ev.text === "string" && ev.text.trim()) || DICTS[get().resolvedLocale].promiseUpdate,
+              place: evPlace,
+              soulId: ownerSoul?.id,
+              tag: `mono-promise-${evPlace}`,
+              dedupKey: `${evPlace}:promise:${evTs}`,
+              get,
+            });
+          } else if (isTurnDone && hidden) {
+            maybeNotifyBrowser({
+              title: evSess?.title || ownerSoul?.name || "Mono",
+              body: (typeof ev.text === "string" && ev.text.trim()) || "Reply finished",
+              place: evPlace,
+              soulId: ownerSoul?.id,
+              tag: `mono-done-${evPlace}`,
+              dedupKey: `${evPlace}:done:${evTs}`,
+              get,
+            });
           }
         }
       }
@@ -866,7 +1325,36 @@ export const useStore = create<State>((set, get) => ({
       const targetSession =
         (prevPlace ? soulSessions.find((s) => s.place === prevPlace) : undefined)
         ?? soulSessions[0];
-      set({ souls, sessionsBySoul, activeSoulId, error: null });
+      set((s) => {
+        const nextPromises = { ...s.promiseAlertsByPlace };
+        const nextUnread = { ...s.unreadPlaces };
+        for (const list of Object.values(sessionsBySoul)) {
+          for (const sess of list) {
+            if (sess.place === s.activePlace) continue;
+            if (sess.has_promise_alert) nextPromises[sess.place] = true;
+            else if (typeof sess.unread_count === "number" && sess.unread_count > 0) {
+              nextUnread[sess.place] = sess.unread_count;
+            }
+          }
+        }
+        const activeSoul = souls.find((x) => x.id === activeSoulId);
+        const soulEffort = activeSoul?.effort?.trim();
+        return {
+          souls,
+          sessionsBySoul,
+          activeSoulId,
+          promiseAlertsByPlace: nextPromises,
+          unreadPlaces: nextUnread,
+          ...(!s.composerEffortTouched && soulEffort ? { composerEffort: soulEffort } : {}),
+          error: null,
+        };
+      });
+      if (!get().composerEffortTouched) {
+        const activeSoul = souls.find((x) => x.id === activeSoulId);
+        if (!activeSoul?.effort) {
+          void hydrateEffortFromConfig(activeSoulId, get);
+        }
+      }
       if (targetSession) {
         await get().selectSession(targetSession.place, activeSoulId ?? undefined);
       } else if (activeSoulId) {
@@ -879,10 +1367,20 @@ export const useStore = create<State>((set, get) => ({
   },
 
   selectSoul: async (soulId) => {
-    set({ activeSoulId: soulId });
+    const soul = get().souls.find((s) => s.id === soulId);
+    const soulEffort = soul?.effort?.trim();
+    set({
+      activeSoulId: soulId,
+      composerEffortTouched: false,
+      ...(soulEffort ? { composerEffort: soulEffort } : {}),
+    });
+    if (!soulEffort) {
+      void hydrateEffortFromConfig(soulId, get);
+    }
     const sessions = sortSessionsRecentFirst(get().sessionsBySoul[soulId] ?? []);
-    const first = sessions[0];
-    if (first) await get().selectSession(first.place, soulId);
+    const tabSaved = storedActivePlace(soulId);
+    const target = (tabSaved ? sessions.find((s) => s.place === tabSaved) : undefined) ?? sessions[0];
+    if (target) await get().selectSession(target.place, soulId);
     else {
       persistActiveSelection(soulId, null);
       set({ activePlace: null, loadingSessionPlace: null, loadedSessionPlace: null, messages: [], error: null });
@@ -906,7 +1404,15 @@ export const useStore = create<State>((set, get) => ({
           delete nextUnread[place];
           const nextPromises = { ...s.promiseAlertsByPlace };
           delete nextPromises[place];
-          return { unreadPlaces: nextUnread, promiseAlertsByPlace: nextPromises };
+          const sessionsBySoul = { ...s.sessionsBySoul };
+          for (const k of Object.keys(sessionsBySoul)) {
+            if (sessionsBySoul[k].some((x) => x.place === place && x.has_promise_alert)) {
+              sessionsBySoul[k] = sessionsBySoul[k].map((x) => (
+                x.place === place ? { ...x, has_promise_alert: false } : x
+              ));
+            }
+          }
+          return { unreadPlaces: nextUnread, promiseAlertsByPlace: nextPromises, sessionsBySoul };
         });
       }
       return;
@@ -917,6 +1423,14 @@ export const useStore = create<State>((set, get) => ({
       delete nextUnread[place];
       const nextPromises = { ...s.promiseAlertsByPlace };
       delete nextPromises[place];
+      const sessionsBySoul = { ...s.sessionsBySoul };
+      for (const k of Object.keys(sessionsBySoul)) {
+        if (sessionsBySoul[k].some((x) => x.place === place && x.has_promise_alert)) {
+          sessionsBySoul[k] = sessionsBySoul[k].map((x) => (
+            x.place === place ? { ...x, has_promise_alert: false } : x
+          ));
+        }
+      }
       return {
         activePlace: place,
         activeSoulId: soulId ?? s.activeSoulId,
@@ -926,12 +1440,30 @@ export const useStore = create<State>((set, get) => ({
         error: null,
         unreadPlaces: nextUnread,
         promiseAlertsByPlace: nextPromises,
+        sessionsBySoul,
       };
     });
     try {
-      const messages = await api.listMessages(place);
+      const [messages, pendingQuestions] = await Promise.all([
+        api.listMessages(place),
+        typeof api.listQuestions === "function" ? api.listQuestions(place).catch(() => [] as TurnQuestionItem[]) : Promise.resolve([] as TurnQuestionItem[]),
+      ]);
       if (get().activePlace === place) {
-        set({ messages, loadingSessionPlace: null, loadedSessionPlace: place });
+        let hydrated = messages;
+        const openQuestions = pendingQuestions.filter((q) => !q.answered && !q.dismissed);
+        if (openQuestions.length > 0 && hydrated.length > 0) {
+          const lastAsstIdx = [...hydrated].reverse().findIndex((m) => m.role === "assistant");
+          if (lastAsstIdx >= 0) {
+            const pos = hydrated.length - 1 - lastAsstIdx;
+            hydrated = hydrated.map((m, idx) => {
+              if (idx !== pos) return m;
+              const existing = m.questions ?? [];
+              const missing = openQuestions.filter((oq) => !existing.some((eq) => eq.id === oq.id));
+              return missing.length > 0 ? { ...m, questions: [...existing, ...missing] } : m;
+            });
+          }
+        }
+        set({ messages: hydrated, loadingSessionPlace: null, loadedSessionPlace: place });
         if (get().processingPlaces[place] && !get().isStreaming && typeof api.getActiveTurns === "function") {
           void api.getActiveTurns().then((turns) => {
             const running = turns.find((t) => t.status === "running" && t.place === place);
@@ -953,6 +1485,10 @@ export const useStore = create<State>((set, get) => ({
     } catch (e) {
       if (get().activePlace === place) {
         set({ loadingSessionPlace: null, error: e instanceof Error ? e.message : "Failed to load messages" });
+      }
+    } finally {
+      if (get().loadingSessionPlace === place) {
+        set({ loadingSessionPlace: null });
       }
     }
   },
@@ -999,7 +1535,7 @@ export const useStore = create<State>((set, get) => ({
   startDraftSession: (soulId) => {
     const target = soulId ?? get().activeSoulId;
     if (!target) return;
-    persistActiveSelection(target, null);
+    persistActiveSelection(target, null, true);
     set({
       activeSoulId: target,
       activePlace: null,
@@ -1033,17 +1569,40 @@ export const useStore = create<State>((set, get) => ({
     }
   },
 
-  renameSession: async (place, title) => {
+  renameSession: async (place, title, soulId) => {
     try {
-      await api.renameSession(place, title);
+      await api.renameSession(place, title, soulId);
       set((s) => {
         const sessionsBySoul = { ...s.sessionsBySoul };
         for (const k of Object.keys(sessionsBySoul)) {
-          sessionsBySoul[k] = sessionsBySoul[k].map((x) => (x.place === place ? { ...x, title } : x));
+          if (soulId && k !== soulId) continue;
+          sessionsBySoul[k] = sessionsBySoul[k].map((x) => (x.place === place ? { ...x, title, manual_title: true } : x));
         }
         return { sessionsBySoul };
       });
     } catch { /* toast below */ get().toast("err", "Rename failed"); }
+  },
+  forkSession: async (place, options) => {
+    try {
+      const forked = await api.forkSession(place, options);
+      const targetSoul = forked.soul_id || options?.soul_id || get().activeSoulId || "soul";
+      const normalized: Session = {
+        ...forked,
+        soul_id: targetSoul,
+        last_activity_ms: forked.last_activity_ms ?? Date.now(),
+      };
+      set((s) => ({
+        sessionsBySoul: {
+          ...s.sessionsBySoul,
+          [targetSoul]: sortSessionsRecentFirst([normalized, ...(s.sessionsBySoul[targetSoul] ?? []).filter((x) => x.place !== normalized.place)]),
+        },
+      }));
+      await get().selectSession(normalized.place, targetSoul);
+      return normalized;
+    } catch (e) {
+      get().toast("err", e instanceof Error ? e.message : "Fork failed");
+      return null;
+    }
   },
 
   deleteSession: async (place, soulId, options) => {
@@ -1198,6 +1757,7 @@ export const useStore = create<State>((set, get) => ({
     set((s) => ({
       messages: [...s.messages, userMsg, assistantMsg],
       isStreaming: true,
+      loadingSessionPlace: null,
       processingPlaces: { ...s.processingPlaces, [place]: true },
       error: null,
     }));
@@ -1243,7 +1803,13 @@ export const useStore = create<State>((set, get) => ({
     set((s) => {
       const nextProc = { ...s.processingPlaces };
       if (place) delete nextProc[place];
-      return { isStreaming: false, processingPlaces: nextProc };
+      return {
+        isStreaming: false,
+        processingPlaces: nextProc,
+        messages: s.messages.map((m) =>
+          m.pending ? { ...m, pending: false, phase: undefined, exit_reason: m.exit_reason ?? "stopped" } : m,
+        ),
+      };
     });
   },
 
@@ -1265,10 +1831,15 @@ export const useStore = create<State>((set, get) => ({
     set((s) => ({
       messages: [...s.messages, { id: assistantId, role: "assistant", text: "", reasoning: "", tool_calls: [], pending: true, started_at: new Date().toISOString() }],
       isStreaming: true,
+      loadingSessionPlace: null,
       error: null,
     }));
+    const artifactSuffix = lastUser.artifact_ids?.length
+      ? `\n${lastUser.artifact_ids.map((id) => `[artifact:${id}]`).join("\n")}`
+      : "";
     await streamAssistantTurn(place, assistantId, {
-      text: lastUser.text,
+      text: `${lastUser.text}${artifactSuffix}`,
+      ...(lastUser.attachments?.length ? { attachments: lastUser.attachments.map((a) => a.handle) } : {}),
       model: get().composerModel || undefined,
       effort: get().composerEffort || undefined,
     }, set, get);
@@ -1278,11 +1849,30 @@ export const useStore = create<State>((set, get) => ({
     try { const approvals = await api.listApprovals(); set({ approvals }); } catch { /* noop */ }
   },
   resolveApproval: async (id, decision) => {
+    const approval = get().approvals.find((a) => a.id === id);
+    const targetPlace = approval?.places?.find((p) => p === get().activePlace) ?? approval?.places?.[0] ?? get().activePlace;
     try {
       await api.resolveApproval(id, decision);
       set((s) => ({ approvals: s.approvals.map((a) => (a.id === id ? { ...a, status: decision } : a)) }));
       void get().loadApprovals();
       void api.getStatus().then((s) => set({ status: s })).catch(() => undefined);
+      if (decision === "approved" && targetPlace && targetPlace === get().activePlace && typeof api.getActiveTurns === "function") {
+        const attachFollowUp = async () => {
+          if (get().isStreaming || get().activePlace !== targetPlace) return false;
+          const turns = await api.getActiveTurns().catch(() => [] as ActiveTurn[]);
+          const running = turns.find((t) => t.status === "running" && t.place === targetPlace);
+          if (running && !get().isStreaming && get().activePlace === targetPlace) {
+            void reattachActiveTurn(running, set, get);
+            return true;
+          }
+          return false;
+        };
+        void attachFollowUp().then((attached) => {
+          if (!attached) {
+            window.setTimeout(() => { void attachFollowUp(); }, 150);
+          }
+        });
+      }
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Resolve failed";
       const code = (e as { code?: string } | null)?.code;
@@ -1301,8 +1891,55 @@ export const useStore = create<State>((set, get) => ({
       get().toast("err", msg);
     }
   },
+  replyQuestion: async (messageId, questionId, answers) => {
+    try {
+      await api.replyQuestion(questionId, answers);
+      set((s) => ({
+        messages: s.messages.map((m) =>
+          m.id !== messageId
+            ? m
+            : {
+                ...m,
+                ...(m.phase === "waiting_for_question" ? { phase: "waiting_model" } : {}),
+                questions: (m.questions ?? []).map((q) =>
+                  q.id === questionId ? { ...q, answered: true, dismissed: false, answers } : q,
+                ),
+              },
+        ),
+      }));
+    } catch (e) {
+      get().toast("err", e instanceof Error ? e.message : "Failed to submit answer");
+    }
+  },
+  dismissQuestion: async (messageId, questionId) => {
+    try {
+      await api.dismissQuestion(questionId);
+      set((s) => ({
+        messages: s.messages.map((m) =>
+          m.id !== messageId
+            ? m
+            : {
+                ...m,
+                ...(m.phase === "waiting_for_question" ? { phase: "waiting_model" } : {}),
+                questions: (m.questions ?? []).map((q) =>
+                  q.id === questionId ? { ...q, answered: false, dismissed: true } : q,
+                ),
+              },
+        ),
+      }));
+    } catch (e) {
+      get().toast("err", e instanceof Error ? e.message : "Failed to skip question");
+    }
+  },
   loadDelegations: async () => {
     try { const delegations = await api.listDelegations(); set({ delegations }); } catch { /* noop */ }
+  },
+  loadJobs: async () => {
+    try {
+      if (typeof api.listJobs !== "function") return;
+      const jobs = await api.listJobs();
+      set({ jobs });
+    } catch { /* noop */ }
   },
   loadProviders: async () => {
     try {
@@ -1366,18 +2003,28 @@ export const useStore = create<State>((set, get) => ({
     } catch { /* noop */ }
   },
   loadArtifacts: async () => {
+    const startSeq = artifactsMutationSeq;
+    const knownIdsAtStart = new Set(get().artifacts.map((a) => a.id));
     try {
       const { artifacts, workspacePluginEnabled } = await api.listArtifactsState();
-      set((s) => ({
-        artifacts: sortArtifactsPinnedFirst(artifacts),
-        workspaceArtifactsEnabled: workspacePluginEnabled,
-        artifactOpen: workspacePluginEnabled ? s.artifactOpen : false,
-        selectedArtifact: workspacePluginEnabled ? s.selectedArtifact : null,
-      }));
+      set((s) => {
+        const fetchedIds = new Set(artifacts.map((a) => a.id));
+        const inFlightAdditions =
+          artifactsMutationSeq !== startSeq
+            ? s.artifacts.filter((a) => !knownIdsAtStart.has(a.id) && !fetchedIds.has(a.id))
+            : [];
+        const merged = sortArtifactsPinnedFirst([...inFlightAdditions, ...artifacts]);
+        return {
+          artifacts: merged,
+          workspaceArtifactsEnabled: workspacePluginEnabled,
+          artifactOpen: workspacePluginEnabled || Boolean(s.selectedArtifact?.id.startsWith("ephemeral-")) ? s.artifactOpen : false,
+          selectedArtifact: workspacePluginEnabled || Boolean(s.selectedArtifact?.id.startsWith("ephemeral-")) ? s.selectedArtifact : null,
+        };
+      });
     } catch { /* noop */ }
   },
   openArtifact: (artifact) =>
-    set((s) => (s.workspaceArtifactsEnabled === false ? s : { selectedArtifact: artifact, artifactOpen: true, previewWorkspaceFile: null, drawer: null })),
+    set((s) => (s.workspaceArtifactsEnabled === false && !artifact.id.startsWith("ephemeral-") ? s : { selectedArtifact: artifact, artifactOpen: true, previewWorkspaceFile: null, drawer: null })),
   openArtifactById: async (id) => {
     try { const artifact = await api.getArtifact(id); get().openArtifact(artifact); }
     catch (e) { get().toast("err", e instanceof Error ? e.message : "Artifact failed"); }
@@ -1386,6 +2033,7 @@ export const useStore = create<State>((set, get) => ({
     if (id.startsWith("ephemeral-")) return;
     try {
       const updated = await api.patchArtifact(id, { pinned });
+      artifactsMutationSeq += 1;
       set((s) => ({
         artifacts: sortArtifactsPinnedFirst(s.artifacts.map((a) => (a.id === id ? { ...a, ...updated, pinned } : a))),
         selectedArtifact: s.selectedArtifact?.id === id ? { ...s.selectedArtifact, ...updated, pinned } : s.selectedArtifact,
@@ -1398,12 +2046,43 @@ export const useStore = create<State>((set, get) => ({
     if (!trimmed) return;
     try {
       const updated = await api.patchArtifact(id, { title: trimmed });
+      artifactsMutationSeq += 1;
       set((s) => ({
         artifacts: sortArtifactsPinnedFirst(s.artifacts.map((a) => (a.id === id ? { ...a, ...updated, title: trimmed } : a))),
         selectedArtifact: s.selectedArtifact?.id === id ? { ...s.selectedArtifact, ...updated, title: trimmed } : s.selectedArtifact,
       }));
       get().toast("ok", DICTS[get().resolvedLocale].saved);
     } catch (e) { get().toast("err", e instanceof Error ? e.message : "Rename failed"); }
+  },
+  updateArtifact: async (id, patch) => {
+    if (id.startsWith("ephemeral-")) return null;
+    try {
+      const updated = await api.updateArtifact(id, patch);
+      artifactsMutationSeq += 1;
+      set((s) => ({
+        artifacts: sortArtifactsPinnedFirst(s.artifacts.map((a) => (a.id === id ? { ...a, ...updated } : a))),
+        selectedArtifact: s.selectedArtifact?.id === id ? { ...s.selectedArtifact, ...updated } : s.selectedArtifact,
+      }));
+      get().toast("ok", DICTS[get().resolvedLocale].saved);
+      return updated;
+    } catch (e) {
+      get().toast("err", e instanceof Error ? e.message : "Update failed");
+      return null;
+    }
+  },
+  promoteArtifactSaved: async (id) => {
+    if (id.startsWith("ephemeral-")) return;
+    try {
+      const updated = await api.patchArtifact(id, { origin: "saved" });
+      artifactsMutationSeq += 1;
+      set((s) => ({
+        artifacts: sortArtifactsPinnedFirst(s.artifacts.map((a) => (a.id === id ? { ...a, ...updated, origin: "saved" } : a))),
+        selectedArtifact: s.selectedArtifact?.id === id ? { ...s.selectedArtifact, ...updated, origin: "saved" } : s.selectedArtifact,
+      }));
+      get().toast("ok", DICTS[get().resolvedLocale].saved);
+    } catch (e) {
+      get().toast("err", e instanceof Error ? e.message : "Save failed");
+    }
   },
   deleteArtifact: async (id) => {
     if (id.startsWith("ephemeral-")) {
@@ -1414,6 +2093,7 @@ export const useStore = create<State>((set, get) => ({
     }
     try {
       await api.deleteArtifact(id);
+      artifactsMutationSeq += 1;
       set((s) => ({
         artifacts: s.artifacts.filter((a) => a.id !== id),
         selectedArtifact: s.selectedArtifact?.id === id ? null : s.selectedArtifact,
@@ -1426,6 +2106,28 @@ export const useStore = create<State>((set, get) => ({
       if (options?.open !== false) get().openArtifact(existing);
       return existing;
     }
+    const openEphemeralPreview = () => {
+      const nowIso = new Date().toISOString();
+      const ephemeral: Artifact = {
+        id: `ephemeral-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        title,
+        kind,
+        content,
+        current_version: 1,
+        versions: [{ version: 1, content, created_at: nowIso }],
+        session_place: get().activePlace ?? undefined,
+        created_at: nowIso,
+        updated_at: nowIso,
+        updated_at_ms: Date.now(),
+        origin: options?.origin ?? "manual",
+      };
+      set({ selectedArtifact: ephemeral, artifactOpen: true, previewWorkspaceFile: null, drawer: null });
+      get().toast("info", DICTS[get().resolvedLocale].artifactPreviewOnly);
+      return ephemeral;
+    };
+    if (get().workspaceArtifactsEnabled === false) {
+      return options?.open !== false ? openEphemeralPreview() : null;
+    }
     try {
       const artifact = await api.createArtifact({
         title,
@@ -1434,9 +2136,10 @@ export const useStore = create<State>((set, get) => ({
         session_place: get().activePlace ?? undefined,
         origin: options?.origin ?? "manual",
       });
+      artifactsMutationSeq += 1;
       set((s) => ({
         artifacts: sortArtifactsPinnedFirst([artifact, ...s.artifacts.filter((a) => a.id !== artifact.id)]),
-        ...(options?.open === false ? {} : { selectedArtifact: artifact, artifactOpen: true, drawer: null }),
+        ...(options?.open === false ? {} : { selectedArtifact: artifact, artifactOpen: true, previewWorkspaceFile: null, drawer: null }),
       }));
       return artifact;
     } catch (e) {
@@ -1444,28 +2147,17 @@ export const useStore = create<State>((set, get) => ({
         const status = (e as { status?: unknown } | null)?.status;
         const code = (e as { code?: unknown } | null)?.code;
         const msg = e instanceof Error ? e.message : "";
-        const writesDisabled =
+        const unavailableForSave =
           status === 403 ||
+          status === 404 ||
+          status === 503 ||
           code === "artifact_writes_disabled" ||
-          /artifact_writes_disabled|403/i.test(msg);
-        if (writesDisabled) {
-          const nowIso = new Date().toISOString();
-          const ephemeral: Artifact = {
-            id: `ephemeral-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            title,
-            kind,
-            content,
-            current_version: 1,
-            versions: [{ version: 1, content, created_at: nowIso }],
-            session_place: get().activePlace ?? undefined,
-            created_at: nowIso,
-            updated_at: nowIso,
-            updated_at_ms: Date.now(),
-            origin: options?.origin ?? "manual",
-          };
-          set({ selectedArtifact: ephemeral, artifactOpen: true, drawer: null });
-          get().toast("info", DICTS[get().resolvedLocale].artifactPreviewOnly);
-          return ephemeral;
+          code === "unavailable" ||
+          code === "not_found" ||
+          code === "not_routed" ||
+          /artifact_writes_disabled|unavailable|not_found|not_routed|403|404|503/i.test(msg);
+        if (unavailableForSave) {
+          return openEphemeralPreview();
         }
         get().toast("err", e instanceof Error ? e.message : "Artifact failed");
       }
@@ -1484,13 +2176,34 @@ export const useStore = create<State>((set, get) => ({
   setSettings: (open, scope, tab) =>
     set((s) => ({
       settingsOpen: open,
+      pluginsDirectoryOpen: open ? false : s.pluginsDirectoryOpen,
       settingsScope: scope ?? s.settingsScope,
       settingsTab: tab ?? s.settingsTab,
       settingsQuery: open ? s.settingsQuery : "",
     })),
+  setPluginsDirectoryOpen: (open) =>
+    set((s) => ({
+      pluginsDirectoryOpen: open,
+      settingsOpen: open ? false : s.settingsOpen,
+    })),
+  setNotificationsEnabled: (enabled) => {
+    try { localStorage.setItem("mono_notifications_enabled", enabled ? "1" : "0"); } catch { /* noop */ }
+    set({ notificationsEnabled: enabled });
+  },
+  setShareTarget: (shareTarget) => set({ shareTarget }),
+  togglePinSession: (place, soulId) =>
+    set((s) => {
+      const current = s.pinnedPlaces[soulId] ?? [];
+      const exists = current.includes(place);
+      const nextForSoul = exists ? current.filter((p) => p !== place) : [place, ...current];
+      const next = { ...s.pinnedPlaces, [soulId]: nextForSoul };
+      persistPinnedPlaces(next);
+      return { pinnedPlaces: next };
+    }),
   setDrawer: (drawer) => set((s) => ({ drawer, artifactOpen: drawer ? false : s.artifactOpen })),
   setQuickSearchOpen: (quickSearchOpen) => set({ quickSearchOpen }),
   setNewBotOpen: (newBotOpen) => set({ newBotOpen }),
   setComposerModel: (composerModel) => set({ composerModel }),
-  setComposerEffort: (composerEffort) => set({ composerEffort }),
+  setComposerEffort: (composerEffort) => set({ composerEffort, composerEffortTouched: true }),
+  syncComposerEffort: (composerEffort) => set({ composerEffort }),
 }));

@@ -7,6 +7,7 @@ import { applyTheme, useStore } from "./store";
 
 // Heavy overlays are code-split so the initial entry chunk stays lean.
 const ScopedSettings = lazy(() => import("./kit/ScopedSettings").then((m) => ({ default: m.ScopedSettings })));
+const PluginsDirectoryPage = lazy(() => import("./kit/PluginsDirectoryPage").then((m) => ({ default: m.PluginsDirectoryPage })));
 const ArtifactSplitPane = lazy(() => import("./kit/ArtifactSplitPane").then((m) => ({ default: m.ArtifactSplitPane })));
 const ApprovalsDrawer = lazy(() => import("./kit/Drawers").then((m) => ({ default: m.ApprovalsDrawer })));
 const DelegationsDrawer = lazy(() => import("./kit/Drawers").then((m) => ({ default: m.DelegationsDrawer })));
@@ -27,6 +28,7 @@ export default function App({
   sidebarHeaderActionsSlot,
   sidebarFooterSlot,
   settingsHeaderSlot,
+  onShare,
 }: MonoKitComposition = {}) {
   const needsSetup = useStore((s) => s.needsSetup);
   const bootReady = useStore((s) => s.bootReady);
@@ -106,14 +108,15 @@ export default function App({
   return (
     <MonoClientProvider>
       <div className="flex h-dvh w-full overflow-hidden bg-canvas text-fg" data-testid="app-shell">
-        <Sidebar headerActionsSlot={sidebarHeaderActionsSlot} footerSlot={sidebarFooterSlot} />
-        <Chat />
+        <Sidebar headerActionsSlot={sidebarHeaderActionsSlot} footerSlot={sidebarFooterSlot} canShare={Boolean(onShare)} />
+        <Chat onShare={onShare} />
         <Suspense fallback={null}>
           <ArtifactSplitPane />
         </Suspense>
       </div>
       <Suspense fallback={null}>
         <ScopedSettings visibleTabs={visibleSettingsTabs} headerSlot={settingsHeaderSlot} deploymentMode={deploymentMode} />
+        <PluginsDirectoryPage deploymentMode={deploymentMode} />
         <ApprovalsDrawer />
         <DelegationsDrawer />
         <QuickSearch />

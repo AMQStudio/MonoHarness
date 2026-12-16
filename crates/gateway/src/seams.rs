@@ -422,6 +422,14 @@ impl DoorController for ValveDoorController {
         next.budget_guard_enabled = config.valve.budget_guard;
         next.chain_brake_enabled = config.valve.chain_brake;
         next.quiet_hours_enabled = config.valve.quiet_hours;
+        next.quiet_start_hour = config
+            .valve
+            .quiet_start_hour()
+            .unwrap_or(monoharness_valve::QUIET_START_HOUR);
+        next.quiet_end_hour = config
+            .valve
+            .quiet_end_hour()
+            .unwrap_or(monoharness_valve::QUIET_END_HOUR);
         next.proactive_cap_enabled = config.valve.proactive_cap;
         next.max_chain_wakes = config.valve.max_chain_wakes;
         next.daily_token_budget = config.model.daily_token_budget;

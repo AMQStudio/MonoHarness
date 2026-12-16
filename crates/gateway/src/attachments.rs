@@ -268,6 +268,8 @@ impl AttachmentStore {
                 rel_path TEXT NOT NULL,
                 created_at_ms INTEGER NOT NULL,
                 expires_at_ms INTEGER NOT NULL,
+                filename TEXT,
+                mime_type TEXT,
                 PRIMARY KEY (scope_id, blob_hex)
             );
 
@@ -300,6 +302,19 @@ impl AttachmentStore {
             ",
         )
         .map_err(|e| AttachmentCustodyError::Sqlite(e.to_string()))?;
+
+        // Idempotent migration for stores created before `filename`/`mime_type` columns existed.
+        for col_sql in [
+            "ALTER TABLE attachment_blobs ADD COLUMN filename TEXT",
+            "ALTER TABLE attachment_blobs ADD COLUMN mime_type TEXT",
+        ] {
+            if let Err(err) = conn.execute_batch(col_sql) {
+                let msg = err.to_string();
+                if !msg.contains("duplicate column") {
+                    return Err(AttachmentCustodyError::Sqlite(msg));
+                }
+            }
+        }
 
         Ok(Self {
             root_dir,
@@ -355,6 +370,31 @@ impl AttachmentStore {
         bytes: &[u8],
         now_ms: Time,
     ) -> Result<AttachmentHandle, AttachmentCustodyError> {
+        self.ingest_inline_bytes_named(
+            scope_id,
+            actor_id,
+            event_id,
+            modality_slot,
+            bytes,
+            now_ms,
+            None,
+            None,
+        )
+    }
+
+    /// Stores inline media bytes (`<= 256 KiB`) with optional sanitized `filename` and `mime_type`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ingest_inline_bytes_named(
+        &mut self,
+        scope_id: &str,
+        actor_id: &ActorId,
+        event_id: Option<EventId>,
+        modality_slot: ModalitySlot,
+        bytes: &[u8],
+        now_ms: Time,
+        filename: Option<&str>,
+        mime_type: Option<&str>,
+    ) -> Result<AttachmentHandle, AttachmentCustodyError> {
         if bytes.len() > MAX_INLINE_ATTACHMENT_BYTES {
             return Err(AttachmentCustodyError::InlineLimitExceeded {
                 byte_len: bytes.len(),
@@ -369,6 +409,8 @@ impl AttachmentStore {
             bytes,
             now_ms,
             now_ms.saturating_add_ms(DEFAULT_CUSTODY_TTL_MS),
+            filename,
+            mime_type,
         )
     }
 
@@ -405,11 +447,21 @@ impl AttachmentStore {
         plaintext: &[u8],
         now_ms: Time,
         expires_at_ms: Time,
+        filename: Option<&str>,
+        mime_type: Option<&str>,
     ) -> Result<AttachmentHandle, AttachmentCustodyError> {
         let (blob_hex, rel_path) = self.scoped_digest_and_rel_path(scope_id, plaintext)?;
         let abs_path = self.root_dir.join(&rel_path);
         let handle_id = format!("att:{}:{}", sanitize_scope_dir(scope_id)?, &blob_hex[..32]);
         let sha256_hex = sha256_hex(plaintext);
+        let clean_filename = filename
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let clean_mime = mime_type
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
 
         if !abs_path.exists() {
             let aead_key = self.master_key.scope_aead_key(scope_id);
@@ -425,8 +477,8 @@ impl AttachmentStore {
 
         tx.execute(
             "INSERT OR IGNORE INTO attachment_blobs
-             (scope_id, blob_hex, handle_id, modality_slot, byte_len, sha256_hex, rel_path, created_at_ms, expires_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             (scope_id, blob_hex, handle_id, modality_slot, byte_len, sha256_hex, rel_path, created_at_ms, expires_at_ms, filename, mime_type)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 scope_id,
                 &blob_hex,
@@ -437,9 +489,25 @@ impl AttachmentStore {
                 rel_path.to_string_lossy().as_ref(),
                 now_ms.as_millis() as i64,
                 expires_at_ms.as_millis() as i64,
+                clean_filename.as_deref(),
+                clean_mime.as_deref(),
             ],
         )
         .map_err(|e| AttachmentCustodyError::Sqlite(e.to_string()))?;
+        if clean_filename.is_some() || clean_mime.is_some() {
+            tx.execute(
+                "UPDATE attachment_blobs
+                 SET filename = COALESCE(filename, ?1), mime_type = COALESCE(mime_type, ?2)
+                 WHERE scope_id = ?3 AND blob_hex = ?4",
+                params![
+                    clean_filename.as_deref(),
+                    clean_mime.as_deref(),
+                    scope_id,
+                    &blob_hex,
+                ],
+            )
+            .map_err(|e| AttachmentCustodyError::Sqlite(e.to_string()))?;
+        }
 
         tx.execute(
             "INSERT INTO attachment_refs (scope_id, blob_hex, handle_id, event_id, actor_id, created_at_ms)
@@ -464,6 +532,7 @@ impl AttachmentStore {
             byte_len: plaintext.len() as u64,
             expires_at_ms,
             embed_model_ver: self.default_embed_model_ver.clone(),
+            filename: clean_filename,
         })
     }
 
@@ -725,6 +794,31 @@ impl AttachmentStore {
         modality_slot: ModalitySlot,
         now_ms: Time,
     ) -> Result<AttachmentHandle, AttachmentCustodyError> {
+        self.promote_staged_blob_named(
+            blob_ref,
+            target_scope_id,
+            actor_id,
+            event_id,
+            modality_slot,
+            now_ms,
+            None,
+            None,
+        )
+    }
+
+    /// Promotes a staged `blob/put` blob with optional original `filename` and `mime_type`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn promote_staged_blob_named(
+        &mut self,
+        blob_ref: &str,
+        target_scope_id: &str,
+        actor_id: &ActorId,
+        event_id: Option<EventId>,
+        modality_slot: ModalitySlot,
+        now_ms: Time,
+        filename: Option<&str>,
+        mime_type: Option<&str>,
+    ) -> Result<AttachmentHandle, AttachmentCustodyError> {
         let mut stmt = self
             .conn
             .prepare(
@@ -794,6 +888,8 @@ impl AttachmentStore {
             &plaintext,
             now_ms,
             now_ms.saturating_add_ms(DEFAULT_CUSTODY_TTL_MS),
+            filename,
+            mime_type,
         )?;
         zero_bytes(&mut plaintext);
 
@@ -909,7 +1005,7 @@ impl AttachmentStore {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT modality_slot, byte_len, expires_at_ms FROM attachment_blobs WHERE scope_id = ?1 AND handle_id = ?2",
+                "SELECT modality_slot, byte_len, expires_at_ms, filename FROM attachment_blobs WHERE scope_id = ?1 AND handle_id = ?2",
             )
             .map_err(|e| AttachmentCustodyError::Sqlite(e.to_string()))?;
         let mut rows = stmt
@@ -933,6 +1029,9 @@ impl AttachmentStore {
         let expires_ms: i64 = row
             .get(2)
             .map_err(|e| AttachmentCustodyError::Sqlite(e.to_string()))?;
+        let filename: Option<String> = row
+            .get(3)
+            .map_err(|e| AttachmentCustodyError::Sqlite(e.to_string()))?;
         let modality_slot = match slot_name.as_str() {
             "image" => ModalitySlot::Image,
             "audio_voice" => ModalitySlot::AudioVoice,
@@ -945,7 +1044,28 @@ impl AttachmentStore {
             byte_len: u64::try_from(byte_len).unwrap_or(0),
             expires_at_ms: Time::from_millis(u64::try_from(expires_ms).unwrap_or(0)),
             embed_model_ver: self.default_embed_model_ver.clone(),
+            filename,
         })
+    }
+
+    /// Returns stored `(filename, mime_type)` for `(scope_id, handle_id)` when present.
+    #[must_use]
+    pub fn get_scoped_metadata(
+        &self,
+        scope_id: &str,
+        handle_id: &str,
+    ) -> Option<(Option<String>, Option<String>)> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT filename, mime_type FROM attachment_blobs WHERE scope_id = ?1 AND handle_id = ?2",
+            )
+            .ok()?;
+        let mut rows = stmt.query(params![scope_id, handle_id]).ok()?;
+        let row = rows.next().ok()??;
+        let filename: Option<String> = row.get(0).ok().flatten();
+        let mime_type: Option<String> = row.get(1).ok().flatten();
+        Some((filename, mime_type))
     }
 
     /// Reads and decrypts a custody file without modifying `decoded_cache`.
@@ -1593,6 +1713,8 @@ impl AttachmentCustodySeam for GatewayAttachmentBridge {
                             &bytes,
                             now,
                             handle.expires_at_ms,
+                            handle.filename.as_deref(),
+                            None,
                         ) {
                             // Rewrite the literal marker in the text to the
                             // promoted id so tools resolve the actor-scoped

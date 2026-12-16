@@ -333,13 +333,20 @@ describe("UniversalFilePreview & Asset Cards", () => {
     vi.spyOn(defaultApiClient, "listArtifactsState").mockResolvedValue({ artifacts: [], workspacePluginEnabled: true });
 
     const extracted = extractReferencedWorkspaceAssets(
-      "Saved `reports/summary.docx` and skipped https://docs.amqs.net/guide.html",
+      "Saved `reports/summary.docx` and skipped https://docs.amqs.net/guide.html and unbacked `phantom/not-created.mp4`",
       [
         {
           id: "tc1",
           name: "workspace.write_binary",
           args: { path: "renders/promo.mp4" },
           result: { path: "renders/promo.mp4", mime: "video/mp4", size_bytes: 204800 },
+          is_error: false,
+        },
+        {
+          id: "tc2",
+          name: "workspace.write",
+          args: { path: "reports/summary.docx" },
+          result: { path: "reports/summary.docx", mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", size_bytes: 12000 },
           is_error: false,
         },
       ],
@@ -359,6 +366,13 @@ describe("UniversalFilePreview & Asset Cards", () => {
               name: "workspace.write_binary",
               args: { path: "renders/promo.mp4" },
               result: { path: "renders/promo.mp4", mime: "video/mp4", size_bytes: 204800 },
+              is_error: false,
+            },
+            {
+              id: "tc2",
+              name: "workspace.write",
+              args: { path: "reports/summary.docx" },
+              result: { path: "reports/summary.docx", mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", size_bytes: 12000 },
               is_error: false,
             },
           ],

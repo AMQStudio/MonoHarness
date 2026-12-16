@@ -31,6 +31,12 @@
     "expires_at_ms": {
       "$ref": "#/$defs/Time"
     },
+    "filename": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "handle_id": {
       "type": "string"
     },

@@ -302,6 +302,7 @@ fn build_catalog_provider(
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
             a_cfg.default_timeout_ms = config.runtime.model_timeout_ms.max(1);
+            a_cfg.max_retries = config.runtime.model_max_retries;
             a_cfg.output_limits = config.model.output_limits.clone();
             a_cfg.profile_name = Some(config.model.model.clone());
             let provider =
@@ -968,6 +969,10 @@ impl ModelProvider for MeteredModelProvider {
         self.inner.provider_name()
     }
 
+    fn is_live_remote(&self) -> bool {
+        self.inner.is_live_remote()
+    }
+
     fn invoke(
         &self,
         request: &monoharness_reason::ModelRequest,
@@ -1213,10 +1218,12 @@ pub(crate) struct RenderRuntimeConfig {
     pub rbac: Option<monoharness_valve::RbacConfig>,
     pub plugin_display_names: BTreeMap<String, String>,
     pub plugin_kinds: BTreeMap<String, String>,
+    pub plugins: Vec<crate::config::PluginConfig>,
     pub valve_mode: String,
     pub valve_guest_access: bool,
     pub valve_toggles: BTreeMap<String, bool>,
     pub model_cache_dir: Option<PathBuf>,
+    pub data_dir: Option<PathBuf>,
     pub reasoning_effort: Option<monoharness_reason::ReasoningEffort>,
     pub temperature: Option<f32>,
     pub max_output_tokens: Option<u32>,
@@ -1263,10 +1270,12 @@ impl RenderRuntimeConfig {
             rbac: config.rbac.clone(),
             plugin_display_names,
             plugin_kinds,
+            plugins: config.plugins.clone(),
             valve_mode: config.valve.mode.clone(),
             valve_guest_access: config.valve.guest_access,
             valve_toggles,
             model_cache_dir,
+            data_dir: config.data_dir.clone(),
             reasoning_effort: config.model.reasoning_effort,
             temperature: config.model.temperature,
             max_output_tokens: config.model.max_output_tokens,
@@ -1506,19 +1515,23 @@ impl GatewayModelExecutor {
         if next.model_cache_dir.is_none() {
             next.model_cache_dir = guard.model_cache_dir.clone();
         }
+        if next.data_dir.is_none() {
+            next.data_dir = guard.data_dir.clone();
+        }
         *guard = next;
     }
 
     /// Registers or updates a non-default soul's prompt-rendering metadata.
     pub(crate) fn set_soul_render_config(&self, soul_id: &str, config: &GatewayConfig) {
         let mut next = RenderRuntimeConfig::from_config(config);
+        let base_guard = self.render_cfg.read_unpoisoned("render cfg lock");
         if next.model_cache_dir.is_none() {
-            next.model_cache_dir = self
-                .render_cfg
-                .read_unpoisoned("render cfg lock")
-                .model_cache_dir
-                .clone();
+            next.model_cache_dir = base_guard.model_cache_dir.clone();
         }
+        if next.data_dir.is_none() {
+            next.data_dir = base_guard.data_dir.clone();
+        }
+        drop(base_guard);
         self.soul_render_cfgs
             .write_unpoisoned("soul render cfg lock")
             .insert(soul_id.to_owned(), next);
@@ -2232,19 +2245,33 @@ impl GatewayModelExecutor {
 
         let mut req =
             build_model_request_from_plan(plan, &extras, request_id, purpose, &model_name);
-        if purpose == ModelPurpose::Reason
-            && let Some(instructions) = self.soul_instructions_for(soul_id)
-            && !instructions.trim().is_empty()
-        {
-            let at = if req.messages.len() > 1 {
+        if purpose == ModelPurpose::Reason {
+            let mut insert_at = if req.messages.len() > 1 {
                 1
             } else {
                 req.messages.len()
             };
-            req.messages.insert(
-                at,
-                monoharness_reason::ModelMessage::text(MessageRole::System, instructions),
-            );
+            if let Some(instructions) = self.soul_instructions_for(soul_id)
+                && !instructions.trim().is_empty()
+            {
+                req.messages.insert(
+                    insert_at,
+                    monoharness_reason::ModelMessage::text(MessageRole::System, instructions),
+                );
+                insert_at += 1;
+            }
+            if let Some(data_dir) = rcfg.data_dir.as_deref()
+                && let Some(skills_prompt) = crate::skills::load_active_skills_index_prompt(
+                    data_dir,
+                    &rcfg.plugins,
+                    soul_id,
+                )
+            {
+                req.messages.insert(
+                    insert_at,
+                    monoharness_reason::ModelMessage::text(MessageRole::System, skills_prompt),
+                );
+            }
         }
         if purpose == ModelPurpose::Reason {
             self.attach_resolved_attachments(&mut req, plan, store, soul_id);

@@ -3,7 +3,7 @@ import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import { DICTS } from "../i18n";
 import { useCopyToClipboard } from "../lib/useCopyToClipboard";
 import { cn, extractDiagramTitle } from "../lib/utils";
-import { useStore, workspaceSurfaceAvailable } from "../store";
+import { useStore } from "../store";
 import { useIsDark } from "./Brand";
 
 const INLINE_HTML_CSP =
@@ -161,19 +161,19 @@ export const InlineDiagram = memo(function InlineDiagram({
   kind,
   code,
   compactHeader = false,
+  deferred = false,
 }: {
   kind: "mermaid" | "html";
   code: string;
   compactHeader?: boolean;
+  deferred?: boolean;
 }) {
   const t = DICTS[useStore((s) => s.resolvedLocale)];
   const dark = useIsDark();
   const { isCopied, copyToClipboard } = useCopyToClipboard();
   const createArtifactFromCode = useStore((s) => s.createArtifactFromCode);
-  const workspaceAvailable = useStore((s) =>
-    workspaceSurfaceAvailable(s.plugins, s.contributions, s.workspaceArtifactsEnabled),
-  );
   const [mode, setMode] = useState<"preview" | "code">("preview");
+  const [activated, setActivated] = useState(false);
   const [svg, setSvg] = useState<string | null>(null);
   const [mermaidErr, setMermaidErr] = useState<string | null>(null);
   const reactId = useId();
@@ -264,7 +264,7 @@ export const InlineDiagram = memo(function InlineDiagram({
           ) : null}
         </div>
         <div className="flex items-center gap-1">
-          {workspaceAvailable && !compactHeader ? (
+          {!compactHeader ? (
             <button
               type="button"
               onClick={() => void createArtifactFromCode(code, kind === "mermaid" ? "mermaid" : "html", title, { open: true, origin: "manual" })}
@@ -308,6 +308,21 @@ export const InlineDiagram = memo(function InlineDiagram({
               </pre>
             </div>
           )}
+        </div>
+      ) : deferred && !activated ? (
+        <div
+          data-testid="inline-html-deferred-placeholder"
+          className="flex flex-col items-center justify-center gap-2 bg-surface/60 px-4 py-8 text-center"
+        >
+          <p className="text-xs text-mutedfg">{title}</p>
+          <button
+            type="button"
+            onClick={() => setActivated(true)}
+            className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-medium text-fg hover:bg-surface2"
+          >
+            <Eye className="size-3.5" aria-hidden="true" />
+            {t.clickToActivatePreview}
+          </button>
         </div>
       ) : (
         <SandboxedHtmlPreview title={title} code={cleanCode} autoResize testId="inline-html-iframe" />

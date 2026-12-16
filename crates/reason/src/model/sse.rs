@@ -137,17 +137,23 @@ impl<'a, 'b> ChatStreamFolder<'a, 'b> {
                     self.refusal.push_str(r);
                 }
                 if let Some(sink) = self.on_reasoning.as_deref_mut() {
-                    for field in ["reasoning", "reasoning_content"] {
-                        if let Some(t) = delta.get(field).and_then(Value::as_str)
-                            && !t.is_empty()
-                        {
-                            sink(t);
-                        }
-                    }
-                    // Reasoning-capable streams may carry deltas in
-                    // `reasoning_details[]` entries; forward plaintext text
-                    // entries only (encrypted entries have no `text`).
-                    if let Some(details) = delta.get("reasoning_details").and_then(Value::as_array)
+                    // Reasoning-capable SSE streams often mirror the exact same reasoning delta
+                    // across `reasoning`, `reasoning_content`, and `reasoning_details[]` in a
+                    // single chunk; emit from at most one source per chunk to avoid doubling.
+                    if let Some(t) = delta
+                        .get("reasoning")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            delta
+                                .get("reasoning_content")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                        })
+                    {
+                        sink(t);
+                    } else if let Some(details) =
+                        delta.get("reasoning_details").and_then(Value::as_array)
                     {
                         for entry in details {
                             if let Some(t) = entry.get("text").and_then(Value::as_str)
@@ -539,6 +545,25 @@ mod tests {
         assert_eq!(env["choices"][0]["message"]["content"], "Hi");
         assert_eq!(seen, "Hi");
         assert_eq!(thought, "plain ");
+    }
+
+    #[test]
+    fn chat_reasoning_mirrored_fields_in_single_chunk_emitted_once() {
+        let mut seen = String::new();
+        let mut thought = String::new();
+        let mut sink = |t: &str| seen.push_str(t);
+        let mut rsink = |t: &str| thought.push_str(t);
+        let mut f = ChatStreamFolder::with_reasoning(&mut sink, Some(&mut rsink));
+        assert!(f.feed(
+            r#"{"choices":[{"delta":{"reasoning":"Need ","reasoning_content":"Need ","reasoning_details":[{"type":"reasoning.text","text":"Need "}],"content":""}}]}"#
+        ));
+        assert!(f.feed(
+            r#"{"choices":[{"delta":{"reasoning":"web search","reasoning_details":[{"type":"reasoning.text","text":"web search"}],"content":"Done"}}]}"#
+        ));
+        let env = f.finish().envelope;
+        assert_eq!(env["choices"][0]["message"]["content"], "Done");
+        assert_eq!(seen, "Done");
+        assert_eq!(thought, "Need web search");
     }
 
     #[test]

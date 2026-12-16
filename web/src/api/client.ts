@@ -2,16 +2,16 @@ import { humanizePluginName } from "../kit/PluginIcon";
 import { trimSlashes } from "../lib/utils";
 import {
   mockActivity, mockApprovals, mockArtifacts, mockAuthState, mockConfig, mockConfigSchema,
-  mockContributionsGrouped, mockDelegations, mockDoctor, mockHiddenPluginUi, mockLogin, mockLogout, mockMarketplace,
+  mockContributionsGrouped, mockCustomSkills, mockDelegations, mockDoctor, mockHiddenPluginUi, mockJobs, mockLearnedSkills, mockLogin, mockLogout, mockMarketplace, mockPluginSkills,
   mockMessages, mockModelPreferences, mockPeople, mockPlugins, mockPolicy, mockPromises, mockProviders, mockRbac, mockUsage,
   mockSessions, mockSouls, mockStatus, mockStreamChat, mockUpload, mockWorkspaceFiles,
   mockRegister as mockRegisterAuth,
 } from "./mock";
 import type {
-  ActiveTurn, Approval, Artifact, ArtifactBundleFile, ArtifactPreviewInfo, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema,
-  Delegation, GlobalEvent, MarketplaceEntry, ModelPreference, ModelPreferencesMap, PluginConfigField, PluginContributions, PluginInfo,
-  ProviderInfo, ProviderModel, RbacState, ResetMode, Session, SetupStatus,
-  Soul, StatusResponse, UiMessage, WorkspaceFileEntry,
+  ActiveTurn, Approval, Artifact, ArtifactBundleFile, ArtifactPreviewInfo, AttachmentInfo, AuthResult, AuthState, CapabilityUiMeta, ChatEvent, ConfigSchema, CustomSkill,
+  Delegation, GlobalEvent, LearnedSkill, MarketplaceEntry, MediaDeliveryItem, ModelPreference, ModelPreferencesMap, PluginConfigField, PluginContributions, PluginInfo,
+  ProviderInfo, ProviderModel, RbacState, ResetMode, ScheduleJob, Session, SetupStatus, SkillsState,
+  Soul, StatusResponse, ToolCallInfo, TurnQuestionItem, TurnQuestionOption, TurnTaskInfo, UiMessage, WorkspaceFileEntry,
 } from "./types";
 import { expandDottedPatch, flattenContributions } from "./types";
 
@@ -108,6 +108,47 @@ function normSession(r: Raw): Session {
     created_at: r.created_at ? str(r.created_at) : undefined,
     updated_at: r.updated_at ? str(r.updated_at) : undefined,
     ...(lastActivity !== undefined ? { last_activity_ms: lastActivity } : {}),
+    ...(typeof r.active_schedule_count === "number" && Number.isFinite(r.active_schedule_count)
+      ? { active_schedule_count: r.active_schedule_count }
+      : {}),
+    ...(typeof r.has_promise_alert === "boolean" ? { has_promise_alert: r.has_promise_alert } : {}),
+    ...(typeof r.unread_count === "number" && Number.isFinite(r.unread_count)
+      ? { unread_count: r.unread_count }
+      : {}),
+    ...(typeof r.manual_title === "boolean" ? { manual_title: r.manual_title } : {}),
+    ...(typeof r.pinned === "boolean" ? { pinned: r.pinned } : {}),
+  };
+}
+
+export function isInternalExpectationFragment(item: Record<string, unknown>): boolean {
+  const rawText = str(item.text ?? item.summary ?? item.title ?? item.label).trim().toLowerCase();
+  const hasRealSchedule = Boolean(
+    str(item.prompt).trim() ||
+    str(item.label).trim() ||
+    str(item.cron).trim() ||
+    item.next_due_ms != null ||
+    item.due_ms != null ||
+    item.due_at != null,
+  );
+  if (hasRealSchedule) return false;
+  return rawText === "effect" || rawText === "response" || rawText === "";
+}
+
+function normScheduleJob(r: Raw): ScheduleJob {
+  const nextDue = parseTimestampMs(r.next_due_ms ?? r.due_ms ?? r.due_at);
+  const lastRun = parseTimestampMs(r.last_run_ms ?? r.last_run_at);
+  return {
+    id: str(r.id ?? r.job_id ?? r.schedule_id ?? "job"),
+    ...(r.label ? { label: str(r.label) } : {}),
+    ...(r.title ? { title: str(r.title) } : {}),
+    ...(r.prompt || r.text || r.message ? { prompt: str(r.prompt ?? r.text ?? r.message) } : {}),
+    ...(r.place ? { place: str(r.place) } : {}),
+    ...(r.soul_id ? { soul_id: str(r.soul_id) } : {}),
+    ...(r.cron ? { cron: str(r.cron) } : {}),
+    ...(nextDue !== undefined ? { next_due_ms: nextDue } : {}),
+    ...(lastRun !== undefined ? { last_run_ms: lastRun } : {}),
+    ...(r.status ? { status: str(r.status) } : {}),
+    ...(r.due_at ? { due_at: str(r.due_at) } : {}),
   };
 }
 function normMessage(r: Raw): UiMessage {
@@ -125,6 +166,7 @@ function normMessage(r: Raw): UiMessage {
     : tsMs !== undefined
       ? new Date(tsMs).toISOString()
       : undefined;
+  const mediaItems = arr<Raw>(r.media).map(normMediaItem);
   return {
     id: str(r.id ?? crypto.randomUUID?.() ?? "msg"),
     role: r.role === "assistant" ? "assistant" : "user",
@@ -132,6 +174,7 @@ function normMessage(r: Raw): UiMessage {
     reasoning: r.reasoning ? str(r.reasoning) : undefined,
     tool_calls: toolCalls.length ? toolCalls : undefined,
     attachments: arr<Raw>(r.attachments).map((a) => normAttachment(a)),
+    ...(mediaItems.length ? { media: mediaItems } : {}),
     created_at: createdAt,
     ...(r.started_at ? { started_at: str(r.started_at) } : {}),
     ...(r.finished_at ? { finished_at: str(r.finished_at) } : {}),
@@ -144,11 +187,65 @@ function normMessage(r: Raw): UiMessage {
     ...(r.error_detail ? { error_detail: str(r.error_detail) } : {}),
   };
 }
-function normAttachment(r: Raw): AttachmentInfo {
-  const mime = str(r.mime_type ?? r.mime);
+function normMediaItem(r: Raw): MediaDeliveryItem {
+  const mime = str(r.mime_type || r.mime);
+  const pres = r.presentation === "inline" || r.presentation === "dedicated" ? r.presentation : undefined;
+  const filename = str(r.filename || r.name);
+  const pathStr = str(r.path);
+  const handleStr = str(r.handle || r.id);
+  const blobStr = str(r.blob_ref);
   return {
-    handle: str(r.handle ?? r.id),
-    filename: str(r.filename ?? r.name ?? "file"),
+    ...(r.id ? { id: str(r.id) } : {}),
+    kind: str(r.kind || "document"),
+    ...(pathStr ? { path: pathStr } : {}),
+    ...(blobStr ? { blob_ref: blobStr } : {}),
+    ...(handleStr ? { handle: handleStr } : {}),
+    ...(r.url ? { url: str(r.url) } : {}),
+    ...(typeof r.content === "string" ? { content: r.content } : {}),
+    ...(filename ? { filename } : {}),
+    ...(mime ? { mime_type: mime } : {}),
+    ...(r.size_bytes != null && Number.isFinite(Number(r.size_bytes)) ? { size_bytes: Number(r.size_bytes) } : {}),
+    ...(r.caption ? { caption: str(r.caption) } : {}),
+    ...(r.title ? { title: str(r.title) } : {}),
+    ...(pres ? { presentation: pres } : {}),
+  };
+}
+function normQuestionItem(r: Raw): TurnQuestionItem | null {
+  const q = rec(r.question && typeof r.question === "object" ? r.question : r);
+  const id = str(q.id || r.interaction_id || r.question_id || r.id);
+  const header = str(q.header || r.header || r.title);
+  const questionText = str(q.question || r.question_text || r.prompt || r.message);
+  if (!id && !questionText) return null;
+  const rawOptions = Array.isArray(q.options) ? q.options : Array.isArray(r.options) ? r.options : [];
+  const options: TurnQuestionOption[] = rawOptions
+    .map((opt): TurnQuestionOption | null => {
+      if (typeof opt === "string") return opt.trim() ? { label: opt.trim() } : null;
+      if (!opt || typeof opt !== "object") return null;
+      const o = opt as Raw;
+      const label = str(o.label || o.title || o.value);
+      if (!label) return null;
+      const desc = o.description != null && str(o.description) ? str(o.description) : undefined;
+      return desc ? { label, description: desc } : { label };
+    })
+    .filter((opt): opt is TurnQuestionOption => opt !== null);
+  return {
+    id: id || "question",
+    header: header || "Question",
+    question: questionText,
+    options,
+    ...(q.multiple === true || r.multiple === true ? { multiple: true } : {}),
+    ...(q.custom === false || r.custom === false ? { custom: false } : {}),
+    ...(q.answered === true || r.answered === true ? { answered: true } : {}),
+    ...(q.dismissed === true || r.dismissed === true ? { dismissed: true } : {}),
+  };
+}
+function normAttachment(r: Raw): AttachmentInfo {
+  const mime = str(r.mime_type || r.mime);
+  const handle = str(r.handle || r.id);
+  const filename = str(r.filename || r.original_filename || r.name || handle || "file");
+  return {
+    handle,
+    filename,
     mime_type: mime,
     size_bytes: Number(r.size_bytes ?? r.sizeBytes ?? 0),
     kind: mime.startsWith("image/") || r.kind === "image" ? "image" : "file",
@@ -220,7 +317,7 @@ export function normArtifact(r: Raw): Artifact {
     updated_at: r.updated_at ? str(r.updated_at) : updatedAtMs !== undefined ? new Date(updatedAtMs).toISOString() : undefined,
     ...(updatedAtMs !== undefined ? { updated_at_ms: updatedAtMs } : {}),
     pinned: Boolean(r.pinned),
-    origin: r.origin === "manual" || r.origin === "auto" ? r.origin : undefined,
+    origin: r.origin === "saved" || r.origin === "manual" || r.origin === "auto" ? r.origin : undefined,
   };
 }
 function normModel(m: Raw): ProviderModel {
@@ -287,6 +384,33 @@ function normPluginConfigSchema(raw: unknown): PluginConfigField[] | undefined {
     .filter((f): f is PluginConfigField => f !== null);
 }
 
+function normI18nMap(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === "string" && v.trim()) out[k] = v;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function normCapabilityMeta(raw: unknown): Record<string, CapabilityUiMeta> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, CapabilityUiMeta> = {};
+  for (const [capId, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!val || typeof val !== "object") continue;
+    const recVal = val as Record<string, unknown>;
+    const activity = normI18nMap(recVal.activity_label_i18n);
+    const completed = normI18nMap(recVal.completed_label_i18n);
+    if (activity || completed) {
+      out[capId] = {
+        ...(activity ? { activity_label_i18n: activity } : {}),
+        ...(completed ? { completed_label_i18n: completed } : {}),
+      };
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function normPlugin(r: Raw): PluginInfo {
   const id = str(r.id);
   const rawDisplay = r.display_name ? str(r.display_name).trim() : "";
@@ -295,6 +419,7 @@ function normPlugin(r: Raw): PluginInfo {
   const scopeRaw = r.assistant_scope ? str(r.assistant_scope) : undefined;
   const assistantScope =
     scopeRaw === "per_assistant" || scopeRaw === "all_assistants" ? scopeRaw : undefined;
+  const capabilities = arr<unknown>(r.capabilities).map((c) => str(c)).filter(Boolean);
   return {
     id,
     name: displayName,
@@ -302,6 +427,8 @@ function normPlugin(r: Raw): PluginInfo {
     icon_url: r.icon_url ? str(r.icon_url) : undefined,
     icon_svg: typeof r.icon_svg === "string" && r.icon_svg.trim() ? r.icon_svg : undefined,
     assistant_scope: assistantScope,
+    ...(capabilities.length > 0 ? { capabilities } : {}),
+    capability_meta: normCapabilityMeta(r.capability_meta),
     config_schema: normPluginConfigSchema(r.config_schema),
     managed: r.managed == null ? undefined : Boolean(r.managed),
     runtime_managed_lifecycle: r.runtime_managed_lifecycle == null ? undefined : Boolean(r.runtime_managed_lifecycle),
@@ -485,11 +612,124 @@ export function toChatEvent(r: Raw): ChatEvent | null {
   }
   if (type === "tool_call") {
     const t = rec(r.tool_call ?? r.toolCall ?? r);
-    return { type: "tool_call", tool_call: { id: str(t.id ?? "tool"), name: str(t.name ?? t.tool_name ?? "tool"), args: t.args, result: t.result } };
+    const activity = normI18nMap(t.activity_label_i18n ?? r.activity_label_i18n);
+    const completed = normI18nMap(t.completed_label_i18n ?? r.completed_label_i18n);
+    const pluginId = t.plugin_id ?? r.plugin_id;
+    const toolCall: ToolCallInfo = {
+      id: str(t.id ?? "tool"),
+      name: str(t.name ?? t.tool_name ?? "tool"),
+      args: t.args,
+      result: t.result,
+      ...(pluginId ? { plugin_id: str(pluginId) } : {}),
+      ...(activity ? { activity_label_i18n: activity } : {}),
+      ...(completed ? { completed_label_i18n: completed } : {}),
+    };
+    return { type: "tool_call", tool_call: toolCall };
   }
   if (type === "tool_result") {
     const t = rec(r.tool_call ?? r.toolCall ?? r);
-    return { type: "tool_result", tool_call: { id: str(t.id ?? "tool"), name: str(t.name ?? t.tool_name ?? "tool"), args: t.args, result: t.result, status: t.status ? str(t.status) : "ok", is_error: Boolean(t.is_error) } };
+    const activity = normI18nMap(t.activity_label_i18n ?? r.activity_label_i18n);
+    const completed = normI18nMap(t.completed_label_i18n ?? r.completed_label_i18n);
+    const pluginId = t.plugin_id ?? r.plugin_id;
+    const toolCall: ToolCallInfo = {
+      id: str(t.id ?? "tool"),
+      name: str(t.name ?? t.tool_name ?? "tool"),
+      args: t.args,
+      result: t.result,
+      status: t.status ? str(t.status) : "ok",
+      is_error: Boolean(t.is_error),
+      ...(pluginId ? { plugin_id: str(pluginId) } : {}),
+      ...(activity ? { activity_label_i18n: activity } : {}),
+      ...(completed ? { completed_label_i18n: completed } : {}),
+    };
+    return { type: "tool_result", tool_call: toolCall };
+  }
+  if (type === "bg_started") {
+    return {
+      type: "bg_started",
+      job_id: str(r.job_id ?? r.id ?? "bg"),
+      command: r.command ? str(r.command) : undefined,
+      status: r.status ? str(r.status) : "running",
+    };
+  }
+  if (type === "bg_update") {
+    return {
+      type: "bg_update",
+      job_id: str(r.job_id ?? r.id ?? "bg"),
+      status: r.status ? str(r.status) : undefined,
+      output_preview: r.output_preview != null ? str(r.output_preview) : undefined,
+    };
+  }
+  if (type === "bg_exited") {
+    const exitCode = r.exit_code != null && Number.isFinite(Number(r.exit_code)) ? Number(r.exit_code) : undefined;
+    return {
+      type: "bg_exited",
+      job_id: str(r.job_id ?? r.id ?? "bg"),
+      status: r.status ? str(r.status) : "exited",
+      ...(exitCode !== undefined ? { exit_code: exitCode } : {}),
+      output_preview: r.output_preview != null ? str(r.output_preview) : undefined,
+    };
+  }
+  if (type === "task_update") {
+    const normTask = (raw: unknown): TurnTaskInfo | null => {
+      if (!raw || typeof raw !== "object") return null;
+      const obj = raw as Raw;
+      const id = str(obj.id ?? obj.task_id);
+      const title = str(obj.title ?? obj.label ?? id);
+      if (!id && !title) return null;
+      const detail = obj.detail != null && str(obj.detail) ? str(obj.detail) : undefined;
+      return {
+        id: id || title,
+        title: title || id,
+        status: str(obj.status || "pending"),
+        ...(detail ? { detail } : {}),
+      };
+    };
+    const tasks = Array.isArray(r.tasks)
+      ? r.tasks.map(normTask).filter((t): t is TurnTaskInfo => t !== null)
+      : undefined;
+    const task = normTask(r.task ?? (r.id || r.title ? r : null));
+    if (!task && !tasks) return null;
+    return {
+      type: "task_update",
+      ...(task ? { task } : {}),
+      ...(tasks ? { tasks } : {}),
+    };
+  }
+  if (type === "question_asked" || type === "interaction_request") {
+    const item = normQuestionItem(r);
+    if (!item) return null;
+    return { type: "question_asked", question: item };
+  }
+  if (type === "question_answered" || type === "interaction_resolved") {
+    const questionId = str(r.question_id || r.interaction_id || r.id);
+    if (!questionId) return null;
+    const answers = Array.isArray(r.answers) ? r.answers.map((a) => str(a)).filter(Boolean) : undefined;
+    return {
+      type: "question_answered",
+      question_id: questionId,
+      ...(answers ? { answers } : {}),
+      ...(r.dismissed ? { dismissed: true } : {}),
+    };
+  }
+  if (type === "media") {
+    const rawList = Array.isArray(r.items)
+      ? r.items
+      : Array.isArray(r.attachments)
+        ? r.attachments
+        : r.kind || r.path || r.url || r.content || r.blob_ref || r.handle
+          ? [r]
+          : [];
+    const items = arr<Raw>(rawList).map(normMediaItem);
+    if (items.length === 0) return null;
+    return { type: "media", items };
+  }
+  if (type === "turn_exit") {
+    return {
+      type: "turn_exit",
+      exit_reason: str(r.exit_reason ?? r.reason ?? "stop"),
+      detail: r.detail != null && str(r.detail) ? str(r.detail) : undefined,
+    };
   }
   if (type === "artifact") return { type: "artifact", artifact: normArtifact(rec(r.artifact ?? r)) };
   if (type === "error") {
@@ -649,9 +889,16 @@ export const api = {
     }
     return normSession(rec(await request(`/api/souls/${encodeURIComponent(soulId)}/sessions`, post({}))));
   },
-  async renameSession(place: string, title: string): Promise<void> {
-    if (isMockApi()) { const s = mockSessions.find((x) => x.place === place); if (s) s.title = title; return; }
-    await request(`/api/sessions/${encodeURIComponent(place)}`, { method: "PATCH", ...json({ title }) });
+  async renameSession(place: string, title: string, soulId?: string): Promise<void> {
+    if (isMockApi()) {
+      const s = mockSessions.find((x) => x.place === place && (!soulId || x.soul_id === soulId));
+      if (s) s.title = title;
+      return;
+    }
+    await request(`/api/sessions/${encodeURIComponent(place)}`, {
+      method: "PATCH",
+      ...json(soulId ? { title, soul_id: soulId } : { title }),
+    });
   },
   async deleteSession(place: string, options?: { deleteFiles?: boolean }): Promise<void> {
     if (isMockApi()) {
@@ -665,6 +912,32 @@ export const api = {
       ? { method: "DELETE", ...json({ delete_files: true }) }
       : { method: "DELETE" };
     await request(`/api/sessions/${encodeURIComponent(place)}${q}`, init);
+  },
+  async forkSession(
+    place: string,
+    options?: { up_to_message_id?: string; title?: string; soul_id?: string },
+  ): Promise<Session> {
+    if (isMockApi()) {
+      const src = mockSessions.find((x) => x.place === place);
+      const soulId = options?.soul_id || src?.soul_id || "soul";
+      const forkedPlace = `web:${soulId}-fork-${Date.now()}`;
+      const forkedTitle = options?.title || `${src?.title || "Chat"} (fork)`;
+      const forked: Session = {
+        place: forkedPlace,
+        soul_id: soulId,
+        title: forkedTitle,
+        last_activity_ms: Date.now(),
+      };
+      mockSessions.push(forked);
+      const srcMsgs = mockMessages[place] ?? [];
+      const idx = options?.up_to_message_id
+        ? srcMsgs.findIndex((m) => m.id === options.up_to_message_id)
+        : -1;
+      mockMessages[forkedPlace] = (idx >= 0 ? srcMsgs.slice(0, idx + 1) : srcMsgs).map((m) => ({ ...m }));
+      return forked;
+    }
+    const r = rec(await request<Raw>(`/api/sessions/${encodeURIComponent(place)}/fork`, post(options ?? {})));
+    return normSession(rec(r.session ?? r));
   },
 
   async listMessages(place: string): Promise<UiMessage[]> {
@@ -740,6 +1013,21 @@ export const api = {
     if (isMockApi()) return;
     await request(`/api/sessions/${encodeURIComponent(place)}/regenerate`, post({})).catch(() => undefined);
   },
+  /** Records the user's A/B answer preference (learning signal shared
+   * with the control plane's telemetry). Throws on persistence failure
+   * so the UI can revert its optimistic mark. */
+  async submitFeedback(body: {
+    choice: "a" | "b";
+    turn_id?: string;
+    message_id?: string;
+    soul_id?: string;
+    model?: string;
+    provider?: string;
+    comment?: string;
+  }): Promise<{ ok: boolean; choice: string }> {
+    if (isMockApi()) return { ok: true, choice: body.choice };
+    return request("/api/turns/feedback", post(body));
+  },
 
   async uploadAttachment(file: File): Promise<AttachmentInfo> {
     if (isMockApi()) return mockUpload(file);
@@ -754,7 +1042,7 @@ export const api = {
     return normAttachment(rec(r.attachment ?? r));
   },
   attachmentUrl(handle: string): string {
-    return `/api/attachments/${encodeURIComponent(handle)}`;
+    return prefixApiUrl(`/api/attachments/${encodeURIComponent(handle)}`);
   },
 
   async listArtifactsState(): Promise<{ artifacts: Artifact[]; workspacePluginEnabled: boolean }> {
@@ -771,7 +1059,7 @@ export const api = {
   async listArtifacts(): Promise<Artifact[]> {
     return (await this.listArtifactsState()).artifacts;
   },
-  async createArtifact(body: { title: string; kind: string; content: string; session_place?: string; pinned?: boolean; origin?: "auto" | "manual" }): Promise<Artifact> {
+  async createArtifact(body: { title: string; kind: string; content: string; session_place?: string; pinned?: boolean; origin?: "auto" | "manual" | "saved" }): Promise<Artifact> {
     if (isMockApi()) {
       const now = Date.now();
       const a: Artifact = {
@@ -791,18 +1079,44 @@ export const api = {
     }
     return normArtifact(rec(await request("/api/artifacts", post(body))));
   },
-  async patchArtifact(id: string, patch: { title?: string; pinned?: boolean }): Promise<Artifact> {
+  async patchArtifact(id: string, patch: { title?: string; pinned?: boolean; origin?: "auto" | "manual" | "saved" }): Promise<Artifact> {
     if (isMockApi()) {
       const a = mockArtifacts.find((x) => x.id === id);
       if (!a) throw new Error("Artifact not found");
       if (patch.title !== undefined) a.title = patch.title;
       if (patch.pinned !== undefined) a.pinned = patch.pinned;
+      if (patch.origin !== undefined) a.origin = patch.origin;
       const now = Date.now();
       a.updated_at_ms = now;
       a.updated_at = new Date(now).toISOString();
       return { ...a };
     }
     const r = rec(await request<Raw>(`/api/artifacts/${encodeURIComponent(id)}`, { method: "PATCH", ...json(patch) }));
+    return normArtifact(rec(r.artifact ?? r));
+  },
+  async updateArtifact(
+    id: string,
+    patch: { title?: string; content?: string; kind?: string; pinned?: boolean; origin?: "auto" | "manual" | "saved" },
+  ): Promise<Artifact> {
+    if (isMockApi()) {
+      const a = mockArtifacts.find((x) => x.id === id);
+      if (!a) throw new Error("Artifact not found");
+      if (patch.title !== undefined) a.title = patch.title;
+      if (patch.kind !== undefined) a.kind = patch.kind;
+      if (patch.pinned !== undefined) a.pinned = patch.pinned;
+      if (patch.origin !== undefined) a.origin = patch.origin;
+      if (patch.content !== undefined) {
+        const v = a.current_version + 1;
+        a.versions = [...(a.versions ?? []), { version: v, content: patch.content }];
+        a.content = patch.content;
+        a.current_version = v;
+      }
+      const now = Date.now();
+      a.updated_at_ms = now;
+      a.updated_at = new Date(now).toISOString();
+      return { ...a };
+    }
+    const r = rec(await request<Raw>(`/api/artifacts/${encodeURIComponent(id)}`, { method: "PUT", ...json(patch) }));
     return normArtifact(rec(r.artifact ?? r));
   },
   async deleteArtifact(id: string): Promise<void> {
@@ -938,9 +1252,23 @@ export const api = {
     });
   },
   async getPromises(): Promise<Record<string, unknown>[]> {
-    if (isMockApi()) return mockPromises;
+    if (isMockApi()) return mockPromises.filter((p) => !isInternalExpectationFragment(p));
     const r = await request<Raw | Raw[]>("/api/promises");
-    return arr<Raw>(Array.isArray(r) ? r : r.promises) as Record<string, unknown>[];
+    const items = arr<Raw>(Array.isArray(r) ? r : r.promises) as Record<string, unknown>[];
+    return items.filter((p) => !isInternalExpectationFragment(p));
+  },
+  async listJobs(soulId?: string): Promise<ScheduleJob[]> {
+    if (isMockApi()) {
+      return soulId ? mockJobs.filter((j) => !j.soul_id || j.soul_id === soulId) : [...mockJobs];
+    }
+    const q = soulId ? `?soul_id=${encodeURIComponent(soulId)}` : "";
+    try {
+      const r = await request<Raw | Raw[]>(`/api/jobs${q}`);
+      return arr<Raw>(Array.isArray(r) ? r : r.jobs ?? r.schedules ?? r.items).map(normScheduleJob);
+    } catch {
+      const r = await request<Raw | Raw[]>(`/api/schedules${q}`).catch(() => []);
+      return arr<Raw>(Array.isArray(r) ? r : r.schedules ?? r.jobs ?? r.items).map(normScheduleJob);
+    }
   },
   async getActivity(): Promise<Record<string, unknown>[]> {
     if (isMockApi()) return mockActivity;
@@ -1270,17 +1598,32 @@ export const api = {
         assistant_scope: scopeRaw === "per_assistant" || scopeRaw === "all_assistants" ? scopeRaw : undefined,
         description: e.description ? str(e.description) : undefined,
         repo: e.repo ? str(e.repo) : e.release_repo ? str(e.release_repo) : undefined,
+        from_source: e.from_source === true ? true : undefined,
         installed: Boolean(e.installed),
         version: e.version ? str(e.version) : undefined,
       };
     });
   },
-  async installPlugin(body: { id?: string; repo?: string }): Promise<void> {
+  async installPlugin(body: { id?: string; repo?: string; from_source?: boolean }): Promise<void> {
     if (isMockApi()) {
       mockPlugins.push({ id: body.id ?? body.repo ?? "plugin-custom", name: body.id ?? body.repo ?? "Custom plugin", status: "stopped", enabled: true });
       return;
     }
-    await request("/api/plugins/install", post(body));
+    try {
+      await request("/api/plugins/install", post(body));
+    } catch (e) {
+      const status = (e as { status?: number } | null)?.status;
+      const msg = e instanceof Error ? e.message : "";
+      if (
+        body.from_source === undefined &&
+        Boolean(body.repo || body.id) &&
+        (status === 404 || /404|not found|no release|asset/i.test(msg))
+      ) {
+        await request("/api/plugins/install", post({ ...body, from_source: true }));
+        return;
+      }
+      throw e;
+    }
   },
   async pluginAction(id: string, action: "start" | "stop" | "restart" | "enable" | "disable", soulId?: string): Promise<void> {
     if (isMockApi()) {
@@ -1359,6 +1702,146 @@ export const api = {
       `/api/approvals/${encodeURIComponent(id)}/resolve`,
       post({ approved: isApprove, decision: wireDecision, status: normalized }),
     );
+  },
+  async listSkills(soulId?: string): Promise<SkillsState> {
+    if (isMockApi()) {
+      return {
+        custom_skills: [...mockCustomSkills],
+        plugin_skills: [...mockPluginSkills],
+        learned_skills: [...mockLearnedSkills],
+      };
+    }
+    const qs = soulId ? `?soul_id=${encodeURIComponent(soulId)}` : "";
+    const normSkill = (s: Raw, defaultSource: "custom" | "plugin"): CustomSkill => {
+      const src = s.source ? str(s.source) : defaultSource;
+      return {
+        slug: str(s.slug || s.id || s.name),
+        name: str(s.name || s.slug),
+        ...(s.description ? { description: str(s.description) } : {}),
+        enabled: s.enabled !== false,
+        source: src === "plugin" ? "plugin" : "custom",
+        ...(s.plugin_id ? { plugin_id: str(s.plugin_id) } : {}),
+        ...(s.scope ? { scope: str(s.scope) } : {}),
+        ...(s.soul_id ? { soul_id: str(s.soul_id) } : {}),
+        ...(Array.isArray(s.tags) ? { tags: s.tags.map((t) => str(t)).filter(Boolean) } : {}),
+        content: str(s.content || s.body),
+        ...(s.updated_at ? { updated_at: str(s.updated_at) } : {}),
+      };
+    };
+    try {
+      const r = rec(await request<Raw>(`/api/skills${qs}`));
+      const rawCustomOrMixed = arr<Raw>(r.custom_skills).map((s) => normSkill(s, "custom"));
+      const explicitPlugin = arr<Raw>(r.plugin_skills ?? r.bundled_skills).map((s) => normSkill({ ...s, source: "plugin" }, "plugin"));
+      const custom_skills = rawCustomOrMixed.filter((s) => s.source !== "plugin");
+      const mixedPlugin = rawCustomOrMixed.filter((s) => s.source === "plugin");
+      const seenPluginSlugs = new Set(explicitPlugin.map((s) => s.slug));
+      const plugin_skills = [...explicitPlugin, ...mixedPlugin.filter((s) => !seenPluginSlugs.has(s.slug))];
+      const learned_skills: LearnedSkill[] = arr<Raw>(r.learned_skills).map((s) => ({
+        id: str(s.id),
+        title: str(s.title || s.name || s.id),
+        ...(s.summary || s.description ? { summary: str(s.summary || s.description) } : {}),
+        source: "learned",
+        lifecycle: str(s.lifecycle || "Trial"),
+        ...(typeof s.success_count === "number" ? { success_count: s.success_count } : {}),
+        ...(typeof s.failure_count === "number" ? { failure_count: s.failure_count } : {}),
+        ...(typeof s.success_rate === "number" ? { success_rate: s.success_rate } : {}),
+        ...(s.soul_id ? { soul_id: str(s.soul_id) } : {}),
+        ...(s.promoted_slug ? { promoted_slug: str(s.promoted_slug) } : {}),
+      }));
+      return { custom_skills, plugin_skills, learned_skills };
+    } catch {
+      return { custom_skills: [], plugin_skills: [], learned_skills: [] };
+    }
+  },
+  async createSkill(body: {
+    name: string;
+    slug?: string;
+    description?: string;
+    scope?: string;
+    soul_id?: string;
+    tags?: string[];
+    content: string;
+    enabled?: boolean;
+  }): Promise<CustomSkill> {
+    if (isMockApi()) {
+      const slug = body.slug || body.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || `skill-${Date.now()}`;
+      const sk: CustomSkill = {
+        slug,
+        name: body.name,
+        description: body.description,
+        scope: body.scope ?? "global",
+        soul_id: body.soul_id,
+        tags: body.tags ?? [],
+        content: body.content,
+        enabled: body.enabled !== false,
+      };
+      mockCustomSkills.push(sk);
+      return sk;
+    }
+    const r = rec(await request<Raw>("/api/skills", post(body)));
+    return (r.skill ?? r) as unknown as CustomSkill;
+  },
+  async updateSkill(
+    slug: string,
+    patch: Partial<Pick<CustomSkill, "name" | "description" | "enabled" | "scope" | "tags" | "content">>,
+  ): Promise<CustomSkill> {
+    if (isMockApi()) {
+      const sk = mockCustomSkills.find((x) => x.slug === slug) ?? mockPluginSkills.find((x) => x.slug === slug);
+      if (!sk) throw new Error("Skill not found");
+      Object.assign(sk, patch);
+      return { ...sk };
+    }
+    const r = rec(await request<Raw>(`/api/skills/${encodeURIComponent(slug)}`, { method: "PUT", ...json(patch) }));
+    return (r.skill ?? r) as unknown as CustomSkill;
+  },
+  async deleteSkill(slug: string): Promise<void> {
+    if (isMockApi()) {
+      const idx = mockCustomSkills.findIndex((x) => x.slug === slug);
+      if (idx >= 0) mockCustomSkills.splice(idx, 1);
+      return;
+    }
+    await request(`/api/skills/${encodeURIComponent(slug)}`, { method: "DELETE" });
+  },
+  async promoteLearnedSkill(id: string): Promise<CustomSkill> {
+    if (isMockApi()) {
+      const learned = mockLearnedSkills.find((x) => x.id === id);
+      if (!learned) throw new Error("Learned skill not found");
+      const slug = learned.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || id;
+      const sk: CustomSkill = {
+        slug,
+        name: learned.title,
+        description: learned.summary,
+        enabled: true,
+        scope: "global",
+        content: learned.summary || `# ${learned.title}`,
+      };
+      mockCustomSkills.push(sk);
+      learned.promoted_slug = slug;
+      return sk;
+    }
+    const r = rec(await request<Raw>(`/api/skills/learned/${encodeURIComponent(id)}/promote`, post({})));
+    return (r.skill ?? r) as unknown as CustomSkill;
+  },
+
+  async listQuestions(place?: string): Promise<TurnQuestionItem[]> {
+    if (isMockApi()) return [];
+    const qs = place ? `?place=${encodeURIComponent(place)}` : "";
+    try {
+      const r = await request<Raw | Raw[]>(`/api/questions${qs}`);
+      return arr<Raw>(Array.isArray(r) ? r : r.questions)
+        .map(normQuestionItem)
+        .filter((q): q is TurnQuestionItem => q !== null);
+    } catch {
+      return [];
+    }
+  },
+  async replyQuestion(id: string, answers: string[]): Promise<void> {
+    if (isMockApi()) return;
+    await request(`/api/questions/${encodeURIComponent(id)}/reply`, post({ answers }));
+  },
+  async dismissQuestion(id: string): Promise<void> {
+    if (isMockApi()) return;
+    await request(`/api/questions/${encodeURIComponent(id)}/dismiss`, post({}));
   },
 
   async listDelegations(): Promise<Delegation[]> {

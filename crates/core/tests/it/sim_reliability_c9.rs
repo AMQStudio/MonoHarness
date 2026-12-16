@@ -866,3 +866,117 @@ fn tool_loop_brake_trips_on_identical_and_ping_pong_loops_and_resets_on_human_pe
 
     Ok(())
 }
+
+#[test]
+fn error_doom_loop_trips_after_three_same_target_failures_and_evicted_pinned_tools_survive()
+-> Result<(), CoreError> {
+    use monoharness_core::{CapabilityCatalogEntry, ToolSelectionBudget, select_tools_for_context};
+    use monoharness_protocol::VisibleScope;
+
+    let mut core = Core::open(MemStore::new(), CoreConfig::default())?;
+    let mut doors = NoopDoors;
+
+    for (cap_id, comm, pin) in [
+        ("chat.speak", true, true),
+        ("workspace.env_info", false, true),
+        ("workspace.list_dir", false, true),
+        ("workspace.read", false, true),
+        ("workspace.edit", false, false),
+        ("workspace.run", false, true),
+        ("workspace.write", false, true),
+    ] {
+        core.register_capability_item(cap_entry(cap_id, comm, pin));
+    }
+
+    // Verify Tool RAG retains evicted static_core tools (workspace.run, workspace.write) in dynamic_caps
+    let entries: Vec<CapabilityCatalogEntry> = core
+        .state()
+        .capability_catalog
+        .values()
+        .cloned()
+        .collect();
+    let scope = VisibleScope::new(
+        Audience::new([ActorId::new("owner"), ActorId::new("soul")]),
+        None,
+    );
+    let selected = select_tools_for_context(
+        &["hello".to_owned()],
+        &[],
+        &entries,
+        &[],
+        &scope,
+        t(150),
+        ToolSelectionBudget::from_config(&CoreConfig::default(), entries.len()),
+    );
+    assert_eq!(selected.static_core.len(), 4);
+    assert!(
+        selected
+            .dynamic_caps
+            .iter()
+            .any(|c| c.id.as_str() == "workspace.run"),
+        "evicted pinned static tool workspace.run must survive in dynamic_caps"
+    );
+
+    let req0_eff = core.step(
+        Input::Percept(Box::new(owner_percept("edit app.rs", 200))),
+        t(200),
+        &mut doors,
+    )?;
+    let mut seq_req = extract_reason_plan(&req0_eff)
+        .unwrap()
+        .trigger_event_id
+        .unwrap();
+
+    // 3 different edit payloads targeting the SAME path, all failing with ERR_EDIT_FAILED:
+    for idx in 0..4 {
+        let payload = format!(r#"{{"path":"app.rs","old":"bad_{idx}","new":"good"}}"#);
+        let eff = core.step(
+            Input::ModelResult {
+                request_id: seq_req,
+                acts: vec![ThoughtAct::Act {
+                    capability_id: CapabilityId::new("workspace.edit"),
+                    places: vec![PlaceId::new("cli:terminal")],
+                    people: vec![ActorId::new("owner")],
+                    payload: OpaquePayload::from_bytes(payload.as_bytes()),
+                    motivation: 5,
+                    confidence_0_20: 18,
+                    used_ids: vec![seq_req],
+                    expected: None,
+                    domain: None,
+                }],
+            },
+            t(300 + idx * 100),
+            &mut doors,
+        )?;
+        let dispatched = extract_dispatched(&eff);
+        if idx < 3 {
+            assert_eq!(dispatched.len(), 1, "attempt {idx} should dispatch");
+            let rec_eff = core.step(
+                Input::Receipt(Receipt {
+                    action_id: dispatched[0].action_id.clone(),
+                    capability_id: CapabilityId::new("workspace.edit"),
+                    outcome: ReceiptOutcome::Failed,
+                    reason_code: Some("ERR_EDIT_FAILED".to_owned()),
+                    detail: Some("old text not found".to_owned()),
+                    termination_reason: Some(TerminationReason::Normal),
+                    progress: Some(0.0),
+                    delivered_units: Some(0),
+                    h_act: None,
+                    timestamp_ms: t(320 + idx * 100),
+                }),
+                t(320 + idx * 100),
+                &mut doors,
+            )?;
+            seq_req = extract_reason_plan(&rec_eff)
+                .unwrap()
+                .trigger_event_id
+                .unwrap();
+        } else {
+            assert!(
+                dispatched.is_empty(),
+                "4th edit after 3 ERR_EDIT_FAILED on same target must trip error doom loop"
+            );
+        }
+    }
+    Ok(())
+}

@@ -226,6 +226,9 @@ pub fn resolve_plugin_visual_in_state(
         if merged.config_schema.is_empty() && !manifest.config_schema.is_empty() {
             merged.config_schema = manifest.config_schema;
         }
+        if merged.capability_meta.is_empty() && !manifest.capability_meta.is_empty() {
+            merged.capability_meta = manifest.capability_meta;
+        }
     }
     merged
 }

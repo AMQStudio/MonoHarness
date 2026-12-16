@@ -3,6 +3,8 @@ import {
   Activity, AlertTriangle, CheckCircle2, ExternalLink, Loader2, RefreshCw, ShieldCheck,
   Sparkles, Users, XCircle,
 } from "lucide-react";
+import { isInternalExpectationFragment } from "../../api/client";
+import type { ScheduleJob } from "../../api/types";
 import { DICTS } from "../../i18n";
 import { useStore } from "../../store";
 import { useMonoApi } from "../MonoClientProvider";
@@ -88,11 +90,18 @@ function formatCostUsd(cost: unknown): string {
 }
 
 function formatTime(iso: unknown): string | null {
-  const raw = str(iso);
+  if (typeof iso === "number" && Number.isFinite(iso)) {
+    const d = new Date(iso);
+    if (!Number.isNaN(d.getTime())) {
+      return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(d);
+    }
+  }
+  const raw = str(iso).trim();
   if (!raw) return null;
-  const d = new Date(raw);
+  const numeric = /^\d{10,15}$/.test(raw) ? Number(raw) : Number.NaN;
+  const d = Number.isFinite(numeric) ? new Date(numeric) : new Date(raw);
   if (Number.isNaN(d.getTime())) return raw;
-  return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(d);
 }
 
 function EmptyState({ message }: { message: string }) {
@@ -119,6 +128,7 @@ export function RuntimeHub() {
   const [usage, setUsage] = useState<Record<string, unknown>>({});
   const [people, setPeople] = useState<Record<string, unknown>[]>([]);
   const [promises, setPromises] = useState<Record<string, unknown>[]>([]);
+  const [jobs, setJobs] = useState<ScheduleJob[]>([]);
   const [activity, setActivity] = useState<Record<string, unknown>[]>([]);
   const [policy, setPolicy] = useState<Record<string, unknown>>({});
   const [updates, setUpdates] = useState<Record<string, unknown>>({});
@@ -129,13 +139,20 @@ export function RuntimeHub() {
     setLoading(true);
     setError(null);
     try {
-      const [d, u, p, pr, a, pol] = await Promise.allSettled([
-        api.getDoctor(), api.getUsage(), api.getPeople(), api.getPromises(), api.getActivity(), api.getPolicy(),
+      const [d, u, p, pr, jb, a, pol] = await Promise.allSettled([
+        api.getDoctor(),
+        api.getUsage(),
+        api.getPeople(),
+        api.getPromises(),
+        typeof api.listJobs === "function" ? api.listJobs() : Promise.resolve([] as ScheduleJob[]),
+        api.getActivity(),
+        api.getPolicy(),
       ]);
       if (d.status === "fulfilled") setDoctor(d.value);
       if (u.status === "fulfilled") setUsage(u.value);
       if (p.status === "fulfilled") setPeople(p.value);
       if (pr.status === "fulfilled") setPromises(pr.value);
+      if (jb.status === "fulfilled") setJobs(jb.value);
       if (a.status === "fulfilled") setActivity(a.value);
       if (pol.status === "fulfilled") setPolicy(pol.value);
       if ([d, u, p, pr, a, pol].every((x) => x.status === "rejected")) setError(t.errorGeneric);
@@ -180,16 +197,38 @@ export function RuntimeHub() {
   const byModel = (Array.isArray(usage.by_model) ? usage.by_model : []) as Record<string, unknown>[];
   const usageRows = byModel.length > 0 ? byModel : purposes;
 
-  const budget = (usage.budget && typeof usage.budget === "object" ? usage.budget : null) as Record<string, unknown> | null;
   const totalTokens = typeof usage.total_tokens === "number"
     ? usage.total_tokens
     : purposes.reduce((acc, row) => acc + num(row.input_tokens) + num(row.output_tokens), 0);
   const totalCost = usage.total_cost_usd ?? usage.cost_usd ?? 0;
-  const totalRequests = typeof usage.requests === "number"
-    ? usage.requests
-    : budget && typeof budget.used === "number"
-      ? budget.used
-      : purposes.reduce((acc, row) => acc + num(row.calls), 0);
+  const totalRequests = typeof usage.calls === "number"
+    ? usage.calls
+    : typeof usage.request_count === "number"
+      ? usage.request_count
+      : typeof usage.requests === "number"
+        ? usage.requests
+        : purposes.reduce((acc, row) => acc + num(row.calls), 0);
+
+  const visibleReminders = [
+    ...jobs.map((j) => ({
+      id: j.id,
+      title: j.label || j.title || j.id,
+      detail: j.prompt || "",
+      status: j.status || "active",
+      cron: j.cron,
+      due: formatTime(j.due_at ?? j.next_due_ms),
+    })),
+    ...promises
+      .filter((pr) => !isInternalExpectationFragment(pr))
+      .map((pr, i) => ({
+        id: str(pr.id, `pr-${i}`),
+        title: str(pr.label, str(pr.title, str(pr.text, str(pr.summary, str(pr.id))))),
+        detail: str(pr.prompt),
+        status: str(pr.status, "open"),
+        cron: pr.cron ? str(pr.cron) : undefined,
+        due: formatTime(pr.due_at ?? pr.next_due_ms ?? pr.due_ms),
+      })),
+  ];
 
   const policies = (
     Array.isArray(policy.policies)
@@ -427,24 +466,29 @@ export function RuntimeHub() {
           ) : null}
 
           {tab === "promises" ? (
-            promises.length > 0 ? (
-              <ul className="space-y-2">
-                {promises.map((pr, i) => {
-                  const text = str(pr.text, str(pr.summary, str(pr.id)));
-                  const status = str(pr.status, "open");
-                  const due = formatTime(pr.due_at ?? pr.due_ms);
-                  return (
-                    <li key={`${text}-${i}`} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface p-3">
-                      <div className="min-w-0 flex-1">
-                        <p className="text-sm font-medium text-fg">{text}</p>
-                        {due ? <p className="mt-0.5 text-xs text-mutedfg">{due}</p> : null}
-                      </div>
+            visibleReminders.length > 0 ? (
+              <ul className="space-y-2" data-testid="reminders-list">
+                {visibleReminders.map((item, i) => (
+                  <li key={`${item.id}-${i}`} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface p-3">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-medium text-fg">{item.title}</p>
+                      {item.detail && item.detail !== item.title ? (
+                        <p className="mt-0.5 text-xs text-fg2">{item.detail}</p>
+                      ) : null}
+                      {item.due ? <p className="mt-0.5 text-xs text-mutedfg">{t.scheduleDuePrefix}: {item.due}</p> : null}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {item.cron ? (
+                        <span className="rounded-full border border-border bg-surface2 px-2 py-0.5 font-mono text-[10px] text-fg2">
+                          {item.cron}
+                        </span>
+                      ) : null}
                       <span className="rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] font-medium text-fg2">
-                        {status}
+                        {item.status}
                       </span>
-                    </li>
-                  );
-                })}
+                    </div>
+                  </li>
+                ))}
               </ul>
             ) : (
               <EmptyState message={t.noPromisesYet} />

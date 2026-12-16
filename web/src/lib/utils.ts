@@ -230,6 +230,14 @@ function isKnownDotSuffix(next: string): boolean {
  */
 export function appendReasoningChunk(prev: string, next: string): string {
   if (!prev || !next) return prev + next;
+  // Guard against duplicate adjacent reasoning tokens/phrases emitted by dual
+  // upstream delta streams (e.g. "Need" + "Need" -> "Need", " web" + " web").
+  if (next.trim().length >= 2 && /\p{L}/u.test(next) && prev.endsWith(next)) {
+    return prev;
+  }
+  if (prev.length >= 4 && next.length > prev.length && next.startsWith(prev)) {
+    return next;
+  }
   const last = prev[prev.length - 1];
   if (last !== "." && last !== "!" && last !== "?") return prev + next;
   const first = next[0];

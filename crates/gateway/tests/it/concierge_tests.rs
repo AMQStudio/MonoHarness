@@ -10,8 +10,9 @@ use monoharness_core::{CoreConfig, EventDetail, EventKind, EventRecord, Input, L
 use monoharness_gateway::{
     BodyTransportConfig, CAP_CONFIG_INSPECT, CAP_CONFIG_SET, CAP_INTERACTION_REQUEST,
     CAP_PEOPLE_MANAGE, CAP_PLUGIN_CATALOG, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE,
-    CAP_SCHEDULE_MANAGE, CAP_SOUL_MANAGE, CAP_STATUS_DIAGNOSE, CAP_SUBSCRIPTION_INFO,
-    CONCIERGE_BODY_ID, CONCIERGE_PLACE_ID, Clock, CueRecorder, DiagnosticSink, GatewayConfig,
+    CAP_SCHEDULE_MANAGE, CAP_SKILL_READ, CAP_SOUL_MANAGE, CAP_STATUS_DIAGNOSE,
+    CAP_SUBSCRIPTION_INFO, CONCIERGE_BODY_ID, CONCIERGE_PLACE_ID, Clock, CueRecorder,
+    DiagnosticSink, GatewayConfig,
     GatewayOptions, GatewayOwner, GatewayRuntime, GatewaySeams, IdentityResolver, InteractionState,
     ModelProviderKind, OwnerMode, OwnerParams, PersonAccountConfig, PersonMappingConfig,
     PluginConfig, PluginEnvContext, PluginKind, PluginSupervisor, RestartPolicy, RunLog,
@@ -662,7 +663,7 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
     let caps = by_body
         .get(&bid)
         .expect("concierge capabilities discovered");
-    assert_eq!(caps.len(), 12, "expected 12 concierge capabilities");
+    assert_eq!(caps.len(), 13, "expected 13 concierge capabilities");
 
     let by_id: BTreeMap<&str, _> = caps.iter().map(|c| (c.id.as_str(), c)).collect();
     for ro in [
@@ -670,6 +671,7 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
         CAP_STATUS_DIAGNOSE,
         CAP_PLUGIN_CATALOG,
         CAP_SUBSCRIPTION_INFO,
+        CAP_SKILL_READ,
     ] {
         let d = by_id.get(ro).expect("readonly cap");
         assert!(
@@ -746,7 +748,7 @@ async fn concierge_body_discover_metadata_flags_friendly_labels_and_non_owner_co
         .expect("builtin-concierge group present in capabilities.list");
     assert_eq!(group["label"], "System Concierge");
     let group_caps = group["capabilities"].as_array().expect("group caps");
-    assert_eq!(group_caps.len(), 12);
+    assert_eq!(group_caps.len(), 13);
     for mut_cap in [
         CAP_CONFIG_SET,
         CAP_PLUGIN_MANAGE,

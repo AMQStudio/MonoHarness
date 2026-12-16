@@ -630,6 +630,16 @@ impl Default for PluginConfigField {
     }
 }
 
+/// Localized UI activity labels for one capability declared in `plugin-metadata.json` / `body/discover`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CapabilityUiMeta {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub activity_label_i18n: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub completed_label_i18n: BTreeMap<String, String>,
+}
+
 /// Visual, scoping, and declarative configuration metadata for a plugin (`schema: 2`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -643,6 +653,9 @@ pub struct PluginVisualMetadata {
     /// Declarative typed config fields representing the plugin's real configuration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub config_schema: Vec<PluginConfigField>,
+    /// Per-capability localized UI activity/completed labels keyed by capability id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub capability_meta: BTreeMap<String, CapabilityUiMeta>,
 }
 
 /// Validates an inline `icon_svg` string for size, structure, and XSS safety.
@@ -750,6 +763,8 @@ pub struct PluginManifest {
     pub assistant_scope: AssistantScope,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub config_schema: Vec<PluginConfigField>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub capability_meta: BTreeMap<String, CapabilityUiMeta>,
 }
 
 impl PluginManifest {
@@ -759,6 +774,7 @@ impl PluginManifest {
             || self.icon_svg.is_some()
             || self.assistant_scope != AssistantScope::AllAssistants
             || !self.config_schema.is_empty()
+            || !self.capability_meta.is_empty()
     }
 }
 
@@ -884,6 +900,7 @@ pub fn parse_plugin_manifest(manifest_toml: &str) -> Result<PluginManifest, Stri
         icon_svg: None,
         assistant_scope,
         config_schema: Vec::new(),
+        capability_meta: BTreeMap::new(),
     })
 }
 
@@ -924,6 +941,9 @@ pub fn load_plugin_manifest(plugin_dir: &std::path::Path) -> Option<PluginManife
         }
         if !visual.config_schema.is_empty() {
             merged.config_schema = visual.config_schema;
+        }
+        if !visual.capability_meta.is_empty() {
+            merged.capability_meta = visual.capability_meta;
         }
     }
 

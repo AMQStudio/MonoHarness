@@ -141,9 +141,12 @@ pub fn query_fts_table(
         return Ok(Vec::new());
     }
     let sql = format!(
-        "SELECT CAST(event_id AS INTEGER) AS eid, bm25({table}) AS score
+        "SELECT CAST({table}.event_id AS INTEGER) AS eid, bm25({table}) AS score
          FROM {table}
-         WHERE {table} MATCH ?1 AND CAST(event_id AS INTEGER) != ?2
+         LEFT JOIN events e ON e.event_id = CAST({table}.event_id AS INTEGER)
+         WHERE {table} MATCH ?1
+           AND CAST({table}.event_id AS INTEGER) != ?2
+           AND (e.kind_name IS NULL OR e.kind_name IN ('percept', 'thought', 'belief_changed', 'actor_facts', 'learning_change', 'episode_closed'))
          ORDER BY score ASC, eid ASC
          LIMIT ?3"
     );

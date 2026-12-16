@@ -524,16 +524,17 @@ fn parse_single_act(
                 "promise_meta",
                 "domain",
             ],
+            &["act", "expect_kind", "condition"],
             &[
-                "act",
-                "expect_kind",
                 "about_ids",
                 "places",
                 "people",
-                "condition",
+                "due_ms",
                 "expiry_ms",
+                "recurrence",
+                "promise_meta",
+                "domain",
             ],
-            &["due_ms", "recurrence", "promise_meta", "domain"],
         ),
         "resolve" => (
             &[
@@ -689,12 +690,23 @@ fn parse_single_act(
                 idx,
                 act_kind,
             )?;
-            check_u64_array(obj, &prefix, "about_ids", idx, act_kind)?;
-            check_string_array(obj, &prefix, "places", idx, act_kind)?;
-            check_string_array(obj, &prefix, "people", idx, act_kind)?;
+            if obj.contains_key("about_ids") || opts.require_explicit_nulls {
+                check_u64_array(obj, &prefix, "about_ids", idx, act_kind)?;
+            }
+            if obj.contains_key("places") || opts.require_explicit_nulls {
+                check_string_array(obj, &prefix, "places", idx, act_kind)?;
+            }
+            if obj.contains_key("people") || opts.require_explicit_nulls {
+                check_string_array(obj, &prefix, "people", idx, act_kind)?;
+            }
             require_string(obj, &prefix, "condition", idx, act_kind)?;
             check_opt_u64(obj, &prefix, "due_ms", idx, act_kind)?;
-            require_u64(obj, &prefix, "expiry_ms", idx, act_kind)?;
+            if opts.require_explicit_nulls
+                || (obj.contains_key("expiry_ms")
+                    && !obj.get("expiry_ms").is_some_and(Value::is_null))
+            {
+                require_u64(obj, &prefix, "expiry_ms", idx, act_kind)?;
+            }
             if let Some(rec) = obj.get("recurrence").filter(|v| !v.is_null()) {
                 validate_typed_subfield::<monoharness_protocol::RecurrenceSpec>(
                     rec,
@@ -712,7 +724,22 @@ fn parse_single_act(
                 )?;
             }
             check_opt_string(obj, &prefix, "domain", idx, act_kind)?;
-            let act: ThoughtAct = serde_json::from_value(val.clone()).map_err(|err| {
+            let mut normalized = val.clone();
+            if let Value::Object(ref mut m) = normalized {
+                if !m.contains_key("about_ids") {
+                    m.insert("about_ids".to_owned(), Value::Array(Vec::new()));
+                }
+                if !m.contains_key("places") {
+                    m.insert("places".to_owned(), Value::Array(Vec::new()));
+                }
+                if !m.contains_key("people") {
+                    m.insert("people".to_owned(), Value::Array(Vec::new()));
+                }
+                if m.get("expiry_ms").is_none_or(Value::is_null) {
+                    m.insert("expiry_ms".to_owned(), Value::from(0_u64));
+                }
+            }
+            let act: ThoughtAct = serde_json::from_value(normalized).map_err(|err| {
                 FailedWake::new(&prefix, format!("failed to decode expect act: {err}"))
                     .with_act(idx, Some(act_kind.to_owned()))
             })?;

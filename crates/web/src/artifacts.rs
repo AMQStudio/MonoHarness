@@ -254,6 +254,10 @@ pub struct SessionsMeta {
     pub extra: BTreeMap<String, Value>,
     /// place -> last activity epoch ms
     pub activity: BTreeMap<String, u64>,
+    /// place -> highest read Core event_id (`u64`) for unread / schedule alert detection
+    pub last_read_event_id: BTreeMap<String, u64>,
+    /// place -> true once the owner manually renamed the chat title
+    pub manual_titles: BTreeMap<String, bool>,
 }
 
 impl SessionsMeta {
@@ -294,12 +298,32 @@ impl SessionsMeta {
                     .collect()
             })
             .unwrap_or_default();
+        let last_read_event_id = v
+            .get("last_read_event_id")
+            .and_then(Value::as_object)
+            .map(|o| {
+                o.iter()
+                    .filter_map(|(k, val)| val.as_u64().map(|eid| (k.clone(), eid)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let manual_titles = v
+            .get("manual_titles")
+            .and_then(Value::as_object)
+            .map(|o| {
+                o.iter()
+                    .filter_map(|(k, val)| val.as_bool().map(|b| (k.clone(), b)))
+                    .collect()
+            })
+            .unwrap_or_default();
         Self {
             path: Some(path),
             titles,
             hidden,
             extra,
             activity,
+            last_read_event_id,
+            manual_titles,
         }
     }
 
@@ -312,14 +336,88 @@ impl SessionsMeta {
                 "hidden": self.hidden,
                 "extra": self.extra,
                 "activity": self.activity,
+                "last_read_event_id": self.last_read_event_id,
+                "manual_titles": self.manual_titles,
             }),
         );
     }
 
     pub fn rename(&mut self, place: &str, title: &str) {
         self.titles.insert(place.to_owned(), title.to_owned());
+        self.manual_titles.insert(place.to_owned(), true);
         if let Some(e) = self.extra.get_mut(place) {
             e["title"] = json!(title);
+            e["manual_title"] = json!(true);
+        }
+        self.save();
+    }
+
+    /// Updates a session title generated automatically (never overrides `manual_title`).
+    pub fn set_auto_title(&mut self, place: &str, title: &str) -> bool {
+        if self.is_manual_title(place) {
+            return false;
+        }
+        let clean = title.trim();
+        if clean.is_empty() {
+            return false;
+        }
+        self.titles.insert(place.to_owned(), clean.to_owned());
+        if let Some(e) = self.extra.get_mut(place) {
+            e["title"] = json!(clean);
+        }
+        self.save();
+        true
+    }
+
+    #[must_use]
+    pub fn is_manual_title(&self, place: &str) -> bool {
+        self.manual_titles.get(place).copied().unwrap_or(false)
+            || self
+                .extra
+                .get(place)
+                .and_then(|e| e.get("manual_title"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+    }
+
+    pub fn mark_untrusted(&mut self, place: &str, source: Option<&str>) {
+        let entry = self
+            .extra
+            .entry(place.to_owned())
+            .or_insert_with(|| json!({ "place": place }));
+        if let Some(obj) = entry.as_object_mut() {
+            obj.insert("untrusted".to_owned(), json!(true));
+            if let Some(src) = source.map(str::trim).filter(|s| !s.is_empty()) {
+                obj.insert("source".to_owned(), json!(src));
+            }
+        }
+        self.save();
+    }
+
+    #[must_use]
+    pub fn is_untrusted(&self, place: &str) -> bool {
+        self.extra
+            .get(place)
+            .and_then(|e| e.get("untrusted"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    #[must_use]
+    pub fn source_for(&self, place: &str) -> Option<&str> {
+        self.extra
+            .get(place)
+            .and_then(|e| e.get("source"))
+            .and_then(Value::as_str)
+    }
+
+    pub fn mark_forked(&mut self, place: &str, parent: &str) {
+        let entry = self
+            .extra
+            .entry(place.to_owned())
+            .or_insert_with(|| json!({ "place": place }));
+        if let Some(obj) = entry.as_object_mut() {
+            obj.insert("forked_from".to_owned(), json!(parent));
         }
         self.save();
     }
@@ -330,6 +428,19 @@ impl SessionsMeta {
             self.activity.insert(place.to_owned(), ts_ms);
             self.save();
         }
+    }
+
+    pub fn mark_read_event(&mut self, place: &str, event_id: u64) {
+        let prev = self.last_read_event_id.get(place).copied().unwrap_or(0);
+        if event_id > prev {
+            self.last_read_event_id.insert(place.to_owned(), event_id);
+            self.save();
+        }
+    }
+
+    #[must_use]
+    pub fn read_event_id(&self, place: &str) -> u64 {
+        self.last_read_event_id.get(place).copied().unwrap_or(0)
     }
 
     #[must_use]
@@ -378,7 +489,8 @@ impl SessionsMeta {
 }
 
 /// Derive a concise topic title from the user's first prompt, ignoring
-/// `[attachment:...]` and `[staged_workspace_file:...]` metadata lines.
+/// `[attachment:...]` and `[staged_workspace_file:...]` metadata lines, bracketed
+/// test/priority tags (e.g. `[NORMAL]`), and boilerplate imperative lead-ins.
 #[must_use]
 pub fn derive_session_title(raw_text: &str) -> Option<String> {
     let cleaned_lines: Vec<String> = raw_text
@@ -392,7 +504,9 @@ pub fn derive_session_title(raw_text: &str) -> Option<String> {
         .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|line| !line.is_empty())
         .collect();
-    let first = cleaned_lines.first()?.trim();
+    let first_raw = cleaned_lines.first()?.trim();
+    let topic = strip_title_noise(first_raw);
+    let first = if topic.is_empty() { first_raw } else { topic.as_str() };
     if first.is_empty() {
         return None;
     }
@@ -408,4 +522,60 @@ pub fn derive_session_title(raw_text: &str) -> Option<String> {
         .unwrap_or(prefix.as_str())
         .trim_end();
     Some(format!("{trimmed}…"))
+}
+
+fn strip_title_noise(input: &str) -> String {
+    let mut s = input.trim();
+    // Strip leading bracketed tags such as `[NORMAL]`, `[HIGH]`, `[TEST]`.
+    while let Some(after_open) = s.strip_prefix('[')
+        && let Some((tag, rest)) = after_open.split_once(']')
+    {
+        let tag_t = tag.trim();
+        let is_short_marker = !tag_t.is_empty()
+            && tag_t.len() <= 24
+            && tag_t
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ' '));
+        let rest_t = rest.trim_start_matches([':', '-', ' ']).trim();
+        if !is_short_marker || rest_t.is_empty() {
+            break;
+        }
+        s = rest_t;
+    }
+
+    const LEAD_INS: &[&str] = &[
+        "tolong jelaskan secara singkat ",
+        "tolong jelaskan singkat cara ",
+        "tolong jelaskan singkat tentang ",
+        "tolong jelaskan singkat ",
+        "jelaskan secara singkat ",
+        "jelaskan singkat cara ",
+        "jelaskan singkat tentang ",
+        "jelaskan singkat ",
+        "tolong buatkan ",
+        "please explain briefly ",
+        "can you please explain ",
+        "could you please explain ",
+        "please help me ",
+        "can you help me ",
+    ];
+    let lower = s.to_ascii_lowercase();
+    for prefix in LEAD_INS {
+        if lower.starts_with(prefix) && s.len() > prefix.len() {
+            let candidate = s[prefix.len()..].trim();
+            if candidate.split_whitespace().count() >= 2 {
+                s = candidate;
+                break;
+            }
+        }
+    }
+
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(ch) if ch.is_ascii_lowercase() => {
+            format!("{}{}", ch.to_ascii_uppercase(), chars.as_str())
+        }
+        Some(_) => s.to_owned(),
+        None => String::new(),
+    }
 }

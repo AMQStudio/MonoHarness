@@ -445,7 +445,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     chatRender.unmount();
   });
 
-  it("ChatCanvas user message action bar: copy message, share chat as Markdown (also in header menu), and inline edit re-sends with attachments", async () => {
+  it("ChatCanvas user message action bar: copy message, no duplicate share in standalone, and inline edit re-sends with attachments", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     const sendSpy = vi.fn().mockResolvedValue(undefined);
@@ -463,15 +463,13 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     fireEvent.click(screen.getByRole("button", { name: /Copy message/i }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("Describe"));
 
-    fireEvent.click(screen.getByRole("button", { name: /Copy \/ share chat/i }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("**You:**\nDescribe\n\n**")));
-    expect(writeText.mock.calls.at(-1)?.[0]).toContain("A red square.");
-    expect(writeText.mock.calls.at(-1)?.[0]).not.toContain("[attachment:");
-    await waitFor(() => expect(useStore.getState().toasts.some((x) => x.text === "Chat copied to clipboard")).toBe(true));
+    const userActions = screen.getByTestId("user-message-actions");
+    expect(within(userActions).queryByRole("button", { name: /share/i })).toBeNull();
+    expect(screen.queryByTestId("message-share-btn")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /^More actions/i }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: /Copy \/ share chat/i }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(3));
+    expect(screen.queryByRole("menuitem", { name: /share/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^More actions/i }));
 
     fireEvent.click(screen.getByRole("button", { name: /Edit message/i }));
     const box = await screen.findByTestId("user-edit-box");

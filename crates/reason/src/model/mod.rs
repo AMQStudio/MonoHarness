@@ -327,6 +327,12 @@ pub trait ModelProvider: Send + Sync {
     /// Provider adapter name (e.g. `"scripted"`, `"openai_compatible"`).
     fn provider_name(&self) -> &str;
 
+    /// Returns `true` for live HTTP/model adapters so optional non-essential background
+    /// helpers (such as the async chat titler) never consume finite scripted test replies.
+    fn is_live_remote(&self) -> bool {
+        false
+    }
+
     /// Executes a stateless model call under `request.timeout_ms`.
     fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure>;
 

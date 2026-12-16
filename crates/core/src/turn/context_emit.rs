@@ -792,7 +792,8 @@ fn maybe_disclose_concierge_caps(
 ) {
     for cap in catalog {
         if cap.active
-            && cap.descriptor.id.as_str().starts_with("system.")
+            && (cap.descriptor.id.as_str().starts_with("system.")
+                || cap.descriptor.id.as_str() == "skill.read")
             && !cap.descriptor.flags.gateway_internal
             && !dynamic_caps.iter().any(|c| c.id == cap.descriptor.id)
         {
@@ -915,7 +916,7 @@ pub(super) fn execute_memory_recall_act<S: Store>(
     };
 
     let max_cap = core.config().max_recalled_memories.max(1);
-    let mut query = RecallQuery::new(scope.clone());
+    let mut query = RecallQuery::current_only(scope.clone());
     query.query_event_id = if has_explicit { None } else { query_event_id };
     query.query_text = parsed.query;
     query.place_filter = parsed.place.clone();
@@ -1027,8 +1028,8 @@ fn run_context_door_and_emit<S: Store>(
         updated.insert(CapabilityId::new("artifact.read"));
         snap.disclosed_capabilities = updated;
     }
-    let blocked = match door_decision {
-        DoorDecision::Allow => false,
+    let blocked_reason = match door_decision {
+        DoorDecision::Allow => None,
         DoorDecision::Strip {
             mut removed_ids,
             rule,
@@ -1069,9 +1070,10 @@ fn run_context_door_and_emit<S: Store>(
                 }),
             );
             append_and_apply(core, dv)?;
-            false
+            None
         }
         DoorDecision::Hold { rule, reason } => {
+            let preserved = normalize_door_reason(&rule, &reason);
             let dv = EventRecord::derived_from(
                 cause,
                 EventKind::DoorVerdict,
@@ -1092,9 +1094,10 @@ fn run_context_door_and_emit<S: Store>(
                 }),
             );
             append_and_apply(core, dv)?;
-            true
+            Some(preserved)
         }
         DoorDecision::Refuse { rule, reason } => {
+            let preserved = normalize_door_reason(&rule, &reason);
             let dv = EventRecord::derived_from(
                 cause,
                 EventKind::DoorVerdict,
@@ -1115,11 +1118,11 @@ fn run_context_door_and_emit<S: Store>(
                 }),
             );
             append_and_apply(core, dv)?;
-            true
+            Some(preserved)
         }
     };
 
-    if blocked {
+    if let Some(reason) = blocked_reason {
         let withheld = EventRecord::derived_from(
             cause,
             EventKind::Withheld,
@@ -1136,7 +1139,7 @@ fn run_context_door_and_emit<S: Store>(
                 raw_confidence_0_20: 0,
                 calibrated_confidence: 0.0,
                 report_threshold: 0.0,
-                reason: "context_door_blocked".to_owned(),
+                reason,
             }),
         );
         append_and_apply(core, withheld)?;
@@ -1186,6 +1189,21 @@ fn run_context_door_and_emit<S: Store>(
         purpose: ModelPurpose::Reason,
         plan: plan.clone(),
     }])
+}
+
+fn normalize_door_reason(rule: &str, reason: &str) -> String {
+    let trimmed = reason.trim();
+    if trimmed == "budget_exhausted" {
+        return "daily_token_budget_exhausted".to_owned();
+    }
+    if !trimmed.is_empty() {
+        return trimmed.to_owned();
+    }
+    let rule_trimmed = rule.trim();
+    if !rule_trimmed.is_empty() {
+        return rule_trimmed.to_owned();
+    }
+    "context_door_blocked".to_owned()
 }
 
 pub(super) fn append_and_apply<S: Store>(
@@ -2805,6 +2823,7 @@ mod tests {
             byte_len: 10,
             expires_at_ms: Time::from_millis(9_999_999),
             embed_model_ver: "test".to_owned(),
+            filename: None,
         });
         maybe_disclose_attachment_caps(&catalog, &with_pdf, &mut caps);
         let ids: Vec<&str> = caps.iter().map(|c| c.id.as_str()).collect();
@@ -2843,6 +2862,7 @@ mod tests {
                 byte_len: 1024,
                 expires_at_ms: Time::from_millis(99_999),
                 embed_model_ver: "test".to_owned(),
+                filename: None,
             }],
             None,
         );

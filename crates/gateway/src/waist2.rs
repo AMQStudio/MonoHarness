@@ -1250,7 +1250,8 @@ impl BodyRouter {
             if let Some(visual) = declared_visual_meta
                 && (visual.icon_svg.is_some()
                     || visual.assistant_scope != crate::plugins::AssistantScope::AllAssistants
-                    || !visual.config_schema.is_empty())
+                    || !visual.config_schema.is_empty()
+                    || !visual.capability_meta.is_empty())
             {
                 st.body_visual_metadata.insert(body_id.clone(), visual);
             } else {
@@ -2314,6 +2315,73 @@ impl BodyRouter {
         self.dispatch_action_for_soul(action, None).await;
     }
 
+    async fn auto_resolve_send_media_paths(&self, action: &mut Action, soul_id: Option<&str>) {
+        let Ok(mut payload_val) = serde_json::from_slice::<Value>(action.payload.as_bytes()) else {
+            return;
+        };
+        let Some(items) = payload_val
+            .get_mut("attachments")
+            .and_then(Value::as_array_mut)
+        else {
+            return;
+        };
+        let mut changed = false;
+        for item in items.iter_mut() {
+            let Some(obj) = item.as_object_mut() else {
+                continue;
+            };
+            let has_blob = obj
+                .get("blob_ref")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+            let has_content = obj
+                .get("content")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+            let Some(raw_path) = obj
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+            else {
+                continue;
+            };
+            if has_blob || has_content {
+                continue;
+            }
+            if let Ok(Some(receipt)) = self
+                .invoke_capability(
+                    "workspace.export_blob",
+                    serde_json::json!({ "path": raw_path }),
+                    action.audience.clone(),
+                    soul_id,
+                )
+                .await
+                && receipt.outcome == ReceiptOutcome::Done
+                && let Some(detail) = receipt.detail.as_deref()
+                && let Ok(exported) = serde_json::from_str::<Value>(detail)
+                && let Some(blob_ref) = exported.get("blob_ref").and_then(Value::as_str)
+            {
+                obj.insert("blob_ref".to_owned(), Value::String(blob_ref.to_owned()));
+                if !obj.contains_key("filename")
+                    && let Some(fname) = exported.get("filename").and_then(Value::as_str)
+                {
+                    obj.insert("filename".to_owned(), Value::String(fname.to_owned()));
+                }
+                if !obj.contains_key("mime_type")
+                    && let Some(mime) = exported.get("mime").and_then(Value::as_str)
+                {
+                    obj.insert("mime_type".to_owned(), Value::String(mime.to_owned()));
+                }
+                changed = true;
+            }
+        }
+        if changed && let Ok(bytes) = serde_json::to_vec(&payload_val) {
+            action.payload = monoharness_protocol::OpaquePayload::from_bytes(bytes);
+        }
+    }
+
     pub async fn dispatch_action_for_soul(&self, action: Action, soul_id: Option<&str>) {
         let primary_place = action.places.first().cloned();
         let mut effective_places = action.places.clone();
@@ -2488,7 +2556,12 @@ impl BodyRouter {
             return;
         };
 
+        let mut action = action;
         let body_id = conn.body_id().clone();
+        if action.capability_id.as_str() == "chat.send_media" && body_id.as_str() != "builtin-web" {
+            self.auto_resolve_send_media_paths(&mut action, soul_id)
+                .await;
+        }
         let cap_limit_ms = conn
             .capabilities()
             .iter()

@@ -13,7 +13,8 @@ use monoharness_protocol::{
     ModalitySlot, Percept, TaggedEmbedding, Time,
 };
 use monoharness_reason::{
-    EMBEDDING_GEMMA_2_CTX_TOKENS, EmbedError, EmbedInput, Embedder, EmbeddingGemma2Backend,
+    EMBEDDING_GEMMA_2_CTX_TOKENS, EMBEDDING_GEMMA_2_VER, EmbedError, EmbedInput, Embedder,
+    EmbeddingGemma2Backend,
     EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder, NoneEmbedder, OpenAiEmbedConfig,
     OpenAiEmbedder, ProviderSecrets, TaskPrefix, default_mime_for_modality,
 };
@@ -60,6 +61,15 @@ impl Drop for EmbedderSlot {
     }
 }
 
+fn effective_gemma2_model_ver(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "hash-blake3-v1" {
+        EMBEDDING_GEMMA_2_VER.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 /// Builds the configured pre-queue [`Embedder`] from [`GatewayConfig`] and [`ProviderSecrets`].
 pub fn build_embedder_from_config(
     config: &GatewayConfig,
@@ -82,7 +92,7 @@ pub fn build_embedder_from_config(
                         .to_owned(),
                 })?;
             let cfg = EmbeddingGemma2Config {
-                embed_model_ver: e.model_ver.clone(),
+                embed_model_ver: effective_gemma2_model_ver(&e.model_ver),
                 dim_d: e.dim_d,
                 max_context_tokens: EMBEDDING_GEMMA_2_CTX_TOKENS,
                 backend: EmbeddingGemma2Backend::SidecarHttp {
@@ -98,7 +108,7 @@ pub fn build_embedder_from_config(
                 detail: "embeddinggemma2_stdio requires embed.program".to_owned(),
             })?;
             let cfg = EmbeddingGemma2Config {
-                embed_model_ver: e.model_ver.clone(),
+                embed_model_ver: effective_gemma2_model_ver(&e.model_ver),
                 dim_d: e.dim_d,
                 max_context_tokens: EMBEDDING_GEMMA_2_CTX_TOKENS,
                 backend: EmbeddingGemma2Backend::SidecarStdio {
@@ -124,7 +134,7 @@ pub fn build_embedder_from_config(
                 .clone()
                 .unwrap_or_else(|| e.model_ver.clone());
             let cfg = EmbeddingGemma2Config {
-                embed_model_ver: e.model_ver.clone(),
+                embed_model_ver: effective_gemma2_model_ver(&e.model_ver),
                 dim_d: e.dim_d,
                 max_context_tokens: EMBEDDING_GEMMA_2_CTX_TOKENS,
                 backend: EmbeddingGemma2Backend::RemoteOpenAi {

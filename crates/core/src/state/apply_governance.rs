@@ -133,6 +133,7 @@ impl CoreState {
             });
             for place in &tainted_places {
                 self.recent_tool_fingerprints.remove(place);
+                self.recent_tool_errors.remove(place);
             }
             self.episode_book.forget(target_event_ids, target_actor_ids);
             self.episode_book

@@ -1369,12 +1369,21 @@ mod tests {
         live_only.model.daily_token_budget = 250_000;
         live_only.valve.mode = "partial".to_owned();
         live_only.valve.quiet_hours = true;
+        live_only.valve.quiet_hours_start = Some("22:00".to_owned());
+        live_only.valve.quiet_hours_end = Some("06:00".to_owned());
+        assert_eq!(live_only.valve.quiet_start_hour(), Some(22));
+        assert_eq!(live_only.valve.quiet_end_hour(), Some(6));
         assert!(restart_required_keys(&old, &live_only).is_empty());
+        for key in ["valve.quiet_hours_start", "valve.quiet_hours_end"] {
+            let desc = find_setting(key).unwrap_or_else(|| panic!("missing '{key}'"));
+            assert_eq!(desc.apply_mode, ApplyMode::Live);
+            assert!(!desc.security_sensitive);
+        }
 
         let mut restart_cfg = old.clone();
         restart_cfg.soul.seed = 42;
         restart_cfg.runtime.action_timeout_ms = 45_000;
-        restart_cfg.embed.backend = EmbedBackendKind::Hash;
+        restart_cfg.embed.backend = EmbedBackendKind::None;
         restart_cfg.identity.link_challenge_ttl_s = 300;
         assert_eq!(
             restart_required_keys(&old, &restart_cfg),

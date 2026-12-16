@@ -657,6 +657,7 @@ async fn gateway_waist2_strips_inline_media_and_handles_oob_blob_put_get() {
         byte_len: big_media.len() as u64,
         expires_at_ms: Time::from_millis(2_000_000),
         embed_model_ver: "egemma2-256".to_owned(),
+        filename: None,
     });
     let emit_oob = Waist2Request::new(
         Some(monoharness_protocol::RpcId::Int(12)),

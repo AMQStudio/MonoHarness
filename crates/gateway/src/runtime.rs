@@ -359,6 +359,17 @@ pub(crate) enum ControlCommand {
         soul_id: String,
         reply: oneshot::Sender<Result<Vec<PromiseListItem>, GatewayError>>,
     },
+    ListLearnedSkillsForSoul {
+        soul_id: String,
+        reply: oneshot::Sender<Result<Vec<crate::skills::LearnedSkillSummary>, GatewayError>>,
+    },
+    SeedSessionMessages {
+        soul_id: String,
+        place: String,
+        owner_actor: ActorId,
+        items: Vec<SeedSessionMessage>,
+        reply: oneshot::Sender<Result<usize, GatewayError>>,
+    },
     MemoryInventory {
         actors: Option<Vec<ActorId>>,
         reply: oneshot::Sender<Result<u64, GatewayError>>,
@@ -389,6 +400,16 @@ pub(crate) enum ControlCommand {
     Shutdown {
         reply: oneshot::Sender<()>,
     },
+}
+
+/// One historical message seeded into a forked or imported session without waking the model.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SeedSessionMessage {
+    pub role: String,
+    pub text: String,
+    pub timestamp_ms: u64,
+    pub untrusted: bool,
+    pub source: Option<String>,
 }
 
 /// Statistics asserting single-owner non-concurrent execution of `Core::step`.
@@ -727,6 +748,54 @@ impl GatewayHandle {
                 rx.await.map_err(|_| GatewayError::OwnerExited)?
             }
         }
+    }
+
+    /// Lists learned procedures & contrastive lessons in `SkillBook` for `soul_id`.
+    pub async fn learned_skills_list_for_soul(
+        &self,
+        soul_id: Option<&str>,
+    ) -> Result<Vec<crate::skills::LearnedSkillSummary>, GatewayError> {
+        let sid = soul_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(crate::souls::DEFAULT_SOUL_ID)
+            .to_owned();
+        let (tx, rx) = oneshot::channel();
+        self.control_tx
+            .send(ControlCommand::ListLearnedSkillsForSoul {
+                soul_id: sid,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| GatewayError::OwnerExited)?;
+        rx.await.map_err(|_| GatewayError::OwnerExited)?
+    }
+
+    /// Appends historical fork/import messages into `place` without triggering a live wake.
+    pub async fn seed_session_messages(
+        &self,
+        soul_id: Option<&str>,
+        place: &str,
+        owner_actor: ActorId,
+        items: Vec<SeedSessionMessage>,
+    ) -> Result<usize, GatewayError> {
+        let sid = soul_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(crate::souls::DEFAULT_SOUL_ID)
+            .to_owned();
+        let (tx, rx) = oneshot::channel();
+        self.control_tx
+            .send(ControlCommand::SeedSessionMessages {
+                soul_id: sid,
+                place: place.to_owned(),
+                owner_actor,
+                items,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| GatewayError::OwnerExited)?;
+        rx.await.map_err(|_| GatewayError::OwnerExited)?
     }
 
     /// Reads recorded events for `soul_id` (`None` or default => default soul).
@@ -2704,6 +2773,22 @@ pub fn apply_soul_config_overlay(
         if let Some(b) = v_obj.get("quiet_hours").and_then(|v| v.as_bool()) {
             cfg.valve.quiet_hours = b;
         }
+        if let Some(s) = v_obj.get("quiet_hours_start").and_then(|v| v.as_str()) {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                cfg.valve.quiet_hours_start = None;
+            } else if crate::config::parse_quiet_hour_str(trimmed).is_ok() {
+                cfg.valve.quiet_hours_start = Some(trimmed.to_owned());
+            }
+        }
+        if let Some(s) = v_obj.get("quiet_hours_end").and_then(|v| v.as_str()) {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                cfg.valve.quiet_hours_end = None;
+            } else if crate::config::parse_quiet_hour_str(trimmed).is_ok() {
+                cfg.valve.quiet_hours_end = Some(trimmed.to_owned());
+            }
+        }
         if let Some(b) = v_obj.get("proactive_cap").and_then(|v| v.as_bool()) {
             cfg.valve.proactive_cap = b;
         }
@@ -3068,9 +3153,11 @@ async fn ensure_soul_bundle<S: Store>(
     args.model_exec.set_soul_render_config(target, &eff_cfg);
     {
         let mut guard = args.soul_budgets.lock_unpoisoned("soul budgets lock");
-        let tracker = guard
-            .entry(target.to_owned())
-            .or_insert_with(|| DailyBudgetTracker::new(args.now, eff_cfg.model.daily_token_budget));
+        let tracker = guard.entry(target.to_owned()).or_insert_with(|| {
+            let t = DailyBudgetTracker::new(args.now, eff_cfg.model.daily_token_budget);
+            seed_budget_from_events(&t, &existing_events, args.now);
+            t
+        });
         tracker.set_limit(eff_cfg.model.daily_token_budget);
     }
     let soul_language = eff_cfg.soul.language.clone();
@@ -3093,6 +3180,7 @@ fn process_envelope<S: Store, D: DoorController>(
     >,
     last_fired_due: &mut Option<Time>,
 ) {
+    drain_pending_usage(bundles, ctx);
     let coord = coords.entry(target_id.to_owned()).or_default();
     match bundles.get_mut(target_id) {
         Some(SoulBundle::Default(core)) => {
@@ -3470,6 +3558,22 @@ async fn handle_control_routed<S: Store, D: DoorController>(
             let _ = reply.send(res);
             false
         }
+        ControlCommand::ListLearnedSkillsForSoul { soul_id, reply } => {
+            let res = list_learned_skills_for_soul_inner(bundles, &soul_id);
+            let _ = reply.send(res);
+            false
+        }
+        ControlCommand::SeedSessionMessages {
+            soul_id,
+            place,
+            owner_actor,
+            items,
+            reply,
+        } => {
+            let res = seed_session_messages_inner(bundles, &soul_id, &place, &owner_actor, &items);
+            let _ = reply.send(res);
+            false
+        }
         ControlCommand::ReloadValve { config, reply } => {
             let mut applied = ctx.doors.reload_valve(&config);
             ctx.soul_language = config.soul.language.clone();
@@ -3509,6 +3613,7 @@ async fn handle_control_routed<S: Store, D: DoorController>(
         }
         ControlCommand::Shutdown { reply } => {
             drain_pending_usage(bundles, ctx);
+            checkpoint_all_bundle_wals(bundles);
             shutdown_all_soul_supervisors(&ctx.soul_supervisors).await;
             let _ = reply.send(());
             true
@@ -3829,6 +3934,123 @@ fn read_events_for_soul_inner<S: Store, D: DoorController>(
         .map_err(GatewayError::from)
 }
 
+fn seed_session_messages_on_core<S: Store>(
+    core: &mut Core<S>,
+    soul_id: &str,
+    place: &str,
+    owner_actor: &ActorId,
+    items: &[SeedSessionMessage],
+) -> Result<usize, GatewayError> {
+    let audience = monoharness_protocol::Audience::new([owner_actor.clone(), ActorId::new(soul_id)]);
+    let place_id = PlaceId::new(place);
+    let mut written = 0usize;
+    for (idx, item) in items.iter().enumerate() {
+        let text = item.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let ts = Time::from_millis(item.timestamp_ms);
+        let taint = if item.untrusted {
+            Taint::Untrusted
+        } else {
+            Taint::Trusted
+        };
+        let is_assistant = item.role.eq_ignore_ascii_case("assistant")
+            || item.role.eq_ignore_ascii_case("model")
+            || item.role.eq_ignore_ascii_case("bot");
+        let rec = if is_assistant {
+            let act_id = monoharness_protocol::ActionId::new(format!(
+                "seed-{idx}-{}",
+                item.timestamp_ms
+            ));
+            let origin_actor = if item.untrusted {
+                ActorId::new(format!(
+                    "import:{}",
+                    item.source.as_deref().unwrap_or("external")
+                ))
+            } else {
+                ActorId::new(soul_id)
+            };
+            EventRecord::new_root(
+                EventKind::Action,
+                ts,
+                ActorId::new("soul"),
+                place_id.clone(),
+                audience.clone(),
+                monoharness_protocol::OriginActor::new(origin_actor),
+                taint,
+                monoharness_core::NumericFeatures::default(),
+                monoharness_protocol::OpaquePayload(text.as_bytes().to_vec()),
+                Vec::new(),
+                Some(monoharness_core::EventDetail::Action {
+                    action_id: act_id,
+                    capability_id: monoharness_protocol::CapabilityId::new("chat.speak"),
+                    h_act: None,
+                    correlation_id: None,
+                }),
+            )
+        } else {
+            let origin_actor = if item.untrusted {
+                ActorId::new(format!(
+                    "import:{}",
+                    item.source.as_deref().unwrap_or("external")
+                ))
+            } else {
+                owner_actor.clone()
+            };
+            EventRecord::new_root(
+                EventKind::Percept,
+                ts,
+                owner_actor.clone(),
+                place_id.clone(),
+                audience.clone(),
+                monoharness_protocol::OriginActor::new(origin_actor),
+                taint,
+                monoharness_core::NumericFeatures::default(),
+                monoharness_protocol::OpaquePayload(text.as_bytes().to_vec()),
+                Vec::new(),
+                None,
+            )
+        };
+        core.append_seeded_event(rec)?;
+        written += 1;
+    }
+    Ok(written)
+}
+
+fn seed_session_messages_inner<S: Store>(
+    bundles: &mut std::collections::BTreeMap<String, SoulBundle<S>>,
+    soul_id: &str,
+    place: &str,
+    owner_actor: &ActorId,
+    items: &[SeedSessionMessage],
+) -> Result<usize, GatewayError> {
+    match bundles.get_mut(soul_id) {
+        Some(SoulBundle::Default(c)) => {
+            seed_session_messages_on_core(c, soul_id, place, owner_actor, items)
+        }
+        Some(SoulBundle::Extra(c, _, _)) => {
+            seed_session_messages_on_core(c, soul_id, place, owner_actor, items)
+        }
+        None => Err(GatewayError::Core(format!("unknown soul '{soul_id}'"))),
+    }
+}
+
+fn list_learned_skills_for_soul_inner<S: Store>(
+    bundles: &std::collections::BTreeMap<String, SoulBundle<S>>,
+    soul_id: &str,
+) -> Result<Vec<crate::skills::LearnedSkillSummary>, GatewayError> {
+    match bundles.get(soul_id) {
+        Some(SoulBundle::Default(c)) => {
+            Ok(crate::skills::collect_learned_skills(&c.state().skill_book))
+        }
+        Some(SoulBundle::Extra(c, _, _)) => {
+            Ok(crate::skills::collect_learned_skills(&c.state().skill_book))
+        }
+        None => Ok(Vec::new()),
+    }
+}
+
 fn list_promises_for_soul_inner<S: Store, D: DoorController>(
     bundles: &std::collections::BTreeMap<String, SoulBundle<S>>,
     ctx: &OwnerTaskContext<D>,
@@ -4024,6 +4246,23 @@ fn handle_control_command<S: Store, D: DoorController>(
             let now_ms = ctx.clock.now().as_millis();
             let items = promise_list_items(&core.state().expectation_book, now_ms);
             let _ = reply.send(Ok(items));
+            false
+        }
+        ControlCommand::ListLearnedSkillsForSoul { soul_id: _, reply } => {
+            let items = crate::skills::collect_learned_skills(&core.state().skill_book);
+            let _ = reply.send(Ok(items));
+            false
+        }
+        ControlCommand::SeedSessionMessages {
+            soul_id,
+            place,
+            owner_actor,
+            items,
+            reply,
+        } => {
+            let res =
+                seed_session_messages_on_core(core, &soul_id, &place, &owner_actor, &items);
+            let _ = reply.send(res);
             false
         }
         ControlCommand::ReloadValve { config, reply } => {
@@ -4633,6 +4872,21 @@ fn drain_pending_usage<S: Store, D: DoorController>(
 ) {
     while let Ok(usage) = ctx.usage_rx.try_recv() {
         persist_usage_to_bundles(bundles, ctx, usage);
+    }
+}
+
+fn checkpoint_all_bundle_wals<S: Store>(
+    bundles: &mut std::collections::BTreeMap<String, SoulBundle<S>>,
+) {
+    for bundle in bundles.values_mut() {
+        match bundle {
+            SoulBundle::Default(core) => {
+                let _ = core.store_mut().checkpoint_wal();
+            }
+            SoulBundle::Extra(core, _, _) => {
+                let _ = core.store_mut().checkpoint_wal();
+            }
+        }
     }
 }
 

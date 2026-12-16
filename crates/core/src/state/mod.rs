@@ -83,6 +83,15 @@ pub struct ToolCallFingerprint {
     pub args_hash: [u8; 32],
 }
 
+/// Repeated identical `(capability_id, target, reason_code)` failure counter for error doom-loop braking.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolErrorStreak {
+    pub capability_id: CapabilityId,
+    pub target: String,
+    pub reason_code: String,
+    pub count: u32,
+}
+
 /// Tracked in-flight action awaiting a terminal receipt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InFlightAction {
@@ -215,6 +224,9 @@ pub struct CoreState {
     /// Per-place bounded ring (cap 16) of recent non-communicative tool call fingerprints.
     #[serde(default)]
     pub recent_tool_fingerprints: BTreeMap<PlaceId, Vec<ToolCallFingerprint>>,
+    /// Per-place bounded list of consecutive identical tool errors (`>= 3` trips doom loop).
+    #[serde(skip)]
+    pub recent_tool_errors: BTreeMap<PlaceId, Vec<ToolErrorStreak>>,
 }
 
 impl Default for CoreState {
@@ -298,6 +310,7 @@ impl CoreState {
             working_memory: WorkingMemoryState::default(),
             receipt_artifacts: BTreeMap::new(),
             recent_tool_fingerprints: BTreeMap::new(),
+            recent_tool_errors: BTreeMap::new(),
         }
     }
 
@@ -478,6 +491,78 @@ impl CoreState {
         if ring.len() > MAX_RECENT_TOOL_FINGERPRINTS {
             let drain = ring.len() - MAX_RECENT_TOOL_FINGERPRINTS;
             ring.drain(0..drain);
+        }
+    }
+
+    /// Clears recorded identical-call fingerprints for `capability_id` in `place`
+    /// (used for `workspace.bg_status` polling while a job is still `running: true`).
+    pub(crate) fn clear_tool_fingerprints_for_cap(
+        &mut self,
+        place: &PlaceId,
+        capability_id: &CapabilityId,
+    ) {
+        if let Some(ring) = self.recent_tool_fingerprints.get_mut(place) {
+            ring.retain(|fp| fp.capability_id != *capability_id);
+        }
+    }
+
+    /// Returns the repeated `reason_code` if `(capability_id, target)` failed/refused `>= 3`
+    /// times consecutively with the same error code (OpenCode-style `ERR_EDIT_FAILED` doom-loop guard).
+    #[must_use]
+    pub(crate) fn would_trip_error_doom_loop(
+        &self,
+        place: &PlaceId,
+        capability_id: &CapabilityId,
+        target: &str,
+    ) -> Option<&str> {
+        self.recent_tool_errors.get(place).and_then(|entries| {
+            entries
+                .iter()
+                .find(|e| e.capability_id == *capability_id && e.target == target && e.count >= 3)
+                .map(|e| e.reason_code.as_str())
+        })
+    }
+
+    /// Updates error streak on tool receipt; `reason_code = Some(...)` increments or resets on code change,
+    /// while `None` (Done) clears streaks for `(capability_id, target)`.
+    pub(crate) fn record_tool_receipt_outcome(
+        &mut self,
+        place: &PlaceId,
+        capability_id: &CapabilityId,
+        target: &str,
+        error_code: Option<&str>,
+    ) {
+        let Some(code) = error_code.map(str::trim).filter(|c| !c.is_empty()) else {
+            if let Some(entries) = self.recent_tool_errors.get_mut(place) {
+                entries.retain(|e| !(e.capability_id == *capability_id && e.target == target));
+            }
+            return;
+        };
+        if code == "tool_loop_brake" {
+            return;
+        }
+        let entries = self.recent_tool_errors.entry(place.clone()).or_default();
+        if let Some(existing) = entries
+            .iter_mut()
+            .find(|e| e.capability_id == *capability_id && e.target == target)
+        {
+            if existing.reason_code == code {
+                existing.count = existing.count.saturating_add(1);
+            } else {
+                existing.reason_code = code.to_owned();
+                existing.count = 1;
+            }
+        } else {
+            entries.push(ToolErrorStreak {
+                capability_id: capability_id.clone(),
+                target: target.to_owned(),
+                reason_code: code.to_owned(),
+                count: 1,
+            });
+            if entries.len() > MAX_RECENT_TOOL_FINGERPRINTS {
+                let drain = entries.len() - MAX_RECENT_TOOL_FINGERPRINTS;
+                entries.drain(0..drain);
+            }
         }
     }
 

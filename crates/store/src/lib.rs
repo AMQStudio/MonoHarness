@@ -596,4 +596,8 @@ impl Store for SegmentedStore {
         log::delete_hot_vectors_for_event(conn, event_id)?;
         Ok(())
     }
+
+    fn checkpoint_wal(&mut self) -> Result<(), StoreError> {
+        SegmentedStore::checkpoint_wal(self)
+    }
 }

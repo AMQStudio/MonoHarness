@@ -1,7 +1,8 @@
-import { AnimatePresence, LayoutGroup, motion } from "motion/react";
-import { Check, CheckCircle2, ChevronDown, ChevronRight, Copy, Eye, EyeOff, Loader2, Lock, Plus, Settings as SettingsIcon, Trash2, X, XCircle } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
+import { ArrowLeft, Check, CheckCircle2, ChevronDown, ChevronRight, Copy, Eye, EyeOff, Loader2, Lock, Plus, Settings as SettingsIcon, Trash2, X, XCircle } from "lucide-react";
 import QRCode from "qrcode";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { DICTS } from "../i18n";
 import { BOT_SETTINGS_TABS, CONTRIBUTION_SURFACES, GLOBAL_SETTINGS_TABS, useStore, type DeploymentMode, type SettingsTab } from "../store";
 import { LightbulbGuide } from "./settings/Lightbulb";
@@ -15,7 +16,6 @@ import { ProviderLogo, formatModelName, formatProviderName } from "./ProviderBra
 import { TimezonePicker } from "./TimezonePicker";
 import type { LocaleSetting, MarketplaceEntry, PluginConfigField, PluginInfo, SettingDescriptor, ThemeSetting } from "../api/types";
 import { contributionVisibilityKey } from "../api/types";
-import { Modal } from "./Modal";
 import { APPROVAL_PRESETS, detectPreset, valveValue, type ApprovalPreset } from "./approvalMode";
 import { useConfig } from "./useConfig";
 import { useMonoApi } from "./MonoClientProvider";
@@ -99,14 +99,17 @@ export function ScopedSettings({
   const soulId = scope !== "global" ? scope : undefined;
   const scopedSoul = souls.find((s) => s.id === soulId);
   const close = () => setSettings(false);
+  const titleId = useId();
   const api = useMonoApi();
   const [schemaRows, setSchemaRows] = useState<SettingDescriptor[]>([]);
   useEffect(() => {
     if (!open) return;
     let alive = true;
     void api.getConfigSchema().then((s) => { if (alive) setSchemaRows(s.settings); }).catch(() => undefined);
-    return () => { alive = false; };
-  }, [api, open]);
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setSettings(false); };
+    window.addEventListener("keydown", onKey);
+    return () => { alive = false; window.removeEventListener("keydown", onKey); };
+  }, [api, open, setSettings]);
   const sectionTabs: Record<string, SettingsTab> = { appearance: "appearance", soul: "soul", embeddings: "soul", model: "model", valve: "valve", rbac: "rbac", providers: "providers", plugins: "plugins", runtime: "runtime", identity: "runtime" };
   const searchMatches = useMemo(() => {
     const q = settingsQuery.trim();
@@ -119,128 +122,173 @@ export function ScopedSettings({
       .slice(0, 8);
   }, [settingsQuery, schemaRows, tabs]);
 
-  return (
-    <Modal open={open} onClose={close} title={t.settings} wide className="h-[min(82vh,720px)]">
-      <div className="px-[21px] pt-[13px]">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-sm font-medium text-fg2">{t.scopeLabel}</span>
-          <div className="flex flex-wrap gap-1 rounded-full border border-border bg-surface2 p-1" role="tablist" aria-label={t.scopeLabel}>
-            <ScopePill active={scope === "global"} label={t.scopeGlobal} onClick={() => setSettings(true, "global", "appearance")} />
-            {souls.map((s) => (
-              <ScopePill key={s.id} active={scope === s.id} label={s.name} onClick={() => setSettings(true, s.id, "soul")} />
-            ))}
-          </div>
-          {headerSlot}
+  const tabGroups = useMemo(() => {
+    const defs: Array<{ label: string; ids: SettingsTab[] }> = [
+      { label: t.settingsGroupGeneral, ids: ["appearance", "soul"] },
+      { label: t.settingsGroupAi, ids: ["model", "providers", "valve", "rbac"] },
+      { label: t.settingsGroupPlugins, ids: ["plugins"] },
+      { label: t.settingsGroupSystem, ids: ["runtime"] },
+    ];
+    return defs
+      .map((g) => ({ label: g.label, items: tabs.filter((x) => g.ids.includes(x.id)) }))
+      .filter((g) => g.items.length > 0);
+  }, [tabs, t.settingsGroupGeneral, t.settingsGroupAi, t.settingsGroupPlugins, t.settingsGroupSystem]);
+
+  if (!open || typeof document === "undefined") return null;
+
+  return createPortal(
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      data-testid="fullpage-settings"
+      className="fixed inset-0 z-50 flex flex-col bg-canvas text-fg md:flex-row"
+    >
+      <aside className="flex w-full shrink-0 flex-col border-b border-border bg-surface/60 md:w-64 md:border-b-0 md:border-r">
+        <div className="flex items-center justify-between gap-2 border-b border-border/60 px-4 py-3">
+          <Button type="button" variant="ghost" size="sm" onClick={close} className="-ml-2">
+            <ArrowLeft className="size-4" aria-hidden="true" />
+            <span>{t.backToApp}</span>
+          </Button>
+          <h2 id={titleId} className="text-sm font-semibold text-fg">{t.settings}</h2>
         </div>
-        <div className="mt-3">
+
+        <div className="space-y-3 px-4 py-3">
           <Input
             value={settingsQuery}
             onChange={(e) => setSettingsQuery(e.target.value)}
             placeholder={t.settingsSearch}
             aria-label={t.settingsSearch}
             data-testid="settings-search"
+            className="h-8 text-xs"
           />
-        </div>
-
-        <LayoutGroup id="settings-tabs">
-          <div className="relative mt-4 border-b border-border">
-            <div className="no-scrollbar flex gap-1 overflow-x-auto" role="tablist" aria-label={t.settings}>
-            {tabs.map((x) => (
-              <button
-                key={x.id}
-                type="button"
-                role="tab"
-                aria-selected={renderedTab === x.id}
-                onClick={() => setSettings(true, scope, x.id)}
-                className={cn("relative shrink-0 px-2.5 py-2 text-[13px] font-medium transition-colors", renderedTab === x.id ? "text-fg" : "text-mutedfg hover:text-fg")}
-              >
-                {renderedTab === x.id ? (
-                  <motion.span
-                    layoutId="settings-tab-indicator"
-                    transition={{ type: "spring", stiffness: 420, damping: 32 }}
-                    className="absolute inset-x-2 bottom-0 h-0.5 rounded-full bg-accent"
-                    aria-hidden="true"
-                  />
-                ) : null}
-                {getTabLabel(x)}
-              </button>
-            ))}
-            </div>
-            <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-surface to-transparent" />
-          </div>
-        </LayoutGroup>
-      </div>
-
-      {settingsQuery.trim() ? (
-        <div className="px-[21px] pt-3" data-testid="settings-search-results">
-          {searchMatches.length === 0 ? (
-            <p className="text-sm text-mutedfg">{t.noResults}</p>
-          ) : (
-            <div className="space-y-1">
-              {searchMatches.map(({ d, tab }) => (
-                <button
-                  key={d.key}
-                  type="button"
-                  onClick={() => { setSettingsQuery(d.label); setSettings(true, scope, tab); }}
-                  className="flex w-full items-center gap-2 rounded-lg border border-border bg-surface2/40 px-3 py-2 text-left hover:bg-surface2"
-                >
-                  <span className="min-w-0 flex-1 truncate text-sm text-fg">{d.label}</span>
-                  <span className="shrink-0 rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] text-mutedfg">
-                    {(() => {
-                      const def = ALL_TABS.find((x) => x.id === tab) ?? ALL_TABS[0];
-                      return getTabLabel(def);
-                    })()}
-                  </span>
-                </button>
+          <div>
+            <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-mutedfg">{t.scopeLabel}</p>
+            <div className="flex flex-wrap gap-1 rounded-xl border border-border bg-surface2 p-1" role="tablist" aria-label={t.scopeLabel}>
+              <ScopePill active={scope === "global"} label={t.scopeGlobal} onClick={() => setSettings(true, "global", "appearance")} />
+              {souls.map((s) => (
+                <ScopePill key={s.id} active={scope === s.id} label={s.name} onClick={() => setSettings(true, s.id, "soul")} />
               ))}
             </div>
-          )}
+          </div>
+          {headerSlot}
         </div>
-      ) : null}
 
-      <div className="px-[21px] py-[21px]">
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.div key={renderedTab} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.18 }}>
-        {activeTabDef ? <LightbulbGuide text={getTabGuide(activeTabDef)} /> : null}
-        {renderedTab === "appearance" ? (
-          <>
-            <AppearanceTab />
-            <GlobalSchemaExtra sections={["appearance"]} excludeKeys={["appearance.theme"]} />
-          </>
-        ) : null}
-        {renderedTab === "soul" ? <SoulTab soulId={soulId} soulName={scopedSoul?.name} /> : null}
-        {renderedTab === "model" ? (
-          <>
-            <ModelTab soulId={soulId} />
-            <ModelSchemaExtra soulId={soulId} />
-          </>
-        ) : null}
-        {renderedTab === "valve" ? (
-          <>
-            <ValveTab soulId={soulId} isManagedMode={isManagedMode} />
-            <ValveSchemaExtra soulId={soulId} />
-          </>
-        ) : null}
-        {renderedTab === "rbac" ? <RbacMatrix /> : null}
-        {renderedTab === "providers" ? <ProvidersTab /> : null}
-        {renderedTab === "plugins" ? (
-          <PluginsTab
-            soulId={soulId}
-            isManagedMode={isManagedMode}
-            onSaved={() => toast("ok", t.saved)}
-            onError={(m) => toast("err", m)}
-          />
-        ) : null}
-        {renderedTab === "runtime" ? (
-          <>
-            <RuntimeHub />
-            <GlobalSchemaExtra sections={["runtime", "identity"]} />
-          </>
-        ) : null}
-          </motion.div>
-        </AnimatePresence>
+        <nav className="thin-scroll flex-1 overflow-x-auto md:overflow-y-auto px-3 pb-3">
+          <div
+            className="no-scrollbar flex flex-row gap-1 overflow-x-auto md:flex-col md:gap-4 md:overflow-visible"
+            role="tablist"
+            aria-label={t.settings}
+          >
+            {tabGroups.map((group) => (
+              <div key={group.label} className="flex shrink-0 flex-row items-center gap-1 md:flex-col md:items-stretch md:gap-0.5">
+                <p className="hidden px-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wide text-mutedfg md:block">
+                  {group.label}
+                </p>
+                {group.items.map((x) => {
+                  const selected = renderedTab === x.id;
+                  return (
+                    <button
+                      key={x.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      onClick={() => setSettings(true, scope, x.id)}
+                      className={cn(
+                        "shrink-0 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium transition-colors whitespace-nowrap",
+                        selected
+                          ? "bg-surface2 text-fg shadow-2xs"
+                          : "text-fg2 hover:bg-surface2/60 hover:text-fg",
+                      )}
+                    >
+                      {getTabLabel(x)}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        </nav>
+      </aside>
+
+      <div className="thin-scroll min-w-0 flex-1 overflow-y-auto px-4 py-6 sm:px-8 sm:py-8">
+        <div className="mx-auto max-w-3xl">
+          {settingsQuery.trim() ? (
+            <div className="mb-6" data-testid="settings-search-results">
+              {searchMatches.length === 0 ? (
+                <p className="text-sm text-mutedfg">{t.noResults}</p>
+              ) : (
+                <div className="space-y-1">
+                  {searchMatches.map(({ d, tab }) => (
+                    <button
+                      key={d.key}
+                      type="button"
+                      onClick={() => { setSettingsQuery(d.label); setSettings(true, scope, tab); }}
+                      className="flex w-full items-center gap-2 rounded-lg border border-border bg-surface2/40 px-3 py-2 text-left hover:bg-surface2"
+                    >
+                      <span className="min-w-0 flex-1 truncate text-sm text-fg">{d.label}</span>
+                      <span className="shrink-0 rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] text-mutedfg">
+                        {(() => {
+                          const def = ALL_TABS.find((x) => x.id === tab) ?? ALL_TABS[0];
+                          return getTabLabel(def);
+                        })()}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : null}
+
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div key={renderedTab} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.18 }}>
+              {activeTabDef ? (
+                <div className="mb-4">
+                  <h3 className="mb-2 text-lg font-semibold text-fg">{getTabLabel(activeTabDef)}</h3>
+                  <LightbulbGuide text={getTabGuide(activeTabDef)} />
+                </div>
+              ) : null}
+              {renderedTab === "appearance" ? (
+                <>
+                  <AppearanceTab />
+                  <GlobalSchemaExtra sections={["appearance"]} excludeKeys={["appearance.theme"]} />
+                </>
+              ) : null}
+              {renderedTab === "soul" ? <SoulTab soulId={soulId} soulName={scopedSoul?.name} /> : null}
+              {renderedTab === "model" ? (
+                <>
+                  <ModelTab soulId={soulId} />
+                  <ModelSchemaExtra soulId={soulId} />
+                </>
+              ) : null}
+              {renderedTab === "valve" ? (
+                <>
+                  <ValveTab soulId={soulId} isManagedMode={isManagedMode} />
+                  <ValveSchemaExtra soulId={soulId} />
+                </>
+              ) : null}
+              {renderedTab === "rbac" ? <RbacMatrix /> : null}
+              {renderedTab === "providers" ? <ProvidersTab /> : null}
+              {renderedTab === "plugins" ? (
+                <PluginsTab
+                  soulId={soulId}
+                  isManagedMode={isManagedMode}
+                  onSaved={() => toast("ok", t.saved)}
+                  onError={(m) => toast("err", m)}
+                />
+              ) : null}
+              {renderedTab === "runtime" ? (
+                <>
+                  <RuntimeHub />
+                  <GlobalSchemaExtra sections={["runtime", "identity"]} />
+                </>
+              ) : null}
+            </motion.div>
+          </AnimatePresence>
+        </div>
       </div>
-    </Modal>
+    </div>,
+    document.body,
   );
 }
 
@@ -308,6 +356,11 @@ function AppearanceTab() {
   const setTheme = useStore((s) => s.setTheme);
   const localeSetting = useStore((s) => s.localeSetting);
   const setLocale = useStore((s) => s.setLocale);
+  const notificationsEnabled = useStore((s) => s.notificationsEnabled);
+  const setNotificationsEnabled = useStore((s) => s.setNotificationsEnabled);
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission | "unsupported">(() =>
+    typeof Notification !== "undefined" ? Notification.permission : "unsupported",
+  );
   const { config, save, loaded } = useConfig(undefined);
   const cfgSoul = config.soul && typeof config.soul === "object" ? (config.soul as Record<string, unknown>) : {};
   const savedTimezone =
@@ -337,9 +390,9 @@ function AppearanceTab() {
     active ? "bg-accent text-accentfg shadow-2xs" : "text-fg2 hover:text-fg",
   );
   return (
-    <div className="space-y-5">
-      <fieldset>
-        <legend className="mb-2 text-sm font-medium text-fg">{t.theme}</legend>
+    <div className="divide-y divide-border/60">
+      <fieldset className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
+        <legend className="text-sm font-medium text-fg">{t.theme}</legend>
         <div className="inline-flex flex-wrap gap-1 rounded-full border border-border bg-surface2 p-1" role="radiogroup" aria-label={t.theme}>
           {(["light", "dark", "system"] as ThemeSetting[]).map((v) => (
             <button key={v} type="button" role="radio" aria-checked={theme === v} className={pillCls(theme === v)} onClick={() => setTheme(v)}>
@@ -348,8 +401,8 @@ function AppearanceTab() {
           ))}
         </div>
       </fieldset>
-      <fieldset>
-        <legend className="mb-2 text-sm font-medium text-fg">{t.language}</legend>
+      <fieldset className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
+        <legend className="text-sm font-medium text-fg">{t.language}</legend>
         <div className="inline-flex flex-wrap gap-1 rounded-full border border-border bg-surface2 p-1" role="radiogroup" aria-label={t.language}>
           {(["auto", "en", "id"] as LocaleSetting[]).map((v) => (
             <button key={v} type="button" role="radio" aria-checked={localeSetting === v} className={pillCls(localeSetting === v)} onClick={() => setLocale(v)}>
@@ -358,14 +411,57 @@ function AppearanceTab() {
           ))}
         </div>
       </fieldset>
-      <div className="space-y-1.5">
+      <div className="flex flex-col gap-2 py-4 sm:flex-row sm:items-center sm:justify-between">
         <span className="block text-sm font-medium text-fg">{t.timezone}</span>
-        <TimezonePicker
-          value={timezone || savedTimezone}
-          onChange={(tz) => void handleTimezoneChange(tz)}
-          ariaLabel={t.timezone}
-          autoDetect={loaded}
-        />
+        <div className="w-full sm:w-72">
+          <TimezonePicker
+            value={timezone || savedTimezone}
+            onChange={(tz) => void handleTimezoneChange(tz)}
+            ariaLabel={t.timezone}
+            autoDetect={loaded}
+          />
+        </div>
+      </div>
+      <div className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
+          <p className="text-sm font-medium text-fg">{t.notificationsLabel}</p>
+          <p className="text-xs text-mutedfg">
+            {notifPerm === "denied" ? t.notificationsDeniedHint : t.notificationsHint}
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {notifPerm === "default" ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => {
+                void Notification.requestPermission().then((res) => setNotifPerm(res)).catch(() => undefined);
+              }}
+            >
+              {t.enableDesktopNotifications}
+            </Button>
+          ) : null}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={notificationsEnabled}
+            aria-label={t.notificationsLabel}
+            data-testid="settings-notifications-toggle"
+            onClick={() => setNotificationsEnabled(!notificationsEnabled)}
+            className={cn(
+              "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors",
+              notificationsEnabled ? "border-fg bg-fg" : "border-borderstrong bg-surface2",
+            )}
+          >
+            <span
+              className={cn(
+                "block size-3.5 rounded-full shadow-xs transition-transform",
+                notificationsEnabled ? "translate-x-[18px] bg-canvas" : "translate-x-[2px] bg-fg/70",
+              )}
+            />
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -465,6 +561,16 @@ function ModelTab({ soulId }: { soulId?: string }) {
   const [loadingFolderId, setLoadingFolderId] = useState<string | null>(null);
   const hydratedFor = useRef<string | null>(null);
   const autoFetchedModelFolders = useRef<Set<string>>(new Set());
+  const [reasoningEffort, setReasoningEffort] = useState("");
+  const currentModelId = (() => {
+    const cfgModel = config.model && typeof config.model === "object" ? (config.model as Record<string, unknown>) : {};
+    return typeof cfgModel.model === "string" ? cfgModel.model : "";
+  })();
+  const currentModelMeta = providers.flatMap((p) => p.models ?? []).find((m) => m.id === currentModelId);
+  const availableEffortOptions = useMemo(
+    () => effortOptionsForModel(currentModelMeta, reasoningEffort),
+    [currentModelMeta, reasoningEffort],
+  );
 
   useEffect(() => {
     void loadProviders();
@@ -497,6 +603,12 @@ function ModelTab({ soulId }: { soulId?: string }) {
     if (!loaded || hydratedFor.current === hydrateKey) return;
     const cfgModel = config.model && typeof config.model === "object" ? (config.model as Record<string, unknown>) : {};
     const cfgFallback = cfgModel.fallback && typeof cfgModel.fallback === "object" ? (cfgModel.fallback as Record<string, unknown>) : {};
+    const cfgEff = typeof cfgModel.reasoning_effort === "string"
+      ? cfgModel.reasoning_effort.trim()
+      : typeof config.reasoning_effort === "string"
+        ? config.reasoning_effort.trim()
+        : "";
+    setReasoningEffort(cfgEff);
     setRouting((() => {
       const rawPurposes = cfgModel.purposes && typeof cfgModel.purposes === "object"
         ? (cfgModel.purposes as Record<string, unknown>)
@@ -526,6 +638,19 @@ function ModelTab({ soulId }: { soulId?: string }) {
     setCooldown(String(cfgFallback.cooldown_secs ?? config.circuit_breaker_cooldown_s ?? "60"));
     hydratedFor.current = hydrateKey;
   }, [config, loaded, soulId]);
+
+  async function onEffortChange(nextEffort: string) {
+    setReasoningEffort(nextEffort);
+    try {
+      await save({ model: { reasoning_effort: nextEffort || "auto" } });
+      if (nextEffort && nextEffort !== "auto") {
+        useStore.getState().setComposerEffort(nextEffort);
+      }
+      toast("ok", t.saved);
+    } catch (e) {
+      toast("err", e instanceof Error ? e.message : t.errorGeneric);
+    }
+  }
 
   async function onSave() {
     const purposesPayload: Record<string, { provider?: string; model: string }> = {};
@@ -568,6 +693,26 @@ function ModelTab({ soulId }: { soulId?: string }) {
 
   return (
     <div className="space-y-4">
+      {availableEffortOptions.length > 0 ? (
+        <div className="flex flex-col gap-2 rounded-xl border border-border bg-surface p-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <p className="text-sm font-medium text-fg">{t.effort}</p>
+            <p className="text-xs text-mutedfg">{t.effortHighDesc}</p>
+          </div>
+          <select
+            aria-label={t.effort}
+            data-testid="settings-reasoning-effort"
+            value={reasoningEffort}
+            onChange={(e) => void onEffortChange(e.target.value)}
+            className="h-8 rounded-lg border border-border bg-surface px-2.5 text-sm text-fg outline-none focus-visible:border-ring"
+          >
+            <option value="">{t.auto}</option>
+            {availableEffortOptions.map((opt) => (
+              <option key={opt} value={opt}>{effortLabels[opt] ?? opt}</option>
+            ))}
+          </select>
+        </div>
+      ) : null}
       <div className="space-y-2.5">
         <p className="text-sm font-semibold text-fg">{t.modelCatalogTitle}</p>
         {providers
@@ -1616,7 +1761,7 @@ function PluginsTab({
     catch (e) { onError(e instanceof Error ? e.message : t.errorGeneric); }
   }
 
-  async function install(body: { id?: string; repo?: string }) {
+  async function install(body: { id?: string; repo?: string; from_source?: boolean }) {
     try { await api.installPlugin(body); await loadPlugins(soulId); onSaved(); }
     catch (e) { onError(e instanceof Error ? e.message : t.errorGeneric); }
   }
@@ -1744,7 +1889,17 @@ function PluginsTab({
   return (
     <div className="space-y-5" data-scope={scopeKey}>
       <section>
-        <h3 className="mb-2 text-sm font-semibold text-fg">{isManagedMode ? t.connectors : t.installedPlugins}</h3>
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-fg">{isManagedMode ? t.connectors : t.installedPlugins}</h3>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={() => useStore.getState().setPluginsDirectoryOpen(true)}
+          >
+            {t.openFullDirectory}
+          </Button>
+        </div>
         <div className="space-y-2">
           {plugins.map((p) => {
             const displayName = getPluginDisplayName(p);
@@ -2109,7 +2264,10 @@ function PluginsTab({
                 {isInstalledCatalog(m) ? (
                   <span className="shrink-0 rounded-full border border-ok/40 bg-ok/10 px-2 py-0.5 text-[11px] font-medium text-ok">{t.installed}</span>
                 ) : (
-                  <Button size="xs" onClick={() => void install({ id: m.id, repo: m.repo })}>
+                  <Button
+                    size="xs"
+                    onClick={() => void install({ id: m.id, repo: m.repo, ...(m.from_source ? { from_source: true } : {}) })}
+                  >
                     {t.install}
                   </Button>
                 )}

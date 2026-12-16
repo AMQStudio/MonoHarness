@@ -427,6 +427,8 @@ pub fn is_security_sensitive_config_key(key: &str) -> bool {
             | "model.usage_paths.total_tokens"
             | "model.usage_paths.cost"
             | "valve.quiet_hours"
+            | "valve.quiet_hours_start"
+            | "valve.quiet_hours_end"
             | "runtime.hook_timeout_ms"
             | "runtime.action_timeout_ms"
             | "runtime.model_timeout_ms"
