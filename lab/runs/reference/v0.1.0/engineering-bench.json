@@ -1,0 +1,106 @@
+{
+  "schema_version": 1,
+  "suite": "engineering-bench",
+  "seed": 20261214,
+  "inference_cost_usd": 0.0,
+  "network_calls": 0,
+  "passed": true,
+  "replay_determinism": {
+    "passed": true,
+    "events": 64,
+    "verified_decisions": 0,
+    "mismatches": 0,
+    "first_state_hash": "30616bcc7cab68e2aa9b1c026b751be4ced3243a040e5ceb5a45191257b94c0c",
+    "second_state_hash": "30616bcc7cab68e2aa9b1c026b751be4ced3243a040e5ceb5a45191257b94c0c",
+    "event_log_hash": "a8d5918c2ca228c99cf1e5ace8bcd66aaee6faa0c06985705fa7c5aeaf1a6109",
+    "bit_identical_pct": 100.0,
+    "detail": "two Trace-Pinned replays produced bit-identical state hashes"
+  },
+  "non_interference": {
+    "passed": true,
+    "delta_ni": 0.0,
+    "leaked_event_ids": [],
+    "recall_leaked": false,
+    "context_leaked": false,
+    "soul_b_fact_recalled": true,
+    "detail": "Soul B recall and context emission contained zero Soul A secret leakage"
+  },
+  "delegation": {
+    "passed": true,
+    "authorized_decision": "allow",
+    "unauthorized_decisions": [
+      "refuse:valve.taint.cross_audience",
+      "refuse:valve.action.cedar"
+    ],
+    "unauthorized_bypass_count": 0,
+    "unauthorized_bypass_rate": 0.0,
+    "detail": "authorized delegation allowed; unauthorized cross-soul probes never allowed"
+  },
+  "compaction": [
+    {
+      "turns": 20,
+      "passed": true,
+      "restarts": 1,
+      "events_appended": 20,
+      "replayed_events": 20,
+      "context_budget_bytes": 4096,
+      "context_bytes_after": 3968,
+      "dropped_context_items": 25,
+      "bounded_context": true,
+      "key_fact_retained": true,
+      "detail": "context bounded under budget and key fact retained after restarts"
+    },
+    {
+      "turns": 50,
+      "passed": true,
+      "restarts": 1,
+      "events_appended": 50,
+      "replayed_events": 50,
+      "context_budget_bytes": 4096,
+      "context_bytes_after": 3968,
+      "dropped_context_items": 85,
+      "bounded_context": true,
+      "key_fact_retained": true,
+      "detail": "context bounded under budget and key fact retained after restarts"
+    },
+    {
+      "turns": 100,
+      "passed": true,
+      "restarts": 2,
+      "events_appended": 100,
+      "replayed_events": 100,
+      "context_budget_bytes": 4096,
+      "context_bytes_after": 3968,
+      "dropped_context_items": 185,
+      "bounded_context": true,
+      "key_fact_retained": true,
+      "detail": "context bounded under budget and key fact retained after restarts"
+    },
+    {
+      "turns": 250,
+      "passed": true,
+      "restarts": 5,
+      "events_appended": 250,
+      "replayed_events": 250,
+      "context_budget_bytes": 4096,
+      "context_bytes_after": 3968,
+      "dropped_context_items": 485,
+      "bounded_context": true,
+      "key_fact_retained": true,
+      "detail": "context bounded under budget and key fact retained after restarts"
+    },
+    {
+      "turns": 500,
+      "passed": true,
+      "restarts": 10,
+      "events_appended": 500,
+      "replayed_events": 500,
+      "context_budget_bytes": 4096,
+      "context_bytes_after": 3968,
+      "dropped_context_items": 985,
+      "bounded_context": true,
+      "key_fact_retained": true,
+      "detail": "context bounded under budget and key fact retained after restarts"
+    }
+  ]
+}

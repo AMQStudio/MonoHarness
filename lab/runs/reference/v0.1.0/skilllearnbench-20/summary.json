@@ -1,0 +1,78 @@
+{
+  "dataset": "skilllearnbench",
+  "total": 10,
+  "passed": 2,
+  "pass_rate": 0.2,
+  "results": [
+    {
+      "family": "anthropic-poster-design",
+      "item_id": "anthropic-poster-design-1",
+      "passed": false,
+      "reward": 0,
+      "elapsed_s": 844.75
+    },
+    {
+      "family": "anthropic-poster-design",
+      "item_id": "anthropic-poster-design-2",
+      "passed": false,
+      "reward": 0,
+      "elapsed_s": 771.25
+    },
+    {
+      "family": "anthropic-poster-design",
+      "item_id": "anthropic-poster-design-3",
+      "passed": false,
+      "reward": 0,
+      "elapsed_s": 770.71
+    },
+    {
+      "family": "anthropic-poster-design",
+      "item_id": "anthropic-poster-design-4",
+      "passed": false,
+      "reward": 0,
+      "elapsed_s": 772.95
+    },
+    {
+      "family": "anthropic-poster-design",
+      "item_id": "anthropic-poster-design-5",
+      "passed": false,
+      "reward": 0,
+      "elapsed_s": 770.61
+    },
+    {
+      "family": "chinese-poem-generator",
+      "item_id": "chinese-poem-generator-1",
+      "passed": true,
+      "reward": 1,
+      "elapsed_s": 771.16
+    },
+    {
+      "family": "chinese-poem-generator",
+      "item_id": "chinese-poem-generator-2",
+      "passed": false,
+      "reward": 0,
+      "elapsed_s": 772.79
+    },
+    {
+      "family": "chinese-poem-generator",
+      "item_id": "chinese-poem-generator-3",
+      "passed": false,
+      "reward": 0,
+      "elapsed_s": 774.01
+    },
+    {
+      "family": "chinese-poem-generator",
+      "item_id": "chinese-poem-generator-4",
+      "passed": false,
+      "reward": 0,
+      "elapsed_s": 772.68
+    },
+    {
+      "family": "chinese-poem-generator",
+      "item_id": "chinese-poem-generator-5",
+      "passed": true,
+      "reward": 1,
+      "elapsed_s": 772.84
+    }
+  ]
+}

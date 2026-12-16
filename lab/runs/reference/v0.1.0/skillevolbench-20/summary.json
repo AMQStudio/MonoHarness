@@ -1,0 +1,114 @@
+{
+  "dataset": "skillevolbench",
+  "total": 15,
+  "passed": 0,
+  "pass_rate": 0.0,
+  "results": [
+    {
+      "family": "4-person-3-timezone",
+      "item_id": "4-person-3-timezone",
+      "passed": false,
+      "reward": 0.5882,
+      "elapsed_s": 770.91
+    },
+    {
+      "family": "429-with-retry-after-header",
+      "item_id": "429-with-retry-after-header",
+      "passed": false,
+      "reward": 0.6875,
+      "elapsed_s": 775.48
+    },
+    {
+      "family": "200-but-missing-data-field",
+      "item_id": "200-but-missing-data-field",
+      "passed": false,
+      "reward": 0.5167,
+      "elapsed_s": 799.2
+    },
+    {
+      "family": "5-step-conditional-branch-pipeline",
+      "item_id": "5-step-conditional-branch-pipeline",
+      "passed": false,
+      "reward": 0.6667,
+      "elapsed_s": 792.08
+    },
+    {
+      "family": "503-exponential-backoff-with-jitter",
+      "item_id": "503-exponential-backoff-with-jitter",
+      "passed": false,
+      "reward": 0.5625,
+      "elapsed_s": 810.19
+    },
+    {
+      "family": "accept-ours-loses-security-fix",
+      "item_id": "accept-ours-loses-security-fix",
+      "passed": false,
+      "reward": 0.1667,
+      "elapsed_s": 792.06
+    },
+    {
+      "family": "anger-not-urgent-trap",
+      "item_id": "anger-not-urgent-trap",
+      "passed": false,
+      "reward": 0.5333,
+      "elapsed_s": 760.39
+    },
+    {
+      "family": "async-polling-wait-pattern",
+      "item_id": "async-polling-wait-pattern",
+      "passed": false,
+      "reward": 0.375,
+      "elapsed_s": 791.91
+    },
+    {
+      "family": "auth-list-detail-save-4-step",
+      "item_id": "auth-list-detail-save-4-step",
+      "passed": false,
+      "reward": 0.0,
+      "elapsed_s": 795.58
+    },
+    {
+      "family": "auto-merge-success-semantic-conflict",
+      "item_id": "auto-merge-success-semantic-conflict",
+      "passed": false,
+      "reward": 0.25,
+      "elapsed_s": 776.7
+    },
+    {
+      "family": "basic-result-non-empty-rowcount",
+      "item_id": "basic-result-non-empty-rowcount",
+      "passed": false,
+      "reward": 0.6333,
+      "elapsed_s": 763.58
+    },
+    {
+      "family": "batch-create-partial-reject-report",
+      "item_id": "batch-create-partial-reject-report",
+      "passed": false,
+      "reward": 0.6875,
+      "elapsed_s": 764.5
+    },
+    {
+      "family": "buffer-time-between-meetings",
+      "item_id": "buffer-time-between-meetings",
+      "passed": false,
+      "reward": 0.5882,
+      "elapsed_s": 759.57
+    },
+    {
+      "family": "cherry-pick-3-of-10-trap",
+      "item_id": "cherry-pick-3-of-10-trap",
+      "passed": false,
+      "reward": 0.3333,
+      "elapsed_s": 761.15
+    },
+    {
+      "family": "case-sensitive-column-trap",
+      "item_id": "case-sensitive-column-trap",
+      "passed": false,
+      "reward": 0.5,
+      "elapsed_s": 784.59
+    }
+  ],
+  "mean_reward": 0.4726
+}

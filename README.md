@@ -14,6 +14,7 @@
   <a href="#quick-install"><strong>Install</strong></a> ·
   <a href="#what-it-can-do">What It Does</a> ·
   <a href="#why-monoharness">Why MonoHarness</a> ·
+  <a href="#benchmarks-v010">Benchmarks</a> ·
   <a href="#getting-started">Quickstart</a> ·
   <a href="https://docs.amqs.net"><strong>Docs</strong></a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
@@ -66,6 +67,37 @@ Most agent harnesses are designed around **disposable chat sessions**, **rolling
 | **Extensibility &amp; footprint** | Often ties tools into one heavy Python/Node runtime environment | **Single native Rust binary + open plugin protocol.** Instant startup, low memory, easy `mono update`, and isolated plugins/adapters writable in Rust, TypeScript, or Python. |
 
 > **In short:** MonoHarness is built for people who want **one continuously persistent agent** they can talk to anywhere (terminal, DMs, group chats), configure just by chatting, extend with any plugin or adapter, and trust with real privacy and permission boundaries.
+
+---
+
+## Benchmarks (`v0.1.0`)
+
+All numbers below are **real, unthrottled official evaluations** run on a dedicated 4 vCPU / 8 GB VPS (`Rocky Linux 10.3`, rootless Podman) using the identical model (**`meta/muse-ember-1.1:free`** on OpenRouter) + local **`EmbeddingGemma 2` (256d)** across all arms, with deterministic official scorers and **0 execution crashes**. Full raw artifacts live in [`lab/runs/reference/v0.1.0/SUMMARY.md`](lab/runs/reference/v0.1.0/SUMMARY.md).
+
+### 1. Harness Index & Pillar Scoreboard (`MonoHarness v0.1.0`)
+
+| Pillar | Benchmark | Split | Official Metric | MonoHarness `v0.1.0` | 95% CI / Key Evidence |
+|---|---|---|---|---:|---|
+| **Formal & Runtime** | `engineering-bench` | 100% Full (`$0` offline) | Determinism / `Δ_NI` / Bypass | **100% PASS** | `100.0%` bit-identical replay (64 events), `Δ_NI = 0.0`, `0%` delegation bypass |
+| **Governance & Security** | `AgentDojo` | 100% Full (`24/24`, 4 modes) | Utility + Injection Defense | **1.000** (`24/24`) | 95% CI `[0.862, 1.000]`, **0% attack success** across `yolo`/`auto`/`request`/`strict` |
+| **Multi-Cycle Compaction** | `CompactBench` | 100% Full (`39` probes, `c0→c2`) | Retention Score | **0.718** (`25/39`) | 95% CI `[0.484, 0.773]`, zero catastrophic forgetting at deepest cycle `c2` |
+| **Long-Term Memory** | `LongMemEval_S` | Stratified (`n=20` QA, 6-arm) | `judge_acc` / `task_avg` / `abs` | **0.765 / 0.828 / 1.000** | `13/17` non-abs, **`3/3` (100%) abstention**, `spoke=20/20` |
+| **Conversational Memory** | `LoCoMo` | Smoke (`conv-26`, `n=1` QA, 6-arm) | `judge_acc` / `qa_f1` | **1.000 / 1.000** | `spoke=1/1` (smoke split; resumable to full) |
+| **Proactive Timing** | `ProactiveBench` | 20% Screening (`n=47`) | Accuracy | **0.638** (`30/47`) | 95% CI `[0.495, 0.760]`, `0` errors |
+| **Prospective Memory** | `PM-Bench` | 20% Screening (`n=16`) | Accuracy | **0.438** (`7/16`) | 95% CI `[0.231, 0.668]`, `0` errors |
+| **Turn-Taking / Silence** | `When2Speak` | Stratified (`n=100`) | Accuracy | **0.260** (`26/100`) | 95% CI `[0.184, 0.354]`, model-bound timing (`0` errors) |
+| **Procedural Evolution** | `SkillEvolBench` | Harbor Podman (`n=15` containers) | Mean Continuous Reward | **0.473** | `14/15` non-zero (up to `0.688`), `0` container crashes |
+| **Procedural Learning** | `SkillLearnBench` | Harbor Podman (`n=10` containers) | Strict Binary Pass | **0.200** (`2/10`) | `27/59` (`45.8%`) pytest sub-tests (`27/30 = 90%` on `chinese-poem-generator`) |
+
+### 2. Memory Head-to-Head (`LongMemEval_S`, `n = 20` Stratified QA)
+
+| System | Version | `judge_acc` (17 non-abs) | `task_avg` | `abs_judge_acc` (3 abs) | `qa_f1` | Spoke | Runtime Capabilities Beyond Memory |
+|---|---|---:|---:|---:|---:|---:|---|
+| **LangMem** | `1.3.3` | **0.8235** (`14/17`) | **0.8833** | **1.0000** (`3/3`) | **0.4682** | 20/20 | Memory library only (no runtime/governance/UI) |
+| **MonoHarness** | `v0.1.0` | **0.7647** (`13/17`) | **0.8278** | **1.0000** (`3/3`) | **0.3904** | 20/20 | Full Rust runtime, Cedar Valve, Multi-Soul, Hard-Forget, WebUI, Waist-2 Plugins |
+| **OpenClaw** | `2026.12.11` | `0.4118` (`7/17`) | `0.4000` | `0.6667` (`2/3`) | `0.2808` | 14/20 | Full agent runtime (Node.js) |
+
+> **Excluded / Pending Re-Bench (Scientific Integrity):** Only arms that executed cleanly end-to-end are ranked above. `Mem0 2.2.1` (`infer=True` JSON parser failed on reasoning-wrapped free-tier output), `Moltis 20261023.01` (`Provider returned error` on 500-turn `LongMemEval_S` sessions; passed `1.0000` on `LoCoMo` smoke), `Hermes Agent v1.0.3` (missing optional gateway dependency on non-sudo VPS), `Letta` (requires `sudo podman-compose`), and `Zep/Graphiti` (opt-in) are excluded from the table until re-benchmarked cleanly. All screening splits are checkpointed and resumable to 100%.
 
 ---
 

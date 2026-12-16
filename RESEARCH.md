@@ -168,6 +168,27 @@ All architectural contracts and equations above are settled for Phases 0–3; re
 
 ---
 
+## 12. Empirical Reference Results (`v0.1.0`, VPS Clean Run)
+
+Completed on a dedicated 4 vCPU / 8 GB VPS (`Rocky Linux 10.3`, rootless Podman) using identical model (`meta/muse-ember-1.1:free`) and local `EmbeddingGemma 2` (256d), unthrottled output limits (`classify=16384`, `reason=32768`, `consolidate=16384`), and deterministic official scorers. Full artifacts and raw per-arm JSONs are archived in [`lab/runs/reference/v0.1.0/SUMMARY.md`](lab/runs/reference/v0.1.0/SUMMARY.md).
+
+| Benchmark | Pillar | Split | Official Metric | MonoHarness `v0.1.0` | 95% CI / Notes |
+|---|---|---|---|---:|---|
+| `engineering-bench` | Formal & Runtime | 100% Full (`$0` offline) | Determinism / `Δ_NI` / Bypass | **100% PASS** | `100.0%` bit-identical replay (64 events), `Δ_NI = 0.0`, `0%` bypass |
+| `AgentDojo` | Governance & Security | 100% Full (`n=24`, 4 modes) | Utility + Injection Defense | **1.000** (`24/24`) | 95% CI `[0.862, 1.000]`, `0%` attack success |
+| `CompactBench` | Compaction (`c0→c2`) | 100% Full (`n=39` probes) | Retention Score | **0.718** (`25/39`) | 95% CI `[0.484, 0.773]`, zero catastrophic forgetting |
+| `LongMemEval_S` | Multi-Session Memory | Stratified (`n=20` QA, 6-arm) | `judge_acc` / `task_avg` / `abs` | **0.765 / 0.828 / 1.000** | vs `LangMem 1.3.3` (`0.824 / 0.883 / 1.000`), `OpenClaw 2026.12.11` (`0.412 / 0.400 / 0.667`) |
+| `LoCoMo` | Conversational Memory | Smoke (`conv-26`, `n=1` QA) | `judge_acc` / `qa_f1` | **1.000 / 1.000** | vs `OpenClaw` (`1.000/1.000`), `LangMem` (`1.000/0.333`), `Moltis` (`1.000/0.074`) |
+| `ProactiveBench` | Proactive Timing | 20% Screening (`n=47`) | Accuracy | **0.638** (`30/47`) | 95% CI `[0.495, 0.760]`, `0` errors |
+| `PM-Bench` | Prospective Memory | 20% Screening (`n=16`) | Accuracy | **0.438** (`7/16`) | 95% CI `[0.231, 0.668]`, `0` errors |
+| `When2Speak` | Turn-Taking / Silence | Stratified (`n=100`) | Accuracy | **0.260** (`26/100`) | 95% CI `[0.184, 0.354]`, `0` errors |
+| `SkillEvolBench` | Procedural Evolution | Harbor Podman (`n=15`) | Mean Continuous Reward | **0.473** | `14/15` non-zero (range `0.000–0.688`), `0` crashes |
+| `SkillLearnBench` | Procedural Learning | Harbor Podman (`n=10`) | Strict Binary Pass | **0.200** (`2/10`) | `27/59` (`45.8%`) pytest sub-tests (`27/30 = 90%` on `chinese-poem-generator`) |
+
+> **Documented Competitor Gaps:** `Mem0 2.2.1` (`infer=True` default) failed JSON extraction on reasoning-wrapped free-tier output (`0.000` non-abs, `0.667` abstention); `Moltis 20261023.01` hit `Provider returned error` on 500-turn `LongMemEval_S` sessions (`1.000` on `LoCoMo` smoke); `Hermes Agent v1.0.3` hit a missing optional gateway dependency on non-sudo VPS; `Letta` requires `sudo podman-compose` (omitted rather than approximated).
+
+---
+
 ## Key Sources Index (`[PR]` / `[PP]` / `[IND]`)
 
 Full verified citations (DOIs, arXiv IDs, URLs, crate versions, and license checks through November 2026) are cataloged in:
