@@ -14,6 +14,7 @@ Outputs:
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import http.cookiejar
 import json
 import os
@@ -23,6 +24,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -497,6 +499,7 @@ def main() -> int:
     ap.add_argument("--api-key-env", default="OPENROUTER_API_KEY")
     ap.add_argument("--approval-mode", default="yolo")
     ap.add_argument("--max-turns", type=int, default=2)
+    ap.add_argument("--workers", type=int, default=1, help="Parallel container tasks (default 1)")
     ap.add_argument("--out-dir", type=Path, required=True)
     args = ap.parse_args()
 
@@ -513,8 +516,11 @@ def main() -> int:
 
     out_dir.mkdir(parents=True, exist_ok=True)
     outcomes_path = out_dir / "outcomes.jsonl"
-    results = []
-    for family, instance_id, task_dir in tasks:
+    results: list[dict[str, Any]] = []
+    write_lock = threading.Lock()
+
+    def _exec_one(item: tuple[str, str, Path]) -> dict[str, Any]:
+        family, instance_id, task_dir = item
         safe_task_dir = _resolve_safe_path(task_dir, label="task_dir", allowed_roots=(dataset_dir,))
         res = run_single_task(
             dataset=args.dataset,
@@ -529,20 +535,31 @@ def main() -> int:
             out_dir=out_dir,
             max_turns=args.max_turns,
         )
-        results.append(res)
-        with outcomes_path.open("a", encoding="utf-8") as f:
-            f.write(
-                json.dumps(
-                    {
-                        "item_id": instance_id,
-                        "expected": "PASS",
-                        "kind": family,
-                        "passed": res["passed"],
-                        "reward": res["reward"],
-                    }
+        with write_lock:
+            with outcomes_path.open("a", encoding="utf-8") as f:
+                f.write(
+                    json.dumps(
+                        {
+                            "item_id": instance_id,
+                            "expected": "PASS",
+                            "kind": family,
+                            "passed": res["passed"],
+                            "reward": res["reward"],
+                        }
+                    )
+                    + "\n"
                 )
-                + "\n"
-            )
+        return res
+
+    workers = max(1, int(args.workers))
+    if workers == 1:
+        for item in tasks:
+            results.append(_exec_one(item))
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = [pool.submit(_exec_one, item) for item in tasks]
+            for fut in as_completed(futs):
+                results.append(fut.result())
 
     passed_n = sum(1 for r in results if r["passed"])
     summary = {
