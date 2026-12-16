@@ -9,12 +9,17 @@ export {
   getMonoApiClient, setMonoApiClient, defaultApiClient,
   type MonoApiClient,
 } from "./client";
+export { buildWorkspaceFileUrl, getMonoApiBasePrefix, setMonoApiBasePrefix } from "../api/client";
 
 export { Sidebar, NewBotModal, EditBotModal } from "./MultiBotSidebar";
 export { DeleteChatModal } from "./DeleteChatModal";
 export { InlineDiagram, SandboxedHtmlPreview, stripCodeFences } from "./InlineDiagram";
 export { Chat } from "./ChatCanvas";
 export { ArtifactSplitPane } from "./ArtifactSplitPane";
+export {
+  UniversalFilePreview, classifyPreviewKind, parseDelimitedTable,
+  type PreviewKind, type UniversalFilePreviewProps,
+} from "./UniversalFilePreview";
 export { ScopedSettings } from "./ScopedSettings";
 export { ApprovalsDrawer, DelegationsDrawer } from "./Drawers";
 export { SetupWizard } from "./SetupWizard";
@@ -60,14 +65,16 @@ export type {
   Session, SettingDescriptor, SetupStatus, Soul, StatusResponse, ThemeSetting, ToolCallInfo, UiMessage,
   WorkspaceFileEntry,
 } from "../api/types";
-export { GLOBAL_SETTINGS_TABS, BOT_SETTINGS_TABS } from "../store";
+export { GLOBAL_SETTINGS_TABS, BOT_SETTINGS_TABS, type DeploymentMode } from "../store";
 
-import type { SettingsTab } from "../store";
+import type { DeploymentMode, SettingsTab } from "../store";
 import type { ReactNode } from "react";
 
 /** Lightweight composition surface for consumers rendering a subset. */
 export interface MonoKitComposition {
   visibleSettingsTabs?: SettingsTab[];
+  /** "local" (default developer/daemon controls) or "managed" (consumer-friendly hosted UX). */
+  deploymentMode?: DeploymentMode;
   sidebarHeaderActionsSlot?: ReactNode;
   sidebarFooterSlot?: ReactNode;
   settingsHeaderSlot?: ReactNode;

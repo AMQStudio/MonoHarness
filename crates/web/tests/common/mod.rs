@@ -535,6 +535,25 @@ fn execute_workspace_cap(
                 json!({ "ok": true, "staged_path": format!(".uploads/{fname}") }).to_string(),
             )
         }
+        "workspace.read_binary" => {
+            let path = payload.get("path").and_then(Value::as_str).unwrap_or("");
+            if path == "videos/demo.mp4" {
+                // "0123456789abcdef0123456789abcdef" (32 bytes) in base64
+                (
+                    ReceiptOutcome::Done,
+                    None,
+                    json!({
+                        "path": path,
+                        "size_bytes": 32,
+                        "mime": "video/mp4",
+                        "content_base64": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+                    })
+                    .to_string(),
+                )
+            } else {
+                not_found_receipt()
+            }
+        }
         other => (
             ReceiptOutcome::Refused,
             Some("ERR_CAPABILITY_NOT_SUPPORTED".to_owned()),

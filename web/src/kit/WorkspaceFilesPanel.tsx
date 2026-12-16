@@ -3,14 +3,12 @@ import {
   Loader2, Pencil, RefreshCw, Trash2, Upload, X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import { DICTS } from "../i18n";
+import { isMockApi } from "../api/client";
 import type { WorkspaceFileEntry } from "../api/types";
+import { DICTS } from "../i18n";
 import { useStore } from "../store";
 import { useMonoApi } from "./MonoClientProvider";
-import { SandboxedHtmlPreview } from "./InlineDiagram";
-import { MarkdownErrorBoundary, sharedMarkdownElements } from "./assistant-ui/markdown-text";
+import { UniversalFilePreview, base64ToUint8Array, classifyPreviewKind } from "./UniversalFilePreview";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { cn, focusRing, formatBytes, MAX_ATTACHMENT_BYTES, trimSlashes } from "@/lib/utils";
@@ -30,40 +28,23 @@ async function fileToBase64(file: File): Promise<string> {
   return btoa(binary);
 }
 
-function base64ToUint8Array(b64: string): Uint8Array<ArrayBuffer> {
-  const binary = atob(b64);
-  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
-}
-
-function base64ToUtf8(b64: string): string {
-  const bytes = base64ToUint8Array(b64);
-  return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-}
-
-function isTextPreviewMime(mime: string, name: string): boolean {
-  const lower = mime.toLowerCase();
-  if (lower.startsWith("text/") || lower === "application/json" || lower === "application/xml" || lower === "application/javascript") {
-    return true;
-  }
-  const ext = name.split(".").pop()?.toLowerCase() ?? "";
-  return new Set(["md", "txt", "json", "yaml", "yml", "toml", "csv", "xml", "html", "htm", "css", "js", "jsx", "ts", "tsx", "py", "rs", "sh", "sql", "go", "svg"]).has(ext);
-}
-
-function isImageMime(mime: string, name: string): boolean {
-  const lower = mime.toLowerCase();
-  if (lower.startsWith("image/")) return true;
-  const ext = name.split(".").pop()?.toLowerCase() ?? "";
-  return new Set(["png", "jpg", "jpeg", "gif", "webp", "svg"]).has(ext);
+interface PreviewFileState {
+  path: string;
+  name: string;
+  mime: string;
+  sizeBytes?: number;
+  contentBase64?: string;
+  streamUrl?: string;
+  downloadUrl?: string;
 }
 
 export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: string }) {
   const t = useT();
   const api = useMonoApi();
   const activeSoulId = useStore((s) => s.activeSoulId);
+  const isManagedMode = useStore((s) => s.deploymentMode) === "managed";
+  const previewWorkspaceFile = useStore((s) => s.previewWorkspaceFile);
+  const clearWorkspaceFilePreview = useStore((s) => s.clearWorkspaceFilePreview);
   const setSettings = useStore((s) => s.setSettings);
   const toast = useStore((s) => s.toast);
 
@@ -76,7 +57,8 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [dragActive, setDragActive] = useState(false);
-  const [previewFile, setPreviewFile] = useState<{ path: string; name: string; mime: string; contentBase64: string } | null>(null);
+  const [previewFile, setPreviewFile] = useState<PreviewFileState | null>(null);
+  const [previewCodeMode, setPreviewCodeMode] = useState(false);
   const [busyPath, setBusyPath] = useState<string | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
@@ -205,6 +187,17 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
 
   async function handleDownload(entry: WorkspaceFileEntry) {
     if (busyPath === entry.path) return;
+    if (!isMockApi() && typeof api.workspaceFileUrl === "function") {
+      const a = document.createElement("a");
+      a.href = api.workspaceFileUrl(entry.path, {
+        soulId: activeSoulId ?? undefined,
+        pluginId: workspacePluginId,
+        download: true,
+      });
+      a.download = entry.name;
+      a.click();
+      return;
+    }
     setBusyPath(entry.path);
     try {
       const data = await api.workspaceReadBinary(entry.path, activeSoulId ?? undefined, workspacePluginId);
@@ -223,9 +216,31 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
     }
   }
 
-  async function handlePreview(entry: WorkspaceFileEntry) {
+  const handlePreview = useCallback(async (entry: WorkspaceFileEntry) => {
     if (busyPath === entry.path) return;
     const seq = ++previewSeqRef.current;
+    setPreviewCodeMode(false);
+    const kind = classifyPreviewKind(entry.name, entry.mime);
+    const canStream = !isMockApi() && typeof api.workspaceFileUrl === "function";
+    const streamUrl = canStream
+      ? api.workspaceFileUrl(entry.path, { soulId: activeSoulId ?? undefined, pluginId: workspacePluginId })
+      : undefined;
+    const downloadUrl = canStream
+      ? api.workspaceFileUrl(entry.path, { soulId: activeSoulId ?? undefined, pluginId: workspacePluginId, download: true })
+      : undefined;
+
+    if (canStream && streamUrl && (kind === "video" || kind === "audio" || kind === "pdf")) {
+      setPreviewFile({
+        path: entry.path,
+        name: entry.name,
+        mime: entry.mime || "application/octet-stream",
+        sizeBytes: entry.size_bytes,
+        streamUrl,
+        downloadUrl,
+      });
+      return;
+    }
+
     setBusyPath(entry.path);
     try {
       const data = await api.workspaceReadBinary(entry.path, activeSoulId ?? undefined, workspacePluginId);
@@ -234,7 +249,9 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
         path: entry.path,
         name: entry.name,
         mime: data.mime || entry.mime || "application/octet-stream",
+        sizeBytes: data.size_bytes || entry.size_bytes,
         contentBase64: data.content_base64,
+        downloadUrl,
       });
     } catch (e) {
       if (seq !== previewSeqRef.current) return;
@@ -242,15 +259,28 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
     } finally {
       setBusyPath((cur) => (cur === entry.path ? null : cur));
     }
-  }
+  }, [activeSoulId, api, busyPath, t.errorGeneric, toast, workspacePluginId]);
+
+  useEffect(() => {
+    if (!previewWorkspaceFile) return;
+    const fileName = previewWorkspaceFile.name || previewWorkspaceFile.path.split("/").pop() || previewWorkspaceFile.path;
+    void handlePreview({
+      name: fileName,
+      path: previewWorkspaceFile.path,
+      kind: "file",
+      mime: previewWorkspaceFile.mime,
+    });
+  }, [previewWorkspaceFile]);
 
   if (unavailable) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center p-6 text-center" data-testid="workspace-files-unavailable">
         <Folder className="size-8 text-mutedfg" aria-hidden="true" />
-        <p className="mt-3 max-w-xs text-sm text-fg2">{t.workspacePluginDisconnected}</p>
+        <p className="mt-3 max-w-xs text-sm text-fg2">
+          {isManagedMode ? t.workspaceConnectorDisconnected : t.workspacePluginDisconnected}
+        </p>
         <Button size="sm" variant="outline" className="mt-4" onClick={() => setSettings(true, "global", "plugins")}>
-          {t.openPluginSettings}
+          {isManagedMode ? t.openConnectors : t.openPluginSettings}
         </Button>
       </div>
     );
@@ -259,24 +289,38 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
   const breadcrumbs = currentDir ? currentDir.split("/").filter(Boolean) : [];
 
   if (previewFile) {
-    const isSvg = previewFile.mime.includes("svg") || previewFile.name.toLowerCase().endsWith(".svg");
-    const isHtml = previewFile.mime.includes("html") || /\.(html|htm)$/i.test(previewFile.name);
-    const isMd = previewFile.mime.includes("markdown") || /\.md$/i.test(previewFile.name);
-    const isImg = !isSvg && isImageMime(previewFile.mime, previewFile.name);
-    const isText = isTextPreviewMime(previewFile.mime, previewFile.name);
-    const textContent = isText ? base64ToUtf8(previewFile.contentBase64) : "";
+    const kind = classifyPreviewKind(previewFile.name, previewFile.mime);
+    const hasCodeToggle =
+      kind === "html" || kind === "svg" || kind === "mermaid" || kind === "markdown" || kind === "csv" || kind === "json";
 
     return (
       <div className="flex min-h-0 flex-1 flex-col" data-testid="workspace-file-preview">
         <div className="flex items-center gap-2 border-b border-border px-3 py-2">
-          <Button variant="ghost" size="xs" onClick={() => setPreviewFile(null)} aria-label={t.close}>
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => {
+              setPreviewFile(null);
+              clearWorkspaceFilePreview();
+            }}
+            aria-label={t.close}
+          >
             ←
           </Button>
           <span className="min-w-0 flex-1 truncate font-mono text-xs font-semibold text-fg" title={previewFile.path}>
             {previewFile.path}
           </span>
+          {hasCodeToggle ? (
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => setPreviewCodeMode((v) => !v)}
+            >
+              {previewCodeMode ? t.preview : t.code}
+            </Button>
+          ) : null}
           <Button
-            variant="ghost"
+            variant="outline"
             size="xs"
             onClick={() =>
               void handleDownload({
@@ -292,38 +336,24 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
           </Button>
         </div>
         <div className="thin-scroll min-h-0 flex-1 overflow-y-auto">
-          {isHtml || isSvg ? (
-            <SandboxedHtmlPreview
-              title={previewFile.name}
-              code={textContent}
-              testId="workspace-html-iframe"
-              className="h-full min-h-[50vh] bg-canvas"
-            />
-          ) : isMd ? (
-            <div className="md artifact-md mx-auto w-full max-w-[720px] px-5 py-4">
-              <MarkdownErrorBoundary fallback={textContent}>
-                <ReactMarkdown remarkPlugins={[remarkGfm]} components={sharedMarkdownElements}>
-                  {textContent}
-                </ReactMarkdown>
-              </MarkdownErrorBoundary>
-            </div>
-          ) : isImg ? (
-            <div className="flex items-center justify-center p-4">
-              <img
-                src={`data:${previewFile.mime};base64,${previewFile.contentBase64}`}
-                alt={previewFile.name}
-                className="max-h-[65vh] max-w-full rounded-lg border border-border object-contain"
-              />
-            </div>
-          ) : isText ? (
-            <pre className="p-4 font-mono text-[13px] leading-relaxed text-fg whitespace-pre-wrap break-words">
-              {textContent}
-            </pre>
-          ) : (
-            <div className="p-6 text-center text-sm text-fg2">
-              <p>{t.previewNotSupported}</p>
-            </div>
-          )}
+          <UniversalFilePreview
+            name={previewFile.name}
+            mime={previewFile.mime}
+            sizeBytes={previewFile.sizeBytes}
+            contentBase64={previewFile.contentBase64}
+            streamUrl={previewFile.streamUrl}
+            downloadUrl={previewFile.downloadUrl}
+            forceCode={previewCodeMode}
+            htmlTestId="workspace-html-iframe"
+            onDownload={() =>
+              void handleDownload({
+                name: previewFile.name,
+                path: previewFile.path,
+                kind: "file",
+                mime: previewFile.mime,
+              })
+            }
+          />
         </div>
       </div>
     );

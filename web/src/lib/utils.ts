@@ -45,22 +45,27 @@ function canonicalEffort(raw: string): string {
 }
 
 /**
- * Reasoning-effort options for the selected model: the model's advertised
- * `supported_efforts` (plus `off`) when present, the legacy low/medium/high
- * when the model reports no reasoning support, else the full scale. The
- * current stored value is preserved as a leading option when unlisted.
+ * Reasoning-effort options for the selected model:
+ * - `[]` when the model reports `supports_reasoning === false`
+ * - ONLY the model's canonicalized `supported_efforts` when provided
+ * - `["low", "medium", "high"]` when `supports_reasoning === true` without `supported_efforts`
+ * - full scale otherwise when model metadata is unknown.
+ * For reasoning-capable/unknown models, an unlisted stored `current` value is preserved first.
  */
 export function effortOptionsForModel(
   model: { supports_reasoning?: boolean; supported_efforts?: string[] } | null | undefined,
   current: string,
 ): string[] {
+  if (model?.supports_reasoning === false) {
+    return [];
+  }
   let options: string[];
   const advertised = (model?.supported_efforts ?? [])
     .map(canonicalEffort)
-    .filter((v) => v.length > 0 && v !== "off");
+    .filter((v) => v.length > 0);
   if (advertised.length > 0) {
-    options = ["off", ...new Set(advertised)];
-  } else if (model?.supports_reasoning === false) {
+    options = [...new Set(advertised)];
+  } else if (model?.supports_reasoning === true) {
     options = [...LEGACY_EFFORT_SCALE];
   } else {
     options = [...FULL_EFFORT_SCALE];
@@ -166,4 +171,124 @@ export function extractDiagramTitle(code: string, kind: string, fallback: string
   const mdHeading = trimmed.match(/^#{1,3}\s+(.+)/m);
   if (mdHeading?.[1]?.trim()) return mdHeading[1].trim().slice(0, 72);
   return fallback;
+}
+
+const KNOWN_DOT_EXTENSIONS_OR_TLDS = new Set([
+  "ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts",
+  "rs", "py", "go", "rb", "java", "c", "cpp", "h", "hpp", "cs", "php", "swift", "kt",
+  "md", "mdx", "txt", "json", "jsonc", "toml", "yaml", "yml", "xml", "csv", "tsv", "sql", "sh", "bash", "zsh",
+  "html", "htm", "css", "scss", "sass", "less", "svg", "vue", "svelte", "astro",
+  "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico",
+  "mp4", "webm", "mov", "m4v", "mp3", "wav", "ogg", "m4a", "flac", "aac",
+  "pdf", "doc", "docx", "xls", "xlsx", "ods", "ppt", "pptx",
+  "obj", "stl", "gltf", "glb", "zip", "tar", "gz", "wasm", "lock", "log", "env", "ini", "conf",
+  "com", "net", "org", "io", "dev", "ai", "app", "edu", "gov", "co", "uk", "de", "id", "xyz",
+]);
+
+function isWhitespaceChar(ch: string): boolean {
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v";
+}
+
+function isAsciiAlnum(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAlphabeticChar(ch: string): boolean {
+  return /^\p{L}$/u.test(ch);
+}
+
+function isLowercaseAlpha(ch: string): boolean {
+  return isAlphabeticChar(ch) && ch === ch.toLowerCase() && ch !== ch.toUpperCase();
+}
+
+function trailingNonWsToken(text: string): string {
+  for (let i = text.length - 1; i >= 0; i -= 1) {
+    if (isWhitespaceChar(text[i])) return text.slice(i + 1);
+  }
+  return text;
+}
+
+function leadingNonWsToken(text: string): string {
+  for (let i = 0; i < text.length; i += 1) {
+    if (isWhitespaceChar(text[i])) return text.slice(0, i);
+  }
+  return text;
+}
+
+function isKnownDotSuffix(next: string): boolean {
+  let end = 0;
+  while (end < next.length && isAsciiAlnum(next[end])) end += 1;
+  if (end === 0) return false;
+  return KNOWN_DOT_EXTENSIONS_OR_TLDS.has(next.slice(0, end).toLowerCase());
+}
+
+/**
+ * Appends a reasoning chunk to `prev`, inserting a single space at sentence
+ * boundaries (`.`, `!`, or `?` followed by an alphabetic char without leading
+ * whitespace) while preserving decimals, filenames, and URLs.
+ */
+export function appendReasoningChunk(prev: string, next: string): string {
+  if (!prev || !next) return prev + next;
+  const last = prev[prev.length - 1];
+  if (last !== "." && last !== "!" && last !== "?") return prev + next;
+  const first = next[0];
+  if (!isAlphabeticChar(first)) return prev + next;
+  if (last === "!") return `${prev} ${next}`;
+  const prevToken = trailingNonWsToken(prev);
+  if (last === "?") {
+    if (prevToken.includes("://") || prevToken.startsWith("/")) return prev + next;
+    return `${prev} ${next}`;
+  }
+  if (isLowercaseAlpha(first)) {
+    if (
+      prevToken.includes("://") ||
+      prevToken.toLowerCase().startsWith("www.") ||
+      prevToken.includes("/") ||
+      prevToken.includes("\\")
+    ) {
+      return prev + next;
+    }
+    if (leadingNonWsToken(next).includes(".") || isKnownDotSuffix(next)) {
+      return prev + next;
+    }
+    if (prevToken.slice(0, -1).includes(".")) {
+      return prev + next;
+    }
+  }
+  return `${prev} ${next}`;
+}
+
+/**
+ * Linear-time display pass for reasoning text that may contain pre-concatenated
+ * sentence boundaries such as `thought.Next` without mangling URLs, filenames, or decimals.
+ */
+export function normalizeReasoningSpacing(text: string): string {
+  if (text.length < 3) return text;
+  let out = "";
+  let lastSlice = 0;
+  for (let i = 1; i < text.length - 1; i += 1) {
+    const ch = text[i];
+    if (ch !== "." && ch !== "!" && ch !== "?") continue;
+    const prevCh = text[i - 1];
+    const nextCh = text[i + 1];
+    const nextCode = nextCh.charCodeAt(0);
+    if (nextCode < 65 || nextCode > 90) continue; // ASCII A-Z
+    const afterNext = i + 2 < text.length ? text[i + 2] : "";
+    const afterCode = afterNext ? afterNext.charCodeAt(0) : 0;
+    const startsTitleWord = afterCode >= 97 && afterCode <= 122;
+    const startsPronounI = nextCh === "I" && (afterNext === " " || afterNext === "'");
+    if (!startsTitleWord && !startsPronounI) continue;
+    const prevCode = prevCh.charCodeAt(0);
+    const prevIsLowerOrDigitOrClose =
+      (prevCode >= 97 && prevCode <= 122) ||
+      (prevCode >= 48 && prevCode <= 57) ||
+      prevCh === ")" ||
+      prevCh === "\"" ||
+      prevCh === "'";
+    if (!prevIsLowerOrDigitOrClose) continue;
+    out += `${text.slice(lastSlice, i + 1)} `;
+    lastSlice = i + 1;
+  }
+  return lastSlice === 0 ? text : out + text.slice(lastSlice);
 }

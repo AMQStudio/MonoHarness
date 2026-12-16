@@ -18,15 +18,20 @@
   "dependencies": {
     "@assistant-ui/react": "0.15.40",
     "@assistant-ui/react-markdown": "0.14.27",
+    "@types/three": "^0.187.0",
     "class-variance-authority": "^0.7.1",
+    "jszip": "^3.10.2",
     "lucide-react": "^0.525.0",
+    "mammoth": "^1.13.1",
     "mermaid": "^12.4.1",
     "motion": "^12.23.0",
     "qrcode": "^1.5.4",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-markdown": "^10.1.0",
+    "read-excel-file": "^9.3.28",
     "remark-gfm": "^4.0.1",
+    "three": "^0.187.0",
     "zustand": "^5.0.6"
   },
   "devDependencies": {

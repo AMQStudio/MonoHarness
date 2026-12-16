@@ -17,6 +17,31 @@ import { expandDottedPatch, flattenContributions } from "./types";
 
 export { expandDottedPatch, flattenContributions };
 
+let monoApiBasePrefix = "";
+export function setMonoApiBasePrefix(prefix: string): void {
+  let end = prefix.length;
+  while (end > 0 && prefix.charCodeAt(end - 1) === 47) end -= 1;
+  monoApiBasePrefix = prefix.slice(0, end);
+}
+export function getMonoApiBasePrefix(): string {
+  return monoApiBasePrefix;
+}
+function prefixApiUrl(url: string): string {
+  return url.startsWith("/api/") && monoApiBasePrefix ? `${monoApiBasePrefix}${url}` : url;
+}
+
+export function buildWorkspaceFileUrl(
+  path: string,
+  options?: { soulId?: string; pluginId?: string; download?: boolean },
+): string {
+  const params = new URLSearchParams();
+  params.set("path", path);
+  if (options?.soulId) params.set("soul_id", options.soulId);
+  if (options?.pluginId) params.set("plugin_id", options.pluginId);
+  if (options?.download) params.set("download", "1");
+  return prefixApiUrl(`/api/workspace/file?${params.toString()}`);
+}
+
 export function isMockApi(): boolean {
   if (typeof import.meta !== "undefined" && import.meta.env?.VITE_MOCK_API === "1") return true;
   try {
@@ -337,7 +362,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const csrf = readCsrf();
     if (csrf) headers.set("X-Mono-CSRF", csrf);
   }
-  const res = await fetch(path, { ...init, headers, credentials: "same-origin" });
+  const res = await fetch(prefixApiUrl(path), { ...init, headers, credentials: "same-origin" });
   const contentType = res.headers?.get?.("content-type")?.toLowerCase() ?? "";
   if (res.status === 204) {
     if (!res.ok) throw new ApiRequestError(`Request failed (${res.status})`, res.status);
@@ -660,7 +685,7 @@ export const api = {
     const headers = new Headers({ "Content-Type": "application/json" });
     const csrf = readCsrf();
     if (csrf) headers.set("X-Mono-CSRF", csrf);
-    const res = await fetch(`/api/sessions/${encodeURIComponent(place)}/chat`, {
+    const res = await fetch(prefixApiUrl(`/api/sessions/${encodeURIComponent(place)}/chat`), {
       method: "POST", headers, credentials: "same-origin",
       body: JSON.stringify(body), signal,
     });
@@ -700,7 +725,7 @@ export const api = {
     const headers = new Headers();
     const csrf = readCsrf();
     if (csrf) headers.set("X-Mono-CSRF", csrf);
-    const res = await fetch(`/api/turns/${encodeURIComponent(turnId)}/stream`, {
+    const res = await fetch(prefixApiUrl(`/api/turns/${encodeURIComponent(turnId)}/stream`), {
       headers, credentials: "same-origin", signal,
     });
     if (!res.ok) throw new Error(`Turn stream failed (${res.status})`);
@@ -723,7 +748,7 @@ export const api = {
     const headers = new Headers();
     const csrf = readCsrf();
     if (csrf) headers.set("X-Mono-CSRF", csrf);
-    const res = await fetch("/api/attachments", { method: "POST", body: form, headers, credentials: "same-origin" });
+    const res = await fetch(prefixApiUrl("/api/attachments"), { method: "POST", body: form, headers, credentials: "same-origin" });
     if (!res.ok) throw new Error(`Upload failed (${res.status})`);
     const r = rec(await res.json());
     return normAttachment(rec(r.attachment ?? r));
@@ -1069,6 +1094,12 @@ export const api = {
       content_base64: str(r.content_base64),
     };
   },
+  workspaceFileUrl(
+    path: string,
+    options?: { soulId?: string; pluginId?: string; download?: boolean },
+  ): string {
+    return buildWorkspaceFileUrl(path, options);
+  },
   async workspaceWriteBinary(path: string, contentBase64: string, soulId?: string, pluginId = "workspace"): Promise<void> {
     if (isMockApi()) {
       const clean = trimSlashes(path);
@@ -1296,7 +1327,7 @@ export const api = {
     const headers = new Headers();
     const csrf = readCsrf();
     if (csrf) headers.set("X-Mono-CSRF", csrf);
-    const res = await fetch(`/api/plugins/${encodeURIComponent(id)}/pair`, { method: "POST", headers, credentials: "same-origin", signal });
+    const res = await fetch(prefixApiUrl(`/api/plugins/${encodeURIComponent(id)}/pair`), { method: "POST", headers, credentials: "same-origin", signal });
     if (!res.ok || !res.body) throw new Error(`Pairing failed (${res.status})`);
     // Reuse SSE reader by collecting through a queue.
     const queue: GlobalEvent[] = [];
@@ -1351,7 +1382,7 @@ export const api = {
           const headers = new Headers();
           const csrf = readCsrf();
           if (csrf) headers.set("X-Mono-CSRF", csrf);
-          const res = await fetch("/api/events/stream", { headers, credentials: "same-origin", signal: controller.signal });
+          const res = await fetch(prefixApiUrl("/api/events/stream"), { headers, credentials: "same-origin", signal: controller.signal });
           if (res.ok && res.body) {
             await readSseStream(res, (r) => {
               sawEvent = true;

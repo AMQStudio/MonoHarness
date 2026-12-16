@@ -1,9 +1,9 @@
 import { AnimatePresence, LayoutGroup, motion } from "motion/react";
-import { Check, CheckCircle2, ChevronDown, ChevronRight, Copy, Eye, EyeOff, Folder, Loader2, Lock, Plus, Settings as SettingsIcon, Trash2, X, XCircle } from "lucide-react";
+import { Check, CheckCircle2, ChevronDown, ChevronRight, Copy, Eye, EyeOff, Loader2, Lock, Plus, Settings as SettingsIcon, Trash2, X, XCircle } from "lucide-react";
 import QRCode from "qrcode";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DICTS } from "../i18n";
-import { BOT_SETTINGS_TABS, CONTRIBUTION_SURFACES, GLOBAL_SETTINGS_TABS, useStore, type SettingsTab } from "../store";
+import { BOT_SETTINGS_TABS, CONTRIBUTION_SURFACES, GLOBAL_SETTINGS_TABS, useStore, type DeploymentMode, type SettingsTab } from "../store";
 import { LightbulbGuide } from "./settings/Lightbulb";
 import { SchemaForm, fuzzyScore } from "./settings/SchemaForm";
 import { RbacMatrix } from "./settings/RbacMatrix";
@@ -61,11 +61,15 @@ const selectCls =
 export function ScopedSettings({
   visibleTabs,
   headerSlot,
+  deploymentMode,
 }: {
   visibleTabs?: SettingsTab[];
   headerSlot?: ReactNode;
+  deploymentMode?: DeploymentMode;
 }) {
   const t = useT();
+  const storeDeploymentMode = useStore((s) => s.deploymentMode);
+  const isManagedMode = (deploymentMode ?? storeDeploymentMode) === "managed";
   const open = useStore((s) => s.settingsOpen);
   const setSettings = useStore((s) => s.setSettings);
   const scope = useStore((s) => s.settingsScope);
@@ -77,11 +81,19 @@ export function ScopedSettings({
   // Global = Appearance/Model/Providers/Plugins/Runtime;
   // Per-Bot = Soul & Brain/Model/Valve/RBAC/Plugins.
   const scopeTabs = scope === "global" ? GLOBAL_SETTINGS_TABS : BOT_SETTINGS_TABS;
+  const effectiveVisibleTabs = visibleTabs ?? (
+    isManagedMode
+      ? ALL_TABS.map((x) => x.id).filter((id) => id !== "providers" && id !== "runtime")
+      : undefined
+  );
   const tabs = useMemo(
-    () => ALL_TABS.filter((x) => scopeTabs.includes(x.id) && (!visibleTabs || visibleTabs.includes(x.id))),
-    [scopeTabs.join(","), visibleTabs],
+    () => ALL_TABS.filter((x) => scopeTabs.includes(x.id) && (!effectiveVisibleTabs || effectiveVisibleTabs.includes(x.id))),
+    [scopeTabs.join(","), effectiveVisibleTabs?.join(",")],
   );
   const activeTabDef = tabs.find((x) => x.id === tab) ?? tabs[0];
+  const renderedTab = activeTabDef?.id ?? tab;
+  const getTabLabel = (x: (typeof ALL_TABS)[number]) => (isManagedMode && x.id === "plugins" ? t.tabConnectors : t[x.labelKey]);
+  const getTabGuide = (x: (typeof ALL_TABS)[number]) => (isManagedMode && x.id === "plugins" ? t.guideConnectors : t[x.guideKey]);
   const settingsQuery = useStore((s) => s.settingsQuery);
   const setSettingsQuery = useStore((s) => s.setSettingsQuery);
   const soulId = scope !== "global" ? scope : undefined;
@@ -138,11 +150,11 @@ export function ScopedSettings({
                 key={x.id}
                 type="button"
                 role="tab"
-                aria-selected={tab === x.id}
+                aria-selected={renderedTab === x.id}
                 onClick={() => setSettings(true, scope, x.id)}
-                className={cn("relative shrink-0 px-2.5 py-2 text-[13px] font-medium transition-colors", tab === x.id ? "text-fg" : "text-mutedfg hover:text-fg")}
+                className={cn("relative shrink-0 px-2.5 py-2 text-[13px] font-medium transition-colors", renderedTab === x.id ? "text-fg" : "text-mutedfg hover:text-fg")}
               >
-                {tab === x.id ? (
+                {renderedTab === x.id ? (
                   <motion.span
                     layoutId="settings-tab-indicator"
                     transition={{ type: "spring", stiffness: 420, damping: 32 }}
@@ -150,7 +162,7 @@ export function ScopedSettings({
                     aria-hidden="true"
                   />
                 ) : null}
-                {t[x.labelKey]}
+                {getTabLabel(x)}
               </button>
             ))}
             </div>
@@ -173,7 +185,12 @@ export function ScopedSettings({
                   className="flex w-full items-center gap-2 rounded-lg border border-border bg-surface2/40 px-3 py-2 text-left hover:bg-surface2"
                 >
                   <span className="min-w-0 flex-1 truncate text-sm text-fg">{d.label}</span>
-                  <span className="shrink-0 rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] text-mutedfg">{t[ALL_TABS.find((x) => x.id === tab)?.labelKey ?? "tabAppearance"]}</span>
+                  <span className="shrink-0 rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] text-mutedfg">
+                    {(() => {
+                      const def = ALL_TABS.find((x) => x.id === tab) ?? ALL_TABS[0];
+                      return getTabLabel(def);
+                    })()}
+                  </span>
                 </button>
               ))}
             </div>
@@ -183,37 +200,38 @@ export function ScopedSettings({
 
       <div className="px-[21px] py-[21px]">
         <AnimatePresence mode="wait" initial={false}>
-          <motion.div key={tab} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.18 }}>
-        {activeTabDef ? <LightbulbGuide text={t[activeTabDef.guideKey]} /> : null}
-        {tab === "appearance" ? (
+          <motion.div key={renderedTab} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.18 }}>
+        {activeTabDef ? <LightbulbGuide text={getTabGuide(activeTabDef)} /> : null}
+        {renderedTab === "appearance" ? (
           <>
             <AppearanceTab />
             <GlobalSchemaExtra sections={["appearance"]} excludeKeys={["appearance.theme"]} />
           </>
         ) : null}
-        {tab === "soul" ? <SoulTab soulId={soulId} soulName={scopedSoul?.name} /> : null}
-        {tab === "model" ? (
+        {renderedTab === "soul" ? <SoulTab soulId={soulId} soulName={scopedSoul?.name} /> : null}
+        {renderedTab === "model" ? (
           <>
             <ModelTab soulId={soulId} />
             <ModelSchemaExtra soulId={soulId} />
           </>
         ) : null}
-        {tab === "valve" ? (
+        {renderedTab === "valve" ? (
           <>
-            <ValveTab soulId={soulId} />
+            <ValveTab soulId={soulId} isManagedMode={isManagedMode} />
             <ValveSchemaExtra soulId={soulId} />
           </>
         ) : null}
-        {tab === "rbac" ? <RbacMatrix /> : null}
-        {tab === "providers" ? <ProvidersTab /> : null}
-        {tab === "plugins" ? (
+        {renderedTab === "rbac" ? <RbacMatrix /> : null}
+        {renderedTab === "providers" ? <ProvidersTab /> : null}
+        {renderedTab === "plugins" ? (
           <PluginsTab
             soulId={soulId}
+            isManagedMode={isManagedMode}
             onSaved={() => toast("ok", t.saved)}
             onError={(m) => toast("err", m)}
           />
         ) : null}
-        {tab === "runtime" ? (
+        {renderedTab === "runtime" ? (
           <>
             <RuntimeHub />
             <GlobalSchemaExtra sections={["runtime", "identity"]} />
@@ -583,7 +601,6 @@ function ModelTab({ soulId }: { soulId?: string }) {
                   className="flex w-full items-center gap-2 px-3 py-2.5 text-left transition-colors hover:bg-surface2/60"
                 >
                   {isOpen ? <ChevronDown className="size-4 text-mutedfg" aria-hidden="true" /> : <ChevronRight className="size-4 text-mutedfg" aria-hidden="true" />}
-                  <Folder className="size-4 shrink-0 text-mutedfg" aria-hidden="true" />
                   <ProviderLogo id={p.id} name={pLabel} size={16} />
                   <span className="min-w-0 flex-1 truncate text-sm font-semibold text-fg">{pLabel}</span>
                   <span className="shrink-0 rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] text-mutedfg">
@@ -714,7 +731,7 @@ function ModelTab({ soulId }: { soulId?: string }) {
   );
 }
 
-function ValveTab({ soulId }: { soulId?: string }) {
+function ValveTab({ soulId, isManagedMode }: { soulId?: string; isManagedMode: boolean }) {
   const t = useT();
   const toast = useStore((s) => s.toast);
   const { config, save, setConfig } = useConfig(soulId);
@@ -778,47 +795,49 @@ function ValveTab({ soulId }: { soulId?: string }) {
 
   return (
     <div className="space-y-4">
-      <div className="space-y-2">
-        <div>
-          <h3 className="text-sm font-medium text-fg">{t.approvalModeTitle}</h3>
-          <p className="text-xs text-mutedfg">{t.approvalModeHint}</p>
-        </div>
-        <div className="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label={t.approvalModeTitle}>
-          {presetCards.map((p) => {
-            const selected = activePreset === p.id;
-            return (
-              <button
-                key={p.id}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                data-testid={`approval-mode-${p.id}`}
-                onClick={() => void selectPreset(p.id)}
-                className={cn(
-                  "btn-press flex flex-col items-start gap-1 rounded-xl border p-3 text-left transition-colors",
-                  selected
-                    ? "border-accent bg-accent/10 ring-2 ring-accent"
-                    : "border-border bg-surface hover:border-borderstrong hover:bg-surface2/60",
-                )}
-              >
-                <div className="flex w-full items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-fg">{p.label}</span>
-                  {selected ? <Check className="size-4 text-accent" aria-hidden="true" /> : null}
-                  {p.badge ? (
-                    <span className="rounded-full border border-border bg-surface2 px-2 py-0.5 text-[10px] font-medium text-fg2">
-                      {p.badge}
-                    </span>
+      {!isManagedMode ? (
+        <div className="space-y-2">
+          <div>
+            <h3 className="text-sm font-medium text-fg">{t.approvalModeTitle}</h3>
+            <p className="text-xs text-mutedfg">{t.approvalModeHint}</p>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label={t.approvalModeTitle}>
+            {presetCards.map((p) => {
+              const selected = activePreset === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  data-testid={`approval-mode-${p.id}`}
+                  onClick={() => void selectPreset(p.id)}
+                  className={cn(
+                    "btn-press flex flex-col items-start gap-1 rounded-xl border p-3 text-left transition-colors",
+                    selected
+                      ? "border-accent bg-accent/10 ring-2 ring-accent"
+                      : "border-border bg-surface hover:border-borderstrong hover:bg-surface2/60",
+                  )}
+                >
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-fg">{p.label}</span>
+                    {selected ? <Check className="size-4 text-accent" aria-hidden="true" /> : null}
+                    {p.badge ? (
+                      <span className="rounded-full border border-border bg-surface2 px-2 py-0.5 text-[10px] font-medium text-fg2">
+                        {p.badge}
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="text-xs leading-relaxed text-fg2">{p.desc}</p>
+                  {p.caution ? (
+                    <p className="text-[11px] leading-snug text-[#9A5B00] dark:text-warn">{p.caution}</p>
                   ) : null}
-                </div>
-                <p className="text-xs leading-relaxed text-fg2">{p.desc}</p>
-                {p.caution ? (
-                  <p className="text-[11px] leading-snug text-[#9A5B00] dark:text-warn">{p.caution}</p>
-                ) : null}
-              </button>
-            );
-          })}
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      ) : null}
 
       <Field label={t.quietHours} hint={t.quietHoursHint}>
         <div className="flex flex-wrap items-center gap-3">
@@ -1523,10 +1542,12 @@ function PluginSchemaFieldInput({
 
 function PluginsTab({
   soulId,
+  isManagedMode = false,
   onSaved,
   onError,
 }: {
   soulId?: string;
+  isManagedMode?: boolean;
   onSaved: () => void;
   onError: (m: string) => void;
 }) {
@@ -1644,7 +1665,7 @@ function PluginsTab({
     setPairing(true);
     setPairState({ status: "waiting" });
     try {
-      await api.pluginAction(id, "start", soulId);
+      await api.pluginAction(id, isManagedMode ? "enable" : "start", soulId);
       await loadPlugins(soulId);
       await runPairStream(id);
     } catch (e) {
@@ -1723,7 +1744,7 @@ function PluginsTab({
   return (
     <div className="space-y-5" data-scope={scopeKey}>
       <section>
-        <h3 className="mb-2 text-sm font-semibold text-fg">{t.installedPlugins}</h3>
+        <h3 className="mb-2 text-sm font-semibold text-fg">{isManagedMode ? t.connectors : t.installedPlugins}</h3>
         <div className="space-y-2">
           {plugins.map((p) => {
             const displayName = getPluginDisplayName(p);
@@ -1731,7 +1752,7 @@ function PluginsTab({
             const showIdSub = normalizedId !== displayName.toLowerCase().replace(/\s+/g, "-") && normalizedId !== displayName.toLowerCase();
             const entries = getPluginEntries(p.id, p.config_toml);
             const schema = schemaByPlugin[p.id] ?? p.config_schema ?? [];
-            const isRaw = !!rawTomlMode[p.id];
+            const isRaw = !isManagedMode && Boolean(rawTomlMode[p.id]);
             const isManaged = Boolean(p.managed);
             const isRuntimeManaged = Boolean(p.runtime_managed_lifecycle);
             const isPerAssistantInGlobal = !soulId && p.assistant_scope === "per_assistant";
@@ -1743,14 +1764,18 @@ function PluginsTab({
                   <PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} iconSvg={p.icon_svg} size={20} />
                   <span className={cn("size-2 rounded-full", p.status === "running" ? "bg-ok" : p.status === "error" ? "bg-err" : "bg-silver")} aria-hidden="true" />
                   <span className="text-sm font-semibold text-fg">{displayName}</span>
-                  {showIdSub || p.version ? (
+                  {!isManagedMode && (showIdSub || p.version) ? (
                     <span className="font-mono text-[11px] text-mutedfg">
                       {showIdSub ? p.id : ""}
                       {showIdSub && p.version ? " · " : ""}
                       {p.version ? `v${p.version}` : ""}
                     </span>
                   ) : null}
-                  <span className="text-xs text-mutedfg">{p.status === "running" ? t.running : t.stopped}</span>
+                  <span className="text-xs text-mutedfg">
+                    {p.status === "running"
+                      ? (isManagedMode ? t.activeStatus : t.running)
+                      : (isManagedMode ? t.inactiveStatus : t.stopped)}
+                  </span>
                   {isManaged ? (
                     <span className="inline-flex items-center gap-1 rounded-full border border-border bg-surface2 px-2 py-0.5 text-[10px] font-medium text-fg2">
                       <Lock className="size-2.5" aria-hidden="true" />
@@ -1776,7 +1801,7 @@ function PluginsTab({
                       </Button>
                     ) : (
                       <>
-                        {!isRuntimeManaged ? (
+                        {!isManagedMode && !isRuntimeManaged ? (
                           <>
                             {p.status === "running" ? (
                               <Button size="xs" variant="outline" onClick={() => void act(p.id, "stop")}>{t.stopPlugin}</Button>
@@ -1804,16 +1829,18 @@ function PluginsTab({
                           <SettingsIcon className="size-3" aria-hidden="true" />
                           {t.pluginSettingsBtn}
                         </Button>
-                        <Button
-                          size="xs"
-                          variant="destructive"
-                          onClick={async () => {
-                            try { await api.removePlugin(p.id); await loadPlugins(soulId); onSaved(); }
-                            catch (e) { onError(e instanceof Error ? e.message : t.errorGeneric); }
-                          }}
-                        >
-                          {t.removePlugin}
-                        </Button>
+                        {!isManagedMode ? (
+                          <Button
+                            size="xs"
+                            variant="destructive"
+                            onClick={async () => {
+                              try { await api.removePlugin(p.id); await loadPlugins(soulId); onSaved(); }
+                              catch (e) { onError(e instanceof Error ? e.message : t.errorGeneric); }
+                            }}
+                          >
+                            {t.removePlugin}
+                          </Button>
+                        ) : null}
                         {p.needs_pairing || p.needs?.includes("pairing") ? (
                           <Button size="xs" disabled={isPerAssistantInGlobal} onClick={() => void pair(p.id)}>{t.pairPlugin}</Button>
                         ) : null}
@@ -1984,13 +2011,15 @@ function PluginsTab({
                         >
                           {t.save}
                         </Button>
-                        <button
-                          type="button"
-                          onClick={() => setRawTomlMode((prev) => ({ ...prev, [p.id]: !prev[p.id] }))}
-                          className="text-[11px] text-mutedfg underline-offset-2 hover:text-fg hover:underline"
-                        >
-                          {isRaw ? t.visualSettings : t.advancedRawConfig}
-                        </button>
+                        {!isManagedMode ? (
+                          <button
+                            type="button"
+                            onClick={() => setRawTomlMode((prev) => ({ ...prev, [p.id]: !prev[p.id] }))}
+                            className="text-[11px] text-mutedfg underline-offset-2 hover:text-fg hover:underline"
+                          >
+                            {isRaw ? t.visualSettings : t.advancedRawConfig}
+                          </button>
+                        ) : null}
                       </div>
                     </div>
                   ) : null}
@@ -2011,7 +2040,7 @@ function PluginsTab({
                     {pairState.status === "paired" ? (
                       <p className="flex items-center gap-1.5 text-sm text-ok"><CheckCircle2 className="size-4" /> {t.paired}</p>
                     ) : pairState.status === "stopped" ? (
-                      <p className="text-sm text-fg2">{t.pairingPluginStopped}</p>
+                      <p className="text-sm text-fg2">{isManagedMode ? t.pairingConnectorInactive : t.pairingPluginStopped}</p>
                     ) : pairState.status === "qr" && pairState.qr ? (
                       <div className="space-y-2">
                         <QrSvg value={pairState.qr} />
@@ -2048,7 +2077,7 @@ function PluginsTab({
                     )}
                     <div className="mt-3 flex flex-wrap gap-2">
                       {pairState.status === "stopped" ? (
-                        <Button size="xs" onClick={() => void startAndPair(p.id)}>{t.startAndPair}</Button>
+                        <Button size="xs" onClick={() => void startAndPair(p.id)}>{isManagedMode ? t.enableAndPair : t.startAndPair}</Button>
                       ) : null}
                       <Button size="xs" variant="outline" onClick={() => setPairFor(null)}>{t.close}</Button>
                     </div>
@@ -2075,7 +2104,7 @@ function PluginsTab({
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-medium text-fg">{displayName}</p>
                   {m.description ? <p className="truncate text-xs text-mutedfg">{m.description}</p> : null}
-                  {m.repo ? <p className="font-mono text-[11px] text-mutedfg">{m.repo}</p> : null}
+                  {!isManagedMode && m.repo ? <p className="font-mono text-[11px] text-mutedfg">{m.repo}</p> : null}
                 </div>
                 {isInstalledCatalog(m) ? (
                   <span className="shrink-0 rounded-full border border-ok/40 bg-ok/10 px-2 py-0.5 text-[11px] font-medium text-ok">{t.installed}</span>
@@ -2088,12 +2117,16 @@ function PluginsTab({
             );
           })}
         </div>
-        <div className="mt-3 flex gap-2">
-          <Input value={repo} onChange={(e) => setRepo(e.target.value)} placeholder={t.repoPlaceholder} aria-label={t.customRepo} className="flex-1 font-mono text-xs" />
-          <Button size="sm" disabled={!repo.trim()} onClick={() => { void install({ repo: repo.trim() }); setRepo(""); }}>{t.install}</Button>
-        </div>
-        <p className="mt-1 text-xs text-mutedfg">{t.customRepo}</p>
-        <Button size="sm" variant="outline" className="mt-3" onClick={() => { void loadPlugins(soulId).then(() => toast("ok", t.updatesOk)); }}>{t.checkUpdates}</Button>
+        {!isManagedMode ? (
+          <>
+            <div className="mt-3 flex gap-2">
+              <Input value={repo} onChange={(e) => setRepo(e.target.value)} placeholder={t.repoPlaceholder} aria-label={t.customRepo} className="flex-1 font-mono text-xs" />
+              <Button size="sm" disabled={!repo.trim()} onClick={() => { void install({ repo: repo.trim() }); setRepo(""); }}>{t.install}</Button>
+            </div>
+            <p className="mt-1 text-xs text-mutedfg">{t.customRepo}</p>
+            <Button size="sm" variant="outline" className="mt-3" onClick={() => { void loadPlugins(soulId).then(() => toast("ok", t.updatesOk)); }}>{t.checkUpdates}</Button>
+          </>
+        ) : null}
       </section>
     </div>
   );
