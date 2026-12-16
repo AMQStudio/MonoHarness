@@ -309,7 +309,7 @@ async fn non_default_delegation_delivers_in_own_store_and_default_delivers() {
     assert!(
         matches!(
             delegated["state"].as_str(),
-            Some("running" | "completed" | "failed")
+            Some("dispatched" | "running" | "completed" | "failed")
         ),
         "registered non-default delivery must dispatch: {delegated}"
     );
