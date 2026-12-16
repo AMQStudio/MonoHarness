@@ -679,7 +679,7 @@ export function extractAttachmentMarkers(text: string): { text: string; handles:
     i = end + 1;
   }
   out += text.slice(i);
-  return { text: handles.length > 0 ? out.replace(/[ \t]+\n/g, "\n").trim() : text, handles };
+  return { text: handles.length > 0 ? out.split("\n").map((line) => line.trimEnd()).join("\n").trim() : text, handles };
 }
 
 const UserText: FC<TextMessagePartProps> = ({ text }) => (
@@ -743,24 +743,35 @@ function UserAttachmentView({ att }: { att: AttachmentInfo }) {
   }
   return (
     <>
-      <img
-        src={src}
-        alt={label}
-        data-testid="user-attachment-image"
-        onError={() => setFailed(true)}
+      <button
+        type="button"
         onClick={() => setOpen(true)}
-        className="max-h-56 max-w-64 cursor-zoom-in rounded-2xl border border-border object-cover"
-      />
+        aria-label={label}
+        className="block overflow-hidden rounded-2xl border border-border p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <img
+          src={src}
+          alt={label}
+          data-testid="user-attachment-image"
+          onError={() => setFailed(true)}
+          className="block max-h-56 max-w-64 cursor-zoom-in object-cover"
+        />
+      </button>
       {open ? (
         <div
           role="dialog"
           aria-modal="true"
           aria-label={label}
           data-testid="attachment-lightbox"
-          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4"
-          onClick={() => setOpen(false)}
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4"
         >
-          <div className="relative flex max-h-full max-w-full flex-col items-center gap-3" onClick={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            aria-label="Close"
+            onClick={() => setOpen(false)}
+            className="fixed inset-0 cursor-default bg-black/70"
+          />
+          <div className="relative z-10 flex max-h-full max-w-full flex-col items-center gap-3">
             <img src={src} alt={label} className="max-h-[80vh] max-w-full rounded-xl object-contain" />
             <div className="flex gap-2">
               <a href={src} download={att.filename || undefined} className="inline-flex items-center gap-1.5 rounded-full bg-surface px-3 py-1.5 text-xs text-fg">
